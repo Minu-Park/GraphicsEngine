@@ -1,6 +1,6 @@
 #pragma once
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -19,7 +19,7 @@ static_assert(kLargeBayerBytes == 127'446'528U);
 /** Write only three markers, so this real-size lease test does not depend on memcpy or memory-pressure timing. */
 inline GraphicsFrame makeSparseLargeBayerFrame(GraphicsFrameContext& context)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto region = builder.reserve<std::uint8_t>(kLargeBayerBytes, 64U);
     if (!region) return {};
     auto* const original = region.value().data();
@@ -48,7 +48,7 @@ inline GraphicsFrame makeFilledImageFrame(
     const std::size_t images = 1U)
 {
     if (images == 0U) return {};
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     for (std::size_t index = 0; index < images; ++index) {
         auto region = builder.reserve<std::uint8_t>(bytes, 64U);
         if (!region) return {};
@@ -73,7 +73,7 @@ inline GraphicsFrame makeFilledImageFrame(
  */
 inline GraphicsFrame makeAliasedImageFrame(GraphicsFrameContext& context)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto region = builder.reserve<std::uint8_t>(1024U, 64U);
     if (!region) return {};
     std::fill(region.value().begin(), region.value().end(), std::uint8_t{0xEEU});
@@ -82,7 +82,7 @@ inline GraphicsFrame makeAliasedImageFrame(GraphicsFrameContext& context)
     const GraphicsSpan<std::uint8_t> whole = builder.seal(std::move(region).value());
     const struct { const char* name; std::size_t offset; } parts[] = {{"low", 0U}, {"high", 512U}};
     for (const auto& part : parts) {
-        auto sliced = GraphicsFrameBuilder::slice<std::uint8_t>(whole, part.offset, 256U);
+        auto sliced = GraphicsFrameAssembler::slice<std::uint8_t>(whole, part.offset, 256U);
         if (!sliced) return {};
         GraphicsImage image;
         image.pixels = std::move(sliced).value();
@@ -117,7 +117,7 @@ inline GraphicsImage monoImage(const GraphicsSpan<std::uint8_t>& pixels)
 inline GraphicsFrame makeReferencingFrame(
     GraphicsFrameContext& context, const std::vector<GraphicsSpan<std::uint8_t>>& referenced, const int newFill)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     std::size_t index = 0;
     for (const GraphicsSpan<std::uint8_t>& span : referenced) {
         builder.addImage("ref" + std::to_string(index++), monoImage(span));

@@ -5,13 +5,12 @@
  * @brief Derives physical point-cloud and surface-mesh caches from RangeFrame.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <cstddef>
 #include <atomic>
 #include <vector>
 
-class GraphicsFrameBuilder;
 
 class RangeFrameGeometryBuilder final
 {
@@ -34,7 +33,7 @@ public:
      *        the Script ABI).
      */
     [[nodiscard]] static GraphicsResult<PointCloudData> buildPointCloud(
-        GraphicsFrameBuilder& builder,
+        GraphicsFrameAssembler& builder,
         const RangeFrame& frame,
         bool includeColors = true,
         std::vector<std::size_t>* rowPointStarts = nullptr,
@@ -42,6 +41,6 @@ public:
         bool includeScalarFields = true);
     /** Builds a physical XYZ triangle mesh when `RangeFrame::canDerivePointCloud()`. */
     [[nodiscard]] static GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
-        GraphicsFrameBuilder& builder,
+        GraphicsFrameAssembler& builder,
         const RangeFrame& frame);
 };

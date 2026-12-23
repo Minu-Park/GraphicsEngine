@@ -5,7 +5,7 @@
  * @brief Bounded, thread-safe recycling of GraphicsFrameContent for per-frame publication.
  *
  * A context source owns one pool and hands it to the contexts it creates. A
- * GraphicsFrameBuilder on such a context takes its content from the pool, so a
+ * GraphicsFrameAssembler on such a context takes its content from the pool, so a
  * steady producer reuses the same content slots, their resource elements, their
  * string capacity, and the shared_ptr control block of each slot instead of
  * allocating them per frame.
@@ -30,6 +30,8 @@
 #include <utility>
 #include <vector>
 
+namespace graphics_frame_detail
+{
 class GraphicsFrameContentPool final : public std::enable_shared_from_this<GraphicsFrameContentPool>
 {
     struct PassKey
@@ -257,3 +259,4 @@ private:
     std::atomic<std::uint64_t> m_acquisitions{0U};
     std::atomic<std::uint64_t> m_fallbacks{0U};
 };
+} // namespace graphics_frame_detail

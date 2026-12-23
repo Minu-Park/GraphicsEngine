@@ -15,7 +15,7 @@
 #include <limits>
 #include <map>
 #include "engine/io/GraphicsSceneFileIO.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsViewerFileOperations.h"
 #include "engine/GraphicsViewerFileService.h"
@@ -298,7 +298,7 @@ bool insertPngChunkAfterIhdr(const QString& path, const QByteArray& type, const 
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     return builder.adopt(std::move(values)).value();
 }
 
@@ -362,7 +362,7 @@ GraphicsFrame makeCaptureFrame()
     // Tilted, so that every plane can project it.
     SurfaceMeshData surface = makeSurface();
     surface.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F});
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addImage("image", graphicsImageFromQImage(builder, makeImage()).value())
         .addRange("range", makeRange())
         .addPointCloud("cloud", makePointCloud())
@@ -487,7 +487,7 @@ qint64 coveredPosition(const std::vector<SparseDevice::Transfer>& transfers, con
 }
 
 template <typename T>
-GraphicsSpan<T> filledSpan(GraphicsFrameBuilder& builder, const std::size_t count, const T value)
+GraphicsSpan<T> filledSpan(GraphicsFrameAssembler& builder, const std::size_t count, const T value)
 {
     auto region = builder.reserve<T>(count).value();
     std::fill(region.begin(), region.end(), value);
@@ -496,7 +496,7 @@ GraphicsSpan<T> filledSpan(GraphicsFrameBuilder& builder, const std::size_t coun
 
 // For cases that never read the samples, so the backing pages stay untouched.
 template <typename T>
-GraphicsSpan<T> unfilledSpan(GraphicsFrameBuilder& builder, const std::size_t count)
+GraphicsSpan<T> unfilledSpan(GraphicsFrameAssembler& builder, const std::size_t count)
 {
     auto region = builder.reserve<T>(count).value();
     return builder.seal(std::move(region));
@@ -1178,7 +1178,7 @@ void GraphicsSceneFileLoaderTests::downsampledRangeCsvKeepsUniformGrid()
     QVERIFY(file.write(csv) == csv.size());
     file.close();
 
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     const auto frame = GraphicsThirdPartyRangeCsvAdapter::load(path, builder, 16U);
     QVERIFY(frame.hasValue());
     QCOMPARE(frame.value().xScale, 2.0);
@@ -1200,7 +1200,7 @@ void GraphicsSceneFileLoaderTests::rejectsTruncatedGraphicsFrame()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange(), "Range");
     builder.addPointCloud("cloud", makePointCloud(), "Cloud");
     const GraphicsFrame frame = std::move(builder).publish().value();
@@ -1329,7 +1329,7 @@ void GraphicsSceneFileLoaderTests::preservesUnspecifiedRangeUnitsOnDisk()
     QVERIFY(directory.isValid());
     auto range = makeRange();
     range.lengthUnit = GraphicsLengthUnit::Unspecified;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", std::move(range));
     const GraphicsFrame frame = std::move(builder).publish().value();
     for (const auto& saved : {GraphicsSceneFileIO::saveVti(frame, directory.filePath("grid.vti")),
@@ -1481,7 +1481,7 @@ void GraphicsSceneFileLoaderTests::projectsUnorganizedGeometryWithExplicitOption
     mesh.xyz = makeSpan<float>({0, 0, 2, 2, 0, 2, 0, 2, 2, 0, 0, 10, 2, 0, 10, 0, 2, 10});
     mesh.triangles = makeSpan<std::uint32_t>({0, 1, 2, 3, 4, 5});
     ProjectionOptions options;
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     const auto top = project(builder, mesh, options);
     QVERIFY(top.hasValue());
     QCOMPARE(top.value().lengthUnit, GraphicsLengthUnit::Unspecified);
@@ -1521,7 +1521,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range.a", makeRange(), "Range A", "a")
         .addRange("range.b", makeRange(), "Range B", "b")
         .addSurface("surface.a", makeSurface(), "Surface A", "a")
@@ -1572,7 +1572,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
 
 void GraphicsSceneFileLoaderTests::alignedRecordAtNonzeroOffsetAndTruncation()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange(), "Range");
     const auto frame = std::move(builder).publish().value();
     auto bytes = std::make_shared<QByteArray>(7, '\0');
@@ -1599,7 +1599,7 @@ void GraphicsSceneFileLoaderTests::alignedRecordAtNonzeroOffsetAndTruncation()
 
 void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addImage("image.a", graphicsImageFromQImage(builder, makeImage()).value(), "Image A", "a")
         .addRange("range.a", makeRange(), "Range A", "a")
         .addPointCloud("cloud.a", makePointCloud(), "Cloud A", "a")
@@ -1647,7 +1647,7 @@ void GraphicsSceneFileLoaderTests::binaryDeviceEncodingMatchesFileAndOwnsDecoded
 
 void GraphicsSceneFileLoaderTests::binaryImageViewsRetainOwnerAndRespectTypedAlignment()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     const auto samples = std::make_shared<QByteArray>(sampleBytes<float>({3.25F, -7.5F}));
     GraphicsImage image;
     image.pixels = builder.borrow<std::uint8_t>(
@@ -1688,7 +1688,7 @@ void GraphicsSceneFileLoaderTests::binaryImagePayloadAnchorsAlignedSampleBorrow(
     // sits at storage headroom and the stream starts at headroom - payloadOffset.
     // The writer must therefore put the image payload at a payload-aligned offset or
     // every later sample array is misaligned and rejected instead of borrowed.
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range = makeRange();
     range.intensity = makeSpan<float>({5.0F, 6.0F, 7.0F, 8.0F});
     range.validMask = makeSpan<std::uint8_t>({1U, 0U, 1U, 1U});
@@ -1749,7 +1749,7 @@ void GraphicsSceneFileLoaderTests::binaryImageBlobPaddingMustStayBelowPayloadAli
     // The padding before an image payload is part of the file format: it is
     // always smaller than kPayloadAlignment, so a padding byte at or above it is
     // corrupt (or written by a build with a wider alignment) and fails the read.
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addImage("image.a", graphicsImageFromQImage(builder, makeImage()).value(), "Image A");
     const GraphicsFrame frame = std::move(builder).publish().value();
 
@@ -1810,7 +1810,7 @@ void GraphicsSceneFileLoaderTests::binaryImageBlobPaddingMustStayBelowPayloadAli
 
 void GraphicsSceneFileLoaderTests::binarySampleArraysBorrowOwnerWithoutAllocation()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range = makeRange();
     range.xValues = makeSpan<float>({10.0F, 20.0F, 30.0F, 40.0F});
     range.yValues = makeSpan<float>({50.0F, 60.0F, 70.0F, 80.0F});
@@ -1899,7 +1899,7 @@ void GraphicsSceneFileLoaderTests::binarySampleArraysBorrowOwnerWithoutAllocatio
 
 void GraphicsSceneFileLoaderTests::binarySampleArraysRejectUnalignedBorrow()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange(), "Range");
     const GraphicsFrame frame = std::move(builder).publish().value();
     QByteArray encoded;
@@ -1918,7 +1918,7 @@ void GraphicsSceneFileLoaderTests::binarySampleArraysRejectUnalignedBorrow()
 
 void GraphicsSceneFileLoaderTests::binaryImageResolverRetainsExternalTypedStorage()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto pixels = std::make_shared<QByteArray>(sampleBytes<float>({3.25F, -7.5F}));
     GraphicsImage image;
     image.pixels = builder.borrow<std::uint8_t>(
@@ -1949,7 +1949,7 @@ void GraphicsSceneFileLoaderTests::binaryImageResolverRetainsExternalTypedStorag
 
 void GraphicsSceneFileLoaderTests::binarySampleResolverRetainsExternalTypedStorage()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto samples = std::make_shared<std::vector<float>>(std::vector<float>{3.25F, -7.5F, 1.0F, 2.0F});
     RangeFrame range;
     range.width = 2; range.height = 2;
@@ -1991,7 +1991,7 @@ void GraphicsSceneFileLoaderTests::binarySampleResolverRetainsExternalTypedStora
 
 void GraphicsSceneFileLoaderTests::binaryDeviceRejectsTruncationAndInvalidModes()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange());
     const GraphicsFrame frame = std::move(builder).publish().value();
     QByteArray bytes;
@@ -2021,7 +2021,7 @@ void GraphicsSceneFileLoaderTests::gfdPointCloudBeyondScalarLimitWritesAndRoundT
     constexpr std::size_t xyzCount = pointCount * 3U;
     GraphicsFrame frame;
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         PointCloudData cloud;
         auto region = builder.reserve<float>(xyzCount).value();
         float next = 0.0F;
@@ -2066,7 +2066,7 @@ void GraphicsSceneFileLoaderTests::gfdSurfaceArraysBeyondScalarLimitWrite()
 
     // Triangle indices past the scalar count, referencing three vertices.
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
         auto region = builder.reserve<std::uint32_t>(pointCount * 3U).value();
@@ -2090,7 +2090,7 @@ void GraphicsSceneFileLoaderTests::gfdSurfaceArraysBeyondScalarLimitWrite()
     // Vertices past a third of the scalar count: xyz, rgb, scalars and a
     // scalar field all stream through the discarding device.
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.xyz = filledSpan<float>(builder, pointCount * 3U, 3.0F);
         mesh.triangles = makeSpan<std::uint32_t>({0U, 1U, 2U});
@@ -2112,7 +2112,7 @@ void GraphicsSceneFileLoaderTests::gfdRangeRgbBeyondScalarLimitWrites()
 {
     // 4100 x 4100 grid samples: rgb holds 50,430,000 bytes, three per sample.
     constexpr std::size_t sampleCount = 4100U * 4100U;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = 4100;
     range.height = 4100;
@@ -2169,7 +2169,7 @@ void GraphicsSceneFileLoaderTests::gfdHasNoFixedArraySizeLimit()
     std::vector<std::size_t> expectedBytes;
     std::vector<qint64> positions;
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         if (kind == QLatin1String("range"))
         {
             RangeFrame range;
@@ -2229,7 +2229,7 @@ void GraphicsSceneFileLoaderTests::gfdHasNoFixedItemCountLimit()
     constexpr int sourceCount = 1100;
     constexpr int fieldCount = 100;
     const std::string longName(3U * 1024U * 1024U, 'n');
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     PointCloudData cloud = makePointCloud();
     for (int index = 0; index < fieldCount; ++index)
         cloud.scalarFields.push_back({"field " + std::to_string(index),
@@ -2241,7 +2241,7 @@ void GraphicsSceneFileLoaderTests::gfdHasNoFixedItemCountLimit()
                                      makeSpan<float>({float(index), 1.0F, 2.0F}), {}});
     builder.addSurface("surface", std::move(mesh));
     const auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
-    GraphicsFrameBuilder smallBuilder;
+    GraphicsFrameAssembler smallBuilder;
     smallBuilder.addPointCloud("cloud", makePointCloud());
     const auto smallRoot = std::make_shared<const GraphicsFrame>(std::move(smallBuilder).publish().value());
 
@@ -2289,7 +2289,7 @@ void GraphicsSceneFileLoaderTests::gfdLargeFramesKeepTheirValues()
     QFETCH(const QString, kind);
     // The period is no divisor of a transfer length, so a misplaced part changes the values.
     constexpr std::uint32_t period = 16777213U;
-    const auto numbered = [](GraphicsFrameBuilder& builder, const std::size_t count) {
+    const auto numbered = [](GraphicsFrameAssembler& builder, const std::size_t count) {
         auto region = builder.reserve<float>(count).value();
         std::uint32_t next = 0U;
         for (float& sample : region)
@@ -2301,7 +2301,7 @@ void GraphicsSceneFileLoaderTests::gfdLargeFramesKeepTheirValues()
     };
     GraphicsFrame frame;
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         if (kind == QLatin1String("range"))
         {
             RangeFrame range;
@@ -2360,7 +2360,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     if (hasComponent(componentMask, 1))
     {
         builder.addImage("image", graphicsImageFromQImage(builder, makeImage()).value(), "Image");
@@ -2424,7 +2424,7 @@ void GraphicsSceneFileLoaderTests::roundTripsNativeMono16Image()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto region = builder.reserve<std::uint8_t>(8U, alignof(std::uint16_t)).value();
     auto* samples = reinterpret_cast<std::uint16_t*>(region.data());
     samples[0] = 16U;
@@ -2464,7 +2464,7 @@ void GraphicsSceneFileLoaderTests::keepsRangeWithoutDerivedGeometry()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange(), "Range");
     const GraphicsFrame frame = std::move(builder).publish().value();
 
@@ -2486,7 +2486,7 @@ void GraphicsSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities()
     // Two sources that share every resource ID and differ in pixels and metadata.
     const auto makeRoot = [](const int value, const char* frameId, const std::uint64_t frameIndex)
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(QColor(value, 0, 0));
         builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image");
@@ -2643,7 +2643,7 @@ void GraphicsSceneFileLoaderTests::gfdCoordinateUnitsRoundTripThroughFileAndBorr
     for (const GraphicsLengthUnit unit : {GraphicsLengthUnit::Millimeter, GraphicsLengthUnit::Micrometer,
                                           GraphicsLengthUnit::Nanometer, GraphicsLengthUnit::Unspecified})
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         PointCloudData cloud = makePointCloud();
         cloud.coordinateUnit = unit;
         SurfaceMeshData mesh = makeSurface();
@@ -2680,7 +2680,7 @@ void GraphicsSceneFileLoaderTests::gfdInvalidCoordinateUnitByteIsRefused()
 {
     const auto encodeWithUnit = [](const GraphicsLengthUnit unit, const bool surface)
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         if (surface)
         {
             SurfaceMeshData mesh = makeSurface();
@@ -2744,7 +2744,7 @@ void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects_data()
 void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects()
 {
     QFETCH(const QString, field);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range = makeRange();
     if (field == QLatin1String("range unit")) range.lengthUnit = static_cast<GraphicsLengthUnit>(200);
     if (field == QLatin1String("range xy mode"))
@@ -2919,7 +2919,7 @@ void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescript
     QVERIFY(directory.isValid());
 
     const auto makeRoot = [](const int pixel, const char* frameId, const std::uint64_t frameIndex, const char* sourceName) {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(QColor(pixel, 0, 0));
         builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image");
@@ -3028,7 +3028,7 @@ void GraphicsSceneFileLoaderTests::rangeExportsKeepNanometresFarFromTheOrigin()
             QVERIFY2(std::abs(actual[axis] - expected[axis]) < 1.e-12,
                      qPrintable(QStringLiteral("point %1 axis %2 off by %3 mm").arg(point).arg(axis).arg(actual[axis] - expected[axis])));
     };
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", range, "Range");
     const GraphicsFrame frame = std::move(builder).publish().value();
     QTemporaryDir directory;
@@ -3087,7 +3087,7 @@ void GraphicsSceneFileLoaderTests::rangeExportsKeepNanometresFarFromTheOrigin()
     // The origin 100.000001 mm is not a Float32 value either.
     range.xOffset = 100.000001;
     range.validMask = {};
-    GraphicsFrameBuilder shifted;
+    GraphicsFrameAssembler shifted;
     shifted.addRange("range", range, "Range");
     const auto vti = GraphicsSceneFileIO::saveVti(std::move(shifted).publish().value(), directory.filePath(QStringLiteral("far.vti")));
     QVERIFY2(vti.success, qPrintable(vti.error));
@@ -3105,7 +3105,7 @@ void GraphicsSceneFileLoaderTests::meshSavedAsPointsKeepsItsUnit()
     {
         auto mesh = makeSurface();
         mesh.coordinateUnit = unit;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addSurface("surface", std::move(mesh), "Surface");
         const auto saved = GraphicsSceneFileIO::saveVtp(std::move(builder).publish().value(),
             directory.filePath(QStringLiteral("mesh.vtp")), GraphicsDisplayMode::PointCloud3D);
@@ -3121,7 +3121,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
 
-    GraphicsFrameBuilder rangeBuilder;
+    GraphicsFrameAssembler rangeBuilder;
     rangeBuilder.addRange("range", makeRange(), "Range");
     const GraphicsFrame rangeFrame = std::move(rangeBuilder).publish().value();
     const auto vti = GraphicsSceneFileIO::saveVti(
@@ -3140,7 +3140,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedVts.succeeded());
     QVERIFY(loadedVts.frame.hasRangeFrame());
 
-    GraphicsFrameBuilder pointBuilder;
+    GraphicsFrameAssembler pointBuilder;
     pointBuilder.addPointCloud("point-cloud", makePointCloud(), "Point Cloud");
     const GraphicsFrame pointFrame = std::move(pointBuilder).publish().value();
     const auto vtpPoint = GraphicsSceneFileIO::saveVtp(
@@ -3163,7 +3163,7 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedPlyPoint.frame.hasPointCloud());
     QVERIFY(sameSpan(loadedPlyPoint.frame.pointClouds().front().payload.xyz, pointFrame.pointClouds().front().payload.xyz));
 
-    GraphicsFrameBuilder surfaceBuilder;
+    GraphicsFrameAssembler surfaceBuilder;
     surfaceBuilder.addSurface("surface", makeSurface(), "Surface");
     const GraphicsFrame surfaceFrame = std::move(surfaceBuilder).publish().value();
     const auto vtpSurface = GraphicsSceneFileIO::saveVtp(
@@ -3200,7 +3200,7 @@ void GraphicsSceneFileLoaderTests::plyAndVtpExportSameDisplayGeometry()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
 
-    GraphicsFrameBuilder frameBuilder;
+    GraphicsFrameAssembler frameBuilder;
     frameBuilder.addPointCloud("point-cloud", makePointCloud(), "Point Cloud");
     frameBuilder.addSurface("surface", makeSurface(), "Surface");
     const GraphicsFrame frame = std::move(frameBuilder).publish().value();
@@ -3260,12 +3260,12 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
     QFETCH(bool, sparse);
     RangeFrame range = makeRange();
     if (sparse) range.validMask = makeSpan<std::uint8_t>({1U, 0U, 0U, 0U});
-    GraphicsFrameBuilder rangeGeomBuilder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler rangeGeomBuilder(GraphicsFrameContext::local());
     const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, range);
     QCOMPARE(mesh.hasValue(), !sparse);
     const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, range).value();
     QVERIFY(points.isValid());
-    GraphicsFrameBuilder frameBuilder;
+    GraphicsFrameAssembler frameBuilder;
     frameBuilder.addRange("range", range, "Range");
     const GraphicsFrame frame = std::move(frameBuilder).publish().value();
     const auto displayMode = mode < 0 ? std::optional<GraphicsDisplayMode>{}
@@ -3305,12 +3305,12 @@ void GraphicsSceneFileLoaderTests::vtpRangeExportFallsBackToPoints()
     range.confidence = makeSpan<float>({0.1F, 0.2F, 0.3F, 0.4F});
     range.intensityValidMask = makeSpan<std::uint8_t>({1U, 1U, 1U, 0U});
     if (sparse) range.validMask = makeSpan<std::uint8_t>({1U, 0U, 0U, 1U});
-    GraphicsFrameBuilder rangeGeomBuilder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler rangeGeomBuilder(GraphicsFrameContext::local());
     const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, range);
     QCOMPARE(mesh.hasValue(), !sparse);
     const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, range).value();
     QVERIFY(points.isValid());
-    GraphicsFrameBuilder frameBuilder;
+    GraphicsFrameAssembler frameBuilder;
     frameBuilder.addRange("range", range, "Range");
     const GraphicsFrame frame = std::move(frameBuilder).publish().value();
     const auto displayMode = mode < 0 ? std::optional<GraphicsDisplayMode>{}
@@ -3356,7 +3356,7 @@ void GraphicsSceneFileLoaderTests::geometryExportsRejectRangeWithoutFinitePoints
     QVERIFY(directory.isValid());
     RangeFrame range = makeRange();
     range.validMask = makeSpan<std::uint8_t>({0U, 0U, 0U, 0U});
-    GraphicsFrameBuilder frameBuilder;
+    GraphicsFrameAssembler frameBuilder;
     frameBuilder.addRange("range", range, "Range");
     const GraphicsFrame frame = std::move(frameBuilder).publish().value();
     const auto saved = GraphicsSceneFileIO::savePly(
@@ -3559,7 +3559,7 @@ void GraphicsSceneFileLoaderTests::bayerFullFrameFastPathMatchesReferencePixels(
                     static_cast<std::uint8_t>((x * 17 + y * 31 + seed) & 0xFF);
             }
         }
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage image;
         image.pixels = builder.borrow<std::uint8_t>(bytes, bytes->data(), bytes->size(), GraphicsBorrow::Immutable).value();
         image.width = width;
@@ -3787,7 +3787,7 @@ void GraphicsSceneFileLoaderTests::packedMonoFullFrameConversionMatchesReference
             state = state * 1664525U + 1013904223U;
             byte = static_cast<std::uint8_t>(state >> 16);
         }
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage image;
         image.pixels = builder.borrow<std::uint8_t>(
             bytes, bytes->data(), bytes->size(), GraphicsBorrow::Immutable).value();
@@ -4119,7 +4119,7 @@ private:
                                              std::size_t alignment) noexcept
         {
             if (alignment < alignof(TestManagedAllocation)) alignment = alignof(TestManagedAllocation);
-            const std::size_t header = graphics_allocation_detail::roundUp(sizeof(TestManagedAllocation), alignment);
+            const std::size_t header = graphics_frame_detail::roundUp(sizeof(TestManagedAllocation), alignment);
             if (bytes > (std::numeric_limits<std::size_t>::max)() - header) return nullptr;
             void* raw = ::operator new(header + bytes, std::align_val_t(alignment), std::nothrow);
             if (!raw) return nullptr;
@@ -4257,7 +4257,7 @@ void GraphicsSceneFileLoaderTests::managedContextLoadsAllSupportedFormatsAndRele
 
     const QString gfdPath = directory.filePath(QStringLiteral("scene.gfd"));
     {
-        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler localBuilder(GraphicsFrameContext::local());
         localBuilder.addImage("image", graphicsImageFromQImage(localBuilder, pngImg).value(), "Image")
             .addRange("range", makeRange(), "Range")
             .addPointCloud("cloud", makePointCloud(), "Cloud")
@@ -4271,7 +4271,7 @@ void GraphicsSceneFileLoaderTests::managedContextLoadsAllSupportedFormatsAndRele
     const QString vtsPath = directory.filePath(QStringLiteral("range.vts"));
     const QString vtpPath = directory.filePath(QStringLiteral("surface.vtp"));
     {
-        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler localBuilder(GraphicsFrameContext::local());
         localBuilder.addRange("range", makeRange(), "Range")
             .addSurface("surface", makeSurface(), "Surface");
         const GraphicsFrame f = std::move(localBuilder).publish().value();
@@ -4388,7 +4388,7 @@ void GraphicsSceneFileLoaderTests::managedContextLoadsAllSupportedFormatsAndRele
 
 void GraphicsSceneFileLoaderTests::managedRecordOwnershipAndAlias()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange(), "Range");
     const auto source = std::move(builder).publish().value();
     auto bytes = std::make_shared<QByteArray>();
@@ -4449,7 +4449,7 @@ void GraphicsSceneFileLoaderTests::gfdVertexChannelsAreBoundedByTheVertexCount_d
 void GraphicsSceneFileLoaderTests::gfdVertexChannelsAreBoundedByTheVertexCount()
 {
     QFETCH(const QString, channel);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     QByteArray samples;
     if (channel == QLatin1String("scalars"))
     {
@@ -4537,7 +4537,7 @@ void GraphicsSceneFileLoaderTests::gfdHugeStoredCountsFailBeforeAllocation()
 {
     QFETCH(const QString, field);
     QFETCH(const quint64, value);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     PointCloudData cloud;
     const std::vector<float> xyz{11.5F, 12.5F, 13.5F, 14.5F, 15.5F, 16.5F};
     cloud.xyz = makeSpan<float>(xyz);
@@ -4610,7 +4610,7 @@ void GraphicsSceneFileLoaderTests::admissionFailuresPropagateTypedErrorsWithoutU
 
     const QString gfdPath = directory.filePath(QStringLiteral("scene.gfd"));
     {
-        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler localBuilder(GraphicsFrameContext::local());
         localBuilder.addImage("image", graphicsImageFromQImage(localBuilder, pngImg).value(), "Image");
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(
                     std::move(localBuilder).publish().value(), gfdPath).success);
@@ -4618,7 +4618,7 @@ void GraphicsSceneFileLoaderTests::admissionFailuresPropagateTypedErrorsWithoutU
 
     const QString vtiPath = directory.filePath(QStringLiteral("range.vti"));
     {
-        GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler localBuilder(GraphicsFrameContext::local());
         localBuilder.addRange("range", makeRange(), "Range");
         QVERIFY(GraphicsSceneFileIO::saveVti(
                     std::move(localBuilder).publish().value(), vtiPath).success);
@@ -4729,7 +4729,7 @@ void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissi
     {
         auto allocator = std::make_shared<ManagedTestAllocator>(48U);
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         const auto ok = VtkPolyDataGeometry::pointCloudFrom(builder, polyWithoutOptional);
         QVERIFY(ok.hasValue());
         QVERIFY(ok.value().rgb.empty());
@@ -4748,7 +4748,7 @@ void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissi
     {
         auto allocator = std::make_shared<ManagedTestAllocator>(48U);
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         const auto refused = VtkPolyDataGeometry::pointCloudFrom(builder, polyWithRgb);
         QVERIFY(!refused.hasValue());
         QCOMPARE(refused.error(), GraphicsFrameError::Capacity);
@@ -4807,7 +4807,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
 
     // 1. RangeFrameGeometryBuilder::buildPointCloud & buildSurfaceMesh
     {
-        GraphicsFrameBuilder rangeBuilder(managed);
+        GraphicsFrameAssembler rangeBuilder(managed);
         const std::array<float, 4> zData{1.0F, 2.0F, 3.0F, 4.0F};
         auto zRes = rangeBuilder.copy<float>(zData.data(), zData.size());
         QVERIFY(zRes.hasValue());
@@ -4829,7 +4829,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
         const RangeFrame& srcRange = sourceFrame.ranges().front().payload;
 
         {
-            GraphicsFrameBuilder outBuilder(managed);
+            GraphicsFrameAssembler outBuilder(managed);
             auto cloud = RangeFrameGeometryBuilder::buildPointCloud(outBuilder, srcRange);
             QVERIFY(cloud.hasValue());
             auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(outBuilder, srcRange);
@@ -4846,7 +4846,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
         counting->allocateCalls = 0;
         counting->admitExternalCalls = 0;
         {
-            GraphicsFrameBuilder countBuilder(countingCtx);
+            GraphicsFrameAssembler countBuilder(countingCtx);
             QVERIFY(RangeFrameGeometryBuilder::buildPointCloud(countBuilder, srcRange).hasValue());
             QVERIFY(RangeFrameGeometryBuilder::buildSurfaceMesh(countBuilder, srcRange).hasValue());
             QCOMPARE(counting->admitExternalCalls, std::size_t(0));
@@ -4857,7 +4857,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
 
     // 2. GeometryRangeBuilder::restoreGrid writes directly into builder (0 admitExternal)
     {
-        GraphicsFrameBuilder geomBuilder(managed);
+        GraphicsFrameAssembler geomBuilder(managed);
         const std::array<float, 12> gridXyz{0.0F, 0.0F, 1.0F,
                                             1.0F, 0.0F, 2.0F,
                                             0.0F, 1.0F, 3.0F,
@@ -4873,7 +4873,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
         const GraphicsFrame geomFrame = std::move(geomBuilder).publish().value();
 
         {
-            GraphicsFrameBuilder outBuilder(managed);
+            GraphicsFrameAssembler outBuilder(managed);
             auto rCloud = GeometryRangeBuilder::restoreGrid(outBuilder, geomFrame.pointClouds().front().payload);
             QVERIFY(rCloud.hasValue());
             auto rMesh = GeometryRangeBuilder::restoreGrid(outBuilder, geomFrame.surfaces().front().payload);
@@ -4888,7 +4888,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
         counting->allocateCalls = 0;
         counting->admitExternalCalls = 0;
         {
-            GraphicsFrameBuilder countBuilder(countingCtx);
+            GraphicsFrameAssembler countBuilder(countingCtx);
             QVERIFY(GeometryRangeBuilder::restoreGrid(countBuilder, geomFrame.pointClouds().front().payload).hasValue());
             QCOMPARE(counting->admitExternalCalls, std::size_t(0));
             QCOMPARE(counting->allocateCalls, std::size_t(1));
@@ -4910,7 +4910,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
 
 void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAllocationWithoutFallback()
 {
-    GraphicsFrameBuilder localBuilder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler localBuilder(GraphicsFrameContext::local());
     const std::array<float, 4> zData{1.0F, 2.0F, 3.0F, 4.0F};
     RangeFrame range;
     range.width = 2;
@@ -4934,7 +4934,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
     {
         auto tight = std::make_shared<ManagedTestAllocator>(8U);
         GraphicsFrameContext tightCtx(tight);
-        GraphicsFrameBuilder builder(tightCtx);
+        GraphicsFrameAssembler builder(tightCtx);
 
         std::vector<std::size_t> starts{99U};
         const auto pcRes = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &starts);
@@ -4966,7 +4966,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
     // 2. Disconnected context refusal
     {
         GraphicsFrameContext disconnected(nullptr);
-        GraphicsFrameBuilder builder(disconnected);
+        GraphicsFrameAssembler builder(disconnected);
         QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, range).error(), GraphicsFrameError::Disconnected);
         QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range).error(), GraphicsFrameError::Disconnected);
         QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, cloud).error(), GraphicsFrameError::Disconnected);
@@ -4986,7 +4986,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
         auto failing = std::make_shared<CountingAllocator>();
         failing->failWith = GraphicsFrameError::Allocation;
         GraphicsFrameContext failingCtx(failing);
-        GraphicsFrameBuilder builder(failingCtx);
+        GraphicsFrameAssembler builder(failingCtx);
         QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, range).error(), GraphicsFrameError::Allocation);
         QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range).error(), GraphicsFrameError::Allocation);
         QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, cloud).error(), GraphicsFrameError::Allocation);
@@ -5115,7 +5115,7 @@ void GraphicsSceneFileLoaderTests::validPlyKeepsPrecisionPropertiesPolygonsAndUn
     QCOMPARE(mesh.xyz[3], 1000.0F);
     QVERIFY(loaded.frame.hasRangeFrame());
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     PointCloudData cloud = makePointCloud();
     cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
     builder.addPointCloud("cloud", std::move(cloud), "Cloud");
@@ -5383,7 +5383,7 @@ void GraphicsSceneFileLoaderTests::damagedGfdTrailingDataAndCalibrationAreReject
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange(), "Range");
     const GraphicsFrame frame = std::move(builder).publish().value();
     const QString trailingPath = directory.filePath(QStringLiteral("trailing.gfd"));
@@ -5493,7 +5493,7 @@ void GraphicsSceneFileLoaderTests::rangeCalibrationModesRoundTrip()
             range.yScale = 0.0;
             range.zScale = 0.0;
         }
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addRange("range", std::move(range), "Range");
         const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
             std::move(builder).publish().value(),
@@ -5522,7 +5522,7 @@ void GraphicsSceneFileLoaderTests::rangeCalibrationModesRoundTrip()
 
 void GraphicsSceneFileLoaderTests::gfdDeviceReadAllowsTrailingData()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addRange("range", makeRange(), "Range");
     const GraphicsFrame frame = std::move(builder).publish().value();
     QByteArray encoded;

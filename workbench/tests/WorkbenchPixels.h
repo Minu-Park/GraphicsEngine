@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../WorkbenchAdapter.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -141,7 +141,7 @@ inline bool matchesSurfaceReadout(RhiViewerWidget& view, QString& text, const Gr
         || other.metadata().frameIndex != (next ? 0U : 4U))
         return false;
     {
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range);
         const auto triangles = mesh ? mesh.value().triangles.size() / 3U : 0U;
         const auto points = mesh ? mesh.value().xyz.size() / 3U : 0U;

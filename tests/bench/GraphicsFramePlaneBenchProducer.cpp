@@ -1,6 +1,6 @@
 #include "BenchAllocation.h"
 #include "BenchProcess.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include <QCoreApplication>
 #include <chrono>
@@ -73,7 +73,7 @@ int main(int argc, char** argv)
             startNs = std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count();
             initialStats = session.stats(); processStart = benchProcessSample(); copies = {}; BenchAlloc::count = 0; BenchAlloc::enabled = true; if (traceAllocations) BenchAlloc::beginTrace(); startedWindow = true;
         }
-        GraphicsFrameBuilder builder(*session.context());
+        GraphicsFrameAssembler builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(bytes, 64);
         if (!region && fps == 0) {
             const auto waitStart = Clock::now();

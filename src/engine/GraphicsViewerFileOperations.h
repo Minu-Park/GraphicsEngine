@@ -15,7 +15,7 @@
  * Dialogs and callbacks can destroy the owner, and with it this object.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsViewerTypes.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
 

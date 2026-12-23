@@ -3,7 +3,8 @@
 #undef NDEBUG
 #endif
 
-// The creation API must be complete behind this one header.
+// The creation API must be complete behind this one header. Only the host side of these
+// tests, which supplies memory and inspects it, uses names of graphics_frame_detail.
 #include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
@@ -38,6 +39,7 @@ void operator delete(void* const memory, std::size_t) noexcept { std::free(memor
 void operator delete[](void* const memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
+using namespace graphics_frame_detail;
 using Format = GraphicsImagePixelFormat;
 using Error = GraphicsFrameError;
 
@@ -418,8 +420,8 @@ void manyResourcesFit()
     for (int index = 0; index < 20; ++index) builder.addRange(std::to_string(index), 1, 1)->zOffset = index;
     const auto last = builder.addRange("last", 1, 1);
     last.z()[0] = 3.0F;
-    for (GraphicsRangeResource& range : builder.content().ranges) assert(range.payload.zValues.size() == 1U);
     const GraphicsFrame frame = published(builder);
+    for (const GraphicsRangeResource& range : frame.ranges()) assert(range.payload.zValues.size() == 1U);
     assert(frame.ranges().size() == 21U && frame.ranges()[19].payload.zOffset == 19.0);
     assert(frame.ranges()[20].payload.zValues[0] == 3.0F);
 }

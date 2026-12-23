@@ -4,7 +4,7 @@
 
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuUnpack.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <cassert>
@@ -57,7 +57,7 @@ void putCode(std::uint8_t* row, int start, int bits, unsigned value)
 
 GraphicsImage sourceImage(const Layout& format, Alignment alignment, bool words, int stride)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto result = builder.reserve<std::uint8_t>(3 * stride);
     assert(result);
     auto bytes = std::move(result).value();

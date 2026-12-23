@@ -1,7 +1,7 @@
 #pragma once
 
 #include "GraphicsSceneFileLoader.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/range/GeometryRangeBuilder.h"
 
@@ -9,10 +9,10 @@ namespace GraphicsSceneFileLoaderDetail
 {
 using GraphicsFileIO::kImportedGeometryGroup;
 
-void setFrameMetadata(GraphicsFrameBuilder& builder, const QString& path);
+void setFrameMetadata(GraphicsFrameAssembler& builder, const QString& path);
 
 GraphicsFrameFileLoadResult finishPointCloudLoad(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const QString& path,
     PointCloudData cloud);
 
@@ -27,7 +27,7 @@ GraphicsFrameFileLoadResult unaddressableDepthRaster();
 GraphicsFrameFileLoadResult depthPayloadIncomplete(const QString& diagnostic);
 
 bool reserveDepthBuffers(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const std::size_t sampleCount,
     const bool retainRaw,
     GraphicsWriteRegion<float>& zRegion,
@@ -46,7 +46,7 @@ void writeDepthSample(
     std::uint16_t* const rawData) noexcept;
 
 GraphicsFrameFileLoadResult finishDepthRaster(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const QString& filePath,
     const int width,
     const int height,
@@ -59,7 +59,7 @@ GraphicsFrameFileLoadResult finishDepthRaster(
 
 template <typename Geometry>
 GraphicsFrameError tryAddOrganizedRange(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const Geometry& geometry)
 {
     auto range = GeometryRangeBuilder::restoreGrid(builder, geometry);

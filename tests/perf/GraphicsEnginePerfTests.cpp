@@ -17,7 +17,7 @@
 #include "engine/GraphicsViewer.h"
 #include "PerfPresentation.h"
 #include "engine/GraphicsFileDialog.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/GraphicsPresentation.h"
@@ -486,7 +486,7 @@ RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t
     frame.yScale = 0.01;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     const bool withConfidence = count <= 4'000'000U;
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto zRes = builder.reserve<float>(count);
     auto iRes = builder.reserve<float>(count);
     auto mRes = builder.reserve<std::uint8_t>(count);
@@ -535,7 +535,7 @@ GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, 
     const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const std::uint8_t bpp = GraphicsImageValidation::packedBitsPerPixel(format);
     const std::size_t alignment = bpp >= 32U ? alignof(std::uint32_t) : (bpp >= 16U ? alignof(std::uint16_t) : 1U);
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto regionRes = builder.reserve<std::uint8_t>(size, alignment);
     if (!regionRes) return {};
     GraphicsWriteRegion<std::uint8_t> region = std::move(regionRes).value();
@@ -853,7 +853,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameBuilder seedBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
         seedBuilder.addRange("range", frameA, "Range");
         engine.setFrame(std::move(seedBuilder).publish().value());
         engine.setDisplayMode(mode);
@@ -862,7 +862,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         runner.run({workload, name, heavy,
                     [&](const int i)
                     {
-                        GraphicsFrameBuilder nextBuilder(GraphicsFrameContext::local());
+                        GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
                         nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
                         next = std::move(nextBuilder).publish().value();
                     },
@@ -894,23 +894,23 @@ void runPointCloudWorkload(Runner& runner)
     PointCloudData built;
     runner.run({workload, names[0], true, {},
                 [&](const int i) {
-                    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                     built = RangeFrameGeometryBuilder::buildPointCloud(
                         builder, i % 2 == 0 ? frameA : frameB).value();
                 },
                 [&]()
                 {
-                    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                     const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, frameA).value();
                     return fnv1a(cloud.xyz.data(), cloud.xyz.size() * sizeof(float));
                 },
                 QStringLiteral("RangeFrameGeometryBuilder::buildPointCloud")});
     {
-        GraphicsFrameBuilder builderA(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
         std::vector<std::size_t> rowsA;
         const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(
             builderA, frameA, true, &rowsA).value();
-        GraphicsFrameBuilder builderB(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
         std::vector<std::size_t> rowsB;
         const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(
             builderB, frameB, true, &rowsB).value();
@@ -943,7 +943,7 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameBuilder seedBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
         seedBuilder.addRange("range", frameA, "Range");
         engine.setFrame(std::move(seedBuilder).publish().value());
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
@@ -962,7 +962,7 @@ void runPointCloudWorkload(Runner& runner)
                                             .arg(workload, names[2]).arg(i));
                             return;
                         }
-                        GraphicsFrameBuilder nextBuilder(GraphicsFrameContext::local());
+                        GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
                         nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
                         next = std::move(nextBuilder).publish().value();
                     },
@@ -977,7 +977,7 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameBuilder seedBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
         seedBuilder.addRange("range", frameA, "Range");
         engine.setFrame(std::move(seedBuilder).publish().value());
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
@@ -987,7 +987,7 @@ void runPointCloudWorkload(Runner& runner)
         runner.run({workload, names[3], true,
                     [&](const int i)
                     {
-                        GraphicsFrameBuilder nextBuilder(GraphicsFrameContext::local());
+                        GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
                         nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
                         next = std::move(nextBuilder).publish().value();
                     },
@@ -1460,7 +1460,7 @@ void runSaveWorkload(Runner& runner)
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
         GraphicsViewer engine(GraphicsFrameContext::local());
         {
-            GraphicsFrameBuilder frameBuilder(GraphicsFrameContext::local());
+            GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
             if (rangeSource)
             {
                 frameBuilder.addRange("range", std::move(range), "Range");
@@ -1534,7 +1534,7 @@ void runSaveWorkload(Runner& runner)
                 std::uint64_t liveSequence = 1;
                 while (!liveStop.load(std::memory_order_acquire))
                 {
-                    GraphicsFrameBuilder liveBuilder(GraphicsFrameContext::local());
+                    GraphicsFrameAssembler liveBuilder(GraphicsFrameContext::local());
                     liveBuilder.addImage("live", liveImage);
                     ++liveSequence;
                     const GraphicsSubmitResult result =
@@ -1796,7 +1796,7 @@ void runConcurrentWorkload(Runner& runner)
     {
         while (!stop.load())
         {
-            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range).value();
             (void)cloud;
             cloudBuilds.fetch_add(1);
@@ -1842,7 +1842,7 @@ void runSourceCacheWorkload(Runner& runner)
         engine.resize(1280, 800);
         engine.show();
         if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
-        GraphicsFrameBuilder frameBuilder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
         frameBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, 1920, 1080, 7U), "Image");
         if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(1920, 1080, 11U, 0.0), "Range");
         const GraphicsFrame frame = std::move(frameBuilder).publish().value();
@@ -1879,7 +1879,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     const QString stage = QStringLiteral("image-range-surface-cloud-replace-clear");
     if (!runner.selected(workload, stage)) return;
 
-    GraphicsFrameBuilder fixtureBuilder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler fixtureBuilder(GraphicsFrameContext::local());
     fixtureBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, width, height, 17U), "Image");
     fixtureBuilder.addRange("range", makeRangeFrame(width, height, 11U, 0.0), "Range");
     auto fixturePublished = std::move(fixtureBuilder).publish();
@@ -1972,7 +1972,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
         geometry[surface ? 0 : 2] = widget->stagedInspectionRevision();
         geometry[surface ? 1 : 3] = widget->hasTriangles() ? 1U : 0U;
     }
-    GraphicsFrameBuilder replacementBuilder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler replacementBuilder(GraphicsFrameContext::local());
     replacementBuilder.addRange("range", makeRangeFrame(32, 24, 13U, 0.4), "Range");
     engine.setFrame(std::move(replacementBuilder).publish().value());
     if (!checkpoint(QStringLiteral("replacement"), 32U * 24U * (sizeof(float) * 3U + 1U), true)) return;
@@ -2056,7 +2056,7 @@ void runIngressWorkload(Runner& runner)
             for (int source = 0; source < 3; ++source)
             {
                 ++sequence;
-                GraphicsFrameBuilder frameBuilder(GraphicsFrameContext::local());
+                GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
                 frameBuilder.addImage("image", images[sequence % 2], "Image");
                 GraphicsSubmitOptions submit;
                 submit.source = bindings[source];

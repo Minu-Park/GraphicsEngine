@@ -1,6 +1,6 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "backend/GraphicsEngine.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImagePreview.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
@@ -64,7 +64,7 @@ GraphicsSaveSnapshot frameSnapshot(const GraphicsFrame& frame, const std::string
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     return builder.adopt(std::move(values)).value();
 }
 
@@ -241,7 +241,7 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
     QFETCH(QString, extension);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = range.height = 2;
     range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
@@ -294,7 +294,7 @@ void GraphicsSaveFormatPlanTests::gfdSaveWritesEverySourceOfTheScene()
     // Two sources with equal resource IDs and different samples.
     const auto makeRoot = [](const std::vector<float>& values, const char* frameId)
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         RangeFrame range;
         range.width = range.height = 2;
         range.zValues = makeSpan<float>(values);
@@ -343,7 +343,7 @@ void GraphicsSaveFormatPlanTests::gfdSaveWritesEverySourceOfTheScene()
 
 void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
 {
-    GraphicsFrameBuilder baseBuilder;
+    GraphicsFrameAssembler baseBuilder;
     RangeFrame first;
     first.width = first.height = 2;
     first.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
@@ -409,7 +409,7 @@ void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile()
     QCOMPARE(existing.write("original"), qint64(8));
     existing.close();
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = range.height = 2;
     range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
@@ -549,7 +549,7 @@ void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAc
         QVERIFY(producerRes.hasValue());
         GraphicsProducer producer = std::move(producerRes).value();
 
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         RangeFrame range;
         range.width = 2;
         range.height = 2;
@@ -629,7 +629,7 @@ void GraphicsSaveFormatPlanTests::saveScratchCopyCountsPerFormat()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = 2;
     range.height = 2;
@@ -731,7 +731,7 @@ void GraphicsSaveFormatPlanTests::saveScratchCopyCountsPerFormat()
     QCOMPARE(pngTotals.geometryPreview.calls, std::uint64_t(0));
 
     resetGraphicsSaveScratchTotals();
-    GraphicsFrameBuilder cloudBuilder;
+    GraphicsFrameAssembler cloudBuilder;
     PointCloudData cloud;
     cloud.xyz = cloudBuilder.adopt(std::vector<float>{0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 1.F, 1.F, 1.F}).value();
     GraphicsGeometryPreviewOptions options;

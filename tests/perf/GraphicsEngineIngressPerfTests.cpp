@@ -2,7 +2,7 @@
  * @brief Private continuous native ingress measurement; no product policy changes.
  */
 #include "engine/GraphicsViewer.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QElapsedTimer>
@@ -43,7 +43,7 @@ QJsonObject distribution(std::vector<double> values)
 GraphicsFrame imageFrame(int width, int height)
 {
     const std::size_t count = std::size_t(width) * height;
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto region = builder.reserve<std::uint8_t>(count);
     if (!region) return {};
     std::memset(region.value().data(), 85, count);

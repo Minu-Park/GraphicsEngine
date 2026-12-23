@@ -3,7 +3,7 @@
 #include "backend/GraphicsOpenAddressedTable.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QtTest>
 
@@ -301,7 +301,7 @@ void GraphicsEngineSharedBrokerTests::noRegrantWhileLocalFrameOrRemoteReaderOuts
     {
         auto localView = broker.createLocalReaderView(grant1.allocationId, 1U).value();
         auto imported = GraphicsSharedAllocation::importReadOnlyBytes(localView, 0U, 256U, 64U).value();
-        GraphicsFrameBuilder fb;
+        GraphicsFrameAssembler fb;
         fb.addImage("local-ro", makeMonoImageFromSpan(imported, 256, 1));
         localReaderFrame = std::move(fb).publish().value();
         QVERIFY(localReaderFrame.isValid());
@@ -512,7 +512,7 @@ void GraphicsEngineSharedBrokerTests::uncertainDisconnectQuarantineAndDeadEpochP
     {
         auto localViewB = broker.createLocalReaderView(grantB.allocationId, 1U).value();
         auto importedB = GraphicsSharedAllocation::importReadOnlyBytes(localViewB, 0U, 256U, 64U).value();
-        GraphicsFrameBuilder fb;
+        GraphicsFrameAssembler fb;
         fb.addImage("b", makeMonoImageFromSpan(importedB, 256, 1));
         localFrameB = std::move(fb).publish().value();
     }
@@ -647,7 +647,7 @@ void GraphicsEngineSharedBrokerTests::quarantinedBackingOutlivesLocalFrameDropUn
     {
         auto localView = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
         auto imported = GraphicsSharedAllocation::importReadOnlyBytes(localView, 0U, 256U, 64U).value();
-        GraphicsFrameBuilder fb;
+        GraphicsFrameAssembler fb;
         fb.addImage("local", makeMonoImageFromSpan(imported, 256, 1));
         localFrame = std::move(fb).publish().value();
     }
@@ -683,7 +683,7 @@ void GraphicsEngineSharedBrokerTests::reservationDroppedBeforePublishReturnsItsC
 
     for (int round = 0; round < 3; ++round)
     {
-        GraphicsFrameBuilder abandoned(wallet.context());
+        GraphicsFrameAssembler abandoned(wallet.context());
         auto region = abandoned.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(region.hasValue());
         // Dropped without publication.
@@ -692,7 +692,7 @@ void GraphicsEngineSharedBrokerTests::reservationDroppedBeforePublishReturnsItsC
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{1U});
 
     // The next reservation reuses the same credit instead of returning Capacity.
-    GraphicsFrameBuilder builder(wallet.context());
+    GraphicsFrameAssembler builder(wallet.context());
     auto region = builder.reserve<std::uint8_t>(256U, 64U);
     QVERIFY(region.hasValue());
     std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x5AU});
@@ -789,7 +789,7 @@ void GraphicsEngineSharedBrokerTests::submittedLeasesCoverEveryReservedCreditOfO
             granted.push_back(grant.value().allocationId);
         }
 
-        GraphicsFrameBuilder builder(wallet.context());
+        GraphicsFrameAssembler builder(wallet.context());
         for (std::size_t index = 0U; index < kCredits; ++index)
         {
             auto region = builder.reserve<std::uint8_t>(256U, 64U);
@@ -846,7 +846,7 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
 
     // Cold start: reserve() has no free credits -> Capacity immediately (no wait, no copy fallback).
     {
-        GraphicsFrameBuilder builder(wallet.context());
+        GraphicsFrameAssembler builder(wallet.context());
         auto r = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(!r);
         QCOMPARE(r.error(), GraphicsFrameError::NoReadyCredit);
@@ -866,7 +866,7 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
     GraphicsFrame frame1;
     GraphicsSubmittedLease sub1;
     {
-        GraphicsFrameBuilder b1(wallet.context());
+        GraphicsFrameAssembler b1(wallet.context());
         auto reg1 = b1.reserve<std::uint8_t>(256U, 64U).value();
         std::fill(reg1.begin(), reg1.end(), std::uint8_t{11U});
         b1.addImage("f1", makeMonoImageFromSpan(b1.seal(std::move(reg1)), 256, 1));
@@ -879,7 +879,7 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
     GraphicsFrame frame2;
     GraphicsSubmittedLease sub2;
     {
-        GraphicsFrameBuilder b2(wallet.context());
+        GraphicsFrameAssembler b2(wallet.context());
         auto reg2 = b2.reserve<std::uint8_t>(128U, 64U).value(); // Fits 256-byte class.
         std::fill(reg2.begin(), reg2.end(), std::uint8_t{22U});
         b2.addImage("f2", makeMonoImageFromSpan(b2.seal(std::move(reg2)), 128, 1));
@@ -892,7 +892,7 @@ void GraphicsEngineSharedBrokerTests::creditExhaustionReturnsCapacityWithoutCopy
 
     // 3rd reserve() must return Capacity without copying or hitting the 1024-byte class unless 1024 has credits.
     {
-        GraphicsFrameBuilder b3(wallet.context());
+        GraphicsFrameAssembler b3(wallet.context());
         auto r3 = b3.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(!r3);
         QCOMPARE(r3.error(), GraphicsFrameError::NoReadyCredit);
@@ -994,7 +994,7 @@ void GraphicsEngineSharedBrokerTests::newReaderLeaseOrLocalViewRePinsAfterPriorR
         GraphicsFrame localFrame;
         GraphicsSubmittedLease sub;
         {
-            GraphicsFrameBuilder fb(wallet.context());
+            GraphicsFrameAssembler fb(wallet.context());
             auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
             std::fill(reg.begin(), reg.end(), std::uint8_t{0x42U});
             fb.addImage("f2", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
@@ -1055,7 +1055,7 @@ void GraphicsEngineSharedBrokerTests::newReaderLeaseOrLocalViewRePinsAfterPriorR
         GraphicsFrame localFrame;
         GraphicsSubmittedLease sub;
         {
-            GraphicsFrameBuilder fb(wallet.context());
+            GraphicsFrameAssembler fb(wallet.context());
             auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
             std::fill(reg.begin(), reg.end(), std::uint8_t{0x61U});
             fb.addImage("f2v", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
@@ -1108,7 +1108,7 @@ void GraphicsEngineSharedBrokerTests::concurrentLocalFrameDropVsBrokerLifecycleA
             GraphicsFrame localFrame;
             GraphicsSubmittedLease sub;
             {
-                GraphicsFrameBuilder fb(wallet.context());
+                GraphicsFrameAssembler fb(wallet.context());
                 auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
                 std::fill(reg.begin(), reg.end(), static_cast<std::uint8_t>(iter & 0xFF));
                 fb.addImage("race", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
@@ -1170,7 +1170,7 @@ void GraphicsEngineSharedBrokerTests::concurrentLocalFrameDropVsBrokerLifecycleA
         GraphicsFrame localFrame;
         GraphicsSubmittedLease sub;
         {
-            GraphicsFrameBuilder fb(wallet.context());
+            GraphicsFrameAssembler fb(wallet.context());
             auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
             std::fill(reg.begin(), reg.end(), std::uint8_t{0x3CU});
             fb.addImage("unreg", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
@@ -1300,7 +1300,7 @@ void GraphicsEngineSharedBrokerTests::concurrentAllocateAndReleaseUnderTsan()
         std::thread producerWorker([&] {
             for (int i = 0; i < 40; ++i)
             {
-                GraphicsFrameBuilder fb(wallet.context());
+                GraphicsFrameAssembler fb(wallet.context());
                 auto reg = fb.reserve<std::uint8_t>(256U, 64U);
                 if (!reg)
                 {
@@ -1366,7 +1366,7 @@ void GraphicsEngineSharedBrokerTests::retainedFrameAndReaderViewSurviveBrokerAnd
                 const GraphicsWriterGrant grant = grantIntoWallet(
                     broker, kWriterPeer, 10U, 256U, 64U, wallet).value();
                 {
-                    GraphicsFrameBuilder wb(wallet.context());
+                    GraphicsFrameAssembler wb(wallet.context());
                     auto reg = wb.reserve<std::uint8_t>(256U, 64U).value();
                     std::fill(reg.begin(), reg.end(), std::uint8_t{0x4CU});
                     wb.addImage("w", makeMonoImageFromSpan(wb.seal(std::move(reg)), 256, 1));
@@ -1377,7 +1377,7 @@ void GraphicsEngineSharedBrokerTests::retainedFrameAndReaderViewSurviveBrokerAnd
 
                 auto localRo = broker.createLocalReaderView(grant.allocationId, 1U).value();
                 auto roImported = GraphicsSharedAllocation::importReadOnlyBytes(localRo, 0U, 256U, 64U).value();
-                GraphicsFrameBuilder rb;
+                GraphicsFrameAssembler rb;
                 rb.addImage("r", makeMonoImageFromSpan(roImported, 256, 1));
                 retainedLocalReaderFrame = std::move(rb).publish().value();
 
@@ -1430,7 +1430,7 @@ void GraphicsEngineSharedBrokerTests::retainedFrameAndReaderViewSurviveBrokerAnd
             QVERIFY(broker->publish(g2.leaseId, 1U, kWriterPeer, 20U).hasValue());
             auto localRo = broker->createLocalReaderView(g2.allocationId, 1U).value();
             auto roImported = GraphicsSharedAllocation::importReadOnlyBytes(localRo, 0U, 256U, 64U).value();
-            GraphicsFrameBuilder rb;
+            GraphicsFrameAssembler rb;
             rb.addImage("r2", makeMonoImageFromSpan(roImported, 256, 1));
             retainedReaderFrame = std::move(rb).publish().value();
 
@@ -1547,7 +1547,7 @@ void GraphicsEngineSharedBrokerTests::writerRetentionBlocksRegrantUntilWriterRel
     // The writer keeps its own published frame, which aliases the backing's storage.
     GraphicsFrame writerFrame;
     {
-        GraphicsFrameBuilder fb(wallet.context());
+        GraphicsFrameAssembler fb(wallet.context());
         auto reg = fb.reserve<std::uint8_t>(256U, 64U).value();
         std::fill(reg.begin(), reg.end(), std::uint8_t{0x31U});
         fb.addImage("w", makeMonoImageFromSpan(fb.seal(std::move(reg)), 256, 1));
@@ -2180,7 +2180,7 @@ void GraphicsEngineSharedBrokerTests::quarantinedBackingCountExcludesClearedReti
     {
         auto localView = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
         auto imported = GraphicsSharedAllocation::importReadOnlyBytes(localView, 0U, 256U, 64U).value();
-        GraphicsFrameBuilder fb;
+        GraphicsFrameAssembler fb;
         fb.addImage("q", makeMonoImageFromSpan(imported, 256, 1));
         localFrame = std::move(fb).publish().value();
     }
@@ -2815,7 +2815,7 @@ void GraphicsEngineSharedBrokerTests::localViewIdentityIsRecognizedOnlyByTheBrok
     QCOMPARE(otherBroker.identifyLocalView(*view.get()).error(), GraphicsLeaseError::InvalidInput);
 
     // Plain storage has no identity at all: a Local heap frame is not broker-visible.
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto region = builder.reserve<std::uint8_t>(64U, 64U);
     QVERIFY(region.hasValue());
     const auto sealed = builder.seal(std::move(region).value());
@@ -2866,7 +2866,7 @@ void GraphicsEngineSharedBrokerTests::readerOnlyDeathRestoresShareableStateWhenL
     {
         auto localView = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
         auto imported = GraphicsSharedAllocation::importReadOnlyBytes(localView, 0U, 256U, 64U).value();
-        GraphicsFrameBuilder fb;
+        GraphicsFrameAssembler fb;
         fb.addImage("r", makeMonoImageFromSpan(imported, 256, 1));
         localFrame = std::move(fb).publish().value();
     }
@@ -2943,7 +2943,7 @@ void GraphicsEngineSharedBrokerTests::localReaderViewCarriesEngineDomainAndImpor
 
         auto imported = GraphicsSharedAllocation::importReadOnlyBytes(view, 0U, 256U, 64U);
         QVERIFY(imported.hasValue());
-        GraphicsFrameBuilder fb(host.context());
+        GraphicsFrameAssembler fb(host.context());
         fb.addImage("local-view", makeMonoImageFromSpan(std::move(imported).value(), 256, 1));
         auto publishedRes = std::move(fb).publish();
         QVERIFY(publishedRes.hasValue());

@@ -7,7 +7,7 @@
 #include "WorkbenchFixtures.h"
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <cassert>
@@ -121,7 +121,7 @@ int main()
 
     // One visible physical sample, one much higher masked sample. The former
     // fits at the exact center and the latter must not affect framing or color.
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame near;
     near.width = 2;
     near.height = 1;
@@ -139,7 +139,7 @@ int main()
     assert(std::count_if(singleton.rgb.cbegin(), singleton.rgb.cend(), [](auto sample) { return sample != 12; }) == 27);
 
     // Change encoded calibration without touching samples or their ownership.
-    GraphicsFrameBuilder alteredBuilder;
+    GraphicsFrameAssembler alteredBuilder;
     auto alteredRange = range.ranges()[0].payload;
     const auto unchanged = alteredRange.zValues.data();
     alteredRange.zScale *= 2;
@@ -149,7 +149,7 @@ int main()
     assert(altered.ranges()[0].payload.zValues.data() == unchanged);
     assert(renderRange(altered, "synthetic-range").value().rgb != geometry.rgb);
     // Same backing for the native micrometer cloud and mesh.
-    GraphicsFrameBuilder xyzBuilder;
+    GraphicsFrameAssembler xyzBuilder;
     PointCloudData cloud;
     cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
     cloud.xyz = xyzBuilder.adopt(std::vector<float>{0, 0, 0, 2000, 0, 0, 0, 3000, 1000, 0, 2000, 3000}).value();
@@ -171,7 +171,7 @@ int main()
 
     // Equivalent canonical millimeter values render identically. Changing
     // triangle connectivity with the same vertices changes the edge pixels.
-    GraphicsFrameBuilder mmBuilder;
+    GraphicsFrameAssembler mmBuilder;
     PointCloudData mm = cloud;
     mm.coordinateUnit = GraphicsLengthUnit::Millimeter;
     mm.xyz = mmBuilder.adopt(std::vector<float>{0, 0, 0, 2, 0, 0, 0, 3, 1, 0, 2, 3}).value();
@@ -182,7 +182,7 @@ int main()
     assert(renderCloud(changed, "native-points").value().rgb == clouds.rgb);
     assert(renderMesh(changed, "native-mesh").value().rgb != edges.rgb);
 
-    GraphicsFrameBuilder badBuilder;
+    GraphicsFrameAssembler badBuilder;
     mesh.triangles = badBuilder.adopt(std::vector<std::uint32_t>{0, 1, 4}).value();
     badBuilder.addSurface("invalid-index", mesh);
     assert(!std::move(badBuilder).publish());

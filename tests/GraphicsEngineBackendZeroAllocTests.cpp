@@ -7,7 +7,7 @@
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <array>
@@ -165,7 +165,7 @@ void runHeapZeroAllocTests()
     // Warm the pool with a 1024-byte 64-byte-aligned heap block.
     const GraphicsAllocation* warmedAlloc = nullptr;
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
         std::fill(region.begin(), region.end(), 1U);
         GraphicsImage img;
@@ -203,7 +203,7 @@ void runHeapZeroAllocTests()
         ScopedAllocationCounter counter;
         for (int i = 0; i < 5; ++i)
         {
-            GraphicsFrameBuilder builder(producer.context());
+            GraphicsFrameAssembler builder(producer.context());
             auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
             std::fill(region.begin(), region.end(), static_cast<std::uint8_t>(i));
             auto span = builder.seal(std::move(region));
@@ -218,7 +218,7 @@ void runHeapZeroAllocTests()
     //    acquired by the first content() call, outside the measured cycle.
     for (int i = 0; i < 5; ++i)
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         builder.content().images.reserve(1U); // Acquire the content and its descriptor storage outside the measured cycle.
 
         ScopedAllocationCounter counter;
@@ -245,7 +245,7 @@ void runHeapZeroAllocTests()
         assert(counter.count() == 0U);
 
         // Next regrant from idle pool allocates 0.
-        GraphicsFrameBuilder nextBuilder(producer.context());
+        GraphicsFrameAssembler nextBuilder(producer.context());
         auto nextRegion = nextBuilder.reserve<std::uint8_t>(1024U, 64U).value();
         assert(nextRegion.isOpen());
         assert(counter.count() == 0U);
@@ -261,7 +261,7 @@ void runHeapZeroAllocTests()
     auto externalBacking = makeGraphicsExternalBacking(
         externalOwner, externalOwner->data, sizeof(AlignedExternal), 64U).value();
     {
-        GraphicsFrameBuilder warmup(producer.context());
+        GraphicsFrameAssembler warmup(producer.context());
         auto span = warmup.borrow<std::uint8_t>(externalBacking, 0U, 256U).value();
         GraphicsImage img;
         img.pixels = std::move(span);
@@ -275,7 +275,7 @@ void runHeapZeroAllocTests()
     }
     for (int i = 0; i < 4; ++i)
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         builder.content().images.reserve(1U);
         ScopedAllocationCounter counter;
         auto s1 = builder.borrow<std::uint8_t>(externalBacking, 0U, 128U).value();
@@ -298,7 +298,7 @@ void runHeapZeroAllocTests()
         // 5. Warm revise + Managed domain-validated publish over an already-admitted frame
         //    adds zero allocations once the reviser's content is acquired.
         {
-            GraphicsFrameBuilder reviser(producer.context());
+            GraphicsFrameAssembler reviser(producer.context());
             reviser.content().images.reserve(1U);
             reviser.revise(frame);
             counter.reset();
@@ -348,7 +348,7 @@ void runManagedSteadyFrameZeroAllocTests()
 
     std::uint64_t frameIndex = 0;
     const auto buildFrame = [&] {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto pixels = builder.reserve<std::uint8_t>(1024U, 64U).value();
         auto heights = builder.reserve<float>(64U).value();
         std::fill(pixels.begin(), pixels.end(), static_cast<std::uint8_t>(frameIndex));
@@ -415,7 +415,7 @@ void runSharedMappedZeroAllocTests()
     const GraphicsSharedAllocation* warmedShared = nullptr;
     std::size_t warmedMappedBytes = 0U;
     {
-        GraphicsFrameBuilder builder(sharedContext);
+        GraphicsFrameAssembler builder(sharedContext);
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
         std::fill(region.begin(), region.end(), 1U);
         GraphicsImage img;
@@ -460,7 +460,7 @@ void runSharedMappedZeroAllocTests()
         ScopedAllocationCounter counter;
         for (int i = 0; i < 5; ++i)
         {
-            GraphicsFrameBuilder builder(sharedContext);
+            GraphicsFrameAssembler builder(sharedContext);
             auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
             std::fill(region.begin(), region.end(), static_cast<std::uint8_t>(i));
             auto span = builder.seal(std::move(region));
@@ -474,7 +474,7 @@ void runSharedMappedZeroAllocTests()
     //    publish() hands over the already acquired content without allocating.
     for (int i = 0; i < 5; ++i)
     {
-        GraphicsFrameBuilder builder(sharedContext);
+        GraphicsFrameAssembler builder(sharedContext);
         builder.content().images.reserve(1U);
 
         ScopedAllocationCounter counter;
@@ -508,7 +508,7 @@ void runSharedMappedZeroAllocTests()
         frame = {};
         assert(counter.count() == 0U);
 
-        GraphicsFrameBuilder nextBuilder(sharedContext);
+        GraphicsFrameAssembler nextBuilder(sharedContext);
         auto nextRegion = nextBuilder.reserve<std::uint8_t>(1024U, 64U).value();
         assert(nextRegion.isOpen());
         assert(counter.count() == 0U);
@@ -724,16 +724,16 @@ void runSharedBrokerZeroAllocTests()
 /** One block aliased by a range and an image, so a single backing serves two resources. */
 GraphicsFrame buildImportInput(GraphicsFrameContext& context)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto region = builder.reserve<std::uint8_t>(256U, 64U).value();
     std::fill(region.begin(), region.end(), std::uint8_t{3});
     const GraphicsSpan<std::uint8_t> block = builder.seal(std::move(region));
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    range.zValues = GraphicsFrameBuilder::slice<float>(block, 0U, 16U).value();
+    range.zValues = GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value();
     GraphicsImage image;
-    image.pixels = GraphicsFrameBuilder::slice<std::uint8_t>(block, 128U, 16U).value();
+    image.pixels = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
     image.width = 4;
     image.height = 4;
     image.stride = 4;
@@ -776,7 +776,7 @@ void runImportAllocTests()
         const GraphicsExternalBacking backing = makeGraphicsExternalBacking(owner, owner->data, 64U, 64U).value();
         GraphicsFrame input;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             auto region = builder.reserve<std::uint8_t>(16U).value();
             std::fill(region.begin(), region.end(), std::uint8_t{1});
             GraphicsImage heapImage;
@@ -853,8 +853,8 @@ void runCapacityRefusalReleaseChainTests()
 
     // Two live 256-byte blocks released together leave 512 idle bytes in two blocks.
     const auto parkTwoIdleBlocks = [&] {
-        GraphicsFrameBuilder first(producer.context());
-        GraphicsFrameBuilder second(producer.context());
+        GraphicsFrameAssembler first(producer.context());
+        GraphicsFrameAssembler second(producer.context());
         auto a = first.reserve<std::uint8_t>(256U, 64U).value();
         auto b = second.reserve<std::uint8_t>(256U, 64U).value();
         static_cast<void>(a);
@@ -874,7 +874,7 @@ void runCapacityRefusalReleaseChainTests()
     parkTwoIdleBlocks();
     assert(engine.stats().idleBytes == 512U);
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         ScopedAllocationCounter counter;
         {
             graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
@@ -890,7 +890,7 @@ void runCapacityRefusalReleaseChainTests()
     assert(engine.stats().idleBytes == 512U);
     {
         std::vector<std::uint8_t> values(768U);
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         ScopedAllocationCounter counter;
         {
             graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
@@ -906,7 +906,7 @@ void runCapacityRefusalReleaseChainTests()
     parkTwoIdleBlocks();
     assert(engine.stats().idleBytes == 512U);
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         ScopedAllocationCounter counter;
         {
             graphics_backend_testing::ScopedCapacityRefusalAfterEviction refuse;
@@ -921,7 +921,7 @@ void runCapacityRefusalReleaseChainTests()
     // Without the forced refusal the same sizes succeed, so the hook is the only difference.
     parkTwoIdleBlocks();
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(768U, 64U);
         assert(region);
     }

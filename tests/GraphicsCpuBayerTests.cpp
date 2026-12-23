@@ -50,7 +50,7 @@ void testDemosaicBayer()
         GraphicsImageWriterSource spec;
         spec.data = bytes.data(); spec.size = bytes.size();
         spec.width = 5; spec.height = 3; spec.stride = 8; spec.pixelFormat = pattern.format;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const auto raw = writeGraphicsImage(builder, spec);
         const auto output = GraphicsCpu::demosaicBayer(context, raw);
         assert(output && output.value().data() != raw.data());
@@ -75,7 +75,7 @@ void testDemosaicBayer()
         spec.data = bytes.data(); spec.size = bytes.size();
         spec.width = 5; spec.height = 3; spec.stride = 11; spec.pixelFormat = Format::BayerRG12;
         spec.bitAlignment = GraphicsImageBitAlignment::Packed;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const auto raw = writeGraphicsImage(builder, spec);
         assert(raw.isValid());
         sourceLife = raw.pixels.allocation()->life();

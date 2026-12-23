@@ -10,7 +10,7 @@
  */
 
 #include "GraphicsEngineBackendExport.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsFrameImport.h"
 
 #include <chrono>

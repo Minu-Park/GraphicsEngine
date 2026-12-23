@@ -9,7 +9,7 @@
 
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFileDialog.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsMessageBox.h"
 #include "engine/GraphicsPresentation.h"
 #include "LiveMeasurementScenario.h"
@@ -118,7 +118,7 @@ constexpr int kLargeRangeHeight = 3000;
  * Builds one 12 MP range frame. The Z wave moves every frame (stable
  * topology); a NaN band moves every 10th frame (topology change).
  */
-RangeFrame makeLargeRangeFrame(GraphicsFrameBuilder& builder, const std::uint64_t frameIndex)
+RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint64_t frameIndex)
 {
     RangeFrame frame;
     frame.width = kLargeRangeWidth;
@@ -155,7 +155,7 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameBuilder& builder, const std::uint64_
  * Confidence carry a masked stripe of out-of-scale values: a correct view
  * draws it as invalid data and excludes it from automatic color ranges.
  */
-RangeFrame makeRangeFrame(GraphicsFrameBuilder& builder, const int sourceIndex, const std::uint64_t frameIndex)
+RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int sourceIndex, const std::uint64_t frameIndex)
 {
     RangeFrame frame;
     frame.width = kRangeWidth;
@@ -201,7 +201,7 @@ RangeFrame makeRangeFrame(GraphicsFrameBuilder& builder, const int sourceIndex, 
     return frame;
 }
 
-PointCloudData makePointCloud(GraphicsFrameBuilder& builder, const double zOffset, const std::uint64_t frameIndex)
+PointCloudData makePointCloud(GraphicsFrameAssembler& builder, const double zOffset, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
     const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
@@ -227,7 +227,7 @@ PointCloudData makePointCloud(GraphicsFrameBuilder& builder, const double zOffse
  * float32, so points that shake while the camera moves show render jitter,
  * not quantized data. Z is a slow wave so every frame is a new upload.
  */
-PointCloudData makeOffsetOriginCloud(GraphicsFrameBuilder& builder, const std::uint64_t frameIndex)
+PointCloudData makeOffsetOriginCloud(GraphicsFrameAssembler& builder, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
     const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
@@ -248,7 +248,7 @@ PointCloudData makeOffsetOriginCloud(GraphicsFrameBuilder& builder, const std::u
 }
 
 template <typename Writer>
-GraphicsImage buildImage(GraphicsFrameBuilder& builder,
+GraphicsImage buildImage(GraphicsFrameAssembler& builder,
                          const GraphicsImagePixelFormat format,
                          const int width,
                          const int height,
@@ -710,7 +710,7 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             auto image = buildImage(builder, GraphicsImagePixelFormat::Mono8, 640, 360,
                 [index](std::uint8_t* bytes, const int stride) {
                     paintFormat(GraphicsImagePixelFormat::Mono8, bytes, 640, 360, stride, index);
@@ -733,7 +733,7 @@ private:
             // entries and shrinkage removes them while pages stay retained.
             const int count = 1 + static_cast<int>((index / 20U) % kMaxRangeSources);
             m_rangeSourceCount.store(count);
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             builder.content().metadata.frameIndex = index + 1U;
             for (int source = 0; source < count; ++source)
             {
@@ -756,7 +756,7 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             builder.content().metadata.frameIndex = index + 1U;
             builder.addRange("range.12mp", makeLargeRangeFrame(builder, index), "Range 12 MP");
             m_submitted.fetch_add(1);
@@ -773,7 +773,7 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             builder.content().metadata.frameIndex = index + 1U;
             builder.addPointCloud(
                 "cloud", makePointCloud(builder, zOffset, index), "Point cloud");
@@ -792,7 +792,7 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             builder.content().metadata.frameIndex = index + 1U;
             builder.addPointCloud(
                 "cloud", makeOffsetOriginCloud(builder, index), "Offset-origin point cloud");
@@ -819,7 +819,7 @@ private:
             const auto now = clock::now();
             if (now >= nextSlow)
             {
-                GraphicsFrameBuilder builder;
+                GraphicsFrameAssembler builder;
                 GraphicsImage slow = buildImage(builder, GraphicsImagePixelFormat::Mono8, width, height,
                     [slowIndex](std::uint8_t* bytes, const int stride) {
                         paintMono(bytes, width, height, stride, slowIndex * 10U);
@@ -833,7 +833,7 @@ private:
                 nextSlow = now + std::chrono::milliseconds(500);
             }
 
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             GraphicsImage fast = buildImage(builder, GraphicsImagePixelFormat::RGB24, width, height,
                 [fastIndex](std::uint8_t* bytes, const int stride) {
                     paintRgb(bytes, width, height, stride, fastIndex);
@@ -852,7 +852,7 @@ private:
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             GraphicsImage image = buildImage(builder, format, kFormatWidth, kFormatHeight,
                 [format, index](std::uint8_t* bytes, const int stride) {
                     paintFormat(format, bytes, kFormatWidth, kFormatHeight, stride, index);
@@ -890,7 +890,7 @@ private:
         auto nextMono = clock::now();
         auto nextBayer = clock::now();
 
-        auto publish = [&](const char* sourceId, GraphicsFrameBuilder& builder,
+        auto publish = [&](const char* sourceId, GraphicsFrameAssembler& builder,
                            GraphicsImage image, const char* title)
         {
             builder.content().metadata.frameIndex = ++sequence;
@@ -905,7 +905,7 @@ private:
             const auto now = clock::now();
             if (now >= nextRgb)
             {
-                GraphicsFrameBuilder builder;
+                GraphicsFrameAssembler builder;
                 GraphicsImage rgb = buildImage(builder, GraphicsImagePixelFormat::RGB24, rgbWidth, rgbHeight,
                     [rgbIndex](std::uint8_t* bytes, const int stride) {
                         paintRgb(bytes, rgbWidth, rgbHeight, stride, rgbIndex);
@@ -919,7 +919,7 @@ private:
             }
             if (now >= nextMono)
             {
-                GraphicsFrameBuilder builder;
+                GraphicsFrameAssembler builder;
                 GraphicsImage mono = buildImage(builder, GraphicsImagePixelFormat::Mono8, monoWidth, monoHeight,
                     [monoIndex](std::uint8_t* bytes, const int stride) {
                         paintMono(bytes, monoWidth, monoHeight, stride, monoIndex);
@@ -933,7 +933,7 @@ private:
             }
             if (now >= nextBayer)
             {
-                GraphicsFrameBuilder builder;
+                GraphicsFrameAssembler builder;
                 GraphicsImage bayer = buildImage(builder, GraphicsImagePixelFormat::BayerRG8, bayerWidth, bayerHeight,
                     [bayerIndex](std::uint8_t* bytes, const int stride) {
                         const int bar = static_cast<int>((bayerIndex * 8U) % static_cast<std::uint64_t>(bayerWidth));

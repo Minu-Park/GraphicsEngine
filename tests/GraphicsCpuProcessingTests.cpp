@@ -40,7 +40,7 @@ GraphicsImage image(GraphicsImagePixelFormat format, int width, int height, int 
     input.height = height;
     input.stride = stride;
     input.pixelFormat = format;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto result = writeGraphicsImage(builder, input);
     assert(result.isValid());
     builder.addImage("test", result);
@@ -134,7 +134,7 @@ GraphicsImage encodedImage(GraphicsImagePixelFormat format, int width, int heigh
                            const std::vector<std::uint8_t>& bytes,
                            GraphicsImageBitAlignment alignment = GraphicsImageBitAlignment::Packed)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImageWriterSource source;
     source.data = bytes.data();
     source.size = bytes.size();
@@ -327,7 +327,7 @@ void measureNativeScalarRectangles()
 void measureCalibratedRangeFields()
 {
     constexpr auto millimeters = GraphicsLengthUnit::Millimeter;
-    GraphicsFrameBuilder storage;
+    GraphicsFrameAssembler storage;
     RangeFrame range;
     range.width = 2;
     range.height = 2;
@@ -416,7 +416,7 @@ void failCompositionWithoutAllocatingOrMutatingInputs()
 
 void measureLargeOffsetTinyRangeAndTightRectangle()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame frame;
     frame.width = 2;
     frame.height = 1;

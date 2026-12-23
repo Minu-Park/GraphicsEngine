@@ -5,7 +5,7 @@
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/chrome/GraphicsEngineChrome.h"
 #include "engine/GraphicsViewer.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "graphics/image/LineProfileOverlayController.h"
 #include "graphics/image/ImageViewWidget.h"
 
@@ -215,7 +215,7 @@ namespace
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     return builder.adopt(std::move(values)).value();
 }
 
@@ -231,7 +231,7 @@ GraphicsImage buildNativeImage(
     const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
     const std::size_t align = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto region = builder.reserve<std::uint8_t>(size, align).value();
     std::memset(region.data(), 0, size);
     writer(region.data());
@@ -925,7 +925,7 @@ private slots:
         source.height = 2;
         source.stride = 12;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             source.pixels = builder.borrow<std::uint8_t>(
                 owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
         }
@@ -1066,7 +1066,7 @@ private slots:
             (*owner)[i + 2] = 40;
             (*owner)[i + 3] = 255;
         }
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage source;
         source.pixels = builder.borrow<std::uint8_t>(owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
         source.width = 800;
@@ -1124,7 +1124,7 @@ private slots:
         for (int y = 0; y < 1280; ++y)
             for (int x = 0; x < 1920; ++x)
                 (*values)[y * 1920 + x] = x < 960 ? -10.0F : 10.0F;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage image;
         image.pixels = builder.borrow<std::uint8_t>(
             values,
@@ -1553,7 +1553,7 @@ private slots:
 
     void rangeHoverAndPixelLabelsKeepNanometrePitchAtOffset()
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         RangeFrame range;
         range.width = 2;
         range.height = 1;
@@ -1811,7 +1811,7 @@ private slots:
 
     void scalarDisplayWindowRefreshesPixelsImmediately()
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{-10,0,10,std::numeric_limits<float>::quiet_NaN()});
         GraphicsImage image;
         image.pixels = builder.borrow<std::uint8_t>(
@@ -3653,7 +3653,7 @@ private slots:
         engine.resize(240, 180);
         engine.show();
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addImage("image", makeSolidRgba32(256, 256, 17, 123, 231), "Image");
         engine.setFrame(std::move(builder).publish().value());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
@@ -3694,7 +3694,7 @@ private slots:
         engine.resize(240, 180);
         engine.show();
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addImage("image", makeBayerImage(800, 600), "Image");
         engine.setFrame(std::move(builder).publish().value());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
@@ -4261,7 +4261,7 @@ private slots:
         pacing.limitToMonitorRefresh = false;
         engine.setDisplayOptions(pacing);
 
-        const auto rangeFrame = [](GraphicsFrameBuilder& builder, const float base) {
+        const auto rangeFrame = [](GraphicsFrameAssembler& builder, const float base) {
             RangeFrame range;
             range.width = 64;
             range.height = 64;
@@ -4278,7 +4278,7 @@ private slots:
             range.intensity = builder.seal(std::move(samples));
             return range;
         };
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addRange("range.a", rangeFrame(builder, 10.0F), "Range A");
         builder.addRange("range.b", rangeFrame(builder, 100.0F), "Range B");
         const GraphicsFrame frame = std::move(builder).publish().value();

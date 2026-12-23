@@ -1,8 +1,7 @@
 #pragma once
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
-class GraphicsFrameBuilder;
 class QString;
 class vtkPolyData;
 
@@ -18,9 +17,9 @@ namespace VtkPolyDataGeometry
 [[nodiscard]] bool plyHeaderDeclaresPointCloud(const QString& filePath);
 
 [[nodiscard]] GraphicsResult<PointCloudData> pointCloudFrom(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     vtkPolyData* data);
 [[nodiscard]] GraphicsResult<SurfaceMeshData> surfaceMeshFrom(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     vtkPolyData* data);
 }

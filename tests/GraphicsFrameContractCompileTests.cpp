@@ -4,7 +4,7 @@
 #endif
 
 #include "engine/GraphicsFrameAccounting.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsSceneTypes.h"
 
 #include <algorithm>
@@ -125,7 +125,7 @@ int main()
     assert(frame.hasSurfaceMesh());
     assert(!frame.isValid());
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto imageBytes = std::make_shared<std::vector<std::uint8_t>>(4U, std::uint8_t{1});
     GraphicsImage image;
     image.pixels = builder.borrow(imageBytes, imageBytes->data(), imageBytes->size(), GraphicsBorrow::Immutable).value();
@@ -230,7 +230,7 @@ int main()
     assert(drained.load(std::memory_order_acquire));
 
     // Immutable spans share their allocation and support concurrent const reads.
-    GraphicsFrameBuilder spanBuilder;
+    GraphicsFrameAssembler spanBuilder;
     auto storage = std::make_shared<std::vector<float>>(std::vector<float>{4.0F, 5.0F, 6.0F});
     GraphicsSpan<float> borrowed = spanBuilder.borrow(
         storage, storage->data(), storage->size(), GraphicsBorrow::Immutable).value();

@@ -2,9 +2,9 @@
 
 /**
  * @file GraphicsRangeFrameWriter.h
- * @brief One-copy layout planner for RangeFrame samples over GraphicsFrameBuilder.
+ * @brief One-copy layout planner for RangeFrame samples over GraphicsFrameAssembler.
  *
- * Device adapters hand the writer a GraphicsFrameBuilder and the channel layout
+ * Device adapters hand the writer a GraphicsFrameAssembler and the channel layout
  * their conversion produces. The writer reserves one destination write region on
  * the builder, exposes aligned typed pointers for each present channel, and on
  * takeFrame() seals the region into immutable GraphicsSpan channels sharing that
@@ -15,7 +15,7 @@
  * to the first range sample. Readers use the spans and must not assume offsets.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -85,7 +85,7 @@ enum class GraphicsRangeFrameWriterFailure : std::uint8_t
 };
 
 /**
- * @brief Plans and writes one RangeFrame's samples into a GraphicsFrameBuilder transaction.
+ * @brief Plans and writes one RangeFrame's samples into a GraphicsFrameAssembler transaction.
  *
  * Construct with a builder and the shape/channel selection, fill the pointers,
  * then call takeFrame() to seal the write region into immutable GraphicsSpans.
@@ -96,7 +96,7 @@ enum class GraphicsRangeFrameWriterFailure : std::uint8_t
 class GraphicsRangeFrameWriter final
 {
 public:
-    GraphicsRangeFrameWriter(GraphicsFrameBuilder& builder, const GraphicsRangeFrameLayout& layout)
+    GraphicsRangeFrameWriter(GraphicsFrameAssembler& builder, const GraphicsRangeFrameLayout& layout)
         : _builder(&builder), _layout(layout)
     {
         const auto plan = planGraphicsRangeWrite(layout);
@@ -253,7 +253,7 @@ private:
         {
             return {};
         }
-        auto result = GraphicsFrameBuilder::slice<T>(_sealed, span.offset, span.count);
+        auto result = GraphicsFrameAssembler::slice<T>(_sealed, span.offset, span.count);
         return result ? std::move(result).value() : GraphicsSpan<T>{};
     }
 
@@ -273,7 +273,7 @@ private:
             sourceOrder);
     }
 
-    GraphicsFrameBuilder* _builder = nullptr;
+    GraphicsFrameAssembler* _builder = nullptr;
     GraphicsRangeFrameLayout _layout;
     GraphicsRangeFrameWriterDetail::Span _z;
     GraphicsRangeFrameWriterDetail::Span _x;

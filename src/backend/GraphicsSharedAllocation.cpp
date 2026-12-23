@@ -1,6 +1,6 @@
 #include "backend/GraphicsFramePlaneTestProbe.h"
 #include "backend/GraphicsSharedAllocation.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 #include "backend/GraphicsEngineTestHooks.h"
@@ -83,7 +83,7 @@ constexpr std::size_t kMaxMappableBytes = static_cast<std::size_t>((std::numeric
         alignment > GraphicsSharedAllocation::kHeaderAlignment
             ? alignment
             : GraphicsSharedAllocation::kHeaderAlignment;
-    return graphics_allocation_detail::roundUp(
+    return graphics_frame_detail::roundUp(
         sizeof(GraphicsSharedAllocation::SharedHeader), effectiveAlign);
 }
 
@@ -609,7 +609,7 @@ GraphicsResult<GraphicsSpan<std::uint8_t>> GraphicsSharedAllocation::importReadO
     const std::byte* const ptr = base + byteOffset;
     if (reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0U) return GraphicsFrameError::InvalidInput;
 
-    return GraphicsFrameBuilder::importPublishedBytes(
+    return GraphicsFrameAssembler::importPublishedBytes(
         allocation, reinterpret_cast<const std::uint8_t*>(ptr), effectiveBytes);
 }
 

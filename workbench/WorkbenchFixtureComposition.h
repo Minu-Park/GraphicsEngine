@@ -2,7 +2,7 @@
 
 #include "WorkbenchFixtures.h"
 #include "data/GraphicsCpuProcessing.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <limits>
@@ -46,7 +46,7 @@ namespace ge::workbench {
     auto metadata = current.metadata();
     metadata.frameId = kCompositeFrameId;
     metadata.frameIndex = sequence + 1U;
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     builder.setMetadata(metadata);
     builder.addImage(kImageResourceId, std::move(image).value(), "Image Composite");
     return std::move(builder).publish();

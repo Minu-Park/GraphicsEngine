@@ -3,7 +3,7 @@
 #include "detail/GraphicsObservedCancellation.h"
 #include "detail/GraphicsPointProjection.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <array>
@@ -133,7 +133,7 @@ bool coversGrid(const SurfaceMeshData& mesh,
     return std::all_of(covered.begin(), covered.end(), [](const auto cell) { return cell == 6 || cell == 9; });
 }
 
-GraphicsResult<RangeFrame> restore(GraphicsFrameBuilder& builder,
+GraphicsResult<RangeFrame> restore(GraphicsFrameAssembler& builder,
                                    const GraphicsSpan<float>& xyz,
                                    const GraphicsLengthUnit unit,
                                    const SurfaceMeshData* const mesh)
@@ -199,7 +199,7 @@ GraphicsResult<RangeFrame> restore(GraphicsFrameBuilder& builder,
 }
 
 GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const RangeFrame& frame,
     const bool includeColors,
     std::vector<std::size_t>* const rowPointStarts,
@@ -430,7 +430,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
 }
 
 GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const RangeFrame& frame)
 {
     if (!frame.canDerivePointCloud())
@@ -579,13 +579,13 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR
 
 GraphicsResult<RangeFrame> GraphicsRangeGeometry::restoreGrid(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud)
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud)
 {
     return restore(builder, cloud.xyz, cloud.coordinateUnit, nullptr);
 }
 
 GraphicsResult<RangeFrame> GraphicsRangeGeometry::restoreGrid(
-    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh)
+    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh)
 {
     return restore(builder, mesh.xyz, mesh.coordinateUnit, &mesh);
 }
@@ -649,7 +649,7 @@ std::optional<ProjectionLayout> describeProjection(const GraphicsSpan<float>& xy
 }
 
 GraphicsResult<ProjectionRasterRegions> projectionRaster(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const ProjectionLayout& layout,
     const double spacing,
     const GraphicsLengthUnit unit)
@@ -676,7 +676,7 @@ GraphicsResult<ProjectionRasterRegions> projectionRaster(
 }
 
 GraphicsResult<RangeFrame> GraphicsRangeGeometry::project(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
     using namespace GraphicsRangeGeometry::detail;

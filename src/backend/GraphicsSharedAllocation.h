@@ -13,7 +13,7 @@
 
 #include "GraphicsEngineBackendExport.h"
 #include "backend/ManagedArenaBlock.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "backend/GraphicsRegionBinding.h"
 
 #include <atomic>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -150,7 +150,7 @@ public:
 };
 [[nodiscard]] GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame&, const GraphicsWireStorageResolver&, GraphicsFrameWire::WireWriter&);
 /**
- * Decodes one frame body and publishes it through a GraphicsFrameBuilder on @p context, so the frame content comes from
+ * Decodes one frame body and publishes it through a GraphicsFrameAssembler on @p context, so the frame content comes from
  * the context's GraphicsFrameContentPool (or its counted heap fallback). Nothing is published on failure.
  */
 [[nodiscard]] GraphicsResult<GraphicsFrame> decodeGraphicsFrameBody(

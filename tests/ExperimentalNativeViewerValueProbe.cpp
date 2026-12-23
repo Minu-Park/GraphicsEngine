@@ -1,4 +1,4 @@
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsFileDialog.h"
 #include "graphics/rhi/RhiViewerWidget.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
@@ -139,7 +139,7 @@ std::array<double, 3> cameraDirection(const GraphicsCameraState& camera)
 
 GraphicsFrame explicitRangeFrame(std::vector<float> xs, std::vector<float> ys, std::vector<float> zs)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = 2;
     range.height = static_cast<int>(zs.size() / 2U);
@@ -168,7 +168,7 @@ GraphicsFrame scalarFrame(std::uint32_t first)
     input.width = input.height = 2;
     input.stride = 3 * sizeof(data[0]);
     input.pixelFormat = GraphicsImagePixelFormat::Mono32;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto image = writeGraphicsImage(builder,input);
     if (!image.isValid()) return {};
     builder.addImage("primary",std::move(image));
@@ -178,7 +178,7 @@ GraphicsFrame scalarFrame(std::uint32_t first)
 
 GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = range.height = 3;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
@@ -209,7 +209,7 @@ GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
 // last attached tab cannot be detached.
 GraphicsFrame cornerlessRangeFrame(std::size_t corner)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     const auto addGrid = [&builder](const char* id, std::vector<std::uint8_t> valid) {
         RangeFrame range;
         range.width = range.height = 3;
@@ -239,7 +239,7 @@ enum class MeshFixture { Default, BackFacingFront, ReflectedGrid };
 
 GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = MeshFixture::Default)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     constexpr float x = 1000000.f, y = -2000000.f;
     const float front = second ? 5000.f : 4000.f;
     const std::array<std::uint8_t, 3> color = second ? std::array<std::uint8_t, 3>{35,56,187}
@@ -299,7 +299,7 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = 
 
 GraphicsFrame liveMonoFrame(std::uint64_t index, std::uint8_t value)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     constexpr int extent = 64;
     const std::vector<std::uint8_t> samples(extent * extent, value);
     GraphicsImageWriterSource input;
@@ -368,7 +368,7 @@ void useUnusableBackend(QRhiWidget& widget)
 // Direct RHI widget content for the presentation-completion contract tests.
 PointCloudData directPointCloud(float halfExtent, int extent = 11)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
     for (int y = 0; y < extent; ++y)
@@ -633,7 +633,7 @@ private slots:
         const auto present = [&](const GraphicsFrame& frame) {
             const auto range = frame.ranges().front().payload;
             if (pointCloud) {
-                GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+                GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                 std::vector<std::size_t> rows;
                 auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows);
                 QVERIFY(cloud);
@@ -868,7 +868,7 @@ private slots:
             QVERIFY(surfaceCamera);
             const auto sample = projectedDisplayPoint(widget, 1.0, 1.0, 3.0);
             const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             std::vector<std::size_t> rows;
             auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows);
             QVERIFY(cloud);
@@ -971,7 +971,7 @@ private slots:
         QFETCH(double, dx);
         QFETCH(double, dy);
         const int width = 640, height = 480;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         std::vector<float> xyz;
         for (const float z : {0.6F, -0.6F})
             for (const float x : {-0.5F, 0.5F})
@@ -1080,7 +1080,7 @@ private slots:
         constexpr int width = 640, height = 480;
         const double unitScale = nanometres ? 1.0e-6 : 1.0;
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         std::vector<float> xyz;
         for (int index = 0; index < 64; ++index) {
             const double angle = index * 2.0 * 3.14159265358979323846 / 64.0;
@@ -1157,7 +1157,7 @@ private slots:
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
         QVERIFY(canvas);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
         auto xyz = builder.adopt(std::vector<float>{
@@ -1295,7 +1295,7 @@ private slots:
         input.size = samples.size();
         input.width = input.height = input.stride = 2;
         input.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto image = writeGraphicsImage(builder,input);
         QVERIFY(image.isValid());
         builder.addImage("primary",std::move(image));
@@ -1735,7 +1735,7 @@ private slots:
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
         QVERIFY(canvas);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
         auto xyz = builder.adopt(std::vector<float>{-1,-1,0, 1,-1,.2f, -1,1,0, 1,1,.2f});
@@ -1916,7 +1916,7 @@ private slots:
             range.zOffset = 1000000.011;
             range.xScale = range.yScale = .020;
             range.zScale = .009;
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             auto z = builder.adopt(std::vector<float>(4,depth));
             auto codes = builder.adopt(std::vector<std::uint16_t>{raw,22,33,44});
             if (!z || !codes) return GraphicsFrame{};
@@ -2224,7 +2224,7 @@ private slots:
         QFETCH(float, gap);
         QFETCH(bool, farFirst);
         const auto makeFrame = [gap, farFirst]() {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             SurfaceMeshData mesh;
             mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
             std::vector<float> xyz;
@@ -2326,7 +2326,7 @@ private slots:
         // closer than one thousandth of the far plane. In the grazing case
         // the flat bounds also extend behind the eye.
         QFETCH(bool, grazing);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto xyz = builder.adopt(grazing
             ? std::vector<float>{-.01f,.15f,0.f, 5.f,50.f,0.f, 0.f,200.f,0.f, 0.f,-100.f,0.f}
             : std::vector<float>{-.004f,0.f,100.f, 5.f,0.f,50.f, 0.f,40.f,-100.f, 0.f,-40.f,-100.f});
@@ -2400,7 +2400,7 @@ private slots:
         QFETCH(double, halfExtent);
         QFETCH(bool, parallel);
         const auto half = float(halfExtent);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
         auto xyz = builder.adopt(std::vector<float>{-half,-half,0, half,-half,0, -half,half,0, half,half,0});
@@ -2478,7 +2478,7 @@ private slots:
     {
         QFETCH(double, pitch);
         QFETCH(bool, parallel);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         RangeFrame range;
         range.width = range.height = 5;
         range.lengthUnit = GraphicsLengthUnit::Nanometer;
@@ -2568,7 +2568,7 @@ private slots:
 
     void singlePointGetsFallbackCamera()
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         PointCloudData cloud;
         cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
         auto xyz = builder.adopt(std::vector<float>{3,4,5});
@@ -2637,7 +2637,7 @@ private slots:
         else if (kind == 12) hint.distanceScale = std::numeric_limits<double>::max();
         else if (kind == 13) hint.distanceScale = 1.e20;
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
         auto xyz = builder.adopt(std::vector<float>{3,3,5, 7,3,5, 3,7,5, 7,7,5});
@@ -2801,7 +2801,7 @@ private slots:
         auto appearance=viewer.surfaceRenderOptions();
         appearance.colorMode=ColorMode::Original;
         viewer.setSurfaceRenderOptions(appearance);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit=GraphicsLengthUnit::Millimeter;
         auto xyz=builder.adopt(std::vector<float>{-.25f,-.25f,4.f, 1.f,-.25f,4.f, -.25f,1.f,4.f});
@@ -2907,7 +2907,7 @@ private slots:
                                  const char* id="primary",
                                  GraphicsLengthUnit unit=GraphicsLengthUnit::Micrometer,
                                  bool pixelGrid=false) {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             RangeFrame range;
             range.width=width;
             range.height=3;
@@ -3129,7 +3129,7 @@ private slots:
     {
         QFETCH(bool,cloud);
         const auto frameFor = [](float peak, GraphicsLengthUnit unit=GraphicsLengthUnit::Millimeter) {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             RangeFrame range;
             range.width=range.height=5;
             range.lengthUnit=unit;
@@ -3289,7 +3289,7 @@ private slots:
         auto* backend = viewer3DBackend(viewer);
         QVERIFY(canvas && sidebar && readout && backend);
         QCOMPARE(sidebar->value(),1.);
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
         mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
         auto xyz = builder.adopt(std::vector<float>{0,0,2,1,0,2,0,1,2});
@@ -3381,7 +3381,7 @@ private slots:
         // Height grows to the right, intensity to the left.
         const auto submit = [&] {
             constexpr int side = 40;
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             RangeFrame range;
             range.width = range.height = side;
             range.lengthUnit = GraphicsLengthUnit::Millimeter;

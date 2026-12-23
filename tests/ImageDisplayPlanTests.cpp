@@ -1,4 +1,4 @@
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -198,7 +198,7 @@ GraphicsImage makeSource(const Format format, const int rowPadding = 0)
     source.width = 16;
     source.height = 10;
     source.pixelFormat = format;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     if (format == Format::Jpeg)
     {
         source.stride = source.width;
@@ -403,7 +403,7 @@ private slots:
         source.bitAlignment = alignment;
         // Minimal packed stride: a word-aligned reading is never possible.
         source.stride = (width * bits + 7) / 8;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto region = builder.reserve<std::uint8_t>(
             source.stride * source.height, alignof(std::uint32_t)).value();
         for (int i = 0; i < source.stride * source.height; ++i)
@@ -494,7 +494,7 @@ private slots:
         };
         const ImageColorView narrowWindow{ColorLayerModel::Mono, 0, declaredBits, 1, 3};
 
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto region = builder.reserve<std::uint8_t>(4).value();
         constexpr std::uint8_t codes[]{23, 0, 0, 0};
         std::memcpy(region.data(), codes, sizeof codes);

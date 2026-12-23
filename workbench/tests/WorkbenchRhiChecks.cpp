@@ -2,7 +2,7 @@
 #include "WorkbenchFixtures.h"
 #include "data/GraphicsRangeGeometry.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "graphics/rhi/RhiDrawCore.h"
 
 #include <QApplication>
@@ -110,7 +110,7 @@ private:
 };
 
 template<class T>
-GraphicsSpan<T> own(GraphicsFrameBuilder& builder, std::vector<T> input)
+GraphicsSpan<T> own(GraphicsFrameAssembler& builder, std::vector<T> input)
 {
     auto owned = builder.adopt(std::move(input));
     return owned ? std::move(owned).value() : GraphicsSpan<T>{};
@@ -121,7 +121,7 @@ std::array<std::optional<DrawPayload>,3> makeInputs()
     auto context = GraphicsFrameContext::local();
     const auto fixture = ge::workbench::makeSyntheticFrame(ge::workbench::FixtureKind::Range, 0, context);
     if (!fixture) return {};
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto range = std::make_shared<const RangeFrame>(fixture.value().ranges().front().payload);
     const auto surface = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
     const auto points = GraphicsRangeGeometry::buildPointCloud(builder, *range);
@@ -172,7 +172,7 @@ GraphicsCameraState inspectionCamera(bool surface, bool pixelGrid)
 
 std::optional<DrawPayload> pointPickFrame(std::uint64_t revision)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto frame = std::make_shared<RangeFrame>();
     frame->width = 3;
     frame->height = 2;
@@ -260,7 +260,7 @@ int verifyPointSizeUploadReuseImpl(QApplication& app)
 
 std::optional<DrawPayload> surfacePickFrame(std::uint64_t revision, bool pixelGrid)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto frame = std::make_shared<RangeFrame>();
     frame->width = 7;
     frame->height = 3;
@@ -427,7 +427,7 @@ std::optional<DrawPayload> scalarPickFrame(Code first, GraphicsImagePixelFormat 
     }();
     std::memcpy(bytes.data(), row0, sizeof(row0));
     std::memcpy(bytes.data() + stride, row1.data(), sizeof(row1));
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImage image;
     image.width = image.height = 2;
     image.stride = stride;

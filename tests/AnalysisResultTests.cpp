@@ -1,6 +1,6 @@
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisResultStore.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QImage>
 #include <QJsonArray>
@@ -99,7 +99,7 @@ QJsonObject analysisDiagnosticRecord(const QString& message)
 template <typename T>
 GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     return builder.adopt(std::move(values)).value();
 }
 }
@@ -180,7 +180,7 @@ private slots:
         RangeFrame range;
         range.width = 2; range.height = 1;
         range.zValues = makeSpan<float>({1.0F, 2.0F});
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addRange("range", std::move(range), "Range");
         auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
         const float* const samples = root->ranges().front().payload.zValues.data();

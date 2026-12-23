@@ -3,7 +3,7 @@
 #endif
 
 #include "frameplane/GraphicsFrameWire.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
 #include <cassert>
@@ -100,7 +100,7 @@ struct FailSecond final : GraphicsWireStorageResolver {
     }
 };
 void resolverFailure() {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImage image; image.width = 1; image.height = 1; image.stride = 1; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
     image.pixels = builder.adopt(std::vector<std::uint8_t>{1}).value();
     builder.addImage("a", image).addImage("b", image);
@@ -111,7 +111,7 @@ void resolverFailure() {
     assert((output == std::vector<std::uint8_t>{5, 6}));
 }
 void rangeEncoding() {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range; range.width = 1; range.height = 1;
     range.zValues = builder.adopt(std::vector<float>{1.0f}).value();
     builder.addRange("r", range);
@@ -149,7 +149,7 @@ void rangeEncoding() {
     assert(result.value() == expected.size()); assert(output == expected);
 }
 void geometryEncoding(bool surface) {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto xyz = builder.adopt(std::vector<float>{0, 1, 2}).value();
     ScalarField field; field.name = "s"; field.values = builder.adopt(std::vector<float>{3}).value();
     if (surface) { SurfaceMeshData p; p.xyz = xyz; p.triangles = builder.adopt(std::vector<std::uint32_t>{0, 0, 0}).value(); p.scalars = field.values; p.scalarFields.push_back(field); builder.addSurface("r", p); }
@@ -204,7 +204,7 @@ void geometryEncoding(bool surface) {
     assert(result.value() == expected.size()); assert(output == expected);
 }
 void imageEncoding() {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImage image; image.width = 1; image.height = 1; image.stride = 1; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
     image.pixels = builder.adopt(std::vector<std::uint8_t>{42}).value();
     builder.addImage("i", image);
@@ -236,7 +236,7 @@ void imageEncoding() {
 struct StorageArena final : GraphicsWireStorageResolver, GraphicsWireSpanImporter {
     std::vector<GraphicsSpan<std::uint8_t>> blocks;
 
-    std::size_t addBlock(GraphicsFrameBuilder& builder, std::size_t bytes, std::size_t alignment = 16) {
+    std::size_t addBlock(GraphicsFrameAssembler& builder, std::size_t bytes, std::size_t alignment = 16) {
         auto region = builder.reserve<std::uint8_t>(bytes, alignment).value();
         std::memset(region.data(), 0, bytes);
         blocks.push_back(builder.seal(std::move(region)));
@@ -250,7 +250,7 @@ struct StorageArena final : GraphicsWireStorageResolver, GraphicsWireSpanImporte
         auto* dst = const_cast<std::uint8_t*>(block.data() + byteOffset);
         assert(reinterpret_cast<std::uintptr_t>(dst) % alignof(T) == 0U);
         if (!values.empty()) std::memcpy(dst, values.data(), values.size() * sizeof(T));
-        return GraphicsFrameBuilder::slice<T>(block, byteOffset, values.size()).value();
+        return GraphicsFrameAssembler::slice<T>(block, byteOffset, values.size()).value();
     }
 
     GraphicsResult<GraphicsWireStorageRef> resolve(const void* data, std::size_t bytes, std::size_t alignment) const noexcept override {
@@ -274,7 +274,7 @@ struct StorageArena final : GraphicsWireStorageResolver, GraphicsWireSpanImporte
         const auto& block = blocks[storageIndex];
         if (byteOffset > block.size() || bytes > block.size() - byteOffset) return GraphicsFrameError::InvalidInput;
         if ((reinterpret_cast<std::uintptr_t>(block.data() + byteOffset) % alignment) != 0U) return GraphicsFrameError::InvalidInput;
-        return GraphicsFrameBuilder::slice<std::uint8_t>(block, static_cast<std::size_t>(byteOffset), static_cast<std::size_t>(bytes));
+        return GraphicsFrameAssembler::slice<std::uint8_t>(block, static_cast<std::size_t>(byteOffset), static_cast<std::size_t>(bytes));
     }
 };
 
@@ -329,7 +329,7 @@ void writeU64At(std::vector<std::uint8_t>& buf, std::size_t offset, std::uint64_
 
 void roundTripImage() {
     StorageArena arena;
-    GraphicsFrameBuilder srcBuilder;
+    GraphicsFrameAssembler srcBuilder;
     const auto blk = arena.addBlock(srcBuilder, 256, 16);
 
     GraphicsImage img;
@@ -368,7 +368,7 @@ void roundTripImage() {
 
 void roundTripRangeAllChannels() {
     StorageArena arena;
-    GraphicsFrameBuilder srcBuilder;
+    GraphicsFrameAssembler srcBuilder;
     const auto blk0 = arena.addBlock(srcBuilder, 1024, 16);
     const auto blk1 = arena.addBlock(srcBuilder, 1024, 16);
 
@@ -425,7 +425,7 @@ void roundTripRangeAllChannels() {
 
 void roundTripMixedOverlapping() {
     StorageArena arena;
-    GraphicsFrameBuilder srcBuilder;
+    GraphicsFrameAssembler srcBuilder;
     const auto blk0 = arena.addBlock(srcBuilder, 1024, 16);
     const auto blk1 = arena.addBlock(srcBuilder, 1024, 16);
 
@@ -494,7 +494,7 @@ void malformedInputs() {
     constexpr std::size_t kRecord = 36U; // frame header, three empty names and no attributes
     constexpr std::size_t kPayload = kRecord + 20U + 21U + kCapture; // record header and five names
     StorageArena arena;
-    GraphicsFrameBuilder b;
+    GraphicsFrameAssembler b;
     const auto blk = arena.addBlock(b, 1024, 16);
 
     // Build a small valid image frame for byte-by-byte truncation and mutation tests.
@@ -514,14 +514,14 @@ void malformedInputs() {
 
     // Helper for point cloud & surface & range mutation tests
     auto makeRangeWire = [&]() {
-        GraphicsFrameBuilder rb;
+        GraphicsFrameAssembler rb;
         RangeFrame rf; rf.width = 1; rf.height = 1;
         rf.zValues = arena.writeAt<float>(blk, 16, {1.f});
         rb.addRange("r", rf);
         return encodeFrame(std::move(rb).publish().value(), arena);
     };
     auto makeSurfaceWire = [&]() {
-        GraphicsFrameBuilder sb;
+        GraphicsFrameAssembler sb;
         SurfaceMeshData sm;
         sm.xyz = arena.writeAt<float>(blk, 32, {0.f, 0.f, 0.f,  1.f, 0.f, 0.f,  0.f, 1.f, 0.f});
         sm.triangles = arena.writeAt<std::uint32_t>(blk, 96, {0, 1, 2});
@@ -567,7 +567,7 @@ void malformedInputs() {
         expectInvalid(w);
 
         UnalignedBypassImporter badImporter;
-        badImporter.unaligned = GraphicsFrameBuilder::slice<std::uint8_t>(arena.blocks[blk], 17, 4).value();
+        badImporter.unaligned = GraphicsFrameAssembler::slice<std::uint8_t>(arena.blocks[blk], 17, 4).value();
         auto res = decodeBytes(rangeWire, badImporter);
         assert(!res && res.error() == GraphicsFrameError::InvalidInput);
     }
@@ -595,7 +595,7 @@ void malformedInputs() {
         w = rangeWire; w.insert(w.end(), rangeWire.end() - 24, rangeWire.end()); writeU32At(w, kRecord + 4, 245U + kCapture + 24U); writeU32At(w, kRecord + 8, 2U); expectInvalid(w);
         // Range X without Y
         {
-            GraphicsFrameBuilder rb;
+            GraphicsFrameAssembler rb;
             RangeFrame rf; rf.width = 1; rf.height = 1; rf.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
             rf.zValues = arena.writeAt<float>(blk, 16, {1.f});
             rf.xValues = arena.writeAt<float>(blk, 20, {0.f});
@@ -609,7 +609,7 @@ void malformedInputs() {
         }
         // Duplicate resource ID and missing registration target
         {
-            GraphicsFrameBuilder db;
+            GraphicsFrameAssembler db;
             db.addImage("dup", img);
             auto w1 = encodeFrame(std::move(db).publish().value(), arena);
             std::vector<std::uint8_t> two = w1;
@@ -617,10 +617,10 @@ void malformedInputs() {
             writeU32At(two, 0, 2U);
             expectInvalid(two);
 
-            GraphicsFrameBuilder mb;
+            GraphicsFrameAssembler mb;
             mb.content().images.push_back({{"img", "Img", "g", "missing-range", GraphicsImageRegistration::RegisteredToRange, ""}, img, std::nullopt});
             // Manually encode via wire by mutating a valid registered frame's registration target
-            GraphicsFrameBuilder vb;
+            GraphicsFrameAssembler vb;
             RangeFrame rf; rf.width = 1; rf.height = 1; rf.zValues = arena.writeAt<float>(blk, 16, {1.f});
             vb.content().images.push_back({{"img", "Img", "g", "rng", GraphicsImageRegistration::RegisteredToRange, ""}, img, std::nullopt});
             vb.content().ranges.push_back({{"rng", "Rng", "g", "", GraphicsImageRegistration::Unspecified, ""}, rf, std::nullopt});
@@ -674,7 +674,7 @@ void malformedInputs() {
             {0xC2},             // truncated 2-byte
         }};
         for (const auto& bytes : badUtf8) {
-            GraphicsFrameBuilder ub;
+            GraphicsFrameAssembler ub;
             ub.setMetadata({std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()), "", "", 0, false, GraphicsFrameComponent::None});
             ub.addImage("i", img);
             const auto wire = encodeFrame(std::move(ub).publish().value(), arena);
@@ -712,10 +712,10 @@ void noAllocationProportionalToSampleBytes() {
 
     auto measure = [](std::size_t sampleBytes) {
         StorageArena arena;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         const auto blk = arena.addBlock(builder, sampleBytes, 16);
         GraphicsImage img;
-        img.pixels = GraphicsFrameBuilder::slice<std::uint8_t>(arena.blocks[blk], 0, sampleBytes).value();
+        img.pixels = GraphicsFrameAssembler::slice<std::uint8_t>(arena.blocks[blk], 0, sampleBytes).value();
         img.width = static_cast<int>(sampleBytes);
         img.height = 1;
         img.stride = static_cast<int>(sampleBytes);
@@ -757,10 +757,10 @@ void noAllocationProportionalToSampleBytes() {
 
 void pooledDecodeWithLongNamesAllocatesNothing() {
     StorageArena arena;
-    GraphicsFrameBuilder srcBuilder;
+    GraphicsFrameAssembler srcBuilder;
     const auto blk = arena.addBlock(srcBuilder, 256, 16);
     GraphicsImage img;
-    img.pixels = GraphicsFrameBuilder::slice<std::uint8_t>(arena.blocks[blk], 0, 64).value();
+    img.pixels = GraphicsFrameAssembler::slice<std::uint8_t>(arena.blocks[blk], 0, 64).value();
     img.width = 8; img.height = 8; img.stride = 8;
     img.pixelFormat = GraphicsImagePixelFormat::Mono8;
     srcBuilder.addImage("wire.zero-alloc.intensity-image", img, "Wire image display name", "wire.zero-alloc.sensor-group");

@@ -4,7 +4,7 @@
 #include "GraphicsFileIOUtilities.h"
 #include "RangeCalibrationValidation.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/range/GeometryRangeBuilder.h"
 
@@ -28,13 +28,13 @@ namespace GraphicsSceneFileLoaderDetail
 using GraphicsLoadFormatPlan::Context;
 using GraphicsLoadFormatPlan::Route;
 
-void setFrameMetadata(GraphicsFrameBuilder& builder, const QString& path)
+void setFrameMetadata(GraphicsFrameAssembler& builder, const QString& path)
 {
     builder.setMetadata(GraphicsFileIO::metadataForPath(path));
 }
 
 GraphicsFrameFileLoadResult finishPointCloudLoad(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const QString& path,
     PointCloudData cloud)
 {
@@ -96,7 +96,7 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path, GraphicsFrameContext& c
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
             QStringLiteral("The XYZ file did not contain any points."));
     }
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto adopted = builder.adopt(std::move(xyz));
     if (!adopted)
     {
@@ -212,7 +212,7 @@ std::uint8_t bitsForMaximumSample(const int maximum) noexcept
 }
 
 bool reserveDepthBuffers(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const std::size_t sampleCount,
     const bool retainRaw,
     GraphicsWriteRegion<float>& zRegion,
@@ -285,7 +285,7 @@ void writeDepthSample(
 }
 
 GraphicsFrameFileLoadResult finishDepthRaster(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const QString& filePath,
     const int width,
     const int height,
@@ -403,7 +403,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
         return invalidDepthImportOptions();
     }
 
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     GraphicsWriteRegion<float> zRegion;
     GraphicsWriteRegion<std::uint8_t> maskRegion;
     GraphicsWriteRegion<std::uint16_t> rawRegion;
@@ -548,7 +548,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
             return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,
                             QStringLiteral("Only recognized third-party range CSV exports are supported."));
         }
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         QString diagnostic;
         auto range = GraphicsThirdPartyRangeCsvAdapter::load(
             filePath,

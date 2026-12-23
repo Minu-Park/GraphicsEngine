@@ -4,13 +4,13 @@
  * @file GraphicsImageWriter.h
  * @brief One-copy conversion of a device image buffer into a GraphicsImage.
  *
- * Device adapters hand the writer a GraphicsFrameBuilder and the SDK buffer
+ * Device adapters hand the writer a GraphicsFrameAssembler and the SDK buffer
  * with its layout. The writer reserves one destination region on the builder,
  * copies the bytes once while applying the named fix-up, and seals the region
  * into an immutable GraphicsImage span. Every output byte is written once.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <cstring>
@@ -201,7 +201,7 @@ struct GraphicsImageWriteLayout
 }
 
 [[nodiscard]] inline GraphicsImage writeGraphicsImageWithFailure(
-    GraphicsFrameBuilder& builder, const GraphicsImageWriterSource& source, GraphicsImageFailure* failure)
+    GraphicsFrameAssembler& builder, const GraphicsImageWriterSource& source, GraphicsImageFailure* failure)
 {
     const auto reject = [failure](GraphicsImageFailure reason) {
         if (failure) *failure = reason;
@@ -273,7 +273,7 @@ struct GraphicsImageWriteLayout
 
 /** @brief Copies @p source into @p builder, returning an invalid image if a writer rule fails. */
 [[nodiscard]] inline GraphicsImage writeGraphicsImage(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const GraphicsImageWriterSource& source)
 {
     return writeGraphicsImageWithFailure(builder, source, nullptr);
