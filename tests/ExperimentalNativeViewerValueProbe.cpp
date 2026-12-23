@@ -2663,6 +2663,86 @@ private slots:
     }
 
 
+    void displaySettingsRecolorTheScene_data()
+    {
+        QTest::addColumn<bool>("cloud");
+        QTest::newRow("surface") << false;
+        QTest::newRow("point cloud") << true;
+    }
+
+    // The color settings of the Viewer reach the drawing, for the shown frame and for a new one.
+    void displaySettingsRecolorTheScene()
+    {
+        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") QSKIP("RHI colors only");
+        QFETCH(bool,cloud);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        QVERIFY(native);
+        // Height grows to the right, intensity to the left.
+        const auto submit = [&] {
+            constexpr int side = 40;
+            GraphicsFrameBuilder builder;
+            RangeFrame range;
+            range.width = range.height = side;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            std::vector<float> z, intensity;
+            for (int i = 0; i < side * side; ++i) {
+                z.push_back(.01f * float(i % side));
+                intensity.push_back(float(side - i % side));
+            }
+            auto heights = builder.adopt(std::move(z));
+            auto values = builder.adopt(std::move(intensity));
+            if (!heights || !values) return false;
+            range.zValues = std::move(heights).value();
+            range.intensity = std::move(values).value();
+            builder.addRange("primary",std::move(range));
+            auto frame = std::move(builder).publish();
+            return frame && viewer.setFrame(std::move(frame).value()).status == GraphicsSubmitStatus::Accepted;
+        };
+        QVERIFY(submit());
+        viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+        auto points = viewer.pointCloudRenderOptions();
+        points.pointSize = 20.; // Wider than the grid pitch on screen.
+        viewer.setPointCloudRenderOptions(points);
+        // Red minus blue near the left and the right border of the drawn grid.
+        const auto sides = [&] {
+            const auto image = native->grabFramebuffer();
+            std::vector<QRgb> row;
+            for (int x = 0; x < image.width(); ++x) {
+                const auto pixel = image.pixel(x,image.height() / 2);
+                if (std::max({qRed(pixel),qGreen(pixel),qBlue(pixel)}) > 60) row.push_back(pixel);
+            }
+            if (row.size() < 40) return std::pair{0,0};
+            const auto difference = [&](std::size_t at) { return qRed(row[at]) - qBlue(row[at]); };
+            return std::pair{difference(row.size() / 20),difference(row.size() - 1 - row.size() / 20)};
+        };
+        const auto grows = [&] { const auto s = sides(); return s.first < -60 && s.second > 60; };
+        const auto falls = [&] { const auto s = sides(); return s.first > 60 && s.second < -60; };
+
+        auto display = viewer.displayOptions();
+        display.colorOptions.colorMode = ColorMode::Rainbow;
+        display.colorOptions.scalarSource = ScalarFieldSource::Height;
+        viewer.setDisplayOptions(display);
+        QTRY_VERIFY_WITH_TIMEOUT(grows(),3000);
+        display.colorOptions.scalarSource = ScalarFieldSource::Intensity;
+        viewer.setDisplayOptions(display);
+        QTRY_VERIFY_WITH_TIMEOUT(falls(),3000);
+        const auto shown = native->property("submittedInspectionRevision").toULongLong();
+        QVERIFY(submit());
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > shown,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(falls(),3000);
+        // A manual range above every value makes the whole grid blue.
+        display.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+        display.rainbowManualRanges.intensity = {1000.,2000.};
+        viewer.setDisplayOptions(display);
+        QTRY_VERIFY_WITH_TIMEOUT(sides().first < -60 && sides().second < -60,3000);
+    }
+
     void directGeometryPicksFrontOriginalVertex_data()
     {
         QTest::addColumn<bool>("mesh");
@@ -3011,7 +3091,7 @@ private slots:
         QTest::qWait(800);
 
         // Three upload pieces, so at least two frames still show the previous cloud.
-        constexpr int side = 1300;
+        constexpr int side = 1650;
         const auto large = present(directPointCloud(12.f, side));
         const auto installed = widget.stagedInspectionRevision();
         QVERIFY(installed != previous);
