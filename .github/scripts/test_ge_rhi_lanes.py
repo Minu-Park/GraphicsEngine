@@ -1,6 +1,7 @@
 """Offline checks for the shared RHI lane helpers and lane scripts."""
 
 import importlib.util
+import io
 from pathlib import Path
 import shutil
 import subprocess
@@ -136,6 +137,26 @@ class SharedLaneTests(unittest.TestCase):
                                     identity=identity, witnesses=witnesses,
                                     adapter="lavapipe")
 
+    def test_check_witnesses_uses_qt_class_and_rejects_skips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reports = Path(directory)
+            for executable, rows in lane.REQUIRED_QT_ROWS.items():
+                lines = [f"PASS   : {test_class}::{method}()"
+                         for test_class, method in rows]
+                (reports / f"{executable}.txt").write_text(
+                    "\n".join(lines), encoding="utf-8")
+            with patch("builtins.print"):
+                lane.check_witnesses(reports)
+            executable, rows = next(iter(lane.REQUIRED_QT_ROWS.items()))
+            test_class, method = rows[0]
+            report = reports / f"{executable}.txt"
+            skipped = report.read_text(encoding="utf-8").replace(
+                f"PASS   : {test_class}::{method}()",
+                f"SKIP   : {test_class}::{method}() platform limitation")
+            report.write_text(skipped, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "witness"):
+                lane.check_witnesses(reports)
+
     def test_probe_allows_only_the_explicit_linux_skip_rows(self):
         self.assertEqual(lane.ALLOWED_PROBE_SKIPS, frozenset((
             "rhiMinimizedWindowSettlesAndRestoreDrawsNewestContent",
@@ -234,6 +255,8 @@ class SharedLaneTests(unittest.TestCase):
                     prefix=prefix, timeout=60,
                 )
                 self.assertEqual(run_call.call_args.kwargs["timeout"], 60)
+                self.assertEqual(
+                    run_call.call_args.kwargs["env"]["QT_FORCE_STDERR_LOGGING"], "1")
                 command = run_call.call_args.args[0]
                 self.assertEqual(command[:len(prefix)], prefix)
                 self.assertIn("--verify-pixels", command)
@@ -255,6 +278,16 @@ class SharedLaneTests(unittest.TestCase):
                 patch.object(lane.subprocess, "run", return_value=bad_adapter):
             lane.run_workbench_probe(
                 Path("/tmp/x/GeWorkbench"), "surface", {}, adapter="warp", timeout=60)
+        legacy_stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp949", errors="strict")
+        completed = mock.Mock(
+            returncode=0,
+            stdout=lane.PROBE_MESSAGES["surface"] + "\nCalibrated \ufffd \u00b5m\n" + adapter,
+        )
+        with patch.object(lane.subprocess, "run", return_value=completed), \
+                patch("sys.stdout", legacy_stdout):
+            lane.run_workbench_probe(
+                Path("/tmp/x/GeWorkbench"), "surface", {}, adapter="warp", timeout=60)
+        legacy_stdout.flush()
 
 
 class WindowsLaneRuntimeAndTreeTests(unittest.TestCase):
