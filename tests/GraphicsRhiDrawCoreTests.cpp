@@ -1,7 +1,9 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/backends/View3DBackend.h"
+#include "engine/presentation/DerivedBuildPipeline.h"
 #include "engine/range/GraphicsViewerPreparedDraw.h"
+#include "engine/range/GraphicsViewerPreparedRange.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/LengthReadout.h"
 #include "graphics/rhi/RhiDrawCore.h"
@@ -211,6 +213,14 @@ struct OffscreenTarget
     }
 };
 
+PointCloudRenderOptions pointOptions(double size, double opacity = 1.0)
+{
+    PointCloudRenderOptions options;
+    options.pointSize = size;
+    options.opacity = opacity;
+    return options;
+}
+
 GraphicsCameraState makeCamera(bool perspective = false, double scale = 10.0)
 {
     GraphicsCameraState camera;
@@ -328,7 +338,7 @@ std::optional<ge::rhi::DrawPayload> makeQuadPayload(
 std::optional<ge::rhi::DrawPayload> makeLargePayload(
     bool surface, const std::array<std::uint8_t, 3>& color, std::uint64_t revision)
 {
-    const std::uint32_t side = surface ? 1100 : 1300;
+    const std::uint32_t side = surface ? 1250 : 1650;
     GraphicsFrameBuilder builder;
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
@@ -475,6 +485,107 @@ bool drawPayloadsEquivalent(const ge::rhi::DrawPayload& a, const ge::rhi::DrawPa
     return true;
 }
 
+// Three columns at x = -5, 0, 5 (logical 50, 100, 150) and two rows. The
+// height step is small, so every surface normal faces the camera.
+struct ColorCase
+{
+    ColorMode mode = ColorMode::Rainbow;
+    ScalarFieldSource source = ScalarFieldSource::Height;
+    bool rgb = false;
+    bool fields = true;
+    std::optional<RainbowRange> fixed = std::nullopt;
+};
+
+std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, bool withFields,
+                                                           std::uint64_t revision, float heightStep = .001f)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    GraphicsFrameBuilder builder;
+    std::vector<float> xyz, z, intensity, confidence;
+    std::vector<std::uint8_t> rgb;
+    for (int row = 0; row < 2; ++row)
+        for (int column = 0; column < 3; ++column) {
+            z.push_back(heightStep * column);
+            xyz.insert(xyz.end(), {-5.f + 5.f * column, -5.f + 10.f * row, z.back()});
+            intensity.push_back(30.f - 10.f * column);
+            confidence.push_back(column == 1 ? nan : 2.f * column);
+            rgb.insert(rgb.end(), {std::uint8_t(200), std::uint8_t(100), std::uint8_t(50)});
+        }
+    if (kind < 2) {
+        auto range = std::make_shared<RangeFrame>();
+        range->width = 3;
+        range->height = 2;
+        range->lengthUnit = GraphicsLengthUnit::Millimeter;
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range->xScale = 5.0;
+        range->yScale = 10.0;
+        range->xOffset = range->yOffset = -5.0;
+        range->zValues = own<float>(builder, std::move(z));
+        if (withFields) {
+            range->intensity = own<float>(builder, std::move(intensity));
+            range->confidence = own<float>(builder, std::move(confidence));
+        }
+        if (withRgb) range->rgb = own<std::uint8_t>(builder, std::move(rgb));
+        if (kind == 0) {
+            const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            return geometry ? ge::rhi::makeDrawPayload(*geometry, range, revision) : std::nullopt;
+        }
+        std::vector<std::size_t> rows;
+        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
+        if (!cloud) return std::nullopt;
+        // Publishing makes the spans readable.
+        builder.addPointCloud("cloud", std::move(cloud).value(), "Cloud");
+        auto frame = std::move(builder).publish();
+        if (!frame) return std::nullopt;
+        return ge::rhi::makeDrawPayload(frame.value().pointClouds().front().payload,
+            ge::rhi::OrganizedSource{range, std::move(rows), revision, {}, {}});
+    }
+    std::vector<ScalarField> fields;
+    if (withFields) {
+        fields.push_back({"Intensity", own<float>(builder, std::move(intensity)), {}});
+        fields.push_back({"Confidence", own<float>(builder, std::move(confidence)), {}});
+    }
+    if (kind == 2) {
+        SurfaceMeshData mesh;
+        mesh.xyz = own<float>(builder, std::move(xyz));
+        mesh.triangles = own<std::uint32_t>(builder, {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4});
+        if (withRgb) mesh.rgb = own<std::uint8_t>(builder, std::move(rgb));
+        mesh.scalarFields = std::move(fields);
+        return ge::rhi::makeDrawPayload(mesh, revision);
+    }
+    PointCloudData cloud;
+    cloud.xyz = own<float>(builder, std::move(xyz));
+    if (withRgb) cloud.rgb = own<std::uint8_t>(builder, std::move(rgb));
+    cloud.scalarFields = std::move(fields);
+    return ge::rhi::makeDrawPayload(cloud, revision);
+}
+
+void applyColors(ge::rhi::DrawCore& core, const ColorMappingSettings& settings)
+{
+    SurfaceRenderOptions surface;
+    static_cast<ColorMappingSettings&>(surface) = settings;
+    core.setSurfaceOptions(surface);
+    auto cloud = pointOptions(15);
+    static_cast<ColorMappingSettings&>(cloud) = settings;
+    core.setPointCloudOptions(cloud);
+}
+
+// The color at a column. Surfaces are lit: a face towards the camera shows
+// 0.808 of its color plus a highlight of 0.022.
+bool showsColor(const QImage& image, int column, bool surface, const std::array<int, 3>& color, QString* why)
+{
+    const auto pixel = image.pixel(50 + 50 * column + (column == 0 ? 2 : column == 2 ? -2 : 0), 52);
+    const std::array<int, 3> actual{qRed(pixel), qGreen(pixel), qBlue(pixel)};
+    for (int channel = 0; channel < 3; ++channel) {
+        const double expected = surface ? .808 * color[channel] + 5.7 : color[channel];
+        // A surface blends about 4 % of the next column at the sampled pixel.
+        if (std::abs(actual[channel] - expected) <= (surface ? 16 : 3)) continue;
+        *why = QStringLiteral("column %1 is %2,%3,%4").arg(column).arg(actual[0]).arg(actual[1]).arg(actual[2]);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 class GraphicsRhiDrawCoreTests final : public QObject
@@ -599,7 +710,7 @@ private slots:
         QVERIFY(payload.has_value());
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
-        core.setPointCloudSize(7);
+        core.setPointCloudOptions(pointOptions(7));
         QVERIFY(core.setCamera(makeCamera()));
         bool ok = false;
         const auto image = fixture.render(core, logicalSize, true, ok);
@@ -814,7 +925,7 @@ private slots:
         QVERIFY(payload.has_value());
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
-        core.setPointCloudSize(8);
+        core.setPointCloudOptions(pointOptions(8));
         QVERIFY(core.setCamera(makeCamera()));
         bool ok = false;
         const auto image = fixture.render(core, logicalSize, true, ok);
@@ -851,7 +962,7 @@ private slots:
         QVERIFY(payload.has_value());
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
-        core.setPointCloudSize(15);
+        core.setPointCloudOptions(pointOptions(15));
         QVERIFY(core.setCamera(makeCamera()));
         bool ok = false;
 
@@ -862,7 +973,7 @@ private slots:
 
         // Half opacity over the clear color (22,26,33) blends red 255 to
         // about (139,13,17) in the target.
-        core.setPointCloudOpacity(0.5f);
+        core.setPointCloudOptions(pointOptions(15, 0.5));
         const auto blended = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok);
         const auto blendedCenter = blended.pixel(100, 100);
@@ -873,13 +984,13 @@ private slots:
                                 .arg(qRed(blendedCenter)).arg(qGreen(blendedCenter))
                                 .arg(qBlue(blendedCenter))));
 
-        core.setPointCloudOpacity(0.f);
+        core.setPointCloudOptions(pointOptions(15, 0.0));
         const auto hidden = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok);
         QVERIFY(isClearPixel(hidden.pixel(100, 100)));
         QVERIFY(!core.inspect(QPointF(100, 100), logicalSize).has_value());
 
-        core.setPointCloudOpacity(0.5f);
+        core.setPointCloudOptions(pointOptions(15, 0.5));
         const auto restored = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok);
         QVERIFY(qRed(restored.pixel(100, 100)) > 105 && qRed(restored.pixel(100, 100)) < 170);
@@ -911,7 +1022,9 @@ private slots:
         QVERIFY(payload.has_value());
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
-        core.setBackfaceCulling(cullBackfaces);
+        SurfaceRenderOptions options;
+        options.backfaceCulling = cullBackfaces;
+        core.setSurfaceOptions(options);
         QVERIFY(core.setCamera(makeCamera()));
         bool ok = false;
         const auto image = fixture.render(core, logicalSize, true, ok);
@@ -947,7 +1060,9 @@ private slots:
         const auto uploads = core.geometryUploads();
         QCOMPARE(uploads, std::size_t{1});
 
-        core.setSurfaceHidden(true);
+        SurfaceRenderOptions options;
+        options.opacity = 0.0;
+        core.setSurfaceOptions(options);
         const auto hidden = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok);
         QVERIFY(isClearPixel(hidden.pixel(100, 100)));
@@ -955,7 +1070,8 @@ private slots:
         QVERIFY(!core.inspect(QPointF(58, 58), logicalSize).has_value());
         QCOMPARE(core.geometryUploads(), uploads);
 
-        core.setSurfaceHidden(false);
+        options.opacity = 1.0;
+        core.setSurfaceOptions(options);
         const auto restored = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok);
         QVERIFY(countColors(restored, QRect(80, 80, 40, 40)).red > 1000);
@@ -991,7 +1107,7 @@ private slots:
         QVERIFY(payload.has_value());
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
-        core.setPointCloudSize(9);
+        core.setPointCloudOptions(pointOptions(9));
         core.setScreenProjection({rotationDegrees, reflected});
         QVERIFY(core.setCamera(makeCamera()));
         bool ok = false;
@@ -1219,11 +1335,11 @@ private slots:
         QVERIFY(ok && core.uploading());
         std::size_t remaining = pieces - 1;
         if (interruption == 0) {
-            core.setPointCloudOpacity(0.f);
+            core.setPointCloudOptions(pointOptions(1, 0.0));
             const auto hidden = fixture.render(core, logicalSize, true, ok);
             QVERIFY(ok && !core.uploading());
             QCOMPARE(countColors(hidden, QRect(QPoint(), logicalSize)).nonClear, 0);
-            core.setPointCloudOpacity(1.f);
+            core.setPointCloudOptions(pointOptions(1, 1.0));
         } else if (interruption == 1) {
             core.resetGraphics();
             remaining = pieces;
@@ -1358,7 +1474,7 @@ private slots:
 
             auto workerGeometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
             QVERIFY(workerGeometry);
-            const auto holder = packPreparedRangeDrawPayload(*workerGeometry, range, &cancelled);
+            const auto holder = packPreparedRangeDrawPayload(*workerGeometry, range, {}, &cancelled);
             QVERIFY(holder && holder->payload);
             QString why;
             QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
@@ -1389,7 +1505,7 @@ private slots:
             QVERIFY(workerCloud.isValid());
             PointCloudData released = workerCloud;
             const auto holder = packPreparedPointCloudDraw(released, range,
-                std::vector<std::size_t>(workerRows), &cancelled);
+                std::vector<std::size_t>(workerRows), {}, &cancelled);
             QVERIFY(holder && holder->payload);
             QVERIFY(released.xyz.empty() && released.rgb.empty());
             QString why;
@@ -1406,7 +1522,7 @@ private slots:
     {
         const auto failureOf = [](const std::size_t vertices, const std::size_t indices, auto&& pack) {
             GraphicsViewerPreparedDrawPayload holder;
-            packDrawPayload(holder, vertices, indices, pack);
+            packDrawPayload(holder, vertices, indices, {}, nullptr, pack);
             return holder.failure;
         };
         const auto refuse = [] { return std::optional<ge::rhi::DrawPayload>{}; };
@@ -1466,21 +1582,21 @@ private slots:
         const auto check = [](const auto& geometry, const std::optional<ge::rhi::DrawPayload>& expected,
                               const std::size_t points, const std::size_t triangles) {
             std::atomic<bool> stop{false};
-            const auto holder = packDirectDraw(geometry, &stop);
+            const auto holder = packDirectDraw(geometry, {}, &stop);
             QVERIFY(expected && holder && holder->isDrawable());
             QCOMPARE(holder->pointCount, points);
             QCOMPARE(holder->triangleCount, triangles);
             QString why;
             QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
             stop = true;
-            const auto cancelled = packDirectDraw(geometry, &stop);
+            const auto cancelled = packDirectDraw(geometry, {}, &stop);
             QVERIFY(cancelled && !cancelled->isDrawable());
             QCOMPARE(cancelled->pointCount, std::size_t(0));
         };
         check(mesh, ge::rhi::makeDrawPayload(mesh, 77), 4, 2);
         check(cloud, ge::rhi::makeDrawPayload(cloud, 77), 4, 0);
         check(image, ge::rhi::makeScalarImagePayload(image, 77), 0, 0);
-        const auto packed = packDirectDraw(mesh, nullptr);
+        const auto packed = packDirectDraw(mesh, {}, nullptr);
         const auto& source = std::get<ge::rhi::GeometryVertexSource>(*packed->payload->source);
         QCOMPARE(source.xyz.data(), mesh.xyz.data());
         QCOMPARE(source.scalar.data(), mesh.scalars.data());
@@ -1496,7 +1612,7 @@ private slots:
             const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
             auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
             QVERIFY(geometry);
-            const auto holder = packPreparedRangeDrawPayload(*geometry, range, &cancelled);
+            const auto holder = packPreparedRangeDrawPayload(*geometry, range, {}, &cancelled);
             QVERIFY(holder && !holder->payload);
         }
         {
@@ -1511,7 +1627,7 @@ private slots:
             auto published = std::move(builder).publish();
             QVERIFY(published);
             PointCloudData cloud = published.value().pointClouds().front().payload;
-            const auto holder = packPreparedPointCloudDraw(cloud, range, std::move(rows), &cancelled);
+            const auto holder = packPreparedPointCloudDraw(cloud, range, std::move(rows), {}, &cancelled);
             QVERIFY(holder && !holder->payload);
         }
     }
@@ -1773,6 +1889,515 @@ private slots:
             for (int axis = 0; axis < 3; ++axis)
                 QVERIFY(std::abs(actual->pick.position[axis] / (pitchNm * 1.e-6) - expected->pick.position[axis]) < 1.e-6);
         }
+    }
+
+    void colorsFollowTheSettings_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<int>("setting");
+        const std::array<const char*, 4> kinds{"range surface", "organized cloud", "mesh", "cloud"};
+        const std::array<const char*, 12> settings{"original rgb", "original without rgb", "automatic rgb",
+            "automatic without field", "height", "intensity", "confidence with a gap", "missing field",
+            "height fixed", "intensity fixed reversed", "scalar", "automatic numeric"};
+        for (int kind = 0; kind < int(kinds.size()); ++kind)
+            for (int setting = 0; setting < int(settings.size()); ++setting)
+                QTest::addRow("%s: %s", kinds[kind], settings[setting]) << kind << setting;
+    }
+
+    void colorsFollowTheSettings()
+    {
+        QFETCH(int, kind);
+        QFETCH(int, setting);
+        using Mode = ColorMode;
+        using Source = ScalarFieldSource;
+        const std::array<ColorCase, 12> cases{{
+            {Mode::Original, Source::Height, true}, {Mode::Original, Source::Height, false},
+            {Mode::Automatic, Source::Intensity, true}, {Mode::Automatic, Source::Intensity, false, false},
+            {Mode::Rainbow, Source::Height, true}, {Mode::Rainbow, Source::Intensity, true},
+            {Mode::Rainbow, Source::Confidence}, {Mode::Rainbow, Source::Intensity, true, false},
+            {Mode::Rainbow, Source::Height, false, true, RainbowRange{0.0, .004}},
+            {Mode::Rainbow, Source::Intensity, false, true, RainbowRange{30.0, 20.0}},
+            {Mode::Rainbow, Source::Scalar}, {Mode::Automatic, Source::Intensity}}};
+        using Colors = std::array<std::array<int, 3>, 3>;
+        constexpr std::array<int, 3> black{0, 0, 0}, blue{0, 0, 255}, cyan{0, 255, 255}, green{0, 255, 0}, red{255, 0, 0},
+            source{200, 100, 50};
+        const std::array<Colors, 12> expected{{
+            {source, source, source}, {black, black, black}, {source, source, source}, {blue, green, red},
+            {blue, green, red}, {red, green, blue}, {blue, black, red}, {black, black, black},
+            // 0, 1/4 and 1/2 of the fixed range.
+            {blue, cyan, green},
+            // A reversed range starts at its minimum and is one unit wide: 30 and less are blue.
+            {blue, blue, blue},
+            // The first field; a range surface has no active field.
+            kind == 0 ? Colors{black, black, black} : Colors{red, green, blue}, {red, green, blue}}};
+
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        const auto& test = cases[setting];
+        ColorMappingSettings settings;
+        settings.colorMode = test.mode;
+        settings.scalarSource = test.source;
+        if (test.fixed) {
+            settings.scalarRangeMode = ScalarRangeMode::Fixed;
+            settings.rainbowRanges.at(rainbowRangeKeyFor(test.source)) = *test.fixed;
+        }
+        const bool surface = kind == 0 || kind == 2;
+        // The scalars come from the worker, from the core, or from a later change of the settings.
+        for (const char* packing : {"worker", "install", "change"}) {
+            auto payload = makeColorPayload(kind, test.rgb, test.fields, 81);
+            QVERIFY(payload);
+            ge::rhi::DrawCore core;
+            QVERIFY(core.setCamera(makeCamera()));
+            bool ok = false;
+            if (packing == QLatin1String("worker")) {
+                QVERIFY(ge::rhi::selectScalars(*payload, settings));
+                const float* packed = payload->scalars ? payload->scalars->values.data() : nullptr;
+                QVERIFY(ge::rhi::selectScalars(*payload, settings));
+                QVERIFY(packed == (payload->scalars ? payload->scalars->values.data() : nullptr));
+            }
+            if (packing == QLatin1String("change")) {
+                applyColors(core, {});
+                core.setPayload(std::move(*payload));
+                static_cast<void>(fixture.render(core, logicalSize, true, ok));
+                QVERIFY(ok);
+                applyColors(core, settings);
+            } else {
+                applyColors(core, settings);
+                core.setPayload(std::move(*payload));
+            }
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok);
+            for (int column = 0; column < 3; ++column)
+                QVERIFY2(showsColor(image, column, surface, expected[setting][column], &why),
+                         qPrintable(QStringLiteral("%1: %2").arg(QLatin1String(packing), why)));
+            // New colors never upload the geometry again.
+            QCOMPARE(core.geometryUploads(), std::size_t{1});
+        }
+    }
+
+    void workerBuildPacksTheShownField()
+    {
+        using namespace graphics::presentation;
+        const auto& context = GraphicsFrameContext::local();
+        const std::atomic<bool> stop{false};
+        for (const auto kind : {DerivedBuildKind::Surface, DerivedBuildKind::PointCloud, DerivedBuildKind::DirectPointCloud}) {
+            GraphicsFrameBuilder builder;
+            DerivedBuildRequest request;
+            request.kind = kind;
+            if (kind == DerivedBuildKind::DirectPointCloud) {
+                auto cloud = std::make_shared<PointCloudData>();
+                cloud->xyz = own<float>(builder, {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0});
+                cloud->scalarFields.push_back({"Intensity", own<float>(builder, {4, 5, 6, 7}), {}});
+                request.direct.value = std::shared_ptr<const PointCloudData>(std::move(cloud));
+            } else {
+                auto range = std::make_shared<RangeFrame>();
+                range->width = range->height = 2;
+                range->zValues = own<float>(builder, {0, 0, 0, 0});
+                range->intensity = own<float>(builder, {4, 5, 6, 7});
+                request.source = std::move(range);
+                request.topology = std::make_shared<GraphicsViewerRangeTopology>();
+            }
+            auto built = buildDerivedGeometry(request, &stop, context);
+            QVERIFY(built.drawPayload && built.drawPayload->payload);
+            QVERIFY(!built.drawPayload->payload->scalars); // Height needs no field.
+            request.colors.colorMode = ColorMode::Rainbow;
+            request.colors.scalarSource = ScalarFieldSource::Intensity;
+            built = buildDerivedGeometry(request, &stop, context);
+            QVERIFY(built.drawPayload && built.drawPayload->payload && built.drawPayload->payload->scalars);
+            const auto& scalars = *built.drawPayload->payload->scalars;
+            QCOMPARE(scalars.values, (std::vector<float>{4, 5, 6, 7}));
+            QVERIFY(scalars.hasRange && scalars.minimum == 4.0 && scalars.maximum == 7.0);
+        }
+    }
+
+    void scalarPackingObservesCancellation()
+    {
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Intensity;
+        const std::atomic<bool> stop{true};
+        for (int kind = 0; kind < 4; ++kind) {
+            auto payload = makeColorPayload(kind, false, true, 82);
+            QVERIFY(payload);
+            QVERIFY(!ge::rhi::selectScalars(*payload, settings, &stop));
+            QVERIFY(!payload->scalars);
+        }
+    }
+
+    void scalarImageShowsItsValues()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        GraphicsFrameBuilder builder;
+        GraphicsImage image;
+        image.width = 3;
+        image.height = 2;
+        image.stride = 3;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        image.pixels = own<std::uint8_t>(builder, {100, 101, 102, 100, 101, 102});
+        ge::rhi::DrawCore core;
+        // Value 100 at the origin, seen from above, 40 px per pixel.
+        GraphicsCameraState camera = makeCamera(false, 2.5);
+        camera.position = {1.0, .5, 1000.0};
+        camera.focalPoint = {1.0, .5, 100.0};
+        camera.clippingRange = {1.0, 2000.0};
+        QVERIFY(core.setCamera(camera));
+        auto payload = ge::rhi::makeScalarImagePayload(image, 83);
+        QVERIFY(payload);
+        core.setPayload(std::move(*payload));
+        const auto redMinusBlue = [&](const ColorMappingSettings& settings, int x) {
+            applyColors(core, settings);
+            bool ok = false;
+            const auto shot = fixture.render(core, logicalSize, true, ok);
+            return ok ? qRed(shot.pixel(x, 100)) - qBlue(shot.pixel(x, 100)) : 0;
+        };
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        for (const auto source : {ScalarFieldSource::Height, ScalarFieldSource::Scalar, ScalarFieldSource::Intensity}) {
+            settings.scalarSource = source;
+            settings.scalarRangeMode = ScalarRangeMode::FrameAuto;
+            QVERIFY(redMinusBlue(settings, 62) < -60);
+            QVERIFY(redMinusBlue(settings, 138) > 60);
+            // Limits are image values. Height and the other sources have their own.
+            settings.scalarRangeMode = ScalarRangeMode::Fixed;
+            settings.rainbowRanges = {};
+            settings.rainbowRanges.height = settings.rainbowRanges.scalar = {200.0, 300.0};
+            settings.rainbowRanges.at(source == ScalarFieldSource::Height ? RainbowRangeKey::Height
+                                                                         : RainbowRangeKey::Scalar) = {0.0, 50.0};
+            QVERIFY(redMinusBlue(settings, 62) > 60);
+        }
+        settings.colorMode = ColorMode::Original;
+        QCOMPARE(redMinusBlue(settings, 138), 0);
+    }
+
+    void firstFrameRangeStaysUntilClearedOrChanged()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        applyColors(core, settings);
+        const auto middle = [&](float step, bool install = true) {
+            if (install) {
+                auto payload = makeColorPayload(3, false, true, 84, step);
+                if (!payload) return QColor();
+                core.setPayload(std::move(*payload));
+            }
+            bool ok = false;
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            return ok ? QColor(image.pixel(100, 52)) : QColor();
+        };
+        // The middle column has half of the frame's height.
+        QCOMPARE(middle(1.f), QColor(0, 255, 0));
+        QCOMPARE(middle(2.f), QColor(255, 0, 0)); // The end of the first frame's range.
+        settings.scalarSource = ScalarFieldSource::Intensity;
+        applyColors(core, settings);
+        settings.scalarSource = ScalarFieldSource::Height;
+        applyColors(core, settings);
+        QCOMPARE(middle(0.f, false), QColor(0, 255, 0)); // Pinned again, to the frame on screen.
+        core.setPayload({});
+        QCOMPARE(middle(1.f), QColor(0, 255, 0));
+        settings.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        applyColors(core, settings);
+        QCOMPARE(middle(3.f), QColor(0, 255, 0));
+    }
+
+    void rainbowKeepsExtremeRanges_data()
+    {
+        QTest::addColumn<float>("low");
+        QTest::addColumn<float>("middle");
+        QTest::addColumn<float>("high");
+        QTest::newRow("whole Float32") << -3.e38f << 0.f << 3.e38f;
+        QTest::newRow("tiny") << 0.f << 1.e-37f << 2.e-37f;
+        QTest::newRow("large offset") << 1.e9f << 1.0000001e9f + 64.f << 1.0000001e9f * 1.0000001f + 128.f;
+        QTest::newRow("infinite") << -std::numeric_limits<float>::infinity() << .5f << 1.f;
+    }
+
+    void rainbowKeepsExtremeRanges()
+    {
+        QFETCH(float, low);
+        QFETCH(float, middle);
+        QFETCH(float, high);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud;
+        cloud.xyz = own<float>(builder, {-5, 0, 0, 0, 0, 0, 5, 0, 0});
+        cloud.scalarFields.push_back({"Intensity", own<float>(builder, {low, middle, high}), {}});
+        auto payload = ge::rhi::makeDrawPayload(cloud, 85);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Intensity;
+        applyColors(core, settings);
+        core.setPayload(std::move(*payload));
+        bool ok = false;
+        const auto image = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok);
+        QCOMPARE(QColor(image.pixel(50, 100)), QColor(0, 0, 255));
+        QCOMPARE(QColor(image.pixel(150, 100)), QColor(255, 0, 0));
+        // Infinite values take the end colors and do not widen the range of 0.5 to 1.
+        const bool infinite = std::isinf(low);
+        const double position = infinite ? 0.0 : (double(middle) - low) / (double(high) - low);
+        const auto expected = sampleRainbow(position);
+        const QColor actual(image.pixel(100, 100));
+        QVERIFY2(std::abs(actual.redF() - expected[0]) < .02 && std::abs(actual.greenF() - expected[1]) < .02
+                     && std::abs(actual.blueF() - expected[2]) < .02, qPrintable(actual.name()));
+    }
+
+    void samplesWithoutAPositionAreSkipped()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+        for (const bool surface : {false, true}) {
+            GraphicsFrameBuilder builder;
+            // The quad of makeQuadPayload behind two samples that have no position.
+            auto xyz = own<float>(builder, {nan, 0, 0, 0, inf, 0, -5, -5, 0, 5, -5, 0, 5, 5, 0, -5, 5, 0});
+            auto rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>{0, 0, 255, 0, 0, 255, 240, 30, 20,
+                                                                            240, 30, 20, 240, 30, 20, 240, 30, 20});
+            std::optional<ge::rhi::DrawPayload> payload;
+            if (surface) {
+                SurfaceMeshData mesh;
+                mesh.xyz = xyz;
+                mesh.rgb = rgb;
+                mesh.triangles = own<std::uint32_t>(builder, {0, 2, 3, 2, 3, 4, 2, 4, 5, 3, 1, 4});
+                payload = ge::rhi::makeDrawPayload(mesh, 86);
+                QVERIFY(payload);
+                QCOMPARE(payload->indices, (std::vector<std::uint32_t>{2, 3, 4, 2, 4, 5}));
+            } else {
+                PointCloudData cloud;
+                cloud.xyz = xyz;
+                cloud.rgb = rgb;
+                payload = ge::rhi::makeDrawPayload(cloud, 86);
+                QVERIFY(payload);
+            }
+            QCOMPARE(payload->vertices.size(), std::size_t{6});
+            QVERIFY(payload->boundsMaximum[0] - payload->boundsMinimum[0] == 10.0);
+            ge::rhi::DrawCore core;
+            core.setPointCloudOptions(pointOptions(15));
+            QVERIFY(core.setCamera(makeCamera()));
+            core.setPayload(std::move(*payload));
+            bool ok = false;
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok);
+            const auto counts = countColors(image, image.rect());
+            QCOMPARE(counts.blue, 0);
+            QCOMPARE(counts.red, counts.nonClear);
+            QVERIFY(surface ? counts.red > 9000 : counts.red == 4 * 15 * 15);
+            const auto pick = core.inspect(QPointF(52, 52), logicalSize);
+            QVERIFY(pick);
+            QCOMPARE(std::get<ge::rhi::PickedGeometryVertex>(*pick).vertex, std::size_t{5});
+        }
+        // Nothing can be drawn without one valid position.
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud;
+        cloud.xyz = own<float>(builder, {nan, 0, 0, 0, nan, 0});
+        QVERIFY(!ge::rhi::makeDrawPayload(cloud, 87));
+    }
+
+    void surfaceAppearance()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        auto payload = makeQuadPayload({{{240, 30, 20}, {240, 30, 20}, {240, 30, 20}, {240, 30, 20}}},
+                                       {1.f, 2.f, 3.f, 4.f}, 88);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*payload));
+        QVERIFY(core.setCamera(makeCamera()));
+        const auto shoot = [&](const SurfaceRenderOptions& options) {
+            core.setSurfaceOptions(options);
+            bool ok = false;
+            return fixture.render(core, logicalSize, true, ok);
+        };
+        SurfaceRenderOptions options;
+        const auto plain = shoot(options);
+        QVERIFY(!plain.isNull());
+        const QColor opaque(plain.pixel(120, 100));
+        QVERIFY(opaque.red() > 180);
+
+        // Half of the lit color and half of the clear color.
+        options.opacity = .5;
+        const QColor half(shoot(options).pixel(120, 100));
+        QVERIFY2(std::abs(half.red() - (opaque.red() + ge::rhi::clearColor.red()) / 2) <= 2
+                     && std::abs(half.blue() - (opaque.blue() + ge::rhi::clearColor.blue()) / 2) <= 2,
+                 qPrintable(half.name()));
+
+        // The shared edge runs from the lower left to the upper right corner.
+        options.opacity = 1.0;
+        options.showEdges = true;
+        options.edgeColor = {0.0, 1.0, 0.0};
+        auto image = shoot(options);
+        if (!fixture.rhi->isFeatureSupported(QRhi::NonFillPolygonMode)) QSKIP("The device has no line polygons.");
+        auto counts = countColors(image, QRect(60, 60, 80, 80));
+        QVERIFY2(counts.green >= 78 && counts.green <= 162, qPrintable(QString::number(counts.green)));
+        QCOMPARE(counts.green + counts.red, 80 * 80);
+        QCOMPARE(QColor(image.pixel(120, 100)), opaque);
+
+        // Wireframe has the mapped color, replaces the edges, and stays pickable.
+        options.wireframe = true;
+        image = shoot(options);
+        counts = countColors(image, QRect(60, 60, 80, 80));
+        QCOMPARE(counts.green, 0);
+        QVERIFY2(counts.red >= 78 && counts.red <= 162, qPrintable(QString::number(counts.red)));
+        QVERIFY(isClearPixel(image.pixel(120, 100)));
+        QVERIFY(core.inspect(QPointF(58, 58), logicalSize));
+
+        options = {};
+        QCOMPARE(shoot(options), plain);
+        QCOMPARE(core.geometryUploads(), std::size_t{1});
+    }
+
+    void shadingModesDiffer_data()
+    {
+        QTest::addColumn<double>("scale");
+        QTest::newRow("millimetres") << 1.0;
+        QTest::newRow("nanometres") << 1.e-6;
+    }
+
+    void shadingModesDiffer()
+    {
+        QFETCH(double, scale);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        // A roof whose ridge is x = 0: the shared ridge normals face up, the outer ones sideways.
+        GraphicsFrameBuilder builder;
+        SurfaceMeshData mesh;
+        std::vector<float> xyz{-5, -5, -5, 0, -5, 0, 5, -5, -5, -5, 5, -5, 0, 5, 0, 5, 5, -5};
+        for (float& value : xyz) value = float(value * scale);
+        mesh.xyz = own<float>(builder, std::move(xyz));
+        mesh.triangles = own<std::uint32_t>(builder, {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4});
+        mesh.rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>(18, 200));
+        auto payload = ge::rhi::makeDrawPayload(mesh, 89);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*payload));
+        auto camera = makeCamera(false, 10. * scale);
+        camera.position = {0, 0, 30. * scale};
+        camera.clippingRange = {scale, 200. * scale};
+        QVERIFY(core.setCamera(camera));
+        const auto shoot = [&](SurfaceShadingMode mode) {
+            SurfaceRenderOptions options;
+            options.shadingMode = mode;
+            core.setSurfaceOptions(options);
+            bool ok = false;
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            std::vector<int> row;
+            for (int x = 55; ok && x < 146; ++x) row.push_back(qRed(image.pixel(x, 100)));
+            return row;
+        };
+        const auto flat = shoot(SurfaceShadingMode::Flat), gouraud = shoot(SurfaceShadingMode::Gouraud),
+                   phong = shoot(SurfaceShadingMode::Phong);
+        QCOMPARE(flat.size(), std::size_t{91});
+        // One brightness per half: normals (-1,0,1) and (1,0,1) of length sqrt(2).
+        // Key light 0.285 and 0.783, fill light 0.920 and 0.131 of full.
+        const auto shade = [](double key, double fill, double highlight) { return 200 * (.24 + .62 * key + .18 * fill) + 255 * highlight; };
+        for (std::size_t i = 0; i < 40; ++i) QVERIFY2(std::abs(flat[i] - shade(.285, .920, 0)) <= 3, qPrintable(QString::number(flat[i])));
+        for (std::size_t i = 50; i < 91; ++i) QVERIFY2(std::abs(flat[i] - shade(.783, .131, .002)) <= 3, qPrintable(QString::number(flat[i])));
+        const auto spread = [](const std::vector<int>& row) {
+            const auto [low, high] = std::minmax_element(row.begin(), row.begin() + 40);
+            return *high - *low;
+        };
+        QVERIFY(spread(flat) <= 1);
+        QVERIFY(spread(gouraud) > 20);
+        QVERIFY(spread(phong) > 20);
+        // Between vertices only lighting per fragment finds the highlight.
+        const auto peak = [](const std::vector<int>& row) { return *std::max_element(row.begin(), row.end()); };
+        QVERIFY2(peak(phong) >= peak(gouraud) + 8, qPrintable(QStringLiteral("%1 %2").arg(peak(phong)).arg(peak(gouraud))));
+    }
+
+    void roundPointsAndPointLighting()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        auto payload = makePointPayload({{{0, 0, 0}}}, {{{200, 200, 200}}}, 90);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*payload));
+        QVERIFY(core.setCamera(makeCamera()));
+        const auto shoot = [&](bool round, bool lighting) {
+            auto options = pointOptions(40);
+            options.renderPointsAsSpheres = round;
+            options.lighting = lighting;
+            core.setPointCloudOptions(options);
+            bool ok = false;
+            return fixture.render(core, logicalSize, true, ok);
+        };
+        auto image = shoot(false, false);
+        QCOMPARE(countColors(image, image.rect()).nonClear, 1600);
+        image = shoot(true, false);
+        const int disc = countColors(image, image.rect()).nonClear;
+        QVERIFY2(std::abs(disc - 1257) <= 20, qPrintable(QString::number(disc))); // pi * 20^2
+        QCOMPARE(QColor(image.pixel(100, 100)), QColor(200, 200, 200));
+        QVERIFY(isClearPixel(image.pixel(82, 82)));
+        QVERIFY(core.inspect(QPointF(100, 82), logicalSize));
+        QVERIFY(!core.inspect(QPointF(82, 82), logicalSize)); // Outside the disc.
+
+        // A flat lit point faces the camera: 0.808 of 200 plus the highlight.
+        image = shoot(false, true);
+        QVERIFY(std::abs(qRed(image.pixel(100, 100)) - 167) <= 2);
+        QCOMPARE(image.pixel(110, 90), image.pixel(100, 100));
+        // On a sphere the key light comes from the upper right.
+        image = shoot(true, true);
+        QVERIFY(qRed(image.pixel(110, 88)) > qRed(image.pixel(110, 112)) + 40);
+        QVERIFY(qRed(image.pixel(110, 88)) > qRed(image.pixel(90, 88)) + 20);
+    }
+
+    void newColorsDuringAnUploadKeepTheUpload()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        // About 1.7 million points, more than one piece, with an intensity that grows to the right.
+        constexpr int side = 1300;
+        GraphicsFrameBuilder builder;
+        std::vector<float> xyz, intensity;
+        for (int y = 0; y < side; ++y)
+            for (int x = 0; x < side; ++x) {
+                xyz.insert(xyz.end(), {-5.f + 10.f * x / (side - 1), -5.f + 10.f * y / (side - 1), 0.f});
+                intensity.push_back(float(x));
+            }
+        PointCloudData cloud;
+        cloud.xyz = own<float>(builder, std::move(xyz));
+        cloud.scalarFields.push_back({"Intensity", own<float>(builder, std::move(intensity)), {}});
+        auto payload = ge::rhi::makeDrawPayload(cloud, 91);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        applyColors(core, settings);
+        core.setPayload(std::move(*payload));
+        bool ok = false;
+        static_cast<void>(fixture.render(core, logicalSize, true, ok));
+        QVERIFY(ok && core.uploading());
+        settings.scalarSource = ScalarFieldSource::Intensity;
+        applyColors(core, settings);
+        QImage image;
+        for (int frame = 0; frame < 4 && core.uploading(); ++frame) image = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok && !core.uploading());
+        QCOMPARE(core.geometryUploads(), std::size_t{1});
+        QVERIFY(qBlue(image.pixel(55, 100)) > 200 && qRed(image.pixel(55, 100)) < 20);
+        QVERIFY(qRed(image.pixel(145, 100)) > 200 && qBlue(image.pixel(145, 100)) < 20);
+        // The device is new: everything uploads again, the scalars too.
+        core.resetGraphics();
+        for (int frame = 0; frame < 4; ++frame) image = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok && !core.uploading());
+        QVERIFY(qRed(image.pixel(145, 100)) > 200 && qBlue(image.pixel(145, 100)) < 20);
     }
 
     void lengthReadoutShowsOneNanometreInEveryUnit()

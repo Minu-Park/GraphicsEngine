@@ -2386,7 +2386,6 @@ private slots:
             vertex.position[0] = 2.f;
             vertex.position[1] = 2.f;
             vertex.position[2] = 2.f;
-            vertex.color[3] = 1.f;
         }
         payload.boundsMinimum = {-4.0, -2.0, 0.0};
         payload.boundsMaximum = {8.0, 10.0, 20.0};
