@@ -1,12 +1,11 @@
 #pragma once
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
 #include <cstddef>
 #include <vector>
 
-class GraphicsFrameBuilder;
 
 namespace GraphicsRangeGeometry
 {
@@ -30,7 +29,7 @@ struct ProjectionOptions
  *  Depth and validity are written directly into the caller's two reservations.
  */
 [[nodiscard]] GraphicsResult<RangeFrame> project(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 
 /**
@@ -47,7 +46,7 @@ struct ProjectionOptions
  * @param includeScalarFields When false, only RGB is retained if includeColors.
  */
 [[nodiscard]] GraphicsResult<PointCloudData> buildPointCloud(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const RangeFrame& frame,
     bool includeColors = true,
     std::vector<std::size_t>* rowPointStarts = nullptr,
@@ -59,16 +58,16 @@ struct ProjectionOptions
  *  display surfaces with pixel-only X/Y do not produce physical meshes here.
  */
 [[nodiscard]] GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
-    GraphicsFrameBuilder& builder, const RangeFrame& frame);
+    GraphicsFrameAssembler& builder, const RangeFrame& frame);
 
 /** Restores a complete uniform XY grid with one finite height per location.
  *  Exact duplicate positions with the same height are accepted. Writes rows in
  *  ascending Y, then X, into the caller's builder and preserves coordinate units.
  */
 [[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud);
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud);
 
 /** Also requires two triangles meeting on a diagonal in every grid cell. */
 [[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
-    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh);
+    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh);
 }

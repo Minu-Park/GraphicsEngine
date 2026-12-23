@@ -1,7 +1,7 @@
 #include "GraphicsSceneFileIO.h"
 #include "RangeCalibrationValidation.h"
 #include "VtkXmlValidator.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
@@ -366,7 +366,7 @@ std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, resource->payload);
         if (cloud && cloud.value().isValid())
         {
@@ -403,7 +403,7 @@ std::optional<ExportGeometry<SurfaceMeshData>> surfaceForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, resource->payload);
         if (mesh)
         {
@@ -454,7 +454,7 @@ Value vtkIntegerSample(const double value) noexcept
 
 /** @brief Reserves and fills a scalar channel directly from VTK, distinguishing absent data from admission failure. */
 template <typename Value>
-GraphicsFrameError readVtkScalarChannel(GraphicsFrameBuilder& builder,
+GraphicsFrameError readVtkScalarChannel(GraphicsFrameAssembler& builder,
                                         vtkPointData* pointData,
                                         const char* name,
                                         const vtkIdType count,
@@ -499,7 +499,7 @@ GraphicsFrameError readVtkScalarChannel(GraphicsFrameBuilder& builder,
     return GraphicsFrameError::None;
 }
 
-GraphicsFrameError readVtkRgbChannel(GraphicsFrameBuilder& builder,
+GraphicsFrameError readVtkRgbChannel(GraphicsFrameAssembler& builder,
                                      vtkPointData* pointData,
                                      const vtkIdType count,
                                      GraphicsSpan<std::uint8_t>& target)
@@ -565,7 +565,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     }
     const vtkIdType count = static_cast<vtkIdType>(width) * static_cast<vtkIdType>(height);
     vtkPointData* pointData = data->GetPointData();
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
 
     RangeFrame frame;
     frame.width = width;

@@ -7,7 +7,7 @@
  * Owns the lightweight image decoder used by engine core and offline sources.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 
 #include <QImage>

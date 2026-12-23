@@ -4,7 +4,7 @@
 
 #include "data/GraphicsCpuImageProfile.h"
 #include "data/detail/GraphicsLineSampling.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
 #include <cmath>
@@ -21,7 +21,7 @@ using Format = GraphicsImagePixelFormat;
 
 GraphicsImage image(Format format, int width, int height, int stride, const std::vector<std::uint8_t>& bytes)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto reservation = builder.reserve<std::uint8_t>(bytes.size());
     assert(reservation);
     std::memcpy(reservation.value().data(), bytes.data(), bytes.size());

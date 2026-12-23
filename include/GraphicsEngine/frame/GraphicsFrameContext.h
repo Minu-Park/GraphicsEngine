@@ -22,6 +22,8 @@
 #include <memory>
 #include <utility>
 
+namespace graphics_frame_detail
+{
 struct GraphicsAllocationSlice
 {
     GraphicsAllocationRef backing;
@@ -268,7 +270,7 @@ private:
                                                        const std::size_t alignment) noexcept override
         {
             if (alignment == 0 || (alignment & (alignment - 1U)) != 0U) return GraphicsFrameError::InvalidInput;
-            auto* allocation = graphics_allocation_detail::HeapAllocation::create(bytes, alignment);
+            auto* allocation = HeapAllocation::create(bytes, alignment);
             if (allocation == nullptr) return GraphicsFrameError::Allocation;
             return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(allocation), 0U, bytes};
         }
@@ -278,48 +280,78 @@ private:
     std::shared_ptr<GraphicsFrameContentPool> m_contentPool;
 };
 
+struct GraphicsFrameContextAccess;
+} // namespace graphics_frame_detail
+
+/**
+ * Memory for frames, supplied by a host. A producer passes it to GraphicsFrameBuilder,
+ * which asks once for each frame.
+ */
 class GraphicsFrameContextSource
 {
 public:
     virtual ~GraphicsFrameContextSource() = default;
-    [[nodiscard]] virtual GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t sampleBytes) noexcept = 0;
+
+private:
+    friend struct graphics_frame_detail::GraphicsFrameContextAccess;
+
+    /** Memory for one frame whose samples need @p sampleBytes. */
+    [[nodiscard]] virtual GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFrame(std::size_t sampleBytes) noexcept = 0;
     /**
      * Pool for the content of a frame that is described before beginFrame() is called. A
      * source that lets more than a few frames exist at once returns its own.
      */
-    [[nodiscard]] virtual std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept
+    [[nodiscard]] virtual std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> contentPool() const noexcept
     {
-        return GraphicsFrameContext::local().contentPool();
+        return graphics_frame_detail::GraphicsFrameContext::local().contentPool();
     }
 };
+
+namespace graphics_frame_detail
+{
+/** The only caller of a frame source: GraphicsFrameBuilder and GraphicsEngine code. */
+struct GraphicsFrameContextAccess final
+{
+    [[nodiscard]] static GraphicsResult<GraphicsFrameContext> beginFrame(
+        GraphicsFrameContextSource& source, const std::size_t sampleBytes) noexcept
+    {
+        return source.beginFrame(sampleBytes);
+    }
+    [[nodiscard]] static std::shared_ptr<GraphicsFrameContentPool> contentPool(
+        const GraphicsFrameContextSource& source) noexcept
+    {
+        return source.contentPool();
+    }
+};
+} // namespace graphics_frame_detail
 
 /** Local heap contexts sharing one content pool owned by this source. */
 class GraphicsLocalFrameContextSource final : public GraphicsFrameContextSource
 {
 public:
     explicit GraphicsLocalFrameContextSource(
-        const std::size_t contentPoolCapacity = GraphicsFrameContext::kLocalContentPoolCapacity)
-        : m_context(GraphicsFrameContext::local().withContentPool(
-              GraphicsFrameContentPool::create(contentPoolCapacity)))
+        const std::size_t contentPoolCapacity = graphics_frame_detail::GraphicsFrameContext::kLocalContentPoolCapacity)
+        : m_context(graphics_frame_detail::GraphicsFrameContext::local().withContentPool(
+              graphics_frame_detail::GraphicsFrameContentPool::create(contentPoolCapacity)))
     {
-    }
-
-    [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept override
-    {
-        return m_context;
-    }
-
-    [[nodiscard]] std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override
-    {
-        return m_context.contentPool();
     }
 
     /** Slot use and counted heap fallbacks of this source's content pool. */
-    [[nodiscard]] GraphicsFrameContentPool::Stats contentPoolStats() const
+    [[nodiscard]] graphics_frame_detail::GraphicsFrameContentPool::Stats contentPoolStats() const
     {
         return m_context.contentPool()->stats();
     }
 
 private:
-    GraphicsFrameContext m_context;
+    [[nodiscard]] GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFrame(std::size_t) noexcept override
+    {
+        return m_context;
+    }
+
+    [[nodiscard]] std::shared_ptr<graphics_frame_detail::GraphicsFrameContentPool> contentPool() const noexcept override
+    {
+        return m_context.contentPool();
+    }
+
+    graphics_frame_detail::GraphicsFrameContext m_context;
 };

@@ -25,7 +25,7 @@
  * destination storage and one frame content. No arena lock is held across a copy.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <array>
 #include <cstddef>
@@ -213,7 +213,7 @@ struct Rewrite final
         const Entry* const entry = table->find(span.allocation().get());
         if (entry == nullptr || entry->action != GraphicsImportAction::Materialize) return;
         const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(span.data());
-        auto sliced = GraphicsFrameBuilder::slice<T>(entry->block, begin - entry->originAddress, span.size());
+        auto sliced = GraphicsFrameAssembler::slice<T>(entry->block, begin - entry->originAddress, span.size());
         if (!sliced)
         {
             ok = false;
@@ -283,7 +283,7 @@ struct Rewrite final
     GraphicsImportCounters counters;
     try
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
 
         // Copy first and outside every arena lock: a failure here has charged nothing that survives
         // the builder, because rebinding is committed only after all fallible steps.

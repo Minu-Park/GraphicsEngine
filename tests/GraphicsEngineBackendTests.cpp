@@ -8,7 +8,7 @@
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrameAccounting.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "TestMemoryPageSize.h"
 
 #include <algorithm>
@@ -52,7 +52,7 @@ struct BorrowedOwner
     std::vector<float> samples;
 };
 
-GraphicsImage makeMonoImage(GraphicsFrameBuilder& builder, const int width, const int height, const std::uint8_t fill)
+GraphicsImage makeMonoImage(GraphicsFrameAssembler& builder, const int width, const int height, const std::uint8_t fill)
 {
     const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     auto region = builder.reserve<std::uint8_t>(bytes).value();
@@ -67,7 +67,7 @@ GraphicsImage makeMonoImage(GraphicsFrameBuilder& builder, const int width, cons
     return image;
 }
 
-RangeFrame makeRange(GraphicsFrameBuilder& builder, const int width, const int height, const float zValue)
+RangeFrame makeRange(GraphicsFrameAssembler& builder, const int width, const int height, const float zValue)
 {
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     auto region = builder.reserve<float>(count).value();
@@ -377,7 +377,7 @@ void adaptiveExternalAttributionAndRollback()
     auto engine = SharedArenaAccess::createSampledTestEngine(1024U);
     auto producer = engine->registerProducer({"external"}).value();
     auto localBacking = [] {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addImage("external", makeMonoImage(builder, 64, 64, 17U));
         auto frame = std::move(builder).publish().value();
         return frame.images()[0].payload.pixels.allocation();
@@ -1022,7 +1022,7 @@ void adaptiveNativeSamplerSmoke()
 
 void localWorksWithNoEngine()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addImage("local-img", makeMonoImage(builder, 4, 4, 19U));
     auto frameResult = std::move(builder).publish();
     assert(frameResult);
@@ -1048,7 +1048,7 @@ void managedConstructionWithNoFallback()
     vec.reserve(64U);
 
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto reserved = builder.reserve<std::uint8_t>(128U);
         assert(reserved);
         std::fill(reserved.value().begin(), reserved.value().end(), 33U);
@@ -1109,7 +1109,7 @@ void managedConstructionWithNoFallback()
 
     // Disconnected context does not fall back to LocalHeap.
     engine.beginShutdown();
-    GraphicsFrameBuilder afterShutdown(producer.context());
+    GraphicsFrameAssembler afterShutdown(producer.context());
     auto refused = afterShutdown.reserve<std::uint8_t>(16U);
     assert(!refused && refused.error() == GraphicsFrameError::Disconnected);
 }
@@ -1129,7 +1129,7 @@ void eachTypedError()
     assert(engine.registerProducer({"p2", 500U, 800U}).error() == GraphicsFrameError::Capacity);
 
     GraphicsProducer producer = std::move(p1).value();
-    GraphicsFrameBuilder builder(producer.context());
+    GraphicsFrameAssembler builder(producer.context());
 
     // InvalidInput on allocation requests
     assert(producer.context().allocate(0U, 8U).error() == GraphicsFrameError::InvalidInput);
@@ -1188,13 +1188,13 @@ void producerBudgetIsolationAndTrimming()
 
     // B cannot consume A's unfulfilled 400-byte reservation.
     {
-        GraphicsFrameBuilder bB(pB.context());
+        GraphicsFrameAssembler bB(pB.context());
         assert(bB.reserve<std::uint8_t>(700U).error() == GraphicsFrameError::Capacity);
     }
 
     // A allocates two 300-byte blocks (600 > reserved 400), publishes, and releases to idle.
     {
-        GraphicsFrameBuilder bA(pA.context());
+        GraphicsFrameAssembler bA(pA.context());
         auto r1 = bA.reserve<std::uint8_t>(300U).value();
         auto r2 = bA.reserve<std::uint8_t>(300U).value();
         GraphicsImage i1;
@@ -1213,7 +1213,7 @@ void producerBudgetIsolationAndTrimming()
     // leaving A with its reserved 300-byte idle block untouched.
     GraphicsFrame bFrame;
     {
-        GraphicsFrameBuilder bB(pB.context());
+        GraphicsFrameAssembler bB(pB.context());
         bB.addImage("b", makeMonoImage(bB, 600, 1, 5U));
         bFrame = std::move(bB).publish().value();
     }
@@ -1229,7 +1229,7 @@ void producerBudgetIsolationAndTrimming()
 
     // B cannot steal A's remaining 300-byte idle block (within A's 400 reservedBytes).
     {
-        GraphicsFrameBuilder bB(pB.context());
+        GraphicsFrameAssembler bB(pB.context());
         assert(bB.reserve<std::uint8_t>(200U).error() == GraphicsFrameError::Capacity);
     }
     assert(engine.stats().idleBytes == 300U);
@@ -1239,7 +1239,7 @@ void producerBudgetIsolationAndTrimming()
     bFrame = {};
     assert(engine.stats().idleBytes == 900U);
     {
-        GraphicsFrameBuilder bB(pB.context());
+        GraphicsFrameAssembler bB(pB.context());
         assert(bB.reserve<std::uint8_t>(700U).error() == GraphicsFrameError::Capacity); // 300 (A's floor=400) + 700 > 1000
         assert(bB.reserve<std::uint8_t>(600U)); // Reuses or trims own 600
     }
@@ -1249,7 +1249,7 @@ void producerBudgetIsolationAndTrimming()
     assert(engine.stats().activeProducers == 1U);
     assert(engine.stats().idleBytes == 600U);
     {
-        GraphicsFrameBuilder bB(pB.context());
+        GraphicsFrameAssembler bB(pB.context());
         bB.addImage("b800", makeMonoImage(bB, 800, 1, 9U));
         auto f = std::move(bB).publish();
         assert(f);
@@ -1263,14 +1263,14 @@ void disjointAndOverlappingSpansCountedOnce()
     GraphicsEngine engine({1024U});
     auto producer = engine.registerProducer({"span-share", 0U, 1024U}).value();
 
-    GraphicsFrameBuilder builder(producer.context());
+    GraphicsFrameAssembler builder(producer.context());
     auto region = builder.reserve<std::uint8_t>(128U, 16U).value();
     std::iota(region.begin(), region.end(), std::uint8_t{0});
     auto block = builder.seal(std::move(region));
 
-    auto s1 = GraphicsFrameBuilder::slice<float>(block, 0U, 16U).value();  // [0, 64)
-    auto s2 = GraphicsFrameBuilder::slice<float>(block, 64U, 16U).value(); // [64, 128) disjoint
-    auto s3 = GraphicsFrameBuilder::slice<float>(block, 32U, 16U).value(); // [32, 96) overlapping
+    auto s1 = GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value();  // [0, 64)
+    auto s2 = GraphicsFrameAssembler::slice<float>(block, 64U, 16U).value(); // [64, 128) disjoint
+    auto s3 = GraphicsFrameAssembler::slice<float>(block, 32U, 16U).value(); // [32, 96) overlapping
 
     RangeFrame range;
     range.width = 4;
@@ -1308,7 +1308,7 @@ void multipleAllocationsInOneFrame()
 
     GraphicsFrame frame;
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto r1 = builder.reserve<std::uint8_t>(64U).value();
         std::fill(r1.begin(), r1.end(), 11U);
         GraphicsImage img;
@@ -1372,7 +1372,7 @@ void poolReuseWithGenerationChange()
     const GraphicsAllocation* firstAllocAddr = nullptr;
 
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(100U, 16U).value();
         auto span = builder.seal(std::move(region));
         firstAllocAddr = span.allocation().get();
@@ -1390,7 +1390,7 @@ void poolReuseWithGenerationChange()
 
     // Exact size regrant increments generation.
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(100U, 16U).value();
         auto span = builder.seal(std::move(region));
         assert(span.allocation().get() == firstAllocAddr);
@@ -1407,7 +1407,7 @@ void poolReuseWithGenerationChange()
 
     // 80 <= 100 <= 1.25 * 80 (= 100): reuses the 100-byte block.
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(80U, 16U).value();
         auto span = builder.seal(std::move(region));
         assert(span.allocation().get() == firstAllocAddr);
@@ -1424,7 +1424,7 @@ void poolReuseWithGenerationChange()
 
     // 100 > 1.25 * 79 (= 98.75): allocates a fresh 79-byte block; 100-byte block stays idle.
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(79U, 16U).value();
         auto span = builder.seal(std::move(region));
         assert(span.allocation()->generation() == 1U);
@@ -1441,7 +1441,7 @@ void poolReuseWithGenerationChange()
 
     // Higher alignment requirement never reuses an insufficiently aligned idle block.
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(80U, 256U).value();
         assert(reinterpret_cast<std::uintptr_t>(region.data()) % 256U == 0U);
     }
@@ -1453,7 +1453,7 @@ void retiredIdleBlocksCounted()
     auto producer = engine.registerProducer({"retire", 0U, 1024U}).value();
 
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         builder.addImage("i", makeMonoImage(builder, 16, 16, 3U));
         auto f = std::move(builder).publish().value();
         assert(engine.stats().publishedBytes == 256U);
@@ -1484,7 +1484,7 @@ void sharedFramesAcrossTwoViewers()
 
     GraphicsFrame frameA;
     {
-        GraphicsFrameBuilder bA(producerA.context());
+        GraphicsFrameAssembler bA(producerA.context());
         bA.addImage("img", makeMonoImage(bA, 16, 16, 7U));
         frameA = std::move(bA).publish().value();
     }
@@ -1494,7 +1494,7 @@ void sharedFramesAcrossTwoViewers()
     GraphicsFrame viewer2Handle = frameA;
     GraphicsFrame revisedByB;
     {
-        GraphicsFrameBuilder bB(producerB.context());
+        GraphicsFrameAssembler bB(producerB.context());
         bB.revise(frameA);
         bB.addRange("rng", makeRange(bB, 4, 4, 1.5F)); // +64 bytes on producerB
         revisedByB = std::move(bB).publish().value();
@@ -1529,7 +1529,7 @@ void abortedBuilderReturnsBlocks()
         owner->samples.size() * sizeof(float), alignof(float)).value();
 
     {
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         auto r1 = builder.reserve<std::uint8_t>(128U).value();
         auto s1 = builder.seal(std::move(r1));
         auto openRegion = builder.reserve<std::uint8_t>(64U).value();
@@ -1580,11 +1580,11 @@ void shutdownWithRetainedFrameAndLateRelease()
         assert(lingeringViewer.isAttached());
 
         // Start a second builder before shutdown, call beginShutdown(), and finish publishing it.
-        GraphicsFrameBuilder inFlight(lingeringProducer.context());
+        GraphicsFrameAssembler inFlight(lingeringProducer.context());
         auto inFlightRegion = inFlight.reserve<std::uint8_t>(64U).value();
         std::fill(inFlightRegion.begin(), inFlightRegion.end(), 77U);
 
-        GraphicsFrameBuilder builder(lingeringProducer.context());
+        GraphicsFrameAssembler builder(lingeringProducer.context());
         builder.addImage("img", makeMonoImage(builder, 8, 8, 55U));
         RangeFrame rng;
         rng.width = 4; rng.height = 4;
@@ -1658,7 +1658,7 @@ void concurrentProducersAndShutdownQuiescence()
             producerThreads.emplace_back([&, p]() {
                 for (int iter = 0; iter < kIterations; ++iter)
                 {
-                    GraphicsFrameBuilder builder(producers[p].context());
+                    GraphicsFrameAssembler builder(producers[p].context());
                     const std::size_t bytes = 128U + static_cast<std::size_t>((iter % 3) * 64U);
                     auto reg = builder.reserve<std::uint8_t>(bytes, 16U);
                     if (reg)
@@ -1782,7 +1782,7 @@ void concurrentProducersAndShutdownQuiescence()
             bool reserved = false;
 
             std::thread worker([&]() {
-                GraphicsFrameBuilder builder(producer.context());
+                GraphicsFrameAssembler builder(producer.context());
                 auto region = builder.reserve<std::uint8_t>(128U).value();
                 {
                     std::lock_guard<std::mutex> lk(m);
@@ -1826,7 +1826,7 @@ void concurrentAllocationWithForcedFailureRollback()
     // Seed baseline state: 128 bytes published on B so prior counters are non-zero.
     GraphicsFrame baselineFrame;
     {
-        GraphicsFrameBuilder builder(producerB.context());
+        GraphicsFrameAssembler builder(producerB.context());
         builder.addImage("base", makeMonoImage(builder, 16, 8, 5U));
         baselineFrame = std::move(builder).publish().value();
     }
@@ -1849,7 +1849,7 @@ void concurrentAllocationWithForcedFailureRollback()
         graphics_backend_testing::ScopedAllocationFailure forceFail(true);
         for (int i = 0; i < kIterations; ++i)
         {
-            GraphicsFrameBuilder builder(producerA.context());
+            GraphicsFrameAssembler builder(producerA.context());
             auto res = builder.reserve<std::uint8_t>(256U);
             assert(!res);
             assert(res.error() == GraphicsFrameError::Allocation);
@@ -1864,7 +1864,7 @@ void concurrentAllocationWithForcedFailureRollback()
         }
         for (int i = 0; i < kIterations; ++i)
         {
-            GraphicsFrameBuilder builder(producerB.context());
+            GraphicsFrameAssembler builder(producerB.context());
             builder.addImage("ok", makeMonoImage(builder, 16, 16, static_cast<std::uint8_t>(i)));
             auto frame = std::move(builder).publish();
             assert(frame && frame.value().isValid());
@@ -1926,7 +1926,7 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
         GraphicsFrame frame1;
         GraphicsFrame frame2;
         {
-            GraphicsFrameBuilder b1(producer.context());
+            GraphicsFrameAssembler b1(producer.context());
             auto z1 = b1.borrow<float>(backing, 0U, 16U).value();      // 64 bytes at offset 0
             auto mask1 = b1.borrow<std::uint8_t>(backing, 128U, 16U).value(); // 16 bytes at offset 128
             assert(z1.allocation() == mask1.allocation());
@@ -1944,7 +1944,7 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
         }
 
         {
-            GraphicsFrameBuilder b2(producer.context());
+            GraphicsFrameAssembler b2(producer.context());
             auto imgSpan = b2.borrow<std::uint8_t>(backing, 64U, 64U).value();
             assert(imgSpan.allocation() == frame1.ranges()[0].payload.zValues.allocation());
             assert(engine.stats().borrowedBytes == 192U);
@@ -1969,7 +1969,7 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
         GraphicsExternalBacking largeBacking = makeGraphicsExternalBacking(
             largeStorage, largeStorage->data, 128U, 64U).value();
         {
-            GraphicsFrameBuilder overBuilder(producer.context());
+            GraphicsFrameAssembler overBuilder(producer.context());
             assert(overBuilder.borrow<std::uint8_t>(largeBacking, 0U, 32U).error()
                    == GraphicsFrameError::Capacity);
             assert(engine.stats().borrowedBytes == 192U);
@@ -1979,7 +1979,7 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
         {
             GraphicsEngine otherEngine({512U});
             auto otherProducer = otherEngine.registerProducer({"other", 0U, 512U}).value();
-            GraphicsFrameBuilder otherBuilder(otherProducer.context());
+            GraphicsFrameAssembler otherBuilder(otherProducer.context());
             assert(otherBuilder.borrow<float>(backing, 0U, 4U).error() == GraphicsFrameError::InvalidInput);
         }
 
@@ -2000,7 +2000,7 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
     {
         GraphicsEngine engine({512U});
         auto producer = engine.registerProducer({"err", 0U, 512U}).value();
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         {
             graphics_backend_testing::ScopedAllocationFailure failAlloc;
             assert(builder.borrow<float>(backing2, 0U, 4U).error() == GraphicsFrameError::Allocation);
@@ -2016,7 +2016,7 @@ void managedPublishDomainCheck()
     // 1. Local frame spans revised or injected via content() into a Managed builder are refused.
     GraphicsFrame localFrame;
     {
-        GraphicsFrameBuilder localBuilder;
+        GraphicsFrameAssembler localBuilder;
         localBuilder.addImage("local-img", makeMonoImage(localBuilder, 4, 4, 12U))
                     .addRange("local-rng", makeRange(localBuilder, 2, 2, 1.25F));
         localFrame = std::move(localBuilder).publish().value();
@@ -2029,7 +2029,7 @@ void managedPublishDomainCheck()
     auto prodB = engineB.registerProducer({"b1", 0U, 1024U}).value();
 
     {
-        GraphicsFrameBuilder managedRevise(prodA1.context());
+        GraphicsFrameAssembler managedRevise(prodA1.context());
         managedRevise.revise(localFrame);
         assert(std::move(managedRevise).publish().error() == GraphicsFrameError::InvalidInput);
     }
@@ -2037,7 +2037,7 @@ void managedPublishDomainCheck()
     {
         // Mixing a valid Managed image with a Local range via content() is refused without
         // prematurely publishing the Managed allocation; dropping the builder returns it to idle.
-        GraphicsFrameBuilder mixed(prodA1.context());
+        GraphicsFrameAssembler mixed(prodA1.context());
         GraphicsImage ownImg = makeMonoImage(mixed, 4, 4, 21U);
         const GraphicsAllocationRef ownAlloc = ownImg.pixels.allocation();
         mixed.addImage("own", std::move(ownImg));
@@ -2051,19 +2051,19 @@ void managedPublishDomainCheck()
     // 2. Spans from another engine or an un-published Writable span from another builder are refused.
     GraphicsFrame engineBFrame;
     {
-        GraphicsFrameBuilder bBuilder(prodB.context());
+        GraphicsFrameAssembler bBuilder(prodB.context());
         bBuilder.addImage("b-img", makeMonoImage(bBuilder, 4, 4, 33U));
         engineBFrame = std::move(bBuilder).publish().value();
     }
     {
-        GraphicsFrameBuilder foreignRevise(prodA1.context());
+        GraphicsFrameAssembler foreignRevise(prodA1.context());
         foreignRevise.revise(engineBFrame);
         assert(std::move(foreignRevise).publish().error() == GraphicsFrameError::InvalidInput);
     }
     {
-        GraphicsFrameBuilder otherBuilder(prodA2.context());
+        GraphicsFrameAssembler otherBuilder(prodA2.context());
         GraphicsImage unsealedBuilderImg = makeMonoImage(otherBuilder, 4, 4, 44U);
-        GraphicsFrameBuilder thief(prodA1.context());
+        GraphicsFrameAssembler thief(prodA1.context());
         thief.addImage("stolen", std::move(unsealedBuilderImg));
         assert(std::move(thief).publish().error() == GraphicsFrameError::InvalidInput);
     }
@@ -2076,12 +2076,12 @@ void managedPublishDomainCheck()
 
     GraphicsFrame sameEngineSeed;
     {
-        GraphicsFrameBuilder seedBuilder(prodA1.context());
+        GraphicsFrameAssembler seedBuilder(prodA1.context());
         seedBuilder.addImage("a1-img", makeMonoImage(seedBuilder, 4, 4, 55U));
         sameEngineSeed = std::move(seedBuilder).publish().value();
     }
     {
-        GraphicsFrameBuilder sameEngineRevise(prodA2.context());
+        GraphicsFrameAssembler sameEngineRevise(prodA2.context());
         sameEngineRevise.revise(sameEngineSeed);
         RangeFrame rng;
         rng.width = 2;
@@ -2096,7 +2096,7 @@ void managedPublishDomainCheck()
 
     // 4. Local builder revising a Managed frame continues to work.
     {
-        GraphicsFrameBuilder localFromManaged;
+        GraphicsFrameAssembler localFromManaged;
         localFromManaged.revise(sameEngineSeed);
         auto ok = std::move(localFromManaged).publish();
         assert(ok && ok.value().isValid());
@@ -2114,7 +2114,7 @@ void sharedAllocationLifecycleAndReadOnlyViews()
     std::size_t expectedMappedBytes = 0U;
 
     {
-        GraphicsFrameBuilder builder(sharedContext);
+        GraphicsFrameAssembler builder(sharedContext);
         auto region = builder.reserve<std::uint32_t>(64U, 64U).value();
         for (std::size_t i = 0; i < 64U; ++i)
         {
@@ -2142,7 +2142,7 @@ void sharedAllocationLifecycleAndReadOnlyViews()
                == GraphicsFrameError::InvalidInput);
 
         GraphicsImage img;
-        img.pixels = GraphicsFrameBuilder::asBytes(sealed);
+        img.pixels = GraphicsFrameAssembler::asBytes(sealed);
         img.width = 256;
         img.height = 1;
         img.stride = 256;
@@ -2174,11 +2174,11 @@ void sharedAllocationLifecycleAndReadOnlyViews()
         assert(importedBytes);
         GraphicsFrame roFrame;
         {
-            GraphicsFrameBuilder readerBuilder(producer.context());
+            GraphicsFrameAssembler readerBuilder(producer.context());
             RangeFrame rng;
             rng.width = 8;
             rng.height = 8;
-            rng.zValues = GraphicsFrameBuilder::slice<float>(importedBytes.value(), 0U, 64U).value();
+            rng.zValues = GraphicsFrameAssembler::slice<float>(importedBytes.value(), 0U, 64U).value();
             readerBuilder.addRange("ro-rng", rng);
             roFrame = std::move(readerBuilder).publish().value();
             assert(roFrame.ranges()[0].payload.zValues.allocation() == roView);
@@ -2231,7 +2231,7 @@ void sharedAllocationLifecycleAndReadOnlyViews()
             assert(rs.mappedRegions == 1U);
 
             auto extBytes = GraphicsSharedAllocation::importReadOnlyBytes(admitted.value()).value();
-            GraphicsFrameBuilder rb(readerProd.context());
+            GraphicsFrameAssembler rb(readerProd.context());
             GraphicsImage rImg;
             rImg.pixels = extBytes;
             rImg.width = 256; rImg.height = 1; rImg.stride = 256;
@@ -2266,7 +2266,7 @@ void sharedAllocationLifecycleAndReadOnlyViews()
 
     // Regrant resets header generation to 0 while Writable, then publish seals generation 2.
     {
-        GraphicsFrameBuilder builder2(sharedContext);
+        GraphicsFrameAssembler builder2(sharedContext);
         auto region2 = builder2.reserve<std::uint32_t>(64U, 64U).value();
         auto sealed2 = builder2.seal(std::move(region2));
         const auto* shared2 = dynamic_cast<const GraphicsSharedAllocation*>(sealed2.allocation().get());
@@ -2288,7 +2288,7 @@ void sharedAllocationLifecycleAndReadOnlyViews()
                == GraphicsFrameError::StaleGeneration);
 
         GraphicsImage img2;
-        img2.pixels = GraphicsFrameBuilder::asBytes(sealed2);
+        img2.pixels = GraphicsFrameAssembler::asBytes(sealed2);
         img2.width = 256; img2.height = 1; img2.stride = 256;
         img2.pixelFormat = GraphicsImagePixelFormat::Mono8;
         builder2.addImage("img2", img2);
@@ -2316,7 +2316,7 @@ void mappedBudgetAccountingAndTrimming()
 
     std::size_t aMapped = 0U;
     {
-        GraphicsFrameBuilder bA(sharedA);
+        GraphicsFrameAssembler bA(sharedA);
         bA.addImage("a", makeMonoImage(bA, 256, 1, 4U));
         auto f = std::move(bA).publish().value();
         const auto s = engine.stats();
@@ -2338,7 +2338,7 @@ void mappedBudgetAccountingAndTrimming()
     // B allocating 512 trims A's 256-byte idle SharedRegion completely.
     GraphicsFrame bFrame;
     {
-        GraphicsFrameBuilder bB(sharedB);
+        GraphicsFrameAssembler bB(sharedB);
         bB.addImage("b", makeMonoImage(bB, 512, 1, 8U));
         bFrame = std::move(bB).publish().value();
     }
@@ -2382,14 +2382,14 @@ void shutdownWithRetainedSharedAndReadOnlyViews()
 
         // Seed one idle mapping-backed block that shutdown must unmap and free.
         {
-            GraphicsFrameBuilder idleSeed(sharedContext);
+            GraphicsFrameAssembler idleSeed(sharedContext);
             idleSeed.addImage("idle", makeMonoImage(idleSeed, 16, 8, 3U));
             auto idleFrame = std::move(idleSeed).publish().value();
         }
         assert(engine.stats().idleBytes == 128U);
         assert(engine.stats().mappedRegions == 1U);
 
-        GraphicsFrameBuilder builder(sharedContext);
+        GraphicsFrameAssembler builder(sharedContext);
         builder.addImage("retained", makeMonoImage(builder, 16, 16, 42U));
         retained = std::move(builder).publish().value();
 
@@ -2433,7 +2433,7 @@ void mixedHeapAndSharedRealizationsInSameArena()
     // 1. Heap allocation on ordinary context leaves mapped counters at 0.
     const GraphicsAllocation* heapPtr = nullptr;
     {
-        GraphicsFrameBuilder bHeap(pA.context());
+        GraphicsFrameAssembler bHeap(pA.context());
         auto reg = bHeap.reserve<std::uint8_t>(256U, 64U).value();
         auto span = bHeap.seal(std::move(reg));
         heapPtr = span.allocation().get();
@@ -2510,7 +2510,7 @@ void mixedHeapAndSharedRealizationsInSameArena()
 
     // 5. Heap allocation on producer B trims both A's Heap and Shared idle blocks under the shared global budget.
     {
-        GraphicsFrameBuilder bB(pB.context());
+        GraphicsFrameAssembler bB(pB.context());
         bB.addImage("b1280", makeMonoImage(bB, 1280, 1, 7U));
         auto f = std::move(bB).publish().value();
         const auto s = engine.stats();
@@ -2541,7 +2541,7 @@ struct ImportExternalStorage
 /** One 256-byte block aliased by a range (zValues at 0, validMask at 128) and an image (pixels at 128). */
 GraphicsFrame buildAliasedFrame(GraphicsFrameContext& context, const std::uint8_t seed)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto region = builder.reserve<std::uint8_t>(256U, 64U).value();
     for (std::size_t index = 0; index < 256U; ++index) region[index] = static_cast<std::uint8_t>(seed + index);
     for (std::size_t index = 0; index < 16U; ++index)
@@ -2553,10 +2553,10 @@ GraphicsFrame buildAliasedFrame(GraphicsFrameContext& context, const std::uint8_
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    range.zValues = GraphicsFrameBuilder::slice<float>(block, 0U, 16U).value();
-    range.validMask = GraphicsFrameBuilder::slice<std::uint8_t>(block, 128U, 16U).value();
+    range.zValues = GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value();
+    range.validMask = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
     GraphicsImage image;
-    image.pixels = GraphicsFrameBuilder::slice<std::uint8_t>(block, 128U, 16U).value();
+    image.pixels = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
     image.width = 4;
     image.height = 4;
     image.stride = 4;
@@ -2659,7 +2659,7 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
 
     GraphicsFrame mixed;
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         RangeFrame range;
         range.width = 4;
         range.height = 4;
@@ -2775,7 +2775,7 @@ void importFrameMaterializesForOwnershipAndShareability()
         storage.reset();
         GraphicsFrame externalA;
         {
-            GraphicsFrameBuilder builder(producerA.context());
+            GraphicsFrameAssembler builder(producerA.context());
             GraphicsImage image;
             image.pixels = builder.borrow<std::uint8_t>(backing, 64U, 16U).value();
             image.width = 4;
@@ -2808,7 +2808,7 @@ void importFrameMaterializesForOwnershipAndShareability()
         owner.reset();
         GraphicsFrame frame;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             RangeFrame range;
             range.width = 4;
             range.height = 4;
@@ -2852,7 +2852,7 @@ void importFrameMaterializesForOwnershipAndShareability()
         for (std::size_t index = 0; index < owner->size(); ++index) (*owner)[index] = static_cast<std::uint8_t>(index);
         GraphicsFrame frame;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             for (const std::size_t offset : {std::size_t{0}, std::size_t{32}})
             {
                 GraphicsImage image;
@@ -2936,7 +2936,7 @@ void importFrameRefusalsAreTypedAndLeaveNothingCharged()
         const GraphicsFrame frame = buildAliasedFrame(GraphicsFrameContext::local(), 1U);
         GraphicsFrame twoBackings;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             builder.revise(frame);
             builder.addImage("second", makeMonoImage(builder, 16, 8, 2U)); // 128 more bytes: 384 > 300
             twoBackings = std::move(builder).publish().value();
@@ -2977,7 +2977,7 @@ void importFrameRefusalsAreTypedAndLeaveNothingCharged()
         // and the re-bind that would have succeeded is never committed.
         GraphicsFrame mixed;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             builder.revise(foreignFrame);
             builder.addImage("local-img", makeMonoImage(builder, 4, 4, 8U));
             mixed = std::move(builder).publish().value();
@@ -2999,7 +2999,7 @@ void importFrameRefusalsAreTypedAndLeaveNothingCharged()
         const GraphicsFrame foreignFrame = buildAliasedFrame(foreignProducer.context(), 4U);
         GraphicsFrame mixed;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             builder.revise(foreignFrame);
             builder.addImage("local-img", makeMonoImage(builder, 16, 8, 8U)); // 128 bytes to re-bind
             mixed = std::move(builder).publish().value();
@@ -3026,7 +3026,7 @@ void importFrameRefusalsAreTypedAndLeaveNothingCharged()
         auto producer = engine.registerProducer({"many", 0U, 1U << 20U}).value();
         GraphicsFrame many;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             for (std::size_t index = 0; index <= kGraphicsImportMaxBackings; ++index)
             {
                 builder.addImage("image-" + std::to_string(index), makeMonoImage(builder, 1, 1, 1U));
@@ -3050,7 +3050,7 @@ void importFrameRefusalsAreTypedAndLeaveNothingCharged()
         GraphicsExternalBacking backing = makeGraphicsExternalBacking(storage, storage->data, 192U, 64U).value();
         GraphicsFrame claimedByOther;
         {
-            GraphicsFrameBuilder builder(otherProducer.context());
+            GraphicsFrameAssembler builder(otherProducer.context());
             GraphicsImage image;
             image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
             image.width = 4;
@@ -3116,7 +3116,7 @@ void importedFrameRetainedOutsideViewerSurvivesProducerAndEngineTeardown()
         storage.reset();
         auto owner = std::make_shared<std::vector<std::uint8_t>>(16U, std::uint8_t{33});
         ownerWatch = owner;
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsImage tokenImage;
         tokenImage.pixels = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
         tokenImage.width = 4;
@@ -3219,13 +3219,13 @@ void importFrameConcurrentClaimsStayAllOrNothing()
         GraphicsFrame frameXY;
         GraphicsFrame frameYX;
         {
-            GraphicsFrameBuilder builder;
+            GraphicsFrameAssembler builder;
             GraphicsImage x = makeMonoImage(builder, 8, 8, 1U);
             GraphicsImage y = makeMonoImage(builder, 8, 8, 2U);
-            GraphicsFrameBuilder first;
+            GraphicsFrameAssembler first;
             first.addImage("x", x).addImage("y", y);
             frameXY = std::move(first).publish().value();
-            GraphicsFrameBuilder second;
+            GraphicsFrameAssembler second;
             second.addImage("y", y).addImage("x", x);
             frameYX = std::move(second).publish().value();
         }

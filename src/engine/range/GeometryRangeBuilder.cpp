@@ -3,7 +3,7 @@
 #include "data/GraphicsMeshProjection.h"
 #include "data/GraphicsRangeGeometry.h"
 #include "data/detail/GraphicsPointProjection.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QUuid>
 
@@ -33,13 +33,13 @@ GraphicsRangeGeometry::ProjectionOptions pointProjectionOptions(const Projection
 }
 
 GraphicsResult<RangeFrame> GeometryRangeBuilder::restoreGrid(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud)
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, cloud);
 }
 
 GraphicsResult<RangeFrame> GeometryRangeBuilder::restoreGrid(
-    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh)
+    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, mesh);
 }
@@ -69,7 +69,7 @@ GeometryRangeBuilder::ProjectionEstimate GeometryRangeBuilder::estimateProjectio
 }
 
 GraphicsResult<RangeFrame> GeometryRangeBuilder::project(
-    GraphicsFrameBuilder& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
     return GraphicsRangeGeometry::project(builder, cloud, pointProjectionOptions(options), cancelled);
@@ -79,7 +79,7 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
     GraphicsFrameContext& context, GraphicsFrame& frame, const std::string& sourceId,
     const ProjectionOptions& options, const std::atomic_bool* cancelled)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     builder.revise(frame);
     const auto append = [&](auto& resource) -> GraphicsResult<std::string> {
         auto range = project(builder, resource.payload, options, cancelled);
@@ -114,7 +114,7 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
 }
 
 GraphicsResult<RangeFrame> GeometryRangeBuilder::project(
-    GraphicsFrameBuilder& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
     return GraphicsMeshProjection::project(builder, mesh, pointProjectionOptions(options), cancelled);

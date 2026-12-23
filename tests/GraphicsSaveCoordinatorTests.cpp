@@ -1,6 +1,6 @@
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "backend/GraphicsEngine.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/io/GraphicsSaveProfiler.h"
@@ -91,7 +91,7 @@ GraphicsSaveFormatPlan::Request selectionRequest(const GraphicsFrame& frame,
 
 GraphicsFrame makeRangeFrame()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = range.height = 2;
     range.zValues = builder.adopt(std::vector<float>{1.F, 2.F, 3.F, 4.F}).value();
@@ -257,7 +257,7 @@ void GraphicsSaveCoordinatorTests::releasesSourceOwnerOnTheOwningThread()
         {
             releaseThread.store(QThread::currentThread(), std::memory_order_release);
         });
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     GraphicsImage image;
     image.pixels = builder.borrow<std::uint8_t>(
         std::move(trackedOwner), owner->data(), 4U, GraphicsBorrow::Immutable).value();
@@ -438,7 +438,7 @@ void GraphicsSaveCoordinatorTests::managedSnapshotExecutesAndReleasesAfterEngine
         auto producerRes = engine.registerProducer({"coord-test", 0U, 1024U * 1024U});
         QVERIFY(producerRes.hasValue());
         GraphicsProducer producer = std::move(producerRes).value();
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         RangeFrame range;
         range.width = 2;
         range.height = 2;
@@ -476,7 +476,7 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
         auto producerRes = engine.registerProducer({"export-source", 0U, 1024U * 1024U});
         QVERIFY(producerRes.hasValue());
         GraphicsProducer producer = std::move(producerRes).value();
-        GraphicsFrameBuilder builder(producer.context());
+        GraphicsFrameAssembler builder(producer.context());
         RangeFrame range;
         range.width = 2;
         range.height = 2;
@@ -539,7 +539,7 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
     QVERIFY(kept.open(QIODevice::WriteOnly));
     QCOMPARE(kept.write("KEEP"), qint64(4));
     kept.close();
-    GraphicsFrameBuilder localBuilder;
+    GraphicsFrameAssembler localBuilder;
     RangeFrame keptRange;
     keptRange.width = 1;
     keptRange.height = 1;

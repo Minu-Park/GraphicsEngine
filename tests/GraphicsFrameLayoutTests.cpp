@@ -26,6 +26,8 @@
 #include <type_traits>
 #include <vector>
 
+using namespace graphics_frame_detail;
+
 namespace Frozen {
 struct Field
 {
@@ -538,7 +540,7 @@ void checkCallsAcrossBoundary()
     GraphicsFrameContext context(
         std::shared_ptr<GraphicsFrameAllocator>(plugin, acrossBoundary<GraphicsFrameAllocator>(frozen)));
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         auto region = builder.reserve<std::uint8_t>(6U);
         assert(region && calls.allocate == 1);
         for (std::size_t index = 0; index < 6U; ++index) region.value()[index] = static_cast<std::uint8_t>(index);
@@ -583,9 +585,10 @@ void checkCallsAcrossBoundary()
 
     PluginSource source;
     Frozen::ContextSource* const frozenSource = &source;
-    assert(acrossBoundary<GraphicsFrameContextSource>(frozenSource)->beginFrame(5U).error()
+    assert(GraphicsFrameContextAccess::beginFrame(*acrossBoundary<GraphicsFrameContextSource>(frozenSource), 5U).error()
            == GraphicsFrameError::NoReadyCredit && calls.begin == 1);
-    assert(!acrossBoundary<GraphicsFrameContextSource>(frozenSource)->contentPool() && calls.sourcePool == 1);
+    assert(!GraphicsFrameContextAccess::contentPool(*acrossBoundary<GraphicsFrameContextSource>(frozenSource))
+           && calls.sourcePool == 1);
 }
 
 } // namespace

@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <limits>
 
+namespace graphics_frame_detail
+{
 /**
  * Pads @p cursor to @p alignment and adds @p bytes. The appended array starts at
  * `cursor - bytes` after the call. Returns false and leaves @p cursor unchanged when
@@ -27,3 +29,4 @@
     cursor += padding + bytes;
     return true;
 }
+} // namespace graphics_frame_detail

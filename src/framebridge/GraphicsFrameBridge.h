@@ -1,7 +1,7 @@
 #pragma once
 
 #include "GraphicsEngineFrameBridgeExport.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <chrono>
 #include <cstddef>

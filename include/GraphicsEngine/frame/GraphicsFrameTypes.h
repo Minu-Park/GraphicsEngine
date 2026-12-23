@@ -108,7 +108,6 @@ using GraphicsRangeResource = GraphicsResource<RangeFrame>;
 using GraphicsPointCloudResource = GraphicsResource<PointCloudData>;
 using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
 
-class GraphicsFrameBuilder;
 struct GraphicsImageSource;
 
 /** Read-only, contiguous view over the resources of one kind in a frame. */
@@ -142,6 +141,13 @@ private:
     const T* m_data = nullptr;
     std::size_t m_size = 0;
 };
+
+/** Frame data added within a major version. Undefined, and never present, in the first release. */
+struct GraphicsFrameExtension;
+
+namespace graphics_frame_detail
+{
+class GraphicsFrameAssembler;
 
 /**
  * Resources of one kind in a GraphicsFrameContent, recycled by count.
@@ -321,7 +327,7 @@ private:
 
 /**
  * Builder bookkeeping that rides in a recycled content slot so its capacity survives across frames:
- * the reserved allocations of one transaction beyond the builder's inline records. It is not frame
+ * the reserved allocations of one transaction beyond the assembler's inline records. It is not frame
  * content: copying or assigning a content neither copies nor replaces it, and reset() empties it.
  */
 class GraphicsReservedRecords final
@@ -345,9 +351,6 @@ public:
 private:
     std::vector<GraphicsAllocationRef> m_records;
 };
-
-/** Frame data added within a major version. Undefined, and never present, in the first release. */
-struct GraphicsFrameExtension;
 
 /**
  * Editable resource and metadata staging struct for building a GraphicsFrame.
@@ -664,6 +667,7 @@ private:
         });
     }
 };
+} // namespace graphics_frame_detail
 
 /**
  * @brief Immutable published handle for a complete GraphicsEngine frame.
@@ -769,14 +773,14 @@ public:
     }
 
 private:
-    friend class GraphicsFrameBuilder;
+    friend class graphics_frame_detail::GraphicsFrameAssembler;
 
-    explicit GraphicsFrame(std::shared_ptr<const GraphicsFrameContent> content) noexcept
+    explicit GraphicsFrame(std::shared_ptr<const graphics_frame_detail::GraphicsFrameContent> content) noexcept
         : m_content(std::move(content))
     {
     }
 
-    std::shared_ptr<const GraphicsFrameContent> m_content;
+    std::shared_ptr<const graphics_frame_detail::GraphicsFrameContent> m_content;
 };
 
 namespace graphics_frame_detail

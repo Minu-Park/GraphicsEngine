@@ -309,7 +309,7 @@ public:
         }
         const std::uintptr_t address = entry.base + static_cast<std::uintptr_t>(byteOffset);
         if (address % alignment != 0U) return GraphicsFrameError::InvalidInput;
-        return GraphicsFrameBuilder::importPublishedBytes(
+        return GraphicsFrameAssembler::importPublishedBytes(
             entry.probe, reinterpret_cast<const std::uint8_t*>(address), static_cast<std::size_t>(bytes));
     }
 

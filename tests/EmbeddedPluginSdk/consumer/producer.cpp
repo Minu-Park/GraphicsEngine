@@ -2,6 +2,14 @@
 
 #include <algorithm>
 
+// The header keeps its implementation out of the global namespace, so a consumer can use these names.
+struct GraphicsAllocation {};
+struct GraphicsFrameAssembler {};
+struct GraphicsFrameContent {};
+struct GraphicsFrameContentPool {};
+struct GraphicsFrameContext {};
+struct GraphicsWriteRegion {};
+
 GraphicsResult<GraphicsFrame> produceFrame()
 {
     const std::uint8_t rows[]{1, 2, 99, 3, 4, 99};

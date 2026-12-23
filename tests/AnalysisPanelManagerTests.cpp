@@ -1,4 +1,4 @@
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/AnalysisPanelComposition.h"
 #include "engine/analysis/AnalysisPanelManager.h"
@@ -68,7 +68,7 @@ struct LiveBindingFixture
     {
         QImage pixels(4, 2, QImage::Format_Grayscale8);
         pixels.fill(7);
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         builder.addImage("image", graphicsImageFromQImage(builder, pixels).value());
         return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
     }

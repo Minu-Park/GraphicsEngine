@@ -3,7 +3,7 @@
 #include "data/GraphicsRangeGeometry.h"
 
 GraphicsResult<PointCloudData> RangeFrameGeometryBuilder::buildPointCloud(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const RangeFrame& frame,
     const bool includeColors,
     std::vector<std::size_t>* const rowPointStarts,
@@ -15,7 +15,7 @@ GraphicsResult<PointCloudData> RangeFrameGeometryBuilder::buildPointCloud(
 }
 
 GraphicsResult<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(
-    GraphicsFrameBuilder& builder, const RangeFrame& frame)
+    GraphicsFrameAssembler& builder, const RangeFrame& frame)
 {
     return GraphicsRangeGeometry::buildSurfaceMesh(builder, frame);
 }

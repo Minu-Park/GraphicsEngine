@@ -1,7 +1,7 @@
 #include "data/GraphicsCpuUnpack.h"
 
 #include "data/detail/GraphicsImageCodeReaders.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <limits>
 #include <new>
@@ -58,7 +58,7 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
 
     try
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         auto reservation = builder.reserve<std::uint8_t>(rowBytes * static_cast<std::size_t>(height));
         if (!reservation)
             return reservation.error();

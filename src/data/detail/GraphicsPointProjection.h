@@ -1,7 +1,7 @@
 #pragma once
 
 #include "data/GraphicsRangeGeometry.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <array>
 #include <optional>
@@ -63,5 +63,5 @@ void testBeforeProjectionSeal(const std::atomic_bool* cancelled) noexcept;
 [[nodiscard]] std::optional<ProjectionLayout> describeProjection(
     const GraphicsSpan<float>& xyz, const ProjectionOptions& options);
 [[nodiscard]] GraphicsResult<ProjectionRasterRegions> projectionRaster(
-    GraphicsFrameBuilder& builder, const ProjectionLayout& layout, double spacing, GraphicsLengthUnit unit);
+    GraphicsFrameAssembler& builder, const ProjectionLayout& layout, double spacing, GraphicsLengthUnit unit);
 }

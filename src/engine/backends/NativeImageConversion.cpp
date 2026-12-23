@@ -3,7 +3,7 @@
 #include "data/detail/BayerRasterRows.h"
 #include "data/detail/ColorDecodeRows.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/GraphicsImageScalar.h"
@@ -1066,7 +1066,7 @@ std::optional<GraphicsImage> copyNativeTileSource(
     }
 
     const std::size_t totalBytes = rowBytes * height;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto reserved = builder.reserve<std::uint8_t>(totalBytes);
     if (!reserved)
     {

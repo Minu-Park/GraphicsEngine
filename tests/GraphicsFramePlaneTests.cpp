@@ -836,7 +836,7 @@ void GraphicsFramePlaneTests::stalledReaderDoesNotBlockProducerOrOtherReader()
     auto prod = connectPeer(*host.value(), *producerInvitation, GraphicsPeerRole::Producer);
     QVERIFY(prod.acc && prod.conn);
     QVERIFY(waitUntil([&] { return prod.conn.session->availableCredits() == 12U; }));
-    GraphicsFrameBuilder builder(*prod.conn.session->context());
+    GraphicsFrameAssembler builder(*prod.conn.session->context());
     auto region = builder.reserve<std::uint8_t>(256U, 64U);
     QVERIFY(region);
     std::fill(region.value().begin(), region.value().end(), 0x31U);
@@ -947,8 +947,8 @@ void GraphicsFramePlaneTests::pendingCreditRequestsCoalesceByClass()
     auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
     QVERIFY(peer.acc && peer.conn);
     QVERIFY(waitUntil([&] { return peer.conn.session->availableCredits() == 2U; }));
-    GraphicsFrameBuilder heldSmall(*peer.conn.session->context());
-    GraphicsFrameBuilder heldLarge(*peer.conn.session->context());
+    GraphicsFrameAssembler heldSmall(*peer.conn.session->context());
+    GraphicsFrameAssembler heldLarge(*peer.conn.session->context());
     auto small = heldSmall.reserve<std::uint8_t>(256U, 64U);
     auto large = heldLarge.reserve<std::uint8_t>(512U, 64U);
     QVERIFY(small && large);
@@ -962,15 +962,15 @@ void GraphicsFramePlaneTests::pendingCreditRequestsCoalesceByClass()
         { std::lock_guard<std::mutex> lock(peerGateMutex); peerGateClosed = false; }
         peerGateCondition.notify_all();
     });
-    GraphicsFrameBuilder first(*peer.conn.session->context());
+    GraphicsFrameAssembler first(*peer.conn.session->context());
     QVERIFY(!first.reserve<std::uint8_t>(256U, 64U));
     {
         std::unique_lock<std::mutex> lock(peerGateMutex);
         QVERIFY(peerGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return peerGateEntered; }));
     }
     for (int i = 0; i < 10; ++i) {
-        GraphicsFrameBuilder smallRetry(*peer.conn.session->context());
-        GraphicsFrameBuilder largeRetry(*peer.conn.session->context());
+        GraphicsFrameAssembler smallRetry(*peer.conn.session->context());
+        GraphicsFrameAssembler largeRetry(*peer.conn.session->context());
         QVERIFY(!smallRetry.reserve<std::uint8_t>(256U, 64U));
         QVERIFY(!largeRetry.reserve<std::uint8_t>(512U, 64U));
     }
@@ -1211,7 +1211,7 @@ void GraphicsFramePlaneTests::noAllocPeerPublish()
     for (int index = 0; index < kMeasuredFrames; ++index) {
         QVERIFY(waitUntil([&] { return session.availableCredits() >= 1U; }));
 
-        GraphicsFrameBuilder builder(*session.context());
+        GraphicsFrameAssembler builder(*session.context());
         auto region = builder.reserve<std::uint8_t>(kBytes, 64U);
         QVERIFY(region.hasValue());
 
@@ -1254,7 +1254,7 @@ void GraphicsFramePlaneTests::noAllocPeerPublish()
             && session.availableCredits() >= kSlots - 1U;
     }));
     selectedFramePlaneProbe.store(-1);
-    qInfo("noAllocPeerPublish: out-of-scope GraphicsFrameBuilder allocations across %d frames = %zu",
+    qInfo("noAllocPeerPublish: out-of-scope GraphicsFrameAssembler allocations across %d frames = %zu",
           kMeasuredFrames, outOfScopeBuilderAllocs);
     QVERIFY(framePlaneProbeCalls.load() >= static_cast<std::size_t>(kMeasuredFrames * 4));
     QCOMPARE(framePlaneProbeAllocations.load(), std::size_t{0});
@@ -1284,9 +1284,9 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBegin()
     QVERIFY(waitUntil([&] { return session.availableCredits() == kSlots; }));
 
     auto runOne = [&](const std::uint8_t fill) -> bool {
-        auto ctxRes = session.frameSource().beginFrame(1024U);
+        auto ctxRes = GraphicsFrameContextAccess::beginFrame(session.frameSource(), 1024U);
         if (!ctxRes) return false;
-        GraphicsFrameBuilder builder(ctxRes.value());
+        GraphicsFrameAssembler builder(ctxRes.value());
         auto reg = builder.reserve<std::uint8_t>(512U, 64U);
         if (!reg) return false;
         std::fill(reg.value().begin(), reg.value().end(), fill);
@@ -1371,8 +1371,8 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
             if (std::chrono::steady_clock::now() > deadline) return false;
             std::this_thread::yield();
         }
-        const auto finish = [&](GraphicsFrameBuilder& builder) {
-            builder.content().ranges.back().payload.intensityField = intensityField;
+        const auto finish = [&](auto& builder, RangeFrame& range) {
+            range.intensityField = intensityField;
             metadata.frameIndex = ++frameIndex;
             builder.setMetadata(metadata);
             auto published = builder.publish();
@@ -1393,12 +1393,12 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
             if (!range) return false;
             std::fill_n(image.data(), 256U, static_cast<std::uint8_t>(frameIndex));
             std::fill_n(range.z(), 64U, 1.5F);
-            return finish(builder);
+            return finish(builder, *range);
         }
 
-        auto contextResult = session.frameSource().beginFrame(1024U);
+        auto contextResult = GraphicsFrameContextAccess::beginFrame(session.frameSource(), 1024U);
         if (!contextResult) return false;
-        GraphicsFrameBuilder builder(contextResult.value());
+        GraphicsFrameAssembler builder(contextResult.value());
         auto pixels = builder.reserve<std::uint8_t>(256U, 64U);
         auto heights = builder.reserve<float>(64U);
         if (!pixels || !heights) return false;
@@ -1418,7 +1418,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         range.height = 8;
         range.zValues = builder.seal(std::move(heights).value());
         builder.addRange(kRangeId, std::move(range), "Peer range display name", kGroupId);
-        return finish(builder);
+        return finish(builder, builder.content().ranges.back().payload);
     };
 
     constexpr int kWarmup = 8;
@@ -1960,7 +1960,7 @@ void GraphicsFramePlaneTests::creditsRefillAsynchronouslyAndExhaustionIsImmediat
 
     // An exhausted wallet is Capacity at once: no wait, no copy.
     const auto start = std::chrono::steady_clock::now();
-    GraphicsFrameBuilder builder(*session.context());
+    GraphicsFrameAssembler builder(*session.context());
     const auto refused = builder.reserve<std::uint8_t>(256U, 64U);
     const auto elapsed = std::chrono::steady_clock::now() - start;
     QVERIFY(!refused);
@@ -1978,7 +1978,7 @@ void GraphicsFramePlaneTests::creditsRefillAsynchronouslyAndExhaustionIsImmediat
     first = {};
     second = {};
     QVERIFY(waitUntil([&] {
-        GraphicsFrameBuilder retry(*session.context());
+        GraphicsFrameAssembler retry(*session.context());
         return static_cast<bool>(retry.reserve<std::uint8_t>(256U, 64U));
     }));
     QVERIFY(prod.acc.session->stats().grants >= 3U);
@@ -5204,7 +5204,7 @@ void GraphicsFramePlaneTests::activeProducerYieldsPublishTopUpWhileOtherStarved(
     QVERIFY(waitUntil([&] { return b.acc.session->stats().releases == 1U; }));
 
     // B attempts reserve() -> fails with Capacity -> sends CreditRequest, marking B starved on the host.
-    GraphicsFrameBuilder bRetry(*b.conn.session->context());
+    GraphicsFrameAssembler bRetry(*b.conn.session->context());
     QVERIFY(!bRetry.reserve<std::uint8_t>(256U, 64U));
     QVERIFY(waitUntil([&] { return b.acc.session->stats().creditRequests >= 1U; }));
 
@@ -5608,7 +5608,7 @@ void GraphicsFramePlaneTests::noGrowthIsScopedToTheObservingAttempt()
     {
         // First attempt: it holds the only credit and its growth demand gets a no-growth result.
         const graphics_backend_testing::ScopedSharedClassFailure failure(256U);
-        GraphicsFrameBuilder builder(*peer.conn.session->context());
+        GraphicsFrameAssembler builder(*peer.conn.session->context());
         auto region = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(region.hasValue());
         const auto start = Clock::now();
@@ -5619,7 +5619,7 @@ void GraphicsFramePlaneTests::noGrowthIsScopedToTheObservingAttempt()
     }
     // The attempt dropped its credit and the allocation recovered. A separate attempt on the same shape and epoch is
     // not bound by the earlier result: it asks again with a new sequence and the class grows.
-    GraphicsFrameBuilder builder(*peer.conn.session->context());
+    GraphicsFrameAssembler builder(*peer.conn.session->context());
     auto region = builder.reserve<std::uint8_t>(256U, 64U);
     QVERIFY(region.hasValue());
     QCOMPARE(peer.conn.session->creditProgress(256U, 64U, 1U), GraphicsCreditProgress::WaitIndependent);
@@ -6313,7 +6313,7 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     auto& session = *prod.conn.session;
 
     // ClassNotPrepared before any class is prepared.
-    QCOMPARE(session.frameSource().beginFrame(256U).error(), GraphicsFrameError::ClassNotPrepared);
+    QCOMPARE(GraphicsFrameContextAccess::beginFrame(session.frameSource(), 256U).error(), GraphicsFrameError::ClassNotPrepared);
 
     // Timeout while unprepared.
     QCOMPARE(session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::milliseconds(30)),
@@ -6347,10 +6347,10 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
 
     // Exhaust the single credit -> pinned + immediate NoReadyCredit without waiting.
     {
-        auto ctx = session.frameSource().beginFrame(256U);
+        auto ctx = GraphicsFrameContextAccess::beginFrame(session.frameSource(), 256U);
         QVERIFY(ctx.hasValue());
         QCOMPARE(session.classState(256U, 64U), GraphicsClassState::Pinned);
-        QCOMPARE(session.frameSource().beginFrame(256U).error(), GraphicsFrameError::NoReadyCredit);
+        QCOMPARE(GraphicsFrameContextAccess::beginFrame(session.frameSource(), 256U).error(), GraphicsFrameError::NoReadyCredit);
         QCOMPARE(session.context()->allocate(256U, 64U).error(), GraphicsFrameError::NoReadyCredit);
     }
 
@@ -6365,7 +6365,7 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     QCOMPARE(session.waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
              GraphicsCreditWaitStatus::Refused);
     refuser.join();
-    QCOMPARE(session.frameSource().beginFrame(4096U).error(), GraphicsFrameError::ClassRefused);
+    QCOMPARE(GraphicsFrameContextAccess::beginFrame(session.frameSource(), 4096U).error(), GraphicsFrameError::ClassRefused);
 
     // Wakes Closed when session closes, and subsequent beginFrame returns Disconnected.
     std::thread closer([&] {
@@ -6378,7 +6378,7 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     QCOMPARE(session.waitForCredit(1024U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
              GraphicsCreditWaitStatus::Closed);
     closer.join();
-    QCOMPARE(session.frameSource().beginFrame(256U).error(), GraphicsFrameError::Disconnected);
+    QCOMPARE(GraphicsFrameContextAccess::beginFrame(session.frameSource(), 256U).error(), GraphicsFrameError::Disconnected);
 }
 
 void GraphicsFramePlaneTests::coldDemandBeforeDeclarationCarriesItsDecision()
@@ -6922,12 +6922,12 @@ void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
     }));
 
     // Request 2048 bytes -> reserves ONE credit from the smallest fitting class (4096U), not 65536U.
-    auto ctxRes = session.frameSource().beginFrame(2048U);
+    auto ctxRes = GraphicsFrameContextAccess::beginFrame(session.frameSource(), 2048U);
     QVERIFY(ctxRes.hasValue());
     QCOMPARE(session.availableCreditsFor(4096U, 64U), std::size_t{1U});
     QCOMPARE(session.availableCreditsFor(65536U, 64U), std::size_t{1U});
 
-    GraphicsFrameBuilder builder(ctxRes.value());
+    GraphicsFrameAssembler builder(ctxRes.value());
     auto regA = builder.reserve<std::uint8_t>(1024U, 64U);
     QVERIFY(regA.hasValue());
     std::fill(regA.value().begin(), regA.value().end(), 0x6AU);
@@ -8513,7 +8513,7 @@ inline GraphicsImage monoImageOf(const GraphicsSpan<std::uint8_t>& pixels) { ret
 /** Two images with two distinct backings of different sizes. */
 GraphicsFrame makeTwoBackingFrame(GraphicsFrameContext& context, const std::size_t firstBytes, const std::size_t secondBytes)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     const std::size_t sizes[] = {firstBytes, secondBytes};
     for (std::size_t index = 0; index < 2U; ++index) {
         auto region = builder.reserve<std::uint8_t>(sizes[index], 64U);
@@ -9095,7 +9095,7 @@ void GraphicsFramePlaneTests::readerViewsCarryVerifiedDomainAndLeaseProvenanceAn
     // extent has its own lease and its own authorization.
     GraphicsFrame lowOnly;
     {
-        GraphicsFrameBuilder builder(rig.hostProducer.context());
+        GraphicsFrameAssembler builder(rig.hostProducer.context());
         auto region = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(region.hasValue());
         std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x44U});
@@ -9280,7 +9280,7 @@ struct TxnRig
 void kickCredit(GraphicsFramePlanePeerSession& session)
 {
     if (session.availableCreditsFor(256U, 64U) != 0U) return;
-    auto reserved = session.frameSource().beginFrame(256U); // fails on an empty class, which is what requests a credit
+    auto reserved = GraphicsFrameContextAccess::beginFrame(session.frameSource(), 256U); // fails on an empty class, which is what requests a credit
     (void)reserved;
 }
 
@@ -10013,7 +10013,7 @@ void GraphicsFramePlaneTests::measureCreditWaitAndLiveOfferBoundsForTheProposals
             (void)session.demandClass(shape, 64U);
             GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Timeout;
             while (status == GraphicsCreditWaitStatus::Timeout && Clock::now() - start < std::chrono::seconds(10)) {
-                { auto asked = session.frameSource().beginFrame(shape); (void)asked; } // the failed reserve asks for the first credit
+                { auto asked = GraphicsFrameContextAccess::beginFrame(session.frameSource(), shape); (void)asked; } // the failed reserve asks for the first credit
                 status = session.waitForCredit(shape, 64U, Clock::now() + std::chrono::milliseconds(20));
             }
             if (status == GraphicsCreditWaitStatus::Ready) {
@@ -10116,7 +10116,7 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
     const std::size_t creditsBefore = session.availableCredits();
     GraphicsFrame longId;
     {
-        GraphicsFrameBuilder builder(*session.context());
+        GraphicsFrameAssembler builder(*session.context());
         builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes, 'n'), monoImageOf(input));
         auto built = std::move(builder).publish();
         QVERIFY(built.hasValue());
@@ -10125,7 +10125,7 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
     QCOMPARE(publishTxn(session, {&longId}), GraphicsPublishResult::Sent);
     GraphicsFrame tooLong;
     {
-        GraphicsFrameBuilder builder(*session.context());
+        GraphicsFrameAssembler builder(*session.context());
         builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes + 1U, 'n'), monoImageOf(input));
         auto built = std::move(builder).publish();
         QVERIFY(built.hasValue());
@@ -10183,7 +10183,7 @@ void GraphicsFramePlaneTests::offerEncodeFailureRollsBackProvisionalMaterializat
 
     GraphicsFrame tooLong;
     {
-        GraphicsFrameBuilder builder(rig.hostProducer.context());
+        GraphicsFrameAssembler builder(rig.hostProducer.context());
         auto region = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(region.hasValue());
         std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x66U});
@@ -10262,7 +10262,7 @@ void GraphicsFramePlaneTests::frameSourceContextEnforcesBorrowAuthorityAndReject
     GraphicsFrame received;
     QVERIFY(rig.offerHeapFrame(&source, 256U, 0x71U, &received));
 
-    auto scopedLocal = rig.session().frameSource().beginFrame(256U);
+    auto scopedLocal = GraphicsFrameContextAccess::beginFrame(rig.session().frameSource(), 256U);
     QVERIFY(scopedLocal.hasValue());
     GraphicsFrameContext localImportCtx = std::move(scopedLocal).value();
     const GraphicsFrame localFrame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x55U, 256U);
@@ -10277,7 +10277,7 @@ void GraphicsFramePlaneTests::frameSourceContextEnforcesBorrowAuthorityAndReject
     QCOMPARE(importedLocal.value().images()[0].payload.pixels[0], std::uint8_t{0x55U});
     QCOMPARE(importedLocal.value().images()[0].payload.pixels[255], std::uint8_t{0x55U});
 
-    auto scopedRef = rig.session().frameSource().beginFrame(256U);
+    auto scopedRef = GraphicsFrameContextAccess::beginFrame(rig.session().frameSource(), 256U);
     QVERIFY(scopedRef.hasValue());
     GraphicsFrameContext refCtx = std::move(scopedRef).value();
     GraphicsImportReport refReport;
@@ -10286,7 +10286,7 @@ void GraphicsFramePlaneTests::frameSourceContextEnforcesBorrowAuthorityAndReject
     QCOMPARE(refReport.sameFrame, true);
     QCOMPARE(refReport.materializedBackings, std::size_t{0U});
 
-    GraphicsFrameBuilder builder(refCtx);
+    GraphicsFrameAssembler builder(refCtx);
     auto adopted = builder.adopt(std::vector<std::uint8_t>(16U, 0x33U));
     QVERIFY(!adopted.hasValue());
     QCOMPARE(adopted.error(), GraphicsFrameError::InvalidInput);

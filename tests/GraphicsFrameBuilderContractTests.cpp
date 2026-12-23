@@ -4,7 +4,7 @@
 #endif
 
 #include "engine/GraphicsFrameAccounting.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
 #include <cassert>
@@ -100,7 +100,7 @@ static_assert(!std::is_constructible_v<GraphicsSpan<float>, const float*, std::s
 // Write authority is unique: regions move but never copy, and the builder never moves.
 static_assert(!std::is_copy_constructible_v<GraphicsWriteRegion<float>>);
 static_assert(std::is_nothrow_move_constructible_v<GraphicsWriteRegion<float>>);
-static_assert(!std::is_move_constructible_v<GraphicsFrameBuilder>);
+static_assert(!std::is_move_constructible_v<GraphicsFrameAssembler>);
 static_assert(std::is_copy_constructible_v<GraphicsExternalBacking>);
 static_assert(std::is_copy_assignable_v<GraphicsExternalBacking>);
 
@@ -123,7 +123,7 @@ public:
                                           const std::size_t alignment) noexcept
         {
             const std::size_t effectiveAlign = alignment < alignof(TrackedAllocation) ? alignof(TrackedAllocation) : alignment;
-            const std::size_t header = graphics_allocation_detail::roundUp(sizeof(TrackedAllocation), effectiveAlign);
+            const std::size_t header = graphics_frame_detail::roundUp(sizeof(TrackedAllocation), effectiveAlign);
             void* raw = ::operator new(header + bytes, std::align_val_t(effectiveAlign), std::nothrow);
             if (!raw) return nullptr;
             auto* data = static_cast<std::byte*>(raw) + header;
@@ -168,7 +168,7 @@ public:
 
 void reserveAndSeal()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto region = builder.reserve<float>(1024, 64);
     assert(region);
     assert(builder.openWriteRegions() == 1);
@@ -185,7 +185,7 @@ void reserveAndSeal()
 
 void abandonedRegionClosesAndFrees()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     {
         auto region = builder.reserve<std::uint8_t>(16);
         assert(region && builder.openWriteRegions() == 1);
@@ -197,8 +197,8 @@ void abandonedRegionClosesAndFrees()
 
 void sealRejectsForeignRegion()
 {
-    GraphicsFrameBuilder first;
-    GraphicsFrameBuilder second;
+    GraphicsFrameAssembler first;
+    GraphicsFrameAssembler second;
     auto region = first.reserve<int>(4);
     assert(region);
     auto span = second.seal(std::move(region).value());
@@ -208,7 +208,7 @@ void sealRejectsForeignRegion()
 
 void copySharesNothingWithSource()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     std::vector<double> source{1.0, 2.0, 3.0};
     auto span = builder.copy(source.data(), source.size());
     assert(span && span.value().size() == 3);
@@ -220,7 +220,7 @@ void copySharesNothingWithSource()
 
 void adoptMovesWithoutCopy()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     std::vector<std::uint32_t> values(1000, 7U);
     values.reserve(2000);
     const auto* original = values.data();
@@ -234,7 +234,7 @@ void adoptMovesWithoutCopy()
 
 void borrowReferencesImmutableAndCopiesMutable()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto owner = std::make_shared<CountingOwner>();
     owner->samples.assign(64, 5U);
     std::weak_ptr<CountingOwner> watch = owner;
@@ -262,7 +262,7 @@ void borrowReferencesImmutableAndCopiesMutable()
 
 void spanCopiesShareTheAllocation()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto span = builder.adopt(std::vector<float>(8, 1.0f)).value();
     GraphicsSpan<float> copy = span;
     assert(copy.allocation() == span.allocation() && copy.data() == span.data());
@@ -275,7 +275,7 @@ void spansOutliveTheirBuilder()
 {
     GraphicsSpan<int> kept;
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto region = builder.reserve<int>(3).value();
         region[0] = 4; region[1] = 5; region[2] = 6;
         kept = builder.seal(std::move(region));
@@ -285,14 +285,14 @@ void spansOutliveTheirBuilder()
 
 void invalidRequestsAreTyped()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     assert(builder.reserve<float>(1, 2).error() == GraphicsFrameError::InvalidInput);
     assert(builder.reserve<float>((std::numeric_limits<std::size_t>::max)()).error()
            == GraphicsFrameError::InvalidInput);
     assert(builder.reserve<std::uint8_t>(1, 3).error() == GraphicsFrameError::InvalidInput);
 }
 
-GraphicsImage makeMonoImage(GraphicsFrameBuilder& builder, const int width, const int height, const std::uint8_t fill)
+GraphicsImage makeMonoImage(GraphicsFrameAssembler& builder, const int width, const int height, const std::uint8_t fill)
 {
     const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     auto region = builder.reserve<std::uint8_t>(bytes).value();
@@ -307,7 +307,7 @@ GraphicsImage makeMonoImage(GraphicsFrameBuilder& builder, const int width, cons
     return image;
 }
 
-RangeFrame makeRange(GraphicsFrameBuilder& builder, const int width, const int height, const float zValue)
+RangeFrame makeRange(GraphicsFrameAssembler& builder, const int width, const int height, const float zValue)
 {
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     auto region = builder.reserve<float>(count).value();
@@ -341,7 +341,7 @@ void emptyHandleIsSafeToRead()
 
 void frameCopySharesAllocations()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.addImage("img", makeMonoImage(builder, 4, 4, 42U), "Img", "grp")
            .addRange("rng", makeRange(builder, 2, 2, 3.5F), "Rng", "grp");
     auto published = std::move(builder).publish();
@@ -365,13 +365,13 @@ void reviseSharesUnchangedSpans()
 {
     GraphicsFrame original;
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addImage("img", makeMonoImage(builder, 3, 2, 9U), "Image")
                .addRange("rng", makeRange(builder, 2, 2, 1.0F), "Range");
         original = std::move(builder).publish().value();
     }
 
-    GraphicsFrameBuilder reviser;
+    GraphicsFrameAssembler reviser;
     reviser.revise(original);
     reviser.content().ranges.front().payload = makeRange(reviser, 2, 2, 2.0F);
     const GraphicsFrame revised = std::move(reviser).publish().value();
@@ -387,7 +387,7 @@ void reviseSharesUnchangedSpans()
     assert(report.allocations == 3U);
     assert(report.backingBytes == 6U + 2U * 4U * sizeof(float));
 
-    GraphicsFrameBuilder remover;
+    GraphicsFrameAssembler remover;
     remover.revise(revised);
     remover.content().ranges.clear();
     const GraphicsFrame imageOnly = std::move(remover).publish().value();
@@ -398,7 +398,7 @@ void reviseSharesUnchangedSpans()
 void publishRefusesOpenRegionAndInvalidContent()
 {
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.addImage("img", makeMonoImage(builder, 2, 2, 1U));
         auto open = builder.reserve<float>(4).value();
         auto result = std::move(builder).publish();
@@ -407,14 +407,14 @@ void publishRefusesOpenRegionAndInvalidContent()
     }
 
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto result = std::move(builder).publish();
         assert(!result);
         assert(result.error() == GraphicsFrameError::InvalidInput);
     }
 
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto region = builder.reserve<std::uint8_t>(4).value();
         std::fill(region.begin(), region.end(), 7U);
         GraphicsImage image;
@@ -440,7 +440,7 @@ void abortedBuilderFreesEverything()
     std::weak_ptr<CountingOwner> watch = owner;
 
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         auto region = builder.reserve<float>(16).value();
         auto span = builder.seal(std::move(region));
         auto borrowed = builder.borrow(owner, owner->samples.data(), owner->samples.size(),
@@ -462,11 +462,11 @@ void abortedBuilderFreesEverything()
 
 void accountingCountsSharedAllocationOnce()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto block = builder.reserve<std::uint8_t>(64, 16).value();
     auto sealed = builder.seal(std::move(block));
-    auto firstHalf = GraphicsFrameBuilder::slice<float>(sealed, 0U, 4U).value();
-    auto secondHalf = GraphicsFrameBuilder::slice<float>(sealed, 32U, 4U).value();
+    auto firstHalf = GraphicsFrameAssembler::slice<float>(sealed, 0U, 4U).value();
+    auto secondHalf = GraphicsFrameAssembler::slice<float>(sealed, 32U, 4U).value();
     RangeFrame range;
     range.width = 2;
     range.height = 2;
@@ -487,7 +487,7 @@ void accountingCountsSharedAllocationOnce()
     assert(emptyReport.valid && emptyReport.allocations == 0U && emptyReport.backingBytes == 0U && emptyReport.logicalBytes == 0U);
 
     // Exercise more than 32 unique allocations to cover the overflow dedup set.
-    GraphicsFrameBuilder manyBuilder;
+    GraphicsFrameAssembler manyBuilder;
     PointCloudData cloud;
     cloud.xyz = manyBuilder.adopt(std::vector<float>{0.0F, 1.0F, 2.0F}).value();
     for (int i = 0; i < 40; ++i)
@@ -506,7 +506,7 @@ void publishedFrameOutlivesBuilder()
 {
     GraphicsFrame kept;
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         GraphicsFrameMetadata meta;
         meta.sourceName = "sensor";
         meta.frameIndex = 99U;
@@ -526,9 +526,9 @@ void publishMarksCrossBuilderSealedSpanPublished()
     GraphicsFrameContext context(allocator);
     GraphicsFrame published;
     {
-        GraphicsFrameBuilder publisher;
+        GraphicsFrameAssembler publisher;
         {
-            GraphicsFrameBuilder writerA(context);
+            GraphicsFrameAssembler writerA(context);
             auto imgRegion = writerA.reserve<std::uint8_t>(4).value();
             std::fill(imgRegion.begin(), imgRegion.end(), 11U);
             GraphicsImage image;
@@ -566,11 +566,11 @@ void publishMarksSharedAllocationOnceAndStaysConsistent()
 {
     auto allocator = std::make_shared<TrackingAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto block = builder.reserve<std::uint8_t>(32, 16).value();
     auto sealed = builder.seal(std::move(block));
-    auto first = GraphicsFrameBuilder::slice<float>(sealed, 0U, 4U).value();
-    auto second = GraphicsFrameBuilder::slice<float>(sealed, 16U, 4U).value();
+    auto first = GraphicsFrameAssembler::slice<float>(sealed, 0U, 4U).value();
+    auto second = GraphicsFrameAssembler::slice<float>(sealed, 16U, 4U).value();
     RangeFrame range;
     range.width = 2;
     range.height = 2;
@@ -606,7 +606,7 @@ void sharedBackingSlices()
 {
     auto allocator = std::make_shared<SliceAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     auto a = builder.reserve<std::uint8_t>(3).value();
     auto b = builder.reserve<float>(2, 16).value();
     auto first = builder.seal(std::move(a));
@@ -622,7 +622,7 @@ void abandonedReservedAllocationStaysWritableAndFrees()
     auto allocator = std::make_shared<TrackingAllocator>();
     GraphicsFrameContext context(allocator);
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         auto region = builder.reserve<float>(8).value();
         auto span = builder.seal(std::move(region));
         assert(allocator->live.load() == 1U);
@@ -664,7 +664,7 @@ void externalBackingTokenContractAndLocalBorrow()
     // Local context works without GraphicsEngine, and two spans share one Published allocation.
     GraphicsFrame published;
     {
-        GraphicsFrameBuilder localBuilder;
+        GraphicsFrameAssembler localBuilder;
         auto first = localBuilder.borrow<float>(backing, 0U, 4U);
         auto second = localBuilder.borrow<float>(backingCopy, 64U, 4U);
         assert(first && second);
@@ -744,7 +744,7 @@ struct SteadyProducer
     /** Builds, publishes and returns one frame; the caller drops it to release. */
     GraphicsFrame publish(GraphicsFrameContext& context, const std::uint64_t index)
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         GraphicsImage image;
         image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 64U).value();
         image.width = 8;
@@ -770,7 +770,7 @@ void steadyLocalBuildPublishReleaseAllocatesNothing()
     constexpr int kWarmup = 4;
     constexpr int kMeasured = 64;
     const auto runOnce = [&](const std::uint64_t index) {
-        GraphicsFrameContext context = source.beginFrame(4096U).value();
+        GraphicsFrameContext context = GraphicsFrameContextAccess::beginFrame(source, 4096U).value();
         GraphicsFrame frame = producer.publish(context, index);
         assert(frame.isValid() && frame.images().size() == 1U && frame.ranges().size() == 1U);
         assert(frame.metadata().frameIndex == index && frame.metadata().sourceName == kLongSourceName);
@@ -811,8 +811,8 @@ void manyReservesSteadyFrameAllocatesNothing()
     }
     GraphicsLocalFrameContextSource source;
     const auto runOnce = [&] {
-        GraphicsFrameContext context = source.beginFrame(4096U).value();
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameContext context = GraphicsFrameContextAccess::beginFrame(source, 4096U).value();
+        GraphicsFrameAssembler builder(context);
         for (std::size_t index = 0; index < kReserves; ++index)
         {
             GraphicsImage image;
@@ -834,8 +834,8 @@ void manyReservesSteadyFrameAllocatesNothing()
     }
     // An aborted frame with many reserves releases every backing and leaves the slot reusable.
     {
-        GraphicsFrameContext context = source.beginFrame(4096U).value();
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameContext context = GraphicsFrameContextAccess::beginFrame(source, 4096U).value();
+        GraphicsFrameAssembler builder(context);
         for (std::size_t index = 0; index < kReserves; ++index)
             assert(builder.borrow<std::uint8_t>(backings[index], 0U, 64U));
     }
@@ -851,7 +851,7 @@ void contentReleasedOnAnotherThreadReturnsToPool()
 {
     GraphicsLocalFrameContextSource source(1U);
     SteadyProducer producer;
-    GraphicsFrameContext context = source.beginFrame(4096U).value();
+    GraphicsFrameContext context = GraphicsFrameContextAccess::beginFrame(source, 4096U).value();
     GraphicsFrame frame = producer.publish(context, 1U);
     const GraphicsFrameMetadata* const slotContent = &frame.metadata();
     assert(source.contentPoolStats().inUse == 1U);
@@ -871,7 +871,7 @@ void poolExhaustionTakesCountedFallback()
 {
     GraphicsLocalFrameContextSource source(2U);
     SteadyProducer producer;
-    GraphicsFrameContext context = source.beginFrame(4096U).value();
+    GraphicsFrameContext context = GraphicsFrameContextAccess::beginFrame(source, 4096U).value();
     const std::uint64_t unpooledBefore = GraphicsFrameContentPool::unpooledAllocations();
 
     GraphicsFrame first = producer.publish(context, 1U);
@@ -905,7 +905,7 @@ void poolExhaustionTakesCountedFallback()
 void recycledContentCarriesNoStaleState()
 {
     GraphicsLocalFrameContextSource source(1U);
-    GraphicsFrameContext context = source.beginFrame(4096U).value();
+    GraphicsFrameContext context = GraphicsFrameContextAccess::beginFrame(source, 4096U).value();
     auto samples = std::make_shared<AlignedSamples>();
     const std::weak_ptr<AlignedSamples> samplesAlive = samples;
     auto backing = makeGraphicsExternalBacking(samples, samples->bytes, sizeof(AlignedSamples), 64U).value();
@@ -913,7 +913,7 @@ void recycledContentCarriesNoStaleState()
 
     const GraphicsFrameMetadata* slotContent = nullptr;
     {
-        GraphicsFrameBuilder builder(context);
+        GraphicsFrameAssembler builder(context);
         GraphicsImage image;
         image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 64U).value();
         image.width = 8;
@@ -955,7 +955,7 @@ void recycledContentCarriesNoStaleState()
 
     auto freshSamples = std::make_shared<AlignedSamples>();
     auto freshBacking = makeGraphicsExternalBacking(freshSamples, freshSamples->bytes, sizeof(AlignedSamples), 64U).value();
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     assert(builder.content().images.empty() && builder.content().images.recycledCapacity() == 1U);
     assert(builder.content().pointClouds.empty() && builder.content().pointClouds.recycledCapacity() == 1U);
     GraphicsImage image;

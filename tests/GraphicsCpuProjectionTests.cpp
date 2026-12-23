@@ -4,7 +4,7 @@
 
 #include "data/GraphicsCpuProjection.h"
 #include "data/detail/GraphicsProjectionSampling.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
 #include <cassert>
@@ -20,7 +20,7 @@ namespace {
 template<class T>
 GraphicsSpan<T> store(std::initializer_list<T> data)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto reservation = builder.reserve<T>(data.size());
     assert(reservation);
     std::copy(data.begin(), data.end(), reservation.value().data());
@@ -30,7 +30,7 @@ GraphicsSpan<T> store(std::initializer_list<T> data)
 GraphicsImage padded(GraphicsImagePixelFormat format, int width, int height, int stride,
                       const void* values, std::size_t rowBytes)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     auto block = builder.reserve<std::uint8_t>(static_cast<std::size_t>(stride) * height);
     assert(block);
     std::fill_n(block.value().data(), static_cast<std::size_t>(stride) * height, 0xFE);
@@ -207,7 +207,7 @@ void handlesUnevenSpacingAndPhysicallyUnsupportedBins()
 
 void calibratedProjectionKeepsNanometrePitchAtOffset()
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame frame;
     frame.width = 2;
     frame.height = 1;

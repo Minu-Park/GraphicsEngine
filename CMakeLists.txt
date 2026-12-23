@@ -77,6 +77,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsCaptureInfo.h
     include/GraphicsEngine/frame/GraphicsData.h
     include/GraphicsEngine/frame/GraphicsFrameAdapter.h
+    include/GraphicsEngine/frame/GraphicsFrameAssembler.h
     include/GraphicsEngine/frame/GraphicsFrameBuilder.h
     include/GraphicsEngine/frame/GraphicsFrameContentPool.h
     include/GraphicsEngine/frame/GraphicsFrameContext.h

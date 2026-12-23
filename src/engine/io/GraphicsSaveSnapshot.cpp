@@ -1,6 +1,6 @@
 #include "GraphicsSaveSnapshot.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
@@ -234,7 +234,7 @@ GraphicsFrame GraphicsSaveSnapshot::materializeFrame() const
     {
         return *frame;
     }
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     builder.revise(*frame);
     applyOverride(builder.content().ranges, selected.rangeId, selected.range, selected.rangeView);
     applyOverride(builder.content().pointClouds, selected.pointCloudId,
@@ -256,7 +256,7 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
     {
         return {};
     }
-    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto& content = builder.content();
     content.metadata = frame->metadata();
     appendSelection(frame->ranges(), selected.rangeId, selected.range,

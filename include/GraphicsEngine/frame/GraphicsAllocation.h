@@ -71,6 +71,8 @@ private:
     GraphicsFrameError m_error = GraphicsFrameError::None;
 };
 
+namespace graphics_frame_detail
+{
 /** Opaque domain release binding attached at most once to an external allocation. */
 struct GraphicsAllocationAdmission
 {
@@ -90,7 +92,7 @@ enum class GraphicsAllocationOrigin : std::uint8_t
     Borrowed
 };
 
-/** Write authority of an allocation; see GraphicsFrameBuilder. */
+/** Write authority of an allocation; see GraphicsFrameAssembler. */
 enum class GraphicsAllocationState : std::uint8_t
 {
     Writable,
@@ -293,7 +295,7 @@ protected:
 private:
     friend class GraphicsAllocationRef;
     friend class GraphicsFrameAllocator;
-    friend class GraphicsFrameBuilder;
+    friend class GraphicsFrameAssembler;
 
     bool tryInstallAdmission(GraphicsAllocationAdmission* const admission) noexcept
     {
@@ -424,7 +426,7 @@ public:
 
 private:
     friend class GraphicsFrameAllocator;
-    friend class GraphicsFrameBuilder;
+    friend class GraphicsFrameAssembler;
     [[nodiscard]] GraphicsAllocation* mutableGet() const noexcept { return m_allocation; }
 
     GraphicsAllocation* m_allocation = nullptr;
@@ -457,7 +459,7 @@ public:
     }
 
 private:
-    friend class GraphicsFrameBuilder;
+    friend class GraphicsFrameAssembler;
     friend GraphicsResult<GraphicsExternalBacking> makeGraphicsExternalBacking(
         std::shared_ptr<const void> lifetimeOwner, const std::byte* base,
         std::size_t actualCapacityBytes, std::size_t alignment) noexcept;
@@ -469,8 +471,6 @@ private:
 
     GraphicsAllocationRef m_allocation;
 };
-
-namespace graphics_allocation_detail {
 
 [[nodiscard]] constexpr std::size_t roundUp(const std::size_t value, const std::size_t alignment) noexcept
 {
@@ -569,8 +569,6 @@ private:
     bool m_wholeBlock;
 };
 
-} // namespace graphics_allocation_detail
-
 /** Creates an immutable, already-Published external backing token over one bounded block. */
 [[nodiscard]] inline GraphicsResult<GraphicsExternalBacking> makeGraphicsExternalBacking(
     std::shared_ptr<const void> lifetimeOwner, const std::byte* const base,
@@ -587,8 +585,9 @@ private:
     {
         return GraphicsFrameError::InvalidInput;
     }
-    GraphicsAllocation* allocation = graphics_allocation_detail::OwnerAllocation::create(
+    GraphicsAllocation* allocation = OwnerAllocation::create(
         std::move(lifetimeOwner), base, actualCapacityBytes, true);
     if (allocation == nullptr) return GraphicsFrameError::Allocation;
     return GraphicsExternalBacking(GraphicsAllocationRef::adoptNew(allocation));
 }
+} // namespace graphics_frame_detail

@@ -1,6 +1,6 @@
 #include "engine/GraphicsImageQtAdapter.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 
 #include <QImage>
@@ -56,7 +56,7 @@ private:
                                              std::size_t alignment) noexcept
         {
             if (alignment < alignof(TestManagedAllocation)) alignment = alignof(TestManagedAllocation);
-            const std::size_t header = graphics_allocation_detail::roundUp(sizeof(TestManagedAllocation), alignment);
+            const std::size_t header = graphics_frame_detail::roundUp(sizeof(TestManagedAllocation), alignment);
             if (bytes > (std::numeric_limits<std::size_t>::max)() - header) return nullptr;
             void* raw = ::operator new(header + bytes, std::align_val_t(alignment), std::nothrow);
             if (!raw) return nullptr;
@@ -121,7 +121,7 @@ private slots:
         const float nan = std::numeric_limits<float>::quiet_NaN();
         row[2] = QRgbaFloat32{nan, nan, nan, 1};
 
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const auto image = graphicsImageFromQImage(builder, source);
         QVERIFY(image.hasValue());
         QCOMPARE(image.value().pixelFormat, GraphicsImagePixelFormat::Mono32Float);
@@ -140,7 +140,7 @@ private slots:
     {
         QImage source(3, 2, QImage::Format_Grayscale16);
         source.fill(0x1234);
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const auto image = graphicsImageFromQImage(builder, source);
         QVERIFY(image.hasValue());
         QCOMPARE(image.value().pixelFormat, GraphicsImagePixelFormat::Mono16);
@@ -152,7 +152,7 @@ private slots:
 
     void preservesRgbFormatsAndDirectBgraSwizzle()
     {
-        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         QImage rgb(2, 1, QImage::Format_RGB888);
         const auto rgbRes = graphicsImageFromQImage(builder, rgb);
         QVERIFY(rgbRes.hasValue());
@@ -185,7 +185,7 @@ private slots:
             GraphicsFrameContext context(allocator);
 
             {
-                GraphicsFrameBuilder builder(context);
+                GraphicsFrameAssembler builder(context);
                 auto imageRes = graphicsImageFromQImage(builder, source);
                 QVERIFY(imageRes.hasValue());
                 QCOMPARE(imageRes.value().pixels.allocation()->origin(), GraphicsAllocationOrigin::Managed);
@@ -201,7 +201,7 @@ private slots:
             QImage oversized(32, 32, QImage::Format_RGBA8888);
             oversized.fill(Qt::red);
             {
-                GraphicsFrameBuilder builder(context);
+                GraphicsFrameAssembler builder(context);
                 const auto over = graphicsImageFromQImage(builder, oversized);
                 QVERIFY(!over.hasValue());
                 QCOMPARE(over.error(), GraphicsFrameError::Capacity);
@@ -211,7 +211,7 @@ private slots:
 
             allocator->setFailAllocation(true);
             {
-                GraphicsFrameBuilder builder(context);
+                GraphicsFrameAssembler builder(context);
                 const auto allocFail = graphicsImageFromQImage(builder, source);
                 QVERIFY(!allocFail.hasValue());
                 QCOMPARE(allocFail.error(), GraphicsFrameError::Allocation);
@@ -219,7 +219,7 @@ private slots:
             allocator->setFailAllocation(false);
 
             allocator->disconnect();
-            GraphicsFrameBuilder shutBuilder(context);
+            GraphicsFrameAssembler shutBuilder(context);
             const auto shut = graphicsImageFromQImage(shutBuilder, source);
             QVERIFY(!shut.hasValue());
             QCOMPARE(shut.error(), GraphicsFrameError::Disconnected);
@@ -227,7 +227,7 @@ private slots:
 
         {
             GraphicsFrameContext disconnected(nullptr);
-            GraphicsFrameBuilder builder(disconnected);
+            GraphicsFrameAssembler builder(disconnected);
             const auto res = graphicsImageFromQImage(builder, source);
             QVERIFY(!res.hasValue());
             QCOMPARE(res.error(), GraphicsFrameError::Disconnected);

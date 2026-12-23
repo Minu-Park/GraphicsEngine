@@ -7,7 +7,7 @@
 #include "data/GraphicsMeshProjection.h"
 #endif
 #include "data/detail/GraphicsObservedCancellation.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <array>
 #include <atomic>
@@ -58,7 +58,7 @@ public:
 };
 
 template <typename T>
-GraphicsSpan<T> samples(GraphicsFrameBuilder& source, std::vector<T> values)
+GraphicsSpan<T> samples(GraphicsFrameAssembler& source, std::vector<T> values)
 {
     auto adopted = source.adopt(std::move(values));
     assert(adopted);
@@ -70,7 +70,7 @@ void rejectsCancellationAfterRaster(Project project, std::size_t sampleIndex)
 {
     const auto allocator = std::make_shared<ProjectionAllocator>();
     GraphicsFrameContext context(allocator);
-    GraphicsFrameBuilder output(context);
+    GraphicsFrameAssembler output(context);
     std::atomic_bool stop{false};
     projectionStop = &stop;
     projectionPulses = 0;
@@ -95,7 +95,7 @@ void rejectsCancellationAfterRaster(Project project, std::size_t sampleIndex)
 
 void rejectsLatePointProjection()
 {
-    GraphicsFrameBuilder source;
+    GraphicsFrameAssembler source;
     constexpr unsigned pointCount = 4097;
     std::vector<float> xyz(3 * pointCount);
     // The last point is the only point in the second block and writes the last row.
@@ -111,7 +111,7 @@ void rejectsLatePointProjection()
 #ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
 void rejectsLateMeshProjection()
 {
-    GraphicsFrameBuilder source;
+    GraphicsFrameAssembler source;
     SurfaceMeshData mesh;
     mesh.xyz = samples<float>(source, {0, 0, 7, 2, 0, 7, 2, 2, 7, 0, 2, 7});
     mesh.triangles = samples<std::uint32_t>(source, {0, 1, 2, 0, 2, 3});
@@ -163,7 +163,7 @@ int main()
 #endif
     for (const bool dense : {true, false})
     {
-        GraphicsFrameBuilder source;
+        GraphicsFrameAssembler source;
         RangeFrame frame;
         frame.width = 2;
         frame.height = 4;
@@ -179,7 +179,7 @@ int main()
 
         const auto allocator = std::make_shared<TrackingAllocator>();
         GraphicsFrameContext context(allocator);
-        GraphicsFrameBuilder output(context);
+        GraphicsFrameAssembler output(context);
         std::vector<std::size_t> rows{99};
         pulses.store(0, std::memory_order_relaxed);
         pulseEnabled = true;

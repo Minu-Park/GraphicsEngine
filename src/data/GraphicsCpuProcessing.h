@@ -1,7 +1,7 @@
 #pragma once
 
 #include "GraphicsEngineCpuExport.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/analysis/HistogramBinPlan.h"
 
 #include <cstdint>

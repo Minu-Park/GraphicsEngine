@@ -4,7 +4,7 @@
 #include "engine/presentation/LivePresentationCycle.h"
 #include "engine/presentation/PresentationScheduler.h"
 #include "graphics/PresentationCompletion.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -86,12 +86,12 @@ GraphicsSpan<std::uint8_t> makeSizedSpan(
     auto owner = storage ? std::move(storage) : makeStorage();
     const auto* data = owner.get();
     const std::size_t size = static_cast<std::size_t>((std::max)(declaredBytes, std::uint64_t(64)));
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     return builder.borrow<std::uint8_t>(std::move(owner), data, size, GraphicsBorrow::Immutable).value();
 }
 
 void addSizedImage(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const char* id,
     const GraphicsSpan<std::uint8_t>& span)
 {
@@ -109,7 +109,7 @@ TestFrame sizedFrame(
     std::string source,
     const GraphicsSpan<std::uint8_t>& span)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     addSizedImage(builder, "image", span);
     builder.content().metadata.frameIndex = index;
     TestFrame frame;
@@ -2106,7 +2106,7 @@ void PresentationSchedulerTests::latestReplaceUsesDistinctAfter()
 
     TestFrame replacement = sizedFrame(2U, "a", shared);
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.revise(replacement.payload);
         addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
         replacement.payload = std::move(builder).publish().value();
@@ -2374,7 +2374,7 @@ void PresentationSchedulerTests::latestSlotsAreNotBoundedByFifoDepth()
     std::vector<PresentationScheduler::Item> cancelled;
     registerSources(scheduler, ids, cancelled);
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 1, 64)));
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     const auto shared = builder.adopt(std::vector<std::uint8_t>(64U)).value();
     for (std::uint32_t i = 0; i < count; ++i)
     {
@@ -2393,10 +2393,10 @@ void PresentationSchedulerTests::sharedSlicesAndExclusiveZeroCredit()
     std::vector<PresentationScheduler::Item> cancelled;
     registerSources(scheduler, {"a", "b"}, cancelled);
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     const auto allocation = builder.adopt(std::vector<std::uint8_t>(1024U * 1024U)).value();
-    const auto first = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 0U, 16U).value();
-    const auto second = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 16U, 16U).value();
+    const auto first = GraphicsFrameAssembler::slice<std::uint8_t>(allocation, 0U, 16U).value();
+    const auto second = GraphicsFrameAssembler::slice<std::uint8_t>(allocation, 16U, 16U).value();
     QVERIFY(submitWorker(scheduler, sizedFrame(1U, "a", first), PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(current.has_value());
@@ -2405,7 +2405,7 @@ void PresentationSchedulerTests::sharedSlicesAndExclusiveZeroCredit()
     QVERIFY(submitWorker(scheduler, sizedFrame(2U, "a", second), PresentationScheduler::Mode::Configured).submission.admitted());
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1));
-    GraphicsFrameBuilder largeBuilder;
+    GraphicsFrameAssembler largeBuilder;
     const auto large = largeBuilder.adopt(std::vector<std::uint8_t>(65U * kMiB)).value();
     const auto admission = submitWorker(scheduler, sizedFrame(3U, "b", large), PresentationScheduler::Mode::ExplicitLatest);
     QVERIFY(!admission.submission.admitted());
@@ -2445,7 +2445,7 @@ void PresentationSchedulerTests::sharedStoragePendingAndCurrentNotDoubleSubtract
 
     TestFrame next = sizedFrame(2U, "b", shared);
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.revise(next.payload);
         addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
         next.payload = std::move(builder).publish().value();
@@ -2773,10 +2773,10 @@ void PresentationSchedulerTests::exclusiveOversizeRejectsZeroCreditOccupant()
     std::vector<PresentationScheduler::Item> cancelled;
     registerSources(scheduler, {"a", "b"}, cancelled);
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     const auto allocation = builder.adopt(std::vector<std::uint8_t>(1024U * 1024U)).value();
-    const auto first = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 0U, 16U).value();
-    const auto second = GraphicsFrameBuilder::slice<std::uint8_t>(allocation, 16U, 16U).value();
+    const auto first = GraphicsFrameAssembler::slice<std::uint8_t>(allocation, 0U, 16U).value();
+    const auto second = GraphicsFrameAssembler::slice<std::uint8_t>(allocation, 16U, 16U).value();
     QVERIFY(submitWorker(scheduler, sizedFrame(1U, "a", first), PresentationScheduler::Mode::Configured).submission.admitted());
     auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
     QVERIFY(current.has_value());
@@ -2786,7 +2786,7 @@ void PresentationSchedulerTests::exclusiveOversizeRejectsZeroCreditOccupant()
     QCOMPARE(scheduler.stats().pendingBytes, std::uint64_t(0));
     QCOMPARE(scheduler.stats().queueDepth, std::uint64_t(1));
 
-    GraphicsFrameBuilder largeBuilder;
+    GraphicsFrameAssembler largeBuilder;
     const auto large = largeBuilder.adopt(std::vector<std::uint8_t>(65U * kMiB)).value();
     // A frame above the soft cap needs exclusive pending occupancy: the zero-credit occupant refuses it
     // as Oversize, admits nothing and leaves the occupant untouched.
@@ -2870,7 +2870,7 @@ void PresentationSchedulerTests::retainedReleaseTransfersSharedPendingWithoutRef
     QVERIFY(current.has_value());
     scheduler.markApplied(*current);
     auto pending = sizedFrame(2, "a", shared);
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     builder.revise(pending.payload);
     addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
     pending.payload = std::move(builder).publish().value();
@@ -3461,7 +3461,7 @@ void PresentationSchedulerTests::vectorAddressReuseCountsNewStorage()
     const auto makeRangeFrame = [](const std::uint64_t index, std::string source,
                                    const int width, const int height)
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         RangeFrame range;
         range.width = width;
         range.height = height;
@@ -3516,7 +3516,7 @@ void PresentationSchedulerTests::latestReplaceSharedCurrentRejected()
 
     TestFrame pendingA = sizedFrame(2U, "a", shared);
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         builder.revise(pendingA.payload);
         addSizedImage(builder, "extra", makeSizedSpan(20U * kMiB));
         pendingA.payload = std::move(builder).publish().value();
@@ -3542,7 +3542,7 @@ void PresentationSchedulerTests::analysisRetainReleaseBalances()
 {
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = 1024;
     range.height = 1024;
@@ -3653,7 +3653,7 @@ void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
     auto& scheduler = harness.scheduler;
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
 
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = 1024;
     range.height = 1024;

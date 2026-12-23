@@ -2,7 +2,7 @@
 
 /** Qt-owned adapter for converting a QImage into the neutral image contract. */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QImage>
 #include <QRgbaFloat>
@@ -15,7 +15,7 @@
 
 /** @brief Converts a QImage into a GraphicsImage backed by @p builder without implicit context fallback. */
 [[nodiscard]] inline GraphicsResult<GraphicsImage> graphicsImageFromQImage(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     const QImage& source)
 {
     if (source.isNull() || source.width() <= 0 || source.height() <= 0)

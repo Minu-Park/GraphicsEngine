@@ -148,9 +148,19 @@ auto frame = builder.publish();           // the frame, or the first error
 - **Memory first, description later.** A device that writes into its destination before
   the layout is known calls `builder.reserve(bytes)` and later adds an image source that
   points into that memory. It is used in place when it needs no conversion.
+- **Rows are `stride` bytes apart.** Copied rows have no padding, but an image that is used
+  in place keeps the stride of its source. A reader never derives the row distance from
+  the width. For a `Mono8` image:
 
-Write regions, spans, sealing, allocators, contexts, pools and layout planning stop being
-public names. GraphicsEngine code keeps them behind the builder.
+  ```cpp
+  const GraphicsImage& image = frame.value().firstImage()->payload;
+  for (int y = 0; y < image.height; ++y)
+      process(image.pixels.data() + static_cast<std::size_t>(y) * image.stride, image.width);
+  ```
+
+Write regions, sealing, allocators, contexts, pools and layout planning are not public.
+Their types are in the namespace `graphics_frame_detail`, which has no compatibility
+promise for source code. A consumer only passes a `GraphicsFrameContextSource` on.
 
 ## Two entry points, one path
 
@@ -403,9 +413,6 @@ session, lease and credit rules. Only the way a session is opened is new.
 | --- | --- |
 | `GraphicsProducer::importFrame()` after `registerProducer()` | `GraphicsEngine::importFrame()` |
 | `GraphicsProducer::context()` | `GraphicsFrameBuilder(GraphicsEngine&)` |
-| `reserve<T>()`, `seal()`, `copy()`, `adopt()`, `borrow()`, `slice()` and `content()` are public next to `add*()` and `publish()` | Internal |
-| `GraphicsRangeFrameWriter`, `writeGraphicsImage()`, `planGraphics*Write()`, `appendGraphicsAligned()` | Internal to the builder |
-| A producer can call `beginFrame(bytes)` with a size of its own | Only the builder calls it |
 | `GraphicsEngine(Config)` only; the consumer picks the mode and size | Default constructor with a default budget |
 | `GraphicsViewer(GraphicsFrameContext&, parent)` | `GraphicsViewer(GraphicsEngine&, parent)` |
 | `GraphicsViewer::setFrame()` | `GraphicsViewer::show()`; `setFrame()` is removed, with no alias |

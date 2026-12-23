@@ -1,5 +1,5 @@
 #include "frameplane/GraphicsFrameWire.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/detail/GraphicsCaptureFields.h"
 
 #include <array>
@@ -476,7 +476,7 @@ GraphicsResult<GraphicsSpan<T>> importTypedSpan(const GraphicsWireSpanImporter& 
     auto imported = importer.import(row.storageIndex, row.byteOffset, byteCount, alignof(T));
     if (!imported) return imported.error();
     if (imported.value().data() == nullptr || imported.value().size() < byteCount) return GraphicsFrameError::InvalidInput;
-    return GraphicsFrameBuilder::slice<T>(imported.value(), 0U, static_cast<std::size_t>(row.elementCount));
+    return GraphicsFrameAssembler::slice<T>(imported.value(), 0U, static_cast<std::size_t>(row.elementCount));
 }
 
 bool decodeLengthUnit(std::uint16_t code, GraphicsLengthUnit& out) noexcept {
@@ -1003,7 +1003,7 @@ GraphicsResult<GraphicsFrame> decodeGraphicsFrameBody(GraphicsFrameWire::WireRea
                                                       const GraphicsWireSpanImporter& importer,
                                                       GraphicsFrameContext& context)
 {
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     const GraphicsFrameError err = decodeGraphicsFrameBodyInto(r, importer, builder.content());
     if (err != GraphicsFrameError::None) return err;
     return std::move(builder).publish();

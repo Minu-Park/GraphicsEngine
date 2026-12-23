@@ -1,7 +1,7 @@
 #include "engine/source/SourceTabs.h"
 #include "engine/source/TabLayout.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QtTest/QtTest>
 
@@ -28,7 +28,7 @@ constexpr auto kSurface = DataTabAnchorKind::Surface;
 /** A frame whose resources differ only in kind, ID and group; the tab rules read nothing else. */
 std::shared_ptr<const GraphicsFrame> makeRoot(const std::vector<Resource>& resources)
 {
-    GraphicsFrameBuilder builder;
+    GraphicsFrameAssembler builder;
     const auto points = [&builder] {
         return builder.adopt(std::vector<float>{0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F}).value();
     };

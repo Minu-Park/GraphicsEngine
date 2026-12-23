@@ -1,6 +1,6 @@
 #include "VtkPolyDataGeometry.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QFile>
 
@@ -22,7 +22,7 @@
 
 namespace
 {
-GraphicsResult<GraphicsSpan<float>> copyPoints(GraphicsFrameBuilder& builder, vtkPolyData* data)
+GraphicsResult<GraphicsSpan<float>> copyPoints(GraphicsFrameAssembler& builder, vtkPolyData* data)
 {
     const vtkIdType pointCount = data->GetNumberOfPoints();
     if (pointCount <= 0
@@ -45,7 +45,7 @@ GraphicsResult<GraphicsSpan<float>> copyPoints(GraphicsFrameBuilder& builder, vt
 }
 
 GraphicsFrameError appendPointColors(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     vtkPointData* pointData,
     const vtkIdType pointCount,
     GraphicsSpan<std::uint8_t>& colors,
@@ -89,7 +89,7 @@ GraphicsFrameError appendPointColors(
 }
 
 GraphicsFrameError appendScalarFields(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     vtkPointData* pointData,
     const vtkIdType pointCount,
     const vtkDataArray* colorArray,
@@ -136,7 +136,7 @@ GraphicsFrameError appendScalarFields(
 }
 
 GraphicsFrameError appendHeight(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     vtkPointData* pointData,
     const vtkIdType pointCount,
     GraphicsSpan<float>& scalars,
@@ -165,7 +165,7 @@ GraphicsFrameError appendHeight(
     return GraphicsFrameError::None;
 }
 
-GraphicsResult<GraphicsSpan<std::uint32_t>> copyTriangles(GraphicsFrameBuilder& builder, vtkPolyData* data)
+GraphicsResult<GraphicsSpan<std::uint32_t>> copyTriangles(GraphicsFrameAssembler& builder, vtkPolyData* data)
 {
     vtkCellArray* cells = data->GetPolys();
     if (!cells)
@@ -210,7 +210,7 @@ GraphicsResult<GraphicsSpan<std::uint32_t>> copyTriangles(GraphicsFrameBuilder& 
 }
 
 GraphicsResult<PointCloudData> VtkPolyDataGeometry::pointCloudFrom(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     vtkPolyData* data)
 {
     if (data == nullptr || data->GetNumberOfPoints() <= 0)
@@ -329,7 +329,7 @@ bool validPolyDataTopology(vtkPolyData* data)
 } // namespace
 
 GraphicsResult<SurfaceMeshData> VtkPolyDataGeometry::surfaceMeshFrom(
-    GraphicsFrameBuilder& builder,
+    GraphicsFrameAssembler& builder,
     vtkPolyData* data)
 {
     if (data == nullptr || data->GetNumberOfPoints() <= 0

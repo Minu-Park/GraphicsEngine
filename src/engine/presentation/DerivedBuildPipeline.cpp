@@ -1,6 +1,6 @@
 #include "engine/presentation/DerivedBuildPipeline.h"
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 #include "engine/range/GraphicsViewerPreparedRange.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -49,7 +49,7 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
     else
     {
         auto builderContext = context;
-        GraphicsFrameBuilder builder(builderContext);
+        GraphicsFrameAssembler builder(builderContext);
         auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
             builder, *request.source, true, &result.rowPointStarts, cancelled);
         if (cloud)

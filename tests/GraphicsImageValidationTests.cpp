@@ -1,4 +1,4 @@
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <QtTest/QtTest>
 
@@ -14,7 +14,7 @@ GraphicsImage makeImage(
     GraphicsImage image;
     if (size > 0U)
     {
-        GraphicsFrameBuilder builder;
+        GraphicsFrameAssembler builder;
         auto region = builder.reserve<std::uint8_t>(size);
         if (region)
         {

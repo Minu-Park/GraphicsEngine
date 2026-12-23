@@ -8,12 +8,11 @@
  * public rendering API stays sensor-independent.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "engine/GraphicsFrameInternals.h"
 
 #include <cstddef>
 #include <QString>
 
-class GraphicsFrameBuilder;
 
 class GraphicsThirdPartyRangeCsvAdapter final
 {
@@ -23,7 +22,7 @@ public:
     [[nodiscard]] static bool canLoad(const QString& filePath);
     [[nodiscard]] static GraphicsResult<RangeFrame> load(
         const QString& filePath,
-        GraphicsFrameBuilder& builder,
+        GraphicsFrameAssembler& builder,
         std::size_t maxSamples = DefaultMaxSamples,
         QString* diagnostic = nullptr);
 };

@@ -165,7 +165,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
     const bool forcePointCloud = GraphicsLoadFormatPlan::routeForPath(filePath, Context::Scene) == Route::Ply
         && VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(filePath);
     const bool pointOnly = forcePointCloud || isPointOnly(polyData);
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
 
     if (pointOnly)
     {
@@ -563,7 +563,7 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
 
     // Reserve destination storage before Qt decodes the PNG so capacity/disconnect
     // refusal never triggers an unmanaged decoder allocation.
-    GraphicsFrameBuilder builder(context);
+    GraphicsFrameAssembler builder(context);
     GraphicsWriteRegion<float> zRegion;
     GraphicsWriteRegion<std::uint8_t> maskRegion;
     GraphicsWriteRegion<std::uint16_t> rawRegion;
