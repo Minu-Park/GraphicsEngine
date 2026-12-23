@@ -371,6 +371,41 @@ private slots:
         QVERIFY(matchesRainbow(next.pixelColor(1, 0), 1.0));
     }
 
+    // The same rule as the 3D view: a frame without the selected channel shows Height
+    // with the range of Height and leaves the range of the channel as it is.
+    void missingChannelUsesTheRangeOfHeight()
+    {
+        RangeFrameImageConverter converter;
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Automatic;
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        RangeFrame with = makeRangeFrame(); // Intensity 10 and 20, Height 1 and 2.
+        RangeFrame without = with;
+        without.intensity = {};
+        std::uint64_t revision = 0;
+        const auto shows = [&](const RangeFrame& frame, double first, double second) {
+            const QImage image = converter.convert(frame, RangeFrameChannel::Range, options, {}, {}, ++revision);
+            return matchesRainbow(image.pixelColor(0, 0), first) && matchesRainbow(image.pixelColor(1, 0), second);
+        };
+        QVERIFY(shows(with, 0.0, 1.0));
+        QVERIFY(shows(without, 0.0, 1.0));
+        with.intensity = makeSpan<float>({15.0F, 40.0F});
+        QVERIFY(shows(with, 0.5, 1.0));
+        without.zValues = makeSpan<float>({1.5F, 9.0F});
+        QVERIFY(shows(without, 0.5, 1.0));
+        QCOMPARE(converter.resolvedOptions().rainbowRanges.at(RainbowRangeKey::Height).maximum, 2.0);
+
+        converter.resetPinnedRange();
+        QVERIFY(shows(with, 0.0, 1.0));
+
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {0.0, 1000.0};
+        options.rainbowRanges.at(RainbowRangeKey::Height) = {0.0, 3.0};
+        QVERIFY(shows(without, 0.5, 1.0));
+        QVERIFY(shows(with, 0.015, 0.04));
+    }
+
     // GE-40: the Rainbow lookup stays within one level of sampleRainbow() everywhere.
     void rainbowLookupStaysWithinOneLevel()
     {

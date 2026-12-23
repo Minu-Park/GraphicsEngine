@@ -498,7 +498,8 @@ struct ColorCase
 };
 
 std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, bool withFields,
-                                                           std::uint64_t revision, float heightStep = .001f)
+                                                           std::uint64_t revision, float heightStep = .001f,
+                                                           float intensityOffset = 0.f)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
     GraphicsFrameBuilder builder;
@@ -508,7 +509,7 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
         for (int column = 0; column < 3; ++column) {
             z.push_back(heightStep * column);
             xyz.insert(xyz.end(), {-5.f + 5.f * column, -5.f + 10.f * row, z.back()});
-            intensity.push_back(30.f - 10.f * column);
+            intensity.push_back(30.f - 10.f * column + intensityOffset);
             confidence.push_back(column == 1 ? nan : 2.f * column);
             rgb.insert(rgb.end(), {std::uint8_t(200), std::uint8_t(100), std::uint8_t(50)});
         }
@@ -2147,6 +2148,73 @@ private slots:
         QCOMPARE(middle(3.f), QColor(0, 255, 0));
     }
 
+    void firstFrameRangeSurvivesAMissingChannel_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<bool>("rgbFallback");
+        QTest::newRow("surface, height instead") << 0 << false;
+        QTest::newRow("surface, RGB instead") << 0 << true;
+        QTest::newRow("cloud, height instead") << 1 << false;
+        QTest::newRow("cloud, RGB instead") << 1 << true;
+    }
+
+    void firstFrameRangeSurvivesAMissingChannel()
+    {
+        QFETCH(int, kind);
+        QFETCH(bool, rgbFallback);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Automatic;
+        settings.scalarSource = ScalarFieldSource::Intensity;
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        applyColors(core, settings);
+        // The color of the middle column, unlit.
+        const auto middle = [&](bool rgb, bool fields, float heightStep, float intensityOffset) {
+            auto payload = makeColorPayload(kind, rgb, fields, 89, heightStep, intensityOffset);
+            if (!payload) return QColor();
+            core.setPayload(std::move(*payload));
+            bool ok = false;
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            if (!ok) return QColor();
+            const QColor color(image.pixel(100, 52));
+            if (kind == 1) return color;
+            const auto unlit = [](int value) { return std::clamp(qRound((value - 5.7) / .808), 0, 255); };
+            return QColor(unlit(color.red()), unlit(color.green()), unlit(color.blue()));
+        };
+        const auto shows = [](const QColor& actual, const QColor& expected) { return colorNear(actual, expected, 8); };
+        const QColor green(0, 255, 0), red(255, 0, 0), blue(0, 0, 255);
+
+        // Intensity 10 to 30 pins the range; the middle column is 20.
+        QVERIFY(shows(middle(false, true, .001f, 0.f), green));
+        // Without the channel, Height pins its own range, or RGB needs none.
+        const auto fallback = middle(rgbFallback, false, .001f, 0.f);
+        QVERIFY2(shows(fallback, rgbFallback ? QColor(200, 100, 50) : green), qPrintable(fallback.name()));
+        // The channel is back with 20 to 40: 30 is still the end of the first range.
+        const auto returned = middle(false, true, .001f, 10.f);
+        QVERIFY2(shows(returned, red), qPrintable(returned.name()));
+        if (!rgbFallback) {
+            // The range of Height is kept in the same way: 0.002 ends it.
+            const auto height = middle(false, false, .002f, 0.f);
+            QVERIFY2(shows(height, red), qPrintable(height.name()));
+            QVERIFY(shows(middle(false, true, .001f, -10.f), blue));
+        }
+
+        // A clear and a change of the settings still start again.
+        core.setPayload({});
+        QVERIFY(shows(middle(false, true, .001f, 10.f), green));
+        settings.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        applyColors(core, settings);
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        applyColors(core, settings);
+        QVERIFY(shows(middle(false, true, .001f, 0.f), blue));
+        core.setPayload({});
+        QVERIFY(shows(middle(false, true, .001f, 0.f), green));
+    }
+
     void rainbowKeepsExtremeRanges_data()
     {
         QTest::addColumn<float>("low");
@@ -2292,11 +2360,115 @@ private slots:
         QCOMPARE(counts.green, 0);
         QVERIFY2(counts.red >= 78 && counts.red <= 162, qPrintable(QString::number(counts.red)));
         QVERIFY(isClearPixel(image.pixel(120, 100)));
-        QVERIFY(core.inspect(QPointF(58, 58), logicalSize));
+        QVERIFY(core.inspect(QPointF(51, 51), logicalSize));
 
         options = {};
         QCOMPARE(shoot(options), plain);
         QCOMPARE(core.geometryUploads(), std::size_t{1});
+    }
+
+    void wireframePicksOnlyNearDrawnVertices_data()
+    {
+        QTest::addColumn<int>("scale");
+        QTest::newRow("1x") << 1;
+        QTest::newRow("2x") << 2;
+    }
+
+    void wireframePicksOnlyNearDrawnVertices()
+    {
+        QFETCH(int, scale);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize * scale, why), why);
+        if (!fixture.rhi->isFeatureSupported(QRhi::NonFillPolygonMode)) QSKIP("The device has no line polygons.");
+        // Corners at (50,150), (150,150), (150,50) and (50,50); the shared edge joins the first and the third.
+        auto payload = makeQuadPayload({{{240, 30, 20}, {240, 30, 20}, {240, 30, 20}, {240, 30, 20}}},
+                                       {1.f, 2.f, 3.f, 4.f}, 90);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*payload));
+        QVERIFY(core.setCamera(makeCamera()));
+        const auto vertexAt = [&](double x, double y) {
+            const auto pick = core.inspect(QPointF(x, y), logicalSize);
+            return pick ? int(std::get<ge::rhi::PickedGeometryVertex>(*pick).vertex) : -1;
+        };
+        const auto submit = [&](bool wireframe, bool acknowledge = true) {
+            SurfaceRenderOptions options;
+            options.wireframe = wireframe;
+            core.setSurfaceOptions(options);
+            bool ok = false;
+            static_cast<void>(fixture.render(core, logicalSize, acknowledge, ok));
+            return ok;
+        };
+        QVERIFY(submit(false));
+        QCOMPARE(vertexAt(120, 90), 2);
+
+        // The frame on the screen decides, not the requested mode.
+        QVERIFY(submit(true, false));
+        QCOMPARE(vertexAt(120, 90), 2);
+        core.didSubmit();
+        QCOMPARE(vertexAt(120, 90), -1); // Inside a face.
+        QCOMPARE(vertexAt(100, 100), -1); // On the shared edge.
+        QCOMPARE(vertexAt(100, 50), -1);  // On an outer edge.
+        QCOMPARE(vertexAt(51, 148.5), 0);
+        QCOMPARE(vertexAt(148.5, 148.5), 1);
+        QCOMPARE(vertexAt(148.5, 51), 2);
+        QCOMPARE(vertexAt(51, 51), 3);
+        QCOMPARE(vertexAt(49, 49), 3); // Beside the corner, as close.
+        QCOMPARE(vertexAt(56, 56), -1);
+        const auto pick = core.inspect(QPointF(51, 51), logicalSize);
+        QCOMPARE(std::get<ge::rhi::PickedGeometryVertex>(*pick).scalar, std::optional<float>(4.f));
+
+        core.setSurfaceOptions({});
+        QCOMPARE(vertexAt(120, 90), -1);
+        QVERIFY(submit(false));
+        QCOMPARE(vertexAt(120, 90), 2);
+    }
+
+    void wireframePicksTheVisibleVertex_data()
+    {
+        QTest::addColumn<bool>("perspective");
+        QTest::addColumn<bool>("reflected");
+        QTest::newRow("parallel") << false << false;
+        QTest::newRow("parallel reflected") << false << true;
+        QTest::newRow("perspective") << true << false;
+        QTest::newRow("perspective reflected") << true << true;
+    }
+
+    void wireframePicksTheVisibleVertex()
+    {
+        QFETCH(bool, perspective);
+        QFETCH(bool, reflected);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        if (!fixture.rhi->isFeatureSupported(QRhi::NonFillPolygonMode)) QSKIP("The device has no line polygons.");
+        // Three triangles with a corner on the view axis: 0 lies at the back and faces
+        // the camera, 3 lies in front and faces away, 6 lies between them and faces the
+        // camera. Vertex 9 lies in front of all, but no triangle uses it.
+        const std::vector<float> xyz{0,0,0, 4,0,0, 0,4,0,  0,0,4, 4,0,4, 0,4,4,
+                                     0,0,2, 4,0,2, 0,4,2,  0,0,6};
+        const std::vector<std::uint32_t> triangles{0, 1, 2, 3, 5, 4, 6, 7, 8};
+        const auto frame = GraphicsFrame::fromSurface(xyz.data(), xyz.size() / 3U, triangles.data(), triangles.size() / 3U);
+        QVERIFY(frame);
+        auto payload = ge::rhi::makeDrawPayload(frame.value().surfaces().front().payload, 91);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*payload));
+        core.setScreenProjection({0.0, reflected});
+        QVERIFY(core.setCamera(makeCamera(perspective)));
+        const auto vertexAtCenter = [&](bool cullBackfaces) {
+            SurfaceRenderOptions options;
+            options.wireframe = true;
+            options.backfaceCulling = cullBackfaces;
+            core.setSurfaceOptions(options);
+            bool ok = false;
+            static_cast<void>(fixture.render(core, logicalSize, true, ok));
+            const auto pick = ok ? core.inspect(QPointF(100, 100), logicalSize) : std::nullopt;
+            return pick ? int(std::get<ge::rhi::PickedGeometryVertex>(*pick).vertex) : -1;
+        };
+        QCOMPARE(vertexAtCenter(false), 3);
+        QCOMPARE(vertexAtCenter(true), 6);
     }
 
     void shadingModesDiffer_data()

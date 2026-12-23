@@ -322,12 +322,6 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 
     const std::size_t pixelCount = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
-    const RainbowRangeKey rangeKey = rainbowRangeKeyFor(channel, displayOpts);
-    if (m_hasPinnedRange && m_pinnedRangeKey != rangeKey)
-    {
-        m_hasPinnedRange = false;
-    }
-    m_pinnedRangeKey = rangeKey;
     const GraphicsSpan<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
     const auto* rawValues = rawValuesForOptions(frame, channel, displayOpts);
     const bool selectedFloat = selectedValues != nullptr && selectedValues->size() == pixelCount;
@@ -343,6 +337,8 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     const bool mappedHeight = resolved == ResolvedColorSource::Height
         || (resolved == ResolvedColorSource::Scalar && displayOpts.scalarSource == ScalarFieldSource::Scalar
             && channel == RangeFrameChannel::Range);
+    // The quantity that is shown, which is Height for a frame without the selected one.
+    const RainbowRangeKey rangeKey = mappedHeight ? RainbowRangeKey::Height : rainbowRangeKeyFor(channel, displayOpts);
     const ScalarSamples mappedValues{&frame, selectedFloat ? selectedValues : nullptr,
                                      selectedRaw ? rawValues : nullptr, mappedHeight};
     const bool mappedValuesAvailable = mappedHeight ? heightHasValues : selectedHasValues;
@@ -412,16 +408,18 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 
     double displayMin = 0.0;
     double displayMax = 1.0;
+    const auto pinned = displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame
+        ? m_pinnedRanges.find(rangeKey) : m_pinnedRanges.end();
     if (displayOpts.scalarRangeMode == ScalarRangeMode::Fixed)
     {
         const auto& range = displayOpts.rainbowRanges.at(rangeKey);
         displayMin = range.minimum;
         displayMax = range.maximum;
     }
-    else if (displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame && m_hasPinnedRange)
+    else if (pinned != m_pinnedRanges.end())
     {
-        displayMin = m_pinnedMin;
-        displayMax = m_pinnedMax;
+        displayMin = pinned->second.minimum;
+        displayMax = pinned->second.maximum;
     }
     else if (sourceRevision != 0U && sourceRevision == m_cachedRevision
              && channel == m_cachedChannel && displayOpts == m_cachedOptions)
@@ -431,20 +429,18 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     }
     else
     {
-        const bool hasValues = hasFiniteRange(mappedValues, mappedValidityMask, frame.width, frame.height,
-                                              m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax, cancelled);
+        const bool observed = hasFiniteRange(mappedValues, mappedValidityMask, frame.width, frame.height,
+                                             m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax, cancelled);
         if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
-        if (!hasValues)
+        if (!observed)
         {
             displayMin = 0.0;
             displayMax = 1.0;
         }
         // Match the 3D scalar policy: pin an observed range, never the empty-frame fallback.
-        if (hasValues && displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame)
+        else if (displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame)
         {
-            m_pinnedMin = static_cast<float>(displayMin);
-            m_pinnedMax = static_cast<float>(displayMax);
-            m_hasPinnedRange = true;
+            m_pinnedRanges[rangeKey] = {displayMin, displayMax};
         }
     }
     m_cachedRevision = sourceRevision;
@@ -454,7 +450,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     m_cachedMax = displayMax;
     // An empty FirstFrame has no observed range to export or pin yet.
     m_resolvedOptions.scalarRangeMode = displayOpts.scalarRangeMode == ScalarRangeMode::FirstFrame
-        && !m_hasPinnedRange ? ScalarRangeMode::FirstFrame : ScalarRangeMode::Fixed;
+        && m_pinnedRanges.count(rangeKey) == 0U ? ScalarRangeMode::FirstFrame : ScalarRangeMode::Fixed;
     m_resolvedOptions.rainbowRanges.at(rangeKey) = {displayMin, displayMax};
     displayMax = safeRangeMax(displayMin, displayMax);
     const double rangeSpan = displayMax - displayMin;
@@ -491,8 +487,6 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 
 void RangeFrameImageConverter::resetPinnedRange()
 {
-    m_pinnedMin = 0.0F;
-    m_pinnedMax = 1.0F;
-    m_hasPinnedRange = false;
+    m_pinnedRanges.clear();
     m_cachedRevision = 0;
 }

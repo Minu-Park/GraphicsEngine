@@ -17,6 +17,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -48,6 +49,9 @@ constexpr float invalidScalar = (std::numeric_limits<float>::max)();
 
 // What packing does with a position that is not finite or exceeds Float32.
 enum class InvalidPosition { Refuse, Keep };
+
+// How far from a wireframe vertex a click still selects it, as a part of the viewport diagonal.
+constexpr double wireframePickReach = .01;
 
 bool isStopped(const std::atomic<bool>* cancelled)
 {
@@ -294,6 +298,61 @@ std::optional<std::size_t> pickVisibleSurfaceVertex(const DrawPayload& draw,
     // an unclipped corner. It still has exact original vertices to inspect.
     if (!picked) picked = pickedFace[std::max_element(pickedWeights.begin(), pickedWeights.end()) - pickedWeights.begin()];
     return *picked;
+}
+
+// A wireframe has no faces to hit, so only a click near a drawn vertex selects
+// one. The vertex closest to the click on the screen wins, and the front one of
+// those that share a pixel, because its lines cover the others.
+std::optional<std::size_t> pickWireframeVertex(const DrawPayload& draw,
+    const QMatrix4x4& transform, QSize viewport, double x, double y, bool cullBackfaces)
+{
+    // A part of the diagonal is the same distance on the screen for every device pixel ratio.
+    const double reach = wireframePickReach * std::hypot(viewport.width(), viewport.height());
+    struct Hit { double distance; float depth; };
+    const auto hitAt = [&](std::size_t vertex) -> std::optional<Hit> {
+        const auto point = projectVertex(draw.vertices[vertex], transform, viewport);
+        if (!point || point->x() < 0.f || point->x() >= viewport.width()
+            || point->y() < 0.f || point->y() >= viewport.height()
+            || point->z() < -1.f || point->z() > 1.f)
+            return std::nullopt;
+        // From pixel center to pixel center.
+        const double distance = std::hypot(std::floor(point->x()) + .5 - x, std::floor(point->y()) + .5 - y);
+        if (distance > reach) return std::nullopt;
+        return Hit{distance, point->z()};
+    };
+    std::vector<bool> inReach(draw.vertices.size());
+    bool any = false;
+    for (std::size_t i = 0; i < inReach.size(); ++i)
+        if (hitAt(i)) any = inReach[i] = true;
+    if (!any) return std::nullopt;
+
+    // The homogeneous eye: a position for a perspective view and the direction
+    // towards the viewer for a parallel one. It tells the side of a face for both.
+    bool invertible = false;
+    const auto eye = transform.inverted(&invertible) * QVector4D(0.f, 0.f, -1.f, 0.f);
+    if (cullBackfaces && !invertible) return std::nullopt;
+    const auto facesViewer = [&](const std::uint32_t* face) {
+        const auto a = vec3(draw.vertices[face[0]].position);
+        const auto normal = (vec3(draw.vertices[face[1]].position) - a).cross(vec3(draw.vertices[face[2]].position) - a);
+        return normal.dot(Vec3{eye.x(), eye.y(), eye.z()}) > normal.dot(a) * eye.w();
+    };
+
+    // Only the corners of drawn triangles are visible.
+    std::optional<std::size_t> picked;
+    Hit best{};
+    for (std::size_t i = 0; i < draw.indices.size(); i += 3) {
+        const auto* face = draw.indices.data() + i;
+        if (!inReach[face[0]] && !inReach[face[1]] && !inReach[face[2]]) continue;
+        if (cullBackfaces && !facesViewer(face)) continue;
+        for (int corner = 0; corner < 3; ++corner) {
+            if (!inReach[face[corner]]) continue;
+            const auto hit = *hitAt(face[corner]);
+            if (picked && std::tie(hit.distance, hit.depth) >= std::tie(best.distance, best.depth)) continue;
+            picked = face[corner];
+            best = hit;
+        }
+    }
+    return picked;
 }
 
 std::optional<std::size_t> pickVisiblePoint(const DrawPayload& draw, const QMatrix4x4& transform,
@@ -694,7 +753,7 @@ const ColorMappingSettings& DrawCore::colorSettings(const Scene& scene) const
 
 void DrawCore::changeColorSettings(const bool surface)
 {
-    (surface ? m_surfacePin : m_cloudPin).reset();
+    (surface ? m_surfacePins : m_cloudPins).clear();
     // The newest scene first: it pins the range of the first frame.
     for (auto* scene : {&m_waiting, &m_upload, &m_shown})
         if (*scene && (*scene)->indexed() == surface) applyColorSettings(**scene);
@@ -716,10 +775,9 @@ void DrawCore::applyColorSettings(Scene& scene)
         }
     }
     if (settings.scalarRangeMode != ScalarRangeMode::FirstFrame) return;
-    auto& pin = scene.indexed() ? m_surfacePin : m_cloudPin;
     const auto color = resolveColor(scene);
-    // Another quantity, for example Height after a frame without Intensity, needs its own range.
-    if (color.hasRange && (!pin || pin->key != color.key)) pin = PinnedRange{color.key, color.minimum, color.maximum};
+    if (color.hasRange)
+        (scene.indexed() ? m_surfacePins : m_cloudPins).try_emplace(color.key, RainbowRange{color.minimum, color.maximum});
 }
 
 DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
@@ -748,14 +806,16 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
         color.minimum = origin + payload.boundsMinimum[2];
         color.maximum = origin + payload.boundsMaximum[2];
     }
-    const auto& pin = scene.indexed() ? m_surfacePin : m_cloudPin;
+    const auto& pins = scene.indexed() ? m_surfacePins : m_cloudPins;
     if (settings.scalarRangeMode == ScalarRangeMode::Fixed) {
         const auto& fixed = settings.rainbowRanges.at(color.key);
         color.minimum = fixed.minimum;
         color.maximum = fixed.maximum;
-    } else if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame && pin && pin->key == color.key) {
-        color.minimum = pin->minimum;
-        color.maximum = pin->maximum;
+    } else if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame) {
+        if (const auto pin = pins.find(color.key); pin != pins.end()) {
+            color.minimum = pin->second.minimum;
+            color.maximum = pin->second.maximum;
+        }
     }
     return color;
 }
@@ -772,8 +832,8 @@ void DrawCore::setPayload(DrawPayload data)
         m_shown.reset();
         m_upload.reset();
         m_waiting.reset();
-        m_surfacePin.reset();
-        m_cloudPin.reset();
+        m_surfacePins.clear();
+        m_cloudPins.clear();
         return;
     }
     Scene scene;
@@ -1118,7 +1178,7 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     commands.endPass();
     if (payload->source)
         m_encoded = InspectableDraw{payload, cameraProjection, size, pointSize, roundPoints,
-                                  m_surfaceOptions.backfaceCulling};
+                                  m_surfaceOptions.backfaceCulling, wireframe};
     else
         m_encoded.reset();
     if (completes) {
@@ -1229,7 +1289,9 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
     const float y = float(std::floor(logical.y() * draw.pixels.height() / logicalSize.height()) + .5);
     const auto& payload = *draw.payload;
     const auto pickSurface = [&] {
-        return pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y, draw.cullBackfaces);
+        return draw.wireframe
+            ? pickWireframeVertex(payload, draw.projection, draw.pixels, x, y, draw.cullBackfaces)
+            : pickVisibleSurfaceVertex(payload, draw.projection, draw.pixels, x, y, draw.cullBackfaces);
     };
     if (const auto* scalar = std::get_if<ScalarImageSource>(&*payload.source)) {
         const auto vertex = pickSurface();

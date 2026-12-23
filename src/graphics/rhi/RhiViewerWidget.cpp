@@ -78,6 +78,9 @@ constexpr double minimumFitExtent = 10 * minimumCameraLength;
 // ratio used for depth buffers of 24 bits or more.
 constexpr double perspectiveNearFarRatio = .001;
 
+// The view of content without a hint: from above, in parallel projection.
+constexpr InitialView3D defaultView{{0,0,-1},{0,1,0},1.0,true};
+
 double vectorLength(const std::array<double,3>& value)
 {
     return std::hypot(value[0], value[1], value[2]);
@@ -300,8 +303,7 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
     const double extentFloor = largestHalfExtent > 0 ? minimumFitExtent : 1.0;
     const double span = std::max(largestHalfExtent, extentFloor);
     const double aspect = height() > 0 ? std::max(double(width()) / height(), .1) : 1.0;
-    camera.parallelScale = 1.25 * std::max({m_bounds.halfExtent[0] / aspect,m_bounds.halfExtent[1],m_bounds.halfExtent[2],extentFloor});
-    const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
+    const auto hint = m_hint.value_or(defaultView);
     // Replace only an unusable part of the hint; the cross threshold matches
     // the camera validity check in DrawCore. The look length is not a
     // distance: distanceScale owns that.
@@ -317,6 +319,19 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
     camera.parallelProjection = m_preserveHint && m_established
         ? m_established->parallelProjection : hint.parallelProjection;
     camera.viewUp = viewUp;
+    // Fit the bounds along the axes of the displayed picture, which the screen
+    // projection turns against the camera. The depth counts too, so that the
+    // content keeps its height in the view when an orbit turns it upright.
+    const auto basis = GraphicsScreenProjection::cameraBasis(lookDirection, viewUp);
+    const double angle = m_projection.rotationDegrees * 0.017453292519943295;
+    const double cosine = std::cos(angle), sine = std::sin(angle);
+    double across = 0, along = 0, depth = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        across += m_bounds.halfExtent[axis] * std::abs(cosine * basis.right[axis] - sine * basis.up[axis]);
+        along += m_bounds.halfExtent[axis] * std::abs(sine * basis.right[axis] + cosine * basis.up[axis]);
+        depth += m_bounds.halfExtent[axis] * std::abs(lookDirection[axis]);
+    }
+    camera.parallelScale = 1.25 * std::max({across / aspect, along, depth, extentFloor});
     double fittedDistance = span * 4.0;
     if (!camera.parallelProjection) {
         // Fit the bounding sphere to the narrower field of view. As the
@@ -400,7 +415,7 @@ void RhiViewerWidget::resetCamera()
 
 InitialView3D RhiViewerWidget::currentCameraView() const
 {
-    if (!m_camera) return {};
+    if (!m_camera) return defaultView;
     const auto& c = *m_camera;
     std::array<double,3> look;
     for (int axis = 0; axis < 3; ++axis) look[axis] = c.focalPoint[axis] - c.position[axis];
