@@ -453,7 +453,9 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
 DrawCore::DrawCore() = default;
 DrawCore::~DrawCore() = default;
 
-bool DrawCore::setCamera(const GraphicsCameraState& camera)
+namespace
+{
+bool drawableCamera(const GraphicsCameraState& camera)
 {
     // The preview supports centered ortho/perspective cameras only. Reject
     // unsupported camera properties instead of silently interpreting them.
@@ -469,36 +471,72 @@ bool DrawCore::setCamera(const GraphicsCameraState& camera)
         || camera.parallelScale > 1.e15
         || float(camera.clippingRange[0]) == float(camera.clippingRange[1])
         || relative(camera.position, camera.focalPoint).isNull() || vector(camera.viewUp).isNull()) return false;
-    m_camera = camera;
     return true;
+}
+}
+
+DrawCore::Scene* DrawCore::newestScene()
+{
+    if (m_waiting) return &*m_waiting;
+    if (m_upload) return &*m_upload;
+    return m_shown ? &*m_shown : nullptr;
+}
+
+bool DrawCore::setCamera(const GraphicsCameraState& camera)
+{
+    if (!drawableCamera(camera)) return false;
+    m_camera = camera;
+    if (auto* scene = newestScene()) scene->camera = camera;
+    return true;
+}
+
+void DrawCore::moveRetainedCameras(const CameraMotion& motion)
+{
+    const auto* newest = newestScene();
+    for (auto* scene : {&m_shown, &m_upload}) {
+        if (!*scene || &**scene == newest || !(*scene)->camera) continue;
+        const auto camera = motion(*(*scene)->camera, *(*scene)->payload);
+        if (drawableCamera(camera)) (*scene)->camera = camera;
+    }
 }
 
 void DrawCore::setScreenProjection(const GraphicsScreenProjection::Transform projection)
 {
-    if (m_cullBackfaces && m_screenProjection.reflected != projection.reflected)
-        m_pipeline.reset();
     m_screenProjection = projection;
+    if (auto* scene = newestScene()) scene->projection = projection;
 }
 
 void DrawCore::setBackfaceCulling(const bool enabled)
 {
-    if (m_cullBackfaces == enabled) return;
     m_cullBackfaces = enabled;
-    m_pipeline.reset();
 }
 
 void DrawCore::setPayload(DrawPayload data)
 {
-    if (m_payload && m_payload->indices.empty() != data.indices.empty()) m_pipeline.reset();
-    m_payload = std::make_shared<const DrawPayload>(std::move(data));
-    m_needsUpload = true;
+    if (data.vertices.empty()) {
+        m_shown.reset();
+        m_upload.reset();
+        m_waiting.reset();
+        return;
+    }
+    Scene scene;
+    scene.payload = std::make_shared<const DrawPayload>(std::move(data));
+    scene.camera = m_camera;
+    scene.projection = m_screenProjection;
+    // Finish a running upload first; restarting it for every payload would
+    // never show anything. A change between points and triangles is a view
+    // change, so the old upload is worth nothing.
+    if (m_upload && m_upload->uploadedBytes > 0 && m_upload->indexed() == scene.indexed()) {
+        m_waiting = std::move(scene);
+        return;
+    }
+    m_upload = std::move(scene);
+    m_waiting.reset();
 }
 
 void DrawCore::setPointCloudOpacity(float opacity)
 {
-    const bool blendChanged = (m_pointCloudOpacity < 1.f) != (opacity < 1.f);
     m_pointCloudOpacity = opacity;
-    if (blendChanged && m_payload && m_payload->indices.empty()) m_pipeline.reset();
 }
 
 void DrawCore::resetGraphics()
@@ -506,13 +544,16 @@ void DrawCore::resetGraphics()
     m_pipeline.reset();
     m_bindings.reset();
     m_uniforms.reset();
-    m_indices.reset();
-    m_vertices.reset();
-    m_renderPass = nullptr;
+    for (auto* scene : {&m_shown, &m_upload, &m_waiting}) {
+        if (!*scene) continue;
+        (*scene)->indices.reset();
+        (*scene)->vertices.reset();
+        (*scene)->uploadedBytes = 0;
+    }
+    m_pipelineKey = {};
     m_encoded.reset();
     m_submitted.reset();
     m_rhi = nullptr;
-    m_needsUpload = true;
 }
 
 bool DrawCore::ensureUniforms()
@@ -529,12 +570,10 @@ bool DrawCore::ensureUniforms()
     return true;
 }
 
-bool DrawCore::ensurePipeline(QRhiRenderTarget& target, bool pointSprites)
+bool DrawCore::ensurePipeline(const PipelineKey& key)
 {
     if (!ensureUniforms()) return false;
-    if (m_pipeline && m_renderPass == target.renderPassDescriptor() && m_samples == target.sampleCount()
-        && m_pointSprites == pointSprites)
-        return true;
+    if (m_pipeline && m_pipelineKey == key) return true;
     const auto vertex = loadShader(":/ge/rhi/rhi3d.vert.qsb");
     const auto fragment = loadShader(":/ge/rhi/rhi3d.frag.qsb");
     if (!vertex.isValid() || !fragment.isValid()) return false;
@@ -542,25 +581,23 @@ bool DrawCore::ensurePipeline(QRhiRenderTarget& target, bool pointSprites)
     std::unique_ptr<QRhiGraphicsPipeline> pipeline(m_rhi->newGraphicsPipeline());
     pipeline->setShaderStages({{QRhiShaderStage::Vertex,vertex},{QRhiShaderStage::Fragment,fragment}});
     QRhiVertexInputLayout layout;
-    layout.setBindings({{sizeof(Vertex), pointSprites ? QRhiVertexInputBinding::PerInstance
+    layout.setBindings({{sizeof(Vertex), key.pointSprites ? QRhiVertexInputBinding::PerInstance
                                                       : QRhiVertexInputBinding::PerVertex}});
     layout.setAttributes({{0,0,QRhiVertexInputAttribute::Float3,offsetof(Vertex,position)},
                           {0,1,QRhiVertexInputAttribute::Float3,offsetof(Vertex,normal)},
                           {0,2,QRhiVertexInputAttribute::Float4,offsetof(Vertex,color)}});
     pipeline->setVertexInputLayout(layout);
     pipeline->setShaderResourceBindings(m_bindings.get());
-    pipeline->setTopology(!m_payload->indices.empty() ? QRhiGraphicsPipeline::Triangles
-        : pointSprites ? QRhiGraphicsPipeline::TriangleStrip : QRhiGraphicsPipeline::Points);
-    pipeline->setCullMode(m_cullBackfaces && !m_payload->indices.empty()
-        ? QRhiGraphicsPipeline::Back : QRhiGraphicsPipeline::None);
+    pipeline->setTopology(key.indexed ? QRhiGraphicsPipeline::Triangles
+        : key.pointSprites ? QRhiGraphicsPipeline::TriangleStrip : QRhiGraphicsPipeline::Points);
+    pipeline->setCullMode(key.cullBackfaces ? QRhiGraphicsPipeline::Back : QRhiGraphicsPipeline::None);
     // Keep original front faces front-facing after a mirrored screen transform.
-    pipeline->setFrontFace(m_cullBackfaces && m_screenProjection.reflected
-        ? QRhiGraphicsPipeline::CW : QRhiGraphicsPipeline::CCW);
+    pipeline->setFrontFace(key.reflected ? QRhiGraphicsPipeline::CW : QRhiGraphicsPipeline::CCW);
     pipeline->setDepthTest(true);
     pipeline->setDepthWrite(true);
-    pipeline->setRenderPassDescriptor(target.renderPassDescriptor());
-    pipeline->setSampleCount(target.sampleCount());
-    if (m_payload->indices.empty() && m_pointCloudOpacity < 1.f) {
+    pipeline->setRenderPassDescriptor(key.renderPass);
+    pipeline->setSampleCount(key.samples);
+    if (key.translucent) {
         // The fragment shader writes straight alpha. Like the ordinary
         // translucent pass, do not use one translucent point to mask others.
         QRhiGraphicsPipeline::TargetBlend blend;
@@ -570,11 +607,51 @@ bool DrawCore::ensurePipeline(QRhiRenderTarget& target, bool pointSprites)
         pipeline->setDepthWrite(false);
     }
     if (!pipeline->create()) return false;
-    m_renderPass = target.renderPassDescriptor();
-    m_samples = target.sampleCount();
-    m_pointSprites = pointSprites;
+    m_pipelineKey = key;
     m_pipeline = std::move(pipeline);
     return true;
+}
+
+bool DrawCore::invisible(const Scene& scene) const
+{
+    return scene.indexed() ? m_surfaceHidden : m_pointCloudOpacity == 0.f;
+}
+
+bool DrawCore::ensureBuffers(Scene& scene)
+{
+    if (scene.vertices) return true;
+    const auto vbytes = scene.vertexBytes();
+    const auto ibytes = scene.bytes() - vbytes;
+    constexpr auto max = (std::numeric_limits<quint32>::max)();
+    if (vbytes > max || ibytes > max) return false;
+    std::unique_ptr<QRhiBuffer> vertices(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, quint32(vbytes)));
+    if (!vertices->create()) return false;
+    std::unique_ptr<QRhiBuffer> indices;
+    if (scene.indexed()) {
+        // Also a vertex buffer, so that draw() can bind it before it is complete.
+        indices.reset(m_rhi->newBuffer(QRhiBuffer::Immutable,
+            QRhiBuffer::IndexBuffer | QRhiBuffer::VertexBuffer, quint32(ibytes)));
+        if (!indices->create()) return false;
+    }
+    scene.vertices = std::move(vertices);
+    scene.indices = std::move(indices);
+    return true;
+}
+
+void DrawCore::uploadNextPiece(Scene& scene, QRhiResourceUpdateBatch& updates)
+{
+    const auto vbytes = scene.vertexBytes();
+    const auto end = std::min(scene.bytes(), scene.uploadedBytes + uploadPieceBytes);
+    while (scene.uploadedBytes < end) {
+        const bool inVertices = scene.uploadedBytes < vbytes;
+        const auto offset = inVertices ? scene.uploadedBytes : scene.uploadedBytes - vbytes;
+        const auto size = (inVertices ? std::min(end, vbytes) : end) - scene.uploadedBytes;
+        const auto* data = inVertices ? reinterpret_cast<const char*>(scene.payload->vertices.data())
+                                      : reinterpret_cast<const char*>(scene.payload->indices.data());
+        updates.uploadStaticBuffer(inVertices ? scene.vertices.get() : scene.indices.get(),
+                                   quint32(offset), quint32(size), data + offset);
+        scene.uploadedBytes += size;
+    }
 }
 
 bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& commands,
@@ -586,14 +663,31 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     }
     const auto size = target.pixelSize();
     if (size.isEmpty() || logicalSize.isEmpty()) return false;
-    if (!m_payload || m_payload->vertices.empty()
-        || (m_payload->indices.empty() ? m_pointCloudOpacity == 0.f : m_surfaceHidden)) {
+    auto* newest = newestScene();
+    if (!newest || invisible(*newest)) {
+        // Nothing to see: the upload waits until the geometry is visible.
+        if (newest && (!m_shown || newest != &*m_shown)) {
+            Scene hidden = std::move(*newest);
+            m_shown = std::move(hidden);
+            m_upload.reset();
+            m_waiting.reset();
+        }
         commands.beginPass(&target,clearColor,{1.f,0});
         commands.endPass();
         m_encoded.reset();
         return true;
     }
-    const bool indexed = !m_payload->indices.empty();
+    if (m_shown && m_shown->uploadedBytes < m_shown->bytes()) {
+        // Hidden before its upload finished, or the device is new.
+        if (!m_upload) m_upload = std::move(m_shown);
+        m_shown.reset();
+    }
+    // The last piece and the first draw of a geometry share one frame.
+    const bool completes = m_upload && m_upload->bytes() - m_upload->uploadedBytes <= uploadPieceBytes;
+    Scene* drawn = completes ? &*m_upload : m_shown ? &*m_shown : nullptr;
+    if (drawn && invisible(*drawn)) drawn = nullptr;
+    const Scene& scene = drawn ? *drawn : *m_upload;
+    const bool indexed = scene.indexed();
     const auto rasterWidth = [&](int pixels, int logical) {
         return std::max(1,qRound(double(m_logicalPointSize) * pixels / logical));
     };
@@ -605,39 +699,23 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     const bool nativePoint = width == pointSize.height() && (width == 1
         || (width <= 3 && rhi.isFeatureSupported(QRhi::VertexShaderPointSize)));
     const bool pointSprites = !indexed && !nativePoint;
-    if (!m_camera || (pointSprites && !rhi.isFeatureSupported(QRhi::Instancing))
-        || !ensurePipeline(target,pointSprites)) return false;
-    const auto& camera = *m_camera;
-    const auto origin = m_payload->source
-        ? std::visit([](const auto& source) { return source.renderOrigin; }, *m_payload->source)
+    if (!scene.camera || (pointSprites && !rhi.isFeatureSupported(QRhi::Instancing))
+        || !ensurePipeline({target.renderPassDescriptor(), target.sampleCount(), indexed, pointSprites,
+                            indexed && m_cullBackfaces, m_cullBackfaces && scene.projection.reflected,
+                            !indexed && m_pointCloudOpacity < 1.f})) return false;
+    const auto& camera = *scene.camera;
+    const auto& payload = scene.payload;
+    const auto origin = payload->source
+        ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload->source)
         : std::array<double,3>{};
     const auto eye = relative(camera.position, origin);
     const auto targetPoint = relative(camera.focalPoint, origin);
     if (eye == targetPoint) return false;
 
-    if (m_needsUpload) {
-        const auto vbytes = m_payload->vertices.size() * sizeof(Vertex);
-        const auto ibytes = m_payload->indices.size() * sizeof(std::uint32_t);
-        constexpr auto max = (std::numeric_limits<quint32>::max)();
-        if (vbytes > max || ibytes > max) return false;
-        std::unique_ptr<QRhiBuffer> vertices(rhi.newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, quint32(vbytes)));
-        if (!vertices->create()) return false;
-        std::unique_ptr<QRhiBuffer> indices;
-        if (indexed) {
-            indices.reset(rhi.newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, quint32(ibytes)));
-            if (!indices->create()) return false;
-        }
-        m_vertices = std::move(vertices);
-        m_indices = std::move(indices);
-    }
+    if (m_upload && !ensureBuffers(*m_upload)) return false;
 
     auto* updates = rhi.nextResourceUpdateBatch();
-    if (m_needsUpload) {
-        updates->uploadStaticBuffer(m_vertices.get(),m_payload->vertices.data());
-        if (indexed) updates->uploadStaticBuffer(m_indices.get(),m_payload->indices.data());
-        m_needsUpload = false;
-        ++m_geometryUploads;
-    }
+    if (m_upload) uploadNextPiece(*m_upload, *updates);
     QMatrix4x4 view;
     view.lookAt(eye,targetPoint,vector(camera.viewUp));
     const float aspect = float(size.width()) / float(size.height());
@@ -649,7 +727,7 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     else
         projection.perspective(float(camera.viewAngle),aspect,zNear,zFar);
     const auto values = GraphicsScreenProjection::normalizedDeviceMatrix(
-        m_screenProjection, size.width(), size.height());
+        scene.projection, size.width(), size.height());
     std::array<float,16> screen{};
     std::transform(values.begin(), values.end(), screen.begin(),
                    [](double value) { return static_cast<float>(value); });
@@ -672,21 +750,37 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     commands.setGraphicsPipeline(m_pipeline.get());
     commands.setViewport(QRhiViewport(0,0,float(size.width()),float(size.height())));
     commands.setShaderResources();
-    const QRhiCommandBuffer::VertexInput vertex(m_vertices.get(),0);
+    if (m_upload && !completes) {
+        // QRhi on Metal writes a static buffer only when it is bound. Without
+        // this, every piece would be written in the frame that first draws it.
+        const std::array<QRhiCommandBuffer::VertexInput,2> pending{{
+            {m_upload->vertices.get(),0}, {m_upload->indices.get(),0}}};
+        commands.setVertexInput(0,m_upload->indexed() ? 2 : 1,pending.data());
+    }
+    if (!drawn) {
+        commands.endPass();
+        m_encoded.reset();
+        return true;
+    }
+    const QRhiCommandBuffer::VertexInput vertex(scene.vertices.get(),0);
     if (indexed) {
-        commands.setVertexInput(0,1,&vertex,m_indices.get(),0,QRhiCommandBuffer::IndexUInt32);
-        commands.drawIndexed(quint32(m_payload->indices.size()));
+        commands.setVertexInput(0,1,&vertex,scene.indices.get(),0,QRhiCommandBuffer::IndexUInt32);
+        commands.drawIndexed(quint32(payload->indices.size()));
     } else {
         commands.setVertexInput(0,1,&vertex);
-        const auto count = quint32(m_payload->vertices.size());
+        const auto count = quint32(payload->vertices.size());
         if (pointSprites) commands.draw(4,count);
         else commands.draw(count);
     }
     commands.endPass();
-    if (m_payload->source)
-        m_encoded = InspectableDraw{m_payload, cameraProjection, size, pointSize, m_cullBackfaces};
+    if (payload->source)
+        m_encoded = InspectableDraw{payload, cameraProjection, size, pointSize, m_cullBackfaces};
     else
         m_encoded.reset();
+    if (completes) {
+        ++m_geometryUploads;
+        m_shown = std::exchange(m_upload, std::exchange(m_waiting, std::nullopt));
+    }
     return true;
 }
 

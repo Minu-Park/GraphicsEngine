@@ -254,12 +254,11 @@ void useUnusableBackend(QRhiWidget& widget)
 }
 
 // Direct RHI widget content for the presentation-completion contract tests.
-PointCloudData directPointCloud(float halfExtent)
+PointCloudData directPointCloud(float halfExtent, int extent = 11)
 {
     GraphicsFrameBuilder builder;
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
-    constexpr int extent = 11;
     for (int y = 0; y < extent; ++y)
         for (int x = 0; x < extent; ++x)
         {
@@ -2718,6 +2717,84 @@ private slots:
         QCOMPARE(callbacks, 1);
         QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
         QVERIFY(paintedSamples(widget.grabFramebuffer()) > 0);
+    }
+
+    void rhiLargeGeometryCompletesOnlyWhenItIsShown_data()
+    {
+        QTest::addColumn<bool>("hideDuringUpload");
+        QTest::newRow("visible") << false;
+        QTest::newRow("hidden during the upload") << true;
+    }
+
+    void rhiLargeGeometryCompletesOnlyWhenItIsShown()
+    {
+        QFETCH(bool, hideDuringUpload);
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("direct");
+        ge::rhi::RhiViewerWidget widget;
+        widget.setPaintCounters(counters);
+        widget.setAttribute(Qt::WA_ShowWithoutActivating);
+        widget.resize(320, 240);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        const auto present = [&](PointCloudData cloud) {
+            const auto revision = widget.allocateConversionRevision();
+            widget.submitConversion(revision, slot);
+            widget.setPointCloud(std::move(cloud), revision);
+            return revision;
+        };
+        present(directPointCloud(10.f));
+        QTRY_COMPARE_WITH_TIMEOUT(counters->renderedFrames(), std::uint64_t{1}, 2500);
+        const auto previous = widget.submittedInspectionRevision();
+        // macOS exposes a new window again after about half a second. Let that
+        // pass, so that only the upload itself can ask for the next frame.
+        QTest::qWait(800);
+
+        // Three upload pieces, so at least two frames still show the previous cloud.
+        constexpr int side = 1300;
+        const auto large = present(directPointCloud(12.f, side));
+        const auto installed = widget.stagedInspectionRevision();
+        QVERIFY(installed != previous);
+        QSignalSpy finished(&widget, SIGNAL(renderFinished()));
+        std::optional<State> state;
+        int callbacks = 0;
+        bool waiter = false;
+        widget.observeTarget(large, [&](State result) { ++callbacks; state = result; });
+        widget.whenRendered([&] { waiter = true; });
+        int previousFrames = 0;
+        bool early = false;
+        connect(&widget, &QRhiWidget::frameSubmitted, &widget, [&] {
+            if (widget.submittedInspectionRevision() != previous) return;
+            ++previousFrames;
+            early |= callbacks || waiter || !finished.isEmpty() || counters->renderedFrames() != 1;
+            if (previousFrames != 1) return;
+            // The older cloud still accepts a camera gesture.
+            widget.zoomCamera(1.1);
+            if (hideDuringUpload) QMetaObject::invokeMethod(&widget, &QWidget::hide, Qt::QueuedConnection);
+        });
+        if (hideDuringUpload) {
+            QTRY_VERIFY_WITH_TIMEOUT(callbacks == 1 && waiter, 2500);
+            QCOMPARE(*state, State::SkippedHidden);
+            QCOMPARE(counters->renderedFrames(), std::uint64_t{1});
+            QCOMPARE(widget.submittedInspectionRevision(), previous);
+            QVERIFY(!widget.isVisible() && !early);
+            widget.show();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(widget.submittedInspectionRevision(), installed, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(callbacks, 1, 2500);
+        QVERIFY(waiter && (hideDuringUpload || !early));
+        // A draw before the shown window is exposed uploads a piece as well.
+        QVERIFY2(previousFrames >= (hideDuringUpload ? 1 : 2), qPrintable(QString::number(previousFrames)));
+        QCOMPARE(*state, hideDuringUpload ? State::SkippedHidden : State::Rendered3D);
+        QTRY_COMPARE_WITH_TIMEOUT(counters->renderedFrames(), std::uint64_t{2}, 2500);
+        // Drawing does not keep itself going once the geometry is complete. A
+        // late expose event of the window system may still cause a few frames.
+        QTest::qWait(100);
+        QSignalSpy idle(&widget, &QRhiWidget::frameSubmitted);
+        QTest::qWait(300);
+        QVERIFY2(idle.size() < 6, qPrintable(QString::number(idle.size())));
+        QCOMPARE(counters->renderedFrames(), std::uint64_t{2});
     }
 
     void rhiDegenerateViewHintSettlesPresentation()

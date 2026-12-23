@@ -14,8 +14,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -28,6 +30,7 @@ class QRhiCommandBuffer;
 class QRhiGraphicsPipeline;
 class QRhiRenderPassDescriptor;
 class QRhiRenderTarget;
+class QRhiResourceUpdateBatch;
 class QRhiShaderResourceBindings;
 
 namespace ge::rhi {
@@ -165,7 +168,20 @@ public:
     void setScreenProjection(GraphicsScreenProjection::Transform);
     void setBackfaceCulling(bool enabled);
     void setSurfaceHidden(bool hidden) { m_surfaceHidden = hidden; }
+    // Geometry above uploadPieceBytes reaches the GPU over several draws. Until
+    // the last piece, draw() keeps the previous geometry with its own camera and
+    // projection. A later payload of the same kind waits for the running upload,
+    // and only the newest one waits, so a fast stream still changes the picture.
+    // An empty payload drops everything.
     void setPayload(DrawPayload);
+    static constexpr std::size_t uploadPieceBytes = std::size_t{32} << 20;
+    // After draw(): the newest payload is not on screen yet; draw again.
+    [[nodiscard]] bool uploading() const { return m_upload.has_value(); }
+    // setCamera() and setScreenProjection() belong to the newest payload. This
+    // moves the cameras of the older geometry that is still drawn or uploaded;
+    // a camera that setCamera() would refuse is ignored.
+    using CameraMotion = std::function<GraphicsCameraState(const GraphicsCameraState&, const DrawPayload&)>;
+    void moveRetainedCameras(const CameraMotion&);
     // The host calls resetGraphics before its QRhi dies or changes. CPU data
     // remains available for the next context. No QWidget/QQuick state is owned.
     void resetGraphics();
@@ -183,8 +199,46 @@ public:
     [[nodiscard]] std::size_t geometryUploads() const { return m_geometryUploads; }
 
 private:
-    bool ensurePipeline(QRhiRenderTarget&, bool pointSprites);
+    // One geometry, the view it is drawn with and its GPU copy.
+    struct Scene
+    {
+        std::shared_ptr<const DrawPayload> payload;
+        std::optional<GraphicsCameraState> camera;
+        GraphicsScreenProjection::Transform projection;
+        std::unique_ptr<QRhiBuffer> vertices;
+        std::unique_ptr<QRhiBuffer> indices;
+        std::size_t uploadedBytes = 0;
+
+        [[nodiscard]] bool indexed() const { return !payload->indices.empty(); }
+        [[nodiscard]] std::size_t vertexBytes() const { return payload->vertices.size() * sizeof(Vertex); }
+        [[nodiscard]] std::size_t bytes() const
+        { return vertexBytes() + payload->indices.size() * sizeof(std::uint32_t); }
+    };
+    // The pipeline is rebuilt when any of these changes.
+    struct PipelineKey
+    {
+        QRhiRenderPassDescriptor* renderPass = nullptr;
+        int samples = 0;
+        bool indexed = false;
+        bool pointSprites = false;
+        bool cullBackfaces = false;
+        bool reflected = false;
+        bool translucent = false;
+        bool operator==(const PipelineKey& other) const
+        {
+            const auto fields = [](const PipelineKey& key) {
+                return std::tie(key.renderPass, key.samples, key.indexed, key.pointSprites,
+                                key.cullBackfaces, key.reflected, key.translucent);
+            };
+            return fields(*this) == fields(other);
+        }
+    };
+    [[nodiscard]] Scene* newestScene();
+    [[nodiscard]] bool invisible(const Scene&) const;
+    bool ensurePipeline(const PipelineKey&);
     bool ensureUniforms();
+    bool ensureBuffers(Scene&);
+    static void uploadNextPiece(Scene&, QRhiResourceUpdateBatch&);
 
     struct InspectableDraw
     {
@@ -194,23 +248,20 @@ private:
         QSize pointSize;
         bool cullBackfaces;
     };
-    std::shared_ptr<const DrawPayload> m_payload;
+    std::optional<Scene> m_shown;
+    std::optional<Scene> m_upload;
+    std::optional<Scene> m_waiting; // Only behind a running upload.
     std::optional<InspectableDraw> m_encoded;
     std::optional<InspectableDraw> m_submitted;
     std::optional<GraphicsCameraState> m_camera;
     GraphicsScreenProjection::Transform m_screenProjection;
     QRhi* m_rhi = nullptr;
-    QRhiRenderPassDescriptor* m_renderPass = nullptr;
-    int m_samples = 0;
+    PipelineKey m_pipelineKey;
     int m_logicalPointSize = 1;
-    bool m_pointSprites = false;
-    bool m_needsUpload = true;
     bool m_cullBackfaces = false;
     bool m_surfaceHidden = false;
     std::size_t m_geometryUploads = 0;
     float m_pointCloudOpacity = 1.f;
-    std::unique_ptr<QRhiBuffer> m_vertices;
-    std::unique_ptr<QRhiBuffer> m_indices;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;
     std::unique_ptr<QRhiGraphicsPipeline> m_pipeline;
