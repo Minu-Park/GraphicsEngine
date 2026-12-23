@@ -493,6 +493,12 @@ GraphicsFrameFileLoadResult loadDepthRasterChecked(
                         QStringLiteral("Not enough memory to decode the depth raster."),
                         GraphicsSceneFileKind::DepthRaster);
     }
+    catch (const std::exception&)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                        QStringLiteral("The depth raster decoder failed."),
+                        GraphicsSceneFileKind::DepthRaster);
+    }
 }
 } // namespace GraphicsSceneFileLoaderDetail
 
@@ -555,6 +561,19 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
                 QStringLiteral("The third-party range CSV could not be decoded."),
                 GraphicsSceneFileKind::ThirdPartyRangeCsv,
                 GraphicsSceneFileError::DecodeFailed);
+        }
+        const RangeFrame& imported = range.value();
+        const auto finiteValue = [](const double value) { return std::isfinite(value); };
+        const auto normalScale = [](const double value) {
+            return std::isfinite(value) && std::fabs(value) >= (std::numeric_limits<double>::min)();
+        };
+        if (!finiteValue(imported.xOffset) || !finiteValue(imported.yOffset)
+            || !finiteValue(imported.zOffset) || !normalScale(imported.xScale)
+            || !normalScale(imported.yScale) || !normalScale(imported.zScale))
+        {
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                            QStringLiteral("The third-party range CSV calibration is not finite and normal."),
+                            GraphicsSceneFileKind::ThirdPartyRangeCsv);
         }
         GraphicsFrameFileLoadResult result;
         result.kind = GraphicsSceneFileKind::ThirdPartyRangeCsv;

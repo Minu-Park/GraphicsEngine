@@ -7,13 +7,16 @@
 #include <vtkCellArray.h>
 #include <vtkDataArray.h>
 #include <vtkPointData.h>
+#include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
 #include <vtkTriangleFilter.h>
 #include <vtkType.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
+#include <exception>
 #include <string>
 #include <utility>
 
@@ -237,19 +240,112 @@ GraphicsResult<PointCloudData> VtkPolyDataGeometry::pointCloudFrom(
     return cloud;
 }
 
+bool validCellTopology(vtkCellArray* cells, const vtkIdType pointCount)
+{
+    if (cells == nullptr)
+    {
+        return false;
+    }
+    const vtkIdType cellCount = cells->GetNumberOfCells();
+    vtkDataArray* offsets = cells->GetOffsetsArray();
+    vtkDataArray* connectivity = cells->GetConnectivityArray();
+    if (offsets == nullptr || connectivity == nullptr || offsets->GetNumberOfValues() < 1)
+    {
+        return cellCount == 0;
+    }
+    if (offsets->GetNumberOfValues() != cellCount + 1)
+    {
+        return false;
+    }
+    const vtkIdType connectionCount = connectivity->GetNumberOfValues();
+    auto offsetAt = [&](const vtkIdType index) -> double {
+        return offsets->GetTuple1(index);
+    };
+    if (offsetAt(0) != 0.0)
+    {
+        return false;
+    }
+    for (vtkIdType cell = 0; cell < cellCount; ++cell)
+    {
+        const double startValue = offsetAt(cell);
+        const double endValue = offsetAt(cell + 1);
+        if (!std::isfinite(startValue) || !std::isfinite(endValue)
+            || startValue < 0.0 || endValue < startValue
+            || endValue > static_cast<double>(connectionCount))
+        {
+            return false;
+        }
+        const auto start = static_cast<vtkIdType>(startValue);
+        const auto end = static_cast<vtkIdType>(endValue);
+        if (static_cast<double>(start) != startValue || static_cast<double>(end) != endValue)
+        {
+            return false;
+        }
+        for (vtkIdType slot = start; slot < end; ++slot)
+        {
+            const double id = connectivity->GetTuple1(slot);
+            if (!std::isfinite(id) || id < 0.0 || id >= static_cast<double>(pointCount)
+                || static_cast<double>(static_cast<vtkIdType>(id)) != id)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool validPolyDataTopology(vtkPolyData* data)
+{
+    if (data == nullptr || data->GetPoints() == nullptr)
+    {
+        return false;
+    }
+    const vtkIdType pointCount = data->GetNumberOfPoints();
+    vtkDataArray* coordinates = data->GetPoints()->GetData();
+    if (pointCount <= 0 || coordinates == nullptr
+        || coordinates->GetNumberOfTuples() != pointCount
+        || coordinates->GetNumberOfComponents() != 3)
+    {
+        return false;
+    }
+    if (data->GetNumberOfPolys() > 0 || data->GetPolys() != nullptr)
+    {
+        if (!validCellTopology(data->GetPolys(), pointCount))
+        {
+            return false;
+        }
+    }
+    if (data->GetNumberOfStrips() > 0 || data->GetStrips() != nullptr)
+    {
+        if (!validCellTopology(data->GetStrips(), pointCount))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 GraphicsResult<SurfaceMeshData> VtkPolyDataGeometry::surfaceMeshFrom(
     GraphicsFrameBuilder& builder,
     vtkPolyData* data)
 {
     if (data == nullptr || data->GetNumberOfPoints() <= 0
-        || (data->GetNumberOfPolys() == 0 && data->GetNumberOfStrips() == 0))
+        || (data->GetNumberOfPolys() == 0 && data->GetNumberOfStrips() == 0)
+        || !validPolyDataTopology(data))
     {
         return GraphicsFrameError::InvalidInput;
     }
 
     auto triangulator = vtkSmartPointer<vtkTriangleFilter>::New();
     triangulator->SetInputData(data);
-    triangulator->Update();
+    try
+    {
+        triangulator->Update();
+    }
+    catch (const std::exception&)
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
     vtkPolyData* triangles = triangulator->GetOutput();
     if (!triangles || triangles->GetNumberOfPoints() <= 0 || triangles->GetNumberOfPolys() <= 0)
     {

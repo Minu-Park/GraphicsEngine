@@ -45,6 +45,7 @@
 #include <vtkXMLPolyDataReader.h>
 #include <vtkXMLStructuredGridReader.h>
 #include <vtkStructuredGrid.h>
+#include <vtkUnsignedShortArray.h>
 
 #include <array>
 #include <algorithm>
@@ -1012,6 +1013,18 @@ private slots:
     void optionalChannelsDistinguishAbsenceFromAdmissionFailure();
     void derivedBuildersReserveDirectlyInManagedContextWithoutCopies();
     void derivedBuildersRefuseBudgetDisconnectAndAllocationWithoutFallback();
+    void damagedDepthPngIsRejected();
+    void damagedPlyHeadersAndBodiesAreRejected();
+    void validPlyKeepsPrecisionPropertiesPolygonsAndUnits();
+    void validPlyBinaryEndiannessAndTypes();
+    void damagedPolydataTopologyIsRejected();
+    void damagedVtkXmlInputsAreRejected();
+    void validVtkXmlWriterModesLoad();
+    void damagedBmpAndJpegHeadersAreRejected();
+    void damagedTiffCompressedExpansionIsRejected();
+    void damagedGfdTrailingDataAndCalibrationAreRejected();
+    void headerImageDimensionContradictionIsRejected();
+    void nanAndInfPlyVerticesAreKept();
 };
 
 // GE-36: every retained sample must sit on the uniform offset/scale grid.
@@ -4824,6 +4837,439 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
         QVERIFY(stlRes.frame.hasSurfaceMesh());
         QVERIFY(!stlRes.frame.hasRangeFrame());
     }
+}
+
+
+void GraphicsSceneFileLoaderTests::damagedDepthPngIsRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("broken.png"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(QByteArray("\x89PNG\r\n\x1a\n", 8)) == 8);
+    file.close();
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY(!loaded.succeeded());
+    QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
+    QVERIFY(!loaded.diagnostic.isEmpty());
+}
+
+void GraphicsSceneFileLoaderTests::damagedPlyHeadersAndBodiesAreRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::vector<QByteArray> inputs{
+        QByteArray("ply\nformat ascii 1.0\nproperty float x\nelement vertex 1\nproperty float y\nproperty float z\nend_header\n0 0 0\n"),
+        QByteArray("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nproperty uchar intensity\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n"),
+        QByteArray("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 3\n"),
+        QByteArray("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n-1 0 1 2\n"),
+        QByteArray("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n2147483647 0 1 2\n"),
+        QByteArray("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 999999\n"),
+        QByteArray("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face -1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n"),
+        QByteArray("ply\nformat ascii 1.0\nelement vertex 2147483647\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n"),
+        QByteArray("ply\nformat binary_little_endian 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nend_header\n12345678")
+    };
+    int index = 0;
+    for (const QByteArray& bytes : inputs)
+    {
+        const QString path = directory.filePath(QStringLiteral("damaged_%1.ply").arg(index++));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), qint64(bytes.size()));
+        file.close();
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+        QVERIFY2(!loaded.succeeded(), qPrintable(path));
+        QVERIFY(!loaded.diagnostic.isEmpty());
+    }
+}
+
+void GraphicsSceneFileLoaderTests::validPlyKeepsPrecisionPropertiesPolygonsAndUnits()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("polygon.ply"));
+    const QByteArray content =
+        "ply\nformat ascii 1.0\ncomment PlaygroundCoordinateUnit nm\n"
+        "element vertex 4\nproperty double x\nproperty double y\nproperty double z\n"
+        "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+        "property float nx\nproperty float ny\nproperty float nz\n"
+        "property float Height\n"
+        "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
+        "0 0 1 10 20 30 0 0 1 5\n1000 0 2 40 50 60 0 0 1 6\n"
+        "0 1000 3 70 80 90 0 0 1 7\n1000 1000 4 100 110 120 0 0 1 8\n"
+        "4 0 1 3 2\n";
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(content), qint64(content.size()));
+    file.close();
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
+    const auto& mesh = loaded.frame.surfaces().front().payload;
+    QCOMPARE(mesh.coordinateUnit, GraphicsLengthUnit::Nanometer);
+    QCOMPARE(mesh.triangles.size(), std::size_t(6));
+    QCOMPARE(mesh.rgb.size(), std::size_t(12));
+    QCOMPARE(mesh.rgb[0], std::uint8_t(10));
+    QCOMPARE(mesh.rgb[11], std::uint8_t(120));
+    QCOMPARE(mesh.scalars.size(), std::size_t(4));
+    QCOMPARE(mesh.scalars[0], 5.0F);
+    QCOMPARE(mesh.scalars[3], 8.0F);
+    QCOMPARE(mesh.xyz[3], 1000.0F);
+    QVERIFY(loaded.frame.hasRangeFrame());
+
+    GraphicsFrameBuilder builder;
+    PointCloudData cloud = makePointCloud();
+    cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
+    builder.addPointCloud("cloud", std::move(cloud), "Cloud");
+    const auto saved = GraphicsSceneFileIO::savePly(
+        std::move(builder).publish().value(), directory.filePath(QStringLiteral("cloud.ply")),
+        GraphicsDisplayMode::PointCloud3D);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto roundTrip = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(roundTrip.succeeded(), qPrintable(roundTrip.diagnostic));
+    QCOMPARE(roundTrip.frame.pointClouds().front().payload.coordinateUnit,
+             GraphicsLengthUnit::Micrometer);
+    QVERIFY(sameSpan(roundTrip.frame.pointClouds().front().payload.xyz, makePointCloud().xyz));
+}
+
+void GraphicsSceneFileLoaderTests::validPlyBinaryEndiannessAndTypes()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    for (const bool bigEndian : {false, true})
+    {
+        const QString path = directory.filePath(bigEndian ? QStringLiteral("big.ply") : QStringLiteral("little.ply"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray header = bigEndian
+            ? "ply\nformat binary_big_endian 1.0\ncomment unit um\nelement vertex 3\nproperty double x\nproperty double y\nproperty double z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty int group\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n"
+            : "ply\nformat binary_little_endian 1.0\ncomment unit um\nelement vertex 3\nproperty double x\nproperty double y\nproperty double z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nproperty int group\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n";
+        QVERIFY(file.write(header) == header.size());
+        QDataStream stream(&file);
+        stream.setByteOrder(bigEndian ? QDataStream::BigEndian : QDataStream::LittleEndian);
+        stream.setFloatingPointPrecision(QDataStream::DoublePrecision);
+        for (int index = 0; index < 3; ++index)
+        {
+            stream << double(0.5 * index) << double(index) << double(1.25 + index);
+            stream << quint8(10 + index) << quint8(20 + index) << quint8(30 + index);
+            stream << qint32(100 + index);
+        }
+        stream << quint8(3) << qint32(0) << qint32(1) << qint32(2);
+        QCOMPARE(stream.status(), QDataStream::Ok);
+        file.close();
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
+        const auto& mesh = loaded.frame.surfaces().front().payload;
+        QCOMPARE(mesh.coordinateUnit, GraphicsLengthUnit::Micrometer);
+        QCOMPARE(mesh.triangles.size(), std::size_t(3));
+        QCOMPARE(mesh.xyz[0], 0.0F);
+        QCOMPARE(mesh.xyz[3], 0.5F);
+        QCOMPARE(mesh.xyz[4], 1.0F);
+        QCOMPARE(mesh.xyz[5], 2.25F);
+        QCOMPARE(mesh.rgb[0], std::uint8_t(10));
+        QCOMPARE(mesh.rgb[8], std::uint8_t(32));
+        QCOMPARE(mesh.scalarFields.size(), std::size_t(1));
+        QCOMPARE(mesh.scalarFields[0].name, std::string("group"));
+        QCOMPARE(mesh.scalarFields[0].values[2], 102.0F);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::damagedPolydataTopologyIsRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString objPath = directory.filePath(QStringLiteral("bad.obj"));
+    {
+        QFile file(objPath);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+        file.write("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 999\n");
+    }
+    const auto obj = GraphicsSceneFileLoader::load(objPath, GraphicsFrameContext::local());
+    QVERIFY(!obj.succeeded());
+    QCOMPARE(obj.frameError, GraphicsFrameError::InvalidInput);
+    const QString vtpPath = directory.filePath(QStringLiteral("bad.vtp"));
+    {
+        QFile file(vtpPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"XML(<?xml version="1.0"?>
+<VTKFile type="PolyData" version="0.1" byte_order="LittleEndian">
+<PolyData><Piece NumberOfPoints="3" NumberOfVerts="0" NumberOfLines="0" NumberOfStrips="0" NumberOfPolys="1">
+<Points><DataArray type="Float32" Name="Points" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0</DataArray></Points>
+<Polys><DataArray type="Int32" Name="connectivity" format="ascii">0 1 999</DataArray><DataArray type="Int32" Name="offsets" format="ascii">3</DataArray></Polys>
+</Piece></PolyData></VTKFile>)XML");
+    }
+    const auto vtp = GraphicsSceneFileLoader::load(vtpPath, GraphicsFrameContext::local());
+    QVERIFY(!vtp.succeeded());
+    QCOMPARE(vtp.frameError, GraphicsFrameError::InvalidInput);
+}
+
+void GraphicsSceneFileLoaderTests::damagedVtkXmlInputsAreRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QByteArray corruptedStringRaw;
+    {
+        QDataStream stream(&corruptedStringRaw, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream << quint32(11);
+        corruptedStringRaw.append("RangeFrameX", 11);
+    }
+    const QByteArray corruptedStringBase64 = corruptedStringRaw.toBase64();
+    std::vector<std::pair<QString, QByteArray>> inputs;
+    inputs.push_back({QStringLiteral("huge_components.vtp"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<PolyData><Piece NumberOfPoints=\"4\" NumberOfVerts=\"0\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"1\">\n"
+        "<PointData><DataArray type=\"Float32\" Name=\"Height\" format=\"ascii\">1 2 3 4</DataArray></PointData>\n"
+        "<Points><DataArray type=\"Float32\" Name=\"Points\" NumberOfComponents=\"2147483647\" format=\"ascii\">0 0 1 1 0 2 0 1 3 1 1 4</DataArray></Points>\n"
+        "<Polys><DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">0 1 2</DataArray>"
+        "<DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">3</DataArray></Polys>\n"
+        "</Piece></PolyData></VTKFile>")});
+    inputs.push_back({QStringLiteral("huge_components.vts"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"StructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<StructuredGrid WholeExtent=\"0 1 0 1 0 0\"><Piece Extent=\"0 1 0 1 0 0\">\n"
+        "<PointData><DataArray type=\"Float32\" Name=\"Range\" format=\"ascii\">1 2 3 4</DataArray></PointData>\n"
+        "<Points><DataArray type=\"Float32\" Name=\"Points\" NumberOfComponents=\"99999999999999999999\" format=\"ascii\">0 0 1 1 0 2 0 1 3 1 1 4</DataArray></Points>\n"
+        "</Piece></StructuredGrid></VTKFile>")});
+    inputs.push_back({QStringLiteral("huge_string_tuples.vti"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<ImageData WholeExtent=\"0 1 0 1 0 0\"><FieldData><Array type=\"String\" Name=\"X\" NumberOfTuples=\"2147483647\" format=\"ascii\">0</Array></FieldData>\n"
+        "<Piece Extent=\"0 1 0 1 0 0\"><PointData><DataArray type=\"Float32\" Name=\"Range\" format=\"ascii\">1 2 3 4</DataArray></PointData></Piece>\n"
+        "</ImageData></VTKFile>")});
+    inputs.push_back({QStringLiteral("negative_tuples.vti"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<ImageData WholeExtent=\"0 1 0 1 0 0\"><FieldData><Array type=\"String\" Name=\"X\" NumberOfTuples=\"-1\" format=\"ascii\">0</Array></FieldData>\n"
+        "<Piece Extent=\"0 1 0 1 0 0\"><PointData><DataArray type=\"Float32\" Name=\"Range\" format=\"ascii\">1 2 3 4</DataArray></PointData></Piece>\n"
+        "</ImageData></VTKFile>")});
+    inputs.push_back({QStringLiteral("negative_points.vtp"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<PolyData><Piece NumberOfPoints=\"-1\" NumberOfVerts=\"0\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n"
+        "<Points><DataArray type=\"Float32\" Name=\"Points\" NumberOfComponents=\"3\" format=\"ascii\">0 0 0</DataArray></Points>\n"
+        "</Piece></PolyData></VTKFile>")});
+    inputs.push_back({QStringLiteral("huge_lines.vtp"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<PolyData><Piece NumberOfPoints=\"4\" NumberOfVerts=\"0\" NumberOfLines=\"4294967296\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n"
+        "<Points><DataArray type=\"Float32\" Name=\"Points\" NumberOfComponents=\"3\" format=\"ascii\">0 0 1 1 0 2 0 1 3 1 1 4</DataArray></Points>\n"
+        "<Lines><DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">0 1</DataArray><DataArray type=\"Int32\" Name=\"offsets\" format=\"ascii\">2</DataArray></Lines>\n"
+        "</Piece></PolyData></VTKFile>")});
+    inputs.push_back({QStringLiteral("compressed_header.vti"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\" compressor=\"vtkZLibDataCompressor\">\n"
+        "<ImageData WholeExtent=\"0 1 0 1 0 0\"><Piece Extent=\"0 1 0 1 0 0\"><PointData>\n"
+        "<DataArray type=\"Float32\" Name=\"Range\" format=\"appended\" offset=\"0\"/>\n"
+        "</PointData></Piece></ImageData>\n<AppendedData encoding=\"base64\">_AAAAQAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==</AppendedData>\n</VTKFile>")});
+    inputs.push_back({QStringLiteral("huge_extent.vti"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<ImageData WholeExtent=\"0 2147483647 0 1 0 0\"><Piece Extent=\"0 1 0 1 0 0\"><PointData>\n"
+        "<DataArray type=\"Float32\" Name=\"Range\" format=\"ascii\">1 2 3 4</DataArray>\n"
+        "</PointData></Piece></ImageData></VTKFile>")});
+    inputs.push_back({QStringLiteral("misaligned_offset.vts"), QByteArray(
+        "<?xml version=\"1.0\"?>\n<VTKFile type=\"StructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        "<StructuredGrid WholeExtent=\"0 1 0 1 0 0\"><FieldData><Array type=\"String\" Name=\"PlaygroundFormat\" NumberOfTuples=\"1\" format=\"appended\" offset=\"1\"/></FieldData>\n"
+        "<Piece Extent=\"0 1 0 1 0 0\"><PointData><DataArray type=\"Float32\" Name=\"Range\" format=\"ascii\">1 2 3 4</DataArray></PointData>\n"
+        "<Points><DataArray type=\"Float32\" Name=\"Points\" NumberOfComponents=\"3\" format=\"ascii\">0 0 0 1 0 0 0 1 0 1 1 0</DataArray></Points></Piece>\n"
+        "</StructuredGrid><AppendedData encoding=\"base64\">_CwAAAFJhbmdlRnJhbWUA</AppendedData></VTKFile>")});
+    {
+        QByteArray badString;
+        badString += "<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n";
+        badString += "<ImageData WholeExtent=\"0 1 0 1 0 0\"><FieldData><Array type=\"String\" Name=\"PlaygroundFormat\" NumberOfTuples=\"1\" format=\"appended\" offset=\"0\"/></FieldData>\n";
+        badString += "<Piece Extent=\"0 1 0 1 0 0\"><PointData><DataArray type=\"Float32\" Name=\"Range\" format=\"ascii\">1 2 3 4</DataArray></PointData></Piece>\n";
+        badString += "</ImageData><AppendedData encoding=\"base64\">_";
+        badString += corruptedStringBase64;
+        badString += "</AppendedData></VTKFile>";
+        inputs.push_back({QStringLiteral("bad_string.vti"), badString});
+    }
+    int index = 0;
+    for (const auto& [name, bytes] : inputs)
+    {
+        const QString path = directory.filePath(name);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(bytes), qint64(bytes.size()));
+        file.close();
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+        QVERIFY2(!loaded.succeeded(), qPrintable(name));
+        QVERIFY2(!loaded.diagnostic.isEmpty(), qPrintable(name));
+        ++index;
+    }
+}
+
+void GraphicsSceneFileLoaderTests::validVtkXmlWriterModesLoad()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto image = vtkSmartPointer<vtkImageData>::New();
+    image->SetDimensions(2, 2, 1);
+    auto range = vtkSmartPointer<vtkFloatArray>::New();
+    range->SetName("Range");
+    range->SetNumberOfTuples(4);
+    const std::vector<float> values{1.0F, 2.0F, 3.0F, 4.0F};
+    for (int index = 0; index < 4; ++index) range->SetValue(index, values[static_cast<std::size_t>(index)]);
+    image->GetPointData()->AddArray(range);
+    int count = 0;
+    for (const bool enabled : {true, false})
+    {
+        for (const int compressorType : {int(vtkXMLWriter::NONE), int(vtkXMLWriter::ZLIB),
+                                          int(vtkXMLWriter::LZ4), int(vtkXMLWriter::LZMA)})
+        {
+            for (const int dataMode : {int(vtkXMLWriter::Ascii), int(vtkXMLWriter::Binary),
+                                       int(vtkXMLWriter::Appended)})
+            {
+                auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+                const QString path = directory.filePath(QStringLiteral("mode_%1.vti").arg(count++));
+                writer->SetFileName(QFile::encodeName(path).constData());
+                writer->SetInputData(image);
+                writer->SetDataMode(dataMode);
+                writer->SetCompressorType(compressorType);
+                writer->SetEncodeAppendedData(enabled);
+                writer->SetHeaderType(count % 2 == 0 ? vtkXMLWriter::UInt64 : vtkXMLWriter::UInt32);
+                QVERIFY2(writer->Write() == 1, qPrintable(path));
+                const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+                QVERIFY2(loaded.succeeded(), qPrintable(path + QStringLiteral(": ") + loaded.diagnostic));
+                QVERIFY(loaded.frame.hasRangeFrame());
+                QVERIFY(sameSpanVec(loaded.frame.ranges().front().payload.zValues, values));
+            }
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::damagedBmpAndJpegHeadersAreRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString bmpPath = directory.filePath(QStringLiteral("huge.bmp"));
+    {
+        QByteArray header;
+        QDataStream stream(&header, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream.writeRawData("BM", 2);
+        stream << quint32(102) << quint32(0) << quint32(54);
+        stream << quint32(40) << qint32(0x00FFFFFF) << qint32(8);
+        stream << quint16(1) << quint16(24) << quint32(0) << quint32(0);
+        stream << qint32(2835) << qint32(2835) << quint32(0) << quint32(0);
+        header.append(QByteArray(102 - header.size(), '\0'));
+        QFile file(bmpPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(header), qint64(header.size()));
+    }
+    const auto bmp = GraphicsInputFileLoader::loadFrame(bmpPath, GraphicsFrameContext::local());
+    QVERIFY(!bmp.succeeded());
+    QCOMPARE(bmp.error, GraphicsSceneFileError::DecodeFailed);
+    QVERIFY(!bmp.diagnostic.isEmpty());
+    const QString jpegPath = directory.filePath(QStringLiteral("huge.jpg"));
+    {
+        QByteArray jpeg("\xFF\xD8\xFF\xC0\x00\x08\x08\x4E\x20\x4E\x20\x01\xFF\xDA\x00\x02", 16);
+        QFile file(jpegPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(jpeg), qint64(jpeg.size()));
+    }
+    const auto jpeg = GraphicsInputFileLoader::loadFrame(jpegPath, GraphicsFrameContext::local());
+    QVERIFY(!jpeg.succeeded());
+    QCOMPARE(jpeg.error, GraphicsSceneFileError::DecodeFailed);
+    QVERIFY(!jpeg.diagnostic.isEmpty());
+}
+
+void GraphicsSceneFileLoaderTests::damagedTiffCompressedExpansionIsRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("padded.tif"));
+    QVERIFY(writeDeclaredTiff(path, 20000, 30000, 119992, QByteArray(119992, '\0'),
+                              std::nullopt, 1, 5));
+    const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
+    QVERIFY(!loaded.succeeded());
+    QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
+    QVERIFY(loaded.frame.images().empty());
+}
+
+void GraphicsSceneFileLoaderTests::damagedGfdTrailingDataAndCalibrationAreRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", makeRange(), "Range");
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    const QString trailingPath = directory.filePath(QStringLiteral("trailing.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, trailingPath).success);
+    {
+        QFile file(trailingPath);
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(file.write("extra", 5) == 5);
+    }
+    const auto trailing = GraphicsSceneFileLoader::load(trailingPath, GraphicsFrameContext::local());
+    QVERIFY(!trailing.succeeded());
+    QCOMPARE(trailing.error, GraphicsSceneFileError::DecodeFailed);
+    QVERIFY(trailing.diagnostic.contains(QStringLiteral("after its declared sources")));
+
+    const QString scalePath = directory.filePath(QStringLiteral("scale.gfd"));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, scalePath);
+    QVERIFY(saved.success);
+    QFile scaleFile(scalePath);
+    QVERIFY(scaleFile.open(QIODevice::ReadWrite));
+    QByteArray encodedScale = scaleFile.readAll();
+    QByteArray unitDouble;
+    {
+        QDataStream stream(&unitDouble, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream << 1.0;
+    }
+    const qsizetype scaleAt = encodedScale.indexOf(unitDouble);
+    QVERIFY(scaleAt > 0);
+    QByteArray badDouble;
+    {
+        QDataStream stream(&badDouble, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream << 1.e-308;
+    }
+    encodedScale.replace(scaleAt, 8, badDouble);
+    QVERIFY(scaleFile.seek(0));
+    QCOMPARE(scaleFile.write(encodedScale), qint64(encodedScale.size()));
+    scaleFile.close();
+    const auto scaled = GraphicsSceneFileLoader::load(scalePath, GraphicsFrameContext::local());
+    QVERIFY(!scaled.succeeded());
+    QCOMPARE(scaled.error, GraphicsSceneFileError::InvalidData);
+}
+
+void GraphicsSceneFileLoaderTests::headerImageDimensionContradictionIsRejected()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("cropped.bmp"));
+    QImage image(8, 8, QImage::Format_RGB32);
+    image.fill(QColor(200, 100, 50));
+    QVERIFY(image.save(path, "BMP"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QByteArray bytes = file.readAll();
+    QVERIFY(bytes.size() > 54);
+    bytes[18] = 1; bytes[19] = 0; bytes[20] = 0; bytes[21] = 0;
+    bytes[22] = 1; bytes[23] = 0; bytes[24] = 0; bytes[25] = 0;
+    QVERIFY(file.seek(0));
+    QCOMPARE(file.write(bytes), qint64(bytes.size()));
+    file.close();
+    const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
+    QVERIFY(!loaded.succeeded());
+    QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
+}
+
+void GraphicsSceneFileLoaderTests::nanAndInfPlyVerticesAreKept()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("nan.ply"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n"
+               "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
+               "nan inf -inf\n1 0 2\n0 1 3\n3 0 1 2\n");
+    file.close();
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& xyz = loaded.frame.surfaces().front().payload.xyz;
+    QVERIFY(std::isnan(xyz[0]));
+    QVERIFY(std::isinf(xyz[1]));
+    QVERIFY(std::isinf(xyz[2]));
+    QVERIFY(xyz[2] < 0.0F);
 }
 
 QTEST_MAIN(GraphicsSceneFileLoaderTests)

@@ -422,6 +422,15 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
     {
         return false;
     }
+    const auto finiteOffset = [](const double value) { return std::isfinite(value); };
+    const auto normalScale = [](const double value) {
+        return std::isfinite(value) && std::fabs(value) >= (std::numeric_limits<double>::min)();
+    };
+    if (!finiteOffset(frame.xOffset) || !finiteOffset(frame.yOffset) || !finiteOffset(frame.zOffset)
+        || !normalScale(frame.xScale) || !normalScale(frame.yScale) || !normalScale(frame.zScale))
+    {
+        return false;
+    }
     std::size_t expected = 0;
     if (!rangeSampleCount(frame.width, frame.height, expected))
     {
@@ -477,6 +486,15 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& bui
     if (stream.status() != QDataStream::Ok
         || lengthUnit > static_cast<quint8>(GraphicsLengthUnit::Unspecified)
         || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::ExplicitXY))
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    const auto finiteOffset = [](const double value) { return std::isfinite(value); };
+    const auto normalScale = [](const double value) {
+        return std::isfinite(value) && std::fabs(value) >= (std::numeric_limits<double>::min)();
+    };
+    if (!finiteOffset(frame.xOffset) || !finiteOffset(frame.yOffset) || !finiteOffset(frame.zOffset)
+        || !normalScale(frame.xScale) || !normalScale(frame.yScale) || !normalScale(frame.zScale))
     {
         return GraphicsFrameError::InvalidInput;
     }
@@ -1100,6 +1118,11 @@ GraphicsSceneFileLoadResult readSceneImpl(
                                 QStringLiteral("The GraphicsFrame source record length does not match its content."));
         }
         scene.sources.push_back({descriptor, std::make_shared<const GraphicsFrame>(std::move(record.frame))});
+    }
+    if (device.pos() != device.size())
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The GraphicsFrame file has data after its declared sources."));
     }
     return scene;
 }
