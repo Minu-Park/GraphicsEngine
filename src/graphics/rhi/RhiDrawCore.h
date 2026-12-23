@@ -2,6 +2,8 @@
 
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "data/detail/GraphicsScalarImageSurface.h"
+#include "graphics/data/GraphicsData.h"
+#include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 #include "graphics/data/ScreenProjection.h"
 
@@ -15,15 +17,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
 #include <variant>
 #include <vector>
 
-struct PointCloudData;
-struct RangeFrame;
-struct SurfaceMeshData;
 class QRhi;
 class QRhiBuffer;
 class QRhiCommandBuffer;
@@ -39,8 +39,12 @@ struct Vertex
 {
     float position[3]{};
     float normal[3]{};
-    float color[4]{};
+    std::uint8_t color[4]{0, 0, 0, 255}; // Source RGB; alpha 0 marks a sample without a valid position.
 };
+
+/** A QRhi buffer size is a 32-bit byte count, which bounds one draw. */
+inline constexpr std::size_t kMaximumDrawVertices = (std::numeric_limits<std::uint32_t>::max)() / sizeof(Vertex);
+inline constexpr std::size_t kMaximumDrawIndices = (std::numeric_limits<std::uint32_t>::max)() / sizeof(std::uint32_t);
 
 using NativeRangeSurface = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
 
@@ -68,6 +72,7 @@ struct GeometryVertexSource
     GraphicsSpan<float> xyz;
     GraphicsSpan<std::uint8_t> rgb;
     GraphicsSpan<float> scalar;
+    std::vector<ScalarField> scalarFields;
     GraphicsLengthUnit coordinateUnit;
     std::uint64_t revision;
     std::array<double, 3> renderOrigin;
@@ -75,14 +80,27 @@ struct GeometryVertexSource
 
 using InspectionSource = std::variant<OrganizedSource, ScalarImageSource, GeometryVertexSource>;
 
+/** One measured value per vertex, for the Rainbow colors. */
+struct ScalarChannel
+{
+    ScalarFieldSource source{};
+    std::vector<float> values;
+    // Of the finite values; without one the channel has no range.
+    bool hasRange = false;
+    double minimum = 0.0;
+    double maximum = 0.0;
+};
+
 struct DrawPayload
 {
     std::vector<Vertex> vertices;
+    bool hasRgb = false;
     std::vector<std::uint32_t> indices; // Empty for points.
     // Bounds of the packed vertex positions, computed while packing so the
     // presenting widget never rescans the vertices.
     std::array<double, 3> boundsMinimum{};
     std::array<double, 3> boundsMaximum{};
+    std::optional<ScalarChannel> scalars;
     std::optional<InspectionSource> source;
 };
 
@@ -141,7 +159,9 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
 }
 
 // Pack the accepted GE data in millimetres without changing its source.
-// RGB remains original; numeric-only data uses the shared Rainbow ramp.
+// Positions and RGB do not depend on the color settings; DrawCore maps the colors.
+// A directly supplied cloud or mesh keeps its samples without a finite position,
+// so that indices stay source indices, but does not draw them.
 // An optional revision retains the exact original views for native inspection.
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const PointCloudData&, std::uint64_t revision = 0,
     const std::atomic<bool>* cancelled = nullptr);
@@ -155,6 +175,13 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
 [[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage, std::uint64_t revision,
     const std::atomic<bool>* cancelled = nullptr);
 
+/**
+ * Adds the scalar channel that `settings` show for this payload, if any. DrawCore
+ * does the same for a payload that lacks it; a worker does it earlier. False
+ * only when cancelled.
+ */
+bool selectScalars(DrawPayload&, const ColorMappingSettings& settings, const std::atomic<bool>* cancelled = nullptr);
+
 inline const QColor clearColor{22, 26, 33};
 
 // Smallest near plane and parallel scale that DrawCore::setCamera accepts, in
@@ -167,11 +194,12 @@ public:
     DrawCore();
     ~DrawCore();
 
-    void setPointCloudOpacity(float opacity);
+    // Options must be valid. Opacity 0 draws and picks nothing. Edges and
+    // wireframe need a device with line polygons; without it the fill is drawn.
+    void setSurfaceOptions(const SurfaceRenderOptions&);
+    void setPointCloudOptions(const PointCloudRenderOptions&);
     bool setCamera(const GraphicsCameraState&);
     void setScreenProjection(GraphicsScreenProjection::Transform);
-    void setBackfaceCulling(bool enabled);
-    void setSurfaceHidden(bool hidden) { m_surfaceHidden = hidden; }
     // Geometry above uploadPieceBytes reaches the GPU over several draws. Until
     // the last piece, draw() keeps the previous geometry with its own camera and
     // projection. A later payload of the same kind waits for the running upload,
@@ -189,7 +217,6 @@ public:
     // The host calls resetGraphics before its QRhi dies or changes. CPU data
     // remains available for the next context. No QWidget/QQuick state is owned.
     void resetGraphics();
-    void setPointCloudSize(int logicalPixels) { m_logicalPointSize = logicalPixels; }
     bool draw(QRhi&, QRhiRenderTarget&, QRhiCommandBuffer&, QSize logicalSize);
     // The host acknowledges composition, not publication or command recording.
     void didSubmit();
@@ -201,6 +228,8 @@ public:
     [[nodiscard]] std::optional<SubmittedCalibratedRange> submittedCalibratedRange() const;
     [[nodiscard]] std::uint64_t submittedInspectionRevision() const;
     [[nodiscard]] std::size_t geometryUploads() const { return m_geometryUploads; }
+    // Every payload that is still held, with its scalar channel or null.
+    void visitRetained(const std::function<void(const DrawPayload&, const ScalarChannel*)>&) const;
 
 private:
     // One geometry, the view it is drawn with and its GPU copy.
@@ -209,14 +238,35 @@ private:
         std::shared_ptr<const DrawPayload> payload;
         std::optional<GraphicsCameraState> camera;
         GraphicsScreenProjection::Transform projection;
+        std::optional<ScalarChannel> scalars;
+        // Uploaded in this order, counted by uploadedBytes.
         std::unique_ptr<QRhiBuffer> vertices;
         std::unique_ptr<QRhiBuffer> indices;
+        std::unique_ptr<QRhiBuffer> scalarValues;
         std::size_t uploadedBytes = 0;
 
         [[nodiscard]] bool indexed() const { return !payload->indices.empty(); }
         [[nodiscard]] std::size_t vertexBytes() const { return payload->vertices.size() * sizeof(Vertex); }
-        [[nodiscard]] std::size_t bytes() const
+        [[nodiscard]] std::size_t geometryBytes() const
         { return vertexBytes() + payload->indices.size() * sizeof(std::uint32_t); }
+        [[nodiscard]] std::size_t bytes() const
+        { return geometryBytes() + (scalars ? scalars->values.size() * sizeof(float) : 0U); }
+    };
+    // What the color settings mean for one scene. Height limits are absolute.
+    struct ResolvedColor
+    {
+        ResolvedColorSource source = ResolvedColorSource::Unavailable;
+        RainbowRangeKey key = RainbowRangeKey::Height;
+        bool hasRange = false;
+        double minimum = 0.0;
+        double maximum = 1.0;
+    };
+    // The first range of a stream, for ScalarRangeMode::FirstFrame.
+    struct PinnedRange
+    {
+        RainbowRangeKey key;
+        double minimum;
+        double maximum;
     };
     // The pipeline is rebuilt when any of these changes.
     struct PipelineKey
@@ -225,24 +275,36 @@ private:
         int samples = 0;
         bool indexed = false;
         bool pointSprites = false;
+        bool roundPoints = false;
         bool cullBackfaces = false;
         bool reflected = false;
         bool translucent = false;
+        bool lines = false;       // Triangle edges instead of the fill.
+        bool behindLines = false; // A fill that must not hide its own edges.
         bool operator==(const PipelineKey& other) const
         {
             const auto fields = [](const PipelineKey& key) {
-                return std::tie(key.renderPass, key.samples, key.indexed, key.pointSprites,
-                                key.cullBackfaces, key.reflected, key.translucent);
+                return std::tie(key.renderPass, key.samples, key.indexed, key.pointSprites, key.roundPoints,
+                                key.cullBackfaces, key.reflected, key.translucent, key.lines, key.behindLines);
             };
             return fields(*this) == fields(other);
         }
     };
+    struct Pipeline
+    {
+        PipelineKey key;
+        std::unique_ptr<QRhiGraphicsPipeline> pipeline;
+    };
     [[nodiscard]] Scene* newestScene();
     [[nodiscard]] bool invisible(const Scene&) const;
-    bool ensurePipeline(const PipelineKey&);
+    [[nodiscard]] const ColorMappingSettings& colorSettings(const Scene&) const;
+    [[nodiscard]] ResolvedColor resolveColor(const Scene&) const;
+    void applyColorSettings(Scene&);
+    void changeColorSettings(bool surface);
+    bool ensurePipeline(Pipeline&, const PipelineKey&);
     bool ensureUniforms();
     bool ensureBuffers(Scene&);
-    static void uploadNextPiece(Scene&, QRhiResourceUpdateBatch&);
+    static void uploadNextPiece(Scene&, QRhiResourceUpdateBatch&, std::size_t limit = uploadPieceBytes);
 
     struct InspectableDraw
     {
@@ -250,6 +312,7 @@ private:
         QMatrix4x4 projection;
         QSize pixels;
         QSize pointSize;
+        bool roundPoints;
         bool cullBackfaces;
     };
     std::optional<Scene> m_shown;
@@ -260,15 +323,15 @@ private:
     std::optional<GraphicsCameraState> m_camera;
     GraphicsScreenProjection::Transform m_screenProjection;
     QRhi* m_rhi = nullptr;
-    PipelineKey m_pipelineKey;
-    int m_logicalPointSize = 1;
-    bool m_cullBackfaces = false;
-    bool m_surfaceHidden = false;
+    SurfaceRenderOptions m_surfaceOptions;
+    PointCloudRenderOptions m_cloudOptions;
+    std::optional<PinnedRange> m_surfacePin;
+    std::optional<PinnedRange> m_cloudPin;
     std::size_t m_geometryUploads = 0;
-    float m_pointCloudOpacity = 1.f;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;
-    std::unique_ptr<QRhiGraphicsPipeline> m_pipeline;
+    Pipeline m_mainPipeline;
+    Pipeline m_edgePipeline;
 };
 
 } // namespace ge::rhi

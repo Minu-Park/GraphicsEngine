@@ -188,8 +188,9 @@ public:
     /**
      * Runs `calculation` on the analysis pool. The result is delivered to
      * the calculationFinished callback on the GUI thread; the job type is
-     * erased into `std::any` by the caller. Returns false when no cycle is
-     * active or `calculation` is empty.
+     * erased into `std::any` by the caller. A calculation that throws
+     * delivers an empty result. Returns false when no cycle is active or
+     * `calculation` is empty.
      */
     bool dispatchCalculation(std::function<std::any()> calculation);
     /** Bumps the request revision: a request edit obsoletes captured work. */

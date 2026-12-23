@@ -1342,8 +1342,8 @@ struct GraphicsFramePlaneHostSession::Impl
                     running = processPendingClassUpdates();
                     if (!running) break;
                 }
-                if (!shrinkIdleClasses()) { running = false; break; }
-                if (!resolveParkedDemands()) { running = false; break; }
+                if (!shrinkIdleClasses()) break;
+                if (!resolveParkedDemands()) break;
                 {
                     const bool pressurePending = pressureReclaimPending.exchange(false, std::memory_order_acq_rel);
                     const bool fairnessPending = reclaimPending.exchange(false, std::memory_order_acq_rel);
@@ -1378,7 +1378,7 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
             if (outbox.hasStateViolation()) {
-                running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                protocolFail(GraphicsProtocolError::OutboundStateViolation,
                     GE_PLANE_TEXT("Outbound link state violation."));
                 break;
             }

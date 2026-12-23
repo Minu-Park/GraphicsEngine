@@ -2,6 +2,7 @@
 
 #include "RhiDrawCore.h"
 #include "data/GraphicsReferencePlane.h"
+#include "engine/GraphicsDiagnostics.h"
 #include "graphics/PresentationPaintCounters.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -80,8 +81,11 @@ public:
     void cancelTargetObservations();
     void flushTargetObservations();
     void whenRendered(std::function<void()>);
-    void setDiagnosticsEnabled(bool enabled) { m_diagnostics = enabled; }
-    [[nodiscard]] QJsonObject diagnosticRenderTiming() const;
+    /** A new enable clears the earlier render times. */
+    void setDiagnosticsEnabled(bool enabled);
+    /** CPU wall time that render() needs to upload and encode a frame, without the GPU. */
+    [[nodiscard]] QJsonObject diagnosticRenderTiming() const { return m_renderTiming.json(); }
+    /** Appends the CPU arrays that the view retains. */
     void appendDiagnosticBuffers(GraphicsDiagnosticBuffers&) const;
     [[nodiscard]] qulonglong stagedInspectionRevision() const noexcept { return m_staged; }
     [[nodiscard]] qulonglong submittedInspectionRevision() const { return m_core.submittedInspectionRevision(); }
@@ -171,6 +175,7 @@ private:
     QPointer<QWindow> m_window;
     bool m_inspection = true;
     bool m_diagnostics = false;
+    GraphicsDiagnosticTiming m_renderTiming;
     bool m_preserveHint = false;
     GraphicsLengthDisplayUnit m_lengthDisplayUnit = GraphicsLengthDisplayUnit::Automatic;
     QString m_lastInspection;

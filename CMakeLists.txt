@@ -854,6 +854,10 @@ if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL
     qt_add_shaders(GraphicsViewer ge_rhi_shaders PREFIX "/ge/rhi" BASE "${native_shader_dir}"
         GLSL "100 es,120,150" HLSL "50" MSL "12"
         FILES "${native_shader_dir}/rhi3d.vert" "${native_shader_dir}/rhi3d.frag")
+    # The same fragment shader for round points.
+    qt_add_shaders(GraphicsViewer ge_rhi_round_shaders PREFIX "/ge/rhi" BASE "${native_shader_dir}"
+        GLSL "100 es,120,150" HLSL "50" MSL "12" DEFINES ROUND_POINTS
+        FILES "${native_shader_dir}/rhi3d.frag" OUTPUTS rhi3d_round.frag.qsb)
 endif()
 if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     target_sources(GraphicsViewer PRIVATE
@@ -1083,6 +1087,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         qt_add_executable(GraphicsRhiDrawCoreTests tests/GraphicsRhiDrawCoreTests.cpp)
         if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
             target_compile_definitions(GraphicsRhiDrawCoreTests PRIVATE GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+            # GraphicsViewerPreparedRange.h also names the VTK geometry in this build.
+            target_link_libraries(GraphicsRhiDrawCoreTests PRIVATE VTK::CommonDataModel)
         elseif(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
             target_compile_definitions(GraphicsRhiDrawCoreTests PRIVATE GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
         endif()
@@ -1091,6 +1097,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         graphicsengine_add_qtest(GraphicsRhiDrawCoreTests)
         graphicsengine_set_test_runtime(GraphicsRhiDrawCoreTests)
         set_tests_properties(GraphicsRhiDrawCoreTests PROPERTIES TIMEOUT 120)
+        # A build with both 3D viewers packs for the selected one.
+        set_property(TEST GraphicsRhiDrawCoreTests APPEND PROPERTY ENVIRONMENT "GRAPHICSENGINE_VIEWER_BACKEND=rhi")
         if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY)
             graphicsengine_add_qtest(GeNativeViewerValueProbe)
             graphicsengine_set_test_runtime(GeNativeViewerValueProbe)

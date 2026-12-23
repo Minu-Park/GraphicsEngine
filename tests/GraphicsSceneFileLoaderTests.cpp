@@ -16,6 +16,9 @@
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/GraphicsViewerFileOperations.h"
+#include "engine/GraphicsViewerFileService.h"
+#include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
@@ -23,6 +26,9 @@
 #include <QDataStream>
 #include <QBuffer>
 #include <QFile>
+#include <QImageReader>
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -34,13 +40,19 @@
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
 #include <vtkUnsignedCharArray.h>
+#include <vtkXMLImageDataReader.h>
 #include <vtkXMLImageDataWriter.h>
+#include <vtkXMLPolyDataReader.h>
+#include <vtkXMLStructuredGridReader.h>
+#include <vtkStructuredGrid.h>
 
 #include <array>
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -938,6 +950,10 @@ private slots:
     void restoresOnlyCompleteOrganizedGeometry();
     void preservesUnspecifiedRangeUnitsOnDisk();
     void importsStructuredGridWithoutUnitMetadata();
+    void structuredGridRejectsUndefinedIntegerSamplesAndModes();
+    void largeImagesDoNotDependOnTheQtAllocationLimit_data();
+    void largeImagesDoNotDependOnTheQtAllocationLimit();
+    void throwingDecodeKeepsTheSceneAndRunsTheWaitingOpen();
     void projectsUnorganizedGeometryWithExplicitOptions();
     void roundTripsGraphicsFrame();
     void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
@@ -977,6 +993,8 @@ private slots:
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
+    void rangeExportsKeepNanometresFarFromTheOrigin();
+    void meshSavedAsPointsKeepsItsUnit();
     void plyAndVtpExportSameDisplayGeometry();
     void plyRangeExportRetainsPointFallback_data();
     void plyRangeExportRetainsPointFallback();
@@ -1205,6 +1223,112 @@ void GraphicsSceneFileLoaderTests::importsStructuredGridWithoutUnitMetadata()
     QCOMPARE(range.lengthUnit, GraphicsLengthUnit::Unspecified);
     QVERIFY(range.rangeField.unitSymbol.empty());
     QCOMPARE(range.physicalZAt(0U), 10.0F);
+}
+
+void GraphicsSceneFileLoaderTests::structuredGridRejectsUndefinedIntegerSamplesAndModes()
+{
+    QTemporaryDir directory;
+    for (const char* mode : {"-1", "-2147483648", "99"})
+    {
+        const auto path = directory.filePath("grid.vti");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QByteArray codes;
+        for (const char* text = mode; *text; ++text) codes += QByteArray::number(int(*text)) + ' ';
+        codes += '0';
+        const QByteArray content = R"(<VTKFile type="ImageData" version="1.0" byte_order="LittleEndian">
+<ImageData WholeExtent="0 1 0 1 0 0" Origin="0 0 0" Spacing="2 2 1">
+<FieldData><Array type="String" Name="PlaygroundCoordinateMode" NumberOfTuples="1" format="ascii">)" + codes + R"(</Array></FieldData>
+<Piece Extent="0 1 0 1 0 0"><PointData>
+<DataArray type="Float32" Name="Z" format="ascii">10 11 12 13</DataArray>
+<DataArray type="Float32" Name="ConfidenceRaw" format="ascii">nan -5 7 1e30</DataArray>
+<DataArray type="Float32" Name="RGB" NumberOfComponents="3" format="ascii">nan 1 2 3 4 5 6 7 8 9 300 -1</DataArray>
+</PointData></Piece></ImageData></VTKFile>)";
+        QCOMPARE(file.write(content), content.size());
+        file.close();
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto& range = loaded.frame.firstRange()->payload;
+        QCOMPARE(range.xyCoordinateMode, RangeFrameXYCoordinateMode::UniformPhysical);
+        using Raw = std::decay_t<decltype(range.confidenceRaw[0])>;
+        QCOMPARE(toVector(range.confidenceRaw),
+                 (std::vector<Raw>{0, 0, 7, (std::numeric_limits<Raw>::max)()}));
+        QCOMPARE(toVector(range.rgb), (std::vector<std::uint8_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 0}));
+    }
+}
+
+void GraphicsSceneFileLoaderTests::largeImagesDoNotDependOnTheQtAllocationLimit_data()
+{
+    QTest::addColumn<QImage::Format>("format");
+    QTest::addColumn<QString>("name");
+    QTest::newRow("rgba64") << QImage::Format_RGBA64 << "image.png";
+    QTest::newRow("rgb48") << QImage::Format_RGBX64 << "image.png";
+    QTest::newRow("indexed") << QImage::Format_Indexed8 << "image.png";
+    QTest::newRow("bilevel") << QImage::Format_Mono << "image.png";
+    QTest::newRow("argb32") << QImage::Format_ARGB32 << "image.png";
+    QTest::newRow("gray16") << QImage::Format_Grayscale16 << "image.png";
+    QTest::newRow("jpeg") << QImage::Format_RGB32 << "image.jpg";
+    QTest::newRow("bmp") << QImage::Format_RGB32 << "image.bmp";
+}
+
+void GraphicsSceneFileLoaderTests::largeImagesDoNotDependOnTheQtAllocationLimit()
+{
+    QFETCH(QImage::Format, format);
+    QFETCH(QString, name);
+    QTemporaryDir directory;
+    const auto path = directory.filePath(name);
+    QImage source(4096, 2100, QImage::Format_RGB32);
+    source.fill(QColor(200, 100, 50));
+    source.setPixelColor(4095, 2099, QColor(10, 20, 30));
+    QVERIFY(source.convertToFormat(format).save(path));
+    // 1 MiB is below the decoded size of every row, as 256 MiB is for a large image.
+    const int previous = QImageReader::allocationLimit();
+    const auto restore = qScopeGuard([previous] { QImageReader::setAllocationLimit(previous); });
+    QImageReader::setAllocationLimit(0);
+    const QImage expected = GraphicsInputFileLoader::loadImage(path);
+    QVERIFY(!expected.isNull());
+    QImageReader::setAllocationLimit(1);
+    const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(GraphicsInputFileLoader::loadImage(path), expected);
+    QCOMPARE(QImageReader::allocationLimit(), 1);
+}
+
+void GraphicsSceneFileLoaderTests::throwingDecodeKeepsTheSceneAndRunsTheWaitingOpen()
+{
+    GraphicsViewerFileService service = *configuredGraphicsViewerFileService();
+    service.supportsInput = [](const QString&) { return true; };
+    service.load = [](const QString& path, GraphicsFrameContext&) -> GraphicsSceneFileLoadResult
+    {
+        if (path == "memory") throw std::bad_alloc();
+        if (path == "error") throw std::runtime_error("broken");
+        if (path == "other") throw 1;
+        return {};
+    };
+    int begun = 0, ended = 0, submitted = 0;
+    QWidget parent;
+    GraphicsViewerFileOperations::Callbacks callbacks;
+    callbacks.beginLoading = [&] { ++begun; };
+    callbacks.endLoading = [&] { ++ended; };
+    callbacks.submitScene = [&](GraphicsSceneFileLoadResult&&, bool) { ++submitted; return false; };
+    GraphicsViewerFileOperations operations(&service, GraphicsFrameContext::local(), callbacks, parent);
+    const std::array<std::pair<const char*, const char*>, 3> cases{{
+        {"memory", "Not enough memory"}, {"error", "broken"}, {"other", "could not be opened"}}};
+    for (const auto& [path, message] : cases)
+    {
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(message));
+        operations.open(path, false);
+        QTRY_VERIFY(!operations.isDecoding());
+        QCOMPARE(begun, ended);
+        QCOMPARE(submitted, 0);
+    }
+    // The newer Open waits for the failing one, and still runs.
+    QTest::ignoreMessage(QtInfoMsg, QRegularExpression("discarded an Open"));
+    operations.open("memory", false);
+    operations.open("good", false);
+    QTRY_COMPARE(submitted, 1);
+    QVERIFY(!operations.isDecoding());
+    QCOMPARE(begun, ended);
 }
 
 void GraphicsSceneFileLoaderTests::projectsUnorganizedGeometryWithExplicitOptions()
@@ -2677,6 +2801,109 @@ void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescript
 void GraphicsSceneFileLoaderTests::rejectsPg3dExtension()
 {
     QVERIFY(!GraphicsSceneFileLoader::supportsFile(QStringLiteral("legacy.pg3d")));
+}
+
+// Float32 steps are 7.6 nm at 100 mm, so only double coordinates keep these grids.
+void GraphicsSceneFileLoaderTests::rangeExportsKeepNanometresFarFromTheOrigin()
+{
+    RangeFrame range;
+    range.width = 3;
+    range.height = 2;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.xScale = range.yScale = range.zScale = 1.e-6;
+    range.xOffset = 100.0;
+    range.yOffset = -200.0;
+    range.zOffset = 50.0;
+    range.zValues = makeSpan<float>({0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 5.0F});
+    // The gap checks that each point keeps its own sample.
+    range.validMask = makeSpan<std::uint8_t>({1U, 1U, 1U, 0U, 1U, 1U});
+    const std::array<int, 5> samples{0, 1, 2, 4, 5};
+    const auto checkPoint = [&](const std::size_t point, const std::array<double, 3>& actual) {
+        const int sample = samples[point];
+        const std::array<double, 3> expected{100.0 + 1.e-6 * (sample % 3), -200.0 + 1.e-6 * (sample / 3), 50.0 + 1.e-6 * sample};
+        for (std::size_t axis = 0; axis < 3U; ++axis)
+            QVERIFY2(std::abs(actual[axis] - expected[axis]) < 1.e-12,
+                     qPrintable(QStringLiteral("point %1 axis %2 off by %3 mm").arg(point).arg(axis).arg(actual[axis] - expected[axis])));
+    };
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", range, "Range");
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    for (const auto mode : {GraphicsDisplayMode::PointCloud3D, GraphicsDisplayMode::Surface3D})
+    {
+        const auto ply = GraphicsSceneFileIO::savePly(frame, directory.filePath(QStringLiteral("far.ply")), mode);
+        QVERIFY2(ply.success, qPrintable(ply.error));
+        QFile file(ply.filePath);
+        QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QList<QByteArray> lines = file.readAll().split('\n');
+        QVERIFY(lines.contains("property double x"));
+        const auto first = lines.indexOf("end_header") + 1;
+        QVERIFY(first > 0 && lines.size() >= first + 5);
+        for (std::size_t point = 0; point < samples.size(); ++point)
+        {
+            const auto words = lines[first + static_cast<qsizetype>(point)].split(' ');
+            QCOMPARE(words.size(), 3);
+            checkPoint(point, {words[0].toDouble(), words[1].toDouble(), words[2].toDouble()});
+        }
+        const auto vtp = GraphicsSceneFileIO::saveVtp(frame, directory.filePath(QStringLiteral("far.vtp")), mode);
+        QVERIFY2(vtp.success, qPrintable(vtp.error));
+        auto reader = vtkSmartPointer<vtkXMLPolyDataReader>::New();
+        reader->SetFileName(QFile::encodeName(vtp.filePath).constData());
+        reader->Update();
+        QCOMPARE(reader->GetOutput()->GetNumberOfPoints(), vtkIdType(samples.size()));
+        for (std::size_t point = 0; point < samples.size(); ++point)
+        {
+            std::array<double, 3> position{};
+            reader->GetOutput()->GetPoint(static_cast<vtkIdType>(point), position.data());
+            checkPoint(point, position);
+        }
+    }
+
+    const auto vts = GraphicsSceneFileIO::saveVts(frame, directory.filePath(QStringLiteral("far.vts")));
+    QVERIFY2(vts.success, qPrintable(vts.error));
+    auto grid = vtkSmartPointer<vtkXMLStructuredGridReader>::New();
+    grid->SetFileName(QFile::encodeName(vts.filePath).constData());
+    grid->Update();
+    for (std::size_t point = 0; point < samples.size(); ++point)
+    {
+        std::array<double, 3> position{};
+        grid->GetOutput()->GetPoint(samples[point], position.data());
+        checkPoint(point, position);
+    }
+
+    // The origin 100.000001 mm is not a Float32 value either.
+    range.xOffset = 100.000001;
+    range.validMask = {};
+    GraphicsFrameBuilder shifted;
+    shifted.addRange("range", range, "Range");
+    const auto vti = GraphicsSceneFileIO::saveVti(std::move(shifted).publish().value(), directory.filePath(QStringLiteral("far.vti")));
+    QVERIFY2(vti.success, qPrintable(vti.error));
+    auto image = vtkSmartPointer<vtkXMLImageDataReader>::New();
+    image->SetFileName(QFile::encodeName(vti.filePath).constData());
+    image->Update();
+    QVERIFY(std::abs(image->GetOutput()->GetOrigin()[0] - 100.000001) < 1.e-12);
+}
+
+void GraphicsSceneFileLoaderTests::meshSavedAsPointsKeepsItsUnit()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    for (const auto unit : {GraphicsLengthUnit::Micrometer, GraphicsLengthUnit::Nanometer, GraphicsLengthUnit::Unspecified})
+    {
+        auto mesh = makeSurface();
+        mesh.coordinateUnit = unit;
+        GraphicsFrameBuilder builder;
+        builder.addSurface("surface", std::move(mesh), "Surface");
+        const auto saved = GraphicsSceneFileIO::saveVtp(std::move(builder).publish().value(),
+            directory.filePath(QStringLiteral("mesh.vtp")), GraphicsDisplayMode::PointCloud3D);
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY(loaded.succeeded() && loaded.frame.hasPointCloud());
+        QCOMPARE(loaded.frame.pointClouds().front().payload.coordinateUnit, unit);
+    }
 }
 
 void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
