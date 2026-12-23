@@ -836,7 +836,7 @@ private slots:
             &range, field, GraphicsLengthDisplayUnit::Automatic, QPoint(1, 1));
         if (!valid) QCOMPARE(label, QString::fromUtf8("—"));
         else if (field == RangeFrameChannel::Range)
-            QCOMPARE(label, QString::number(12345.0, 'g', 4) + QString::fromUtf8("\nµm"));
+            QCOMPARE(label, QStringLiteral("12345\nµm"));
         else QCOMPARE(label, QStringLiteral("1.235e+04"));
 
         ImageViewBackend backend;
@@ -1550,6 +1550,34 @@ private slots:
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel,
             GraphicsLengthDisplayUnit::Micrometer, pixel).endsWith(QString::fromUtf8("Range 10000 µm")));
+    }
+
+    void rangeHoverAndPixelLabelsKeepNanometrePitchAtOffset()
+    {
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = 2;
+        range.height = 1;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xOffset = 1000.0;
+        range.xScale = 1.0e-6;
+        range.yOffset = 2000.0;
+        range.yScale = 1.0e-6;
+        range.zOffset = 1000.0;
+        range.zScale = 1.0e-6;
+        range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+        const QPoint pixel(1, 0);
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(
+                     &range, RangeFrameChannel::Range,
+                     GraphicsLengthDisplayUnit::Millimeter, pixel),
+                 QStringLiteral("1000.000001\nmm"));
+        const QString hover = ImageHoverSampler::rangeHoverText(
+            &range, RangeFrameChannel::Range,
+            GraphicsLengthDisplayUnit::Millimeter, pixel);
+        QVERIFY2(hover.contains(QStringLiteral("X1000.000001 mm")), qPrintable(hover));
+        QVERIFY2(hover.contains(QStringLiteral("Y2000 mm")), qPrintable(hover));
+        QVERIFY2(hover.contains(QStringLiteral("Range 1000.000001 mm")), qPrintable(hover));
     }
 
     void pixelOverlayUsesZoomAndOnlyVisibleCurrentSourceCells()

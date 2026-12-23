@@ -143,6 +143,8 @@ public:
 
     /** Remembers the epochs a published result was measured under until a view presents it. */
     void recordResult(const AnalysisResult& result);
+    /** Drops one removed result's stored epochs so retired work does not accumulate. */
+    void forgetResult(const QUuid& resultId);
     /** Binds one plot to the ready result it shows; a plot that is already bound keeps its Live state. */
     void bindPlot(PlotViewWidget& plot, const AnalysisResult& result);
     /** Adds one binding per Measure row of a ready result, starting at `firstRow`. */
@@ -190,17 +192,26 @@ public:
     void appendJson(QJsonArray& target, const QSet<QString>* pages = nullptr) const;
 
 private:
+    friend class AnalysisPanelManagerTests;
+    friend class GraphicsEngineFrameRoutingTests;
     struct Epochs
     {
         std::uint64_t source = 0;
         std::uint64_t region = 0;
         std::uint64_t registration = 0;
     };
+    struct RecordedEpochs
+    {
+        QString sourceId;
+        AnalysisRegionKey regionKey;
+        Epochs epochs;
+    };
 
     [[nodiscard]] Epochs currentEpochs(const QString& sourceId, const AnalysisRegionKey& regionKey) const;
     /** Takes the epochs recorded for a result; an unrecorded result gets the current ones. */
     [[nodiscard]] Epochs takeResultEpochs(const AnalysisResult& result, const QString& sourceId);
     static void setEpochs(LiveAnalysisBinding& binding, const Epochs& epochs);
+    void pruneEpochs();
     void showState(const LiveAnalysisBinding& binding, bool live, bool available);
     void record(Diagnostic event, quint64 wallUs = 0) const;
     [[nodiscard]] QJsonObject toJson(const LiveAnalysisBinding& binding) const;
@@ -210,6 +221,6 @@ private:
     QVector<LiveAnalysisBinding> m_bindings;
     QHash<QString, std::uint64_t> m_sourceEpochs;
     QHash<AnalysisRegionKey, std::uint64_t> m_regionEpochs;
-    QHash<QUuid, Epochs> m_resultEpochs;
+    QHash<QUuid, RecordedEpochs> m_resultEpochs;
     std::uint64_t m_registrationEpoch = 0;
 };

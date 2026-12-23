@@ -70,10 +70,31 @@ struct HostShared
     {
     }
 
-    [[nodiscard]] std::shared_ptr<const SessionList> roster() const noexcept
+    /**
+     * The sessions at one moment. It keeps the list alive while a loop walks it: a handshake on another
+     * thread replaces the published list, and a loop over the pointed-to list of a temporary shared_ptr
+     * would then read freed memory. For that reason the pointer itself is not handed out.
+     */
+    class Roster
+    {
+    public:
+        explicit Roster(std::shared_ptr<const SessionList> sessions) noexcept
+            : m_sessions(std::move(sessions))
+        {
+        }
+        [[nodiscard]] SessionList::const_iterator begin() const noexcept { return m_sessions->begin(); }
+        [[nodiscard]] SessionList::const_iterator end() const noexcept { return m_sessions->end(); }
+        [[nodiscard]] std::size_t size() const noexcept { return m_sessions->size(); }
+        [[nodiscard]] SessionList copy() const { return *m_sessions; }
+
+    private:
+        std::shared_ptr<const SessionList> m_sessions;
+    };
+
+    [[nodiscard]] Roster roster() const noexcept
     {
         FRAMEPLANE_TEST_PROBE(Roster);
-        return std::atomic_load_explicit(&m_roster, std::memory_order_acquire);
+        return Roster(std::atomic_load_explicit(&m_roster, std::memory_order_acquire));
     }
 
     /** Tells every peer that had the freed backing installed to drop its mapping. Runs on any thread, lock-free of the broker. */
@@ -3354,7 +3375,7 @@ struct GraphicsFramePlaneHostSession::Impl
         const char* const framesTailData,
         const std::size_t framesTailBytes) const
     {
-        for (const auto& other : *shared->roster()) {
+        for (const auto& other : shared->roster()) {
             Impl& reader = *other->m_impl;
             // Broadcast is for plain remote consumers only. A session that also holds Write capability receives frames
             // solely through targeted offers, never unsolicited, so it can never be handed its own or another peer's output.
@@ -4140,8 +4161,7 @@ void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcep
     GraphicsFramePlaneTestProbe::waitFreedObserverGate(freed.peerId);
 #endif
     if (stopping.load(std::memory_order_acquire) || freed.peerId == 0U || freed.epoch == 0U) return;
-    const auto live = roster();
-    for (const auto& session : *live) {
+    for (const auto& session : roster()) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
             impl.enqueueRetire(freed.allocationId);
@@ -4158,8 +4178,7 @@ void HostShared::onCapacityAvailable() const noexcept
 {
     if (stopping.load(std::memory_order_acquire)) return;
     capacityRevision.fetch_add(1, std::memory_order_release);
-    const auto live = roster();
-    for (const auto& session : *live) {
+    for (const auto& session : roster()) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
             && (impl.hasRetryEligible.load(std::memory_order_acquire) || impl.hasAnyStarved.load(std::memory_order_acquire)
@@ -4196,7 +4215,7 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
     }
     if (event.reclaimNeeded && !settled) {
         pressureActive.store(true, std::memory_order_release);
-        for (const auto& session : *roster()) {
+        for (const auto& session : roster()) {
             auto& impl = *session->m_impl;
             if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
                 if (callbacks.onResourceObservation) impl.budgetObservationPending.store(true, std::memory_order_release);
@@ -4214,7 +4233,7 @@ void HostShared::onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent&
     } else if (settled || event.capacityAvailable || event.state == graphics_backend_detail::BudgetAdmissionState::Admissible) {
         pressureActive.store(false, std::memory_order_release);
         capacityRevision.fetch_add(1, std::memory_order_release);
-        for (const auto& session : *roster()) {
+        for (const auto& session : roster()) {
             auto& impl = *session->m_impl;
             if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
                 if (callbacks.onResourceObservation) impl.budgetObservationPending.store(true, std::memory_order_release);
@@ -4243,7 +4262,7 @@ bool HostShared::refreshPressureActive() noexcept
     if (budgetRevision != revision || !pressureActive.exchange(false, std::memory_order_acq_rel))
         return pressureActive.load(std::memory_order_acquire);
     capacityRevision.fetch_add(1, std::memory_order_release);
-    for (const auto& session : *roster()) {
+    for (const auto& session : roster()) {
         auto& impl = *session->m_impl;
         if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
             if (callbacks.onResourceObservation) impl.budgetObservationPending.store(true, std::memory_order_release);
@@ -4265,7 +4284,7 @@ void HostShared::onReclaimNeeded(const GraphicsReclaimRequest& request) const no
     if (stopping.load(std::memory_order_acquire) || request.peerId == 0U || request.epoch == 0U) return;
     const auto live = roster();
     bool requesterStarved = false;
-    for (const auto& session : *live) {
+    for (const auto& session : live) {
         const GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.peerId == request.peerId && impl.epoch == request.epoch) {
             requesterStarved = impl.hasAnyStarved.load(std::memory_order_acquire);
@@ -4274,7 +4293,7 @@ void HostShared::onReclaimNeeded(const GraphicsReclaimRequest& request) const no
     }
     if (!requesterStarved) return;
 
-    for (const auto& session : *live) {
+    for (const auto& session : live) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
         if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
             && !(impl.peerId == request.peerId && impl.epoch == request.epoch)
@@ -4362,7 +4381,7 @@ GraphicsFramePlaneHost::~GraphicsFramePlaneHost()
 
 std::size_t GraphicsFramePlaneHost::sessionCount() const
 {
-    return m_shared->roster()->size();
+    return m_shared->roster().size();
 }
 
 void GraphicsFramePlaneHost::shutdown() noexcept
@@ -4577,7 +4596,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
         std::vector<std::shared_ptr<GraphicsFramePlaneHostSession>> finishedSessions;
         {
             std::lock_guard<std::mutex> lock(m_shared->mutex);
-            auto sessions = std::make_shared<HostShared::SessionList>(*m_shared->roster());
+            auto sessions = std::make_shared<HostShared::SessionList>(m_shared->roster().copy());
             for (auto it = sessions->begin(); it != sessions->end();) {
                 if ((*it)->m_impl->finished.load(std::memory_order_acquire)) {
                     finishedSessions.push_back(std::move(*it));
@@ -4698,7 +4717,7 @@ GraphicsPeerAcceptResult GraphicsFramePlaneHost::handshake(
             return GraphicsPeerAcceptResult{nullptr, GraphicsPeerRejectReason::ChannelError,
                 GE_PLANE_TEXT("Host is shutting down.")};
         }
-        auto sessions = std::make_shared<HostShared::SessionList>(*m_shared->roster());
+        auto sessions = std::make_shared<HostShared::SessionList>(m_shared->roster().copy());
         sessions->push_back(session);
         std::shared_ptr<const HostShared::SessionList> published = std::move(sessions);
         std::atomic_store_explicit(&m_shared->m_roster, std::move(published), std::memory_order_release);

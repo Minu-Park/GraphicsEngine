@@ -184,6 +184,12 @@ public:
     }
 
     void pushFreedBlock(ManagedArenaBlock* block) noexcept;
+    /**
+     * @brief Reports held Freed events to their observers and destroys the blocks.
+     * @details Used when an operation cannot return this batch to its caller, for
+     *          example when backing creation fails after evicting idle blocks.
+     */
+    void notifyAndDestroyFreedBlocks() noexcept;
     void clear() noexcept;
 
     template <typename Fn>

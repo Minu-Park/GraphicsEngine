@@ -4,6 +4,7 @@
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
+#include "RangeCalibrationValidation.h"
 
 #include <QDataStream>
 #include <QBuffer>
@@ -423,6 +424,10 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
     {
         return false;
     }
+    if (!GraphicsRangeCalibration::isValid(frame))
+    {
+        return false;
+    }
     std::size_t expected = 0;
     if (!rangeSampleCount(frame.width, frame.height, expected))
     {
@@ -518,7 +523,8 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameBuilder& bui
     frame.height = height;
     frame.lengthUnit = static_cast<GraphicsLengthUnit>(lengthUnit);
     frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinateMode);
-    return frame.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
+    return frame.isValid() && GraphicsRangeCalibration::isValid(frame)
+        ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
 }
 
 bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
@@ -1171,6 +1177,11 @@ GraphicsSceneFileLoadResult readSceneImpl(
                                 QStringLiteral("The GraphicsFrame source record length does not match its content."));
         }
         scene.sources.push_back({descriptor, std::make_shared<const GraphicsFrame>(std::move(record.frame))});
+    }
+    if (loadedFromFile && device.pos() != device.size())
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The GraphicsFrame file has data after its declared sources."));
     }
     return scene;
 }

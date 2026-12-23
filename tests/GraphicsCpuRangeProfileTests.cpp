@@ -100,6 +100,32 @@ void missingPhysicalAndIndependentMasks()
         && std::isnan(confidence->values[4]) && confidence->statistics.count == 4);
 }
 
+void largeOffsetTinyPitchKeepsDistanceAndValues()
+{
+    GraphicsFrameBuilder builder;
+    RangeFrame frame;
+    frame.width = 2;
+    frame.height = 1;
+    frame.lengthUnit = mm;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    frame.xOffset = 1000.0;
+    frame.xScale = 1.0e-6;
+    frame.yOffset = 2000.0;
+    frame.yScale = 1.0e-6;
+    frame.zOffset = 1000.0;
+    frame.zScale = 1.0e-6;
+    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    const auto profile = profileRangeLine(frame, RangeFrameChannel::Range, mm, {0, 0, 1, 0});
+    assert(profile && profile->distanceUnit == mm && profile->endpoints);
+    assert(profile->distance.size() == 2);
+    assert(std::abs(profile->distance[0]) < 1e-15);
+    assert(std::abs(profile->distance[1] - 1.0e-6) < 1e-12);
+    assert(std::abs(profile->values[0] - 1000.0) < 1e-12);
+    assert(std::abs(profile->values[1] - 1000.000001) < 1e-12);
+    assert(std::abs((profile->endpoints->x2 - profile->endpoints->x1) - 1.0e-6) < 1e-12);
+    assert(std::abs(profile->endpoints->x1 - 1000.0) < 1e-12);
+}
+
 void centerFallbackKeepsRequestedClampedEndpoints()
 {
     auto frame = diagonal();
@@ -140,6 +166,7 @@ void centerFallbackKeepsRequestedClampedEndpoints()
 int main()
 {
     roundedCalibratedPath();
+    largeOffsetTinyPitchKeepsDistanceAndValues();
     missingPhysicalAndIndependentMasks();
     centerFallbackKeepsRequestedClampedEndpoints();
 }

@@ -52,10 +52,10 @@ submitted scalar-image and derived-range reads, live detach/attach, clip-depth
 refits, large range offsets, direct geometry picking and the color/display
 settings. It requires a real exposed window and never treats a skipped or
 unexposed case as a pass: a missing native API or failed exposure fails the run.
-On Linux the lane uses Mesa lavapipe (`mesa-vulkan-drivers`)
-under Xvfb; on Windows it uses the pinned Qt 6.12 MSVC kit on explicitly selected
-D3D11 WARP (`QSG_RHI_PREFER_SOFTWARE_RENDERER=1`). Those hosted runs establish
-software-rasterizer API behavior, not hardware qualification.
+The hosted Windows lane uses the pinned Qt 6.12 MSVC kit on explicitly selected
+D3D11 WARP (`QSG_RHI_PREFER_SOFTWARE_RENDERER=1`). It establishes
+software-rasterizer API behavior, not hardware qualification. No hosted lane runs
+the probe on Linux.
 
 `GraphicsRhiDrawCoreTests` exercises the same production `RhiDrawCore` without a
 widget or exposed window. It creates an offscreen QRhi device (Metal on macOS,
@@ -69,10 +69,12 @@ projection, graphics reset, upload replacement/cancellation, worker packing,
 surface appearance and the unit readout. Set
 `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1` (or the existing
 `GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1`) to turn a missing device into a failure
-instead of a skip; the Linux and Windows lanes set it. `QT_QPA_PLATFORM=offscreen`
-is only the Qt platform; QRhi still uses the real graphics API. Edges and
+instead of a skip; the Windows lane sets it. `QT_QPA_PLATFORM=offscreen`
+is only the Qt platform; QRhi still uses the real graphics API. On Linux that
+platform cannot create a Vulkan instance, so the test switches to `xcb` when
+`DISPLAY` is set, for example under `xvfb-run`; it opens no window. Edges and
 wireframe require `QRhi::NonFillPolygonMode`; `surfaceAppearance` fails instead
-of skipping when that feature is unavailable, and both lanes require its passing
+of skipping when that feature is unavailable, and the hosted lane requires its passing
 witness.
 
 The Workbench surface pixel probe exercises the product `RhiViewerWidget` in an
@@ -100,10 +102,8 @@ Failure behavior is deliberate and never a silent pass:
   `GraphicsRhiDrawCoreTests` fails instead of skipping.
 - Missing native QPA, failed window exposure, wrong backend or failed pixel
   readback: the native probe and Workbench surface probe fail.
-- Hosted Linux uses pinned Qt 6.12 with `libvtk9-dev`/`libvtk9.5` (without
-  `-qt` packages) and Mesa lavapipe; hosted Windows uses pinned Qt 6.12 archives
-  and the locked VTK/TIFF codec prefix without its older Qt winning at runtime.
-  The lane scripts verify archive hashes, the required test roster, the exact
+- Hosted Windows uses pinned Qt 6.12 archives and the locked VTK/TIFF codec
+  prefix without its older Qt winning at runtime. The lane script verifies archive hashes, the required test roster, the exact
   materialized candidate tree and the selected adapter log.
 
 For widget-scale evidence, run the focused routing/ROI slots in separate

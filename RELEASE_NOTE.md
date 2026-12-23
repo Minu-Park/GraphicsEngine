@@ -5,6 +5,10 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- Range analysis, line profiles, projections, hover and pixel readouts now calculate sample values, physical coordinates and unit conversion in double precision, so a 1 nm pitch stays readable and measurable far from the origin. VTI and VTS files store the `Z` array as Float64. A rectangle ROI reads only its own bounding box, with the same results.
+- A histogram of a signed 32-bit mono image that declares fewer source bits now covers the declared range instead of the full 32-bit range. The Measure table shows integer statistics without rounding.
+- Plots stay readable at a 1 nm step. A narrow Y range far from zero is no longer widened to 1, its ticks have distinct labels, and the two X axis ends stay distinct. Inspect, comparison and mean values of a length show 1 nm. The Manual Y and Histogram bin width fields offer enough decimals. Changing the length unit during Live keeps the zoom and the manual Y range.
+- A frame submitted from a frame callback on the GUI thread stays visible. An older queued frame of the same source reports `Superseded` instead of replacing it. A long session that adds and removes pages and results no longer keeps their bookkeeping, and destroying the Viewer from a callback during a hidden reset or a viewport-only change is safe. A freed shared backing is reported also when the allocation that evicted it fails.
 - Ctrl+left-drag in the 3D Viewer spins the view around the view axis. The content follows the pointer, also in a mirrored view.
 - The 3D Viewer now shows the right colors for a narrow Rainbow range far from zero, such as 1000.00001 to 1001.00001. It could show the color of a neighboring value.
 - The Viewer now draws 3D views with the RHI renderer only (Metal, Direct3D 11 or Vulkan) and needs Qt 6.12. The notes below on the 3D Viewer describe this renderer. The VTK/OpenGL 3D renderer, its build options and startup selector, and `PointCloudRenderOptions::recenterCoordinates` are removed together with `GraphicsViewer::requiresOpenGLWidgetComposition()`, `installDefaultSurfaceFormat()` and `configureDefaultSurfaceFormat()`; VTK remains only for the optional file I/O add-on (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`), and the diagnostics key `vtkRenderCpuWall` is now `renderCpuWall`.
@@ -15,9 +19,12 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 - `GraphicsImagePixelFormatInfo` no longer has `directQImageView`, which described Qt display.
 - Every image, Range, point cloud and surface can carry capture information: capture time, kind of content, sensor region, pose, camera identity and calibration, and capture conditions such as the exposure time (`GraphicsCaptureInfo`). A frame can carry attributes of its own. GFD files and process transfers keep all of it.
 - A test now fails when the memory layout or virtual function order of an installed frame type changes.
+- A frame plane host no longer reads a freed session list when a producer or reader connects while another session delivers a frame or a memory budget change is handled. This could crash the host.
 - When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing. A backing that the disconnected process may still write to is neither reused nor freed until that process is known to have exited.
 - A producer class that is lowered more than once now returns all of its excess memory, also when a credit was published between the changes. A grant refused while a class was being deactivated no longer keeps its backing pinned.
 - A synchronous IPC receive now refuses a payload above 16 MiB, as the sender and the duplex receiver already did.
+- Damaged and malformed files are refused with a message instead of crashing the application or using very much memory.
+- PLY now also loads binary big-endian files, double-precision coordinates, normals and scalar fields, and keeps the coordinate unit that GraphicsEngine writes.
 - Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
 - Saving a mesh as points in a VTP file keeps its coordinate unit. Previously a mesh in micrometres or nanometres was written as millimetres.
 - Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.

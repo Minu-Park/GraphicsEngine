@@ -810,6 +810,32 @@ private slots:
         QCOMPARE(table->item(1, 6)->text(), QStringLiteral("6"));
     }
 
+    void statisticsTableFormatsWideIntegersWithoutRounding()
+    {
+        StatisticsTableWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Measure;
+        data.statisticsUnit = GraphicsLengthUnit::Unspecified;
+        AnalysisStatistics stats;
+        stats.name = QStringLiteral("Gray");
+        stats.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
+                       MeasurementSampleKind::Pixel, 32};
+        stats.count = 1;
+        stats.total = 1;
+        stats.minimum = 4294967295.0;
+        stats.maximum = 4294967295.0;
+        stats.mean = 4294967295.0;
+        stats.stddev = 0.0;
+        data.statistics.push_back(stats);
+        widget.setEntries({data});
+        auto* const table = widget.findChild<QTableWidget*>(
+            QStringLiteral("AnalysisStatisticsTable"));
+        QVERIFY(table != nullptr);
+        QCOMPARE(table->item(0, 4)->text(), QStringLiteral("4294967295"));
+        QCOMPARE(table->item(0, 5)->text(), QStringLiteral("4294967295"));
+        QCOMPARE(table->item(0, 6)->text(), QStringLiteral("4294967295"));
+    }
+
     void standardDeviationColumnFillsRemainingWidth()
     {
         StatisticsTableWidget widget;
@@ -1427,6 +1453,36 @@ private slots:
         PlotViewWidget plot;
         fixture.bindings.bindPlot(plot, waiting);
         QVERIFY(!fixture.bindings.isAvailable(fixture.bindings.front()));
+    }
+
+    void liveEpochAndResultMapsPruneRetiredKeys()
+    {
+        LiveBindingFixture fixture;
+        for (int index = 0; index < 100; ++index)
+            fixture.bindings.invalidateSource(QStringLiteral("retired-%1").arg(index));
+        QVERIFY(fixture.bindings.m_sourceEpochs.isEmpty());
+        for (int index = 0; index < 100; ++index)
+        {
+            AnalysisRegion region = fixture.region();
+            region.id = static_cast<std::uint64_t>(index + 10);
+            fixture.bindings.removeRegion(region.key());
+        }
+        QVERIFY(fixture.bindings.m_regionEpochs.isEmpty());
+
+        const AnalysisResult measured = fixture.result(AnalysisMode::Histogram);
+        fixture.bindings.recordResult(measured);
+        QCOMPARE(fixture.bindings.m_resultEpochs.size(), qsizetype(1));
+        fixture.bindings.forgetResult(measured.resultId);
+        QVERIFY(fixture.bindings.m_resultEpochs.isEmpty());
+
+        PlotViewWidget plot;
+        fixture.bindings.bindPlot(plot, fixture.result(AnalysisMode::Histogram));
+        fixture.bindings.invalidateSource(QStringLiteral("page"));
+        QCOMPARE(fixture.bindings.m_sourceEpochs.size(), qsizetype(1));
+        fixture.bindings.clear();
+        QVERIFY(fixture.bindings.m_sourceEpochs.isEmpty());
+        QVERIFY(fixture.bindings.m_regionEpochs.isEmpty());
+        QVERIFY(fixture.bindings.m_resultEpochs.isEmpty());
     }
 
     void liveBindingFollowsItsRegion()

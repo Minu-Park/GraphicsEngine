@@ -800,10 +800,18 @@ struct ImageAnalysisSource
         }
 
         const auto format = std::get<GraphicsImage>(payload).pixelFormat;
-        if (format == GraphicsImagePixelFormat::Mono32Float) return {0.0,1.0};
-        if (format == GraphicsImagePixelFormat::Mono32Signed) return {-2147483648.0,2147483647.0};
         const NativeImageFormatInfo info = nativeImageFormatInfo(format);
         const int bits = nativeSampleBits(std::get<GraphicsImage>(payload), info);
+        if (format == GraphicsImagePixelFormat::Mono32Float) return {0.0,1.0};
+        if (format == GraphicsImagePixelFormat::Mono32Signed)
+        {
+            if (bits > 0 && bits < 32)
+            {
+                const double half = std::ldexp(1.0, bits - 1);
+                return {-half, half - 1.0};
+            }
+            return {-2147483648.0, 2147483647.0};
+        }
         return {0.0, bits > 0 ? std::ldexp(1.0, bits) - 1.0 : 0.0};
     }
 };

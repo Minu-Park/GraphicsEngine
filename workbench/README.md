@@ -55,8 +55,7 @@ offscreen platform is not a substitute for an RHI framebuffer check.
 ## Native RHI verification modes
 
 The former standalone RHI workbench is merged into `GeWorkbench`. It requires a
-real native desktop session (Metal on macOS, D3D11 on Windows, Vulkan on Linux;
-Mesa lavapipe is used in the hosted Linux lane). Each mode runs one bounded
+real native desktop session (Metal on macOS, D3D11 on Windows, Vulkan on Linux). Each mode runs one bounded
 event loop and exits with its own nonzero failure code:
 
 ```sh

@@ -242,6 +242,8 @@ public:
 
     /** Records one GUI application outcome in the shared statistics. */
     void recordApplied(bool presented);
+    /** Records one already-admitted frame superseded by a newer commit before it applied. */
+    void recordSuperseded(std::uint32_t slot = 0);
     /** Records a binding or route invalidated before GUI application. */
     void recordStaleDiscarded(std::uint32_t slot = 0);
     /** Records an in-flight (already dequeued) frame invalidated by clear/shutdown. */

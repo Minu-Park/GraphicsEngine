@@ -54,9 +54,9 @@ namespace ImageHoverSampler
  * @brief Returns the valid value of @p channel at @p pixel.
  * @return No value outside the frame or for a masked or non-finite sample.
  */
-[[nodiscard]] std::optional<float> rangeChannelValueAt(const RangeFrame* frame,
-                                                       RangeFrameChannel channel,
-                                                       const QPoint& pixel);
+[[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame* frame,
+                                                        RangeFrameChannel channel,
+                                                        const QPoint& pixel);
 
 /** @brief Returns the producer's field name for @p channel, or the channel's default name. */
 [[nodiscard]] QString rangeChannelName(const RangeFrame* frame, RangeFrameChannel channel);
