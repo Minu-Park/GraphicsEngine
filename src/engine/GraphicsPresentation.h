@@ -12,6 +12,7 @@
  */
 
 #include "GraphicsFrame.h"
+#include "GraphicsSourceDescriptor.h"
 
 #include <atomic>
 #include <cstdint>
@@ -19,14 +20,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-
-/** Stable identity and title for one independently updating presentation source. */
-struct GraphicsSourceDescriptor
-{
-    unsigned int index = 0;
-    std::string id;
-    std::string displayName;
-};
 
 /**
  * Shared generation state for one producer-to-view presentation route.

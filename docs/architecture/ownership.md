@@ -25,17 +25,20 @@ Viewer scene ownership is unchanged.
 
 ## Purpose
 
-GraphicsEngine owns visualization and analysis of the scene of accepted `GraphicsFrame` roots, one immutable root per registered source (the implicit source included). Display modes are views of the active source's root, not separate data. Analysis tools measure the root's components and fields. It does not discover devices, decode vendor SDK buffers, install a global theme, or own a consumer's session lifecycle.
+GraphicsEngine takes `GraphicsFrame` values, owns their memory, and shows, saves, measures or sends them when the consumer asks. [Definitions](engine-api.md#definitions) names the parts and [Layers](engine-api.md#layers) gives the target libraries; until the listed [changes](engine-api.md#what-changes) land, file and analysis code is still built into the Viewer library.
 
-The `GraphicsEngine` widget is the façade for presentation, file loading, settings, and analysis.
+- `GraphicsEngine` owns frame memory: admission, budget, reuse and release. It has no display role.
+- `GraphicsViewer` owns display: one accepted immutable root per registered source (the implicit source included), its presentation queue, settings, ROI editing and result panels. Display modes are views of the active source's root, not separate data. Analysis tools measure the root's components and fields.
+
+Neither discovers devices, decodes vendor SDK buffers, installs a global theme, or owns a consumer's session lifecycle.
 
 
 ```text
 producer-owned SDK buffer
     -> external decoder/adapter
-    -> owned neutral payload
-    -> GraphicsEngine presentation ingress
-    -> one GraphicsFrame state
+    -> GraphicsFrame
+    -> GraphicsEngine: admission and frame memory
+    -> GraphicsViewer: presentation ingress, one accepted root per source
        |-- ImageViewBackend / MultiSourceImageBackend
        |-- View3DBackend
        `-- AnalysisPanelManager

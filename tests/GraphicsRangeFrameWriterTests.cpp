@@ -199,8 +199,8 @@ void GraphicsRangeFrameWriterTests::writerSerializationGolden()
     QFile golden(path);
     QVERIFY(golden.open(QIODevice::ReadOnly));
     // The header stores the running GraphicsEngine version (three uint16 after the
-    // magic and marker). Compare the layout independently of that version.
-    constexpr int versionOffset = 7;
+    // magic). Compare the layout independently of that version.
+    constexpr int versionOffset = 5;
     constexpr int versionBytes = 6;
     QByteArray expected = golden.readAll();
     QVERIFY(expected.size() > versionOffset + versionBytes);

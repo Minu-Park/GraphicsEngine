@@ -88,6 +88,18 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
         const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
         auto group = resource.descriptor.groupId.empty() ? id : resource.descriptor.groupId;
         builder.addRange(id, std::move(range).value(), "Projected Range", group);
+        // The samples still come from the same capture, but no longer lie on the pixels of the camera.
+        GraphicsCaptureInfo& capture = builder.content().ranges.back().descriptor.capture;
+        capture = resource.descriptor.capture;
+        capture.content = GraphicsContentKind::Range;
+        capture.region = {};
+        capture.camera.calibration.reset();
+        if (options.plane != GeometryRangeBuilder::Plane::XY)
+        {
+            // The other planes store the axes in a different order, which the pose does not describe.
+            capture.pose.reset();
+            capture.poseReferenceId.clear();
+        }
         resource.descriptor.groupId = std::move(group);
         auto published = std::move(builder).publish();
         if (!published) return published.error();

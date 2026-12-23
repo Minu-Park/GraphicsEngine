@@ -108,19 +108,16 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsFrameContext.h
     src/engine/GraphicsFrameContentPool.h
     src/engine/GraphicsFrameBuilder.h
-    src/engine/GraphicsFrameImport.h
+    src/engine/GraphicsCaptureInfo.h
     src/engine/GraphicsImage.h
     src/engine/GraphicsImageWriter.h
     src/engine/GraphicsFrame.h
-    src/engine/GraphicsFrameAccounting.h
     src/engine/GraphicsFrameAdapter.h
-    src/engine/GraphicsPresentation.h
-    src/engine/GraphicsPresentationConfig.h
-    src/engine/detail/GraphicsWriteLayout.h
+    src/engine/GraphicsSourceDescriptor.h
+    src/engine/GraphicsWriteLayout.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/GraphicsRangeFrameWriter.h
     src/graphics/data/MeasurementField.h
-    src/graphics/data/GraphicsRainbowRange.h
 )
 
 find_package(Threads REQUIRED)
@@ -266,6 +263,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     set_target_properties(GraphicsEngineFrameWireTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_link_libraries(GraphicsEngineFrameWireTests PRIVATE GraphicsEngine::FrameWire)
     add_test(NAME GraphicsEngineFrameWireTests COMMAND GraphicsEngineFrameWireTests)
+    add_executable(GraphicsEngineCaptureInfoTests
+        tests/GraphicsCaptureInfoTests.cpp tests/GraphicsCaptureFixture.h)
+    set_target_properties(GraphicsEngineCaptureInfoTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineCaptureInfoTests PRIVATE GraphicsEngine::FrameWire)
+    add_test(NAME GraphicsEngineCaptureInfoTests COMMAND GraphicsEngineCaptureInfoTests)
     add_executable(GraphicsEngineFrameContractCompileTests
         tests/GraphicsFrameContractCompileTests.cpp
     )
@@ -284,7 +286,12 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineFrameBuilderContractTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameBuilderContractTests
         COMMAND GraphicsEngineFrameBuilderContractTests)
+    # Links only the installed frame types, so it also proves that those headers are complete.
+    add_executable(GraphicsEngineFrameLayoutTests tests/GraphicsFrameLayoutTests.cpp)
+    target_link_libraries(GraphicsEngineFrameLayoutTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
+    add_test(NAME GraphicsEngineFrameLayoutTests COMMAND GraphicsEngineFrameLayoutTests)
     set_target_properties(GraphicsEngineFrameContractCompileTests GraphicsEngineFrameBuilderContractTests
+        GraphicsEngineFrameLayoutTests
         PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 endif()
 
@@ -1184,7 +1191,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
             GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
             GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH}
-            GFD_V2_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-v2-scene.gfd")
+            GFD_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-scene.gfd")
         target_link_libraries(
             GraphicsEngineSceneFileLoaderTests
             PRIVATE

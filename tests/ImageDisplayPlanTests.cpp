@@ -282,7 +282,7 @@ private slots:
         QCOMPARE(full.isNull(), format == Format::Unknown || format == Format::Raw);
         const QRect tileRect = normalizedNativeTileRect(source, plan, QRect(3, 3, 7, 5));
         const auto& info = graphicsImagePixelFormatInfo(format);
-        QCOMPARE(tileRect.isValid(), info.componentBits != 0 && !info.directQImageView);
+        QCOMPARE(tileRect.isValid(), info.componentBits != 0 && plan.decoder != Decoder::SourceView);
         const ImageColorView redOnly{ColorLayerModel::RGB, 1U};
         const auto tile = convertNativeTile(source, plan, tileRect, tileRect.size(), {}, 1);
         const auto sampled = convertNativeTile(

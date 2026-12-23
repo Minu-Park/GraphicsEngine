@@ -1311,7 +1311,10 @@ private slots:
             if (frame >= 4) milliseconds.append(timer.nsecsElapsed() / 1000000.0);
             const auto& raster = backend.widget()->image();
             QVERIFY(!raster.isNull());
-            if (graphicsImagePixelFormatInfo(source.pixelFormat).directQImageView) {
+            if (source.pixelFormat == GraphicsImagePixelFormat::Mono8
+                || source.pixelFormat == GraphicsImagePixelFormat::Mono16
+                || source.pixelFormat == GraphicsImagePixelFormat::RGB24
+                || source.pixelFormat == GraphicsImagePixelFormat::BGR24) {
                 QVERIFY(!backend.nativeTileDisplayed());
                 QCOMPARE(raster.constBits(), source.data());
                 continue; // The raster aliases source storage and adds no tile allocation.

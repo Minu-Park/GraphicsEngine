@@ -141,6 +141,8 @@ install(FILES
     src/backend/GraphicsEngine.h
     "${CMAKE_CURRENT_BINARY_DIR}/backend/GraphicsEngineBackendExport.h"
     DESTINATION "include/GraphicsEngine/backend" ${_ge_engine_install})
+install(FILES src/engine/GraphicsFrameImport.h
+    DESTINATION "include/GraphicsEngine/engine" ${_ge_engine_install})
 install(TARGETS GraphicsEngineBackend EXPORT GraphicsEngineEngineTargets
     ARCHIVE DESTINATION lib ${_ge_engine_install}
     LIBRARY DESTINATION lib ${_ge_engine_install}

@@ -1,10 +1,13 @@
 #include "frameplane/GraphicsFrameWire.h"
 #include "engine/GraphicsFrameBuilder.h"
+#include "engine/detail/GraphicsCaptureFields.h"
 
 #include <array>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
+#include <type_traits>
 #include <utility>
 
 namespace GraphicsFrameWire {
@@ -167,133 +170,272 @@ bool validString(const std::string& s) { return s.size() <= GraphicsFrameWire::k
 std::size_t descriptorBytes(const MeasurementFieldDescriptor& d) { return stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.unitSymbol) + 8; }
 bool validDescriptor(const MeasurementFieldDescriptor& d) { return validString(d.id) && validString(d.displayName) && validString(d.unitSymbol) && static_cast<unsigned>(d.domain) <= 4 && static_cast<unsigned>(d.sampleKind) <= 3; }
 void writeDescriptor(GraphicsFrameWire::WireWriter& w, const MeasurementFieldDescriptor& d) { w.string(d.id); w.string(d.displayName); w.string(d.unitSymbol); w.u16(static_cast<std::uint16_t>(d.domain) + 1); w.u16(static_cast<std::uint16_t>(d.sampleKind) + 1); w.u32(d.bitsPerSample); }
-template<class F> void rangeSpans(const RangeFrame& p, F&& f) {
+/** Calls f(role, index, span) for every span of a payload in wire order, empty ones included. */
+template<class F> void visitSpans(const GraphicsImage& p, F&& f) { f(GraphicsFrameWire::SpanRole::Pixels, std::size_t{0}, p.pixels); }
+template<class F> void visitSpans(const RangeFrame& p, F&& f) {
     using R = GraphicsFrameWire::SpanRole;
-    f(R::Z, p.zValues); f(R::X, p.xValues); f(R::Y, p.yValues); f(R::RangeValidity, p.validMask); f(R::IntensityValidity, p.intensityValidMask); f(R::ConfidenceValidity, p.confidenceValidMask); f(R::Intensity, p.intensity); f(R::Confidence, p.confidence); f(R::RawRange, p.rangeRaw); f(R::RawIntensity, p.intensityRaw); f(R::RawConfidence, p.confidenceRaw); f(R::RGB, p.rgb);
+    const std::size_t i = 0;
+    f(R::Z, i, p.zValues); f(R::X, i, p.xValues); f(R::Y, i, p.yValues); f(R::RangeValidity, i, p.validMask); f(R::IntensityValidity, i, p.intensityValidMask); f(R::ConfidenceValidity, i, p.confidenceValidMask); f(R::Intensity, i, p.intensity); f(R::Confidence, i, p.confidence); f(R::RawRange, i, p.rangeRaw); f(R::RawIntensity, i, p.intensityRaw); f(R::RawConfidence, i, p.confidenceRaw); f(R::RGB, i, p.rgb);
 }
-template<class F> void geometrySpans(const PointCloudData& p, F&& f) {
-    using R = GraphicsFrameWire::SpanRole; f(R::XYZ, 0, p.xyz); f(R::RGB, 0, p.rgb);
+template<class F> void visitSpans(const PointCloudData& p, F&& f) {
+    using R = GraphicsFrameWire::SpanRole;
+    f(R::XYZ, std::size_t{0}, p.xyz); f(R::RGB, std::size_t{0}, p.rgb);
     for (std::size_t i = 0; i < p.scalarFields.size(); ++i) f(R::Field, i, p.scalarFields[i].values);
 }
-template<class F> void geometrySpans(const SurfaceMeshData& p, F&& f) {
-    using R = GraphicsFrameWire::SpanRole; f(R::XYZ, 0, p.xyz); f(R::Triangles, 0, p.triangles); f(R::SurfaceScalars, 0, p.scalars); f(R::RGB, 0, p.rgb);
+template<class F> void visitSpans(const SurfaceMeshData& p, F&& f) {
+    using R = GraphicsFrameWire::SpanRole;
+    f(R::XYZ, std::size_t{0}, p.xyz); f(R::Triangles, std::size_t{0}, p.triangles); f(R::SurfaceScalars, std::size_t{0}, p.scalars); f(R::RGB, std::size_t{0}, p.rgb);
     for (std::size_t i = 0; i < p.scalarFields.size(); ++i) f(R::Field, i, p.scalarFields[i].values);
 }
-std::size_t resourceCommonBytes(const GraphicsResourceDescriptor& d, bool view) { return 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (view ? 60 : 0); }
-bool validResourceStrings(const GraphicsResourceDescriptor& d) { return validString(d.id) && validString(d.displayName) && validString(d.groupId) && validString(d.registeredResourceId) && validString(d.sourceGridResourceId); }
 
+/** Counts the bytes that CaptureWriter writes; fails for a string or a list above its limit. */
+struct CaptureSizer {
+    std::size_t bytes = 0;
+
+    template<class T> bool value(const T&) { static_assert(std::is_arithmetic_v<T> || std::is_enum_v<T>); bytes += sizeof(T); return true; }
+    bool value(const std::string& text) { bytes += stringBytes(text); return validString(text); }
+    template<std::size_t N> bool value(const std::array<double, N>&) { bytes += N * sizeof(double); return true; }
+    template<class T, class F> bool optional(const std::optional<T>& field, F&& visit) { ++bytes; return !field || visit(*field); }
+    template<class F> bool list(const GraphicsAttributeList& attributes, F&& visit) {
+        bytes += sizeof(std::uint32_t);
+        for (const GraphicsAttribute& attribute : attributes) { if (!visit(attribute)) return false; }
+        return attributes.size() <= GraphicsAttributeList::kMaximumCount;
+    }
+};
+
+struct CaptureWriter {
+    GraphicsFrameWire::WireWriter& w;
+
+    bool value(const std::uint64_t field) { w.u64(field); return true; }
+    bool value(const std::int64_t field) { w.u64(static_cast<std::uint64_t>(field)); return true; }
+    bool value(const std::uint32_t field) { w.u32(field); return true; }
+    bool value(const double field) { w.f64(field); return true; }
+    bool value(const std::string& field) { return w.string(field) == GraphicsFrameWire::WireError::None; }
+    template<class E, std::enable_if_t<std::is_enum_v<E>, int> = 0> bool value(const E field) { static_assert(sizeof(E) == 1U); w.u8(static_cast<std::uint8_t>(field)); return true; }
+    template<std::size_t N> bool value(const std::array<double, N>& field) { for (const double v : field) w.f64(v); return true; }
+    template<class T, class F> bool optional(const std::optional<T>& field, F&& visit) { w.u8(field ? 1U : 0U); return !field || visit(*field); }
+    template<class F> bool list(const GraphicsAttributeList& attributes, F&& visit) {
+        w.u32(static_cast<std::uint32_t>(attributes.size()));
+        for (const GraphicsAttribute& attribute : attributes) { if (!visit(attribute)) return false; }
+        return true;
+    }
+};
+
+/** Bytes of the record header; the declared resource size includes them. */
+constexpr std::size_t kResourceHeaderBytes = 20U;
+constexpr std::size_t kInitialViewBytes = 60U;
+constexpr std::size_t kSpanRowBytes = 24U;
+
+/** Bytes that every resource kind starts with, or nothing when a string or list is above its limit. */
+template<class Payload> std::optional<std::size_t> commonBytes(const GraphicsResource<Payload>& resource) {
+    const GraphicsResourceDescriptor& d = resource.descriptor;
+    CaptureSizer sizer;
+    if (!sizer.value(d.id) || !sizer.value(d.displayName) || !sizer.value(d.groupId) || !sizer.value(d.registeredResourceId)
+        || !sizer.value(d.sourceGridResourceId) || !GraphicsCaptureFields::visitCapture(sizer, d.capture)) {
+        return std::nullopt;
+    }
+    return kResourceHeaderBytes + sizer.bytes + (resource.initialView ? kInitialViewBytes : 0U);
 }
+
+template<class Payload> void writeCommon(GraphicsFrameWire::WireWriter& w, const GraphicsFrameWire::ResourceKind kind, const GraphicsResource<Payload>& resource, const std::size_t resourceBytes, const std::size_t spanCount, const std::size_t scalarCount) {
+    const GraphicsResourceDescriptor& d = resource.descriptor;
+    const std::optional<InitialView3D>& view = resource.initialView;
+    w.u16(static_cast<std::uint16_t>(kind)); w.u16(view ? 1 : 0);
+    w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(static_cast<std::uint32_t>(spanCount)); w.u32(static_cast<std::uint32_t>(scalarCount));
+    w.u32(static_cast<std::uint32_t>(d.registration));
+    // commonBytes() has already checked every string and list against its limit.
+    w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
+    CaptureWriter capture{w};
+    (void)GraphicsCaptureFields::visitCapture(capture, d.capture);
+    if (view) {
+        for (const double v : view->lookDirection) w.f64(v);
+        for (const double v : view->viewUp) w.f64(v);
+        w.f64(view->distanceScale); w.u32(view->parallelProjection ? 1 : 0);
+    }
+}
+
+/** Bytes of a payload without its span rows, or nothing when the wire cannot represent it. */
+std::optional<std::size_t> payloadBytes(const GraphicsImage& p) {
+    if (!wireImageFormat(p.pixelFormat)) return std::nullopt;
+    return std::size_t{36};
+}
+std::optional<std::size_t> payloadBytes(const RangeFrame& p) {
+    if (!validString(p.sensorType) || !validString(p.frameId) || !validDescriptor(p.rangeField) || !validDescriptor(p.intensityField)
+        || !validDescriptor(p.confidenceField) || static_cast<unsigned>(p.lengthUnit) > 3 || static_cast<unsigned>(p.xyCoordinateMode) > 2) {
+        return std::nullopt;
+    }
+    return 64 + stringBytes(p.sensorType) + stringBytes(p.frameId) + descriptorBytes(p.rangeField) + descriptorBytes(p.intensityField) + descriptorBytes(p.confidenceField);
+}
+template<class Geometry> std::optional<std::size_t> payloadBytes(const Geometry& p) {
+    if (static_cast<unsigned>(p.coordinateUnit) > 3 || p.scalarFields.size() > GraphicsFrameWire::kMaxSpans) return std::nullopt;
+    std::size_t bytes = 4;
+    for (const auto& field : p.scalarFields) {
+        if (!validString(field.name) || !validDescriptor(field.descriptor)) return std::nullopt;
+        bytes += stringBytes(field.name) + descriptorBytes(field.descriptor);
+    }
+    return bytes;
+}
+
+void writePayload(GraphicsFrameWire::WireWriter& w, const GraphicsImage& p) {
+    w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height)); w.u32(static_cast<std::uint32_t>(p.stride));
+    w.i32(p.bitsPerPixel); w.i32(p.sourceFormat); w.u32(wireImageFormat(p.pixelFormat));
+    w.u8(static_cast<std::uint8_t>(p.bitAlignment)); w.u8(p.declaredMonoSourceBits); w.u16(0); w.u64(p.frameSequence);
+}
+void writePayload(GraphicsFrameWire::WireWriter& w, const RangeFrame& p) {
+    w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height));
+    w.u16(static_cast<std::uint16_t>(p.lengthUnit) + 1); w.u16(static_cast<std::uint16_t>(p.xyCoordinateMode) + 1);
+    w.u8(p.rangeBits); w.u8(p.intensityBits); w.u8(p.confidenceBits); w.u8(0);
+    w.f64(p.xScale); w.f64(p.yScale); w.f64(p.zScale); w.f64(p.xOffset); w.f64(p.yOffset); w.f64(p.zOffset);
+    w.string(p.sensorType); w.string(p.frameId);
+    writeDescriptor(w, p.rangeField); writeDescriptor(w, p.intensityField); writeDescriptor(w, p.confidenceField);
+}
+template<class Geometry> void writePayload(GraphicsFrameWire::WireWriter& w, const Geometry& p) {
+    w.u16(static_cast<std::uint16_t>(p.coordinateUnit) + 1); w.u16(0);
+    for (const auto& field : p.scalarFields) { w.string(field.name); writeDescriptor(w, field.descriptor); }
+}
+
+std::size_t scalarFieldCount(const GraphicsImage&) noexcept { return 0; }
+std::size_t scalarFieldCount(const RangeFrame&) noexcept { return 0; }
+template<class Geometry> std::size_t scalarFieldCount(const Geometry& p) noexcept { return p.scalarFields.size(); }
+
+/** Calls f(kind, resource) for every resource in wire order until one call fails. */
+template<class F> GraphicsFrameError visitResources(const GraphicsFrame& frame, F&& f) {
+    using K = GraphicsFrameWire::ResourceKind;
+    const auto visit = [&f](const K kind, const auto& resources) {
+        for (const auto& resource : resources) {
+            if (const GraphicsFrameError error = f(kind, resource); error != GraphicsFrameError::None) return error;
+        }
+        return GraphicsFrameError::None;
+    };
+    GraphicsFrameError error = visit(K::Image, frame.images());
+    if (error == GraphicsFrameError::None) error = visit(K::Range, frame.ranges());
+    if (error == GraphicsFrameError::None) error = visit(K::PointCloud, frame.pointClouds());
+    if (error == GraphicsFrameError::None) error = visit(K::Surface, frame.surfaces());
+    return error;
+}
+
+/** Resolved storage of every span in wire order; a frame of ordinary size needs no heap allocation. */
+class SpanReferences {
+public:
+    void add(const GraphicsWireStorageRef& reference) {
+        if (count_ < inline_.size()) inline_[count_] = reference;
+        else overflow_.push_back(reference);
+        ++count_;
+    }
+    [[nodiscard]] std::size_t count() const noexcept { return count_; }
+    [[nodiscard]] const GraphicsWireStorageRef& operator[](const std::size_t index) const noexcept {
+        return index < inline_.size() ? inline_[index] : overflow_[index - inline_.size()];
+    }
+private:
+    std::array<GraphicsWireStorageRef, 64> inline_{};
+    std::vector<GraphicsWireStorageRef> overflow_;
+    std::size_t count_ = 0;
+};
+}
+
 GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, const GraphicsWireStorageResolver& resolver, GraphicsFrameWire::WireWriter& w)
 {
     using namespace GraphicsFrameWire;
-    if (!frame.isValid() || frame.images().size() + frame.ranges().size() + frame.pointClouds().size() + frame.surfaces().size() > kMaxResources) return GraphicsFrameError::InvalidInput;
+    const std::size_t resourceCount = frame.images().size() + frame.ranges().size() + frame.pointClouds().size() + frame.surfaces().size();
+    if (!frame.isValid() || resourceCount > kMaxResources) return GraphicsFrameError::InvalidInput;
     const auto& meta = frame.metadata();
-    if (!validString(meta.sourceName) || !validString(meta.cohortId) || !validString(meta.frameId)) return GraphicsFrameError::Capacity;
-    std::array<GraphicsWireStorageRef, 64> inlineRefs{};
-    std::vector<GraphicsWireStorageRef> overflowRefs;
-    const std::size_t approxResources = frame.images().size() + frame.ranges().size()
-        + frame.pointClouds().size() + frame.surfaces().size();
-    if (approxResources > inlineRefs.size()) overflowRefs.reserve(approxResources - inlineRefs.size());
-    std::size_t refCount = 0;
-    std::size_t size = 20 + stringBytes(meta.sourceName) + stringBytes(meta.cohortId) + stringBytes(meta.frameId);
-    for (const auto& image : frame.images()) {
-        const auto& d = image.descriptor;
-        if (!validString(d.id) || !validString(d.displayName) || !validString(d.groupId) || !validString(d.registeredResourceId) || !validString(d.sourceGridResourceId) || !wireImageFormat(image.payload.pixelFormat)) return GraphicsFrameError::InvalidInput;
-        auto ref = resolver.resolve(image.payload.pixels.data(), image.payload.pixels.size(), 1);
-        if (!ref) return ref.error();
-        if (ref.value().storageIndex >= kMaxStorageRefs) return GraphicsFrameError::InvalidInput;
-        if (refCount < inlineRefs.size()) inlineRefs[refCount] = ref.value();
-        else overflowRefs.push_back(ref.value());
-        ++refCount;
-        size += 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (image.initialView ? 60 : 0) + 36 + 24;
+    CaptureSizer frameSizer;
+    if (!frameSizer.value(meta.sourceName) || !frameSizer.value(meta.cohortId) || !frameSizer.value(meta.frameId)
+        || !GraphicsCaptureFields::visitAttributes(frameSizer, meta.attributes)) {
+        return GraphicsFrameError::Capacity;
     }
-    for (const auto& range : frame.ranges()) {
-        const auto& d = range.descriptor; const auto& p = range.payload;
-        if (!validResourceStrings(d) || !validString(p.sensorType) || !validString(p.frameId) || !validDescriptor(p.rangeField) || !validDescriptor(p.intensityField) || !validDescriptor(p.confidenceField) || static_cast<unsigned>(p.lengthUnit) > 3 || static_cast<unsigned>(p.xyCoordinateMode) > 2) return GraphicsFrameError::InvalidInput;
-        GraphicsFrameError error = GraphicsFrameError::None; std::size_t count = 0;
-        rangeSpans(p, [&](SpanRole, const auto& span) {
+
+    // The record size without its span rows. Both passes use it, so the declared and written sizes agree.
+    const auto recordBytes = [](const auto& resource) -> std::optional<std::size_t> {
+        const auto common = commonBytes(resource);
+        const auto payload = payloadBytes(resource.payload);
+        return common && payload ? std::optional<std::size_t>(*common + *payload) : std::nullopt;
+    };
+
+    // Resolve and measure everything first, so that a refused frame writes nothing.
+    SpanReferences references;
+    std::size_t size = 20 + frameSizer.bytes;
+    const GraphicsFrameError refused = visitResources(frame, [&](ResourceKind, const auto& resource) {
+        const auto bytes = recordBytes(resource);
+        if (!bytes) return GraphicsFrameError::InvalidInput;
+        GraphicsFrameError error = GraphicsFrameError::None;
+        const std::size_t firstReference = references.count();
+        visitSpans(resource.payload, [&](SpanRole, std::size_t, const auto& span) {
             if (span.empty() || error != GraphicsFrameError::None) return;
             using T = std::remove_cv_t<std::remove_pointer_t<decltype(span.data())>>;
             if (span.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(T)) { error = GraphicsFrameError::Capacity; return; }
-            auto ref = resolver.resolve(span.data(), span.size() * sizeof(T), alignof(T));
-            if (!ref) { error = ref.error(); return; }
-            if (ref.value().storageIndex >= kMaxStorageRefs) { error = GraphicsFrameError::InvalidInput; return; }
-            if (refCount < inlineRefs.size()) inlineRefs[refCount] = ref.value(); else overflowRefs.push_back(ref.value());
-            ++refCount; ++count;
+            const auto reference = resolver.resolve(span.data(), span.size() * sizeof(T), alignof(T));
+            if (!reference) { error = reference.error(); return; }
+            if (reference.value().storageIndex >= kMaxStorageRefs) { error = GraphicsFrameError::InvalidInput; return; }
+            references.add(reference.value());
         });
         if (error != GraphicsFrameError::None) return error;
-        size += resourceCommonBytes(d, range.initialView.has_value()) + 64 + stringBytes(p.sensorType) + stringBytes(p.frameId) + descriptorBytes(p.rangeField) + descriptorBytes(p.intensityField) + descriptorBytes(p.confidenceField) + count * 24;
-    }
-    auto sizeGeometry = [&](const auto& resource) -> GraphicsFrameError {
-        const auto& p = resource.payload;
-        if (!validResourceStrings(resource.descriptor) || static_cast<unsigned>(p.coordinateUnit) > 3 || p.scalarFields.size() > kMaxSpans) return GraphicsFrameError::InvalidInput;
-        std::size_t scalarBytes = 0;
-        for (const auto& field : p.scalarFields) { if (!validString(field.name) || !validDescriptor(field.descriptor)) return GraphicsFrameError::InvalidInput; scalarBytes += stringBytes(field.name) + descriptorBytes(field.descriptor); }
-        GraphicsFrameError error = GraphicsFrameError::None; std::size_t count = 0;
-        geometrySpans(p, [&](SpanRole, std::size_t, const auto& span) {
-            if (span.empty() || error != GraphicsFrameError::None) return;
-            using T = std::remove_cv_t<std::remove_pointer_t<decltype(span.data())>>;
-            if (span.size() > (std::numeric_limits<std::size_t>::max)() / sizeof(T)) { error = GraphicsFrameError::Capacity; return; }
-            auto ref = resolver.resolve(span.data(), span.size() * sizeof(T), alignof(T));
-            if (!ref) { error = ref.error(); return; }
-            if (ref.value().storageIndex >= kMaxStorageRefs) { error = GraphicsFrameError::InvalidInput; return; }
-            if (refCount < inlineRefs.size()) inlineRefs[refCount] = ref.value(); else overflowRefs.push_back(ref.value());
-            ++refCount; ++count;
-        });
-        if (error != GraphicsFrameError::None) return error;
-        size += resourceCommonBytes(resource.descriptor, resource.initialView.has_value()) + 4 + scalarBytes + 24 * count;
+        const std::size_t record = *bytes + (references.count() - firstReference) * kSpanRowBytes;
+        if (record > (std::numeric_limits<std::uint32_t>::max)()) return GraphicsFrameError::Capacity;
+        size += record;
         return GraphicsFrameError::None;
-    };
-    for (const auto& resource : frame.pointClouds()) { auto error = sizeGeometry(resource); if (error != GraphicsFrameError::None) return error; }
-    for (const auto& resource : frame.surfaces()) { auto error = sizeGeometry(resource); if (error != GraphicsFrameError::None) return error; }
-    if (refCount > kMaxSpans) return GraphicsFrameError::Capacity;
-    if (size > (std::numeric_limits<std::size_t>::max)() - w.size()) return GraphicsFrameError::Capacity;
-    const auto start = w.size(); w.reserve(start + size);
-    w.u32(static_cast<std::uint32_t>(frame.images().size() + frame.ranges().size() + frame.pointClouds().size() + frame.surfaces().size())); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex); w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
+    });
+    if (refused != GraphicsFrameError::None) return refused;
+    if (references.count() > kMaxSpans || size > (std::numeric_limits<std::size_t>::max)() - w.size()) return GraphicsFrameError::Capacity;
+
+    const auto start = w.size();
+    w.reserve(start + size);
+    w.u32(static_cast<std::uint32_t>(resourceCount)); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex);
+    w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
     w.string(meta.sourceName); w.string(meta.cohortId); w.string(meta.frameId);
-    refCount = 0;
-    for (const auto& image : frame.images()) {
-        const auto& d = image.descriptor; const auto& p = image.payload;
-        const auto& ref = refCount < inlineRefs.size() ? inlineRefs[refCount] : overflowRefs[refCount - inlineRefs.size()];
-        ++refCount;
-        const auto resourceBytes = 20 + stringBytes(d.id) + stringBytes(d.displayName) + stringBytes(d.groupId) + stringBytes(d.registeredResourceId) + stringBytes(d.sourceGridResourceId) + (image.initialView ? 60 : 0) + 36 + 24;
-        w.u16(static_cast<std::uint16_t>(ResourceKind::Image)); w.u16(image.initialView ? 1 : 0); w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(1); w.u32(0); w.u32(static_cast<std::uint32_t>(d.registration));
-        w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
-        if (image.initialView) { for (auto v : image.initialView->lookDirection) w.f64(v); for (auto v : image.initialView->viewUp) w.f64(v); w.f64(image.initialView->distanceScale); w.u32(image.initialView->parallelProjection ? 1 : 0); }
-        w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height)); w.u32(static_cast<std::uint32_t>(p.stride)); w.i32(p.bitsPerPixel); w.i32(p.sourceFormat); w.u32(wireImageFormat(p.pixelFormat)); w.u8(static_cast<std::uint8_t>(p.bitAlignment)); w.u8(p.declaredMonoSourceBits); w.u16(0); w.u64(p.frameSequence);
-        w.u16(static_cast<std::uint16_t>(SpanRole::Pixels)); w.u16(0); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(p.pixels.size());
-    }
-    for (const auto& range : frame.ranges()) {
-        const auto& d = range.descriptor; const auto& p = range.payload;
-        std::size_t count = 0; rangeSpans(p, [&](SpanRole, const auto& span) { if (!span.empty()) ++count; });
-        const auto resourceBytes = resourceCommonBytes(d, range.initialView.has_value()) + 64 + stringBytes(p.sensorType) + stringBytes(p.frameId) + descriptorBytes(p.rangeField) + descriptorBytes(p.intensityField) + descriptorBytes(p.confidenceField) + count * 24;
-        w.u16(static_cast<std::uint16_t>(ResourceKind::Range)); w.u16(range.initialView ? 1 : 0); w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(static_cast<std::uint32_t>(count)); w.u32(0); w.u32(static_cast<std::uint32_t>(d.registration));
-        w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
-        if (range.initialView) { for (auto v : range.initialView->lookDirection) w.f64(v); for (auto v : range.initialView->viewUp) w.f64(v); w.f64(range.initialView->distanceScale); w.u32(range.initialView->parallelProjection ? 1 : 0); }
-        w.u32(static_cast<std::uint32_t>(p.width)); w.u32(static_cast<std::uint32_t>(p.height)); w.u16(static_cast<std::uint16_t>(p.lengthUnit) + 1); w.u16(static_cast<std::uint16_t>(p.xyCoordinateMode) + 1); w.u8(p.rangeBits); w.u8(p.intensityBits); w.u8(p.confidenceBits); w.u8(0);
-        w.f64(p.xScale); w.f64(p.yScale); w.f64(p.zScale); w.f64(p.xOffset); w.f64(p.yOffset); w.f64(p.zOffset); w.string(p.sensorType); w.string(p.frameId); writeDescriptor(w, p.rangeField); writeDescriptor(w, p.intensityField); writeDescriptor(w, p.confidenceField);
-        rangeSpans(p, [&](SpanRole role, const auto& span) { if (span.empty()) return; const auto& ref = refCount < inlineRefs.size() ? inlineRefs[refCount] : overflowRefs[refCount - inlineRefs.size()]; ++refCount; w.u16(static_cast<std::uint16_t>(role)); w.u16(0); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(span.size()); });
-    }
-    auto writeGeometry = [&](const auto& resource, ResourceKind kind) {
-        const auto& d = resource.descriptor; const auto& p = resource.payload;
-        std::size_t count = 0, scalarBytes = 0;
-        geometrySpans(p, [&](SpanRole, std::size_t, const auto& span) { if (!span.empty()) ++count; });
-        for (const auto& field : p.scalarFields) scalarBytes += stringBytes(field.name) + descriptorBytes(field.descriptor);
-        const auto resourceBytes = resourceCommonBytes(d, resource.initialView.has_value()) + 4 + scalarBytes + 24 * count;
-        w.u16(static_cast<std::uint16_t>(kind)); w.u16(resource.initialView ? 1 : 0); w.u32(static_cast<std::uint32_t>(resourceBytes)); w.u32(static_cast<std::uint32_t>(count)); w.u32(static_cast<std::uint32_t>(p.scalarFields.size())); w.u32(static_cast<std::uint32_t>(d.registration));
-        w.string(d.id); w.string(d.displayName); w.string(d.groupId); w.string(d.registeredResourceId); w.string(d.sourceGridResourceId);
-        if (resource.initialView) { for (auto v : resource.initialView->lookDirection) w.f64(v); for (auto v : resource.initialView->viewUp) w.f64(v); w.f64(resource.initialView->distanceScale); w.u32(resource.initialView->parallelProjection ? 1 : 0); }
-        w.u16(static_cast<std::uint16_t>(p.coordinateUnit) + 1); w.u16(0);
-        for (const auto& field : p.scalarFields) { w.string(field.name); writeDescriptor(w, field.descriptor); }
-        geometrySpans(p, [&](SpanRole role, std::size_t index, const auto& span) { if (span.empty()) return; const auto& ref = refCount < inlineRefs.size() ? inlineRefs[refCount] : overflowRefs[refCount - inlineRefs.size()]; ++refCount; w.u16(static_cast<std::uint16_t>(role)); w.u16(static_cast<std::uint16_t>(index)); w.u32(ref.storageIndex); w.u64(ref.byteOffset); w.u64(span.size()); });
-    };
-    for (const auto& resource : frame.pointClouds()) writeGeometry(resource, ResourceKind::PointCloud);
-    for (const auto& resource : frame.surfaces()) writeGeometry(resource, ResourceKind::Surface);
+    CaptureWriter frameAttributes{w};
+    (void)GraphicsCaptureFields::visitAttributes(frameAttributes, meta.attributes);
+    std::size_t nextReference = 0;
+    (void)visitResources(frame, [&](const ResourceKind kind, const auto& resource) {
+        std::size_t spanCount = 0;
+        visitSpans(resource.payload, [&](SpanRole, std::size_t, const auto& span) { if (!span.empty()) ++spanCount; });
+        writeCommon(w, kind, resource, *recordBytes(resource) + spanCount * kSpanRowBytes, spanCount, scalarFieldCount(resource.payload));
+        writePayload(w, resource.payload);
+        visitSpans(resource.payload, [&](const SpanRole role, const std::size_t index, const auto& span) {
+            if (span.empty()) return;
+            const GraphicsWireStorageRef& reference = references[nextReference++];
+            w.u16(static_cast<std::uint16_t>(role)); w.u16(static_cast<std::uint16_t>(index));
+            w.u32(reference.storageIndex); w.u64(reference.byteOffset); w.u64(span.size());
+        });
+        return GraphicsFrameError::None;
+    });
     return w.size() - start;
 }
 
 namespace {
 using namespace GraphicsFrameWire;
+
+struct CaptureReader {
+    WireReader& r;
+    WireError error = WireError::None;
+
+    bool value(std::uint64_t& field) { return ok(r.u64(field)); }
+    bool value(std::int64_t& field) { std::uint64_t bits = 0; if (!ok(r.u64(bits))) return false; std::memcpy(&field, &bits, sizeof(field)); return true; }
+    bool value(std::uint32_t& field) { return ok(r.u32(field)); }
+    bool value(double& field) { return ok(r.f64(field)); }
+    bool value(std::string& field) { return ok(r.string(field)); }
+    // An enumerator of a later version is kept, as the frame types require.
+    template<class E, std::enable_if_t<std::is_enum_v<E>, int> = 0> bool value(E& field) { std::uint8_t code = 0; if (!ok(r.u8(code))) return false; field = static_cast<E>(code); return true; }
+    template<std::size_t N> bool value(std::array<double, N>& field) { for (double& v : field) { if (!value(v)) return false; } return true; }
+    template<class T, class F> bool optional(std::optional<T>& field, F&& visit) {
+        std::uint8_t present = 0;
+        if (!ok(r.u8(present))) return false;
+        if (present > 1U) return ok(WireError::InvalidArgument);
+        field.reset();
+        return present == 0U || visit(field.emplace());
+    }
+    template<class F> bool list(GraphicsAttributeList& attributes, F&& visit) {
+        std::uint32_t count = 0;
+        // Three empty strings, a type and two numbers.
+        constexpr std::size_t minimumBytes = 3U * 4U + 1U + 2U * 8U;
+        if (!ok(r.u32(count)) || !ok(r.checkCount(count, minimumBytes, GraphicsAttributeList::kMaximumCount))) return false;
+        attributes.clear();
+        for (std::uint32_t i = 0; i < count; ++i) { if (!visit(attributes.appendRecycled())) return false; }
+        return true;
+    }
+private:
+    bool ok(const WireError result) noexcept { error = result; return result == WireError::None; }
+};
 
 struct SpanRow {
     std::uint16_t role = 0;
@@ -417,6 +559,8 @@ GraphicsFrameError readCommonResource(WireReader& r, ResourceKind kind, bool has
     if (e == WireError::None) e = r.string(desc.sourceGridResourceId);
     if (e != WireError::None) return toFrameError(e);
     if (desc.id.empty()) return GraphicsFrameError::InvalidInput;
+    CaptureReader capture{r};
+    if (!GraphicsCaptureFields::visitCapture(capture, desc.capture)) return toFrameError(capture.error);
     if (kind != ResourceKind::Image
         && (desc.registration != GraphicsImageRegistration::Unspecified || !desc.registeredResourceId.empty())) {
         return GraphicsFrameError::InvalidInput;
@@ -520,9 +664,9 @@ GraphicsFrameError decodeRangeResource(WireReader& rr, std::uint32_t spanCount, 
     if (err == GraphicsFrameError::None) err = readDescriptor(rr, range.confidenceField);
     if (err != GraphicsFrameError::None) return err;
 
-    const auto countErr = rr.checkCount(spanCount, 24U, 12U);
+    const auto countErr = rr.checkCount(spanCount, kSpanRowBytes, 12U);
     if (countErr != WireError::None) return toFrameError(countErr);
-    if (rr.remaining() != static_cast<std::size_t>(spanCount) * 24U || reserved != 0U) {
+    if (rr.remaining() != static_cast<std::size_t>(spanCount) * kSpanRowBytes || reserved != 0U) {
         return GraphicsFrameError::InvalidInput;
     }
 
@@ -633,10 +777,10 @@ GraphicsFrameError decodeGeometryResource(WireReader& rr, bool isSurface, std::u
         }
     }
 
-    if (const auto spanErr = rr.checkCount(spanCount, 24U, kMaxSpans); spanErr != WireError::None) {
+    if (const auto spanErr = rr.checkCount(spanCount, kSpanRowBytes, kMaxSpans); spanErr != WireError::None) {
         return toFrameError(spanErr);
     }
-    if (rr.remaining() != static_cast<std::size_t>(spanCount) * 24U) return GraphicsFrameError::InvalidInput;
+    if (rr.remaining() != static_cast<std::size_t>(spanCount) * kSpanRowBytes) return GraphicsFrameError::InvalidInput;
 
     std::array<SpanRow, 16> inlineRows{};
     std::vector<SpanRow> overflowRows;
@@ -772,7 +916,8 @@ GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
     if (e != WireError::None) return toFrameError(e);
     if (frameFlags > 1U || (primaryComponentCode & ~0x0FU) != 0U) return GraphicsFrameError::InvalidInput;
     if (resourceCount == 0U) return GraphicsFrameError::InvalidInput;
-    if (const auto countErr = r.checkCount(resourceCount, 40U, kMaxResources); countErr != WireError::None) {
+    // Every record holds at least its header and the lengths of its five strings.
+    if (const auto countErr = r.checkCount(resourceCount, kResourceHeaderBytes + 5U * 4U, kMaxResources); countErr != WireError::None) {
         return toFrameError(countErr);
     }
 
@@ -782,6 +927,8 @@ GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
     if ((e = r.string(content.metadata.sourceName)) != WireError::None) return toFrameError(e);
     if ((e = r.string(content.metadata.cohortId)) != WireError::None) return toFrameError(e);
     if ((e = r.string(content.metadata.frameId)) != WireError::None) return toFrameError(e);
+    CaptureReader frameAttributes{r};
+    if (!GraphicsCaptureFields::visitAttributes(frameAttributes, content.metadata.attributes)) return toFrameError(frameAttributes.error);
 
     std::size_t totalSpans = 0;
 
@@ -795,13 +942,13 @@ GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
         if (e == WireError::None) e = r.u32(scalarCount);
         if (e == WireError::None) e = r.u32(registrationCode);
         if (e != WireError::None) return toFrameError(e);
-        if (flags > 1U || resourceBytes < 20U) return GraphicsFrameError::InvalidInput;
+        if (flags > 1U || resourceBytes < kResourceHeaderBytes) return GraphicsFrameError::InvalidInput;
         if (spanCount > kMaxSpans - totalSpans) return GraphicsFrameError::Capacity;
         totalSpans += spanCount;
 
         WireReader rr(nullptr, 0);
-        if ((e = r.subreader(resourceBytes - 20U, rr)) != WireError::None) return toFrameError(e);
-        if (const auto spanErr = rr.checkCount(spanCount, 24U, kMaxSpans); spanErr != WireError::None) {
+        if ((e = r.subreader(resourceBytes - kResourceHeaderBytes, rr)) != WireError::None) return toFrameError(e);
+        if (const auto spanErr = rr.checkCount(spanCount, kSpanRowBytes, kMaxSpans); spanErr != WireError::None) {
             return toFrameError(spanErr);
         }
 

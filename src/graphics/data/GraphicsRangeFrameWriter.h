@@ -11,14 +11,12 @@
  * allocation. Every sample is stored once; an allocator refusal makes the
  * writer invalid so the caller drops the frame.
  *
- * The block layout mirrors GraphicsSceneFileIO::writeRangeFrame() array order
- * and alignment relative to the first range sample. The current worker transport
- * can publish these spans in place without copying the frame. This coupling is
- * removed at the P4 cutover (#677).
+ * The block follows the array order and alignment of a GFD range record relative
+ * to the first range sample. Readers use the spans and must not assume offsets.
  */
 
 #include "engine/GraphicsFrameBuilder.h"
-#include "engine/detail/GraphicsWriteLayout.h"
+#include "engine/GraphicsWriteLayout.h"
 #include "graphics/data/GraphicsData.h"
 
 #include <cstddef>
@@ -145,10 +143,10 @@ struct GraphicsRangeWriteLayout
     if (plan.count > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return GraphicsFrameError::Capacity;
     auto add = [&](GraphicsRangeWriteLayout::Channel& channel, bool present, std::size_t size, std::size_t alignment, bool first = false) {
         channel.present = present; channel.alignment = alignment;
-        if (!first && !appendAligned(plan.totalBytes, 9U, 1U)) return false;
+        if (!first && !appendGraphicsAligned(plan.totalBytes, 9U, 1U)) return false;
         if (present && plan.count > (std::numeric_limits<std::size_t>::max)() / size) return false;
         channel.bytes = present ? plan.count * size : 0U;
-        if (!appendAligned(plan.totalBytes, channel.bytes, alignment)) return false;
+        if (!appendGraphicsAligned(plan.totalBytes, channel.bytes, alignment)) return false;
         channel.offset = plan.totalBytes - channel.bytes;
         return true;
     };
@@ -223,7 +221,7 @@ public:
     [[nodiscard]] GraphicsRangeFrameWriterFailure failure() const noexcept { return _failure; }
     /** Samples per present channel. */
     [[nodiscard]] std::size_t sampleCount() const noexcept { return _count; }
-    /** Calculated destination bytes, including encoded headers and alignment padding. */
+    /** Calculated destination bytes, including the gaps between arrays. */
     [[nodiscard]] std::size_t blockBytes() const noexcept { return _bytes; }
 
     [[nodiscard]] float* zData() noexcept { return typed<float>(_z, isValid()); }

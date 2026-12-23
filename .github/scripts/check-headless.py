@@ -27,6 +27,8 @@ EXPECTED_TESTS = {
         "NativeHistogram",
         "NativeSharedRegion",
         "Backend",
+        "FrameLayout",
+        "CaptureInfo",
         "RangeGeometry",
         "RangeGeometryCancellation",
         "MeshProjection",

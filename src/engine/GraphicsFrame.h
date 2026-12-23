@@ -5,6 +5,7 @@
  * @brief Qt-free authoritative payload for one GraphicsEngine presentation.
  */
 
+#include "engine/GraphicsCaptureInfo.h"
 #include "engine/GraphicsImage.h"
 #include "graphics/data/GraphicsData.h"
 
@@ -71,9 +72,11 @@ struct GraphicsFrameMetadata
     bool loadedFromFile = false;
     /** Original component of a single-kind file import, before optional derived resources. */
     GraphicsFrameComponent primaryFileComponent = GraphicsFrameComponent::None;
+    /** Values that belong to the whole frame rather than to the capture of one resource. */
+    GraphicsAttributeList attributes;
 };
 
-/** Stable, sensor-neutral identity and relationship metadata for one frame resource. */
+/** Stable, sensor-neutral identity, relationships and capture information of one frame resource. */
 struct GraphicsResourceDescriptor
 {
     std::string id;
@@ -83,6 +86,7 @@ struct GraphicsResourceDescriptor
     GraphicsImageRegistration registration = GraphicsImageRegistration::Unspecified;
     // Direct 3D resource only: exact original XY grid, not a projected range.
     std::string sourceGridResourceId;
+    GraphicsCaptureInfo capture;
 };
 
 /** One independently selectable resource owned by a GraphicsFrame revision. */
@@ -341,6 +345,9 @@ private:
     std::vector<GraphicsAllocationRef> m_records;
 };
 
+/** Frame data added within a major version. Undefined, and never present, in the first release. */
+struct GraphicsFrameExtension;
+
 /**
  * Editable resource and metadata staging struct for building a GraphicsFrame.
  *
@@ -363,6 +370,11 @@ struct GraphicsFrameContent
     GraphicsFrameMetadata metadata;
     /** Builder bookkeeping, not content; see GraphicsReservedRecords. */
     GraphicsReservedRecords reservedRecords;
+    /**
+     * Room for later data, because no member can be added within a major version. Code that does
+     * not know the type passes the pointer on and must not refuse the frame because of it.
+     */
+    std::shared_ptr<const GraphicsFrameExtension> extension;
 
     [[nodiscard]] bool hasImage() const noexcept
     {
@@ -428,6 +440,9 @@ struct GraphicsFrameContent
         case ValidationError::MissingTarget: message = "registration target missing"; break;
         case ValidationError::RangeTargetNotFound: message = "range registration target not found="; break;
         case ValidationError::InvalidSourceGrid: message = " has an invalid source grid relationship"; break;
+        case ValidationError::InvalidCapture: message = " has invalid capture information"; break;
+        case ValidationError::PoseOnPixelGrid: message = " has a pose but no physical X/Y coordinates"; break;
+        case ValidationError::InvalidFrameAttributes: message = "frame has invalid attributes"; break;
         }
         const std::string id = failure.descriptor ? failure.descriptor->id : std::string();
         if (failure.kind)
@@ -444,7 +459,7 @@ private:
     {
         None, EmptyId, InvalidPayload, DuplicateId, EmptyFrame, UnsupportedRegistration,
         UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
-        InvalidSourceGrid
+        InvalidSourceGrid, InvalidCapture, PoseOnPixelGrid, InvalidFrameAttributes
     };
     struct ValidationFailure
     {
@@ -475,6 +490,7 @@ private:
                 const auto& descriptor = resource.descriptor;
                 if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
                 if (!resource.isValid()) return {ValidationError::InvalidPayload, &descriptor, kind};
+                if (!descriptor.capture.isValid()) return {ValidationError::InvalidCapture, &descriptor, kind};
                 if (duplicateBefore(descriptor)) return {ValidationError::DuplicateId, &descriptor};
             }
             return {};
@@ -486,6 +502,11 @@ private:
         failure = inspect(surfaces, "surface"); if (failure.code != ValidationError::None) return failure;
         if (images.empty() && ranges.empty() && pointClouds.empty() && surfaces.empty())
             return {ValidationError::EmptyFrame};
+        if (!metadata.attributes.isValid()) return {ValidationError::InvalidFrameAttributes};
+        for (const auto& range : ranges)
+            if (range.descriptor.capture.pose
+                && range.payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
+                return {ValidationError::PoseOnPixelGrid, &range.descriptor, "range"};
         const auto unsupported = [](const auto& resources) -> ValidationFailure {
             for (const auto& resource : resources)
                 if (!resource.descriptor.registeredResourceId.empty()
@@ -622,6 +643,7 @@ public:
         surfaces.clear();
         metadata = emptyMetadata;
         reservedRecords.clear();
+        extension.reset();
     }
 
 private:

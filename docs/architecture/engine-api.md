@@ -1,0 +1,389 @@
+# GraphicsEngine definitions and target API
+
+This is the target contract of GraphicsEngine. The parts that differ
+from current code are listed in [What changes](#what-changes); until they land,
+the source and the linked owner documents describe the behavior.
+
+## Definitions
+
+`GraphicsFrame` is the center. Every other part is named by what it does with one.
+
+| Name | Definition |
+| --- | --- |
+| **GF**, `GraphicsFrame` | The in-memory form of the graphics data handled at one time: images, Ranges, point clouds and meshes with their units, coordinates and metadata. Immutable once published |
+| **GFD** | The file format that stores GFs. One file holds one or more sources, each with one GF |
+| **Bridge**, `GraphicsBridge` | The API that sends GFs to another process and receives them |
+| **Bridge protocol** | The messages and shared memory rules that two Bridges follow. Not visible to a consumer |
+| **GE**, `GraphicsEngine` | The owner of the memory that GFs use: allocation, reuse and release |
+| **GV**, `GraphicsViewer` | The display of GFs |
+
+A Bridge sends a GF, not memory. Samples stay in shared memory; the message says
+where they are and grants the right to read them.
+
+## Responsibilities
+
+A consumer supplies a GF and says what to do with it: show it, save it, measure
+it or send it. Everything needed to carry that out belongs to GraphicsEngine.
+
+| Part | Owns | Does not own |
+| --- | --- | --- |
+| Consumer | Frame content, which Viewer shows which frame, when to save, measure or send, which peer may connect, process launch and exit | Budgets, pools, producer registration, credits, shared memory |
+| GE | Frame memory | What is displayed; the frames themselves |
+| GFD files, analysis, Bridge | Storing, calculating and exchanging frames, with memory from GE | Display |
+| GV | Display: sources, queueing, pacing, rendering, ROI editing, result panels | Frame memory, file formats, calculation |
+
+GV depends on GE. GE knows no Viewer type and never displays a frame by itself.
+Whatever a Viewer does with a frame other than displaying it is also available
+without a Viewer, through the same code.
+
+## Layers
+
+| Target | Contents | Dependencies |
+| --- | --- | --- |
+| `GraphicsEngine::Contracts` | GF types, frame builder and context. Headers only | C++ standard library |
+| `GraphicsEngine::Engine` | GE, GFD files, analysis calculation | Contracts, threads, OS primitives; OpenMP privately |
+| `GraphicsEngine::Bridge` | `GraphicsBridge` and its protocol | Engine |
+| `GraphicsEngine::Formats` | Conversion between GFs and foreign formats: PNG, JPEG, BMP, WebP, TIFF, PGM/PNM, XYZ, range CSV; STL, PLY, OBJ, VTP, VTI, VTS with VTK | Engine; Qt Gui, libtiff and optionally VTK, all private |
+| `GraphicsEngine::Viewer` | GV and its panels | Engine, Formats, Qt Widgets, optionally VTK |
+
+Contracts, Engine and Bridge need neither Qt nor VTK, and their public headers
+use standard library types only. Cpu, RangeGeometry, MeshProjection, FrameWire,
+NativeIpc and FramePlane are internal parts without a public contract.
+
+## Delivery
+
+There is one SDK, the **GraphicsEngine SDK**, with the version of GraphicsEngine. A new
+part is added to it as another target in a later version. No part becomes an SDK of its
+own with its own name, version or package.
+
+The SDK is delivered as source. A consumer adds the repository to its CMake build at a
+release tag and links the target it needs, so compiler, Qt and VTK are its own choice.
+Installed binary packages are not offered.
+
+Contracts is the exception: its headers can be installed, because a consumer may ship
+them in its own SDK for separately built plugins. The installed CMake package is named
+`GraphicsEngine`, so later parts can join it without a new package. Such a plugin and its
+host exchange GF objects within one process, so the API and the memory layout of the
+Contracts types must not change within a major version;
+[frame types](frame.md#installed-frame-types-and-binary-compatibility) has the rules.
+Between processes only the Bridge protocol has to match.
+
+GraphicsEngine SDK 1.0.0 promises the GF types only. The other parts keep changing in
+source until a later version adds them.
+
+## Capture information
+
+No member can be added to a frame type within a major version, so what a frame can say
+about its capture has to be complete before 1.0.0. Each resource has its own
+`GraphicsCaptureInfo`, because one frame can hold data from several cameras.
+[Frame types](frame.md#capture-information) describes the rules. The choices are:
+
+- **Capture conditions are attributes, not members.** Devices report different sets, and
+  a new name needs no layout change.
+- **Files and transfers carry every field.** Size is not a reason to leave one out.
+- **Display is unchanged in 1.0.0.** The Viewer does not apply pose, distortion or
+  region.
+- **One place for later data.** `GraphicsFrameContent::extension` points to a type that
+  stays undefined in 1.0.0. A later 1.x can put normals, mesh textures and other new
+  data there. Code that does not know the type ignores it and must not refuse the frame.
+
+## Two entry points, one path
+
+```cpp
+GraphicsEngine engine;
+GraphicsViewer viewer(engine);
+
+viewer.show(frame);                          // the Viewer hands it to its engine
+
+if (auto managed = engine.importFrame(frame)) // or hand it over explicitly
+    viewer.show(managed.value());
+```
+
+Both forms give the same managed frame, the same charge and the same display.
+`show()` calls `importFrame()` on its engine first, and `importFrame()` is the
+only admission path. The rules follow from that:
+
+1. **Any valid frame is accepted.** A frame from the local heap, adopted or
+   external storage, another engine or another process is never refused because
+   of where its memory came from.
+2. **Import is idempotent.** Importing a frame that this engine already manages
+   returns the same handle, copies nothing and charges nothing. `show()` after
+   an explicit import therefore costs no second import.
+3. **Import binds in place where it can.** Heap, adopted and whole-block
+   external storage is charged once and not copied. Storage is copied only when
+   it belongs to another engine, or when it is a span borrowed from an owner
+   whose block the engine cannot identify.
+4. **The engine does not hold frames.** `importFrame()` returns a handle. Memory
+   is reusable when the last handle is gone, whether that handle was held by the
+   consumer or a Viewer. There is no remove call.
+5. **Refusal is a result.** When the budget cannot hold a frame, `importFrame()`
+   returns `Capacity`, and `show()` returns a storage refusal and queues nothing.
+   There is no unmanaged fallback.
+
+Import explicitly when one frame goes to several Viewers and its storage must be
+copied: each `show()` of the original would copy it again, while the imported
+handle is shared. For storage that binds in place the two forms cost the same.
+
+## Filling engine memory directly
+
+A native producer can avoid the copy that rule 3 would need by filling memory
+that the engine already owns:
+
+```cpp
+GraphicsFrameBuilder builder(engine.context());
+// reserve, fill, seal, publish
+```
+
+The published frame is already managed, so `importFrame()` and `show()` return
+or use the same handle. The frame type and the calls after it do not change.
+
+## Engine configuration
+
+`GraphicsEngine()` needs no arguments. It selects Adaptive budgeting where
+`adaptiveSupport()` is `Supported` and Fixed budgeting elsewhere. A consumer that
+needs another limit passes a `Config`.
+
+Producer registration is internal. GraphicsEngine uses it to keep separate
+statistics for the application, each Viewer and each Bridge, which
+`stats()` reports by name.
+
+## Lifetime, threads and errors
+
+- The engine must outlive its Viewers and Bridges. Frames may outlive all of
+  them: a retained frame stays readable after its engine, Viewer or Bridge is
+  gone, and its last handle frees the memory.
+- Every `GraphicsEngine` call, file call and analysis call may be made from any
+  thread and runs on the calling thread. None of them starts a hidden queue.
+  `GraphicsViewer` calls other than `show()` stay on its GUI thread.
+- A call that can fail returns a typed result with an error code. Memory refusal
+  is the same `GraphicsFrameError` everywhere, so a load, an import and a received
+  frame report a full budget in the same way. Text for people is separate from
+  the code and is not part of the contract. GraphicsEngine throws no exceptions
+  across its public API.
+
+## Viewer calls
+
+- `show(frame, options)` replaces the complete payload of one source. Source,
+  revision, route and outcome options keep the
+  [presentation admission contract](presentation.md#admission-contracts).
+- `show()` works from any thread. Import runs on the calling thread, before the
+  frame enters the presentation queue.
+- LatestOnly or Ordered is chosen per Viewer. A frame dropped by LatestOnly
+  releases its handle like any other holder.
+- `show(document)` replaces all sources with those of a loaded document.
+- Files that a Viewer opens and geometry that it derives use its engine too.
+
+## Files
+
+GFD is GraphicsEngine's own format, so GraphicsEngine reads and writes it. All
+other formats are conversions and belong to `GraphicsEngine::Formats`.
+
+```cpp
+struct GraphicsDocument                       // everything one file holds
+{
+    struct Source { GraphicsSourceDescriptor descriptor; GraphicsFrame frame; };
+    std::vector<Source> sources;              // in display order
+};
+
+auto loaded = GraphicsFile::load(engine, path);   // frames are already managed
+auto saved  = GraphicsFile::save(path, document); // or save(path, frame)
+```
+
+- Loading reserves engine memory before it reads the payload. No unmanaged copy
+  of a frame exists at any point, and a file that does not fit the budget is
+  refused without a partial document.
+- Saving reads immutable frames, so it needs no engine and does not stop display.
+  It writes a temporary file and replaces the target only when complete.
+- Paths are `std::filesystem::path`. Opening a file through a stream or a
+  consumer buffer is not offered; frames move between processes through a
+  [Bridge](#bridge).
+- GFD stores the GraphicsEngine version that wrote it and has no number of its
+  own. Files written by 1.0.0 or later stay readable by every later version. A
+  file from a newer version than the reader is refused with `NewerVersion`.
+- `GraphicsFormats::load()` and `save()` have the same shape and return the same
+  document type, with import options where a format lacks calibration. A format
+  that the build does not include returns `UnsupportedFormat`.
+
+The Viewer keeps the file dialogs, the background worker, progress and the
+choice of what to save. Its Open is a load on that worker followed by
+`show(document)`. Saving an image as displayed, with color map and overlays, also
+stays there because only a Viewer has that image.
+
+## Analysis
+
+```cpp
+GraphicsAnalysisRequest request;              // operation, resource, field, region, bins
+auto result = GraphicsAnalysis::run(frame, request);
+```
+
+- Operations are line profile, projection profile, histogram and measurement of an
+  image component or a Range field. Regions are given in source pixels, and
+  sampling, validity, units and bin rules are those of
+  [analysis](../features/analysis.md).
+- Input is any valid frame, managed or not. The calculation reads it in place and
+  needs no engine. A frame that is being displayed can be measured at the same
+  time because its content is immutable.
+- The result holds numbers only: series by field and role, statistics rows, bins,
+  units, and the request that produced them. Titles, colors, tab names, result
+  ids and timestamps are added by the Viewer.
+- JPEG is compressed content. Analysis reports `EncodedPayload` for it; the
+  consumer or the Viewer decodes it with `GraphicsEngine::Formats` first.
+- Comparison of two results and projection of a mesh or point cloud to a Range are
+  calculations too and move with it. A projection creates a frame, so it takes the
+  engine.
+
+The Viewer keeps ROI editing, live bindings and their pacing, result history,
+panels and plots. Each of its measurements calls `GraphicsAnalysis::run()` on the
+accepted frame, so a value shown on screen and a value calculated by native code
+from the same frame and request are identical.
+
+## Bridge
+
+Both ends use one type, `GraphicsBridge`, and both can send and receive. One end
+has the engine that owns the shared memory and is called the host.
+
+### Connecting
+
+A peer that runs by itself connects by name:
+
+```cpp
+// host
+auto listener = GraphicsBridge::listen(engine, "name", handlers);
+
+// peer: no engine, no Qt
+auto bridge = GraphicsBridge::connect("name", handlers);
+bridge.value()->send(frame);
+```
+
+A peer that the host starts itself uses an invitation, whose token is passed to
+the new process:
+
+```cpp
+// host
+auto invitation = GraphicsBridge::invite(engine);
+auto bridge = invitation.value().accept(childPid, handlers, timeout);
+
+// peer
+auto bridge = GraphicsBridge::join(token, handlers);
+```
+
+The two differ only until the peer is accepted. After that they are the same
+session with the same calls and rules.
+
+- A name is served by a named pipe on Windows and by a Unix socket in a directory
+  that only the user can access on macOS and Linux. Remote machines cannot
+  connect.
+- Only a process of the same user can connect. The host takes the peer's process
+  id and user from the operating system, not from the peer, and its handler accepts
+  or refuses the peer. A name that is already in use returns `NameInUse`.
+- On Windows the host must be able to open the peer process to hand over memory,
+  so a host without administrator rights cannot serve a peer that has them.
+
+### Sending
+
+- `send()` takes any valid GF, like `show()`. A frame that is not in memory
+  shared with the peer is copied into it once. Sending it again, or to another
+  peer, reuses that copy while it is held. A received frame is passed on without
+  a copy.
+- One call may carry several frames and a short opaque tag. They arrive together
+  in one handler call or not at all.
+- The result is one of `Sent`, `Busy`, `Capacity`, `InvalidFrame` or `Closed`.
+  `Sent` means handed to the Bridge, not received. `Busy` means that no shared
+  memory became free in time: nothing was queued and the frame may be sent again
+  or dropped. `Capacity` means that it cannot fit the budget at all.
+- `send()` waits for free memory for at most the given time, one second when none
+  is given; zero never waits. Inside a handler it never waits. A Bridge never
+  drops or replaces a frame by itself and keeps no backlog of refused frames, so
+  the consumer decides between dropping and retrying.
+- `framesInUse()` returns how many sent frames the peer still holds. A consumer
+  that wants to pace itself needs no other flow control call.
+
+### Sending without a copy
+
+`bridge.beginFrame(bytes, wait)` returns a frame context in shared memory.
+Filled through the same `GraphicsFrameBuilder`, the frame is sent as it is. Size
+classes, slots, credits and grants stay internal; `beginFrame()` and `send()`
+prepare a new size on first use.
+
+### Receiving
+
+- `onFrames` delivers read-only frames and the tag on the Bridge's thread. A
+  frame that the consumer copies out of the handler stays valid as long as it is
+  held, also after the peer exits or the Bridge closes.
+- A held frame keeps the sender's memory in use. `show()` and `importFrame()` in
+  a peer copy it into the peer's own engine, so a Viewer does not hold it back. In
+  the host, received frames are already in the host's engine.
+- `onClosed` is called once, last, and says whether the peer closed the Bridge or
+  ended without doing so. Its memory is recovered in both cases.
+
+### Boundaries
+
+- All shared memory belongs to the host's engine and counts against its budget,
+  including what a peer sends. A peer needs no engine unless it also displays or
+  stores frames.
+- The consumer starts and reaps processes. A receiver never gets write access to a
+  received frame.
+- Host and peer compare GraphicsEngine versions when they connect, and a pair that
+  cannot work together gets `VersionMismatch`. The protocol has no number of its
+  own.
+- Closing or destroying a Bridge waits for a running handler, so neither may be
+  done inside one.
+
+The [frame plane](frame-plane.md) implements the protocol internally and keeps its
+session, lease and credit rules. Only the way a session is opened is new.
+
+## What changes
+
+| Current code | Target |
+| --- | --- |
+| `GraphicsProducer::importFrame()` after `registerProducer()` | `GraphicsEngine::importFrame()` |
+| `GraphicsProducer::context()` | `GraphicsEngine::context()` |
+| `GraphicsEngine(Config)` only; the consumer picks the mode and size | Default constructor with a default budget |
+| `GraphicsViewer(GraphicsFrameContext&, parent)` | `GraphicsViewer(GraphicsEngine&, parent)` |
+| `GraphicsViewer::setFrame()` | `GraphicsViewer::show()`; `setFrame()` is removed, with no alias |
+| A Viewer on a managed context refuses other frames with `WrongStorageDomain` | The Viewer imports them; the status is replaced by a storage refusal |
+| `registerProducer()` and `attachViewer()` are consumer calls | Internal; a Viewer registers itself with its engine |
+| GFD code in the Viewer library on `QIODevice` and `QDataStream` | `GraphicsFile` in Engine, without Qt; the file bytes are unchanged |
+| Image, TIFF, VTK and text loaders in the Viewer library | `GraphicsEngine::Formats` |
+| `AnalysisCalculator` and its types on Qt values, with colors and titles in the result | `GraphicsAnalysis` in Engine on standard types; the Viewer adds presentation |
+| FrameBridge `Host`, `ProducerHandle`, `HostSession`, `Peer`, roles, `WriterClass` and credits | `GraphicsBridge` |
+| FrameBridge offers refuse unshared storage | One copy into shared memory |
+| Only a process that the host started can connect | Any process of the same user can connect by name |
+| FramePlane has its own protocol number | Peers compare GraphicsEngine versions |
+| One installed package and SDK component per internal library, such as `GraphicsEngineFrameBridge` and `FrameBridgeSDK` | One `GraphicsEngine` package that holds only Contracts; everything else comes as source |
+
+## Order and acceptance
+
+Each step leaves the module buildable and is accepted by itself.
+
+1. **GF types (1.0.0).** Contracts holds only headers that a consumer needs, no consumer
+   includes a `detail/` header, and a check fails when the layout of a Contracts
+   type changes. [Capture information](#capture-information) survives a GFD round trip
+   and a process transfer unchanged, and a steady stream that fills it allocates nothing.
+2. **Entry points.** The same local frame shown directly and shown after an
+   explicit import gives equal display, managed bytes and copy counts; a second
+   import returns the same handle with no new charge; two Viewers share one
+   backing; a refused import leaves nothing queued or charged; releasing the last
+   handle returns managed bytes to the previous value.
+3. **Bridge.** A heap frame and a frame filled in shared memory arrive equal, with
+   one and zero payload copies, between a host and a separately built and started
+   peer. Peer death, a full budget and a slow receiver give the results above in
+   real processes on Windows, Linux and macOS, and all memory returns after the
+   last handle. A process of another user cannot connect.
+4. **Files.** A document round trip through Engine alone preserves every field,
+   and the file is byte-identical to the one that the Viewer's Save writes. A file
+   over budget is refused with no charge left behind.
+5. **Analysis.** Results for the existing analysis test inputs are unchanged, and
+   the Viewer and a program without Qt get the same numbers.
+
+## Open decisions
+
+These need an owner decision and are proposals until then.
+
+- **Bridge release:** GraphicsEngine SDK 1.1.0, after the GF types. Files and analysis do not hold back
+  either release.
+- **Bridge versions:** versions with the same major number work together from the
+  first release with Bridge on, so its messages may only be extended within a
+  major version.
+- **Waiting in `send()`:** one second by default.
+- **License:** the repository has no license file, which a source consumer needs.
