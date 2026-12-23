@@ -1,14 +1,7 @@
 #include "View3DBackend.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/range/GraphicsViewerPreparedRange.h"
-
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
 #include "graphics/rhi/RhiViewerWidget.h"
-#endif
-#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-#include "graphics/vtk/VtkViewWidget.h"
-#include <vtkPolyData.h>
-#endif
 #include "graphics/data/ScreenProjection.h"
 
 #include <QAction>
@@ -16,50 +9,10 @@
 #include <QVBoxLayout>
 #include <QtGlobal>
 
-#include <type_traits>
 #include <utility>
 
 namespace
 {
-QWidget* makeRenderer(QWidget* parent)
-{
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    return new ge::rhi::RhiViewerWidget(parent);
-#else
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-    if (configuredGraphicsViewerBackend() == GraphicsViewerBackend::Rhi)
-        return new ge::rhi::RhiViewerWidget(parent);
-#endif
-    return new VtkViewWidget(parent);
-#endif
-}
-
-template<class Operation>
-decltype(auto) withRenderer(QWidget* widget, Operation&& operation)
-{
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    return operation(*static_cast<ge::rhi::RhiViewerWidget*>(widget));
-#else
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-    if (configuredGraphicsViewerBackend() == GraphicsViewerBackend::Rhi)
-        return operation(*static_cast<ge::rhi::RhiViewerWidget*>(widget));
-#endif
-    return operation(*static_cast<VtkViewWidget*>(widget));
-#endif
-}
-
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-bool hasSurface(ge::rhi::RhiViewerWidget& view) { return view.hasTriangles(); }
-
-bool setPreparedSurface(ge::rhi::RhiViewerWidget& view, GraphicsViewerPreparedRange& geometry,
-                       std::shared_ptr<const RangeFrame> source, std::uint64_t revision)
-{
-    using Native = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
-    auto* current = std::get_if<Native>(&geometry.value);
-    Q_ASSERT(current);
-    return current && view.setPreparedRange(*current, std::move(source), revision);
-}
-
 bool installPreparedDraw(ge::rhi::RhiViewerWidget& view,
                          const std::shared_ptr<GraphicsViewerPreparedDrawPayload>& holder,
                          std::uint64_t revision)
@@ -70,34 +23,6 @@ bool installPreparedDraw(ge::rhi::RhiViewerWidget& view,
         revision);
 }
 
-#endif
-#if !defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-bool hasSurface(VtkViewWidget& view)
-{
-    auto* geometry = view.currentPolyData();
-    return geometry && geometry->GetNumberOfPolys() > 0;
-}
-
-bool setPreparedSurface(VtkViewWidget& view, GraphicsViewerPreparedRange& geometry,
-                       std::shared_ptr<const RangeFrame> source, std::uint64_t revision)
-{
-    auto* current = std::get_if<RangeSurfaceGeometry>(&geometry.value);
-    Q_ASSERT(current);
-    if (!current) return false;
-    view.setPreparedRange(std::move(*current), source.get(), revision);
-    return true;
-}
-
-// Only the RHI renderer consumes worker-packed payloads; the VTK renderer
-// binds the prepared geometry itself and never reaches these helpers.
-bool installPreparedDraw(VtkViewWidget&, const std::shared_ptr<GraphicsViewerPreparedDrawPayload>&,
-                         std::uint64_t)
-{
-    return false;
-}
-
-#endif
-
 GraphicsViewerDrawFailure drawFailure(const std::shared_ptr<GraphicsViewerPreparedDrawPayload>& holder)
 {
     return holder ? holder->failure : GraphicsViewerDrawFailure::Failed;
@@ -106,7 +31,7 @@ GraphicsViewerDrawFailure drawFailure(const std::shared_ptr<GraphicsViewerPrepar
 
 View3DBackend::View3DBackend(QWidget* parent)
     : QWidget(parent)
-    , m_widget(makeRenderer(this))
+    , m_widget(new ge::rhi::RhiViewerWidget(this))
     , m_actionZoomIn(new QAction(QIcon(QStringLiteral(":/DesignSystem/icon/zoomIn-48.png")),
                                  tr("Zoom In"),
                                  this))
@@ -135,25 +60,22 @@ View3DBackend::View3DBackend(QWidget* parent)
     layout->addWidget(m_widget);
 
     m_actionRotationSeparator->setSeparator(true);
-    withRenderer(m_widget, [this](auto& view) {
-        using Widget = std::remove_reference_t<decltype(view)>;
-        view.setPointInspectionEnabled(true);
-        connect(&view, &Widget::hoverInfoChanged, this, &View3DBackend::hoverInfoChanged);
-        connect(&view, &Widget::renderFinished, this, &View3DBackend::renderFinished);
-    });
+    m_widget->setPointInspectionEnabled(true);
+    connect(m_widget, &ge::rhi::RhiViewerWidget::hoverInfoChanged, this, &View3DBackend::hoverInfoChanged);
+    connect(m_widget, &ge::rhi::RhiViewerWidget::renderFinished, this, &View3DBackend::renderFinished);
     connect(m_actionZoomIn, &QAction::triggered, this, [this]()
     {
-        withRenderer(m_widget, [&](auto& view) { return view.zoomCamera(1.25); });
+        m_widget->zoomCamera(1.25);
     });
     connect(m_actionZoomOut, &QAction::triggered, this, [this]()
     {
-        withRenderer(m_widget, [&](auto& view) { return view.zoomCamera(0.8); });
+        m_widget->zoomCamera(0.8);
     });
     connect(m_actionResetView, &QAction::triggered, this, &View3DBackend::resetView);
     const auto rotateDisplayed = [this](double azimuth, double elevation) {
         const auto delta = GraphicsScreenProjection::displayedDeltaToUntransformed(
-            withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.screenProjection(); }), azimuth, elevation);
-        withRenderer(m_widget, [&](auto& view) { return view.rotateCamera(delta.x, delta.y); });
+            m_widget->screenProjection(), azimuth, elevation);
+        m_widget->rotateCamera(delta.x, delta.y);
     };
     connect(m_actionRotateLeft, &QAction::triggered, this, [rotateDisplayed]()
     {
@@ -177,10 +99,8 @@ void View3DBackend::setScalarImage(
     const GraphicsImage& image, const std::uint64_t conversionRevision)
 {
     if (!graphicsImageCanFormSurface(image)) { clearData(); return; }
-    const bool hasTriangles = withRenderer(m_widget, [&](auto& view) {
-        view.setScalarImage(image, conversionRevision);
-        return hasSurface(view);
-    });
+    m_widget->setScalarImage(image, conversionRevision);
+    const bool hasTriangles = m_widget->hasTriangles();
     m_statusIsPointCloud = false;
     m_statusSummary = hasTriangles
         ? tr("%1x%2 (X/Y pixels, Z value)").arg(image.width).arg(image.height)
@@ -189,17 +109,7 @@ void View3DBackend::setScalarImage(
 
 void View3DBackend::setNextRangeInspectionResource(QString resource)
 {
-    withRenderer(m_widget, [&resource](auto& view) {
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-        if constexpr (std::is_same_v<std::remove_reference_t<decltype(view)>,ge::rhi::RhiViewerWidget>)
-            view.setNextRangeInspectionResource(std::move(resource));
-        else
-#endif
-        {
-            Q_UNUSED(resource);
-            Q_UNUSED(view);
-        }
-    });
+    m_widget->setNextRangeInspectionResource(std::move(resource));
 }
 
 void View3DBackend::setPreparedRange(
@@ -208,9 +118,7 @@ void View3DBackend::setPreparedRange(
 {
     const auto [width, height] = geometry.extent();
     if (!width || !height) { clearData(); return; }
-    const bool visible = withRenderer(m_widget, [&](auto& view) {
-        return setPreparedSurface(view, geometry, std::move(source), conversionRevision);
-    });
+    const bool visible = m_widget->setPreparedRange(geometry.value, std::move(source), conversionRevision);
     m_statusIsPointCloud = false;
     m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
 }
@@ -222,9 +130,7 @@ bool View3DBackend::setPreparedRangePayload(
     const auto [width, height] = extent;
     if (!width || !height) { clearData(); return false; }
     const auto failure = drawFailure(payload);
-    const bool visible = withRenderer(m_widget, [&](auto& view) {
-        return installPreparedDraw(view, payload, conversionRevision);
-    });
+    const bool visible = installPreparedDraw(*m_widget, payload, conversionRevision);
     m_statusIsPointCloud = false;
     m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
     reportDrawFailure(failure);
@@ -239,68 +145,54 @@ void View3DBackend::setRangeFrame(
 
 void View3DBackend::setPaintCounters(std::shared_ptr<graphics::PresentationPaintCounters> counters)
 {
-    if (m_widget != nullptr) withRenderer(m_widget, [&](auto& view) { return view.setPaintCounters(std::move(counters)); });
+    m_widget->setPaintCounters(std::move(counters));
 }
 
 void View3DBackend::reserveContributionSlots(const std::size_t slotCount)
 {
-    if (m_widget != nullptr) withRenderer(m_widget, [&](auto& view) { return view.reserveContributionSlots(slotCount); });
+    m_widget->reserveContributionSlots(slotCount);
 }
 
 std::uint64_t View3DBackend::allocateConversionRevision() noexcept
 {
-    return m_widget != nullptr ? withRenderer(m_widget, [&](auto& view) { return view.allocateConversionRevision(); }) : 0U;
+    return m_widget->allocateConversionRevision();
 }
 
 void View3DBackend::submitConversion(const std::uint64_t revision, const std::size_t slotIndex)
 {
-    if (!m_widget) return;
     m_targetSerial = revision;
-    withRenderer(m_widget, [&](auto& view) {
-        view.submitConversion(revision, slotIndex);
-        view.flushTargetObservations();
-    });
+    m_widget->submitConversion(revision, slotIndex);
+    m_widget->flushTargetObservations();
 }
 
 void View3DBackend::submitConversion(
     const std::uint64_t revision, const std::size_t* slotIndices, const std::size_t count)
 {
-    if (!m_widget) return;
     m_targetSerial = revision;
-    withRenderer(m_widget, [&](auto& view) {
-        view.submitConversion(revision, slotIndices, count);
-        view.flushTargetObservations();
-    });
+    m_widget->submitConversion(revision, slotIndices, count);
+    m_widget->flushTargetObservations();
 }
 
 void View3DBackend::discardConversion(
     const std::uint64_t revision,
     const graphics::PresentationPaintCounters::ContributionOutcome outcome)
 {
-    if (m_widget != nullptr) withRenderer(m_widget, [&](auto& view) { return view.discardConversion(revision, outcome); });
+    m_widget->discardConversion(revision, outcome);
 }
 
 void View3DBackend::observeTarget(std::uint64_t serial, graphics::SourceContributionTracker::TargetObserver observer)
 {
-    if (m_widget) withRenderer(m_widget, [&](auto& view) { return view.observeTarget(serial, std::move(observer)); });
-    else if (observer) observer(graphics::SourceContributionTracker::TargetState::StaleTarget);
+    m_widget->observeTarget(serial, std::move(observer));
 }
 
 void View3DBackend::cancelTargetObservations()
 {
-    if (m_widget) withRenderer(m_widget, [&](auto& view) { return view.cancelTargetObservations(); });
+    m_widget->cancelTargetObservations();
 }
 
 void View3DBackend::whenPresented(std::function<void()> completion)
 {
-    if (m_widget != nullptr)
-    {
-        withRenderer(m_widget, [&](auto& view) { return view.whenRendered(std::move(completion)); });
-    }
-    else if (completion)
-    {
-        completion();
-    }
+    m_widget->whenRendered(std::move(completion));
 }
 
 void View3DBackend::setRangeFrame(
@@ -314,7 +206,7 @@ void View3DBackend::setRangeFrame(
 
     const int width = frame.width;
     const int height = frame.height;
-    withRenderer(m_widget, [&](auto& view) { return view.setRangeFrame(std::move(frame), conversionRevision); });
+    m_widget->setRangeFrame(std::move(frame), conversionRevision);
     m_statusIsPointCloud = false;
     m_statusSummary = tr("%1x%2")
         .arg(width)
@@ -344,7 +236,7 @@ void View3DBackend::setPointCloud(
 
     // Point clouds bypass surface generation and go straight into the 3D point path.
     const std::size_t pointCount = cloud.xyz.size() / 3U;
-    withRenderer(m_widget, [&](auto& view) { return view.setPointCloud(std::move(cloud), conversionRevision); });
+    m_widget->setPointCloud(std::move(cloud), conversionRevision);
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
@@ -367,8 +259,8 @@ void View3DBackend::setPointCloud(PointCloudData&& cloud,
     }
 
     const std::size_t pointCount = cloud.xyz.size() / 3U;
-    withRenderer(m_widget, [&](auto& view) { return view.setPointCloud(
-        std::move(cloud), std::move(source), std::move(rowPointStarts), conversionRevision); });
+    m_widget->setPointCloud(
+        std::move(cloud), std::move(source), std::move(rowPointStarts), conversionRevision);
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
@@ -385,7 +277,7 @@ void View3DBackend::setPointCloudPayload(
 {
     const std::size_t pointCount = payload ? payload->pointCount : 0;
     const auto failure = drawFailure(payload);
-    withRenderer(m_widget, [&](auto& view) { return installPreparedDraw(view, payload, conversionRevision); });
+    installPreparedDraw(*m_widget, payload, conversionRevision);
     if (reportDrawFailure(failure)) return;
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
@@ -403,9 +295,7 @@ void View3DBackend::setSurfaceMeshPayload(
     const std::size_t pointCount = payload ? payload->pointCount : 0;
     const std::size_t triangleCount = payload ? payload->triangleCount : 0;
     const auto failure = drawFailure(payload);
-    const bool visible = withRenderer(m_widget, [&](auto& view) {
-        return installPreparedDraw(view, payload, conversionRevision);
-    });
+    const bool visible = installPreparedDraw(*m_widget, payload, conversionRevision);
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
     m_statusSummary = visible ? tr("%1 pts / %2 tris").arg(pointCount).arg(triangleCount) : tr("No 3D frame");
@@ -417,9 +307,7 @@ void View3DBackend::setScalarImagePayload(
     const std::uint64_t conversionRevision)
 {
     const auto failure = drawFailure(payload);
-    const bool visible = withRenderer(m_widget, [&](auto& view) {
-        return installPreparedDraw(view, payload, conversionRevision);
-    });
+    const bool visible = installPreparedDraw(*m_widget, payload, conversionRevision);
     m_statusIsPointCloud = false;
     m_statusSummary = visible
         ? tr("%1x%2 (X/Y pixels, Z value)").arg(extent.width()).arg(extent.height())
@@ -450,7 +338,7 @@ void View3DBackend::setSurfaceMesh(
 
     const std::size_t pointCount = mesh.xyz.size() / 3U;
     const std::size_t triangleCount = mesh.triangles.size() / 3U;
-    withRenderer(m_widget, [&](auto& view) { return view.setSurfaceMesh(std::move(mesh), conversionRevision); });
+    m_widget->setSurfaceMesh(std::move(mesh), conversionRevision);
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
     m_statusSummary = tr("%1 pts / %2 tris")
@@ -460,52 +348,57 @@ void View3DBackend::setSurfaceMesh(
 
 void View3DBackend::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
-    withRenderer(m_widget, [&](auto& view) { return view.setSurfaceRenderOptions(options); });
+    m_widget->setSurfaceRenderOptions(options);
 }
 
 const SurfaceRenderOptions& View3DBackend::surfaceRenderOptions() const noexcept
 {
-    return withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.surfaceRenderOptions(); });
+    return m_widget->surfaceRenderOptions();
 }
 
 void View3DBackend::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
-    withRenderer(m_widget, [&](auto& view) { return view.setPointCloudRenderOptions(options); });
+    m_widget->setPointCloudRenderOptions(options);
 }
 
 const PointCloudRenderOptions& View3DBackend::pointCloudRenderOptions() const noexcept
 {
-    return withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.pointCloudRenderOptions(); });
+    return m_widget->pointCloudRenderOptions();
 }
 
 void View3DBackend::setInitialViewHint(std::optional<InitialView3D> view)
 {
-    withRenderer(m_widget, [&](auto& renderer) { renderer.setInitialViewHint(std::move(view)); });
+    if (m_preserveCameraOnHintChange && m_widget->cameraState().has_value())
+    {
+        return;
+    }
+    m_widget->setInitialViewHint(std::move(view));
 }
 
 std::optional<InitialView3D> View3DBackend::establishedView() const
 {
-    return withRenderer(m_widget, [&](auto& view) { return view.establishedView(); });
+    return m_widget->establishedView();
 }
 
 InitialView3D View3DBackend::currentCameraView() const
 {
-    return withRenderer(m_widget, [&](auto& view) { return view.currentCameraView(); });
+    return m_widget->currentCameraView();
 }
 
 void View3DBackend::setPreserveCameraOnHintChange(bool preserve) noexcept
 {
-    withRenderer(m_widget, [&](auto& view) { return view.setPreserveCameraOnHintChange(preserve); });
+    m_preserveCameraOnHintChange = preserve;
+    m_widget->setPreserveCameraOnHintChange(preserve);
 }
 
 void View3DBackend::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
 {
-    withRenderer(m_widget, [&](auto& view) { return view.setScreenProjection(transform); });
+    m_widget->setScreenProjection(transform);
 }
 
 const GraphicsScreenProjection::Transform& View3DBackend::screenProjection() const noexcept
 {
-    return withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.screenProjection(); });
+    return m_widget->screenProjection();
 }
 
 void View3DBackend::clearData(const GraphicsViewerDrawFailure reason)
@@ -538,7 +431,7 @@ bool View3DBackend::reportDrawFailure(const GraphicsViewerDrawFailure reason)
 
 void View3DBackend::clearData()
 {
-    withRenderer(m_widget, [&](auto& view) { return view.clearData(); });
+    m_widget->clearData();
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
     m_statusSummary = tr("No 3D frame");
@@ -546,49 +439,43 @@ void View3DBackend::clearData()
 
 std::optional<GraphicsCameraState> View3DBackend::cameraState() const
 {
-    return withRenderer(m_widget, [&](auto& view) { return view.cameraState(); });
+    return m_widget->cameraState();
 }
 
 void View3DBackend::adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
 {
-    if (azimuthDegrees != 0 || elevationDegrees != 0) withRenderer(m_widget, [&](auto& view) { return view.rotateCamera(azimuthDegrees, elevationDegrees); });
-    if (dollyFactor != 1) withRenderer(m_widget, [&](auto& view) { return view.zoomCamera(dollyFactor); });
+    if (azimuthDegrees != 0 || elevationDegrees != 0) m_widget->rotateCamera(azimuthDegrees, elevationDegrees);
+    if (dollyFactor != 1) m_widget->zoomCamera(dollyFactor);
 }
 
-bool View3DBackend::setCameraState(const GraphicsCameraState& state) { return withRenderer(m_widget, [&](auto& view) { return view.setCameraState(state); }); }
+bool View3DBackend::setCameraState(const GraphicsCameraState& state)
+{
+    return m_widget->setCameraState(state);
+}
 
 void View3DBackend::resetView()
 {
-    withRenderer(m_widget, [&](auto& view) { return view.resetCamera(); });
+    m_widget->resetCamera();
 }
 
 bool View3DBackend::setRangeInspectionReferencePlane(std::optional<GraphicsReferencePlane> plane)
 {
-    return withRenderer(m_widget, [&](auto& view) -> bool {
-#if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-        if constexpr (std::is_same_v<std::remove_reference_t<decltype(view)>, ge::rhi::RhiViewerWidget>)
-            return view.setRangeInspectionReferencePlane(std::move(plane));
-#else
-        (void)view;
-        (void)plane;
-#endif
-        return false;
-    });
+    return m_widget->setRangeInspectionReferencePlane(std::move(plane));
 }
 
 void View3DBackend::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
 {
-    withRenderer(m_widget, [&](auto& view) { return view.setLengthDisplayUnit(unit); });
+    m_widget->setLengthDisplayUnit(unit);
 }
 
 void View3DBackend::setPointInspectionEnabled(const bool enabled)
 {
-    withRenderer(m_widget, [&](auto& view) { return view.setPointInspectionEnabled(enabled); });
+    m_widget->setPointInspectionEnabled(enabled);
 }
 
 bool View3DBackend::isPointInspectionEnabled() const noexcept
 {
-    return withRenderer(m_widget, [&](auto& view) { return view.isPointInspectionEnabled(); });
+    return m_widget->isPointInspectionEnabled();
 }
 
 QString View3DBackend::statusSummary() const
@@ -636,6 +523,6 @@ QAction* View3DBackend::actionRotateDown() const noexcept
     return m_actionRotateDown;
 }
 
-void View3DBackend::setDiagnosticsEnabled(bool enabled) { withRenderer(m_widget, [&](auto& view) { return view.setDiagnosticsEnabled(enabled); }); }
-QJsonObject View3DBackend::diagnosticRenderTiming() const { return withRenderer(m_widget, [&](auto& view) { return view.diagnosticRenderTiming(); }); }
-void View3DBackend::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const { withRenderer(m_widget, [&](auto& view) { return view.appendDiagnosticBuffers(buffers); }); }
+void View3DBackend::setDiagnosticsEnabled(bool enabled) { m_widget->setDiagnosticsEnabled(enabled); }
+QJsonObject View3DBackend::diagnosticRenderTiming() const { return m_widget->diagnosticRenderTiming(); }
+void View3DBackend::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const { m_widget->appendDiagnosticBuffers(buffers); }

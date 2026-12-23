@@ -80,8 +80,6 @@ class SnapshotAnalysisTests final : public QObject
     Q_OBJECT
 
 private slots:
-    void initTestCase() { GraphicsViewer::installDefaultSurfaceFormat(); }
-
     void imageStatisticsHaveIndependentExpectedValues()
     {
         const auto result = GraphicsViewer::calculateSnapshotAnalysis(fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image), imageSnapshot());

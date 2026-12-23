@@ -61,7 +61,7 @@ enum class DerivedBuildKind
     /** Derived from the request's range frame. */
     PointCloud,
     Surface,
-    /** Supplied directly by the frame; the build only packs it for the RHI renderer. */
+    /** Supplied directly by the frame; the build only packs it. */
     DirectPointCloud,
     DirectSurfaceMesh,
     DirectScalarImage
@@ -145,7 +145,7 @@ struct DerivedBuildResult
     PointCloudData cloud;
     GraphicsFrameError cloudError = GraphicsFrameError::None;
     std::shared_ptr<GraphicsViewerPreparedRange> surface;
-    /** Worker-packed RHI payload; null unless the RHI backend packed this build. */
+    /** Worker-packed RHI payload. */
     std::shared_ptr<GraphicsViewerPreparedDrawPayload> drawPayload;
     std::vector<std::size_t> rowPointStarts;
     std::shared_ptr<const RangeFrame> source;

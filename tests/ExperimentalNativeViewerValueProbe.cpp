@@ -27,10 +27,6 @@
 #include <QRhiWidget>
 #include <QtTest/QtTest>
 #include <QScopeGuard>
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-#include <QOpenGLContext>
-#include <QOpenGLWidget>
-#endif
 
 #include <array>
 #include <cmath>
@@ -374,13 +370,6 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        auto* vtk = viewer.findChild<QOpenGLWidget*>();
-        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") {
-            QVERIFY(!native && vtk);
-            canvas = vtk;
-        }
-#endif
         QVERIFY(canvas);
         GraphicsFrameBuilder builder;
         SurfaceMeshData mesh;
@@ -404,9 +393,6 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D.has_value(),5000);
         if (native) QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
         const auto capture = [&]() {
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-            if (!native) return vtk->grabFramebuffer();
-#endif
             return native->grabFramebuffer();
         };
         const auto squares = [&](bool* touchesEdge = nullptr) {
@@ -463,13 +449,6 @@ private slots:
 
     void startupSelectorPinsOneProductBackend()
     {
-        const auto expected = qgetenv("GE_TEST_EXPECT_BACKEND");
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        const bool rhi = expected == "rhi";
-#else
-        const bool rhi = true;
-#endif
-        QCOMPARE(GraphicsViewer::requiresOpenGLWidgetComposition(), !rhi);
         auto context = GraphicsFrameContext::local();
         GraphicsViewer viewer(context);
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
@@ -484,38 +463,21 @@ private slots:
             for (const auto* child : host.findChildren<QWidget*>()) count += child->inherits("VtkViewWidget");
             return count;
         };
-        QCOMPARE(vtkWidgets(viewer),rhi ? 0 : 1);
-        QCOMPARE(native != nullptr,rhi);
-        if (rhi) {
-            QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
-        }
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        else {
-            auto* legacy = viewer.findChild<QOpenGLWidget*>();
-            QVERIFY(legacy);
-            const auto plane = GraphicsReferencePlane::fromPointAndNormal({0,0,0},{0,0,1});
-            QVERIFY(plane);
-            QVERIFY(!viewer.setRangeInspectionReferencePlane(plane));
-            QTRY_VERIFY_WITH_TIMEOUT(legacy->isVisible() && legacy->context() && legacy->context()->isValid(),5000);
-            const auto picture = legacy->grabFramebuffer();
-            QVERIFY(!picture.isNull());
-        }
+        QCOMPARE(vtkWidgets(viewer), 0);
+        QVERIFY(native != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),5000);
 
-        // A later change in this disposable process is not a renderer switch.
+        // A later environment change in this disposable process is not a renderer switch.
         const QByteArray original = qgetenv("GRAPHICSENGINE_VIEWER_BACKEND");
         const auto restore = qScopeGuard([&] {
             if (original.isNull()) qunsetenv("GRAPHICSENGINE_VIEWER_BACKEND");
-            else qputenv("GRAPHICSENGINE_VIEWER_BACKEND",original);
+            else qputenv("GRAPHICSENGINE_VIEWER_BACKEND", original);
         });
-        qputenv("GRAPHICSENGINE_VIEWER_BACKEND", rhi ? "vtk" : "rhi");
-        QCOMPARE(GraphicsViewer::requiresOpenGLWidgetComposition(), !rhi);
+        qputenv("GRAPHICSENGINE_VIEWER_BACKEND", "vtk");
         GraphicsViewer second(context);
-        QCOMPARE(vtkWidgets(second),rhi ? 0 : 1);
-        QCOMPARE(second.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView")) != nullptr,rhi);
-#else
-        (void)expected;
-#endif
-        qInfo() << "One actual Viewer backend for this process:" << (rhi ? "RHI" : "VTK");
+        QCOMPARE(vtkWidgets(second), 0);
+        QVERIFY(second.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView")) != nullptr);
+        qInfo() << "One actual Viewer backend for this process:" << "RHI";
     }
 
     void fileCapabilityControlsTheActualViewerOpenAndSave()
@@ -883,13 +845,6 @@ private slots:
             canvas.rhi = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
             canvas.widget = canvas.rhi;
             canvas.capture = [rhi = canvas.rhi] { return rhi->grabFramebuffer(); };
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-            if (!canvas.rhi) {
-                auto* vtk = viewer.findChild<QOpenGLWidget*>();
-                canvas.widget = vtk;
-                canvas.capture = [vtk] { return vtk->grabFramebuffer(); };
-            }
-#endif
             return canvas;
         };
         // Exactly the corner missing from the expected frame shows the background.
@@ -1002,13 +957,6 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        auto* vtk = viewer.findChild<QOpenGLWidget*>();
-        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") {
-            QVERIFY(!native && vtk);
-            canvas = vtk;
-        }
-#endif
         QVERIFY(canvas);
         GraphicsFrameBuilder builder;
         SurfaceMeshData mesh;
@@ -1046,9 +994,6 @@ private slots:
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && viewer.viewState().camera3D.has_value(),5000);
         const auto capture = [&]() -> QImage {
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-            if (!native) return vtk->grabFramebuffer();
-#endif
             return native->grabFramebuffer();
         };
         if (native) {
@@ -2565,13 +2510,6 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        auto* vtk = viewer.findChild<QOpenGLWidget*>();
-        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") {
-            QVERIFY(!native && vtk);
-            canvas = vtk;
-        }
-#endif
         auto* sidebar = viewer.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsSurfaceOpacity"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* backend = viewer3DBackend(viewer);
@@ -2607,9 +2545,6 @@ private slots:
         QVERIFY(viewer.set3DCamera(camera));
         QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),2500);
         const auto capture = [&]() {
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-            if (!native) return vtk->grabFramebuffer();
-#endif
             return native->grabFramebuffer();
         };
         const auto redPixels = [&]() {
@@ -3463,9 +3398,6 @@ private slots:
         viewer.show();
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        if (native == nullptr) QSKIP("The Live minimized-window test requires the RHI backend");
-#endif
         QVERIFY(native);
 
         int applied = 0;
@@ -3916,9 +3848,6 @@ private slots:
         viewer.show();
         QVERIFY(QTest::qWaitForWindowExposed(&viewer));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
-#ifdef GRAPHICSENGINE_TEST_DUAL_VIEWER
-        if (native == nullptr) QSKIP("The Live covered-window test requires the RHI backend");
-#endif
         QVERIFY(native);
 
         int applied = 0;

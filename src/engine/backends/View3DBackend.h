@@ -7,8 +7,8 @@
  * @file View3DBackend.h
  * @brief 3D backend adapter for GraphicsViewer.
  *
- * Hosts the selected 3D renderer (VTK or RHI) and forwards Surface3D and
- * PointCloud3D payloads to it.
+ * Hosts the RHI 3D renderer and forwards Surface3D and PointCloud3D payloads
+ * to it.
  * This backend does not process 2D image sequences.
  */
 
@@ -36,6 +36,7 @@ struct GraphicsViewerPreparedRange;
 struct GraphicsViewerPreparedDrawPayload;
 enum class GraphicsViewerDrawFailure;
 class QAction;
+namespace ge::rhi { class RhiViewerWidget; }
 
 class GRAPHICSENGINE_EXPORT View3DBackend final : public QWidget
 {
@@ -148,7 +149,7 @@ private:
     friend class GraphicsViewer;
     void setNextRangeInspectionResource(QString);
     std::uint64_t m_targetSerial = 0;
-    QWidget* m_widget = nullptr;
+    ge::rhi::RhiViewerWidget* m_widget = nullptr;
     QAction* m_actionZoomIn = nullptr;
     QAction* m_actionZoomOut = nullptr;
     QAction* m_actionResetView = nullptr;
@@ -163,4 +164,5 @@ private:
     QString m_statusSummary;
     std::size_t m_statusPointCount = 0;
     bool m_statusIsPointCloud = false;
+    bool m_preserveCameraOnHintChange = false;
 };

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 
 project(GraphicsEngine
     VERSION 2.0.0
-    DESCRIPTION "Qt + VTK based graphics engine for generic 2D/3D range visualization."
+    DESCRIPTION "Qt and RHI based graphics engine for generic 2D/3D range visualization."
     LANGUAGES C CXX
 )
 
@@ -13,20 +13,10 @@ option(GRAPHICSENGINE_BUILD_TESTS "Build GraphicsEngine contract tests." OFF)
 option(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY
     "Register the RHI Viewer contract test (requires a working native desktop and GPU API)." OFF)
 option(GRAPHICSENGINE_BUILD_PERF_TESTS "Build private performance workloads (Release recommended; includes a CTest smoke when tests are enabled)." OFF)
-option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/VTK/OpenGL GraphicsEngine target." ON)
-option(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER "Use the local experimental RHI 3D backend in GraphicsViewer." OFF)
-option(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER "Build both 3D backends, with VTK still the startup default." OFF)
-if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER AND
-   (GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR NOT GRAPHICSENGINE_BUILD_RENDERER))
-    message(FATAL_ERROR "The dual Viewer requires the renderer and is separate from the native-only build")
-endif()
+option(GRAPHICSENGINE_BUILD_RENDERER "Build the Qt Widgets/RHI GraphicsEngine target." ON)
 option(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS "Enable the VTK file I/O add-on for GraphicsViewer." ON)
 option(GRAPHICSENGINE_BUILD_WORKBENCH "Build the standalone GE development Workbench." OFF)
 option(GRAPHICSENGINE_BUILD_WORKBENCH_PORTABLE "Build the Qt/VTK-free Workbench reference consumer." OFF)
-if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER AND
-   (NOT GRAPHICSENGINE_BUILD_RENDERER OR GRAPHICSENGINE_BUILD_PERF_TESTS OR GRAPHICSENGINE_BUILD_WORKBENCH))
-    message(FATAL_ERROR "The experimental native Viewer requires the renderer and a separate build from the legacy Workbench/performance workloads")
-endif()
 # Defined after GRAPHICSENGINE_PROFILE so HEADLESS builds include VTK-free MeshProjection by default.
 
 set(CMAKE_CXX_STANDARD 17)
@@ -36,17 +26,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if(UNIX AND NOT APPLE)
     # Force DT_RPATH instead of DT_RUNPATH to resolve transitive dependencies (e.g. VTK -> Qt)
     add_link_options("-Wl,--disable-new-dtags")
-    set(GRAPHICSENGINE_NO_AS_NEEDED "-Wl,--no-as-needed")
-    set(GRAPHICSENGINE_AS_NEEDED "-Wl,--as-needed")
 endif()
 
 set(GRAPHICSENGINE_PROFILE "DEFAULT" CACHE STRING "GraphicsEngine dependency profile")
 set_property(CACHE GRAPHICSENGINE_PROFILE PROPERTY STRINGS DEFAULT WIRE HEADLESS)
 if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY AND
    (NOT GRAPHICSENGINE_BUILD_TESTS OR NOT GRAPHICSENGINE_BUILD_RENDERER
-        OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT"
-        OR NOT (GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)))
-    message(FATAL_ERROR "The native Viewer display test needs tests and an RHI Viewer in the DEFAULT profile")
+        OR NOT GRAPHICSENGINE_PROFILE STREQUAL "DEFAULT"))
+    message(FATAL_ERROR "The native Viewer display test needs tests and the renderer in the DEFAULT profile")
 endif()
 # Frame IPC has one implementation. Engine-only consumers may omit it.
 set(_ge_native_frameplane_default OFF)
@@ -616,11 +603,7 @@ target_link_libraries(GraphicsEngineAnalysisCore
     PUBLIC GraphicsEngine::Contracts Qt6::Gui
     PRIVATE GraphicsEngine::Cpu)
 
-if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent)
-else()
-    find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent OpenGL OpenGLWidgets)
-endif()
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent)
 
 if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
     # Apple Clang has no bundled OpenMP runtime, so point FindOpenMP at a
@@ -668,20 +651,11 @@ if(WIN32)
 endif()
 
 set(_ge_vtk_file_components CommonCore CommonDataModel FiltersCore IOGeometry IOImage IOPLY IOXML)
-set(_ge_vtk_renderer_components CommonCore CommonDataModel InteractionStyle RenderingCore RenderingOpenGL2
-    RenderingAnnotation RenderingContextOpenGL2 GUISupportQt)
 set(_ge_vtk_components)
 if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
     list(APPEND _ge_vtk_components ${_ge_vtk_file_components})
-endif()
-if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    list(APPEND _ge_vtk_components ${_ge_vtk_renderer_components})
-endif()
-if(_ge_vtk_components)
-    list(REMOVE_DUPLICATES _ge_vtk_components)
     find_package(VTK REQUIRED COMPONENTS ${_ge_vtk_components})
     list(TRANSFORM _ge_vtk_file_components PREPEND "VTK::")
-    list(TRANSFORM _ge_vtk_renderer_components PREPEND "VTK::")
 endif()
 
 include(cmake/GraphicsEngineMeshProjection.cmake)
@@ -750,16 +724,12 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/backends/MultiSourceImageBackend.h
     src/engine/backends/ImageBufferPair.h
     src/graphics/data/GraphicsFiniteRange.h
-    src/graphics/vtk/VtkScalarColorMapping.h
-    src/graphics/vtk/VtkCellStorage.h
     src/engine/range/RangeFrameImageConverter.cpp
     src/engine/range/RangeFrameImageConverter.h
     src/engine/range/RangeFrameGeometryBuilder.cpp
     src/engine/range/RangeFrameGeometryBuilder.h
     src/engine/range/GeometryRangeBuilder.cpp
     src/engine/range/GeometryRangeBuilder.h
-    src/engine/backends/GraphicsViewerBackendSelection.cpp
-    src/engine/backends/GraphicsViewerBackendSelection.h
     src/engine/backends/View3DBackend.cpp
     src/engine/backends/View3DBackend.h
     src/engine/io/GraphicsInputFileLoader.cpp
@@ -829,54 +799,24 @@ if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
     vtk_module_autoinit(TARGETS GraphicsEngineVtkFileCodecs MODULES ${_ge_vtk_file_components})
 endif()
 
-if(_ge_vtk_components)
-    # File readers and the transitional VTK renderer share one diagnostic
-    # output router. Do not make either backend compile the other's sources.
+if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
+    # VTK file codecs route their diagnostics through Qt logging.
     graphicsengine_viewer_object(GraphicsEngineVtkDiagnostics
         src/engine/VtkOutputRouting.cpp src/engine/VtkOutputRouting.h)
     set_target_properties(GraphicsEngineVtkDiagnostics PROPERTIES AUTOMOC OFF)
     target_link_libraries(GraphicsEngineVtkDiagnostics PRIVATE Qt6::Core VTK::CommonCore)
 endif()
-if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-    find_package(Qt6 6.12 REQUIRED COMPONENTS GuiPrivate ShaderTools)
-    graphicsengine_viewer_object(GraphicsEngineRhiBackend
-        src/graphics/rhi/RhiDrawCore.cpp src/graphics/rhi/RhiDrawCore.h
-        src/graphics/rhi/RhiViewerWidget.cpp src/graphics/rhi/RhiViewerWidget.h)
-    set_target_properties(GraphicsEngineRhiBackend PROPERTIES AUTOMOC ON)
-    target_link_libraries(GraphicsEngineRhiBackend PRIVATE
-        GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Widgets Qt6::GuiPrivate)
-    if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-        target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    else()
-        target_compile_definitions(GraphicsViewer PRIVATE GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-    endif()
-    set(native_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/shaders")
-    qt_add_shaders(GraphicsViewer ge_rhi_shaders PREFIX "/ge/rhi" BASE "${native_shader_dir}"
-        GLSL "100 es,120,150" HLSL "50" MSL "12"
-        FILES "${native_shader_dir}/rhi3d.vert" "${native_shader_dir}/rhi3d.frag")
-endif()
-if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-    target_sources(GraphicsViewer PRIVATE
-        src/graphics/vtk/VtkDiagnosticBuffers.cpp
-        src/graphics/vtk/VtkSurfaceFormat.cpp
-        src/graphics/vtk/VtkSurfaceFormat.h
-        src/graphics/vtk/VtkViewWidget.cpp
-        src/graphics/vtk/VtkViewWidget.h
-        src/graphics/vtk/ScreenProjectedInteractorStyle.h
-        src/graphics/vtk/pointcloud/PointCloudRenderPath.cpp
-        src/graphics/vtk/pointcloud/PointCloudRenderPath.h
-        src/graphics/vtk/surface/RangeSurfaceGeometry.cpp
-        src/graphics/vtk/surface/RangeSurfaceGeometry.h
-        src/graphics/vtk/surface/SurfaceRenderPath.cpp
-        src/graphics/vtk/surface/SurfaceRenderPath.h
-    )
-    set(_ge_viewer_backend_links
-        ${GRAPHICSENGINE_NO_AS_NEEDED}
-        Qt6::OpenGL Qt6::OpenGLWidgets
-        ${GRAPHICSENGINE_AS_NEEDED}
-        ${_ge_vtk_renderer_components})
-    vtk_module_autoinit(TARGETS GraphicsViewer MODULES ${_ge_vtk_renderer_components})
-endif()
+find_package(Qt6 6.12 REQUIRED COMPONENTS GuiPrivate ShaderTools)
+graphicsengine_viewer_object(GraphicsEngineRhiBackend
+    src/graphics/rhi/RhiDrawCore.cpp src/graphics/rhi/RhiDrawCore.h
+    src/graphics/rhi/RhiViewerWidget.cpp src/graphics/rhi/RhiViewerWidget.h)
+set_target_properties(GraphicsEngineRhiBackend PROPERTIES AUTOMOC ON)
+target_link_libraries(GraphicsEngineRhiBackend PRIVATE
+    GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Widgets Qt6::GuiPrivate)
+set(native_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/shaders")
+qt_add_shaders(GraphicsViewer ge_rhi_shaders PREFIX "/ge/rhi" BASE "${native_shader_dir}"
+    GLSL "100 es,120,150" HLSL "50" MSL "12"
+    FILES "${native_shader_dir}/rhi3d.vert" "${native_shader_dir}/rhi3d.frag")
 if(GRAPHICSENGINE_BUILD_SHARED)
     # Presentation objects are part of this library, not imports from another DLL.
     target_compile_definitions(GraphicsViewer PRIVATE GraphicsEnginePresentation_EXPORTS)
@@ -1011,7 +951,6 @@ target_link_libraries(GraphicsViewer
         GraphicsEngine::MeshProjection
         Threads::Threads
         Qt6::Concurrent
-        ${_ge_viewer_backend_links}
         OpenMP::OpenMP_CXX
 )
 
@@ -1055,55 +994,44 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             -v1 -o "${report_dir}/${name}.txt,txt" -o -,txt)
     endfunction()
 
-    if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-        qt_add_executable(GeNativeViewerValueProbe tests/ExperimentalNativeViewerValueProbe.cpp)
-        target_compile_definitions(GeNativeViewerValueProbe PRIVATE
-            GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
-            GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
-            GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-        target_link_libraries(GeNativeViewerValueProbe PRIVATE GraphicsEngine::Viewer Qt6::Test)
-        if(WIN32)
-            target_sources(GeNativeViewerValueProbe PRIVATE tests/StallStacks.cpp)
-            target_link_libraries(GeNativeViewerValueProbe PRIVATE dbghelp)
-            if(MSVC)
-                # Function names for the stacks of a stalled Release run.
-                target_link_options(GeNativeViewerValueProbe PRIVATE /DEBUG /OPT:REF)
-                if(GRAPHICSENGINE_BUILD_SHARED)
-                    target_link_options(GraphicsViewer PRIVATE /DEBUG /OPT:REF)
-                endif()
+    qt_add_executable(GeNativeViewerValueProbe tests/ExperimentalNativeViewerValueProbe.cpp)
+    target_compile_definitions(GeNativeViewerValueProbe PRIVATE
+        GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+        GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+        GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+    target_link_libraries(GeNativeViewerValueProbe PRIVATE GraphicsEngine::Viewer Qt6::Test)
+    if(WIN32)
+        target_sources(GeNativeViewerValueProbe PRIVATE tests/StallStacks.cpp)
+        target_link_libraries(GeNativeViewerValueProbe PRIVATE dbghelp)
+        if(MSVC)
+            # Function names for the stacks of a stalled Release run.
+            target_link_options(GeNativeViewerValueProbe PRIVATE /DEBUG /OPT:REF)
+            if(GRAPHICSENGINE_BUILD_SHARED)
+                target_link_options(GraphicsViewer PRIVATE /DEBUG /OPT:REF)
             endif()
         endif()
-        if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-            target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_DUAL_VIEWER)
-            target_link_libraries(GeNativeViewerValueProbe PRIVATE Qt6::OpenGLWidgets)
+    endif()
+    if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
+        target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_VTK_FILE_ADDON)
+    endif()
+    qt_add_executable(GraphicsRhiDrawCoreTests tests/GraphicsRhiDrawCoreTests.cpp)
+    target_link_libraries(GraphicsRhiDrawCoreTests PRIVATE
+        GraphicsEngine::Viewer Qt6::Test Qt6::GuiPrivate)
+    graphicsengine_add_qtest(GraphicsRhiDrawCoreTests)
+    graphicsengine_set_test_runtime(GraphicsRhiDrawCoreTests)
+    set_tests_properties(GraphicsRhiDrawCoreTests PROPERTIES TIMEOUT 120)
+    if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY)
+        graphicsengine_add_qtest(GeNativeViewerValueProbe)
+        graphicsengine_set_test_runtime(GeNativeViewerValueProbe)
+        set(native_test_environment "")
+        if(APPLE)
+            list(APPEND native_test_environment "QT_QPA_PLATFORM=cocoa")
+        elseif(WIN32)
+            # The stacks must be written before TIMEOUT ends the process.
+            list(APPEND native_test_environment "QT_QPA_PLATFORM=windows" "GE_TEST_STALL_SECONDS=70")
         endif()
-        if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
-            target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_VTK_FILE_ADDON)
-        endif()
-        qt_add_executable(GraphicsRhiDrawCoreTests tests/GraphicsRhiDrawCoreTests.cpp)
-        if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-            target_compile_definitions(GraphicsRhiDrawCoreTests PRIVATE GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-        elseif(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-            target_compile_definitions(GraphicsRhiDrawCoreTests PRIVATE GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-        endif()
-        target_link_libraries(GraphicsRhiDrawCoreTests PRIVATE
-            GraphicsEngine::Viewer Qt6::Test Qt6::GuiPrivate)
-        graphicsengine_add_qtest(GraphicsRhiDrawCoreTests)
-        graphicsengine_set_test_runtime(GraphicsRhiDrawCoreTests)
-        set_tests_properties(GraphicsRhiDrawCoreTests PROPERTIES TIMEOUT 120)
-        if(GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY)
-            graphicsengine_add_qtest(GeNativeViewerValueProbe)
-            graphicsengine_set_test_runtime(GeNativeViewerValueProbe)
-            set(native_test_environment "GRAPHICSENGINE_VIEWER_BACKEND=rhi" "GE_TEST_EXPECT_BACKEND=rhi")
-            if(APPLE)
-                list(APPEND native_test_environment "QT_QPA_PLATFORM=cocoa")
-            elseif(WIN32)
-                # The stacks must be written before TIMEOUT ends the process.
-                list(APPEND native_test_environment "QT_QPA_PLATFORM=windows" "GE_TEST_STALL_SECONDS=70")
-            endif()
-            set_tests_properties(GeNativeViewerValueProbe PROPERTIES
-                ENVIRONMENT "${native_test_environment}" LABELS "native-display" RUN_SERIAL TRUE TIMEOUT 90)
-        endif()
+        set_tests_properties(GeNativeViewerValueProbe PROPERTIES
+            ENVIRONMENT "${native_test_environment}" LABELS "native-display" RUN_SERIAL TRUE TIMEOUT 90)
     endif()
 
     if(GRAPHICSENGINE_BUILD_NATIVE_FRAMEPLANE)
@@ -1195,50 +1123,33 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     graphicsengine_add_qtest(GraphicsEngineGeometryPreviewTests)
     graphicsengine_set_test_runtime(GraphicsEngineGeometryPreviewTests)
 
-    # The existing routing fixture names VtkViewWidget and QVTK directly.
-    # Its standard default suite is unchanged; the opt-in build uses the
-    # actual native Viewer probe rather than linking the legacy backend.
-    if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-        qt_add_executable(GraphicsEngineFrameRoutingTests
-            tests/GraphicsEngineFrameRoutingTests.cpp
-        )
-        target_include_directories(GraphicsEngineFrameRoutingTests
-            PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src
-        )
-        target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_TESTING
-            GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
-            GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
-            GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-        if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
-            target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
-        endif()
-        target_link_libraries(
-            GraphicsEngineFrameRoutingTests
-            PRIVATE
-                GraphicsEngine::Viewer
-                GraphicsEngine::Engine
-                Qt6::Test
-                Qt6::Concurrent
-                Qt6::OpenGLWidgets
-                VTK::CommonCore
-                VTK::CommonDataModel
-                VTK::GUISupportQt
-        )
-        graphicsengine_add_qtest(GraphicsEngineFrameRoutingTests)
-        graphicsengine_set_test_runtime(GraphicsEngineFrameRoutingTests)
-        if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-            # The rest of this suite inspects VTK objects; these cases apply to the RHI Viewer.
-            add_test(NAME GraphicsEngineRhiDerivedBuildTests COMMAND GraphicsEngineFrameRoutingTests
-                directGeometryIsPackedByTheWorkerForRhi directBuildFollowsItsOwnContent
-                directBuildKeepsTheRestoredTabCamera derivedBuildSurvivesPresentationChange
-                viewResetDuringDerivedBuildFitsItsResult supersededDerivedBuildIsShownWhileNewerWaits
-                supersededDerivedBuildIsDroppedAfterInvalidation)
-            graphicsengine_set_test_runtime(GraphicsEngineRhiDerivedBuildTests)
-            set_property(TEST GraphicsEngineRhiDerivedBuildTests APPEND PROPERTY
-                ENVIRONMENT "GRAPHICSENGINE_VIEWER_BACKEND=rhi")
-        endif()
+    qt_add_executable(GraphicsEngineFrameRoutingTests
+        tests/GraphicsEngineFrameRoutingTests.cpp
+    )
+    target_include_directories(GraphicsEngineFrameRoutingTests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_TESTING
+        GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+        GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+        GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
+    if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
+        target_compile_definitions(GraphicsEngineFrameRoutingTests PRIVATE GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
     endif()
+    target_link_libraries(
+        GraphicsEngineFrameRoutingTests
+        PRIVATE
+            GraphicsEngine::Viewer
+            GraphicsEngine::Engine
+            Qt6::Test
+            Qt6::Concurrent
+    )
+    if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
+        target_link_libraries(GraphicsEngineFrameRoutingTests PRIVATE VTK::CommonCore)
+    endif()
+    graphicsengine_add_qtest(GraphicsEngineFrameRoutingTests)
+    graphicsengine_set_test_runtime(GraphicsEngineFrameRoutingTests)
 
     qt_add_executable(GraphicsEnginePresentationSchedulerTests
         tests/PresentationSchedulerTests.cpp
@@ -1439,51 +1350,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     graphicsengine_add_qtest(GraphicsEnginePlotViewWidgetTests)
     graphicsengine_set_test_runtime(GraphicsEnginePlotViewWidgetTests)
-
-    if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
-        qt_add_executable(GraphicsEngineVtkViewWidgetTests
-            tests/VtkViewWidgetTests.cpp
-        )
-        target_include_directories(GraphicsEngineVtkViewWidgetTests
-            PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src
-        )
-        target_link_libraries(
-            GraphicsEngineVtkViewWidgetTests
-            PRIVATE
-                GraphicsEngine::Viewer
-                Qt6::Test
-                VTK::CommonCore
-                VTK::RenderingCore
-                VTK::GUISupportQt
-                VTK::InteractionStyle
-        )
-        graphicsengine_add_qtest(GraphicsEngineVtkViewWidgetTests)
-        graphicsengine_set_test_runtime(GraphicsEngineVtkViewWidgetTests)
-
-        qt_add_executable(GraphicsEngineSurfaceRenderPathTests
-            tests/SurfaceRenderPathTests.cpp
-            # Keep scalar vector allocations in this executable for deterministic
-            # replacement-new fault injection, including Windows shared builds.
-            src/graphics/vtk/surface/SurfaceRenderPath.cpp
-        )
-        target_include_directories(GraphicsEngineSurfaceRenderPathTests
-            PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/src
-        )
-        target_link_libraries(
-            GraphicsEngineSurfaceRenderPathTests
-            PRIVATE
-                GraphicsEngine::Viewer
-                Qt6::Test
-                VTK::CommonCore
-                VTK::CommonDataModel
-                VTK::RenderingCore
-                VTK::RenderingOpenGL2
-        )
-        graphicsengine_add_qtest(GraphicsEngineSurfaceRenderPathTests)
-        graphicsengine_set_test_runtime(GraphicsEngineSurfaceRenderPathTests)
-    endif()
 
     qt_add_executable(GraphicsEngineSourceTabsTests tests/SourceTabsTests.cpp)
     target_include_directories(GraphicsEngineSourceTabsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

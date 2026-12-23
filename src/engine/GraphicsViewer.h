@@ -182,38 +182,6 @@ public:
     using Image = GraphicsImage;
 
     /**
-     * @brief True when the selected 3D renderer requires QOpenGLWidget composition.
-     * @details Hosts may query before their first window is shown or a Viewer exists.
-     * The answer includes the startup selector's fallback, stays fixed for the
-     * process, and only describes this Viewer, not other OpenGL users in the host.
-     */
-    [[nodiscard]] static bool requiresOpenGLWidgetComposition();
-
-    /**
-     * @brief Installs the default QVTK OpenGL surface format once per process.
-     *
-     * @details A host may call this before it creates its first visible
-     *          top-level window. The constructor performs the same
-     *          installation for hosts that only create a GraphicsViewer.
-     *          It also routes VTK diagnostics, including OpenGL context
-     *          failures, to Qt warnings instead of VTK's interactive window.
-     */
-    static void installDefaultSurfaceFormat();
-
-    /**
-     * @brief Sets the default QSurfaceFormat from the QVTK default without installing logging.
-     *
-     * @details Pure format configuration with no QApplication-dependent resources, so a host
-     *          can call it before constructing QApplication (required for the requested
-     *          profile on some platforms). The format explicitly requests the sRGB color
-     *          space so every surface created from the default carries the same color-space
-     *          metadata; leaving it unspecified let surfaces created before and after a
-     *          monitor migration be tagged inconsistently, which presented as intermittent
-     *          whole-window brightness flashes (#749).
-     */
-    static void configureDefaultSurfaceFormat();
-
-    /**
      * @brief Creates the engine with its 2D and 3D backends and chrome.
      *
      * @param frameContext Allocation context used for viewer-owned file loads and derived frames.
@@ -1094,11 +1062,11 @@ private:
     bool applyPointCloudFromRangeFrame();
     /** Schedules CPU range derivation on the derived build pipeline. */
     bool applyDerivedRange(graphics::presentation::DerivedBuildKind kind);
-    /** Schedules packing of directly supplied geometry; only for the RHI backend. */
+    /** Schedules packing of directly supplied geometry. */
     bool submitDirectGeometry(graphics::presentation::DerivedBuildKind kind);
     /** Stamps the current tab, source and conversion revision and submits the build. */
     bool submitDerivedBuild(graphics::presentation::DerivedBuildRequest request);
-    /** Build that the current mode and content need, or empty when the GUI thread presents them. */
+    /** Build that the current mode and content need, or empty when no geometry is shown. */
     [[nodiscard]] std::optional<graphics::presentation::DerivedBuildKind> activeDerivedBuildKind() const;
     [[nodiscard]] graphics::presentation::DirectGeometry activeDirectGeometry(
         graphics::presentation::DerivedBuildKind kind) const;
@@ -1112,10 +1080,6 @@ private:
     /** @brief Drops queued and running derived builds of a hidden viewer and marks a reveal refresh. */
     void deferDerivedBuildsWhileHidden();
 
-    void presentPointCloud(const PointCloudData& cloud, bool notifyTask = true);
-    void presentPointCloud(PointCloudData&& cloud, bool notifyTask = true);
-    void presentSurfaceMesh(const SurfaceMeshData& mesh, bool notifyTask = true);
-    void presentSurfaceMesh(SurfaceMeshData&& mesh, bool notifyTask = true);
     /** Starts an explicit presentation task; geometry-file loads use their own token. */
     void beginView3DRenderTask(const QString& text);
     void beginLongTask(const QString& text);
