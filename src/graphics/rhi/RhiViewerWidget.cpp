@@ -1,5 +1,6 @@
 #include "RhiViewerWidget.h"
 
+#include "graphics/LengthReadout.h"
 #include "graphics/PresentationCompletion.h"
 
 #include <QAction>
@@ -15,7 +16,6 @@
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWindow>
-#include <QQuaternion>
 #include <rhi/qrhi.h>
 
 #include <algorithm>
@@ -67,15 +67,11 @@ private:
     }
 };
 
-QVector3D vector(const std::array<double,3>& x)
-{
-    return {float(x[0]),float(x[1]),float(x[2])};
-}
-
-// Smallest nonzero fitted extent. This is ten times the 1e-6 minima that
+// Smallest nonzero fitted extent. This is ten times the minimum that
 // DrawCore::setCamera accepts for parallelScale and the near plane, so a
-// microscopic fit stays accepted without an extent-dependent 1.0 floor.
-constexpr double minimumFitExtent = 1.e-5;
+// microscopic fit stays accepted without an extent-dependent 1.0 floor. It is
+// 0.01 nm: one cell of a 1 nm grid still fills the view.
+constexpr double minimumFitExtent = 10 * minimumCameraLength;
 // Perspective depth precision needs a bounded far/near ratio; 0.001 is the
 // ratio used for depth buffers of 24 bits or more.
 constexpr double perspectiveNearFarRatio = .001;
@@ -105,6 +101,31 @@ double normalizedCrossLength(const std::array<double,3>& first,
         first[0] / firstLength * (second[1] / secondLength)
             - first[1] / firstLength * (second[0] / secondLength)};
     return vectorLength(cross);
+}
+
+std::array<double,3> cross(const std::array<double,3>& a, const std::array<double,3>& b)
+{
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+// Rotates a value around an axis of any nonzero length, in double: QQuaternion
+// and QVector3D treat the short axes of a nanometre view as zero.
+std::array<double,3> rotated(const std::array<double,3>& value, std::array<double,3> axis, double degrees)
+{
+    const double length = vectorLength(axis);
+    if (!(length > 0)) return value;
+    double along = 0;
+    for (int n = 0; n < 3; ++n) {
+        axis[n] /= length;
+        along += axis[n] * value[n];
+    }
+    const double angle = degrees * 0.017453292519943295;
+    const double sine = std::sin(angle), cosine = std::cos(angle);
+    const auto side = cross(axis, value);
+    std::array<double,3> result;
+    for (int n = 0; n < 3; ++n)
+        result[n] = value[n] * cosine + side[n] * sine + axis[n] * along * (1.0 - cosine);
+    return result;
 }
 
 std::array<double,3> replacementViewUp(const std::array<double,3>& lookDirection)
@@ -324,7 +345,7 @@ GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState cam
         radius += bounds.halfExtent[axis] * std::abs(forward);
     }
 
-    constexpr double minimumNear = 1.e-6, maximumFar = 1.e15;
+    constexpr double minimumNear = minimumCameraLength, maximumFar = 1.e15;
     const double nearest = depth - radius, farthest = depth + radius;
     // Entirely behind the eye: leave a valid projection that clips it out.
     if (!std::isfinite(nearest) || !std::isfinite(farthest) || farthest <= minimumNear)
@@ -373,10 +394,11 @@ InitialView3D RhiViewerWidget::currentCameraView() const
 {
     if (!m_camera) return {};
     const auto& c = *m_camera;
-    const QVector3D direction{float(c.focalPoint[0]-c.position[0]),
-                              float(c.focalPoint[1]-c.position[1]),float(c.focalPoint[2]-c.position[2])};
-    const auto look = direction.normalized();
-    return {{look.x(),look.y(),look.z()},c.viewUp,1.0,c.parallelProjection};
+    std::array<double,3> look;
+    for (int axis = 0; axis < 3; ++axis) look[axis] = c.focalPoint[axis] - c.position[axis];
+    const double distance = vectorLength(look);
+    for (double& component : look) component /= distance;
+    return {look,c.viewUp,1.0,c.parallelProjection};
 }
 
 bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
@@ -414,20 +436,15 @@ void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
 {
     if (!graphicsCameraRotationIsValid(azimuth, elevation)) return;
     moveCamera([azimuth, elevation](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
-        const QVector3D delta{float(camera.position[0]-camera.focalPoint[0]),
-                              float(camera.position[1]-camera.focalPoint[1]),
-                              float(camera.position[2]-camera.focalPoint[2])};
-        const auto up = vector(camera.viewUp);
-        const auto spin = QQuaternion::fromAxisAndAngle(up,float(azimuth));
+        std::array<double,3> delta;
+        for (int axis = 0; axis < 3; ++axis) delta[axis] = camera.position[axis] - camera.focalPoint[axis];
+        const auto spun = rotated(delta,camera.viewUp,azimuth);
         // Elevation uses the legacy camera convention: rotate around camera
         // left, not right. Cursor and screen-projection signs stay unchanged.
-        const auto axis = QVector3D::crossProduct(spin.rotatedVector(delta),up).normalized();
-        const auto tilt = QQuaternion::fromAxisAndAngle(axis,float(elevation));
-        const auto rotation = tilt * spin;
-        const auto moved = rotation.rotatedVector(delta);
-        const auto rotatedUp = rotation.rotatedVector(up);
-        camera.position = {camera.focalPoint[0]+moved.x(),camera.focalPoint[1]+moved.y(),camera.focalPoint[2]+moved.z()};
-        camera.viewUp = {rotatedUp.x(),rotatedUp.y(),rotatedUp.z()};
+        const auto left = cross(spun,camera.viewUp);
+        const auto moved = rotated(spun,left,elevation);
+        for (int axis = 0; axis < 3; ++axis) camera.position[axis] = camera.focalPoint[axis] + moved[axis];
+        camera.viewUp = rotated(camera.viewUp,left,elevation);
         return camera;
     });
 }
@@ -455,7 +472,7 @@ bool RhiViewerWidget::setRangeInspectionReferencePlane(std::optional<GraphicsRef
 {
     const auto selected = m_rangePick ? m_core.followRangePick(*m_rangePick) : RangePickUpdate{};
     if (plane) {
-        if (!selected.sample || selected.sample->pixelGridXY || !selected.sample->hasLengthUnit
+        if (!selected.sample || selected.sample->pixelGridXY || selected.sample->lengthUnit == GraphicsLengthUnit::Unspecified
             || !plane->signedDistanceMm(selected.sample->position)) return false;
         m_rangeReference = RangeReference{selected.sample->anchor.resource, *plane};
     } else {
@@ -502,24 +519,59 @@ void RhiViewerWidget::updatePickMarker()
 
 QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) const
 {
+    const auto unit = resolveGraphicsLengthUnit(m_lengthDisplayUnit, point.lengthUnit);
+    const auto symbol = QString::fromUtf8(graphicsLengthUnitSymbol(unit));
+    const auto gridUnit = point.pixelGridXY ? GraphicsLengthUnit::Unspecified : unit;
     auto detail = tr("Sample %1  X %2  Y %3").arg(point.sample)
-        .arg(point.position[0], 0, 'f', 3).arg(point.position[1], 0, 'f', 3);
+        .arg(graphics::lengthReadoutNumber(point.position[0], gridUnit),
+             graphics::lengthReadoutNumber(point.position[1], gridUnit));
     if (point.pixelGridXY) detail += tr(" (px)");
-    else if (point.hasLengthUnit) detail += tr(" (mm)");
-    detail += tr("  Z %1").arg(point.position[2], 0, 'f', 3);
-    if (point.hasLengthUnit) detail += tr(" mm");
+    else if (!symbol.isEmpty()) detail += QStringLiteral(" (%1)").arg(symbol);
+    detail += tr("  Z %1").arg(graphics::lengthReadoutNumber(point.position[2], unit));
+    if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
     if (point.rawSensorDepth) detail += tr("  Raw %1").arg(*point.rawSensorDepth);
     if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
     if (point.rgb) detail += tr("  RGB [%1, %2, %3]")
         .arg((*point.rgb)[0]).arg((*point.rgb)[1]).arg((*point.rgb)[2]);
     if (m_rangeReference && m_rangeReference->resource == point.anchor.resource
-        && !point.pixelGridXY && point.hasLengthUnit) {
+        && !point.pixelGridXY && !symbol.isEmpty()) {
         if (const auto distance = m_rangeReference->plane.signedDistanceMm(point.position)) {
             const QString sign = *distance > 0.0 ? QStringLiteral("+") : QString{};
-            detail += tr("  Plane deviation %1 mm").arg(sign + QString::number(*distance, 'g', 9));
+            const double shown = convertGraphicsLength(*distance, GraphicsLengthUnit::Millimeter, unit);
+            detail += tr("  Plane deviation %1 %2").arg(sign + QString::number(shown, 'g', 9), symbol);
         }
     }
     return detail;
+}
+
+QString RhiViewerWidget::inspectionText(const InspectionSample& sample) const
+{
+    if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&sample))
+        return tr("Pixel [%1, %2]  Value %3")
+            .arg(scalar->pixel.x).arg(scalar->pixel.y).arg(scalar->pixel.value,0,'g',17);
+    if (const auto* point = std::get_if<PickedRangeSample>(&sample)) return rangeInspectionText(*point);
+
+    const auto& vertex = std::get<PickedGeometryVertex>(sample);
+    const auto unit = resolveGraphicsLengthUnit(m_lengthDisplayUnit, vertex.lengthUnit);
+    const auto symbol = QString::fromUtf8(graphicsLengthUnitSymbol(unit));
+    auto detail = tr("Point %1  X %2  Y %3  Z %4").arg(vertex.vertex)
+        .arg(graphics::lengthReadoutNumber(vertex.position[0], unit),
+             graphics::lengthReadoutNumber(vertex.position[1], unit),
+             graphics::lengthReadoutNumber(vertex.position[2], unit));
+    if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
+    if (vertex.scalar) detail += tr("  S %1").arg(*vertex.scalar, 0, 'g', 9);
+    if (vertex.rgb) detail += tr("  RGB [%1, %2, %3]")
+        .arg((*vertex.rgb)[0]).arg((*vertex.rgb)[1]).arg((*vertex.rgb)[2]);
+    return detail;
+}
+
+void RhiViewerWidget::setLengthDisplayUnit(const GraphicsLengthDisplayUnit unit)
+{
+    if (m_lengthDisplayUnit == unit) return;
+    m_lengthDisplayUnit = unit;
+    // The selected sample stays; only its text changes. A plane selection
+    // shows progress instead of a value.
+    if (m_pick && !m_planeSelection) reportInspection(inspectionText(*m_pick));
 }
 
 void RhiViewerWidget::panCamera(double dx, double dy)
@@ -596,7 +648,7 @@ void RhiViewerWidget::collectPlanePoint(const std::optional<InspectionSample>& h
 {
     auto& selection = *m_planeSelection;
     const auto* point = hit ? std::get_if<PickedRangeSample>(&*hit) : nullptr;
-    if (!point || point->pixelGridXY || !point->hasLengthUnit || !std::isfinite(point->position[0])
+    if (!point || point->pixelGridXY || point->lengthUnit == GraphicsLengthUnit::Unspecified || !std::isfinite(point->position[0])
         || !std::isfinite(point->position[1]) || !std::isfinite(point->position[2])) {
         reportPlaneProgress(tr("Pick a visible, calibrated Range sample."));
         return;
@@ -691,23 +743,9 @@ void RhiViewerWidget::mouseReleaseEvent(QMouseEvent* event)
         m_pick = current;
         updatePickMarker();
         if (current) {
-            if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&*current)) {
-                reportInspection(tr("Pixel [%1, %2]  Value %3")
-                    .arg(scalar->pixel.x).arg(scalar->pixel.y).arg(scalar->pixel.value,0,'g',17));
-            } else if (const auto* vertex = std::get_if<PickedGeometryVertex>(&*current)) {
-                auto detail = tr("Point %1  X %2  Y %3  Z %4").arg(vertex->vertex)
-                    .arg(vertex->position[0], 0, 'f', 3).arg(vertex->position[1], 0, 'f', 3)
-                    .arg(vertex->position[2], 0, 'f', 3);
-                if (vertex->calibrated) detail += tr(" mm");
-                if (vertex->scalar) detail += tr("  S %1").arg(*vertex->scalar, 0, 'g', 9);
-                if (vertex->rgb) detail += tr("  RGB [%1, %2, %3]")
-                    .arg((*vertex->rgb)[0]).arg((*vertex->rgb)[1]).arg((*vertex->rgb)[2]);
-                reportInspection(detail);
-            } else {
-                const auto& point = std::get<PickedRangeSample>(*current);
-                if (!point.anchor.resource.isEmpty()) m_rangePick = point.anchor;
-                reportInspection(rangeInspectionText(point));
-            }
+            if (const auto* point = std::get_if<PickedRangeSample>(&*current);
+                point && !point->anchor.resource.isEmpty()) m_rangePick = point->anchor;
+            reportInspection(inspectionText(*current));
         } else reportInspection({});
         event->accept();
         return;
