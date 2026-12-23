@@ -1087,6 +1087,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         qt_add_executable(GraphicsRhiDrawCoreTests tests/GraphicsRhiDrawCoreTests.cpp)
         if(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
             target_compile_definitions(GraphicsRhiDrawCoreTests PRIVATE GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
+            # GraphicsViewerPreparedRange.h also names the VTK geometry in this build.
+            target_link_libraries(GraphicsRhiDrawCoreTests PRIVATE VTK::CommonDataModel)
         elseif(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
             target_compile_definitions(GraphicsRhiDrawCoreTests PRIVATE GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
         endif()
