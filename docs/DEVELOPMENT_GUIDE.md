@@ -25,9 +25,9 @@ This legacy path is a navigation-only migration pointer. Start at the [single ro
 
 - [operations/performance.md#cross-platform-openmp-evidence](operations/performance.md#cross-platform-openmp-evidence)
 
-## Native OpenGL VTK tests (explicit opt-in)
+## Native RHI display probe and draw-core tests (explicit opt-in)
 
-- [operations/validation.md#native-opengl-vtk-tests-explicit-opt-in](operations/validation.md#native-opengl-vtk-tests-explicit-opt-in)
+- [operations/validation.md#native-rhi-display-probe-and-draw-core-tests-explicit-opt-in](operations/validation.md#native-rhi-display-probe-and-draw-core-tests-explicit-opt-in)
 
 ## Change Checklist
 
@@ -52,7 +52,7 @@ This legacy path is a navigation-only migration pointer. Start at the [single ro
 
 ## VTK and OpenGL
 
-- [features/rendering.md#vtk-and-opengl](features/rendering.md#vtk-and-opengl)
+- [features/rendering.md#3d](features/rendering.md#3d)
 
 ## Analysis and Settings
 

@@ -10,7 +10,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 CTest also stores each QtTest suite's verbose output in `Testing/QtTest/<CTest name>.txt` under the top-level build directory.
 
-Single-config generators must also set `-DCMAKE_BUILD_TYPE=Release`. Use `CMAKE_PREFIX_PATH`, `Qt6_DIR`, and `VTK_DIR` to select compatible dependency installations. OpenMP is required by the current target. With Apple Clang, configure points FindOpenMP at Homebrew `libomp` (`/opt/homebrew/opt/libomp`, then `/usr/local/opt/libomp`), filling only `OpenMP_CXX_FLAGS`, `OpenMP_CXX_LIB_NAMES`, and `OpenMP_libomp_LIBRARY` entries that are unset or NOTFOUND. Pass these entries to use another runtime, and delete them from the cache after moving the runtime.
+Single-config generators must also set `-DCMAKE_BUILD_TYPE=Release`. Use `CMAKE_PREFIX_PATH`, `Qt6_DIR`, and `VTK_DIR` to select compatible dependency installations. The DEFAULT renderer needs Qt 6.12 with the Widgets, GuiPrivate and ShaderTools components plus OpenMP. VTK is required only for the Viewer file I/O codecs when `GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON` (default); it supplies no 3D renderer, rendering components or Qt OpenGL dependency. With Apple Clang, configure points FindOpenMP at Homebrew `libomp` (`/opt/homebrew/opt/libomp`, then `/usr/local/opt/libomp`), filling only `OpenMP_CXX_FLAGS`, `OpenMP_CXX_LIB_NAMES`, and `OpenMP_libomp_LIBRARY` entries that are unset or NOTFOUND. Pass these entries to use another runtime, and delete them from the cache after moving the runtime.
 
 Focused test targets are:
 
@@ -29,10 +29,11 @@ Focused test targets are:
 - `GraphicsEnginePlotViewWidgetTests`
 - `GraphicsEngineAnalysisPanelManagerTests`
 - `GraphicsEngineAnalysisComparisonTests`
-- `GraphicsEngineVtkViewWidgetTests`
+- `GraphicsEngineRhiDrawCoreTests`
+- `GeNativeViewerValueProbe` (registered with `GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY=ON`)
 
 
-Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. A passing offscreen suite does not establish native OpenGL composition, GPU-driver behavior, or visual acceptance.
+Use `QT_QPA_PLATFORM=offscreen` for non-interactive widget tests. The offscreen platform still uses the real QRhi API in `GraphicsEngineRhiDrawCoreTests`; set `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1` to turn a missing D3D11, Metal or Vulkan device into a failure instead of a skip. A passing offscreen suite does not establish native-window RHI presentation, GPU-driver behavior, or visual acceptance. Run `GeNativeViewerValueProbe` and the Workbench surface pixel probe on a real native display.
 
 
 ## Native Frame Plane
@@ -79,8 +80,8 @@ cmake -Dstatic_prefix=/path/to/static-probe/relocated -Dshared_prefix=/path/to/s
 
 ### Select native FramePlane in a renderer source build
 
-`DEFAULT` uses native Engine, NativeIpc and FramePlane with the existing Qt/VTK
-Viewer. Keep the existing host Engine/Broker; enabling a target does not require
+`DEFAULT` uses native Engine, NativeIpc and FramePlane with the single RHI
+Viewer (Metal, D3D11 or Vulkan; VTK only for optional file I/O codecs). Keep the existing host Engine/Broker; enabling a target does not require
 a second owner. The NativeIpc and optional FrameBridge SDK installations still
 require `HEADLESS`; ordinary `DEFAULT` installs do not acquire those components.
 For an explicit `DEFAULT` Engine SDK install, install `PluginSDK`,
@@ -90,8 +91,8 @@ For an explicit `DEFAULT` Engine SDK install, install `PluginSDK`,
 RenderInput without changing the in-tree target.
 The full renderer test registry keeps the IPC, broker, FramePlane, allocation
 and real peer-process checks. Its separate
-`GraphicsEngineNativeRendererCompositionTest` starts one host and exercises
-Viewer surface configuration without opening a window. It is not a display test.
+`GraphicsEngineNativeRendererCompositionTest` starts one host and runs one
+Viewer image analysis without opening a window. It is not a display test.
 
 #### Migrate from Qt LocalIpc
 

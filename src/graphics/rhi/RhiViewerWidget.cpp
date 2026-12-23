@@ -200,6 +200,12 @@ void RhiViewerWidget::setPointCloud(PointCloudData&& points, const std::uint64_t
     present(makeDrawPayload(points, ++m_internalRevision), revision);
 }
 
+void RhiViewerWidget::setInitialViewHint(std::optional<InitialView3D> hint)
+{
+    if (m_preserveHint && m_established) return;
+    m_hint = std::move(hint);
+}
+
 void RhiViewerWidget::setPointCloud(PointCloudData&& points, std::shared_ptr<const RangeFrame> source,
                                    std::vector<std::size_t> rows, const std::uint64_t revision)
 {
@@ -298,7 +304,7 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
     const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
     // Replace only an unusable part of the hint; the cross threshold matches
     // the camera validity check in DrawCore. The look length is not a
-    // distance: distanceScale owns that, as in the VTK Viewer.
+    // distance: distanceScale owns that.
     std::array<double,3> lookDirection = hint.lookDirection;
     if (!usableDirection(lookDirection)) lookDirection = {0,0,-1};
     const double lookLength = vectorLength(lookDirection);
@@ -441,7 +447,7 @@ void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
         std::array<double,3> delta;
         for (int axis = 0; axis < 3; ++axis) delta[axis] = camera.position[axis] - camera.focalPoint[axis];
         const auto spun = rotated(delta,camera.viewUp,azimuth);
-        // Elevation uses the legacy camera convention: rotate around camera
+        // Elevation rotates around camera
         // left, not right. Cursor and screen-projection signs stay unchanged.
         const auto left = cross(spun,camera.viewUp);
         const auto moved = rotated(spun,left,elevation);
@@ -597,6 +603,31 @@ void RhiViewerWidget::panCamera(double dx, double dy)
     });
 }
 
+void RhiViewerWidget::spinCamera(const QPointF& previous, const QPointF& current)
+{
+    if (!m_camera || width() <= 0 || height() <= 0) return;
+    const double centerX = width() * .5, centerY = height() * .5;
+    const auto untransformed = [&](const QPointF& point) {
+        return GraphicsScreenProjection::displayedDeltaToUntransformed(
+            m_projection, point.x() - centerX, -(point.y() - centerY));
+    };
+    const auto before = untransformed(previous), after = untransformed(current);
+    if ((before.x == 0.0 && before.y == 0.0) || (after.x == 0.0 && after.y == 0.0)) return;
+    const double fullTurn = 2.0 * 3.14159265358979323846;
+    const double angle = std::remainder(std::atan2(after.y, after.x)
+                                        - std::atan2(before.y, before.x), fullTurn);
+    const double degrees = angle * 180.0 / 3.14159265358979323846;
+    if (degrees == 0.0) return;
+    moveCamera([degrees](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
+        std::array<double, 3> axis{};
+        for (int index = 0; index < 3; ++index)
+            axis[index] = camera.focalPoint[index] - camera.position[index];
+        if (!(vectorLength(axis) > 0.0)) return std::nullopt;
+        camera.viewUp = rotated(camera.viewUp, axis, -degrees);
+        return camera;
+    });
+}
+
 void RhiViewerWidget::contextMenuEvent(QContextMenuEvent* event)
 {
     const bool canStart = m_inspection && m_submittedSize == size() && m_core.submittedCalibratedRange();
@@ -687,8 +718,9 @@ void RhiViewerWidget::mousePressEvent(QMouseEvent* event)
     const auto button = event->button();
     const bool pan = (button == Qt::MiddleButton && modifiers == Qt::NoModifier)
         || (button == Qt::LeftButton && modifiers == Qt::ShiftModifier);
-    if (m_camera && (pan || (button == Qt::LeftButton && modifiers == Qt::NoModifier))) {
-        m_drag = Drag{button, event->position(), pan};
+    const bool spin = button == Qt::LeftButton && modifiers == Qt::ControlModifier;
+    if (m_camera && (pan || spin || (button == Qt::LeftButton && modifiers == Qt::NoModifier))) {
+        m_drag = Drag{button, event->position(), pan, spin};
         event->accept();
         return;
     }
@@ -708,6 +740,7 @@ void RhiViewerWidget::mouseMoveEvent(QMouseEvent* event)
         const auto world = GraphicsScreenProjection::displayedDeltaToUntransformed(
             m_projection, delta.x(), -delta.y());
         if (m_drag->pan) panCamera(world.x, world.y);
+        else if (m_drag->spin) spinCamera(m_drag->position, event->position());
         else rotateCamera(-200.0 * world.x / width(), -200.0 * world.y / height());
         m_drag->position = event->position();
         m_drag->moved = true;

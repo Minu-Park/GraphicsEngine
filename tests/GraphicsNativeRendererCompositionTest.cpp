@@ -1,11 +1,11 @@
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsViewer.h"
+#include "engine/analysis/MeasurementSnapshot.h"
 #include "frameplane/GraphicsFramePlaneHost.h"
 
-#include <QColorSpace>
 #include <QCoreApplication>
-#include <QSurfaceFormat>
+#include <QImage>
 
 #include <iostream>
 #include <string>
@@ -14,18 +14,23 @@ int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
 
-    // Exercise an actual Viewer symbol without opening a window or using OpenGL.
-    const QSurfaceFormat formatBefore = QSurfaceFormat::defaultFormat();
-    GraphicsViewer::configureDefaultSurfaceFormat();
-    if (GraphicsViewer::requiresOpenGLWidgetComposition()) {
-        if (QSurfaceFormat::defaultFormat().colorSpace() != QColorSpace(QColorSpace::SRgb)) {
-            std::cerr << "Viewer did not configure the expected surface format.\n";
-            return 1;
-        }
-    } else if (!(QSurfaceFormat::defaultFormat() == formatBefore)
-               || QSurfaceFormat::defaultFormat().colorSpace() != formatBefore.colorSpace()) {
-        // A renderer without OpenGL sets no default surface format.
-        std::cerr << "Viewer changed the default surface format without an OpenGL renderer.\n";
+    // Calls into the Viewer library without a window or a GPU. Without a call, a linker may drop the library
+    // and this test would no longer cover both libraries in one process.
+    QImage pixels(2, 1, QImage::Format_Grayscale8);
+    pixels.scanLine(0)[0] = 10;
+    pixels.scanLine(0)[1] = 30;
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Measure;
+    request.sourceKind = AnalysisSourceKind::Image;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(0.5, 0.0);
+    request.region.width = 2;
+    request.region.height = 1;
+    const AnalysisResult result = GraphicsViewer::calculateSnapshotAnalysis(
+        request, MeasurementSnapshot::fromImage(QStringLiteral("source"), 1, pixels));
+    if (!result.isReady() || !result.dataset || result.dataset->statistics.empty()
+        || result.dataset->statistics.front().mean != 20.0) {
+        std::cerr << "Viewer analysis failed: " << result.diagnostic.toStdString() << '\n';
         return 1;
     }
 

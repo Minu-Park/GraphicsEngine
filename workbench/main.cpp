@@ -3,13 +3,13 @@
 #include "WorkbenchWindow.h"
 #include "tests/WorkbenchExercise.h"
 #include "tests/WorkbenchPixels.h"
+#include "tests/WorkbenchRhiChecks.h"
 #include "engine/GraphicsViewer.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDebug>
 #include <QTimer>
-#include <QWindow>
 
 #include <string_view>
 
@@ -22,10 +22,12 @@ int main(int argc, char* argv[])
     for (int i = 1; i < argc; ++i) {
         const auto arg = std::string_view(argv[i]);
         if (arg == "--smoke" || arg == "--exercise" || arg == "--verify-pixels"
-            || arg.substr(0, sizeof("--verify-pixels=") - 1) == "--verify-pixels=")
+            || arg.substr(0, sizeof("--verify-pixels=") - 1) == "--verify-pixels="
+            || arg == "--verify-rhi-native" || arg == "--verify-point-pick"
+            || arg == "--verify-point-size-uploads" || arg == "--verify-surface-pick"
+            || arg == "--verify-pixelgrid-pick" || arg == "--verify-scalar-image-pick")
             qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
     }
-    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("GeWorkbench"));
 
@@ -35,8 +37,13 @@ int main(int argc, char* argv[])
     parser.addOption({QStringLiteral("range"), QStringLiteral("Start on the Range source in Surface 3D mode.")});
     parser.addOption({QStringLiteral("smoke"), QStringLiteral("Check both committed source snapshots and exit (default timeout: 15 s).")});
     parser.addOption({QStringLiteral("exercise"), QStringLiteral("Verify composition, replay, latest delivery and tab transfers using committed image data.")});
-    parser.addOption({QStringLiteral("verify-pixels"), QStringLiteral("Verify hidden viewport output for image or surface."), QStringLiteral("mode")});
-    parser.addOption({QStringLiteral("map-probe-window"), QStringLiteral("Map the explicitly selected software surface probe without activating it.")});
+    parser.addOption({QStringLiteral("verify-pixels"), QStringLiteral("Verify viewport output for image or surface."), QStringLiteral("mode")});
+    parser.addOption({QStringLiteral("verify-rhi-native"), QStringLiteral("Verify native RHI surface, point-cloud and depth framebuffers and camera-only redraw.")});
+    parser.addOption({QStringLiteral("verify-point-pick"), QStringLiteral("Verify native point inspection reads the last submitted frame.")});
+    parser.addOption({QStringLiteral("verify-point-size-uploads"), QStringLiteral("Verify submitted point sizes change pixels without re-uploading geometry.")});
+    parser.addOption({QStringLiteral("verify-surface-pick"), QStringLiteral("Verify native surface inspection reads the last submitted frame.")});
+    parser.addOption({QStringLiteral("verify-pixelgrid-pick"), QStringLiteral("Verify PixelGrid keeps pixel X/Y and original depth at the submitted surface.")});
+    parser.addOption({QStringLiteral("verify-scalar-image-pick"), QStringLiteral("Verify exact raw signed or unsigned Mono32 in the submitted native surface."), QStringLiteral("domain")});
     parser.addOption({QStringLiteral("quit-after-ms"), QStringLiteral("Close after a positive number of milliseconds, or set the probe timeout."), QStringLiteral("ms")});
     parser.process(app);
 
@@ -45,7 +52,34 @@ int main(int argc, char* argv[])
     const bool exercise = parser.isSet(QStringLiteral("exercise"));
     const bool pixels = parser.isSet(QStringLiteral("verify-pixels"));
     const QString pixelMode = parser.value(QStringLiteral("verify-pixels"));
-    const bool mapProbeWindow = parser.isSet(QStringLiteral("map-probe-window"));
+    const bool rhiNative = parser.isSet(QStringLiteral("verify-rhi-native"));
+    const bool pointPick = parser.isSet(QStringLiteral("verify-point-pick"));
+    const bool pointSize = parser.isSet(QStringLiteral("verify-point-size-uploads"));
+    const bool surfacePick = parser.isSet(QStringLiteral("verify-surface-pick"));
+    const bool pixelGridPick = parser.isSet(QStringLiteral("verify-pixelgrid-pick"));
+    const bool scalarPick = parser.isSet(QStringLiteral("verify-scalar-image-pick"));
+    const int rhiModes = int(rhiNative) + int(pointPick) + int(pointSize)
+        + int(surfacePick) + int(pixelGridPick) + int(scalarPick);
+    if (rhiModes > 1 || (rhiModes && (smoke || range || exercise || pixels))) {
+        qCritical("RHI verification modes run separately from each other and other probe modes");
+        return 2;
+    }
+    if (rhiModes) {
+        if (scalarPick) {
+            const auto domain = parser.value(QStringLiteral("verify-scalar-image-pick"));
+            if (domain == QStringLiteral("signed"))
+                return tests::verifyScalarImagePick(app, true);
+            if (domain == QStringLiteral("unsigned"))
+                return tests::verifyScalarImagePick(app, false);
+            qCritical("--verify-scalar-image-pick requires signed or unsigned");
+            return 2;
+        }
+        if (pointSize) return tests::verifyPointSizeUploadReuse(app);
+        if (pointPick) return tests::verifyRangePick(app, false);
+        if (surfacePick) return tests::verifyRangePick(app, true);
+        if (pixelGridPick) return tests::verifyRangePick(app, true, true);
+        return tests::verifyRhiNative(app);
+    }
     if (pixels && (smoke || range || exercise
                    || (pixelMode != QStringLiteral("image") && pixelMode != QStringLiteral("surface")))) {
         qCritical("--verify-pixels requires image or surface, without other probe modes");
@@ -54,23 +88,6 @@ int main(int argc, char* argv[])
     if (exercise && (smoke || range)) {
         qCritical("--exercise must run separately from --smoke and --range");
         return 2;
-    }
-    if (mapProbeWindow) {
-        bool softwareProbe = false;
-#if defined(Q_OS_LINUX)
-        softwareProbe = QApplication::platformName() == QStringLiteral("xcb")
-            && qgetenv("QT_XCB_GL_INTEGRATION") == "xcb_glx"
-            && qgetenv("LIBGL_ALWAYS_SOFTWARE") == "1";
-#elif defined(Q_OS_WIN)
-        softwareProbe = QApplication::platformName() == QStringLiteral("windows")
-            && qgetenv("QT_OPENGL") == "software"
-            && tests::appLocalSoftwareWgl();
-#endif
-        const bool canMap = softwareProbe && pixels && pixelMode == QStringLiteral("surface");
-        if (!canMap) {
-            qCritical("--map-probe-window requires an explicitly configured software --verify-pixels surface probe");
-            return 2;
-        }
     }
     const bool probe = smoke || exercise || pixels;
     int timeout = probe ? 15000 : 0;
@@ -83,33 +100,23 @@ int main(int argc, char* argv[])
         }
     }
 
-    bool windowExposed = false;
     WorkbenchWindow window;
     if (probe) {
         window.setAttribute(Qt::WA_ShowWithoutActivating);
-        if (!mapProbeWindow) window.setAttribute(Qt::WA_DontShowOnScreen);
+        // The RHI surface probe submits only to a real exposed window; the 2D
+        // raster and smoke/exercise checks stay display-free.
+        if (!(pixels && pixelMode == QStringLiteral("surface")))
+            window.setAttribute(Qt::WA_DontShowOnScreen);
     }
     window.show();
     QTimer startup;
     bool confirmed = false;
     tests::Exercise check;
-    tests::PixelProbe pixelCheck{pixelMode == QStringLiteral("surface"), mapProbeWindow};
+    tests::PixelProbe pixelCheck{pixelMode == QStringLiteral("surface")};
     if (probe || range) {
         QObject::connect(&startup, &QTimer::timeout, &window, [&] {
             auto& adapter = window.adapter();
             if (pixels) {
-                if (mapProbeWindow) {
-                    const auto* nativeWindow = window.windowHandle();
-                    if (!nativeWindow || !nativeWindow->isExposed()) return;
-                    if (!windowExposed) {
-#ifdef Q_OS_WIN
-                        qInfo("Windows software surface probe window exposed");
-#else
-                        qInfo("Xcb software surface probe window exposed");
-#endif
-                    }
-                    windowExposed = true;
-                }
                 const auto result = pixelCheck.advance(adapter, window);
                 if (!result) return;
                 startup.stop();
@@ -155,10 +162,8 @@ int main(int argc, char* argv[])
         }
     }
     if (timeout > 0) {
-        QTimer::singleShot(timeout, &window, [probe, pixels, mapProbeWindow, &windowExposed, &app] {
-            if (mapProbeWindow && !windowExposed)
-                qCritical("Timed out waiting for software surface probe window exposure");
-            else if (probe)
+        QTimer::singleShot(timeout, &window, [probe, pixels, &app] {
+            if (probe)
                 qCritical("%s", pixels ? "Timed out waiting for matching viewport output"
                                         : "Timed out waiting for the requested source commits");
             app.exit(probe ? 1 : 0);

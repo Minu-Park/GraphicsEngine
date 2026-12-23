@@ -31,9 +31,10 @@ struct Uniforms
     float point[4];
     float style[4];
     float range[4];
+    float rangeLow[4];
     float solidColor[4];
 };
-static_assert(sizeof(Uniforms) == 192);
+static_assert(sizeof(Uniforms) == 208);
 static_assert(std::is_standard_layout_v<Vertex> && sizeof(Vertex) == 28);
 
 // Values of Uniforms::style[0] and style[1].
@@ -916,7 +917,7 @@ void DrawCore::uploadNextPiece(Scene& scene, QRhiResourceUpdateBatch& updates, c
 
 namespace
 {
-// Color part of the uniforms. Height limits are absolute; vertices are relative to originZ.
+// Color part of the uniforms. The limits are absolute. Scalars are stored as they are; heights relative to originZ.
 void setColor(Uniforms& uniforms, ResolvedColorSource source, double minimum, double maximum, double originZ,
               bool heightIsScalar)
 {
@@ -935,9 +936,16 @@ void setColor(Uniforms& uniforms, ResolvedColorSource source, double minimum, do
     // the inverse leave Float32 for a range of any size.
     const double largest = std::max({std::abs(low), std::abs(low + extent), (std::numeric_limits<double>::min)()});
     const double scale = std::ldexp(1.0, std::clamp(-std::ilogb(largest), -126, 126));
+    const double scaledLow = low * scale;
+    const float high = static_cast<float>(scaledLow);
+    const double inverseExtent = 1.0 / (extent * scale);
     uniforms.range[0] = float(scale);
-    uniforms.range[1] = float(low * scale);
-    uniforms.range[2] = float(std::min(1.0 / (extent * scale), double((std::numeric_limits<float>::max)())));
+    uniforms.range[1] = high;
+    // Float32 cannot hold the minimum of a narrow range far from zero. The shader
+    // subtracts the rounded minimum first, which is exact for a value near it, and
+    // then this rest, already divided by the extent.
+    uniforms.rangeLow[0] = static_cast<float>((scaledLow - double(high)) * inverseExtent);
+    uniforms.range[2] = float(std::min(inverseExtent, double((std::numeric_limits<float>::max)())));
 }
 }
 

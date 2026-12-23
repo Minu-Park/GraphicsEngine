@@ -1,7 +1,7 @@
 # Native image and pixel validation
 
-The #11/#12 regression set is `GraphicsEngineImageViewBackendRoiTests`,
-`GraphicsEngineFrameRoutingTests`, and `GraphicsEngineVtkViewWidgetTests`.
+The #11/#12 regression set is `GraphicsEngineImageViewBackendRoiTests` and
+`GraphicsEngineFrameRoutingTests`.
 `rangePixelLabelsRenderAtMaximumZoom` compares actual cell renders with/without
 labels at 102400% for Range/Intensity/Confidence, aspect ratios 1/0.25/4,
 calibrated 12345 µm values and invalid samples. It is included in the existing
@@ -12,8 +12,9 @@ viewport-bounded work, and current-source replacement. Set
 screenshots; run `pixelOverlayNativeFormatScreenshots` and
 `pixelOverlayUsesZoomAndOnlyVisibleCurrentSourceCells` without
 `QT_QPA_PLATFORM=offscreen`, at `QT_SCALE_FACTOR=1` and `2`.
-Use the same configured Qt/VTK runtime paths as CTest. These synthetic captures
-do not establish physical-device or packaged-runtime acceptance.
+Use the same configured Qt 6.12 and VTK file-codec runtime paths as CTest. These
+synthetic captures do not establish physical-device or packaged-runtime
+acceptance.
 
 Bayer cell labels show `Raw R <code>`, `Raw G <code>` or `Raw B <code>` from the
 original CFA sample, without demosaic or display-depth scaling. Hover and cell

@@ -20,7 +20,7 @@ namespace graphics
 /**
  * @brief GUI-thread content/painted revision pair owned by one drawing surface.
  *
- * Each `ImageGraphicsView` and `VtkViewWidget` keeps its own pair, so each view (including each
+ * Each `ImageGraphicsView` and `RhiViewerWidget` keeps its own pair, so each view (including each
  * view in Grid mode) tracks its own newly installed content independently of other views.
  */
 struct PaintRevision
@@ -41,13 +41,13 @@ struct PaintRevision
 /**
  * @brief Observation-only engine-wide and per-source paint/render counters.
  *
- * Each drawing surface (`ImageGraphicsView` / `ImageViewWidget` and `VtkViewWidget`) owns a
+ * Each drawing surface (`ImageGraphicsView` / `ImageViewWidget` and `RhiViewerWidget`) owns a
  * GUI-thread `PaintRevision` and calls `noteContentChanged()` when converted or rendered content is
  * installed (`ImageViewWidget::setImage`, `ImageViewWidget::setTileImage`, or
- * `VtkViewWidget::finishGeometryUpdate`). At paint/render completion (`ImageGraphicsView::paintEvent`
- * after `QGraphicsView::paintEvent()`, or `VtkViewWidget::scheduleRender` after
- * `vtkRenderWindow::Render()`), the view always calls `notePaintCall()` and increments the surface
- * and contributing-source `painted` (image) or `rendered` (VTK) counters when `content != painted`.
+ * `RhiViewerWidget` payload installation). At paint/render completion (`ImageGraphicsView::paintEvent`
+ * after `QGraphicsView::paintEvent()`, or `RhiViewerWidget::finishSubmission` after a submitted
+ * QRhi frame), the view always calls `notePaintCall()` and increments the surface
+ * and contributing-source `painted` (image) or `rendered` (3D) counters when `content != painted`.
  *
  * Per-source slots live in immutable exponentially-sized blocks addressed by a fixed spine, so
  * slot growth never invalidates pointers or moves existing atomics, and hot-path increments are

@@ -53,7 +53,7 @@ public:
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept { return m_surfaceOptions; }
     void setPointCloudRenderOptions(const PointCloudRenderOptions&);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept { return m_cloudOptions; }
-    void setInitialViewHint(std::optional<InitialView3D> hint) { m_hint = std::move(hint); }
+    void setInitialViewHint(std::optional<InitialView3D> hint);
     [[nodiscard]] std::optional<InitialView3D> establishedView() const { return m_established; }
     [[nodiscard]] InitialView3D currentCameraView() const;
     void setPreserveCameraOnHintChange(bool preserve) noexcept { m_preserveHint = preserve; }
@@ -130,6 +130,7 @@ private:
     [[nodiscard]] QString rangeInspectionText(const PickedRangeSample&) const;
     [[nodiscard]] QString inspectionText(const InspectionSample&) const;
     void panCamera(double dx, double dy);
+    void spinCamera(const QPointF& previous, const QPointF& current);
     struct ContentBounds
     {
         std::array<double,3> center{};
@@ -148,6 +149,7 @@ private:
         Qt::MouseButton button;
         QPointF position;
         bool pan;
+        bool spin = false;
         bool moved = false;
     };
     std::optional<Drag> m_drag;
