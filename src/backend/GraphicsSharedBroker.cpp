@@ -22,6 +22,8 @@
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 namespace {
 std::atomic<int> gFailWriteStage{0};
+thread_local graphics_backend_testing::ScopedRegrantGap::Callback tRegrantGap = nullptr;
+thread_local void* tRegrantGapContext = nullptr;
 }
 namespace graphics_backend_testing {
 ScopedWriteStageFailure::ScopedWriteStageFailure(const Stage stage) noexcept
@@ -31,6 +33,15 @@ ScopedWriteStageFailure::ScopedWriteStageFailure(const Stage stage) noexcept
 ScopedWriteStageFailure::~ScopedWriteStageFailure()
 {
     gFailWriteStage.store(m_previous);
+}
+ScopedRegrantGap::ScopedRegrantGap(const Callback callback, void* const context) noexcept
+{
+    tRegrantGap = callback;
+    tRegrantGapContext = context;
+}
+ScopedRegrantGap::~ScopedRegrantGap()
+{
+    tRegrantGap = nullptr;
 }
 } // namespace graphics_backend_testing
 #endif
@@ -2037,6 +2048,25 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         recordCreditDeltaLocked(backing.creditCell, -1);
     }
 
+    [[nodiscard]] bool mappedByUncertainWriterLocked(const BackingRecord& backing) const noexcept
+    {
+        return std::any_of(backing.installedWriterPeers.begin(), backing.installedWriterPeers.end(),
+            [this](const PeerEpochKey& key) {
+                const auto it = epochs.find(key.epoch);
+                return it != epochs.end() && it->second.status == EpochStatus::UncertainDisconnected;
+            });
+    }
+
+    /**
+     * True while the current generation belongs to another writer epoch. An epoch that only mapped
+     * the backing for an earlier generation must not take it away from that writer or its readers.
+     */
+    [[nodiscard]] static bool heldByOtherWriter(const BackingRecord& backing, const PeerEpochKey& key) noexcept
+    {
+        return backing.state != GraphicsBackingState::Idle
+            && (backing.slotOwnerPeerId != key.peerId || backing.slotOwnerEpoch != key.epoch);
+    }
+
     [[nodiscard]] GraphicsAllocationId findIdleReusableBackingLocked(
         const PeerEpochSession& session,
         const GraphicsBackingClass& cls,
@@ -2044,7 +2074,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     {
         const PeerEpochKey key{session.peerId, session.epoch};
         // Prefer an Idle backing already installed for this peer/epoch, then any Idle backing
-        // of the exact class for this producer.
+        // of the exact class for this producer. One that an uncertainly disconnected writer still
+        // maps waits for the proof of its exit.
         for (const auto& [allocId, backingPtr] : backings)
         {
             const BackingRecord& backing = *backingPtr;
@@ -2054,7 +2085,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 && backing.classAlignment == cls.alignment
                 && backing.state == GraphicsBackingState::Idle
                 && !backing.regrantPending
-                && containsPeerKey(backing.installedWriterPeers, key))
+                && containsPeerKey(backing.installedWriterPeers, key)
+                && !mappedByUncertainWriterLocked(backing))
             {
                 return allocId;
             }
@@ -2067,7 +2099,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 && backing.classBytes == cls.bytes
                 && backing.classAlignment == cls.alignment
                 && backing.state == GraphicsBackingState::Idle
-                && !backing.regrantPending)
+                && !backing.regrantPending
+                && !mappedByUncertainWriterLocked(backing))
             {
                 return allocId;
             }
@@ -2661,6 +2694,9 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
         : graphics_backend_detail::BrokerRegrantResult{Regrant::CandidateUnavailable};
 
     const bool usedRegrant = regrant.outcome == Regrant::Granted;
+#ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
+    if (usedRegrant && tRegrantGap) std::exchange(tRegrantGap, nullptr)(tRegrantGapContext);
+#endif
     using CreateFailure = Ipc::SharedRegion::CreateFailure;
     auto commitmentFailure = CreateFailure::Platform;
     GraphicsResult<graphics_backend_detail::BrokerAllocateResult> allocRes(GraphicsFrameError::Allocation);
@@ -2692,6 +2728,7 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
     GraphicsLeaseError failError = GraphicsLeaseError::None;
     Impl::PendingPinSync cleanupSync;
     bool hasCleanupSync = false;
+    bool regrantLost = false;
     Impl::FreedBatch freedBatch;
 
     // Apply events and commit under one lock acquisition; keep allocRes outside so refs/events drop unlocked.
@@ -2737,13 +2774,29 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
                     if (rIt != m_impl->backings.end())
                     {
                         Impl::BackingRecord& candidate = *rIt->second;
-                        candidate.blockRef = std::move(allocRes.value().allocationRef);
-                        candidate.arenaPinned = true;
                         if (allocRes.value().arenaSeq > candidate.lastArenaSeq)
                         {
                             candidate.lastArenaSeq = allocRes.value().arenaSeq;
                         }
-                        m_impl->preparePinSyncLocked(candidate, cleanupSync, hasCleanupSync);
+                        if (candidate.state == GraphicsBackingState::Idle)
+                        {
+                            // The record never left Idle, so only the arena must take its pin back.
+                            cleanupSync = Impl::PendingPinSync{
+                                regrantCandidateId,
+                                ++candidate.pinEpoch,
+                                false,
+                                false,
+                                false,
+                                std::move(allocRes.value().allocationRef)
+                            };
+                            hasCleanupSync = true;
+                        }
+                        else
+                        {
+                            candidate.blockRef = std::move(allocRes.value().allocationRef);
+                            candidate.arenaPinned = true;
+                            m_impl->preparePinSyncLocked(candidate, cleanupSync, hasCleanupSync);
+                        }
                     }
                     else
                     {
@@ -2779,12 +2832,20 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
             }
         };
 
+        if (usedRegrant)
+        {
+            // A writer that still mapped the Idle backing may have disconnected while the lock was free.
+            const auto rIt = m_impl->backings.find(regrantCandidateId);
+            regrantLost = rIt == m_impl->backings.end() || rIt->second->state != GraphicsBackingState::Idle;
+        }
         const bool classInactive = sessionActive && !exact
             && epIt->second.classes[m_impl->findClassIndexLocked(
                 epIt->second, classBytes, classAlignment, true)].spec.slotCount == 0U;
-        if (!allocRes || !sessionActive || classInactive)
+        if (!allocRes || !sessionActive || classInactive || regrantLost)
         {
-            rollbackUnusedAllocationLocked(classInactive ? GraphicsLeaseError::Capacity : GraphicsLeaseError::Disconnected);
+            regrantLost = regrantLost && sessionActive && !classInactive;
+            rollbackUnusedAllocationLocked(classInactive || regrantLost
+                ? GraphicsLeaseError::Capacity : GraphicsLeaseError::Disconnected);
         }
         else
         {
@@ -2950,6 +3011,12 @@ GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::grantWriterImpl(
     else
     {
         m_impl->flushCreditAdjustments(lockedArena, freedBatch);
+    }
+
+    if (regrantLost && !reuseOnly)
+    {
+        // The lost candidate can no longer be chosen, so every retry has one candidate less.
+        return grantWriterImpl(peerId, epoch, requestedBytes, alignment, exact, reuseOnly, evidence);
     }
 
     if (budgetFullCapacity)
@@ -4000,7 +4067,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
                 continue;
             }
             bool maybeAffected = (backing.activeWriterEpoch == epoch && backing.activeWriterPeerId == peerId)
-                || containsPeerKey(backing.installedWriterPeers, key);
+                || (containsPeerKey(backing.installedWriterPeers, key) && !Impl::heldByOtherWriter(backing, key));
             if (!maybeAffected && backing.retainedWriterLeaseId != 0U)
             {
                 const auto rIt = m_impl->leases.find(backing.retainedWriterLeaseId);
@@ -4082,7 +4149,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
                     backing.retainedWriterLeaseId = 0;
                 }
             }
-            if (containsPeerKey(backing.installedWriterPeers, key))
+            if (containsPeerKey(backing.installedWriterPeers, key) && !Impl::heldByOtherWriter(backing, key))
             {
                 writerAffected = true;
             }
@@ -4182,7 +4249,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
             if (containsPeerKey(backing.installedWriterPeers, key))
             {
                 erasePeerKey(backing.installedWriterPeers, key);
-                writerTouched = true;
+                if (!Impl::heldByOtherWriter(backing, key)) writerTouched = true;
             }
             if (containsPeerKey(backing.installedReaderPeers, key))
             {

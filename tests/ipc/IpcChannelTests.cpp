@@ -94,6 +94,7 @@ private slots:
     void messageFramerAcceptsAdjacentFrames();
     void messageFramerTransfersBufferedBytes();
     void duplexAttachCarriesPartialFrameAndOwnsDescriptors();
+    void receiveRefusesAPayloadAboveTheLimit();
     void descriptorRoundTrip();
     void sharedRegionDescriptorRoundTrip();
     void sharedRegionReleasesDescriptors();
@@ -381,6 +382,59 @@ void IpcChannelTests::duplexAttachCarriesPartialFrameAndOwnsDescriptors()
     auto mapped = Ipc::SharedRegion::openReadOnly(std::move(taken), 4096, nullptr);
     QVERIFY2(mapped, error.c_str());
     QCOMPARE(std::memcmp(mapped->constData(), pattern.constData(), size_t(pattern.size())), 0);
+}
+
+void IpcChannelTests::receiveRefusesAPayloadAboveTheLimit()
+{
+    // The sender refuses such a payload, so only a raw writer can present one inside the envelope limit.
+    std::string error;
+    auto host = Ipc::native::IpcChannel::createHost(&error);
+    QVERIFY2(host, error.c_str());
+#ifdef Q_OS_WIN
+    const HANDLE raw = CreateFileW(reinterpret_cast<LPCWSTR>(QString::fromStdString(host->childEndpoint()).utf16()),
+        GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    QVERIFY(raw != INVALID_HANDLE_VALUE);
+    const auto closeRaw = qScopeGuard([&] { CloseHandle(raw); });
+    QVERIFY2(host->waitForPeer(qint64(GetCurrentProcessId()), 10000, &error), error.c_str());
+    const auto writeSome = [&](const char* data, const qsizetype size) -> qsizetype {
+        DWORD written = 0;
+        return WriteFile(raw, data, DWORD(size), &written, nullptr) ? qsizetype(written) : -1;
+    };
+#else
+    const int raw = ::dup(QString::fromStdString(host->childEndpoint()).toInt());
+    QVERIFY(raw >= 0);
+    const auto closeRaw = qScopeGuard([&] { ::close(raw); });
+    auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
+    QVERIFY2(peer, error.c_str());
+    QVERIFY2(host->waitForPeer(qint64(::getpid()), 10000, &error), error.c_str());
+    const auto writeSome = [&](const char* data, const qsizetype size) -> qsizetype {
+        return ::write(raw, data, size_t(size));
+    };
+#endif
+    constexpr qsizetype limit = qsizetype(Ipc::native::IpcChannel::maximumPayloadBytes);
+    std::atomic<bool> written{true};
+    std::thread writer([&] {
+        for (const qsizetype payload : {limit, limit + 1}) {
+            QByteArray body(payload + 1, 'x');
+            body[0] = '\0';
+            const auto frame = IpcTestSupport::encodeForQt(IpcTestSupport::bytes(body));
+            for (qsizetype offset = 0; offset < frame.size();) {
+                const auto count = writeSome(frame.constData() + offset,
+                    std::min<qsizetype>(frame.size() - offset, 32 * 1024));
+                if (count <= 0) { written.store(false); return; }
+                offset += count;
+            }
+        }
+    });
+    const auto join = qScopeGuard([&] { host->close(); writer.join(); });
+    Ipc::native::IpcChannel::Message message;
+    QCOMPARE(host->receive(&message, 20000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(qsizetype(message.payload.size()), limit);
+    error.clear();
+    QCOMPARE(host->receive(&message, 20000, &error), Ipc::native::IpcChannel::ReceiveStatus::Error);
+    QCOMPARE(QString::fromStdString(error), QStringLiteral("The IPC payload exceeds the 16 MiB limit."));
+    QVERIFY(host->isClosed());
+    QVERIFY(written.load());
 }
 
 void IpcChannelTests::descriptorRoundTrip()

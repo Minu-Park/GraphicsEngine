@@ -317,7 +317,8 @@ std::shared_ptr<NativeSharedRegion> NativeSharedRegion::createInternal(
 std::shared_ptr<NativeSharedRegion> NativeSharedRegion::open(
     RegionDescriptor descriptor, std::ptrdiff_t sizeBytes, bool writable, native::Error* error)
 {
-    return openInternal(std::move(descriptor), sizeBytes, writable, false, error);
+    if (!writable) return openReadOnly(std::move(descriptor), sizeBytes, error);
+    return openInternal(std::move(descriptor), sizeBytes, true, false, error);
 }
 
 std::shared_ptr<NativeSharedRegion> NativeSharedRegion::openReadOnly(

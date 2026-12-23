@@ -83,6 +83,10 @@ int main()
     assert(flags >= 0 && (flags & FD_CLOEXEC));
     assert(!SharedRegion::openReadOnly(RegionDescriptor::borrow(owner->descriptor().native()), extent));
 #endif
+    auto plain = SharedRegion::open(owner->exportReadOnlyDescriptor(), extent, false);
+    assert(plain && !plain->isWritable() && plain->readOnlyDescriptor().valid());
+    assert(plain->mapReadOnly() && plain->exportReadOnlyDescriptor().valid());
+    plain.reset();
     auto reader = SharedRegion::openReadOnly(std::move(descriptor), extent);
     assert(!descriptor.valid() && reader && !reader->isWritable() && !reader->data());
     assert(reader->readOnlyDescriptor().native() == readerHandle && reader->readOnlyDescriptor().owned());

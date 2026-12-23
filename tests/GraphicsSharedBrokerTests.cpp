@@ -132,6 +132,9 @@ private slots:
     void writableDescriptorExportIsBoundToTheActiveWriterLease();
     void closeEpochRequiresEveryHolderReleased();
     void reuseOnlyGrantNeverAllocates();
+    void lostWriterEpochLeavesTheNextWritersGrantAlone();
+    void idleBackingOfAnUncertainWriterWaitsForItsDeathProof();
+    void regrantRefusedInItsGapReturnsTheBacking();
     void freedBackingCallbackNamesInstalledPeers();
     void leaseRecordsStayBoundedAcrossAcquireReleaseCycles();
     void secondBackingFreedCallbackRefusedUntilOwnerClears();
@@ -1658,6 +1661,122 @@ void GraphicsEngineSharedBrokerTests::reuseOnlyGrantNeverAllocates()
     QVERIFY(broker.grantWriter(kWriterPeer, epochA, 256U, 64U).hasValue());
     QVERIFY(broker.grantWriter(kWriterPeer, epochA, 256U, 64U).hasValue());
     QCOMPARE(broker.grantWriter(kWriterPeer, epochA, 256U, 64U).error(), GraphicsLeaseError::Capacity);
+}
+
+void GraphicsEngineSharedBrokerTests::lostWriterEpochLeavesTheNextWritersGrantAlone()
+{
+    // The replacement process of a hung writer regrants the backing that the hung one still maps.
+    for (const bool declareOnly : {false, true})
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"replaced-writer", 0U, 4096U}).value();
+        GraphicsSharedBroker broker(engine);
+        constexpr GraphicsPeerId kReplacement = 102;
+        const GraphicsConnectionEpoch oldEpoch = 12101U;
+        const GraphicsConnectionEpoch newEpoch = 12102U;
+        const GraphicsConnectionEpoch readerEpoch = 12103U;
+        const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4401U, 0, true};
+        QVERIFY(broker.registerPeer(kWriterPeer, oldEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+        QVERIFY(broker.registerPeer(kReplacement, newEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+        QVERIFY(broker.registerReaderPeer(kReaderPeer1, readerEpoch).hasValue());
+        const auto first = broker.grantWriter(kWriterPeer, oldEpoch, 256U, 64U).value();
+        QVERIFY(broker.releaseLease(first.leaseId, first.generation, kWriterPeer, oldEpoch).hasValue());
+        const auto next = broker.grantWriter(kReplacement, newEpoch, 256U, 64U).value();
+        QCOMPARE(next.allocationId, first.allocationId);
+
+        if (!declareOnly)
+        {
+            QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, oldEpoch).hasValue());
+            QCOMPARE(broker.backingState(next.allocationId).value(), GraphicsBackingState::Granted);
+            QCOMPARE(broker.quarantinedBackingCount(), std::size_t{0U});
+        }
+        QVERIFY(broker.publish(next.leaseId, next.generation, kReplacement, newEpoch).hasValue());
+        const auto reader = broker.share(next.allocationId, next.generation, kReaderPeer1, readerEpoch).value();
+        QVERIFY(broker.releaseLease(next.leaseId, next.generation, kReplacement, newEpoch).hasValue());
+        // The writer released its lease; the frame still belongs to its reader.
+        QVERIFY(broker.declareEpochDead(kWriterPeer, oldEpoch, proof).hasValue());
+        QCOMPARE(broker.backingState(next.allocationId).value(), GraphicsBackingState::Shared);
+        QVERIFY(broker.releaseLease(reader.leaseId, reader.generation, kReaderPeer1, readerEpoch).hasValue());
+        QCOMPARE(broker.backingState(next.allocationId).value(), GraphicsBackingState::Idle);
+        const auto again = broker.grantWriter(kReplacement, newEpoch, 256U, 64U).value();
+        QCOMPARE(again.allocationId, next.allocationId);
+        QVERIFY(!again.needsInstall);
+    }
+}
+
+void GraphicsEngineSharedBrokerTests::idleBackingOfAnUncertainWriterWaitsForItsDeathProof()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"uncertain-idle", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    constexpr GraphicsPeerId kReplacement = 102;
+    const GraphicsConnectionEpoch oldEpoch = 12201U;
+    const GraphicsConnectionEpoch newEpoch = 12202U;
+    const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4402U, 0, true};
+    QVERIFY(broker.registerPeer(kWriterPeer, oldEpoch, producer, {{256U, 64U, 2U}}).hasValue());
+    QVERIFY(broker.registerPeer(kReplacement, newEpoch, producer, {{256U, 64U, 2U}}).hasValue());
+    const auto first = broker.grantWriter(kWriterPeer, oldEpoch, 256U, 64U).value();
+    QVERIFY(broker.releaseLease(first.leaseId, first.generation, kWriterPeer, oldEpoch).hasValue());
+    const auto next = broker.grantWriter(kReplacement, newEpoch, 256U, 64U).value();
+    QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, oldEpoch).hasValue());
+    QVERIFY(broker.releaseLease(next.leaseId, next.generation, kReplacement, newEpoch).hasValue());
+    QCOMPARE(broker.backingState(next.allocationId).value(), GraphicsBackingState::Idle);
+
+    // The disconnected process may still store into it, so nobody gets it before the proof.
+    QCOMPARE(broker.grantWriter(kReplacement, newEpoch, 256U, 64U, true).error(), GraphicsLeaseError::Capacity);
+    const auto fresh = broker.grantWriter(kReplacement, newEpoch, 256U, 64U).value();
+    QVERIFY(fresh.allocationId != next.allocationId);
+    QVERIFY(broker.declareEpochDead(kWriterPeer, oldEpoch, proof).hasValue());
+    if (const auto state = broker.backingState(next.allocationId); state.hasValue())
+        QCOMPARE(state.value(), GraphicsBackingState::Idle);
+    QVERIFY(broker.grantWriter(kReplacement, newEpoch, 256U, 64U).hasValue());
+}
+
+void GraphicsEngineSharedBrokerTests::regrantRefusedInItsGapReturnsTheBacking()
+{
+    constexpr GraphicsPeerId kReplacement = 102;
+    const GraphicsConnectionEpoch oldEpoch = 12301U;
+    const GraphicsConnectionEpoch newEpoch = 12302U;
+    for (const bool disconnect : {false, true})
+    {
+        GraphicsEngine engine({4096U});
+        auto producer = engine.registerProducer({"regrant-gap", 0U, 4096U}).value();
+        GraphicsSharedBroker broker(engine);
+        QVERIFY(broker.registerPeer(kWriterPeer, oldEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+        QVERIFY(broker.registerPeer(kReplacement, newEpoch, producer, {{256U, 64U, 1U}}).hasValue());
+        const auto first = broker.grantWriter(kWriterPeer, oldEpoch, 256U, 64U).value();
+        QVERIFY(broker.releaseLease(first.leaseId, first.generation, kWriterPeer, oldEpoch).hasValue());
+
+        if (disconnect)
+        {
+            // The old writer disconnects inside the gap: its backing is quarantined and the grant takes a new one.
+            const graphics_backend_testing::ScopedRegrantGap gap([](void* context) {
+                QVERIFY(static_cast<GraphicsSharedBroker*>(context)->markEpochDisconnectedUncertain(kWriterPeer, 12301U).hasValue());
+            }, &broker);
+            const auto next = broker.grantWriter(kReplacement, newEpoch, 256U, 64U).value();
+            QVERIFY(next.allocationId != first.allocationId);
+            QCOMPARE(broker.backingState(first.allocationId).value(), GraphicsBackingState::Retiring);
+            QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256U});
+            const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4403U, 0, true};
+            QVERIFY(broker.declareEpochDead(kWriterPeer, oldEpoch, proof).hasValue());
+            QCOMPARE(broker.backingState(first.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+            QCOMPARE(engine.stats().managedBytes, std::size_t{256U});
+        }
+        else
+        {
+            // The class is deactivated inside the gap: the grant is refused and the arena takes its pin back.
+            {
+                const graphics_backend_testing::ScopedRegrantGap gap([](void* context) {
+                    QVERIFY(static_cast<GraphicsSharedBroker*>(context)->setClassTargets(kReplacement, 12302U, {{256U, 64U, 0U}}).hasValue());
+                }, &broker);
+                QCOMPARE(broker.grantWriter(kReplacement, newEpoch, 256U, 64U).error(), GraphicsLeaseError::Capacity);
+            }
+            QCOMPARE(broker.backingState(first.allocationId).value(), GraphicsBackingState::Idle);
+            QCOMPARE(engine.stats().idleBytes, std::size_t{256U});
+            const auto again = broker.grantWriter(kWriterPeer, oldEpoch, 256U, 64U, true).value();
+            QCOMPARE(again.allocationId, first.allocationId);
+        }
+    }
 }
 
 void GraphicsEngineSharedBrokerTests::closeEpochRequiresEveryHolderReleased()
