@@ -1,22 +1,25 @@
 # GraphicsEngine Workbench
 
 A standalone development application for real GraphicsEngine inputs and renderer
-validation. Qt/VTK render the visible app; they are not dependencies of its native
-frame engine, CPU statistics/composition, or retained render input. A second,
-CPU-only executable renders the same kinds of data to PPM without Qt or VTK.
-A separate opt-in RHI target exercises native GPU rendering without VTK. These
-tools do not require a host application, editor, device, or plugin.
+validation. The native Workbench uses the single GraphicsEngine RHI Viewer
+(Metal on macOS, D3D11 on Windows, Vulkan on Linux); no VTK 3D renderer is
+involved. VTK remains only as the optional file I/O codec dependency of the
+Viewer. A second, CPU-only executable renders the same kinds of data to PPM
+without Qt or VTK. These tools do not require a host application, editor,
+device, or plugin.
 
-## Native Qt/VTK application
+## Native Qt/RHI application
 
-In a compiler environment with CMake and Ninja, configure using your existing Qt,
-VTK and TIFF installations. If there is no installed TIFF package, point the
-offline configure to the existing libtiff 4.7.1 source directory:
+In a compiler environment with CMake and Ninja, configure with a Qt 6.12 kit
+that provides Widgets, GuiPrivate and ShaderTools plus the VTK/TIFF file I/O
+dependencies. If there is no installed TIFF package, point the offline configure
+to the existing libtiff source directory:
 
     cmake --preset ge-workbench -DQt6_DIR=<Qt6-config-dir> -DVTK_DIR=<VTK-config-dir> -DFETCHCONTENT_SOURCE_DIR_LIBTIFF=<local-libtiff-source>
     cmake --build --preset ge-workbench --parallel 4
     ctest --preset ge-workbench
     ctest --preset ge-workbench-native
+    ctest --test-dir build/workbench -L native --output-on-failure
 
 On Windows, use the x64 Visual Studio developer prompt and put the Qt and VTK
 runtime directories on `PATH`. From the repository root, launch:
@@ -24,18 +27,23 @@ runtime directories on `PATH`. From the repository root, launch:
     ./build/workbench/workbench/GeWorkbench
 
 The fixture preset is display-free. The native preset adds hidden launch,
-Surface3D, data/lifetime and image-pixel checks; use a working native Qt
-environment (Cocoa on macOS). On macOS it also reads the hidden VTK framebuffer
-for calibrated Surface3D.
+Range Surface3D and image exercise checks plus the 2D raster pixel oracle. The
+surface pixel oracle needs a real exposed native window because the RHI widget
+does not submit to a hidden/offscreen window; use a working native Qt
+environment (Cocoa on macOS, Xcb under Xvfb on Linux, `windows` on Windows).
 
 Append `--range` to start on calibrated range data in the surface view. Use
 `--smoke` (or `--smoke --range`) for a bounded native startup/data-acceptance
 check. Use `--exercise` to verify composition statistics, same-backing replay,
 queued cancellation and detach/restore with a retained frame.
 Use `--verify-pixels image` for the 2D painted output and
-`--verify-pixels surface` on native macOS for a hidden VTK framebuffer check.
-A native startup alone is not a pixel check. Qt's offscreen platform is not
-a substitute for the native VTK test.
+`--verify-pixels surface` on the RHI Viewer for the real framebuffer check. The
+surface check rejects blank and stale images, verifies three spread calibrated
+sample readouts against the committed RangeFrame (row/column, X/Y/Z within the
+readout's rounding, and that Z does not match the other fixture revision) and
+checks the fixture's 3529-point/6788-triangle geometry counts through the CPU
+range geometry builder. A native startup alone is not a pixel check. Qt's
+offscreen platform is not a substitute for an RHI framebuffer check.
 
 - **Image / Range:** deterministic 2D Mono8 and organized calibrated 3D range.
 - **2D / 3D, Tabs / Grid, Detach / Reattach:** existing Viewer operations; the
@@ -44,70 +52,43 @@ a substitute for the native VTK test.
 - **Next frame / Composite:** advance actual synthetic data or place two native
   images side by side. Statistics come from the resulting bytes, not the window.
 
-## Opt-in native RHI workbench
+## Native RHI verification modes
 
-Use a separate build directory and one matching Qt 6.12 kit with Widgets,
-GuiPrivate and ShaderTools. This development-only target packages shaders at
-build time with that kit's `qsb`; there are no checked-in shader binaries.
-It builds against VTK-free HEADLESS geometry without changing the DEFAULT
-Viewer or enabling Qt in any HEADLESS library.
+The former standalone RHI workbench is merged into `GeWorkbench`. It requires a
+real native desktop session (Metal on macOS, D3D11 on Windows, Vulkan on Linux;
+Mesa lavapipe is used in the hosted Linux lane). Each mode runs one bounded
+event loop and exits with its own nonzero failure code:
 
 ```sh
-cmake -S workbench/rhi -B build/rhi -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<Qt-kit-prefix>
-cmake --build build/rhi --parallel 2 --target GeRhiWorkbench
-./build/rhi/GeRhiWorkbench
-ctest --test-dir build/rhi -L native --output-on-failure
+ctest --test-dir build/workbench -L native --output-on-failure
+./build/workbench/workbench/GeWorkbench --verify-rhi-native
+./build/workbench/workbench/GeWorkbench --verify-point-pick
+./build/workbench/workbench/GeWorkbench --verify-point-size-uploads
+./build/workbench/workbench/GeWorkbench --verify-surface-pick
+./build/workbench/workbench/GeWorkbench --verify-pixelgrid-pick
+./build/workbench/workbench/GeWorkbench --verify-scalar-image-pick unsigned
+./build/workbench/workbench/GeWorkbench --verify-scalar-image-pick signed
 ```
 
-On Windows, use the x64 developer prompt and add the same Qt kit's `bin`
-directory to that process's `PATH`. Use a native desktop session. The tool asks
-for Metal on macOS, D3D11 on Windows or Vulkan on Linux, not an OpenGL or
-software fallback. The verification command fails if that API cannot produce
-the expected frames. It checks the existing calibrated range fixture through
-the GE surface and point-cloud builders, a separate front/back mesh depth
-witness, and camera-only redraw using the same uploaded geometry. Both
-regular launch and verification use the same draw core and shaders. The
-inspection tests drive the widget's mouse-release path on an organized
-cloud and on prepared range surfaces. They compare real paint pixels with the
-picked source sample's XYZ, source depth, intensity and RGB and, for surfaces,
-the original integer sensor code. PixelGrid returns column/row rather than
-length units for X/Y. A queued replacement must not change picked values before
-top-level frame submission. Color witnesses check the near surface against an
-overlapping farther one and check a masked hole. Subsequent submissions exercise
-pan, screen rotation and reflection without moving the original measurement.
+`--verify-rhi-native` checks the platform RHI backend, three framebuffer images
+(calibrated range surface, derived point cloud, front/back mesh depth witness)
+and a camera-only redraw that reuses geometry. The pick checks drive the same
+`RhiDrawCore` paths through a `QRhiWidget`: point/surface/PixelGrid inspection
+reads the last submitted frame, compares rendered pixels with picked source
+values (XYZ, source depth, intensity, RGB and raw sensor code for surfaces),
+rejects masked holes and verifies that a queued replacement keeps the previous
+submitted values until submission. Point-size upload reuse verifies that
+submitted logical sizes change pixels without another geometry upload. The
+signed/unsigned Mono32 checks verify exact original codes that would collide if
+rounded through Float32.
 
-The draw core accepts GE point/mesh data and a validated centered camera; the
-thin `QRhiWidget` owns its window and render target. A future Qt Quick host can
-supply its own target to the same core. The workbench adds no Viewer selection,
-public rendering ABI, file I/O changes, or process-wide Qt Quick setting.
-The private inspection probe uses the last submitted draw. For orthographic
-surfaces it chooses the closest original vertex of the front face under the
-pointer; it does not blend source values. Picking tolerance/raster edges,
-perspective surfaces, unorganized meshes, large-data latency and physical
-display scan-out are not verified. Scalar-image surfaces retain their separate
-source type: the native draw can recenter a scalar before converting vertices
-to Float32, but inspection still reads the original sample as a double. The
-native signed and unsigned Mono32 checks use adjacent source codes (for example,
-4294967295 and 4294967294) that would round to the same absolute Float32 value. Qt's private QRhi/QShader interfaces are kit-sensitive, and a
-native RHI widget and other accelerated surfaces in one top-level window
-need compatible APIs. This proof is not a decision to use this widget in the
-product.
-
-Before exposing a product opt-in:
-
-- Match existing calibrated colors, units, mask holes and depth ordering;
-  retain picking values and source IDs. File import/export is not part of
-  the renderer migration; those entry points and their dependencies stay.
-- Verify orbit/pan/zoom, detach/attach, mixed-DPI and resize behavior, and
-  deliberate handling of Qt Quick software mode without altering unrelated
-  windows. Require actual Metal, D3D11 and Vulkan evidence on supported
-  desktops separately.
-- Compare interaction cadence for the same mesh, window size, DPR, monitor
-  refresh and scripted orbit. Record p50/p95 presentation intervals and the
-  submitted, swapped and skipped fractions after warm-up. A content-change
-  callback is not a presented-frame counter. Compare the same workload
-  against the existing renderer before adding any throttling or claiming
-  a performance win.
+The production `RhiViewerWidget` owns its window and render target; a future Qt
+Quick host can supply its own target to the same `DrawCore`. The Workbench adds
+no Viewer selection, public rendering ABI, file I/O changes, or process-wide Qt
+Quick setting. Picking tolerance/raster edges, perspective surfaces, unorganized
+meshes, large-data latency and physical display scan-out are not verified by
+these focused probes. Qt's private QRhi/QShader interfaces are kit-sensitive.
+Hosted software rasterizers establish API behavior, not hardware qualification.
 
 ## Independent CPU-only executable and tests
 
@@ -120,7 +101,7 @@ Before exposing a product opt-in:
 The portable preset disallows Qt/VTK discovery. The output directory must exist;
 the command writes the native image preview, calibrated range projection and
 composed image. These demonstrate an alternative backend; the projection is not
-intended to reproduce VTK's camera, coloring or antialiasing.
+intended to reproduce the RHI Viewer's camera, coloring or antialiasing.
 
 ## Boundary
 

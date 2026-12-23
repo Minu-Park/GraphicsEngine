@@ -1,7 +1,10 @@
 #pragma once
 
 #include "../WorkbenchAdapter.h"
+#include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsViewer.h"
+#include "engine/range/RangeFrameGeometryBuilder.h"
+#include "graphics/data/GraphicsData.h"
 #include "graphics/image/ImageViewWidget.h"
 #include "graphics/rhi/RhiViewerWidget.h"
 
@@ -21,11 +24,11 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <set>
 
 namespace ge::workbench::tests {
 
 using ge::rhi::RhiViewerWidget;
-
 
 struct ImageSample
 {
@@ -113,29 +116,102 @@ inline bool expectedRhiApi(const QRhiWidget::Api api)
 #endif
 }
 
+inline bool readoutMatches(const QString& shown, const double expected)
+{
+    const int decimal = shown.indexOf(QLatin1Char('.'));
+    const int decimals = decimal < 0 ? 0 : int(shown.size()) - decimal - 1;
+    const double tolerance = 0.5 * std::pow(10.0, -decimals) + 1e-9;
+    return std::abs(shown.toDouble() - expected) <= tolerance;
+}
+
 // The calibrated fixture is a 73 x 49 organized height map in micrometres:
 // X [-1000, 17000], Y [2000, 26000], Z [2000, 17000] with one invalid block.
-// Read the product RHI view's own submitted pick readout rather than trusting
-// a visibility flag or a private render payload.
-inline bool matchesSurfaceReadout(RhiViewerWidget& view, const QString& text, const bool next)
+// Read the product RHI view's own submitted pick readout at three spread
+// positions and compare every coordinate with the committed RangeFrame's
+// precise accessors using that readout's rounding. The other fixture revision
+// must not match the same sample's Z. The exact 3529 points / 6788 triangles
+// are counted with the CPU range geometry builder from the committed frame,
+// because RhiViewerWidget exposes only hasTriangles() and no point/cell count.
+inline bool matchesSurfaceReadout(RhiViewerWidget& view, QString& text, const GraphicsFrame& current,
+                                  const GraphicsFrame& other, const bool next)
 {
-    const QPointF local(view.width() / 2.0, view.height() / 2.0);
-    QMouseEvent release(QEvent::MouseButtonRelease, local, view.mapToGlobal(local.toPoint()),
-                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier,
-                        QPointingDevice::primaryPointingDevice());
-    QApplication::sendEvent(&view, &release);
-    static const QRegularExpression xy(QStringLiteral("X\\s+(-?[0-9]+(?:\\.[0-9]+)?)\\s+Y\\s+(-?[0-9]+(?:\\.[0-9]+)?)"));
-    static const QRegularExpression z(QStringLiteral("Z\\s+(-?[0-9]+(?:\\.[0-9]+)?)\\s+\\x{00B5}m"));
-    const auto m = xy.match(text);
-    const auto n = z.match(text);
-    if (!text.contains(QStringLiteral("Sample ")) || !m.hasMatch() || !n.hasMatch()) {
-        qInfo() << "Surface readout:" << text;
+    if (current.ranges().size() != 1 || other.ranges().size() != 1) return false;
+    const auto& range = current.ranges().front().payload;
+    const auto& otherRange = other.ranges().front().payload;
+    if (current.metadata().frameIndex != (next ? 4U : 0U)
+        || other.metadata().frameIndex != (next ? 0U : 4U))
         return false;
+    {
+        GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range);
+        const auto triangles = mesh ? mesh.value().triangles.size() / 3U : 0U;
+        const auto points = mesh ? mesh.value().xyz.size() / 3U : 0U;
+        if (!mesh || points != 3529U || triangles != 6788U) {
+            qInfo() << "CPU range surface counts:" << points << triangles;
+            return false;
+        }
     }
-    const double x = m.captured(1).toDouble(), y = m.captured(2).toDouble(), depth = n.captured(1).toDouble();
-    qInfo() << "Calibrated surface readout" << (next ? "next" : "initial") << text;
-    return x >= -1500.0 && x <= 18000.0 && y >= 1500.0 && y <= 27000.0
-        && depth >= 1000.0 && depth <= 19000.0;
+    const auto click = [&](const double fx, const double fy) {
+        const QPointF local(view.width() * fx, view.height() * fy);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, view.mapToGlobal(local.toPoint()),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier,
+                            QPointingDevice::primaryPointingDevice());
+        QApplication::sendEvent(&view, &release);
+    };
+    static const QRegularExpression samplePattern(QStringLiteral("Sample\\s+(\\d+)"));
+    static const QRegularExpression xyPattern(
+        QStringLiteral("X\\s+(-?[0-9]+(?:\\.[0-9]+)?)\\s+Y\\s+(-?[0-9]+(?:\\.[0-9]+)?)"));
+    static const QRegularExpression zPattern(
+        QStringLiteral("Z\\s+(-?[0-9]+(?:\\.[0-9]+)?)\\s+(\\S+)"));
+    std::set<std::size_t> samples;
+    for (const auto [fx, fy] : std::array<std::pair<double, double>, 3>{
+             {{0.38, 0.30}, {0.50, 0.50}, {0.62, 0.70}}})
+    {
+        (void)click(fx, fy);
+        const auto sampleMatch = samplePattern.match(text);
+        const auto xyMatch = xyPattern.match(text);
+        const auto zMatch = zPattern.match(text);
+        if (!sampleMatch.hasMatch() || !xyMatch.hasMatch() || !zMatch.hasMatch()) {
+            qInfo() << "Surface readout:" << text;
+            return false;
+        }
+        const auto sample = static_cast<std::size_t>(sampleMatch.captured(1).toULongLong());
+        if (sample >= static_cast<std::size_t>(range.width) * range.height) return false;
+        const auto column = static_cast<int>(sample % static_cast<std::size_t>(range.width));
+        const auto row = static_cast<int>(sample / static_cast<std::size_t>(range.width));
+        const auto symbol = zMatch.captured(2);
+        GraphicsLengthUnit unit = GraphicsLengthUnit::Unspecified;
+        if (symbol == QString::fromUtf8("\xC2\xB5m")) unit = GraphicsLengthUnit::Micrometer;
+        else if (symbol == QStringLiteral("mm")) unit = GraphicsLengthUnit::Millimeter;
+        else if (symbol == QStringLiteral("nm")) unit = GraphicsLengthUnit::Nanometer;
+        if (unit == GraphicsLengthUnit::Unspecified) return false;
+        // Use the committed RangeFrame's calibrated accessors (in the shown
+        // unit), not the renderer's coordinate helper under test.
+        const double expectedX = range.physicalXAt(sample, column, unit);
+        const double expectedY = range.physicalYAt(sample, row, unit);
+        const double expectedZ = range.physicalZAt(sample, unit);
+        const double otherZ = otherRange.physicalZAt(sample, unit);
+        if (!readoutMatches(xyMatch.captured(1), expectedX)
+            || !readoutMatches(xyMatch.captured(2), expectedY)
+            || !readoutMatches(zMatch.captured(1), expectedZ))
+        {
+            qInfo() << "Surface readout mismatch" << (next ? "next" : "initial")
+                    << text << "expected" << expectedX << expectedY << expectedZ;
+            return false;
+        }
+        if (!otherRange.rangeSampleIsValid(sample)
+            || std::abs(otherZ - expectedZ) <= 0.5 * std::pow(10.0, -3) + 1e-9
+            || readoutMatches(zMatch.captured(1), otherZ))
+        {
+            qInfo() << "Surface readout matches the other revision" << (next ? "next" : "initial")
+                    << text << "other Z" << otherZ;
+            return false;
+        }
+        if (!samples.insert(sample).second) return false;
+        qInfo() << "Calibrated surface readout" << (next ? "next" : "initial")
+                << "row" << row << "column" << column << text;
+    }
+    return samples.size() == 3;
 }
 
 struct PixelProbe
@@ -210,7 +286,10 @@ struct PixelProbe
             return 1;
         }
         if (!matchesSurfacePixels(frame)) return 1;
-        if (!matchesSurfaceReadout(*view, surfaceText, replaced)) return 1;
+        const auto otherRevision = replaced ? 0U : 4U;
+        const auto other = makeSyntheticFrame(FixtureKind::Range, otherRevision);
+        if (!other || !matchesSurfaceReadout(*view, surfaceText, *snapshot->root, other.value(), replaced))
+            return 1;
         if (replaced) {
             if (!surfacePixelsChanged(firstSurface, frame)) return 1;
             qInfo("Calibrated surface geometry and RHI framebuffer verified for both revisions");
