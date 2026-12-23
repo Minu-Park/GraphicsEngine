@@ -80,13 +80,24 @@ PROBE_MESSAGES = {
 }
 XVFB_PREFIX = ("xvfb-run", "-a", "-s", "-screen 0 1280x1024x24 -nolisten tcp")
 
-ADAPTER = re.compile(
+# The device lines of the Qt 6.12 D3D11 and Vulkan backends (qrhid3d11.cpp, qrhivulkan.cpp).
+# Each selection line follows directly after the line of the selected device.
+D3D11_ADAPTER = re.compile(
     r"^.*qt\.rhi\.general: Adapter \d+: '([^'\r\n]+)' "
     r"\(vendor 0x([0-9a-f]+) device 0x[0-9a-f]+ flags 0x([0-9a-f]+)\)\r?\n"
     r"[^\r\n]*qt\.rhi\.general:\s+using this adapter\s*$",
     re.MULTILINE | re.IGNORECASE,
 )
-SELECTED = re.compile(r"^.*qt\.rhi\.general:\s+using this adapter\s*$", re.MULTILINE)
+D3D11_SELECTED = re.compile(r"^.*qt\.rhi\.general:\s+using this adapter\s*$", re.MULTILINE)
+VULKAN_DEVICE = re.compile(
+    r"^.*qt\.rhi\.general: Physical device \d+: '([^'\r\n]+)' \d+\.\d+\.\d+ "
+    r"\(api \d+\.\d+\.\d+ vendor 0x[0-9a-f]+ device 0x[0-9a-f]+ type (\d+)\)\r?\n"
+    r"[^\r\n]*qt\.rhi\.general:\s+using this physical device\s*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+VULKAN_SELECTED = re.compile(
+    r"^.*qt\.rhi\.general:\s+using this physical device\s*$", re.MULTILINE)
+VULKAN_CPU_DEVICE = 4  # VK_PHYSICAL_DEVICE_TYPE_CPU
 SKIP = re.compile(r"^SKIP\s*:\s*([A-Za-z_]\w*)::([^\s(]+)(?:\([^)]*\))?")
 
 
@@ -165,9 +176,12 @@ def check_registry(registry, expected, excluded_prefixes=("GeWorkbench",)):
         if not any(name.startswith(prefix) for prefix in excluded_prefixes)
     ]
     check_registration(expected, names)
-    native = native_display_names(registry)
-    if PROBE not in native:
-        raise ValueError(f"{PROBE} must be registered with the native-display label")
+    native = native_display_names(registry) & set(names)
+    if native != {PROBE}:
+        # The lanes run only the probe on the native display and leave this label out
+        # of the offscreen run, so any other test with the label would never run.
+        raise ValueError(
+            f"Only {PROBE} must have the native-display label, got {sorted(native)}")
     return [name for name in names if name not in native]
 
 
@@ -181,35 +195,34 @@ def skip_rows(text):
     return rows
 
 
-def selected_adapters(text):
-    selected = ADAPTER.findall(text)
-    count = len(SELECTED.findall(text))
-    if not selected or len(selected) != count:
-        raise ValueError(
-            "Expected one explicitly selected RHI adapter "
-            "(WARP on Windows or Mesa lavapipe on Linux)"
-        )
+def selected_adapters(text, device, selection, expected):
+    selected = device.findall(text)
+    if not selected or len(selected) != len(selection.findall(text)):
+        raise ValueError(f"Expected every RHI device to log its selected adapter: {expected}")
     return selected
 
 
 def verify_adapters(text, adapter, context):
-    selected = selected_adapters(text)
     if adapter == "warp":
+        selected = selected_adapters(text, D3D11_ADAPTER, D3D11_SELECTED, "D3D11 WARP")
         if any(int(vendor, 16) != 0x1414 or not (int(flags, 16) & 0x2)
                for _, vendor, flags in selected):
             raise ValueError(
                 f"Expected explicitly selected Microsoft D3D11 software adapter (WARP): {context}"
             )
     elif adapter == "lavapipe":
-        if any(not any(token in name.lower() for token in ("llvmpipe", "lavapipe"))
-               for name, _, _ in selected):
+        selected = selected_adapters(
+            text, VULKAN_DEVICE, VULKAN_SELECTED, "Vulkan on Mesa lavapipe")
+        if any(int(device_type) != VULKAN_CPU_DEVICE
+               or not any(token in name.lower() for token in ("llvmpipe", "lavapipe"))
+               for name, device_type in selected):
             raise ValueError(
                 f"Expected Mesa lavapipe Vulkan adapter "
-                f"({', '.join(name for name, _, _ in selected)}): {context}"
+                f"({', '.join(name for name, _ in selected)}): {context}"
             )
     else:
         raise ValueError(f"Unknown adapter policy: {adapter}")
-    return {name for name, _, _ in selected}
+    return {device[0] for device in selected}
 
 
 def verify_rhi_log(name, text, *, test_class, identity, witnesses, adapter,
