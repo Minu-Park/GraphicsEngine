@@ -28,10 +28,10 @@
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/range/RangeFrameImageConverter.h"
+#include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "graphics/image/ImageViewWidget.h"
-#include "graphics/vtk/VtkViewWidget.h"
-#include "graphics/vtk/pointcloud/PointCloudRenderPath.h"
-#include "graphics/vtk/surface/SurfaceRenderPath.h"
+#include "graphics/rhi/RhiDrawCore.h"
+#include "graphics/rhi/RhiViewerWidget.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -51,12 +51,6 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
-
-#include <vtkDataArray.h>
-#include <vtkPointData.h>
-#include <vtkPoints.h>
-#include <vtkPolyData.h>
-#include <vtkVersion.h>
 
 #include <omp.h>
 
@@ -434,36 +428,48 @@ std::uint64_t hashImage(const QImage& image)
     return hash;
 }
 
-std::uint64_t hashDataArray(vtkDataArray* array, std::uint64_t hash)
-{
-    if (array == nullptr)
-    {
-        return hash;
-    }
-    const std::size_t bytes = static_cast<std::size_t>(array->GetNumberOfValues())
-        * static_cast<std::size_t>(array->GetDataTypeSize());
-    return fnv1a(array->GetVoidPointer(0), bytes, hash);
-}
-
-std::uint64_t hashPolyData(vtkPolyData* data)
+std::uint64_t hashNativeSurface(const GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry& geometry)
 {
     std::uint64_t hash = fnv1a(nullptr, 0);
-    if (data == nullptr)
+    const std::uint64_t points = geometry.xyz.size() / 3U;
+    std::uint64_t cells = 0;
+    if (geometry.topology)
     {
-        return hash;
+        std::visit([&cells](const auto& value) { cells = value.connectivity.size() / 3U; },
+                   geometry.topology->cells);
     }
-    const vtkIdType points = data->GetNumberOfPoints();
-    const vtkIdType cells = data->GetNumberOfCells();
     hash = fnv1a(&points, sizeof(points), hash);
     hash = fnv1a(&cells, sizeof(cells), hash);
-    if (data->GetPoints() != nullptr)
+    hash = fnv1a(geometry.xyz.data(), geometry.xyz.size() * sizeof(float), hash);
+    hash = fnv1a(geometry.heights.data(), geometry.heights.size() * sizeof(float), hash);
+    if (geometry.topology)
     {
-        hash = hashDataArray(data->GetPoints()->GetData(), hash);
+        std::visit([&hash](const auto& value) {
+            if (!value.connectivity.empty()) {
+                using Index = typename std::decay_t<decltype(value.connectivity)>::value_type;
+                hash = fnv1a(value.connectivity.data(),
+                             value.connectivity.size() * sizeof(Index), hash);
+            }
+        }, geometry.topology->cells);
     }
-    if (data->GetPointData() != nullptr)
+    return hash;
+}
+
+std::uint64_t hashDrawPayload(const ge::rhi::DrawPayload& payload)
+{
+    std::uint64_t hash = fnv1a(nullptr, 0);
+    const std::uint64_t vertices = payload.vertices.size();
+    const std::uint64_t indices = payload.indices.size();
+    hash = fnv1a(&vertices, sizeof(vertices), hash);
+    hash = fnv1a(&indices, sizeof(indices), hash);
+    for (const auto& vertex : payload.vertices)
     {
-        hash = hashDataArray(data->GetPointData()->GetScalars(), hash);
+        hash = fnv1a(vertex.position, sizeof(vertex.position), hash);
+        hash = fnv1a(vertex.normal, sizeof(vertex.normal), hash);
+        hash = fnv1a(vertex.color, sizeof(vertex.color), hash);
     }
+    if (!payload.indices.empty())
+        hash = fnv1a(payload.indices.data(), payload.indices.size() * sizeof(std::uint32_t), hash);
     return hash;
 }
 
@@ -753,7 +759,6 @@ public:
         meta[QStringLiteral("gitDescribe")] = QStringLiteral(GRAPHICSENGINE_PERF_GIT_DESCRIBE);
         meta[QStringLiteral("buildType")] = QStringLiteral(GRAPHICSENGINE_PERF_BUILD_TYPE);
         meta[QStringLiteral("qt")] = QString::fromLatin1(qVersion());
-        meta[QStringLiteral("vtk")] = QString::fromLatin1(vtkVersion::GetVTKVersion());
         meta[QStringLiteral("os")] = QSysInfo::prettyProductName();
         meta[QStringLiteral("cpuArchitecture")] = QSysInfo::currentCpuArchitecture();
         meta[QStringLiteral("idealThreadCount")] = QThread::idealThreadCount();
@@ -812,18 +817,34 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
                     QStringLiteral("RangeFrameImageConverter::convert, Range channel, result retained between iterations")});
     }
     {
-        SurfaceRenderPath path;
+        using Native = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
+        std::shared_ptr<Native::Topology> topology;
         runner.run({workload, names[1], heavy, {},
-                    [&](const int i) { path.setRangeFrame(i % 2 == 0 ? frameA : frameB); },
-                    [&]() { path.setRangeFrame(frameA); return hashPolyData(path.polyData()); },
-                    QStringLiteral("SurfaceRenderPath::setRangeFrame, same invalid pattern")});
+                    [&](const int i) {
+                        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(
+                            i % 2 == 0 ? frameA : frameB, topology);
+                        if (prepared) topology = std::move(prepared->topology);
+                    },
+                    [&]() {
+                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frameA);
+                        return prepared ? hashNativeSurface(*prepared) : 0U;
+                    },
+                    QStringLiteral("prepareRangeSurface, same invalid pattern; topology retained")});
     }
     {
-        SurfaceRenderPath path;
+        using Native = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
+        std::shared_ptr<Native::Topology> topology;
         runner.run({workload, names[2], heavy, {},
-                    [&](const int i) { path.setRangeFrame(i % 2 == 0 ? frameA : frameC); },
-                    [&]() { path.setRangeFrame(frameC); return hashPolyData(path.polyData()); },
-                    QStringLiteral("SurfaceRenderPath::setRangeFrame, alternating invalid pattern")});
+                    [&](const int i) {
+                        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(
+                            i % 2 == 0 ? frameA : frameC, topology);
+                        if (prepared) topology = std::move(prepared->topology);
+                    },
+                    [&]() {
+                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frameC);
+                        return prepared ? hashNativeSurface(*prepared) : 0U;
+                    },
+                    QStringLiteral("prepareRangeSurface, alternating invalid pattern; topology rebuilt")});
     }
     const auto engineStage = [&](const QString& name, const GraphicsDisplayMode mode, const QString& note)
     {
@@ -855,7 +876,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
     engineStage(names[3], GraphicsDisplayMode::Range2D,
                 QStringLiteral("GraphicsEngine::setFrame in Range2D; deferred 2D conversion is measured by range2d.convert"));
     engineStage(names[4], GraphicsDisplayMode::Surface3D,
-                QStringLiteral("GraphicsEngine::setFrame in Surface3D, including synchronous surface apply; no GL render offscreen"));
+                QStringLiteral("GraphicsEngine::setFrame in Surface3D; derived geometry and RHI redraw stay on the worker/event loop"));
 }
 
 // ---------------------------------------------------------------------------
@@ -888,16 +909,36 @@ void runPointCloudWorkload(Runner& runner)
                 QStringLiteral("RangeFrameGeometryBuilder::buildPointCloud")});
     {
         GraphicsFrameBuilder builderA(GraphicsFrameContext::local());
-        const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(builderA, frameA).value();
+        std::vector<std::size_t> rowsA;
+        const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(
+            builderA, frameA, true, &rowsA).value();
         GraphicsFrameBuilder builderB(GraphicsFrameContext::local());
-        const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(builderB, frameB).value();
-        PointCloudRenderPath path;
+        std::vector<std::size_t> rowsB;
+        const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(
+            builderB, frameB, true, &rowsB).value();
+        const auto sourceA = std::make_shared<const RangeFrame>(frameA);
+        const auto sourceB = std::make_shared<const RangeFrame>(frameB);
         PointCloudData next;
+        std::shared_ptr<const RangeFrame> nextSource;
+        std::vector<std::size_t> nextRows;
+        std::optional<ge::rhi::DrawPayload> lastPayload;
         runner.run({workload, names[1], true,
-                    [&](const int i) { next = i % 2 == 0 ? cloudA : cloudB; },
-                    [&](const int) { path.setPointCloud(std::move(next)); },
-                    [&]() { path.setPointCloud(PointCloudData(cloudA)); return hashPolyData(path.polyData()); },
-                    QStringLiteral("PointCloudRenderPath::setPointCloud (moved input)")});
+                    [&](const int i) {
+                        next = i % 2 == 0 ? cloudA : cloudB;
+                        nextSource = i % 2 == 0 ? sourceA : sourceB;
+                        nextRows = i % 2 == 0 ? rowsA : rowsB;
+                    },
+                    [&](const int) {
+                        lastPayload = ge::rhi::makeDrawPayload(next,
+                            ge::rhi::OrganizedSource{nextSource, std::move(nextRows), 1, {}, {}});
+                    },
+                    [&]() {
+                        std::vector<std::size_t> rows = rowsA;
+                        const auto payload = ge::rhi::makeDrawPayload(cloudA,
+                            ge::rhi::OrganizedSource{sourceA, std::move(rows), 1, {}, {}});
+                        return payload ? hashDrawPayload(*payload) : 0U;
+                    },
+                    QStringLiteral("ge::rhi::makeDrawPayload organized point cloud (worker packing, moved input)")});
     }
     if (runner.selected(workload, names[2]))
     {
@@ -1923,38 +1964,37 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
         }
         if (!checkpoint(surface ? QStringLiteral("surface") : QStringLiteral("pointCloud"),
                         expectedSourceBytes, true)) return;
-        auto* widget = engine.findChild<VtkViewWidget*>();
-        auto* data = widget != nullptr ? widget->currentPolyData() : nullptr;
-        if (data == nullptr || data->GetNumberOfPoints() == 0
-            || (surface && data->GetNumberOfCells() == 0))
+        auto* widget = engine.findChild<ge::rhi::RhiViewerWidget*>();
+        if (widget == nullptr || widget->stagedInspectionRevision() == 0
+            || widget->hasTriangles() != surface)
         {
-            runner.fail(workload + QStringLiteral(": missing derived geometry"));
+            runner.fail(workload + QStringLiteral(": missing derived RHI geometry"));
             return;
         }
-        geometry[surface ? 0 : 2] = static_cast<std::uint64_t>(data->GetNumberOfPoints());
-        geometry[surface ? 1 : 3] = static_cast<std::uint64_t>(data->GetNumberOfCells());
+        geometry[surface ? 0 : 2] = widget->stagedInspectionRevision();
+        geometry[surface ? 1 : 3] = widget->hasTriangles() ? 1U : 0U;
     }
     GraphicsFrameBuilder replacementBuilder(GraphicsFrameContext::local());
     replacementBuilder.addRange("range", makeRangeFrame(32, 24, 13U, 0.4), "Range");
     engine.setFrame(std::move(replacementBuilder).publish().value());
     if (!checkpoint(QStringLiteral("replacement"), 32U * 24U * (sizeof(float) * 3U + 1U), true)) return;
-    auto* replacementWidget = engine.findChild<VtkViewWidget*>();
-    auto* replacementData = replacementWidget != nullptr ? replacementWidget->currentPolyData() : nullptr;
-    if (replacementData == nullptr || replacementData->GetNumberOfPoints() <= 0
-        || replacementData->GetNumberOfPoints() > 32 * 24)
+    auto* replacementWidget = engine.findChild<ge::rhi::RhiViewerWidget*>();
+    if (replacementWidget == nullptr
+        || replacementWidget->stagedInspectionRevision() <= geometry[2]
+        || replacementWidget->hasTriangles())
     {
         runner.fail(workload + QStringLiteral(": replacement retained old geometry"));
         return;
     }
-    geometry[4] = static_cast<std::uint64_t>(replacementData->GetNumberOfPoints());
-    geometry[5] = static_cast<std::uint64_t>(replacementData->GetNumberOfCells());
+    geometry[4] = replacementWidget->stagedInspectionRevision();
+    geometry[5] = replacementWidget->hasTriangles() ? 1U : 0U;
     engine.clearData();
     if (!checkpoint(QStringLiteral("clear"), 0U, false)) return;
     const auto clearedSnapshot = engine.activeSourceSnapshot();
-    auto* clearedWidget = engine.findChild<VtkViewWidget*>();
-    auto* clearedData = clearedWidget != nullptr ? clearedWidget->currentPolyData() : nullptr;
-    if (clearedSnapshot.has_value()
-        || (clearedData != nullptr && clearedData->GetNumberOfPoints() != 0))
+    auto* clearedWidget = engine.findChild<ge::rhi::RhiViewerWidget*>();
+    if (clearedSnapshot.has_value() || clearedWidget == nullptr
+        || clearedWidget->stagedInspectionRevision() != 0
+        || clearedWidget->hasTriangles())
     {
         runner.fail(workload + QStringLiteral(": clear retained frame resources"));
         return;
@@ -1962,10 +2002,13 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     QJsonObject record{{"workload", workload}, {"stage", stage},
         {"diagnosticsEnabled", runner.sceneDiagnostics()}, {"checkpoints", checkpoints},
         {"independentSourcePayloadBytes", QString::number(expectedSourceBytes)},
-        {"geometryCounts", QJsonObject{
-            {"surfacePoints", QString::number(geometry[0])}, {"surfaceCells", QString::number(geometry[1])},
-            {"pointCloudPoints", QString::number(geometry[2])}, {"pointCloudCells", QString::number(geometry[3])},
-            {"replacementPoints", QString::number(geometry[4])}, {"replacementCells", QString::number(geometry[5])}}},
+        {"geometryWitness", QJsonObject{
+            {"surfaceStagedRevision", QString::number(geometry[0])},
+            {"surfaceHasTriangles", geometry[1] != 0},
+            {"pointCloudStagedRevision", QString::number(geometry[2])},
+            {"pointCloudHasTriangles", geometry[3] != 0},
+            {"replacementStagedRevision", QString::number(geometry[4])},
+            {"replacementHasTriangles", geometry[5] != 0}}},
         {"observedCheckpointPeakBytes", runner.sceneDiagnostics()
             ? QJsonValue(QString::number(observedPeakBytes)) : QJsonValue(QJsonValue::Null)},
         {"runStartToStopMs", static_cast<double>(interval.nsecsElapsed()) / 1'000'000.0},
@@ -1976,7 +2019,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
             ? QStringLiteral("offscreen-noGPU") : QStringLiteral("native-presentation-callback")},
         {"note", "One lifecycle sample per invocation; no latency distribution or performance acceptance. "
             "Uses public diagnosticSnapshot; sampled retained CPU spans and vector capacity exclude GPU/transient peaks. "
-            "Process peak RSS is cumulative; outputHash covers derived point/cell counts, not sample values."}};
+            "Process peak RSS is cumulative; outputHash covers the installed RHI revision and primitive kind, not point/cell counts."}};
     runner.addRecord(record);
 }
 
