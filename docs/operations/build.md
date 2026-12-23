@@ -91,8 +91,8 @@ For an explicit `DEFAULT` Engine SDK install, install `PluginSDK`,
 RenderInput without changing the in-tree target.
 The full renderer test registry keeps the IPC, broker, FramePlane, allocation
 and real peer-process checks. Its separate
-`GraphicsEngineNativeRendererCompositionTest` starts one host and exercises
-Viewer surface configuration without opening a window. It is not a display test.
+`GraphicsEngineNativeRendererCompositionTest` starts one host and runs one
+Viewer image analysis without opening a window. It is not a display test.
 
 #### Migrate from Qt LocalIpc
 
