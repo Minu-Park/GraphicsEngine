@@ -1,3 +1,4 @@
+#include "GraphicsCaptureFixture.h"
 #include "engine/io/VtkPolyDataGeometry.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsImageScalar.h"
@@ -243,6 +244,26 @@ SurfaceMeshData makeSurface()
     mesh.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
     mesh.triangles = makeSpan<std::uint32_t>({0U, 1U, 2U});
     return mesh;
+}
+
+/** One resource of every kind, each with capture information of its own. */
+GraphicsFrame makeCaptureFrame()
+{
+    // Tilted, so that every plane can project it.
+    SurfaceMeshData surface = makeSurface();
+    surface.xyz = makeSpan<float>({0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F});
+    GraphicsFrameBuilder builder;
+    builder.addImage("image", graphicsImageFromQImage(builder, makeImage()).value())
+        .addRange("range", makeRange())
+        .addPointCloud("cloud", makePointCloud())
+        .addSurface("surface", std::move(surface));
+    GraphicsFrameContent& content = builder.content();
+    GraphicsCaptureFixture::fill(content.images.back().descriptor.capture, 1U);
+    GraphicsCaptureFixture::fill(content.ranges.back().descriptor.capture, 2U);
+    GraphicsCaptureFixture::fill(content.pointClouds.back().descriptor.capture, 3U);
+    GraphicsCaptureFixture::fill(content.surfaces.back().descriptor.capture, 4U);
+    content.metadata.attributes.setText("Station", "7");
+    return std::move(builder).publish().value();
 }
 
 // Random-access write-only device that discards payload bytes while tracking
@@ -973,7 +994,10 @@ private slots:
     void gfdVertexChannelsAreBoundedByTheVertexCount();
     void gfdWriterRefusesValuesTheReaderRejects_data();
     void gfdWriterRefusesValuesTheReaderRejects();
-    void gfdVersion2GoldenSceneLoadsLiteralContent();
+    void gfdGoldenSceneLoadsLiteralContent();
+    void gfdKeepsCaptureInformation();
+    void gfdRefusesDamagedCaptureInformation();
+    void projectedRangeKeepsItsCapture();
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
@@ -2280,7 +2304,7 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
         stream.setByteOrder(QDataStream::LittleEndian);
         const char magic[] = {'G', 'F', 'R', 'M', '\0'};
         stream.writeRawData(magic, 5);
-        stream << quint16(0) << major << minor << patch << count;
+        stream << major << minor << patch << count;
         file.close();
         return path;
     };
@@ -2299,7 +2323,7 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
         stream.setByteOrder(QDataStream::LittleEndian);
         const char magic[] = {'G', 'F', 'R', 'M', '\0'};
         stream.writeRawData(magic, 5);
-        stream << quint16(0) << major << minor << patch;
+        stream << major << minor << patch;
         return bytes;
     };
     // A refused file fails before allocation and names everything in required.
@@ -2318,31 +2342,6 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
         return ok;
     };
 
-    // Legacy headers carry a nonzero schema number where the version marker
-    // belongs; they are refused as the retired format.
-    for (const quint16 schema : {quint16(6), quint16(7)})
-    {
-        QByteArray legacy;
-        QDataStream stream(&legacy, QIODevice::WriteOnly);
-        stream.setByteOrder(QDataStream::LittleEndian);
-        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
-        stream.writeRawData(magic, 5);
-        stream << schema << quint32(1);
-        const QString path = writeBytes(QStringLiteral("legacy-%1.gfd").arg(schema), legacy);
-        QVERIFY(!path.isEmpty());
-        QVERIFY(refusedWith(path, {QStringLiteral("retired"), running}));
-    }
-
-    // Versions below the oldest supported 2.0.0 are refused as invalid.
-    for (const auto& variant : {std::tuple{quint16(1), quint16(0), quint16(0)}, std::tuple{quint16(0), quint16(9), quint16(9)}})
-    {
-        const QString path = writeHeader(QStringLiteral("below-%1-%2-%3.gfd")
-                                             .arg(std::get<0>(variant)).arg(std::get<1>(variant)).arg(std::get<2>(variant)),
-                                         std::get<0>(variant), std::get<1>(variant), std::get<2>(variant), 1U);
-        QVERIFY(!path.isEmpty());
-        QVERIFY(refusedWith(path, {fileVersionString(std::get<0>(variant), std::get<1>(variant), std::get<2>(variant)), running}));
-    }
-
     // Altering any one component above the running version refuses the file as
     // needing a newer GraphicsEngine, naming both versions.
     for (const auto& variant : {std::tuple{static_cast<quint16>(kFileVersionMajor + 1), kFileVersionMinor, kFileVersionPatch},
@@ -2357,10 +2356,10 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
                                    QStringLiteral("newer")}));
     }
 
-    // The running version and the oldest supported version pass the version
-    // gate and fail only at the missing first source record.
+    // The running version and an earlier one pass the version gate and fail only
+    // at the missing first source record.
     for (const auto& variant : {std::tuple{kFileVersionMajor, kFileVersionMinor, kFileVersionPatch},
-                                std::tuple{quint16(2), quint16(0), quint16(0)}})
+                                std::tuple{quint16(1), quint16(0), quint16(0)}})
     {
         const QString path = writeHeader(QStringLiteral("accepted-%1-%2-%3.gfd")
                                              .arg(std::get<0>(variant)).arg(std::get<1>(variant)).arg(std::get<2>(variant)),
@@ -2374,8 +2373,8 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
     }
 
     // Truncated headers carry no complete version triplet.
-    for (const QByteArray& bytes : {QByteArray("GFRM\0", 5), headerWith(kFileVersionMajor, 0, 0).left(9),
-                                    headerWith(kFileVersionMajor, kFileVersionMinor, kFileVersionPatch).left(12)})
+    for (const QByteArray& bytes : {QByteArray("GFRM\0", 5), headerWith(kFileVersionMajor, 0, 0).left(7),
+                                    headerWith(kFileVersionMajor, kFileVersionMinor, kFileVersionPatch).left(10)})
     {
         const QString path = writeBytes(QStringLiteral("truncated-%1.gfd").arg(bytes.size()), bytes);
         QVERIFY(!path.isEmpty());
@@ -2536,13 +2535,12 @@ void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects()
     }
 }
 
-void GraphicsSceneFileLoaderTests::gfdVersion2GoldenSceneLoadsLiteralContent()
+void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()
 {
-    // Fixture bytes written by GraphicsEngine 2.0.0. Every later version must
-    // keep reading this layout through the stored version, so the expected
+    // Every version from 1.0.0 must keep reading this layout, so the expected
     // content stays literal and never follows the running version.
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(
-        QStringLiteral(GFD_V2_GOLDEN_PATH), GraphicsFrameContext::local());
+        QStringLiteral(GFD_GOLDEN_PATH), GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
 
     const RangeFrame& range = loaded.frame.ranges().front().payload;
@@ -2569,6 +2567,108 @@ void GraphicsSceneFileLoaderTests::gfdVersion2GoldenSceneLoadsLiteralContent()
     QCOMPARE(image.pixels.data()[0], std::uint8_t{255});
     QCOMPARE(image.pixels.data()[1], std::uint8_t{0});
     QCOMPARE(image.pixels.data()[8], std::uint8_t{255});
+
+    GraphicsCaptureInfo capture;
+    GraphicsCaptureFixture::fill(capture, 7U);
+    QVERIFY(GraphicsCaptureFixture::same(loaded.frame.images().front().descriptor.capture, capture));
+    QVERIFY(GraphicsCaptureFixture::same(loaded.frame.ranges().front().descriptor.capture, GraphicsCaptureInfo{}));
+    QCOMPARE(loaded.frame.metadata().attributes.size(), std::size_t(1));
+    QCOMPARE(loaded.frame.metadata().attributes[0].name, std::string("Station"));
+    QCOMPARE(loaded.frame.metadata().attributes[0].integer, std::int64_t{7});
+}
+
+void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()
+{
+    const GraphicsFrame frame = makeCaptureFrame();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("capture.gfd"));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, path);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    using GraphicsCaptureFixture::same;
+    QVERIFY(same(loaded.frame.firstImage()->descriptor.capture, frame.firstImage()->descriptor.capture));
+    QVERIFY(same(loaded.frame.firstRange()->descriptor.capture, frame.firstRange()->descriptor.capture));
+    QVERIFY(same(loaded.frame.firstPointCloud()->descriptor.capture, frame.firstPointCloud()->descriptor.capture));
+    QVERIFY(same(loaded.frame.firstSurface()->descriptor.capture, frame.firstSurface()->descriptor.capture));
+    QVERIFY(same(loaded.frame.metadata().attributes, frame.metadata().attributes));
+}
+
+void GraphicsSceneFileLoaderTests::gfdRefusesDamagedCaptureInformation()
+{
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(makeCaptureFrame(), output).success);
+    output.close();
+    const auto loads = [](QByteArray bytes) {
+        QBuffer input(&bytes);
+        return input.open(QIODevice::ReadOnly)
+            && GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local()).succeeded();
+    };
+    QVERIFY(loads(encoded));
+
+    // The attribute list begins with its count and the length of its first name.
+    const auto countBefore = [&encoded](const std::string& name) {
+        return encoded.indexOf(QByteArray(name.data(), qsizetype(name.size()))) - 8 - 4;
+    };
+    const std::string exposure(GraphicsAttributeName::ExposureTime);
+    for (const std::string& name : {std::string("Station"), exposure})
+    {
+        const qsizetype at = countBefore(name);
+        QVERIFY(at > 0);
+        QCOMPARE(qFromLittleEndian<quint32>(encoded.constData() + at), quint32(name == exposure ? 4 : 1));
+        for (const quint32 count : {quint32(GraphicsAttributeList::kMaximumCount + 1U), quint32(0xFFFFFFFFU)})
+        {
+            QByteArray damaged = encoded;
+            qToLittleEndian<quint32>(count, damaged.data() + at);
+            QVERIFY(!loads(damaged));
+        }
+    }
+    // A repeated name and a rotation that is not a unit quaternion fail when the frame is published.
+    QByteArray repeated = encoded;
+    const qsizetype encoder = repeated.indexOf("EncoderValue");
+    QVERIFY(encoder > 0);
+    repeated.replace(encoder, 12, "ExposureTime");
+    QVERIFY(!loads(repeated));
+    QByteArray rotation = encoded;
+    const double half = 0.5;
+    const qsizetype first = rotation.indexOf(QByteArray(reinterpret_cast<const char*>(&half), sizeof(half)));
+    QVERIFY(first > 0);
+    qToLittleEndian<double>(5.0, rotation.data() + first);
+    QVERIFY(!loads(rotation));
+    // Every shorter file is refused.
+    for (qsizetype size = 0; size < encoded.size(); size += 7) QVERIFY(!loads(encoded.left(size)));
+}
+
+void GraphicsSceneFileLoaderTests::projectedRangeKeepsItsCapture()
+{
+    using GeometryRangeBuilder::Plane;
+    const GraphicsFrame source = makeCaptureFrame();
+    const GraphicsCaptureInfo& original = source.firstSurface()->descriptor.capture;
+    for (const Plane plane : {Plane::XY, Plane::XZ})
+    {
+        GraphicsFrame projected = source;
+        GeometryRangeBuilder::ProjectionOptions options;
+        options.plane = plane;
+        options.spacing = 0.5;
+        const auto id = GeometryRangeBuilder::projectIntoFrame(
+            GraphicsFrameContext::local(), projected, "surface", options);
+        QVERIFY(id.hasValue());
+        QCOMPARE(projected.ranges().size(), std::size_t(2));
+        QCOMPARE(projected.ranges().back().descriptor.id, id.value());
+        const GraphicsCaptureInfo& capture = projected.ranges().back().descriptor.capture;
+        QCOMPARE(capture.time.ticks, original.time.ticks);
+        QCOMPARE(capture.camera.serialNumber, original.camera.serialNumber);
+        QVERIFY(GraphicsCaptureFixture::same(capture.attributes, original.attributes));
+        QVERIFY(capture.content == GraphicsContentKind::Range);
+        // The samples no longer lie on camera pixels, and only XY keeps the axes that the pose describes.
+        QVERIFY(!capture.camera.calibration && capture.region.x == 0U && capture.region.y == 0U);
+        QCOMPARE(capture.pose.has_value(), plane == Plane::XY);
+        QCOMPARE(capture.poseReferenceId.empty(), plane != Plane::XY);
+        QVERIFY(GraphicsCaptureFixture::same(projected.firstSurface()->descriptor.capture, original));
+    }
 }
 
 void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata()
@@ -2656,22 +2756,6 @@ void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescript
         QVERIFY(intensity >= begin && intensity < end);
         QCOMPARE(source.root->pointClouds().front().descriptor.sourceGridResourceId, std::string("grid"));
     }
-
-    const QString previous = directory.filePath(QStringLiteral("v6.gfd"));
-    QFile previousFile(previous);
-    QVERIFY(previousFile.open(QIODevice::WriteOnly));
-    QDataStream stream(&previousFile);
-    stream.setVersion(QDataStream::Qt_6_4);
-    stream.setByteOrder(QDataStream::LittleEndian);
-    const char magic[] = {'G', 'F', 'R', 'M', '\0'};
-    stream.writeRawData(magic, 5);
-    stream << quint16(6) << quint32(1);
-    previousFile.close();
-    const auto refused = GraphicsSceneFileIO::loadGraphicsScene(previous, GraphicsFrameContext::local());
-    QVERIFY(!refused.succeeded());
-    QCOMPARE(refused.error, GraphicsSceneFileError::DecodeFailed);
-    QVERIFY2(refused.diagnostic.contains(QStringLiteral("retired")), qPrintable(refused.diagnostic));
-    QVERIFY(refused.sources.empty());
 }
 
 void GraphicsSceneFileLoaderTests::rejectsPg3dExtension()
@@ -4112,13 +4196,13 @@ void GraphicsSceneFileLoaderTests::gfdHugeStoredCountsFailBeforeAllocation()
     QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
     output.close();
 
-    // Offsets from the documented container: a 45-byte header, then three empty strings, the frame
-    // index and the image, range and cloud counts. An empty rgb array follows xyz before the fields.
+    // Offsets from the documented container: a 43-byte header, then three empty strings, the frame
+    // index and the frame attribute, image, range and cloud counts. An empty rgb array follows xyz before the fields.
     const qsizetype dataAt = encoded.indexOf(QByteArray(reinterpret_cast<const char*>(xyz.data()), 24));
     QVERIFY(dataAt > 0);
-    constexpr qsizetype sourceCountAt = 13;
-    constexpr qsizetype firstStringAt = 45;
-    constexpr qsizetype cloudCountAt = 45 + 4 * 8 + 2 * 4;
+    constexpr qsizetype sourceCountAt = 11;
+    constexpr qsizetype firstStringAt = 43;
+    constexpr qsizetype cloudCountAt = firstStringAt + 4 * 8 + 3 * 4;
     const qsizetype fieldCountAt = dataAt + 24 + 9;
     if (field == QLatin1String("array"))
     {
