@@ -123,9 +123,10 @@ builder.addImage("image", {pixels, width, height, GraphicsImagePixelFormat::Mono
 auto range = builder.addRange("range", width, height, GraphicsRangeChannel::ValidMask);
 range->zScale = 0.01;
 range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
-decode(packet, range.z(), range.validMask());
+if (range)                                // false when the memory was refused
+    decode(packet, range.z(), range.validMask());
 
-auto frame = builder.publish();
+auto frame = builder.publish();           // the frame, or the first error
 ```
 
 - **Add, then fill.** `add*()` states the shape. The first access to samples, or
@@ -138,16 +139,15 @@ auto frame = builder.publish();
   also states byte order, bit shift and narrowing to 8 bits. Without a data pointer the
   producer fills the image through the returned resource.
 - **One place for errors.** The builder keeps the first error and `publish()` returns it.
-  Calls after an error do nothing, and sample pointers are null. A producer that wants to
-  leave out a bad part checks its description with `GraphicsImageSource::failure()` or
-  `GraphicsRangeShape::failure()` before adding it.
+  Calls after an error do nothing, and sample pointers are null, so a producer tests the
+  resource before it fills one. Refusal is normal in a live stream: a host refuses memory
+  while its readers still hold all of it. A producer that wants to leave out a bad image
+  checks `GraphicsImageSource::failure()` before adding it.
 - **Adding after filling** works for a builder without a host source, which allocates
   again. A host source gives the memory of a frame once, so there it is an error.
 - **Memory first, description later.** A device that writes into its destination before
-  the layout is known calls `builder.reserve(bytes)` and later adds a source that points
-  into that memory. It is used in place.
-- **External memory.** A source with an owner is kept alive and used in place when the
-  target memory allows it, and copied otherwise.
+  the layout is known calls `builder.reserve(bytes)` and later adds an image source that
+  points into that memory. It is used in place when it needs no conversion.
 
 Write regions, spans, sealing, allocators, contexts, pools and layout planning stop being
 public names. GraphicsEngine code keeps them behind the builder.
@@ -403,10 +403,10 @@ session, lease and credit rules. Only the way a session is opened is new.
 | --- | --- |
 | `GraphicsProducer::importFrame()` after `registerProducer()` | `GraphicsEngine::importFrame()` |
 | `GraphicsProducer::context()` | `GraphicsFrameBuilder(GraphicsEngine&)` |
-| 16 installed headers under `engine/` and `graphics/data/` | `GraphicsEngine/GraphicsFrame.h` |
-| `reserve()`, `seal()`, `copy()`, `adopt()`, `borrow()`, `slice()`, `content()` and `std::move(builder).publish()` | `add*()`, the returned resource and `publish()` |
+| 18 installed headers under `engine/` and `graphics/data/` | `GraphicsEngine/GraphicsFrame.h` |
+| `reserve<T>()`, `seal()`, `copy()`, `adopt()`, `borrow()`, `slice()` and `content()` are public next to `add*()` and `publish()` | Internal |
 | `GraphicsRangeFrameWriter`, `writeGraphicsImage()`, `planGraphics*Write()`, `appendGraphicsAligned()` | Internal to the builder |
-| Producers calculate the frame size for `beginFrame(bytes)` | The builder calculates it |
+| A producer can call `beginFrame(bytes)` with a size of its own | Only the builder calls it |
 | `GraphicsEngine(Config)` only; the consumer picks the mode and size | Default constructor with a default budget |
 | `GraphicsViewer(GraphicsFrameContext&, parent)` | `GraphicsViewer(GraphicsEngine&, parent)` |
 | `GraphicsViewer::setFrame()` | `GraphicsViewer::show()`; `setFrame()` is removed, with no alias |

@@ -3241,8 +3241,31 @@ void importFrameConcurrentClaimsStayAllOrNothing()
 
 } // namespace
 
+/** A frame filled in engine memory is managed from the start and charged as one block. */
+void addedResourcesFillEngineMemory()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"creation", 0U, 4096U}).value();
+    GraphicsFrameBuilder builder(producer.context());
+    const std::array<std::uint8_t, 4> pixels{1U, 2U, 3U, 4U};
+    builder.addImage("image", {pixels.data(), 2, 2, GraphicsImagePixelFormat::Mono8});
+    const auto range = builder.addRange("range", 4, 4);
+    assert(range);
+    std::fill_n(range.z(), 16U, 2.0F);
+    auto frame = builder.publish();
+    assert(frame && frame.value().firstImage()->payload.pixels[3] == 4U);
+    const auto& allocation = frame.value().firstRange()->payload.zValues.allocation();
+    assert(allocation->origin() == GraphicsAllocationOrigin::Managed);
+    assert(frame.value().firstImage()->payload.pixels.allocation().get() == allocation.get());
+
+    GraphicsFrameBuilder large(producer.context());
+    assert(!large.addRange("range", 64, 64));
+    assert(large.publish().error() == GraphicsFrameError::Capacity);
+}
+
 int main()
 {
+    addedResourcesFillEngineMemory();
     headlessConstruction();
     reservationChecksLiveChargeAndTrimsIdle();
     reservationTrimFreesBrokerBacking();

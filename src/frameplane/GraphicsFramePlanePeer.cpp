@@ -666,6 +666,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return GraphicsFrameContext(std::move(alloc), m_core->producerContentPool);
         }
 
+        [[nodiscard]] std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override
+        {
+            return m_core ? m_core->producerContentPool : nullptr;
+        }
+
     private:
         Core* m_core = nullptr;
     };

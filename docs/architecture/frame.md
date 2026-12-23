@@ -11,6 +11,26 @@ IDs retain quadratic comparisons over normally small resource collections.
 - Frame content ownership: `GraphicsFrameContentPool` (`src/engine/GraphicsFrameContentPool.h`, header-only Core with no FrameWire or IPC dependency) is a bounded, thread-safe slot pool of `GraphicsFrameContent`. Each content it hands out is owned by a `std::allocate_shared` control block placed inside its slot; the control block's allocator holds the pool, so the pool outlives every outstanding frame, and the slot returns to the free list only when the control block is deallocated. The last frame reference, on any thread, calls `GraphicsFrameContent::reset()`, which drops every span, view, relationship and metadata value while keeping constructed elements and string capacity. A `GraphicsFrameContext` carries an optional pool owned by its source: the Local context and each `GraphicsLocalFrameContextSource` own pools of `kLocalContentPoolCapacity` (8) slots, a frame-plane producer session owns one pool of its granted credit count plus two slots shared by `context()` and `frameSource()`, and the host and reader sessions decode into bounded session pools. `GraphicsFrameBuilder` takes its content from the context's pool on first use and `publish()` hands it to the frame without allocating. A context without a pool, or with an exhausted pool, takes a heap content instead; that fallback is never a failure and is counted in `Stats::fallbacks`, `GraphicsFrameContentPool::unpooledAllocations()` (per binary module on Windows), `GraphicsLocalFrameContextSource::contentPoolStats()`, and `GraphicsFramePlaneStats::contentPoolFallbacks`. The builder keeps up to four reserved allocations inline and records any further ones in `GraphicsFrameContent::reservedRecords`, a reusable list that rides in the pooled slot (cleared at publish, abort and reset, never copied by `revise()`), so a steady frame with any number of reserves, such as a Camera Stereo frame, allocates nothing once the slot is warm. Each `GraphicsProducer::context()` owns a pool of `kLocalContentPoolCapacity` (8) slots, the Local rule, because a Managed producer is bounded by bytes rather than slots or credits; the pool moves with the producer and outlives it while frames are outstanding.
 - Resource recycling: `GraphicsFrameContent` holds each resource kind in a `GraphicsResourceList`, which recycles by count. Only the first `size()` elements belong to the frame; elements past it stay constructed in their default state, `clear()` resets used elements without destroying them, and storage grows only past the high-water mark. `GraphicsFrame::images()`, `ranges()`, `pointClouds()` and `surfaces()` return a `GraphicsResourceView` over the used prefix. The builder and content `add*()` calls take `std::string_view` names and a const or rvalue payload and copy-assign both into the next recycled element; an rvalue payload hands over its span references and is left in its default state, a const payload is copied and the caller keeps its references. `setMetadata()` copy-assigns. A producer that keeps its names, metadata and payload descriptors for the run therefore allocates nothing per frame once its pool slot is warm; descriptors can also be assigned on `content().ranges.back()` after adding a fresh payload such as `GraphicsRangeFrameWriter::takeFrame()`.
 
+## Creating frames
+
+`GraphicsFrameBuilder.h` is the one header a producer includes. The rules that a
+producer sees are in [the API design](engine-api.md#creating-a-frame). Its implementation:
+
+- `add*()` with a shape puts the resource into the content and keeps a pending record.
+  Obtaining memory adds up all pending records, calls `beginFrame()` with exactly that
+  size when the builder has a host source, reserves one block and gives each resource its
+  part. The block is sealed at once; its samples stay writable until `publish()`.
+- Eight pending records fit in the builder. A frame that adds more resources before the
+  first access allocates a list for the rest; otherwise a warm stream allocates nothing.
+- With a host source the content is needed before `beginFrame()`, so it comes from
+  `GraphicsFrameContextSource::contentPool()`. The default is the pool of the Local
+  context; a source that lets more frames exist at once returns its own, as the frame plane
+  producer session does.
+- `GraphicsImageSource` rows are stored without padding, unlike `writeGraphicsImage()`,
+  which keeps the source stride. Both use the same sample conversions.
+- A Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels have
+  the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
+
 ## Installed frame types and binary compatibility
 
 `GRAPHICSENGINE_CONTRACT_HEADERS` in `CMakeLists.txt` is the complete list of

@@ -28,6 +28,7 @@ EXPECTED_TESTS = {
         "NativeSharedRegion",
         "Backend",
         "FrameLayout",
+        "FrameCreation",
         "CaptureInfo",
         "RangeGeometry",
         "RangeGeometryCancellation",

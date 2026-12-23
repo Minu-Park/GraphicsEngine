@@ -657,6 +657,7 @@ private slots:
     void noAllocHostPublishDecode();
     void noAllocLocalReaderView();
     void noAllocFrameSourceBegin();
+    void noAllocFrameSourceBuildPublishRelease_data();
     void noAllocFrameSourceBuildPublishRelease();
     void noAllocBatchPublishAndDecode();
 #endif
@@ -1322,8 +1323,16 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBegin()
     QCOMPARE(framePlaneProbeAllocations.load(), std::size_t{0});
 }
 
+void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease_data()
+{
+    QTest::addColumn<bool>("builderOpensSource");
+    QTest::newRow("context") << false;
+    QTest::newRow("source") << true;
+}
+
 void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
 {
+    QFETCH(const bool, builderOpensSource);
     selectedFramePlaneProbe.store(-1);
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-framesrc-build", 0U, 1024U * 1024U}).value();
@@ -1362,6 +1371,31 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
             if (std::chrono::steady_clock::now() > deadline) return false;
             std::this_thread::yield();
         }
+        const auto finish = [&](GraphicsFrameBuilder& builder) {
+            builder.content().ranges.back().payload.intensityField = intensityField;
+            metadata.frameIndex = ++frameIndex;
+            builder.setMetadata(metadata);
+            auto published = builder.publish();
+            if (!published) return false;
+            const GraphicsFrame& frame = published.value();
+            return frame.isValid() && frame.metadata().frameIndex == frameIndex
+                && frame.ranges()[0].payload.zValues[63] == 1.5F
+                && frame.ranges()[0].payload.intensityField.id == intensityField.id
+                && frame.images()[0].descriptor.groupId == kGroupId
+                && session.publish(frame) == GraphicsPublishResult::Sent;
+        };
+        if (builderOpensSource) {
+            GraphicsFrameBuilder builder(session.frameSource());
+            const auto image = builder.addImage(
+                kImageId, {nullptr, 16, 16, GraphicsImagePixelFormat::Mono8}, "Peer image display name", kGroupId);
+            const auto range =
+                builder.addRange(kRangeId, 8, 8, GraphicsRangeChannel::None, "Peer range display name", kGroupId);
+            if (!range) return false;
+            std::fill_n(image.data(), 256U, static_cast<std::uint8_t>(frameIndex));
+            std::fill_n(range.z(), 64U, 1.5F);
+            return finish(builder);
+        }
+
         auto contextResult = session.frameSource().beginFrame(1024U);
         if (!contextResult) return false;
         GraphicsFrameBuilder builder(contextResult.value());
@@ -1384,17 +1418,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         range.height = 8;
         range.zValues = builder.seal(std::move(heights).value());
         builder.addRange(kRangeId, std::move(range), "Peer range display name", kGroupId);
-        builder.content().ranges.back().payload.intensityField = intensityField;
-
-        metadata.frameIndex = ++frameIndex;
-        builder.setMetadata(metadata);
-        auto published = std::move(builder).publish();
-        if (!published) return false;
-        const GraphicsFrame& frame = published.value();
-        return frame.isValid() && frame.metadata().frameIndex == frameIndex
-            && frame.ranges()[0].payload.intensityField.id == intensityField.id
-            && frame.images()[0].descriptor.groupId == kGroupId
-            && session.publish(frame) == GraphicsPublishResult::Sent;
+        return finish(builder);
     };
 
     constexpr int kWarmup = 8;

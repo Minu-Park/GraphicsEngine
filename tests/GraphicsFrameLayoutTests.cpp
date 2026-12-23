@@ -271,6 +271,7 @@ class ContextSource
 public:
     virtual ~ContextSource() = default;
     virtual GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept = 0;
+    virtual std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept = 0;
 };
 } // namespace Frozen
 
@@ -448,7 +449,7 @@ static_assert(value(MeasurementValueDomain::Displayed) == 4 && value(Measurement
 struct Calls
 {
     int allocate = 0, admitNew = 0, admitExisting = 0, classify = 0, rebind = 0;
-    int connected = 0, managed = 0, domain = 0, publish = 0, destroy = 0, whole = 0, begin = 0;
+    int connected = 0, managed = 0, domain = 0, publish = 0, destroy = 0, whole = 0, begin = 0, sourcePool = 0;
 };
 Calls calls;
 
@@ -524,6 +525,11 @@ public:
         ++calls.begin;
         return bytes == 5U ? GraphicsFrameError::NoReadyCredit : GraphicsFrameError::InvalidInput;
     }
+    std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override
+    {
+        ++calls.sourcePool;
+        return nullptr;
+    }
 };
 
 /** Each current inline call must reach the same function of an object built with the frozen layout. */
@@ -581,6 +587,7 @@ void checkCallsAcrossBoundary()
     Frozen::ContextSource* const frozenSource = &source;
     assert(acrossBoundary<GraphicsFrameContextSource>(frozenSource)->beginFrame(5U).error()
            == GraphicsFrameError::NoReadyCredit && calls.begin == 1);
+    assert(!acrossBoundary<GraphicsFrameContextSource>(frozenSource)->contentPool() && calls.sourcePool == 1);
 }
 
 } // namespace

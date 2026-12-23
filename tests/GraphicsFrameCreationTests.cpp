@@ -1,0 +1,484 @@
+// Keep runtime contract assertions active in optimized test builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+// The creation API must be complete behind this one header.
+#include "engine/GraphicsFrameBuilder.h"
+
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+namespace {
+bool countAllocations = false;
+std::size_t allocations = 0;
+
+void* allocate(const std::size_t size)
+{
+    if (countAllocations) ++allocations;
+    if (void* const memory = std::malloc(size == 0U ? 1U : size)) return memory;
+    throw std::bad_alloc();
+}
+} // namespace
+
+void* operator new(const std::size_t size) { return allocate(size); }
+void* operator new[](const std::size_t size) { return allocate(size); }
+void operator delete(void* const memory) noexcept { std::free(memory); }
+void operator delete[](void* const memory) noexcept { std::free(memory); }
+void operator delete(void* const memory, std::size_t) noexcept { std::free(memory); }
+void operator delete[](void* const memory, std::size_t) noexcept { std::free(memory); }
+
+namespace {
+using Format = GraphicsImagePixelFormat;
+using Error = GraphicsFrameError;
+
+static_assert(!std::is_copy_constructible_v<GraphicsFrameBuilder>);
+static_assert(!std::is_default_constructible_v<GraphicsFrameBuilder::Range>);
+static_assert(std::is_aggregate_v<GraphicsImageSource>);
+
+/** Host memory of a limited size for each frame, which counts every request. */
+class HostSource final : public GraphicsFrameContextSource
+{
+    class Allocator final : public GraphicsFrameAllocator
+    {
+    public:
+        GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
+                                                       const std::size_t alignment) noexcept override
+        {
+            ++blocks;
+            if (bytes > limit) return Error::Capacity;
+            limit -= bytes;
+            return GraphicsFrameContext::local().allocate(bytes, alignment);
+        }
+        std::size_t limit = 0;
+        int blocks = 0;
+    };
+
+public:
+    GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t bytes) noexcept override
+    {
+        ++requests;
+        requestedBytes = bytes;
+        if (refusal != Error::None) return refusal;
+        allocator->limit = bytes;
+        return GraphicsFrameContext(allocator, pool);
+    }
+    std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return pool; }
+
+    std::shared_ptr<Allocator> allocator = std::make_shared<Allocator>();
+    std::shared_ptr<GraphicsFrameContentPool> pool = GraphicsFrameContentPool::create(4U);
+    Error refusal = Error::None;
+    int requests = 0;
+    std::size_t requestedBytes = 0;
+};
+
+GraphicsFrame published(GraphicsFrameBuilder& builder)
+{
+    auto frame = builder.publish();
+    assert(frame && frame.value().isValid());
+    return std::move(frame).value();
+}
+
+GraphicsImage copied(const GraphicsImageSource& source)
+{
+    assert(source.failure() == GraphicsImageFailure::None);
+    auto frame = GraphicsFrame::fromImage(source);
+    assert(frame && frame.value().isValid());
+    return frame.value().firstImage()->payload;
+}
+
+std::vector<std::uint16_t> samples16(const GraphicsImage& image)
+{
+    std::vector<std::uint16_t> samples(image.pixels.size() / 2U);
+    std::memcpy(samples.data(), image.data(), samples.size() * 2U);
+    return samples;
+}
+
+void oneCallCreatesAFrame()
+{
+    const std::array<std::uint8_t, 6> pixels{1, 2, 3, 4, 5, 6};
+    const auto image = GraphicsFrame::fromImage({pixels.data(), 3, 2, Format::Mono8});
+    assert(image && image.value().firstImage()->descriptor.id == "image");
+    const GraphicsImage& payload = image.value().firstImage()->payload;
+    assert(payload.stride == 3 && std::memcmp(payload.data(), pixels.data(), pixels.size()) == 0);
+
+    const std::array<float, 6> z{1, 2, 3, 4, 5, 6};
+    const auto range = GraphicsFrame::fromRange(z.data(), 2, 3);
+    assert(range && range.value().firstRange()->descriptor.id == "range");
+    assert(range.value().firstRange()->payload.zValues[5] == 6.0F);
+    assert(range.value().firstRange()->payload.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
+
+    const std::array<float, 9> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const auto cloud = GraphicsFrame::fromPointCloud(xyz.data(), 3U);
+    assert(cloud && cloud.value().firstPointCloud()->descriptor.id == "point-cloud");
+    assert(cloud.value().firstPointCloud()->payload.xyz[3] == 1.0F);
+
+    const std::array<std::uint32_t, 3> triangle{0, 1, 2};
+    const auto surface = GraphicsFrame::fromSurface(xyz.data(), 3U, triangle.data(), 1U);
+    assert(surface && surface.value().firstSurface()->descriptor.id == "surface");
+    assert(surface.value().firstSurface()->payload.triangles[2] == 2U);
+
+    // Point indices are checked like in any other frame.
+    const std::array<std::uint32_t, 3> outside{0, 1, 3};
+    assert(GraphicsFrame::fromSurface(xyz.data(), 3U, outside.data(), 1U).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromImage({nullptr, 3, 2, Format::Mono8}).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromRange(nullptr, 2, 3).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromRange(z.data(), 0, 3).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromPointCloud(xyz.data(), 0U).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromPointCloud(xyz.data(), (std::numeric_limits<std::size_t>::max)()).error()
+           == Error::Capacity);
+    assert(GraphicsFrame::fromSurface(xyz.data(), 3U, triangle.data(), 0U).error() == Error::InvalidInput);
+}
+
+void everyResourceSharesOneBlock()
+{
+    const std::array<std::uint8_t, 8> pixels{1, 2, 3, 99, 4, 5, 6, 99};
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    builder.addImage("image", {pixels.data(), 3, 2, Format::Mono8, 4, pixels.size()}, "Camera", "primary");
+    constexpr auto all = GraphicsRangeChannel::XY | GraphicsRangeChannel::ValidMask | GraphicsRangeChannel::Intensity
+        | GraphicsRangeChannel::IntensityValidMask | GraphicsRangeChannel::Confidence
+        | GraphicsRangeChannel::ConfidenceValidMask | GraphicsRangeChannel::RangeRaw
+        | GraphicsRangeChannel::IntensityRaw | GraphicsRangeChannel::ConfidenceRaw | GraphicsRangeChannel::Rgb;
+    const auto range = builder.addRange("range", 2, 2, all, "Depth", "primary");
+    const auto cloud = builder.addPointCloud("cloud", 5U, GraphicsPointCloudChannel::Rgb);
+    const auto surface = builder.addSurface(
+        "surface", 3U, 1U, GraphicsSurfaceChannel::Rgb | GraphicsSurfaceChannel::Scalars);
+    range->zScale = 0.5;
+    range->lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
+    range.descriptor().displayName = "Range";
+    cloud.initialView() = InitialView3D{};
+    assert(host.requests == 0);
+
+    assert(range);
+    for (int index = 0; index < 4; ++index)
+    {
+        range.z()[index] = static_cast<float>(index);
+        range.x()[index] = 10.0F;
+        range.y()[index] = 20.0F;
+        range.validMask()[index] = 1U;
+        range.intensity()[index] = 30.0F;
+        range.intensityValidMask()[index] = 2U;
+        range.confidence()[index] = 40.0F;
+        range.confidenceValidMask()[index] = 3U;
+        range.rangeRaw()[index] = 50U;
+        range.intensityRaw()[index] = 60U;
+        range.confidenceRaw()[index] = 70U;
+        for (int channel = 0; channel < 3; ++channel) range.rgb()[index * 3 + channel] = 80U;
+    }
+    for (int index = 0; index < 15; ++index)
+    {
+        cloud.xyz()[index] = static_cast<float>(index);
+        cloud.rgb()[index] = static_cast<std::uint8_t>(index);
+    }
+    for (int index = 0; index < 9; ++index)
+    {
+        surface.xyz()[index] = static_cast<float>(index);
+        surface.rgb()[index] = 90U;
+    }
+    for (std::uint32_t index = 0; index < 3U; ++index)
+    {
+        surface.triangles()[index] = index;
+        surface.scalars()[index] = 100.0F;
+    }
+
+    const GraphicsFrame frame = published(builder);
+    assert(host.requests == 1 && host.allocator->blocks == 1);
+    const GraphicsImageResource& image = *frame.firstImage();
+    assert(image.descriptor.displayName == "Camera" && image.descriptor.groupId == "primary");
+    assert(image.payload.stride == 3 && image.payload.pixels.size() == 6U);
+    assert(image.payload.pixels[2] == 3U && image.payload.pixels[3] == 4U);
+    const RangeFrame& sealed = frame.firstRange()->payload;
+    assert(frame.firstRange()->descriptor.displayName == "Range");
+    assert(!frame.firstRange()->descriptor.capture.attributes.empty());
+    assert(sealed.zScale == 0.5 && sealed.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
+    assert(sealed.zValues[3] == 3.0F && sealed.xValues[3] == 10.0F && sealed.yValues[3] == 20.0F);
+    assert(sealed.validMask[3] == 1U && sealed.intensityValidMask[3] == 2U && sealed.confidenceValidMask[3] == 3U);
+    assert(sealed.intensity[3] == 30.0F && sealed.confidence[3] == 40.0F);
+    assert(sealed.rangeRaw[3] == 50U && sealed.intensityRaw[3] == 60U && sealed.confidenceRaw[3] == 70U);
+    assert(sealed.rgb.size() == 12U && sealed.rgb[11] == 80U);
+    assert(frame.firstPointCloud()->payload.xyz[14] == 14.0F && frame.firstPointCloud()->payload.rgb[14] == 14U);
+    assert(frame.firstPointCloud()->initialView.has_value());
+    const SurfaceMeshData& mesh = frame.firstSurface()->payload;
+    assert(mesh.xyz[8] == 8.0F && mesh.triangles[2] == 2U && mesh.scalars[2] == 100.0F && mesh.rgb[8] == 90U);
+
+    // One allocation holds everything, and the host was asked for exactly its size.
+    const auto* const allocation = image.payload.pixels.allocation().get();
+    std::size_t used = 0U;
+    const auto visit = [&](const auto& span, std::size_t, std::size_t) {
+        assert(span.allocation().get() == allocation);
+        const std::size_t end = span.byteOffset() + span.sizeBytes();
+        if (end > used) used = end;
+    };
+    graphics_frame_detail::forEachSpan(frame, visit);
+    assert(used == host.requestedBytes);
+}
+
+void absentChannelsAndPublishedSamplesAreNull()
+{
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 1, 1);
+    assert(range.z() != nullptr);
+    assert(range.x() == nullptr && range.validMask() == nullptr && range.rgb() == nullptr);
+    range.z()[0] = 7.0F;
+    const GraphicsFrame frame = published(builder);
+
+    // Samples of a published frame can be referenced by a new one, but not written.
+    GraphicsFrameBuilder second;
+    const auto reuse = second.addRange("reuse", 1, 1);
+    assert(reuse);
+    reuse->zValues = frame.firstRange()->payload.zValues;
+    assert(reuse.z() == nullptr);
+    assert(published(second).firstRange()->payload.zValues[0] == 7.0F);
+}
+
+void sourcesAreConverted()
+{
+    const std::array<std::uint16_t, 4> wide{0x0102U, 0x00FFU, 0x0100U, 0xFFF0U};
+    GraphicsImageSource source{wide.data(), 2, 2, Format::Mono16};
+    assert(samples16(copied(source)) == std::vector<std::uint16_t>(wide.begin(), wide.end()));
+
+    source.conversion = GraphicsImageConversion::SwapByteOrder;
+    assert((samples16(copied(source)) == std::vector<std::uint16_t>{0x0201U, 0xFF00U, 0x0001U, 0xF0FFU}));
+
+    source.conversion = GraphicsImageConversion::ShiftMono16;
+    source.significantBits = 12U;
+    const GraphicsImage shifted = copied(source);
+    assert(shifted.declaredMonoSourceBits == 12U);
+    assert((samples16(shifted) == std::vector<std::uint16_t>{0x0010U, 0x000FU, 0x0010U, 0x0FFFU}));
+
+    source.conversion = GraphicsImageConversion::NarrowMono16To8;
+    const GraphicsImage narrowed = copied(source);
+    assert(narrowed.pixelFormat == Format::Mono8 && narrowed.stride == 2 && narrowed.pixels.size() == 4U);
+    assert(narrowed.pixels[0] == 255U && narrowed.pixels[1] == 255U && narrowed.pixels[3] == 255U);
+
+    const std::array<std::uint32_t, 1> value{0x01020304U};
+    std::array<std::uint8_t, 4> swapped{};
+    std::memcpy(swapped.data(), value.data(), 4U);
+    std::swap(swapped[0], swapped[3]);
+    std::swap(swapped[1], swapped[2]);
+    const GraphicsImage words =
+        copied({swapped.data(), 1, 1, Format::Mono32, 0, 0U, GraphicsImageConversion::SwapByteOrder});
+    assert(std::memcmp(words.data(), value.data(), 4U) == 0);
+}
+
+void shortSourcesAreZeroFilled()
+{
+    // Exact heap blocks let AddressSanitizer find a read past the stated bytes.
+    const std::vector<std::uint8_t> bytes{1, 2, 3, 0xEE, 4, 5};
+    const GraphicsImage padded = copied({bytes.data(), 3, 3, Format::Mono8, 4, bytes.size()});
+    const std::array<std::uint8_t, 9> expected{1, 2, 3, 4, 5, 0, 0, 0, 0};
+    assert(padded.stride == 3 && std::memcmp(padded.data(), expected.data(), expected.size()) == 0);
+
+    // The last row of a source does not need its padding.
+    const std::vector<std::uint8_t> tight{1, 2, 3, 0xEE, 4, 5, 6};
+    assert(copied({tight.data(), 3, 2, Format::Mono8, 4}).pixels[5] == 6U);
+
+    // Half a sample is missing, not converted.
+    const std::vector<std::uint8_t> half{0x01, 0x02, 0x03};
+    for (const auto conversion : {GraphicsImageConversion::SwapByteOrder, GraphicsImageConversion::NarrowMono16To8})
+    {
+        const GraphicsImage image = copied({half.data(), 2, 1, Format::Mono16, 0, half.size(), conversion});
+        for (std::size_t index = image.pixels.size() / 2U; index < image.pixels.size(); ++index)
+            assert(image.pixels[index] == 0U);
+    }
+
+    const std::vector<std::uint8_t> jpeg{0xFF, 0xD8, 0xFF, 0xD9, 7};
+    const GraphicsImage compressed = copied({jpeg.data(), 640, 480, Format::Jpeg, 0, jpeg.size()});
+    assert(compressed.pixels.size() == jpeg.size() && compressed.pixels[4] == 7U && compressed.width == 640);
+
+    const std::vector<std::uint8_t> raw{1, 2, 3, 4, 5, 6};
+    assert(copied({raw.data(), 7, 2, Format::Raw, 3}).stride == 3);
+}
+
+void badDescriptionsAreRefused()
+{
+    const std::array<std::uint8_t, 64> bytes{};
+    using Failure = GraphicsImageFailure;
+    using Conversion = GraphicsImageConversion;
+    const struct
+    {
+        GraphicsImageSource source;
+        Failure failure;
+    } cases[] = {
+        {{bytes.data(), 0, 2, Format::Mono8}, Failure::InvalidDimensions},
+        {{bytes.data(), 2, -1, Format::Mono8}, Failure::InvalidDimensions},
+        {{bytes.data(), 2, 2, Format::Unknown}, Failure::UnsupportedFormat},
+        {{bytes.data(), 2, 2, Format::Mono8, -4}, Failure::InvalidStride},
+        {{bytes.data(), 2, 2, Format::Raw}, Failure::InvalidStride},
+        {{bytes.data(), 4, 2, Format::Mono8, 3}, Failure::StrideBelowMinimum},
+        {{bytes.data(), 3, 2, Format::YCbCr422_8}, Failure::OddWidth},
+        {{bytes.data(), 4, 4, Format::Jpeg}, Failure::MissingBytes},
+        {{bytes.data(), 4, 4, Format::Mono8, 0, 0U, Conversion::SwapByteOrder}, Failure::UnsupportedConversion},
+        {{bytes.data(), 4, 4, Format::Mono16, 0, 0U, Conversion::ShiftMono16}, Failure::UnsupportedConversion},
+        {{bytes.data(), 4, 4, Format::Mono16, 0, 0U, Conversion::ShiftMono16, 16U}, Failure::UnsupportedConversion},
+        {{bytes.data(), 4, 4, Format::Mono8, 0, 0U, Conversion::NarrowMono16To8}, Failure::UnsupportedConversion},
+    };
+    for (const auto& entry : cases)
+    {
+        assert(entry.source.failure() == entry.failure);
+        HostSource host;
+        GraphicsFrameBuilder builder(host);
+        const auto image = builder.addImage("image", entry.source);
+        image->frameSequence = 1U; // The result stays usable, so a producer needs no check here.
+        assert(!image && image.data() == nullptr);
+        assert(builder.publish().error() == Error::InvalidInput && host.requests == 0);
+    }
+}
+
+void theFirstErrorIsKept()
+{
+    HostSource host;
+    host.refusal = Error::NoReadyCredit;
+    GraphicsFrameBuilder builder(host);
+    const auto range = builder.addRange("range", 2, 2);
+    assert(!range && range.z() == nullptr);
+    const auto bad = builder.addRange("bad", 0, 0);
+    assert(bad.z() == nullptr && builder.reserve(8U) == nullptr);
+    assert(builder.publish().error() == Error::NoReadyCredit && host.requests == 1);
+
+    GraphicsFrameBuilder empty;
+    assert(empty.publish().error() == Error::InvalidInput);
+    GraphicsFrameBuilder duplicate;
+    duplicate.addRange("same", 1, 1).z()[0] = 0.0F;
+    duplicate.addRange("same", 1, 1).z()[0] = 0.0F;
+    assert(duplicate.publish().error() == Error::InvalidInput);
+
+    GraphicsFrameBuilder once;
+    once.addRange("range", 1, 1).z()[0] = 0.0F;
+    assert(once.publish() && once.publish().error() == Error::InvalidInput);
+    assert(once.addRange("late", 1, 1).z() == nullptr);
+}
+
+void addingAfterFilling()
+{
+    GraphicsFrameBuilder builder;
+    const auto first = builder.addRange("first", 2, 1);
+    float* const samples = first.z();
+    samples[0] = samples[1] = 1.0F;
+    const auto second = builder.addRange("second", 1, 1);
+    second.z()[0] = 2.0F;
+    assert(first.z() == samples);
+    const GraphicsFrame frame = published(builder);
+    assert(frame.ranges()[0].payload.zValues[1] == 1.0F && frame.ranges()[1].payload.zValues[0] == 2.0F);
+
+    HostSource host;
+    GraphicsFrameBuilder hosted(host);
+    hosted.addRange("first", 1, 1).z()[0] = 1.0F;
+    assert(hosted.addRange("second", 1, 1).z() == nullptr);
+    assert(hosted.publish().error() == Error::InvalidInput && host.requests == 1);
+}
+
+void reservedMemoryIsDescribedLater()
+{
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    std::uint8_t* const memory = builder.reserve(64U);
+    assert(memory != nullptr && host.requests == 1 && host.requestedBytes == 64U);
+    for (int index = 0; index < 64; ++index) memory[index] = static_cast<std::uint8_t>(index);
+    builder.addImage("padded", {memory + 8, 3, 2, Format::Mono8, 8});
+    builder.addImage("short", {memory + 32, 4, 2, Format::Mono16, 0, 6U});
+    const GraphicsFrame frame = published(builder);
+    assert(host.requests == 1 && host.allocator->blocks == 1);
+    const GraphicsImage& padded = frame.images()[0].payload;
+    assert(padded.data() == memory + 8 && padded.stride == 8 && padded.data()[8] == 16U);
+    const GraphicsImage& cut = frame.images()[1].payload;
+    assert(cut.data() == memory + 32 && cut.data()[5] == 37U && cut.data()[6] == 0U && cut.data()[15] == 0U);
+
+    // What does not fit in place needs new memory, which a host does not give.
+    HostSource second;
+    GraphicsFrameBuilder outside(second);
+    std::uint8_t* const small = outside.reserve(8U);
+    outside.addImage("image", {small, 4, 4, Format::Mono8, 0, 8U});
+    assert(outside.publish().error() == Error::InvalidInput);
+
+    GraphicsFrameBuilder local;
+    std::uint8_t* const block = local.reserve(8U);
+    std::memset(block, 5, 8U);
+    local.addImage("image", {block, 4, 4, Format::Mono8, 0, 8U});
+    const GraphicsFrame grown = published(local);
+    assert(grown.firstImage()->payload.pixels[7] == 5U && grown.firstImage()->payload.pixels[8] == 0U);
+    GraphicsFrameBuilder nothing;
+    assert(nothing.reserve(0U) == nullptr && nothing.publish().error() == Error::InvalidInput);
+}
+
+void manyResourcesFit()
+{
+    GraphicsFrameBuilder builder;
+    for (int index = 0; index < 20; ++index) builder.addRange(std::to_string(index), 1, 1)->zOffset = index;
+    const auto last = builder.addRange("last", 1, 1);
+    last.z()[0] = 3.0F;
+    for (GraphicsRangeResource& range : builder.content().ranges) assert(range.payload.zValues.size() == 1U);
+    const GraphicsFrame frame = published(builder);
+    assert(frame.ranges().size() == 21U && frame.ranges()[19].payload.zOffset == 19.0);
+    assert(frame.ranges()[20].payload.zValues[0] == 3.0F);
+}
+
+void aWarmStreamAllocatesNoBookkeeping()
+{
+    const std::array<std::uint8_t, 6> pixels{};
+    HostSource host;
+    const auto build = [&] {
+        GraphicsFrameBuilder builder(host);
+        for (const char* const id : {"left-image-of-the-camera", "right-image-of-the-camera"})
+            builder.addImage(id, {pixels.data(), 3, 2, Format::Mono8}, "A display name on the heap", "primary-group");
+        const auto range = builder.addRange("range-of-the-same-camera", 8, 8, GraphicsRangeChannel::Intensity);
+        if (range) range.z()[0] = range.intensity()[0] = 1.0F;
+        return static_cast<bool>(builder.publish());
+    };
+    for (int index = 0; index < 3; ++index) assert(build());
+    countAllocations = true;
+    allocations = 0U;
+    bool built = true;
+    for (int index = 0; index < 10; ++index) built = build() && built;
+    countAllocations = false;
+    assert(built && host.pool->stats().fallbacks == 0U);
+    // The sample block uses the aligned operator new, which this test does not count.
+    assert(allocations == 0U);
+}
+
+void aSourceWithoutAPoolStillWorks()
+{
+    class Plain final : public GraphicsFrameContextSource
+    {
+        GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept override
+        {
+            return GraphicsFrameContext::local();
+        }
+    } plain;
+    GraphicsFrameBuilder builder(plain);
+    builder.addRange("range", 1, 1).z()[0] = 1.0F;
+    assert(published(builder).hasRangeFrame());
+    GraphicsLocalFrameContextSource local;
+    GraphicsFrameBuilder second(local);
+    second.addRange("range", 1, 1).z()[0] = 1.0F;
+    assert(published(second).hasRangeFrame() && local.contentPoolStats().acquisitions == 1U);
+}
+} // namespace
+
+int main()
+{
+    oneCallCreatesAFrame();
+    everyResourceSharesOneBlock();
+    absentChannelsAndPublishedSamplesAreNull();
+    sourcesAreConverted();
+    shortSourcesAreZeroFilled();
+    badDescriptionsAreRefused();
+    theFirstErrorIsKept();
+    addingAfterFilling();
+    reservedMemoryIsDescribedLater();
+    manyResourcesFit();
+    aWarmStreamAllocatesNoBookkeeping();
+    aSourceWithoutAPoolStillWorks();
+    return 0;
+}

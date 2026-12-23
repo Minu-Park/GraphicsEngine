@@ -5,6 +5,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- A frame can be created without knowing how its memory works. `GraphicsFrame::fromImage()`, `fromRange()`, `fromPointCloud()` and `fromSurface()` create one in a single call. `GraphicsFrameBuilder` takes shapes with `addImage()`, `addRange()`, `addPointCloud()` and `addSurface()`, returns each resource for filling, calculates the memory of the frame itself and reports the first error from `publish()`. It can be created directly on the frame source of a host. The existing functions still work.
 - The installed frame headers are reduced to what a frame producer needs. `GraphicsFrameImport.h` is installed with the Engine component; `GraphicsFrameAccounting.h`, `GraphicsPresentation.h`, `GraphicsPresentationConfig.h` and `GraphicsRainbowRange.h` are no longer installed. `GraphicsSourceDescriptor` has its own header.
 - `engine/detail/GraphicsWriteLayout.h` and `appendAligned()` are replaced by `engine/GraphicsWriteLayout.h` and `appendGraphicsAligned()`.
 - `GraphicsImagePixelFormatInfo` no longer has `directQImageView`, which described Qt display.

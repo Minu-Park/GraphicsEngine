@@ -283,6 +283,14 @@ class GraphicsFrameContextSource
 public:
     virtual ~GraphicsFrameContextSource() = default;
     [[nodiscard]] virtual GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t sampleBytes) noexcept = 0;
+    /**
+     * Pool for the content of a frame that is described before beginFrame() is called. A
+     * source that lets more than a few frames exist at once returns its own.
+     */
+    [[nodiscard]] virtual std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept
+    {
+        return GraphicsFrameContext::local().contentPool();
+    }
 };
 
 /** Local heap contexts sharing one content pool owned by this source. */
@@ -299,6 +307,11 @@ public:
     [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept override
     {
         return m_context;
+    }
+
+    [[nodiscard]] std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override
+    {
+        return m_context.contentPool();
     }
 
     /** Slot use and counted heap fallbacks of this source's content pool. */
