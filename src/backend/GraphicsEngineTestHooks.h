@@ -102,4 +102,18 @@ private:
     int m_previous = 0;
 };
 
+/**
+ * Calls back on the granting thread after the arena regranted an Idle backing and before the broker commits the
+ * grant. No broker or arena lock is held, so a test can change the peer or its classes inside that gap.
+ */
+class GRAPHICSENGINEBACKEND_EXPORT ScopedRegrantGap final
+{
+public:
+    using Callback = void (*)(void* context);
+    ScopedRegrantGap(Callback callback, void* context) noexcept;
+    ~ScopedRegrantGap();
+    ScopedRegrantGap(const ScopedRegrantGap&) = delete;
+    ScopedRegrantGap& operator=(const ScopedRegrantGap&) = delete;
+};
+
 } // namespace graphics_backend_testing

@@ -5,6 +5,9 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing. A backing that the disconnected process may still write to is neither reused nor freed until that process is known to have exited.
+- A producer class that is lowered more than once now returns all of its excess memory, also when a credit was published between the changes. A grant refused while a class was being deactivated no longer keeps its backing pinned.
+- A synchronous IPC receive now refuses a payload above 16 MiB, as the sender and the duplex receiver already did.
 - The opt-in native 3D Viewer now applies the color source, the scalar range modes, surface opacity, edges, wireframe, Flat and Gouraud shading, point lighting and spherical points. It previously ignored these settings. Changing one redraws without uploading the positions again.
 - The opt-in native 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.
 - Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
