@@ -36,8 +36,10 @@ include for the frame types. The rules that a producer sees are in [the API desi
   `GraphicsFrameContextSource::contentPool()`. The default is the pool of the Local
   context; a source that lets more frames exist at once returns its own, as the frame plane
   producer session does.
-- `GraphicsImageSource` rows are stored without padding, unlike `writeGraphicsImage()`,
-  which keeps the source stride. Both use the same sample conversions.
+- `GraphicsImageSource` rows that are copied or converted are stored without padding,
+  except for a packed format of unknown layout, which keeps its stride. Samples in the memory of `reserve(bytes)` that need no conversion are used in place and
+  keep the source stride. `writeGraphicsImage()` always keeps the source stride. Both use
+  the same sample conversions.
 - A Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels have
   the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
 

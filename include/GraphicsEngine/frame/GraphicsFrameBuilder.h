@@ -194,8 +194,9 @@ public:
 
     /**
      * Adds an image. The samples of @p source are read when the memory is obtained, so they
-     * must stay valid until publish(). Rows are stored without padding. Without samples the
-     * producer fills the returned image.
+     * must stay valid until publish(). Copied rows are stored without padding; samples that
+     * are used in place, see reserve(), keep the stride of @p source. Without samples the
+     * producer fills the returned image. Always step from row to row by `stride` of the image.
      */
     Image addImage(const std::string_view id, const GraphicsImageSource& source,
                    const std::string_view displayName = {}, const std::string_view groupId = {})
@@ -290,7 +291,8 @@ public:
     /**
      * Obtains @p bytes of frame memory before their layout is known, for a device that
      * writes into its destination first. An image source that points into the latest such
-     * memory and needs no conversion is used in place. Returns null after an error.
+     * memory and needs no conversion is used in place, with its stride. Returns null after
+     * an error.
      */
     [[nodiscard]] std::uint8_t* reserve(const std::size_t bytes)
     {

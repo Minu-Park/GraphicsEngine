@@ -148,6 +148,15 @@ auto frame = builder.publish();           // the frame, or the first error
 - **Memory first, description later.** A device that writes into its destination before
   the layout is known calls `builder.reserve(bytes)` and later adds an image source that
   points into that memory. It is used in place when it needs no conversion.
+- **Rows are `stride` bytes apart.** Copied rows have no padding, but an image that is used
+  in place keeps the stride of its source. A reader never derives the row distance from
+  the width. For a `Mono8` image:
+
+  ```cpp
+  const GraphicsImage& image = frame.value().firstImage()->payload;
+  for (int y = 0; y < image.height; ++y)
+      process(image.pixels.data() + static_cast<std::size_t>(y) * image.stride, image.width);
+  ```
 
 Write regions, sealing, allocators, contexts, pools and layout planning are not public.
 Their types are in the namespace `graphics_frame_detail`, which has no compatibility
