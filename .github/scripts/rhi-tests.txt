@@ -1,3 +1,5 @@
+# Required CTest roster for the RHI-only tree validated by the Linux and Windows RHI lanes.
+# The lanes build and test the single RHI Viewer tree after VTK renderer removal.
 GeNativeViewerValueProbe
 GraphicsEngineAnalysisComparisonTests
 GraphicsEngineAnalysisIdentityTests

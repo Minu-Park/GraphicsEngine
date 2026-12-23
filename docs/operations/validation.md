@@ -35,7 +35,6 @@ deadline. Run the ordinary test suite separately to check native shared-allocati
 process behavior with the normal backing store.
 
 
-<a id="native-opengl-vtk-tests-explicit-opt-in"></a>
 ### Native RHI display probe and draw-core tests (explicit opt-in)
 
 The RHI Viewer is the only 3D renderer. `GeNativeViewerValueProbe` drives the
@@ -48,14 +47,12 @@ DEFAULT profile). Run it on a real native desktop:
 ctest --test-dir <build> -L native-display --output-on-failure
 ```
 
-The probe covers startup backend selection, native file open/save capability,
+The probe covers native file open/save capability,
 submitted scalar-image and derived-range reads, live detach/attach, clip-depth
 refits, large range offsets, direct geometry picking and the color/display
 settings. It requires a real exposed window and never treats a skipped or
-unexposed case as a pass: a missing native API, failed exposure or wrong backend
-fails the run. `GRAPHICSENGINE_VIEWER_BACKEND=rhi` and
-`GE_TEST_EXPECT_BACKEND=rhi` select and require the single RHI product backend in
-the lane scripts. On Linux the lane uses Mesa lavapipe (`mesa-vulkan-drivers`)
+unexposed case as a pass: a missing native API or failed exposure fails the run.
+On Linux the lane uses Mesa lavapipe (`mesa-vulkan-drivers`)
 under Xvfb; on Windows it uses the pinned Qt 6.12 MSVC kit on explicitly selected
 D3D11 WARP (`QSG_RHI_PREFER_SOFTWARE_RENDERER=1`). Those hosted runs establish
 software-rasterizer API behavior, not hardware qualification.
