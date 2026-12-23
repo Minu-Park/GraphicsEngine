@@ -319,6 +319,53 @@ std::optional<ge::rhi::DrawPayload> makeQuadPayload(
     return ge::rhi::makeDrawPayload(mesh, revision);
 }
 
+// The square of makeQuadPayload as a dense grid in one color, large enough to
+// need several upload pieces. In the surface, one piece holds both vertices
+// and indices.
+std::optional<ge::rhi::DrawPayload> makeLargePayload(
+    bool surface, const std::array<std::uint8_t, 3>& color, std::uint64_t revision)
+{
+    const std::uint32_t side = surface ? 1100 : 1300;
+    GraphicsFrameBuilder builder;
+    std::vector<float> xyz;
+    std::vector<std::uint8_t> rgb;
+    xyz.reserve(std::size_t{side} * side * 3);
+    rgb.reserve(std::size_t{side} * side * 3);
+    for (std::uint32_t y = 0; y < side; ++y)
+        for (std::uint32_t x = 0; x < side; ++x) {
+            xyz.insert(xyz.end(), {-5.f + 10.f * x / (side - 1), -5.f + 10.f * y / (side - 1), 0.f});
+            rgb.insert(rgb.end(), color.begin(), color.end());
+        }
+    if (!surface) {
+        PointCloudData cloud;
+        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = own<float>(builder, std::move(xyz));
+        cloud.rgb = own<std::uint8_t>(builder, std::move(rgb));
+        return cloud.xyz.empty() || cloud.rgb.empty() ? std::nullopt : ge::rhi::makeDrawPayload(cloud, revision);
+    }
+    std::vector<std::uint32_t> triangles;
+    triangles.reserve(std::size_t{side - 1} * (side - 1) * 6);
+    for (std::uint32_t y = 0; y + 1 < side; ++y)
+        for (std::uint32_t x = 0; x + 1 < side; ++x) {
+            const auto at = y * side + x;
+            triangles.insert(triangles.end(), {at, at + 1, at + side + 1, at, at + side + 1, at + side});
+        }
+    SurfaceMeshData mesh;
+    mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+    mesh.xyz = own<float>(builder, std::move(xyz));
+    mesh.rgb = own<std::uint8_t>(builder, std::move(rgb));
+    mesh.triangles = own<std::uint32_t>(builder, std::move(triangles));
+    return mesh.xyz.empty() || mesh.rgb.empty() || mesh.triangles.empty()
+        ? std::nullopt : ge::rhi::makeDrawPayload(mesh, revision);
+}
+
+std::size_t uploadPieces(const ge::rhi::DrawPayload& payload)
+{
+    const auto bytes = payload.vertices.size() * sizeof(ge::rhi::Vertex)
+        + payload.indices.size() * sizeof(std::uint32_t);
+    return (bytes + ge::rhi::DrawCore::uploadPieceBytes - 1) / ge::rhi::DrawCore::uploadPieceBytes;
+}
+
 // Kinds: 0 uniform pitch, 1 explicit XY, 2 pixel grid, 3 gaps, 4 RGB,
 // 5 explicit XY with gaps and RGB (organized cloud).
 GraphicsFrame workerPayloadRangeFrame(int kind)
@@ -1019,6 +1066,188 @@ private slots:
         QVERIFY(std::abs(int(qRed(firstCenter)) - int(qRed(secondCenter))) <= 3
                 && std::abs(int(qGreen(firstCenter)) - int(qGreen(secondCenter))) <= 3
                 && std::abs(int(qBlue(firstCenter)) - int(qBlue(secondCenter))) <= 3);
+    }
+
+    void largeGeometryReplacesThePreviousOneOnlyWhenUploaded_data()
+    {
+        QTest::addColumn<bool>("surface");
+        QTest::newRow("surface") << true;
+        QTest::newRow("points") << false;
+    }
+
+    void largeGeometryReplacesThePreviousOneOnlyWhenUploaded()
+    {
+        QFETCH(bool, surface);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        auto small = makeQuadPayload({{{240, 30, 20}, {240, 30, 20}, {240, 30, 20}, {240, 30, 20}}},
+                                     {1.f, 2.f, 3.f, 4.f}, 101);
+        auto large = makeLargePayload(surface, {20, 30, 240}, 102);
+        QVERIFY(small && large);
+        const auto pieces = uploadPieces(*large);
+        QVERIFY(pieces >= 3);
+        ge::rhi::DrawCore core;
+        const auto release = qScopeGuard([&core] { core.resetGraphics(); });
+        core.setPayload(std::move(*small));
+        QVERIFY(core.setCamera(makeCamera()));
+        bool ok = false;
+        const auto before = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok && !core.uploading());
+        QCOMPARE(countColors(before, QRect(QPoint(), logicalSize)).nonClear, 100 * 100);
+
+        // The new camera shows the square at half the size and belongs to the new geometry.
+        core.setPayload(std::move(*large));
+        QVERIFY(core.setCamera(makeCamera(false, 20.0)));
+        for (std::size_t piece = 1; piece < pieces; ++piece) {
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok && core.uploading());
+            QCOMPARE(image, before);
+            QCOMPARE(core.submittedInspectionRevision(), std::uint64_t{101});
+            const auto pick = core.inspect(QPointF(58, 58), logicalSize);
+            QVERIFY(pick && ge::rhi::inspectionRevision(*pick) == 101);
+        }
+        QCOMPARE(core.geometryUploads(), std::size_t{1});
+        const auto after = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok && !core.uploading());
+        QCOMPARE(core.geometryUploads(), std::size_t{2});
+        QCOMPARE(core.submittedInspectionRevision(), std::uint64_t{102});
+        // Every piece arrived: the square has no hole and only the new color.
+        const auto counts = countColors(after, QRect(QPoint(), logicalSize));
+        QVERIFY2(std::abs(counts.nonClear - 50 * 50) <= 101, qPrintable(QString::number(counts.nonClear)));
+        QCOMPARE(counts.blue, counts.nonClear);
+        QCOMPARE(countColors(after, QRect(77, 77, 46, 46)).blue, 46 * 46);
+    }
+
+    void retainedGeometryFollowsAGestureDuringTheUpload()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        auto small = makeQuadPayload({{{240, 30, 20}, {240, 30, 20}, {240, 30, 20}, {240, 30, 20}}},
+                                     {1.f, 2.f, 3.f, 4.f}, 111);
+        auto large = makeLargePayload(false, {20, 30, 240}, 112);
+        QVERIFY(small && large);
+        ge::rhi::DrawCore core;
+        const auto release = qScopeGuard([&core] { core.resetGraphics(); });
+        core.setPayload(std::move(*small));
+        QVERIFY(core.setCamera(makeCamera()));
+        bool ok = false;
+        (void)fixture.render(core, logicalSize, true, ok);
+        core.setPayload(std::move(*large));
+        QVERIFY(core.setCamera(makeCamera(false, 20.0)));
+        int moved = 0;
+        core.moveRetainedCameras([&](GraphicsCameraState camera, const ge::rhi::DrawPayload& payload) {
+            ++moved;
+            if (payload.vertices.size() == 4 && camera.parallelScale == 10.0) camera.parallelScale = 12.5;
+            return camera;
+        });
+        QCOMPARE(moved, 1); // Not the newest geometry; setCamera() owns that one.
+        const auto image = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok && core.uploading());
+        const auto counts = countColors(image, QRect(QPoint(), logicalSize));
+        QCOMPARE(counts.red, counts.nonClear);
+        QCOMPARE(counts.nonClear, 80 * 80);
+        // A camera that setCamera() refuses changes nothing.
+        core.moveRetainedCameras([](GraphicsCameraState camera, const ge::rhi::DrawPayload&) {
+            camera.parallelScale = 0;
+            return camera;
+        });
+        QCOMPARE(fixture.render(core, logicalSize, true, ok), image);
+        QVERIFY(ok);
+    }
+
+    void newerGeometryWaitsForTheRunningUpload()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        auto first = makeLargePayload(false, {240, 30, 20}, 121);
+        auto skipped = makeLargePayload(false, {30, 240, 20}, 122);
+        auto last = makeLargePayload(false, {20, 30, 240}, 123);
+        QVERIFY(first && skipped && last);
+        const auto pieces = uploadPieces(*first);
+        ge::rhi::DrawCore core;
+        const auto release = qScopeGuard([&core] { core.resetGraphics(); });
+        QVERIFY(core.setCamera(makeCamera()));
+        core.setPayload(std::move(*first));
+        bool ok = false;
+        std::vector<std::uint64_t> shown;
+        for (std::size_t draw = 0; draw < 2 * pieces; ++draw) {
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok);
+            const auto revision = core.submittedInspectionRevision();
+            if (shown.empty() || shown.back() != revision) shown.push_back(revision);
+            if (!revision) QCOMPARE(countColors(image, QRect(QPoint(), logicalSize)).nonClear, 0);
+            QCOMPARE(core.uploading(), draw + 1 < 2 * pieces);
+            if (draw == 0) {
+                core.setPayload(std::move(*skipped));
+                core.setPayload(std::move(*last));
+            }
+        }
+        QCOMPARE(shown, (std::vector<std::uint64_t>{0, 121, 123}));
+        QCOMPARE(core.geometryUploads(), std::size_t{2});
+    }
+
+    void interruptedUploadRecovers_data()
+    {
+        QTest::addColumn<int>("interruption");
+        QTest::newRow("hidden and shown again") << 0;
+        QTest::newRow("new device resources") << 1;
+        QTest::newRow("cleared") << 2;
+        QTest::newRow("replaced by triangles") << 3;
+    }
+
+    void interruptedUploadRecovers()
+    {
+        QFETCH(int, interruption);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        auto large = makeLargePayload(false, {20, 30, 240}, 132);
+        QVERIFY(large);
+        const auto pieces = uploadPieces(*large);
+        ge::rhi::DrawCore core;
+        const auto release = qScopeGuard([&core] { core.resetGraphics(); });
+        QVERIFY(core.setCamera(makeCamera()));
+        core.setPayload(std::move(*large));
+        bool ok = false;
+        (void)fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok && core.uploading());
+        std::size_t remaining = pieces - 1;
+        if (interruption == 0) {
+            core.setPointCloudOpacity(0.f);
+            const auto hidden = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok && !core.uploading());
+            QCOMPARE(countColors(hidden, QRect(QPoint(), logicalSize)).nonClear, 0);
+            core.setPointCloudOpacity(1.f);
+        } else if (interruption == 1) {
+            core.resetGraphics();
+            remaining = pieces;
+        } else if (interruption == 2) {
+            core.setPayload({});
+            const auto cleared = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok && !core.uploading());
+            QCOMPARE(countColors(cleared, QRect(QPoint(), logicalSize)).nonClear, 0);
+            return;
+        } else {
+            auto quad = makeQuadPayload({{{240, 30, 20}, {240, 30, 20}, {240, 30, 20}, {240, 30, 20}}},
+                                        {1.f, 2.f, 3.f, 4.f}, 133);
+            QVERIFY(quad);
+            core.setPayload(std::move(*quad));
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok && !core.uploading());
+            QCOMPARE(countColors(image, QRect(QPoint(), logicalSize)).red, 100 * 100);
+            return;
+        }
+        for (; remaining > 1; --remaining) {
+            (void)fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok && core.uploading());
+        }
+        const auto image = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok && !core.uploading());
+        QCOMPARE(countColors(image, QRect(52, 52, 96, 96)).blue, 96 * 96);
+        QCOMPARE(core.submittedInspectionRevision(), std::uint64_t{132});
     }
 
     void refusedCameraLeavesPreviousCameraIntact()

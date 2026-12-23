@@ -189,6 +189,19 @@ void RhiViewerWidget::setSurfaceMesh(SurfaceMeshData&& mesh, const std::uint64_t
     present(makeDrawPayload(mesh, ++m_internalRevision), revision);
 }
 
+RhiViewerWidget::ContentBounds RhiViewerWidget::contentBounds(const DrawPayload& payload)
+{
+    const auto origin = payload.source ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload.source)
+                                       : std::array<double,3>{};
+    ContentBounds bounds;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        // Bounds were computed while packing; presenting scans no vertices.
+        bounds.center[axis] = origin[axis] + (payload.boundsMinimum[axis] + payload.boundsMaximum[axis]) * .5;
+        bounds.halfExtent[axis] = (payload.boundsMaximum[axis] - payload.boundsMinimum[axis]) * .5;
+    }
+    return bounds;
+}
+
 void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uint64_t revision)
 {
     if (!payload) {
@@ -200,17 +213,9 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     m_points = payload->vertices.size();
     m_hasTriangles = !payload->indices.empty();
     m_staged = payload->source ? std::visit([](const auto& source) { return source.revision; }, *payload->source) : 0U;
-    const auto origin = payload->source ? std::visit([](const auto& source) { return source.renderOrigin; }, *payload->source)
-                                        : std::array<double,3>{};
-    std::array<double,3> center{}, halfExtent{};
-    for (std::size_t axis = 0; axis < 3; ++axis) {
-        // Bounds were computed while packing; presenting scans no vertices.
-        center[axis] = origin[axis] + (payload->boundsMinimum[axis] + payload->boundsMaximum[axis]) * .5;
-        halfExtent[axis] = (payload->boundsMaximum[axis] - payload->boundsMinimum[axis]) * .5;
-    }
-    const bool boundsChanged = center != m_center || halfExtent != m_halfExtent;
-    m_center = center;
-    m_halfExtent = halfExtent;
+    const auto bounds = contentBounds(*payload);
+    const bool boundsChanged = bounds.center != m_bounds.center || bounds.halfExtent != m_bounds.halfExtent;
+    m_bounds = bounds;
     m_core.setPayload(std::move(*payload));
     m_contributions.installRevision(revision, m_counters.get());
     m_installedRevision = revision;
@@ -224,7 +229,7 @@ void RhiViewerWidget::present(std::optional<DrawPayload> payload, const std::uin
     else if (boundsChanged) {
         // An explicit clip still applies to the geometry it was set on.
         // For new bounds refit depth only, without resetting the user's view.
-        const auto camera = withContentClipping(*m_camera);
+        const auto camera = withContentClipping(*m_camera, m_bounds);
         if (camera.clippingRange != m_camera->clippingRange) setCameraState(camera);
     }
     update();
@@ -258,15 +263,15 @@ void RhiViewerWidget::clearData()
 GraphicsCameraState RhiViewerWidget::fittedCamera() const
 {
     GraphicsCameraState camera;
-    camera.focalPoint = m_center;
-    const double largestHalfExtent = std::max({m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]});
+    camera.focalPoint = m_bounds.center;
+    const double largestHalfExtent = std::max({m_bounds.halfExtent[0], m_bounds.halfExtent[1], m_bounds.halfExtent[2]});
     // Fit the real extent. The former 1.0 half-extent floor left sub-mm
     // content invisible; keep 1.0 only as the no-extent fallback so a
     // single point keeps its previous camera.
     const double extentFloor = largestHalfExtent > 0 ? minimumFitExtent : 1.0;
     const double span = std::max(largestHalfExtent, extentFloor);
     const double aspect = height() > 0 ? std::max(double(width()) / height(), .1) : 1.0;
-    camera.parallelScale = 1.25 * std::max({m_halfExtent[0] / aspect,m_halfExtent[1],m_halfExtent[2],extentFloor});
+    camera.parallelScale = 1.25 * std::max({m_bounds.halfExtent[0] / aspect,m_bounds.halfExtent[1],m_bounds.halfExtent[2],extentFloor});
     const auto hint = m_hint.value_or(InitialView3D{{0,0,-1},{0,1,0},1.0,true});
     // Replace only an unusable part of the hint; the cross threshold matches
     // the camera validity check in DrawCore. The look length is not a
@@ -289,20 +294,21 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
         // viewport narrows, fitting to the vertical angle alone clips X.
         const double vertical = camera.viewAngle * 0.008726646259971648;
         const double halfFov = std::min(vertical, std::atan(std::tan(vertical) * aspect));
-        const double radius = std::hypot(m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]);
+        const double radius = std::hypot(m_bounds.halfExtent[0], m_bounds.halfExtent[1], m_bounds.halfExtent[2]);
         fittedDistance = std::max(fittedDistance, 1.1 * radius / std::sin(halfFov));
     }
     // The far plane below adds three spans to the distance.
     const double reach = span * 3.0
-        + std::max({std::abs(m_center[0]), std::abs(m_center[1]), std::abs(m_center[2])});
+        + std::max({std::abs(m_bounds.center[0]), std::abs(m_bounds.center[1]), std::abs(m_bounds.center[2])});
     const double distance = graphicsHintedCameraDistance(
         fittedDistance, std::max(hint.distanceScale, 1.0), reach);
-    for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * lookDirection[n];
+    for (int n = 0; n < 3; ++n) camera.position[n] = m_bounds.center[n] - distance * lookDirection[n];
     camera.clippingRange = {.01, (distance + span * 3.0)};
-    return withContentClipping(camera);
+    return withContentClipping(camera, m_bounds);
 }
 
-GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState camera) const
+GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState camera,
+                                                         const ContentBounds& bounds) const
 {
     std::array<double,3> direction{};
     for (int axis = 0; axis < 3; ++axis)
@@ -314,8 +320,8 @@ GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState cam
     double depth = 0, radius = 0;
     for (int axis = 0; axis < 3; ++axis) {
         const auto forward = direction[axis] / distance;
-        depth += (m_center[axis] - camera.position[axis]) * forward;
-        radius += m_halfExtent[axis] * std::abs(forward);
+        depth += (bounds.center[axis] - camera.position[axis]) * forward;
+        radius += bounds.halfExtent[axis] * std::abs(forward);
     }
 
     constexpr double minimumNear = 1.e-6, maximumFar = 1.e15;
@@ -344,7 +350,7 @@ GraphicsCameraState RhiViewerWidget::withContentClipping(GraphicsCameraState cam
         std::array<double,3> outside{};
         for (int axis = 0; axis < 3; ++axis)
             outside[axis] = std::max(0.0,
-                std::abs(camera.position[axis] - m_center[axis]) - m_halfExtent[axis]);
+                std::abs(camera.position[axis] - bounds.center[axis]) - bounds.halfExtent[axis]);
         const double aspect = height() > 0 ? double(width()) / height() : 1.0;
         const double slope = std::tan(camera.viewAngle * 0.008726646259971648);
         const double visibleDepth = std::max(nearest,
@@ -385,45 +391,57 @@ bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
     return true;
 }
 
-void RhiViewerWidget::setCameraAfterDepthMotion(GraphicsCameraState camera)
+void RhiViewerWidget::moveCamera(const CameraGesture& gesture)
 {
-    // Orbit and perspective dolly move the eye relative to the content.
-    // Parallel zoom changes only scale, so a caller's depth range still applies.
-    if (m_camera && m_points && camera.position != m_camera->position)
-        camera = withContentClipping(camera);
-    setCameraState(camera);
+    if (!m_camera) return;
+    const auto moved = [&](const GraphicsCameraState& camera, const ContentBounds& bounds, bool hasContent) {
+        auto result = gesture(camera);
+        // Orbit and perspective dolly move the eye relative to the content.
+        // Parallel zoom changes only scale, so a caller's depth range still applies.
+        // Panning moves the eye and the focal point together and keeps it as well.
+        if (result && hasContent && result->position != camera.position && result->focalPoint == camera.focalPoint)
+            *result = withContentClipping(*result, bounds);
+        return result;
+    };
+    const auto camera = moved(*m_camera, m_bounds, m_points != 0);
+    if (!camera || !setCameraState(*camera)) return;
+    m_core.moveRetainedCameras([&](const GraphicsCameraState& retained, const DrawPayload& payload) {
+        return moved(retained, contentBounds(payload), true).value_or(retained);
+    });
 }
 
 void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
 {
-    if (!m_camera || !graphicsCameraRotationIsValid(azimuth, elevation)) return;
-    auto camera = *m_camera;
-    const QVector3D delta{float(camera.position[0]-camera.focalPoint[0]),
-                          float(camera.position[1]-camera.focalPoint[1]),
-                          float(camera.position[2]-camera.focalPoint[2])};
-    const auto up = vector(camera.viewUp);
-    const auto spin = QQuaternion::fromAxisAndAngle(up,float(azimuth));
-    // Elevation uses the legacy camera convention: rotate around camera
-    // left, not right. Cursor and screen-projection signs stay unchanged.
-    const auto axis = QVector3D::crossProduct(spin.rotatedVector(delta),up).normalized();
-    const auto tilt = QQuaternion::fromAxisAndAngle(axis,float(elevation));
-    const auto rotation = tilt * spin;
-    const auto moved = rotation.rotatedVector(delta);
-    const auto rotatedUp = rotation.rotatedVector(up);
-    camera.position = {camera.focalPoint[0]+moved.x(),camera.focalPoint[1]+moved.y(),camera.focalPoint[2]+moved.z()};
-    camera.viewUp = {rotatedUp.x(),rotatedUp.y(),rotatedUp.z()};
-    setCameraAfterDepthMotion(camera);
+    if (!graphicsCameraRotationIsValid(azimuth, elevation)) return;
+    moveCamera([azimuth, elevation](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
+        const QVector3D delta{float(camera.position[0]-camera.focalPoint[0]),
+                              float(camera.position[1]-camera.focalPoint[1]),
+                              float(camera.position[2]-camera.focalPoint[2])};
+        const auto up = vector(camera.viewUp);
+        const auto spin = QQuaternion::fromAxisAndAngle(up,float(azimuth));
+        // Elevation uses the legacy camera convention: rotate around camera
+        // left, not right. Cursor and screen-projection signs stay unchanged.
+        const auto axis = QVector3D::crossProduct(spin.rotatedVector(delta),up).normalized();
+        const auto tilt = QQuaternion::fromAxisAndAngle(axis,float(elevation));
+        const auto rotation = tilt * spin;
+        const auto moved = rotation.rotatedVector(delta);
+        const auto rotatedUp = rotation.rotatedVector(up);
+        camera.position = {camera.focalPoint[0]+moved.x(),camera.focalPoint[1]+moved.y(),camera.focalPoint[2]+moved.z()};
+        camera.viewUp = {rotatedUp.x(),rotatedUp.y(),rotatedUp.z()};
+        return camera;
+    });
 }
 
 void RhiViewerWidget::zoomCamera(double factor)
 {
-    if (!m_camera || !graphicsCameraDollyIsValid(*m_camera, factor)) return;
-    auto camera = *m_camera;
-    if (camera.parallelProjection) camera.parallelScale /= factor;
-    else for (int axis = 0; axis < 3; ++axis)
-        camera.position[axis] = camera.focalPoint[axis]
-            + (camera.position[axis] - camera.focalPoint[axis]) / factor;
-    setCameraAfterDepthMotion(camera);
+    moveCamera([factor](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
+        if (!graphicsCameraDollyIsValid(camera, factor)) return std::nullopt;
+        if (camera.parallelProjection) camera.parallelScale /= factor;
+        else for (int axis = 0; axis < 3; ++axis)
+            camera.position[axis] = camera.focalPoint[axis]
+                + (camera.position[axis] - camera.focalPoint[axis]) / factor;
+        return camera;
+    });
 }
 
 void RhiViewerWidget::setScreenProjection(const GraphicsScreenProjection::Transform& transform)
@@ -506,22 +524,23 @@ QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) con
 
 void RhiViewerWidget::panCamera(double dx, double dy)
 {
-    if (!m_camera || height() <= 0) return;
-    auto camera = *m_camera;
-    std::array<double, 3> look;
-    for (int axis = 0; axis < 3; ++axis)
-        look[axis] = camera.focalPoint[axis] - camera.position[axis];
-    const auto basis = GraphicsScreenProjection::cameraBasis(look, camera.viewUp);
-    if (!basis.valid) return;
-    const double halfHeight = camera.parallelProjection ? camera.parallelScale
-        : std::hypot(look[0], look[1], look[2]) * std::tan(camera.viewAngle * 0.008726646259971648);
-    const double perPixel = 2.0 * halfHeight / height();
-    for (int axis = 0; axis < 3; ++axis) {
-        const double shift = -(basis.right[axis] * dx + basis.up[axis] * dy) * perPixel;
-        camera.position[axis] += shift;
-        camera.focalPoint[axis] += shift;
-    }
-    setCameraState(camera);
+    if (height() <= 0) return;
+    moveCamera([this, dx, dy](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
+        std::array<double, 3> look;
+        for (int axis = 0; axis < 3; ++axis)
+            look[axis] = camera.focalPoint[axis] - camera.position[axis];
+        const auto basis = GraphicsScreenProjection::cameraBasis(look, camera.viewUp);
+        if (!basis.valid) return std::nullopt;
+        const double halfHeight = camera.parallelProjection ? camera.parallelScale
+            : std::hypot(look[0], look[1], look[2]) * std::tan(camera.viewAngle * 0.008726646259971648);
+        const double perPixel = 2.0 * halfHeight / height();
+        for (int axis = 0; axis < 3; ++axis) {
+            const double shift = -(basis.right[axis] * dx + basis.up[axis] * dy) * perPixel;
+            camera.position[axis] += shift;
+            camera.focalPoint[axis] += shift;
+        }
+        return camera;
+    });
 }
 
 void RhiViewerWidget::contextMenuEvent(QContextMenuEvent* event)
@@ -713,6 +732,9 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
     m_failedRevision = 0;
     m_encoded = true;
     m_encodedSize = size();
+    // Until its upload is complete, the installed content is not in this frame.
+    m_encodedUploading = m_core.uploading();
+    if (m_encodedUploading) return;
     if (m_installedRevision != m_encodedRevision) {
         // An earlier frame may have been encoded without a submission, for
         // example by an offscreen grab. Settle its revision before the new
@@ -739,7 +761,6 @@ void RhiViewerWidget::finishSubmission()
     }
     m_drawFailed = false;
     m_failedRevision = 0;
-    m_renderFinishedOwed = false;
     const auto previousInspection = m_core.submittedInspectionRevision();
     m_core.didSubmit();
     m_submittedSize = m_encodedSize;
@@ -785,6 +806,13 @@ void RhiViewerWidget::finishSubmission()
         reportInspection(tr("Frame changed. Start again on a paused frame."));
         if (!self) return;
     }
+    if (m_encodedUploading) {
+        // Older content was shown again. The next frame uploads the next piece;
+        // completion waits for the frame that draws the installed content.
+        update();
+        return;
+    }
+    m_renderFinishedOwed = false;
     emit renderFinished();
     if (self) drainPresentationCompletions(m_waiters);
 }

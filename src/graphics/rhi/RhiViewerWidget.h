@@ -124,9 +124,18 @@ private:
     void reportPlaneProgress(const QString& reason = {});
     [[nodiscard]] QString rangeInspectionText(const PickedRangeSample&) const;
     void panCamera(double dx, double dy);
-    void setCameraAfterDepthMotion(GraphicsCameraState);
+    struct ContentBounds
+    {
+        std::array<double,3> center{};
+        std::array<double,3> halfExtent{};
+    };
+    [[nodiscard]] static ContentBounds contentBounds(const DrawPayload&);
+    // A gesture; no value when it does not apply to that camera. Older geometry
+    // stays visible during an upload and moves with the same gesture.
+    using CameraGesture = std::function<std::optional<GraphicsCameraState>(GraphicsCameraState)>;
+    void moveCamera(const CameraGesture&);
     [[nodiscard]] GraphicsCameraState fittedCamera() const;
-    [[nodiscard]] GraphicsCameraState withContentClipping(GraphicsCameraState) const;
+    [[nodiscard]] GraphicsCameraState withContentClipping(GraphicsCameraState, const ContentBounds&) const;
 
     struct Drag
     {
@@ -141,8 +150,7 @@ private:
     std::optional<InitialView3D> m_hint;
     std::optional<InitialView3D> m_established;
     GraphicsScreenProjection::Transform m_projection;
-    std::array<double,3> m_center{};
-    std::array<double,3> m_halfExtent{};
+    ContentBounds m_bounds;
     std::size_t m_points = 0;
     std::uint64_t m_staged = 0;
     std::uint64_t m_internalRevision = 0;
@@ -152,6 +160,7 @@ private:
     QSize m_submittedSize;
     bool m_hasTriangles = false;
     bool m_encoded = false;
+    bool m_encodedUploading = false; // The encoded frame still shows older content.
     bool m_newContent = false;
     bool m_drawFailed = false;
     bool m_settleQueued = false;

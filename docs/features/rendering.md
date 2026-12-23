@@ -68,6 +68,14 @@ The preview supports left-drag orbit, middle-drag or Shift-left-drag pan, and wh
 
 Range-derived Surface and PointCloud payloads for the RHI backend are packed on the same derived-geometry worker that builds the geometry, so the previous frame stays visible while packing runs and no vertex scan remains on the GUI thread at install. Direct mesh, direct point cloud, scalar image and `setRangeFrame` preparation stay synchronous.
 
+`DrawCore` uploads geometry above 32 MiB (`uploadPieceBytes`) over several frames, one piece per frame, so the GUI thread is not held for the whole upload. Smaller geometry is uploaded in the frame that first draws it.
+
+- Until the last piece, the previous geometry stays visible with its own camera, screen projection and depth range, and picking reads it. Without previous geometry the view shows the background. The new geometry and its camera appear in one frame.
+- Orbit, pan and zoom move both geometries. An explicit camera, a view reset and the screen projection apply to the new geometry only.
+- Presentation completion, `renderFinished` and the rendered count wait for the frame that draws the new geometry. Large frames therefore complete some display frames later than their upload time alone. Live pacing follows this completion.
+- When newer geometry of the same kind arrives, the running upload finishes and is shown first; only the newest one waits behind it. A change between points and triangles, a clear, or hiding the geometry stops the upload. A hidden widget pauses it.
+- During the upload, GPU buffers exist for both geometries, and the payloads of the shown, uploaded and waiting geometry stay in memory.
+
 The native Point cloud view applies the shared opacity setting without re-uploading
 positions. Translucent points blend over the view without writing depth. When a
 zero-opacity frame has been submitted, it contributes no pixels and cannot be picked;
