@@ -412,9 +412,19 @@ private slots:
         verifyBytes(image, narrowSamples(samples, 5, 3));
     }
 
+    void narrowZeroFillsTailSamplesDoNotCover_data()
+    {
+        QTest::addColumn<int>("sampleCount");
+        QTest::newRow("last-row-missing") << 10;
+        // The last row starts beyond the end of the source, not at it.
+        QTest::newRow("ends-in-first-row") << 4;
+    }
+
     void narrowZeroFillsTailSamplesDoNotCover()
     {
-        const std::vector<std::uint16_t> samples{700U, 12U, 13U, 14U, 15U, 16U, 17U, 18U, 19U, 20U};
+        QFETCH(const int, sampleCount);
+        std::vector<std::uint16_t> samples{700U, 12U, 13U, 14U, 15U, 16U, 17U, 18U, 19U, 20U};
+        samples.resize(static_cast<std::size_t>(sampleCount));
         std::vector<std::uint8_t> bytes(samples.size() * 2U);
         std::memcpy(bytes.data(), samples.data(), bytes.size());
         GraphicsImageWriterSource source =

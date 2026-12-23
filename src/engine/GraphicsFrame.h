@@ -109,6 +109,7 @@ using GraphicsPointCloudResource = GraphicsResource<PointCloudData>;
 using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
 
 class GraphicsFrameBuilder;
+struct GraphicsImageSource;
 
 /** Read-only, contiguous view over the resources of one kind in a frame. */
 template <typename T>
@@ -675,6 +676,20 @@ class GraphicsFrame final
 {
 public:
     GraphicsFrame() noexcept = default;
+
+    /**
+     * A frame with one resource, copied from samples that already exist. The resource is
+     * named "image", "range", "point-cloud" or "surface". GraphicsFrameBuilder.h defines
+     * these functions, and its class creates frames with more resources or channels.
+     */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromImage(const GraphicsImageSource& source);
+    /** @p z holds `width * height` samples, row by row. */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromRange(const float* z, int width, int height);
+    /** @p xyz holds three coordinates for each point. */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromPointCloud(const float* xyz, std::size_t pointCount);
+    /** @p triangles holds three point indices for each triangle. */
+    [[nodiscard]] static GraphicsResult<GraphicsFrame> fromSurface(
+        const float* xyz, std::size_t pointCount, const std::uint32_t* triangles, std::size_t triangleCount);
 
     [[nodiscard]] GraphicsResourceView<GraphicsImageResource> images() const noexcept
     {

@@ -4,6 +4,12 @@ This is the target contract of GraphicsEngine. The parts that differ
 from current code are listed in [What changes](#what-changes); until they land,
 the source and the linked owner documents describe the behavior.
 
+## Principle
+
+A consumer can use GraphicsEngine without knowing how it works inside, and sees as few
+types and functions as possible. A name is public only when a consumer needs it to say
+what they want. There is one obvious way to do each thing.
+
 ## Definitions
 
 `GraphicsFrame` is the center. Every other part is named by what it does with one.
@@ -87,6 +93,65 @@ about its capture has to be complete before 1.0.0. Each resource has its own
   stays undefined in 1.0.0. A later 1.x can put normals, mesh textures and other new
   data there. Code that does not know the type ignores it and must not refuse the frame.
 
+## Creating a frame
+
+One header is enough to read, create and fill a frame:
+
+```cpp
+#include <GraphicsEngine/GraphicsFrame.h>
+```
+
+It is the only promised path of the GF types. The headers that it includes can be split
+or joined in a later version.
+
+Data that already exists becomes a frame in one call, which copies it once:
+
+```cpp
+auto frame = GraphicsFrame::fromImage({pixels, width, height, GraphicsImagePixelFormat::Mono8});
+auto frame = GraphicsFrame::fromRange(z, width, height);
+auto frame = GraphicsFrame::fromPointCloud(xyz, pointCount);
+auto frame = GraphicsFrame::fromSurface(xyz, pointCount, triangles, triangleCount);
+```
+
+`GraphicsFrameBuilder` creates a frame with several resources, or lets the producer write
+samples into their final place without a copy:
+
+```cpp
+GraphicsFrameBuilder builder;             // a plugin passes the source that its host gave it
+
+builder.addImage("image", {pixels, width, height, GraphicsImagePixelFormat::Mono8, stride, bytes});
+auto range = builder.addRange("range", width, height, GraphicsRangeChannel::ValidMask);
+range->zScale = 0.01;
+range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
+if (range)                                // false when the memory was refused
+    decode(packet, range.z(), range.validMask());
+
+auto frame = builder.publish();           // the frame, or the first error
+```
+
+- **Add, then fill.** `add*()` states the shape. The first access to samples, or
+  `publish()`, obtains the memory for everything added so far in one block. A device
+  plugin therefore no longer calculates sizes and offsets.
+- **`add*()` returns the resource.** It gives write access to the samples and, with `->`,
+  to the same members that a reader sees. A channel that was not requested is null.
+- **An image source is read when the memory is obtained**, so it must stay valid until
+  `publish()` returns. `bytes` limits what is read: missing bytes become zero. The source
+  also states byte order, bit shift and narrowing to 8 bits. Without a data pointer the
+  producer fills the image through the returned resource.
+- **One place for errors.** The builder keeps the first error and `publish()` returns it.
+  Calls after an error do nothing, and sample pointers are null, so a producer tests the
+  resource before it fills one. Refusal is normal in a live stream: a host refuses memory
+  while its readers still hold all of it. A producer that wants to leave out a bad image
+  checks `GraphicsImageSource::failure()` before adding it.
+- **Adding after filling** works for a builder without a host source, which allocates
+  again. A host source gives the memory of a frame once, so there it is an error.
+- **Memory first, description later.** A device that writes into its destination before
+  the layout is known calls `builder.reserve(bytes)` and later adds an image source that
+  points into that memory. It is used in place when it needs no conversion.
+
+Write regions, spans, sealing, allocators, contexts, pools and layout planning stop being
+public names. GraphicsEngine code keeps them behind the builder.
+
 ## Two entry points, one path
 
 ```cpp
@@ -130,8 +195,8 @@ A native producer can avoid the copy that rule 3 would need by filling memory
 that the engine already owns:
 
 ```cpp
-GraphicsFrameBuilder builder(engine.context());
-// reserve, fill, seal, publish
+GraphicsFrameBuilder builder(engine);
+// add, fill, publish
 ```
 
 The published frame is already managed, so `importFrame()` and `show()` return
@@ -337,7 +402,11 @@ session, lease and credit rules. Only the way a session is opened is new.
 | Current code | Target |
 | --- | --- |
 | `GraphicsProducer::importFrame()` after `registerProducer()` | `GraphicsEngine::importFrame()` |
-| `GraphicsProducer::context()` | `GraphicsEngine::context()` |
+| `GraphicsProducer::context()` | `GraphicsFrameBuilder(GraphicsEngine&)` |
+| 18 installed headers under `engine/` and `graphics/data/` | `GraphicsEngine/GraphicsFrame.h` |
+| `reserve<T>()`, `seal()`, `copy()`, `adopt()`, `borrow()`, `slice()` and `content()` are public next to `add*()` and `publish()` | Internal |
+| `GraphicsRangeFrameWriter`, `writeGraphicsImage()`, `planGraphics*Write()`, `appendGraphicsAligned()` | Internal to the builder |
+| A producer can call `beginFrame(bytes)` with a size of its own | Only the builder calls it |
 | `GraphicsEngine(Config)` only; the consumer picks the mode and size | Default constructor with a default budget |
 | `GraphicsViewer(GraphicsFrameContext&, parent)` | `GraphicsViewer(GraphicsEngine&, parent)` |
 | `GraphicsViewer::setFrame()` | `GraphicsViewer::show()`; `setFrame()` is removed, with no alias |
@@ -356,9 +425,11 @@ session, lease and credit rules. Only the way a session is opened is new.
 
 Each step leaves the module buildable and is accepted by itself.
 
-1. **GF types (1.0.0).** Contracts holds only headers that a consumer needs, no consumer
-   includes a `detail/` header, and a check fails when the layout of a Contracts
-   type changes. [Capture information](#capture-information) survives a GFD round trip
+1. **GF types (1.0.0).** An installed consumer that includes only
+   `GraphicsEngine/GraphicsFrame.h` reads, creates and fills every resource kind. The
+   five device plugins convert their frames without a hidden name, with one memory
+   request per frame, no extra copy and no allocation in a steady stream. A check fails
+   when the layout of a Contracts type changes. [Capture information](#capture-information) survives a GFD round trip
    and a process transfer unchanged, and a steady stream that fills it allocates nothing.
 2. **Entry points.** The same local frame shown directly and shown after an
    explicit import gives equal display, managed bytes and copy counts; a second

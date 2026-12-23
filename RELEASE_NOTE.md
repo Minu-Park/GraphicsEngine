@@ -5,6 +5,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- A frame can be created without knowing how its memory works. `GraphicsFrame::fromImage()`, `fromRange()`, `fromPointCloud()` and `fromSurface()` create one in a single call. `GraphicsFrameBuilder` takes shapes with `addImage()`, `addRange()`, `addPointCloud()` and `addSurface()`, returns each resource for filling, calculates the memory of the frame itself and reports the first error from `publish()`. It can be created directly on the frame source of a host. The existing functions still work.
 - Range analysis, line profiles, projections, hover and pixel readouts now calculate sample values, physical coordinates and unit conversion in double precision, so a 1 nm pitch stays readable and measurable far from the origin. VTI and VTS files store the `Z` array as Float64. A rectangle ROI reads only its own bounding box, with the same results.
 - A histogram of a signed 32-bit mono image that declares fewer source bits now covers the declared range instead of the full 32-bit range. The Measure table shows integer statistics without rounding.
 - Plots stay readable at a 1 nm step. A narrow Y range far from zero is no longer widened to 1, its ticks have distinct labels, and the two X axis ends stay distinct. Inspect, comparison and mean values of a length show 1 nm. The Manual Y and Histogram bin width fields offer enough decimals. Changing the length unit during Live keeps the zoom and the manual Y range.

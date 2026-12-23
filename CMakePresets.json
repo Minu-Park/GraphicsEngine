@@ -62,6 +62,7 @@
         "GraphicsEngineNativeSharedRegionTests",
         "GraphicsEngineBackendTests",
         "GraphicsEngineFrameLayoutTests",
+        "GraphicsEngineFrameCreationTests",
         "GraphicsEngineCaptureInfoTests",
         "GraphicsEngineRangeGeometryTests",
         "GraphicsEngineRangeGeometryCancellationTests",
@@ -91,7 +92,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|FrameLayout|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection)Tests$"
+          "name": "^GraphicsEngine(WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|FrameLayout|FrameCreation|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection)Tests$"
         }
       }
     },

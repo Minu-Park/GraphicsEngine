@@ -110,6 +110,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsFrameBuilder.h
     src/engine/GraphicsCaptureInfo.h
     src/engine/GraphicsImage.h
+    src/engine/GraphicsImageSource.h
     src/engine/GraphicsImageWriter.h
     src/engine/GraphicsFrame.h
     src/engine/GraphicsFrameAdapter.h
@@ -117,6 +118,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     src/engine/GraphicsWriteLayout.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/GraphicsRangeFrameWriter.h
+    src/graphics/data/GraphicsRangeLayout.h
     src/graphics/data/MeasurementField.h
 )
 
@@ -290,8 +292,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineFrameLayoutTests tests/GraphicsFrameLayoutTests.cpp)
     target_link_libraries(GraphicsEngineFrameLayoutTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
     add_test(NAME GraphicsEngineFrameLayoutTests COMMAND GraphicsEngineFrameLayoutTests)
+    add_executable(GraphicsEngineFrameCreationTests tests/GraphicsFrameCreationTests.cpp)
+    target_link_libraries(GraphicsEngineFrameCreationTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
+    add_test(NAME GraphicsEngineFrameCreationTests COMMAND GraphicsEngineFrameCreationTests)
     set_target_properties(GraphicsEngineFrameContractCompileTests GraphicsEngineFrameBuilderContractTests
-        GraphicsEngineFrameLayoutTests
+        GraphicsEngineFrameLayoutTests GraphicsEngineFrameCreationTests
         PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 endif()
 
@@ -686,6 +691,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
     src/engine/GraphicsImage.h
+    src/engine/GraphicsImageSource.h
     src/engine/GraphicsImageWriter.h
     src/engine/GraphicsImageQtAdapter.cpp
     src/engine/GraphicsImageQtAdapter.h
@@ -765,6 +771,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/MeasurementSnapshot.h
     src/graphics/data/GraphicsData.h
     src/graphics/data/GraphicsRangeFrameWriter.h
+    src/graphics/data/GraphicsRangeLayout.h
     src/graphics/data/MeasurementField.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h

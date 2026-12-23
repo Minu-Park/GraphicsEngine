@@ -12,24 +12,14 @@
 
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImage.h"
+#include "engine/GraphicsImageSource.h"
 
 #include <algorithm>
 #include <cstring>
 #include <limits>
 #include <utility>
 
-/** @brief Conversion applied while the source bytes are copied into the image. */
-enum class GraphicsImageWriterOperation
-{
-    /** Copy every source byte unchanged. */
-    Copy,
-    /** Reverse the byte order of 16-bit or 32-bit words, row by row. */
-    SwapByteOrder,
-    /** Shift 16-bit samples right by `16 - declaredMonoSourceBits`. */
-    ShiftMono16,
-    /** Clamp 16-bit samples to 255 and store one byte per sample. */
-    NarrowMono16To8
-};
+using GraphicsImageWriterOperation = GraphicsImageConversion;
 
 /** @brief Source bytes and output metadata for writeGraphicsImage(). */
 struct GraphicsImageWriterSource
@@ -228,7 +218,6 @@ struct GraphicsImageWriteLayout
     const auto sourceStride = layout.sourceStride;
     const auto width = static_cast<std::size_t>(source.width);
     const auto height = static_cast<std::size_t>(source.height);
-    const auto& formatInfo = graphicsImagePixelFormatInfo(source.pixelFormat);
     auto reserved = builder.reserve<std::uint8_t>(destinationSize, layout.alignment);
     if (!reserved)
     {
@@ -237,85 +226,33 @@ struct GraphicsImageWriteLayout
     GraphicsWriteRegion<std::uint8_t> region = std::move(reserved).value();
     std::uint8_t* const destination = region.data();
 
-    switch (source.operation)
+    const bool narrows = source.operation == GraphicsImageWriterOperation::NarrowMono16To8;
+    const bool swaps = source.operation == GraphicsImageWriterOperation::SwapByteOrder;
+    if (!narrows && !swaps)
     {
-    case GraphicsImageWriterOperation::Copy:
-        std::memcpy(destination, source.data, destinationSize);
-        break;
-
-    case GraphicsImageWriterOperation::SwapByteOrder:
+        graphics_image_detail::convertSamples(destination, source.data, source.size, source.operation, 2U,
+                                              source.declaredMonoSourceBits);
+    }
+    else
     {
-        const std::size_t word = formatInfo.componentBits == 32U ? 4U : 2U;
-        std::size_t rowStart = 0U;
+        // Rows are converted apart, because a stride need not be a multiple of the sample size.
+        const std::size_t sampleBytes = graphics_image_detail::componentAlignment(source.pixelFormat);
+        const std::size_t rowStride = narrows ? sourceStride : destinationStride;
+        const std::size_t rowBytes = narrows ? width * 2U : destinationStride;
         for (std::size_t row = 0U; row < height; ++row)
         {
-            const std::size_t rowBytes =
-                std::min(destinationStride, source.size - rowStart);
-            std::size_t offset = 0U;
-            for (; offset + word <= rowBytes; offset += word)
-            {
-                for (std::size_t byte = 0U; byte < word; ++byte)
-                {
-                    destination[rowStart + offset + byte] =
-                        source.data[rowStart + offset + word - 1U - byte];
-                }
-            }
-            for (; offset < rowBytes; ++offset)
-            {
-                destination[rowStart + offset] = source.data[rowStart + offset];
-            }
-            rowStart += destinationStride;
+            const std::size_t start = row * rowStride;
+            const std::size_t present = start < source.size ? std::min(rowBytes, source.size - start) : 0U;
+            std::uint8_t* const target = destination + row * destinationStride;
+            // A row past the end of a short source has no address to read from.
+            if (present != 0U)
+                graphics_image_detail::convertSamples(target, source.data + start, present, source.operation,
+                                                      sampleBytes, source.declaredMonoSourceBits);
+            if (narrows && present / 2U < width) std::memset(target + present / 2U, 0, width - present / 2U);
         }
-        if (rowStart < source.size)
-        {
-            std::memcpy(destination + rowStart, source.data + rowStart,
-                source.size - rowStart);
-        }
-        break;
-    }
-
-    case GraphicsImageWriterOperation::ShiftMono16:
-    {
-        const int shift = 16 - static_cast<int>(source.declaredMonoSourceBits);
-        std::size_t offset = 0U;
-        for (; offset + 2U <= source.size; offset += 2U)
-        {
-            std::uint16_t value = 0U;
-            std::memcpy(&value, source.data + offset, sizeof(value));
-            value = static_cast<std::uint16_t>(value >> shift);
-            std::memcpy(destination + offset, &value, sizeof(value));
-        }
-        if (offset < source.size)
-        {
-            destination[offset] = source.data[offset];
-        }
-        break;
-    }
-
-    case GraphicsImageWriterOperation::NarrowMono16To8:
-    {
-        for (std::size_t row = 0U; row < height; ++row)
-        {
-            std::uint8_t* outputRow = destination + row * destinationStride;
-            const std::size_t rowStart = row * sourceStride;
-            const std::size_t available = rowStart < source.size
-                ? source.size - rowStart
-                : 0U;
-            const std::size_t samples = std::min(width, available / 2U);
-            for (std::size_t index = 0U; index < samples; ++index)
-            {
-                std::uint16_t value = 0U;
-                std::memcpy(&value, source.data + rowStart + index * 2U, sizeof(value));
-                outputRow[index] = static_cast<std::uint8_t>(
-                    std::min<std::uint16_t>(value, 255U));
-            }
-            if (samples < width)
-            {
-                std::memset(outputRow + samples, 0, width - samples);
-            }
-        }
-        break;
-    }
+        // Bytes after the last row are not samples and keep their order.
+        const std::size_t rows = destinationStride * height;
+        if (swaps && rows < source.size) std::memcpy(destination + rows, source.data + rows, source.size - rows);
     }
 
     GraphicsImage image;
