@@ -47,6 +47,9 @@ void saveStacksOnStall(); // tests/StallStacks.cpp
 
 namespace
 {
+// The test log uses the local 8-bit encoding; a byte array prints a micro sign as ASCII escapes.
+QByteArray logged(const QString& text) { return text.toUtf8(); }
+
 QObject* viewer3DBackend(const GraphicsViewer& viewer)
 {
     for (auto* child : viewer.findChildren<QObject*>())
@@ -872,7 +875,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,1500);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,2000);
-        qInfo() << "Real derived Range click, only after submit:" << valueA << valueB;
+        qInfo() << "Real derived Range click, only after submit:" << logged(valueA) << logged(valueB);
     }
 
     void detachedRangeDrawsAfterDetachNewFrameAndAttachBack()
@@ -2127,7 +2130,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(markerCenter(capture(),canvas->size()),2000);
         const auto first=*markerCenter(capture(),canvas->size());
         QVERIFY(QLineF(first,source()).length()<2.);
-        qInfo() << "Rendered RHI source marker:" << picked << first
+        qInfo() << "Rendered RHI source marker:" << logged(picked) << first
                 << "logical" << canvas->size() << "physical" << capture().size();
 
         // Yaw about the unchanged focal point foreshortens X but not Y.
@@ -2312,7 +2315,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedB,2000);
         QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),position).length()<4.,2000);
-        qInfo() << "Submitted calibrated reference plane:" << expectedA << expectedB;
+        qInfo() << "Submitted calibrated reference plane:" << logged(expectedA) << logged(expectedB);
 
         for (const auto& frame : std::array{
             std::tuple{500.f,std::uint16_t{303},true,"Picked sample has no valid point"},
@@ -2657,7 +2660,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),2500);
         QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),picked,2000);
-        qInfo() << "RHI Surface opacity 1/0/1: pixels and pick restored" << picked;
+        qInfo() << "RHI Surface opacity 1/0/1: pixels and pick restored" << logged(picked);
     }
 
 
@@ -2827,7 +2830,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(true),2000);
-        qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << text(false) << text(true);
+        qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << logged(text(false)) << logged(text(true));
     }
 
     void pointCloudOpacityControlsPixelsAndSubmittedPick()
