@@ -53,7 +53,9 @@ jobs:
             --expect-base "$GE_VALIDATION_BASE" --expect-head "$GE_PR_HEAD" --expect-tree "$GE_EXPECTED_TREE"
 
       - name: Restore trusted main Windows RHI compiler cache (read-only)
+        id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
         with:
           path: ${{ runner.temp }}/ge-sccache
           key: ge-win-rhi-sccache-v1-${{ runner.os }}-${{ hashFiles('trusted/.github/scripts/check-windows-rhi.py', 'trusted/.github/scripts/compiler_cache.py', 'trusted/.github/scripts/windows-qt-vtk-explicit.txt') }}-${{ inputs.tested-base }}
@@ -72,10 +74,12 @@ jobs:
           GE_VALIDATION_BASE: ${{ inputs.tested-base }}
           GE_PR_HEAD: ${{ inputs.tested-head }}
           GE_EXPECTED_TREE: ${{ inputs.tested-tree }}
+          GE_CACHE_RESTORE_OUTCOME: ${{ steps.cache.outcome }}
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
           if errorlevel 1 exit /b 1
           if not defined GE_WIN_QT_PREFIX exit /b 1
+          if not "%GE_CACHE_RESTORE_OUTCOME%"=="success" if exist "%RUNNER_TEMP%\ge-sccache" rmdir /s /q "%RUNNER_TEMP%\ge-sccache"
           python -B .github/scripts/check-windows-rhi.py --source "%GITHUB_WORKSPACE%\candidate" ^
             --legacy-sdk-prefix "%GE_WIN_QT_PREFIX%" --base "%GE_VALIDATION_BASE%" ^
             --head "%GE_PR_HEAD%" --tree "%GE_EXPECTED_TREE%" ^

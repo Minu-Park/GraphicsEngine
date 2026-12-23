@@ -503,6 +503,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("--parallel 4", text)
         self.assertIn("--sccache-dir", text)
         self.assertIn("actions/cache/restore@", text)
+        self.assertIn("continue-on-error: true", text)
+        self.assertIn("GE_CACHE_RESTORE_OUTCOME: ${{ steps.cache.outcome }}", text)
+        self.assertIn('if not "%GE_CACHE_RESTORE_OUTCOME%"=="success"', text)
         self.assertIn(self.CACHE_PREFIX + "${{ inputs.tested-base }}", text)
         self.assertNotIn("actions/cache/save@", text)
         for forbidden in ("check-qt-vtk.py", "-Stage probe", "glxinfo", "--map-probe-window"):
@@ -528,6 +531,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("--main-sha \"%GITHUB_SHA%\"", text)
         self.assertIn("actions/cache/restore@", text)
         self.assertIn("actions/cache/save@", text)
+        self.assertIn("GE_CACHE_RESTORE_OUTCOME: ${{ steps.cache.outcome }}", text)
         self.assertIn(self.CACHE_PREFIX + "${{ github.sha }}", text)
         self.assertIn("CMAKE_BUILD_PARALLEL_LEVEL: 4", text)
 
