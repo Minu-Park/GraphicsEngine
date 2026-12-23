@@ -193,6 +193,7 @@ public:
 
 private:
     friend class AnalysisPanelManagerTests;
+    friend class GraphicsEngineFrameRoutingTests;
     struct Epochs
     {
         std::uint64_t source = 0;

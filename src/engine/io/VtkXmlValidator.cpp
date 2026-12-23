@@ -758,7 +758,8 @@ inline std::uint64_t maximumExpansion(const Compressor compressor) noexcept
     {
     case Compressor::ZLib: return 1032U;
     case Compressor::LZ4: return 256U;
-    case Compressor::LZMA: return 65536U;
+    // A run of 273 equal bytes costs at least about 0.3 bits, which is less than 7200 to 1.
+    case Compressor::LZMA: return 8192U;
     default: return 1U;
     }
 }
@@ -1606,6 +1607,12 @@ inline bool validateVtkXmlFile(const QString& filePath, const QString& expectedT
                 {
                     return failArray(QStringLiteral("has an overflowing compressed size."));
                 }
+                // Every block is unpacked on its own, so its own ratio must be possible, not only the sum.
+                const bool shortBlock = lastBlockSize != 0U && block == numBlocks - 1U;
+                if (!maxExpansionFits(shortBlock ? lastBlockSize : blockSize, size))
+                {
+                    return failArray(QStringLiteral("declares an implausible compression ratio."));
+                }
                 sumCompressed += size;
                 compressedSizes[static_cast<std::size_t>(block)] = size;
             }
@@ -1632,10 +1639,6 @@ inline bool validateVtkXmlFile(const QString& filePath, const QString& expectedT
             if (blockExtent > availableRaw)
             {
                 return failArray(QStringLiteral("declares compressed data past the stored block."));
-            }
-            if (!maxExpansionFits(totalUncompressed, sumCompressed))
-            {
-                return failArray(QStringLiteral("declares an implausible compression ratio."));
             }
         }
         else

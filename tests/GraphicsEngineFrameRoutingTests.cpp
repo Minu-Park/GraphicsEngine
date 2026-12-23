@@ -3261,6 +3261,7 @@ private slots:
     void guiSetFrameAppliesBeforeReturnWhenNotPaused();
     void supersededCallbackReentrantFrameKeepsNewestApplied();
     void newerFrameOfOneSourceDoesNotDropAnOpen();
+    void overtakenConditionalFrameReportsItsConflict();
     void retiredPagesPruneViewerState();
     void guiSetFrameNeverBlocks();
     void guiSetFrameRejectedWhilePausedFull();
@@ -5810,6 +5811,42 @@ void GraphicsEngineFrameRoutingTests::newerFrameOfOneSourceDoesNotDropAnOpen()
     QVERIFY(file.root);
     QCOMPARE(file.root->metadata().frameIndex, std::uint64_t(7U));
     QVERIFY(viewer.m_sourceState.fileOrigin.has_value());
+}
+
+void GraphicsEngineFrameRoutingTests::overtakenConditionalFrameReportsItsConflict()
+{
+    // A callback commits a newer frame, which also invalidates the expected revision. The caller must
+    // learn about the conflict, because it can only retry when it knows that the revision changed.
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    const QImage pixels(2, 2, QImage::Format_RGB888);
+    QVERIFY(viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 0U)).admitted());
+    const auto initial = viewer.activeSourceSnapshot();
+    QVERIFY(initial);
+
+    bool reentered = false;
+    std::vector<GraphicsFrameOutcome> outcomes;
+    std::thread worker([&]()
+    {
+        // The first conditional frame succeeds and its callback overtakes the second one.
+        GraphicsSubmitOptions first;
+        first.onOutcome = [&](const GraphicsFrameEvent&)
+        {
+            if (std::exchange(reentered, true)) return;
+            (void)viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 3U));
+        };
+        (void)viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 1U), std::move(first));
+        GraphicsSubmitOptions second;
+        second.expectedRevision = initial->revision;
+        second.onOutcome = [&](const GraphicsFrameEvent& event) { outcomes.push_back(event.outcome); };
+        (void)viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 2U), std::move(second));
+    });
+    worker.join();
+    QTRY_COMPARE(outcomes.size(), std::size_t(1U));
+    QVERIFY(reentered);
+    QCOMPARE(outcomes.front(), GraphicsFrameOutcome::RevisionConflict);
+    QCOMPARE(viewer.activeSourceSnapshot()->root->metadata().frameIndex, std::uint64_t(3U));
 }
 
 void GraphicsEngineFrameRoutingTests::retiredPagesPruneViewerState()
@@ -14015,8 +14052,13 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
         QVERIFY(detached.m_liveAnalysisBindings[f3BindingIndexFor(detached, tabA)].live);
         QVERIFY(detached.m_liveAnalysisBindings[f3BindingIndexFor(detached, tabA)].plot != nullptr);
 
-        // Detached clear removes only A.
+        // Detached clear removes only A, and no viewer keeps a record of a result that was never shown.
+        const auto unseen = detached.requestAnalysis(f2cHistogramRequest(true, 4), false);
+        QVERIFY(unseen && unseen->isReady());
+        QVERIFY(engine.m_liveAnalysisBindings.m_resultEpochs.contains(unseen->resultId));
         detached.clearAnalysisResults();
+        QVERIFY(!engine.m_liveAnalysisBindings.m_resultEpochs.contains(unseen->resultId));
+        QVERIFY(!detached.m_liveAnalysisBindings.m_resultEpochs.contains(unseen->resultId));
         QVERIFY(detached.analysisResults().isEmpty());
         QVERIFY(engine.analysisResults().isEmpty());
         QCOMPARE(f3BindingIndexFor(detached, tabA), -1);

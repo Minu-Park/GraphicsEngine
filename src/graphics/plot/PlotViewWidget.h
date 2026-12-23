@@ -221,6 +221,10 @@ private:
     [[nodiscard]] QString formatXReadout(double value) const;
     /** @brief Formats a Y sample, mean or Y difference down to 1 nm for a length. */
     [[nodiscard]] QString formatYReadout(double value) const;
+    /** @brief Formats a difference of two X values; a result that is only double rounding reads as zero. */
+    [[nodiscard]] QString formatXDifference(double difference) const;
+    /** @brief Formats a difference of two Y values; a result that is only double rounding reads as zero. */
+    [[nodiscard]] QString formatYDifference(double difference) const;
     /** @brief Formats an integral source code without fractional padding. */
     [[nodiscard]] QString formatSourceCodeValue(double value) const;
     /** @brief Formats Histogram counts as integral values whenever possible. */

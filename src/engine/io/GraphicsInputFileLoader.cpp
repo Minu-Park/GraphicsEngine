@@ -395,7 +395,8 @@ bool validateBmpFile(const QString& path, QString& diagnostic)
     }
     const std::uint32_t pixelOffset = little32(prefix + 10);
     const std::uint32_t dibSize = little32(prefix + 14);
-    if (dibSize < 12U || static_cast<qint64>(14U) + dibSize > fileSize) {
+    // The sizes between the 12-byte core header and the 40-byte header have another field layout.
+    if ((dibSize != 12U && dibSize < 40U) || static_cast<qint64>(14U) + dibSize > fileSize) {
         diagnostic = QStringLiteral("The BMP DIB header is invalid."); return false;
     }
     const int headerBytes = dibSize == 12U ? 26 : 54;
@@ -431,7 +432,8 @@ bool validateBmpFile(const QString& path, QString& diagnostic)
     if (height > (std::numeric_limits<std::int32_t>::max)()) {
         diagnostic = QStringLiteral("The BMP dimensions are unsupported."); return false;
     }
-    if (pixelOffset < 14U + dibSize || static_cast<qint64>(pixelOffset) > fileSize) {
+    if (static_cast<qint64>(pixelOffset) < static_cast<qint64>(14U) + dibSize
+        || static_cast<qint64>(pixelOffset) > fileSize) {
         diagnostic = QStringLiteral("The BMP pixel data offset is outside the file."); return false;
     }
     if (compression != 0 && compression != 1 && compression != 2 && compression != 3 && compression != 6) {

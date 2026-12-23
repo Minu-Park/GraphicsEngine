@@ -2,6 +2,7 @@
 
 #include "PlotReadoutWidget.h"
 #include "PlotSeriesSummary.h"
+#include "graphics/LengthReadout.h"
 
 #include <QApplication>
 #include <QButtonGroup>
@@ -299,8 +300,8 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
  * @brief Formats a readout, tooltip, comparison or endpoint value.
  *
  * Ordinary values have four decimals, very small ones scientific notation. @p decimals asks for
- * more, for example to tell two ends of a narrow axis apart; places that a double, or a value that
- * Float32 represents exactly, cannot hold are not shown. Zeros without information are dropped.
+ * more, for example to tell two ends of a narrow axis apart. Digits that a double cannot hold, or
+ * that a Float32 value does not need, are not shown. Zeros without information are dropped.
  */
 [[nodiscard]] QString formatAdaptiveValue(const double value, const int decimals = 0)
 {
@@ -311,7 +312,10 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     const double magnitude = std::abs(value);
     if (magnitude > 0.0 && magnitude < 1.0e-5)
     {
-        return QString::number(value, 'g', 6);
+        const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
+        const int digits = std::clamp(decimals + exponent + 1, 6, 15);
+        return QString::number(value, 'g', graphics::isFloat32Value(value)
+            ? graphics::float32Precision(value, 'g', 6, digits) : digits);
     }
     const int adaptiveDecimals = magnitude >= 1000.0 ? 0
         : magnitude >= 100.0 ? 1
@@ -325,8 +329,9 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     if (decimals > precision && magnitude > 0.0)
     {
         const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
-        const bool singlePrecision = magnitude < 1.0e30 && static_cast<double>(static_cast<float>(value)) == value;
-        precision = std::clamp((singlePrecision ? 6 : 14) - exponent, precision, decimals);
+        precision = graphics::isFloat32Value(value)
+            ? graphics::float32Precision(value, 'f', precision, decimals)
+            : std::clamp(14 - exponent, precision, decimals);
     }
     QString formatted = QString::number(value, 'f', precision);
     const int decimalPoint = formatted.indexOf(QLatin1Char('.'));
@@ -347,7 +352,8 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 [[nodiscard]] int decimalsForSpan(const double span)
 {
     if (!std::isfinite(span) || span <= 0.0) return 0;
-    return std::clamp(static_cast<int>(std::ceil(-std::log10(span))) + 3, 0, 15);
+    // The formatter limits the digits to what the value can hold, so a tiny span needs no limit here.
+    return std::max(0, static_cast<int>(std::ceil(-std::log10(span))) + 3);
 }
 
 /** @brief Decimals that show 1 nm in @p unit; zero for a value that is not a declared length. */
@@ -360,14 +366,19 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 
 /**
  * @brief Formats a value read from an axis: a length down to 1 nm, any other value to a thousandth of
- *        the visible span. A difference that is only double rounding of the axis values reads as zero.
+ *        the visible span.
  */
 [[nodiscard]] QString formatAxisReadout(const double value, const double minimum, const double maximum,
                                         const std::optional<GraphicsLengthUnit>& unit)
 {
+    return formatAdaptiveValue(value, std::max(decimalsForSpan(maximum - minimum), decimalsForNanometre(unit)));
+}
+
+/** @brief Zero for a difference of two axis values that is only their double rounding. */
+[[nodiscard]] double withoutAxisRounding(const double difference, const double minimum, const double maximum)
+{
     const double rounding = 1.0e-13 * std::max(std::abs(minimum), std::abs(maximum));
-    return formatAdaptiveValue(std::abs(value) <= rounding ? 0.0 : value,
-                               std::max(decimalsForSpan(maximum - minimum), decimalsForNanometre(unit)));
+    return std::abs(difference) <= rounding ? 0.0 : difference;
 }
 
 /** @brief Chooses decimal places that can represent a span without collapsing distinct bounds. */
@@ -381,14 +392,14 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
     return std::clamp(std::max(minimumDecimals, needed), minimumDecimals, 15);
 }
 
-/** @brief Chooses decimal places for a positive width or resolution value. */
+/** @brief Chooses decimal places that show a positive width or resolution value to at least three digits. */
 [[nodiscard]] int precisionForMagnitude(const double value, const int minimumDecimals)
 {
     if (!std::isfinite(value) || value <= 0.0)
     {
         return minimumDecimals;
     }
-    const int needed = static_cast<int>(std::ceil(-std::log10(value)));
+    const int needed = static_cast<int>(std::ceil(-std::log10(value))) + 2;
     return std::clamp(std::max(minimumDecimals, needed), minimumDecimals, 15);
 }
 
@@ -1008,6 +1019,11 @@ void PlotViewWidget::rebuildDisplayedData()
             updateFieldSymbol(m_data.projectionYField);
             for (AnalysisStatistics& statistic : m_data.statistics)
                 updateFieldSymbol(statistic.field);
+            // The series of a Histogram describe the measured field, which is its X axis.
+            if (m_data.mode == AnalysisMode::Histogram)
+            {
+                for (AnalysisSeries& series : m_data.series) updateFieldSymbol(series.field);
+            }
         }
         m_data.xUnit = targetUnit;
     }
@@ -1510,6 +1526,18 @@ QString PlotViewWidget::formatYReadout(const double value) const
 {
     const AxisRange range = axisRange();
     return formatAxisReadout(value, range.minY, range.maxY, m_data.yUnit);
+}
+
+QString PlotViewWidget::formatXDifference(const double difference) const
+{
+    const AxisRange range = axisRange();
+    return formatXReadout(withoutAxisRounding(difference, range.minX, range.maxX));
+}
+
+QString PlotViewWidget::formatYDifference(const double difference) const
+{
+    const AxisRange range = axisRange();
+    return formatYReadout(withoutAxisRounding(difference, range.minY, range.maxY));
 }
 
 QString PlotViewWidget::formatSourceCodeValue(const double value) const
@@ -2155,7 +2183,18 @@ void PlotViewWidget::updateHistogramBinPopupControls()
         observedDomain = series->hasObservedDomain;
         if (std::isfinite(series->binEdges[0]) && std::isfinite(series->binEdges[1]))
         {
-            binWidth = std::abs(series->binEdges[1] - series->binEdges[0]);
+            const double first = series->binEdges[0];
+            const double last = series->binEdges[static_cast<std::size_t>(count)];
+            binWidth = std::abs(series->binEdges[1] - first);
+            // Far from zero one edge difference carries the rounding of both edges. Equal
+            // bins average it out; bins of different widths keep the first width.
+            const double mean = std::abs(last - first) / count;
+            const double edgeRounding = 4.0 * std::numeric_limits<double>::epsilon()
+                * std::max(std::abs(first), std::abs(last));
+            if (std::isfinite(mean) && std::abs(binWidth - mean) <= edgeRounding)
+            {
+                binWidth = mean;
+            }
         }
         break;
     }
@@ -3276,7 +3315,7 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
                        });
     const QString xDelta = usesDiscreteUnitBins
         ? formatSourceCodeValue(currentX - referenceX)
-        : formatXReadout(currentX - referenceX);
+        : formatXDifference(currentX - referenceX);
 
     QStringList lines{tr("Delta (B - A)"),
                       QStringLiteral("%1: %2").arg(xLabel, xDelta)};
@@ -3303,7 +3342,7 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
             {
                 deltaText = m_data.mode == AnalysisMode::Histogram
                     ? formatCountValue(delta)
-                    : formatYReadout(delta);
+                    : formatYDifference(delta);
             }
         }
         if (multipleSeries && !seriesIdentity(*series).isEmpty())
@@ -3534,7 +3573,7 @@ QStringList PlotViewWidget::rangeComparisonDeltaLines() const
         }
         appendMetric(compactYAxisValueLabel(*series, true, false),
                      meanA.has_value() && meanB.has_value()
-                         ? formatYReadout(*meanB - *meanA)
+                         ? formatYDifference(*meanB - *meanA)
                          : tr("n/a"));
     }
 

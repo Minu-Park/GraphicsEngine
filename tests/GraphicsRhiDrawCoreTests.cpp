@@ -2989,6 +2989,8 @@ private slots:
         QCOMPARE(text(double(-.3f), Unit::Millimeter), QStringLiteral("-0.300"));
         QCOMPARE(text(double(100.1f), Unit::Millimeter), QStringLiteral("100.100"));
         QCOMPARE(text(double(1000.1f), Unit::Unspecified), QStringLiteral("1000.100"));
+        // Two neighboring Float32 values stay distinct down to the sixth decimal.
+        QCOMPARE(text(100. + std::ldexp(1., -16), Unit::Millimeter), QStringLiteral("100.000015"));
     }
 
 };

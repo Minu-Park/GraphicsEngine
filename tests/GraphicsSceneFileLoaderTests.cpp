@@ -1152,6 +1152,8 @@ private slots:
     void plyAcceptsVertexIndexEmptyFacesShortFacesAndFirstColorSet();
     void validVtkXmlMultiplePiecesLoad();
     void bmpStatedPayloadToleranceIsApplied();
+    void everyCompressedVtkBlockNeedsAPossibleRatio_data();
+    void everyCompressedVtkBlockNeedsAPossibleRatio();
 };
 
 // GE-36: every retained sample must sit on the uniform offset/scale grid.
@@ -5729,9 +5731,58 @@ void GraphicsSceneFileLoaderTests::bmpStatedPayloadToleranceIsApplied()
         QVERIFY2(!loaded.succeeded(), qPrintable(QStringLiteral("delta %1").arg(delta)));
         QCOMPARE(loaded.error, GraphicsSceneFileError::DecodeFailed);
     }
+    for (const int headerSize : {13, 16, 39})
+    {
+        QByteArray bytes = original;
+        bytes[14] = char(headerSize);
+        const QString path = directory.filePath(QStringLiteral("header%1.bmp").arg(headerSize));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+        file.close();
+        const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
+        QVERIFY(!loaded.succeeded());
+        QVERIFY2(loaded.diagnostic.contains(QStringLiteral("DIB header")), qPrintable(loaded.diagnostic));
+    }
     const QString oversizedHeader = writePatched(QStringLiteral("header_size.bmp"), 0, quint32(original.size() + 1000));
     const auto loaded = GraphicsInputFileLoader::loadFrame(oversizedHeader, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+}
+
+void GraphicsSceneFileLoaderTests::everyCompressedVtkBlockNeedsAPossibleRatio_data()
+{
+    QTest::addColumn<QByteArray>("compressor");
+    QTest::addColumn<int>("firstBlockBytes");
+    // The second block is large enough that the sum of both looks possible.
+    QTest::newRow("zlib") << QByteArray("vtkZLibDataCompressor") << 8;
+    QTest::newRow("lz4") << QByteArray("vtkLZ4DataCompressor") << 8;
+    QTest::newRow("lzma") << QByteArray("vtkLZMADataCompressor") << 100;
+}
+
+void GraphicsSceneFileLoaderTests::everyCompressedVtkBlockNeedsAPossibleRatio()
+{
+    QFETCH(QByteArray, compressor);
+    QFETCH(int, firstBlockBytes);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    constexpr quint32 blockBytes = 4U * 1024U * 1024U;
+    const quint32 secondBlockBytes = 64U * 1024U;
+    QByteArray header;
+    for (const quint32 word : {2U, blockBytes, 0U, quint32(firstBlockBytes), secondBlockBytes})
+        for (int shift = 0; shift < 32; shift += 8) header.append(char((word >> shift) & 0xFFU));
+    const QByteArray payload(firstBlockBytes + int(secondBlockBytes), char(1));
+    QByteArray bytes = "<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" "
+                       "byte_order=\"LittleEndian\" header_type=\"UInt32\" compressor=\"" + compressor + "\">\n"
+        "<ImageData WholeExtent=\"0 2047 0 1023 0 0\"><Piece Extent=\"0 2047 0 1023 0 0\"><PointData>\n"
+        "<DataArray type=\"Float32\" Name=\"Range\" format=\"appended\" offset=\"0\"/>\n"
+        "</PointData></Piece></ImageData>\n<AppendedData encoding=\"base64\">_"
+        + header.toBase64() + payload.toBase64() + "</AppendedData>\n</VTKFile>";
+    const QString path = directory.filePath(QStringLiteral("blocks.vti"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+    file.close();
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY(!loaded.succeeded());
+    QVERIFY2(loaded.diagnostic.contains(QStringLiteral("implausible compression ratio")), qPrintable(loaded.diagnostic));
 }
 
 QTEST_MAIN(GraphicsSceneFileLoaderTests)

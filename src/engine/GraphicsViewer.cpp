@@ -4119,10 +4119,14 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
     {
         return;
     }
-    for (const PageEntry& entry : std::as_const(slot->pages))
+    // A refresh can call back and change the pages, so walk a copy of their IDs.
+    QStringList pageIds;
+    pageIds.reserve(static_cast<qsizetype>(slot->pages.size()));
+    for (const PageEntry& entry : std::as_const(slot->pages)) pageIds.push_back(entry.pageId);
+    for (const QString& pageId : std::as_const(pageIds))
     {
-        (void)advanceMeasurementGeneration(entry.pageId);
-        m_liveAnalysisBindings.requestRefresh(entry.pageId);
+        (void)advanceMeasurementGeneration(pageId);
+        m_liveAnalysisBindings.requestRefresh(pageId);
         if (!self)
         {
             return;
@@ -6460,14 +6464,6 @@ void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, cons
         deliverOutcome(item, GraphicsFrameOutcome::Cancelled);
         return;
     }
-    if (itemWasOvertaken(item))
-    {
-        m_presentationScheduler->recordSuperseded(slot);
-        logPresentationDrop(item, "coalesced", "superseded-before-application");
-        m_presentationScheduler->releaseInFlight(item.admissionSequence);
-        deliverOutcome(item, GraphicsFrameOutcome::Superseded);
-        return;
-    }
     if (const auto fence = commitFenceOutcome(item))
     {
         switch (*fence)
@@ -6491,6 +6487,15 @@ void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, cons
         }
         m_presentationScheduler->releaseInFlight(item.admissionSequence);
         deliverOutcome(item, *fence);
+        return;
+    }
+    // A fence names the exact reason, so it is reported before the general one.
+    if (itemWasOvertaken(item))
+    {
+        m_presentationScheduler->recordSuperseded(slot);
+        logPresentationDrop(item, "coalesced", "superseded-before-application");
+        m_presentationScheduler->releaseInFlight(item.admissionSequence);
+        deliverOutcome(item, GraphicsFrameOutcome::Superseded);
         return;
     }
     // Visibility never decides admission or commit: a hidden viewer commits the same data and
@@ -10768,6 +10773,9 @@ void GraphicsViewer::clearAnalysisResults()
     for (const QUuid& resultId : projected)
     {
         m_pendingAnalysisPresentations.remove(resultId);
+        // Publishing records the result in both viewers; clearing dropped only this one's records.
+        if (GraphicsViewer* const owner = m_authoritativeOwner.data(); owner != nullptr && owner != this)
+            owner->m_liveAnalysisBindings.forgetResult(resultId);
         (void)analysisStore().remove(resultId);
     }
 }

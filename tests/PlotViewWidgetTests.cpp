@@ -977,7 +977,7 @@ private slots:
         QCOMPARE(widget.formatYReadout(101.234567), QStringLiteral("101.234567"));
         QCOMPARE(widget.formatYReadout(101.234567 - 100.0), QStringLiteral("1.234567"));
         // Double rounding of a difference is not a value, and Float32 rounding is not a digit.
-        QCOMPARE(widget.formatYReadout(100.3 - 100.2 - 0.1), widget.formatYReadout(0.0));
+        QCOMPARE(widget.formatYDifference(100.3 - 100.2 - 0.1), widget.formatYReadout(0.0));
         QCOMPARE(widget.formatYReadout(static_cast<double>(123.456F)), QStringLiteral("123.456"));
 
         widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
@@ -1014,6 +1014,74 @@ private slots:
         const auto fallback = widget.yAxisTicks({0, 2, 2.0, 2.0004, true});
         QCOMPARE(fallback.offset, 2.0);
         QCOMPARE(QSet<QString>(fallback.labels.begin(), fallback.labels.end()).size(), 6);
+    }
+
+    void closeValuesKeepDistinctReadouts()
+    {
+        PlotViewWidget widget;
+        const auto distinct = [&](const double low, const double high) {
+            const QString a = widget.formatAxisValue(low, high - low), b = widget.formatAxisValue(high, high - low);
+            QVERIFY2(a != b, qPrintable(a + QStringLiteral(" / ") + b));
+            QVERIFY(std::abs(a.toDouble() - low) <= (high - low) / 4.0);
+            QVERIFY(std::abs(b.toDouble() - high) <= (high - low) / 4.0);
+        };
+        distinct(100.0, 100.0 + std::ldexp(1.0, -16)); // Both ends are Float32 values.
+        distinct(1.0e-6, 1.000001e-6);
+        distinct(1.0e-12, 1.000001e-12);
+        distinct(static_cast<double>(1.0e-6F), static_cast<double>(std::nextafter(1.0e-6F, 1.0F)));
+        // The digits that only show Float32 rounding stay hidden.
+        QCOMPARE(widget.formatAxisValue(static_cast<double>(100.1F), 1.0e-5), QStringLiteral("100.1"));
+        QCOMPARE(widget.formatAxisValue(static_cast<double>(1.0e-6F), 1.0e-12), QStringLiteral("1e-06"));
+    }
+
+    void smallValuesAreOnlyZeroAsRoundingOfADifference()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        AnalysisSeries series;
+        series.name = QStringLiteral("s");
+        series.x = {-1.0e9, 1.0e-5, 1.0e9};
+        series.y = {-1.0e9, 1.0e-5, 1.0e9};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        QCOMPARE(widget.formatXReadout(1.0e-5).toDouble(), 1.0e-5);
+        QCOMPARE(widget.formatYReadout(1.0e-5).toDouble(), 1.0e-5);
+        QCOMPARE(widget.formatXDifference(1.0e-5).toDouble(), 0.0);
+
+        AnalysisDataset histogram;
+        histogram.mode = AnalysisMode::Histogram;
+        histogram.xUnit = GraphicsLengthUnit::Millimeter;
+        histogram.hasXRange = true;
+        histogram.minX = 2.0e6;
+        histogram.maxX = 2.0e6 + 1.0e-5;
+        AnalysisSeries bins;
+        bins.name = QStringLiteral("s");
+        bins.hasExactBins = true;
+        for (int index = 0; index < 100; ++index)
+        {
+            bins.x.push_back(2.0e6 + (index + 0.5) * 1.0e-7);
+            bins.y.push_back(1.0);
+        }
+        for (int index = 0; index <= 100; ++index) bins.binEdges.push_back(2.0e6 + index * 1.0e-7);
+        histogram.series.push_back(bins);
+        widget.setAnalysisDataset(histogram);
+        widget.updateHistogramBinPopupControls();
+        const QString summary = widget.m_histogramBinSummaryLabel->text();
+        QVERIFY2(summary.contains(QStringLiteral("Width: 1.0")) && summary.contains(QStringLiteral("e-07 mm")),
+                 qPrintable(summary));
+
+        // A width that is not a power of ten keeps more than its first digit.
+        histogram.minX = 0.0;
+        histogram.maxX = 3.0e-7;
+        histogram.series.front().x = {0.75e-7, 2.25e-7};
+        histogram.series.front().y = {1.0, 1.0};
+        histogram.series.front().binEdges = {0.0, 1.5e-7, 3.0e-7};
+        widget.setAnalysisDataset(histogram);
+        widget.updateHistogramBinPopupControls();
+        QVERIFY2(std::abs(widget.m_histogramBinWidthSpinBox->value() - 1.5e-7) < 1.0e-9,
+                 qPrintable(widget.m_histogramBinWidthSpinBox->text() + QStringLiteral(" | ")
+                            + widget.m_histogramBinSummaryLabel->text()));
     }
 
     void yTicksShareScientificScaleAndFiveGridDivisions()
@@ -2368,6 +2436,53 @@ private slots:
         QVERIFY(widget.m_viewRangeActive);
         QVERIFY(std::abs(widget.axisRange().minX - 500.0) < 1e-6);
         QVERIFY(std::abs(widget.axisRange().maxX - 1500.0) < 1e-6);
+    }
+
+    void lengthUnitChangeRefreshKeepsHistogramZoomAndManualYRange()
+    {
+        // A Range Histogram has the length on its X axis only, and its series name that field.
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::Histogram;
+        data.xUnit = GraphicsLengthUnit::Millimeter;
+        data.xField = {"range", "Range", "mm",
+                       MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 0};
+        data.yField = {"histogram.count", "Count", "",
+                       MeasurementValueDomain::Derived, MeasurementSampleKind::GridSample, 0};
+        data.hasXRange = true;
+        data.minX = 1.0;
+        data.maxX = 3.0;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Range");
+        series.field = data.xField;
+        series.x = {1.5, 2.5};
+        series.y = {4.0, 6.0};
+        series.binEdges = {1.0, 2.0, 3.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        QVERIFY(widget.setViewSettings({0, true, 1.0, 5.0}));
+        widget.setViewRange({1.5, 2.5, 1.0, 5.0, true});
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
+        QVERIFY(widget.viewSettings().manualY);
+        QCOMPARE(widget.m_data.series.front().field.unitSymbol,
+                 std::string(graphicsLengthUnitSymbol(GraphicsLengthUnit::Micrometer)));
+
+        AnalysisDataset refreshed = data;
+        refreshed.xUnit = GraphicsLengthUnit::Micrometer;
+        refreshed.xField.unitSymbol = graphicsLengthUnitSymbol(GraphicsLengthUnit::Micrometer);
+        refreshed.minX *= 1000.0;
+        refreshed.maxX *= 1000.0;
+        refreshed.series.front().field = refreshed.xField;
+        for (double& value : refreshed.series.front().x) value *= 1000.0;
+        for (double& value : refreshed.series.front().binEdges) value *= 1000.0;
+        widget.refreshAnalysisDataset(refreshed);
+        const PlotViewSettings settings = widget.viewSettings();
+        QVERIFY2(settings.manualY, "A Live refresh after a unit change discarded the manual Y range");
+        QCOMPARE(settings.minimum, 1.0);
+        QCOMPARE(settings.maximum, 5.0);
+        QVERIFY(widget.m_viewRangeActive);
+        QVERIFY(std::abs(widget.axisRange().minX - 1500.0) < 1e-6);
+        QVERIFY(std::abs(widget.axisRange().maxX - 2500.0) < 1e-6);
     }
 
     void lengthUnitChangeConvertsZoomAndManualYRange()
