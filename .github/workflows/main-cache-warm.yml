@@ -2,6 +2,11 @@ name: GE main compiler cache warm
 
 on:
   workflow_dispatch: {}
+  # Once a day at 03:07 in Seoul. A run whose main commit already has a cache stops
+  # before the build. GitHub can start scheduled runs late.
+  schedule:
+    - cron: '7 3 * * *'
+      timezone: 'Asia/Seoul'
 
 permissions:
   contents: read

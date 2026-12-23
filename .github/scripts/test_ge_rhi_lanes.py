@@ -3,6 +3,7 @@
 import importlib.util
 import io
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -517,8 +518,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_main_cache_warm_workflow_is_trusted_main_only_and_matches_cache_key(self):
         text = (HERE.parent / "workflows" / "main-cache-warm.yml").read_text(encoding="utf-8")
-        self.assertIn("\non:\n  workflow_dispatch: {}\n", text)
-        self.assertNotRegex(text, r"(?m)^  (?:push|pull_request|pull_request_target|schedule):")
+        triggers = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
+        self.assertEqual(re.findall(r"cron: '([^']+)'", triggers), ["7 3 * * *"])
+        self.assertIn("timezone: 'Asia/Seoul'", triggers)
         self.assertIn("github.repository == 'Minu-Park/GraphicsEngine'", text)
         self.assertIn("github.ref == 'refs/heads/main'", text)
         self.assertIn("toJSON(github.event.repository.private) == 'false'", text)

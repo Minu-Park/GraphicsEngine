@@ -146,8 +146,9 @@ verify their original scope, but only a run with this RHI configuration attests 
 
 Hosted lanes build with `CMAKE_BUILD_PARALLEL_LEVEL=4` (4-way parallelism on the public hosted
 runners). To keep Windows RHI build times bounded without exposing GitHub Actions cache writes to
-pull requests, [GE main compiler cache warm](../../.github/workflows/main-cache-warm.yml) runs only
-by manual `workflow_dispatch` on trusted `main` (no automatic `push` trigger) with `contents: read`,
+pull requests, [GE main compiler cache warm](../../.github/workflows/main-cache-warm.yml) runs once a
+day at about 03:00 Asia/Seoul and by manual `workflow_dispatch`, only on trusted `main` (no `push`
+trigger) with `contents: read`. It skips the build when that commit already has a cache. Otherwise it
 builds the exact trusted `main` commit using hash-pinned `sccache` (`.github/scripts/compiler_cache.py`)
 in the same deterministic `candidate` and `RUNNER_TEMP/ge-rhi` paths, and saves the disk cache to
 Actions cache. It never checks out PR code, never writes commit statuses, and is not validation
