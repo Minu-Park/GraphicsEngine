@@ -387,93 +387,51 @@ std::optional<ScalarFieldSource> packedScalarSource(const DrawPayload& payload, 
     return settings.scalarSource;
 }
 
-std::optional<double> fixedScalarOrigin(const ColorMappingSettings& settings, const ScalarFieldSource source)
-{
-    if (settings.scalarRangeMode != ScalarRangeMode::Fixed) return std::nullopt;
-    return settings.rainbowRanges.at(rainbowRangeKeyFor(source)).minimum;
-}
-
-// Visits the absolute scalar value at each vertex in payload order.
-template<class Visit>
-bool visitScalarValues(const DrawPayload& payload, ScalarFieldSource source,
-                       const std::atomic<bool>* cancelled, Visit&& visit)
-{
-    const auto count = payload.vertices.size();
-    if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
-        const auto& values = *namedScalars(*geometry, source);
-        for (std::size_t i = 0; i < count; ++i) {
-            if ((i & 65535U) == 0 && isStopped(cancelled)) return false;
-            visit(values[i]);
-        }
-        return true;
-    }
-    const auto& organized = std::get<OrganizedSource>(*payload.source);
-    const auto& range = *organized.range;
-    const bool intensity = rangeChannel(organized, source) == ScalarFieldSource::Intensity;
-    const auto valueAt = [&](std::size_t sample) {
-        const bool valid = intensity ? range.intensitySampleIsValid(sample) : range.confidenceSampleIsValid(sample);
-        return !valid ? std::numeric_limits<float>::quiet_NaN()
-            : intensity ? range.intensity[sample] : range.confidence[sample];
-    };
-    if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity)) {
-        for (std::size_t i = 0; i < count; ++i) {
-            if ((i & 65535U) == 0 && isStopped(cancelled)) return false;
-            visit(valueAt((*topology)->validIndices[i]));
-        }
-        return true;
-    }
-    // The renderable samples in row order, as the organized cloud was packed.
-    std::size_t sample = 0;
-    for (std::size_t i = 0; i < count; ++i) {
-        if ((i & 65535U) == 0 && isStopped(cancelled)) return false;
-        while (!range.physicalPointIsRenderable(sample)) ++sample;
-        visit(valueAt(sample++));
-    }
-    return true;
-}
-
 // No value when cancelled. The payload must have values for `source`.
-// Stored values are local to an origin near their range, so a Float32 upload
-// keeps a small range at a large offset accurate. A Fixed range uses its
-// minimum as origin; otherwise the finite minimum does, or their midpoint when
-// the span exceeds the Float32 sentinel envelope.
 std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarFieldSource source,
-                                         const std::optional<double>& fixedOrigin,
                                          const std::atomic<bool>* cancelled)
 {
     ScalarChannel channel;
     channel.source = source;
     channel.values.resize(payload.vertices.size());
-    if (isStopped(cancelled)) return std::nullopt;
-
     double minimum = std::numeric_limits<double>::infinity(), maximum = -minimum;
-    if (!visitScalarValues(payload, source, cancelled, [&](const float value) {
-        if (std::isfinite(value)) {
-            minimum = std::min(minimum, double(value));
-            maximum = std::max(maximum, double(value));
+    const auto fill = [&](auto valueAt) {
+        for (std::size_t i = 0; i < channel.values.size(); ++i) {
+            if ((i & 65535U) == 0 && isStopped(cancelled)) return false;
+            const float value = valueAt(i);
+            if (std::isfinite(value)) {
+                minimum = std::min(minimum, double(value));
+                maximum = std::max(maximum, double(value));
+            }
+            channel.values[i] = std::isnan(value) ? invalidScalar : std::clamp(value, -maximumScalar, maximumScalar);
         }
-    })) return std::nullopt;
-
-    if (fixedOrigin) {
-        channel.origin = *fixedOrigin;
-        channel.fixedOrigin = true;
-    } else if (minimum <= maximum) {
-        // The minimum keeps ordinary auto ranges non-negative; a range wider
-        // than the Float32 sentinel envelope is centered instead.
-        channel.origin = maximum - minimum <= maximumScalar
-            ? minimum : minimum + (maximum - minimum) * 0.5;
-    }
-    if (isStopped(cancelled)) return std::nullopt;
-
-    std::size_t index = 0;
-    if (!visitScalarValues(payload, source, cancelled, [&](const float value) {
-        const auto clampValue = [](const double local) {
-            return static_cast<float>(std::clamp(local, -double(maximumScalar), double(maximumScalar)));
+        return true;
+    };
+    bool complete = false;
+    if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
+        const auto& values = *namedScalars(*geometry, source);
+        complete = fill([&](std::size_t vertex) { return values[vertex]; });
+    } else {
+        const auto& organized = std::get<OrganizedSource>(*payload.source);
+        const auto& range = *organized.range;
+        const bool intensity = rangeChannel(organized, source) == ScalarFieldSource::Intensity;
+        const auto valueAt = [&](std::size_t sample) {
+            const bool valid = intensity ? range.intensitySampleIsValid(sample) : range.confidenceSampleIsValid(sample);
+            return !valid ? std::numeric_limits<float>::quiet_NaN()
+                : intensity ? range.intensity[sample] : range.confidence[sample];
         };
-        if (std::isnan(value)) channel.values[index] = invalidScalar;
-        else channel.values[index] = clampValue(double(value) - channel.origin);
-        ++index;
-    })) return std::nullopt;
+        if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity)) {
+            complete = fill([&](std::size_t vertex) { return valueAt((*topology)->validIndices[vertex]); });
+        } else {
+            // The renderable samples in row order, as the organized cloud was packed.
+            std::size_t sample = 0;
+            complete = fill([&](std::size_t) {
+                while (!range.physicalPointIsRenderable(sample)) ++sample;
+                return valueAt(sample++);
+            });
+        }
+    }
+    if (!complete) return std::nullopt;
     if (minimum <= maximum) {
         channel.hasRange = true;
         channel.minimum = minimum;
@@ -653,17 +611,8 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
 bool selectScalars(DrawPayload& payload, const ColorMappingSettings& settings, const std::atomic<bool>* cancelled)
 {
     const auto wanted = packedScalarSource(payload, settings);
-    if (!wanted) return true;
-    const auto fixedOrigin = fixedScalarOrigin(settings, settings.scalarSource);
-    if (payload.scalars && payload.scalars->source == *wanted) {
-        if ((fixedOrigin && (!payload.scalars->fixedOrigin || payload.scalars->origin != *fixedOrigin))
-            || (!fixedOrigin && payload.scalars->fixedOrigin)) {
-            // The captured origin no longer matches the configured range.
-        } else {
-            return true;
-        }
-    }
-    payload.scalars = packScalars(payload, *wanted, fixedOrigin, cancelled);
+    if (!wanted || (payload.scalars && payload.scalars->source == *wanted)) return true;
+    payload.scalars = packScalars(payload, *wanted, cancelled);
     return payload.scalars.has_value();
 }
 
@@ -755,21 +704,13 @@ void DrawCore::applyColorSettings(Scene& scene)
 {
     const auto& settings = colorSettings(scene);
     const auto wanted = packedScalarSource(*scene.payload, settings);
-    const auto fixedOrigin = wanted ? fixedScalarOrigin(settings, settings.scalarSource) : std::nullopt;
-    bool repack = wanted && (!scene.scalars || scene.scalars->source != *wanted);
-    if (wanted && !repack) {
-        if (fixedOrigin)
-            repack = !scene.scalars->fixedOrigin || scene.scalars->origin != *fixedOrigin;
-        else
-            repack = scene.scalars->fixedOrigin;
-    }
-    if (repack) {
+    if (wanted && (!scene.scalars || scene.scalars->source != *wanted)) {
         // Only after a change of the settings; a worker packs the scalars of new frames.
         scene.scalars.reset();
         scene.scalarValues.reset();
         scene.uploadedBytes = std::min(scene.uploadedBytes, scene.geometryBytes());
         try {
-            scene.scalars = packScalars(*scene.payload, *wanted, fixedOrigin, nullptr);
+            scene.scalars = packScalars(*scene.payload, *wanted, nullptr);
         } catch (const std::bad_alloc&) {
             // The geometry stays visible in the color of unavailable data.
         }
@@ -976,8 +917,8 @@ void DrawCore::uploadNextPiece(Scene& scene, QRhiResourceUpdateBatch& updates, c
 
 namespace
 {
-// Color part of the uniforms. Limits are absolute; stored values are relative to valueOrigin.
-void setColor(Uniforms& uniforms, ResolvedColorSource source, double minimum, double maximum, double valueOrigin,
+// Color part of the uniforms. The limits are absolute. Scalars are stored as they are; heights relative to originZ.
+void setColor(Uniforms& uniforms, ResolvedColorSource source, double minimum, double maximum, double originZ,
               bool heightIsScalar)
 {
     std::copy(kInvalidDataColor.begin(), kInvalidDataColor.end(), uniforms.solidColor);
@@ -990,7 +931,7 @@ void setColor(Uniforms& uniforms, ResolvedColorSource source, double minimum, do
     uniforms.style[0] = float(height ? ShaderColor::Height : ShaderColor::Scalar);
     // The rule of the 2D view: an empty or reversed range is one unit wide.
     const double extent = maximum > minimum ? maximum - minimum : 1.0;
-    const double low = minimum - valueOrigin;
+    const double low = height ? minimum - originZ : minimum;
     // Scale by a power of two, which is exact, so that neither the values nor
     // the inverse leave Float32 for a range of any size.
     const double largest = std::max({std::abs(low), std::abs(low + extent), (std::numeric_limits<double>::min)()});
@@ -1000,10 +941,9 @@ void setColor(Uniforms& uniforms, ResolvedColorSource source, double minimum, do
     const double inverseExtent = 1.0 / (extent * scale);
     uniforms.range[0] = float(scale);
     uniforms.range[1] = high;
-    // The residual keeps range offsets beyond Float32 precision: the shader
-    // applies the exact power-of-two product of the stored value, subtracts
-    // the Float32 high part, normalizes, then subtracts this normalized
-    // residual instead of losing it against the large scaled offset.
+    // Float32 cannot hold the minimum of a narrow range far from zero. The shader
+    // subtracts the rounded minimum first, which is exact for a value near it, and
+    // then this rest, already divided by the extent.
     uniforms.rangeLow[0] = static_cast<float>((scaledLow - double(high)) * inverseExtent);
     uniforms.range[2] = float(std::min(inverseExtent, double((std::numeric_limits<float>::max)())));
 }
@@ -1115,11 +1055,8 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
         uniforms.point[1] = float(pointSize.height()) / size.height();
     }
     const auto color = resolveColor(scene);
-    const bool scalarImage = isScalarImage(*payload);
-    const bool scalarChannel = color.source == ResolvedColorSource::Scalar && !scalarImage;
-    const double valueOrigin = scalarChannel && scene.scalars ? scene.scalars->origin : origin[2];
-    setColor(uniforms, color.source, color.minimum, color.maximum, valueOrigin,
-             color.source == ResolvedColorSource::Scalar && scalarImage);
+    setColor(uniforms, color.source, color.minimum, color.maximum, origin[2],
+             color.source == ResolvedColorSource::Scalar && isScalarImage(*payload));
     auto light = ShaderLight::None;
     if (!indexed) light = m_cloudOptions.lighting ? ShaderLight::Point : ShaderLight::None;
     else if (m_surfaceOptions.shadingMode == SurfaceShadingMode::Gouraud) light = ShaderLight::PerVertex;

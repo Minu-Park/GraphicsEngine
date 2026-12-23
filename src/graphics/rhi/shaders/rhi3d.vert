@@ -11,7 +11,7 @@ layout(std140, binding = 0) uniform SceneUniforms {
     vec4 point; // xy = sprite half extents in NDC, 0 without sprites; z = point size; w = 1 if NDC y is up, else -1
     vec4 style; // x = color source, y = lighting, z = opacity
     vec4 range; // x = scale, y = scaled minimum, z = 1 / scaled extent, w = larger scalars are invalid
-    vec4 rangeLow; // normalized residual of the scaled minimum beyond Float32
+    vec4 rangeLow; // x = rest of the scaled minimum that y cannot hold, divided by the scaled extent
     vec4 solidColor;
 } ubuf;
 

@@ -2045,8 +2045,7 @@ private slots:
             built = buildDerivedGeometry(request, &stop, context);
             QVERIFY(built.drawPayload && built.drawPayload->payload && built.drawPayload->payload->scalars);
             const auto& scalars = *built.drawPayload->payload->scalars;
-            QCOMPARE(scalars.origin, 4.0);
-            QCOMPARE(scalars.values, (std::vector<float>{0, 1, 2, 3}));
+            QCOMPARE(scalars.values, (std::vector<float>{4, 5, 6, 7}));
             QVERIFY(scalars.hasRange && scalars.minimum == 4.0 && scalars.maximum == 7.0);
         }
     }

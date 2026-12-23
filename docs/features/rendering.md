@@ -80,10 +80,8 @@ infinite scalar takes the end color of the ramp.
 A color, opacity, edge or shading change redraws without packing or uploading positions. Scalars other
 than height are a separate buffer of one Float32 per vertex, and only the selected field is packed. The
 derived-geometry worker packs it with the geometry of a new frame. Selecting another field packs and
-uploads that field on the GUI thread for the geometry already shown. Scalar values are stored relative
-to a range origin, and the vertex shader applies the normalized residual of the scaled range minimum,
-so a narrow Fixed or pinned FirstFrame range at a large offset keeps its colors rather than collapsing
-to one Float32 bin.
+uploads that field on the GUI thread for the geometry already shown. The range minimum reaches the shader in two
+parts, so a narrow range far from zero, such as 1000.00001 to 1001.00001, keeps its colors.
 
 Direct clouds and meshes may contain non-finite positions. Their valid points are drawn, and triangles
 that touch an invalid vertex are left out.
