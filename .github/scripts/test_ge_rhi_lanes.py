@@ -382,21 +382,39 @@ class WindowsLaneRuntimeAndTreeTests(unittest.TestCase):
 
 
 class LinuxLaneTests(unittest.TestCase):
-    def test_package_rules_keep_vtk_codecs_without_vtk_qt(self):
+    def test_package_rules_allow_no_second_qt_sdk(self):
         for package in ("libvtk9-dev", "libvtk9.5", "mesa-vulkan-drivers", "vulkan-tools"):
             self.assertIn(package, linux.APT_PACKAGES)
-        for package in linux.FORBIDDEN_VTK_QT_PACKAGES:
+        for package in linux.FORBIDDEN_QT_SDK_PACKAGES:
             self.assertNotIn(package, linux.APT_PACKAGES)
-        linux.check_no_vtk_qt_packages(lambda name: "")
-        with self.assertRaisesRegex(ValueError, "libvtk9-qt-dev"):
-            linux.check_no_vtk_qt_packages(
-                lambda name: "install ok installed" if name == "libvtk9-qt-dev" else "")
-        with self.assertRaisesRegex(ValueError, "libvtk9.5-qt"):
-            linux.check_no_vtk_qt_packages(
-                lambda name: "install ok installed" if name == "libvtk9.5-qt" else "")
+            with self.assertRaisesRegex(ValueError, package):
+                linux.check_no_second_qt_sdk(
+                    lambda name: "install ok installed" if name == package else "")
+        # libvtk9-dev always brings libvtk9.5-qt; a removed package is not installed.
+        linux.check_no_second_qt_sdk(
+            lambda name: "install ok installed" if name == "libvtk9.5-qt" else "")
+        linux.check_no_second_qt_sdk(lambda name: "deinstall ok config-files")
         self.assertEqual(len(linux.QT_ARCHIVES), 3)
         for _, _, digest in linux.QT_ARCHIVES:
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_programs_load_only_the_pinned_qt(self):
+        kit = Path("/work/qt/lib")
+        core = "\tlibQt6Core.so.6 => /work/qt/lib/libQt6Core.so.6 (0x00007f0000000000)\n"
+        libc = ("\tlinux-vdso.so.1 (0x00007ffd00000000)\n"
+                "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f0000000000)\n"
+                "\t/lib64/ld-linux-x86-64.so.2 (0x00007f0000000000)\n")
+        self.assertEqual(linux.verify_loaded_qt("probe", core + libc, kit), 1)
+        self.assertEqual(linux.verify_loaded_qt("tool", libc, kit), 0)
+        for bad in (
+            "\tlibQt6Gui.so.6 => /lib/x86_64-linux-gnu/libQt6Gui.so.6 (0x00007f0000000000)\n",
+            "\tlibvtkGUISupportQt-9.5.so.1 => /lib/x86_64-linux-gnu/libvtkGUISupportQt-9.5.so.1 (0x0)\n",
+        ):
+            with self.assertRaisesRegex(ValueError, "outside the pinned kit"):
+                linux.verify_loaded_qt("probe", core + bad + libc, kit)
+        for bad in ("", core + "\tlibQt6Gui.so.6 => not found\n"):
+            with self.assertRaisesRegex(ValueError, "cannot resolve"):
+                linux.verify_loaded_qt("probe", bad, kit)
 
 
 class WorkflowTests(unittest.TestCase):
