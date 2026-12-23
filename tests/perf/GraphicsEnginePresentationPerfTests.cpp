@@ -1,11 +1,14 @@
 /** @file GraphicsEnginePresentationPerfTests.cpp
- * @brief Private native/offscreen presentation comparison; never a product render policy.
+ * @brief Private RHI presentation comparison; never a product render policy.
  */
 #include "engine/GraphicsViewer.h"
 #include "PerfPresentation.h"
+#include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
-#include "graphics/vtk/VtkViewWidget.h"
+#include "graphics/rhi/RhiDrawCore.h"
+#include "graphics/rhi/RhiViewerWidget.h"
+
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QElapsedTimer>
@@ -13,26 +16,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QOpenGLContext>
-#include <QOpenGLFunctions>
-#include <QOpenGLShaderProgram>
-#include <QOpenGLWidget>
+#include <QMetaObject>
+#include <QPointer>
 #include <QSysInfo>
 #include <QThread>
-#include <QVTKOpenGLNativeWidget.h>
-#include <vtkCallbackCommand.h>
-#include <vtkDataArray.h>
-#include <vtkAOSDataArrayTemplate.h>
-#include <vtkCellArray.h>
-#include <vtkCommand.h>
-#include <vtkGenericOpenGLRenderWindow.h>
-#include <vtkOpenGLRenderWindow.h>
-#include <vtkOutputWindow.h>
-#include <vtkPolyData.h>
-#include <vtkPoints.h>
-#include <vtkPointData.h>
-#include <vtkNew.h>
-#include <vtkVersion.h>
+#include <QWindow>
 #include <omp.h>
 #include <algorithm>
 #include <array>
@@ -42,18 +30,18 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 namespace
 {
-bool vtkRenderError = false;
 /** @brief Waits only for an explicit bounded completion predicate. */
-bool waitFor(const std::function<bool()>& done)
+bool waitFor(const std::function<bool()>& done, int timeoutMs = 60000)
 {
     QElapsedTimer deadline;
     deadline.start();
-    while (!done() && deadline.elapsed() < 60000)
+    while (!done() && deadline.elapsed() < timeoutMs)
     {
         QApplication::processEvents(QEventLoop::AllEvents, 5);
         QThread::msleep(1);
@@ -61,71 +49,36 @@ bool waitFor(const std::function<bool()>& done)
     return done();
 }
 
-/** @brief Captures real VTK CPU render and immediate same-context GPU completion. */
-struct RenderProbe
+bool nativeQpa()
 {
-    QElapsedTimer epoch;
-    QVTKOpenGLNativeWidget* widget;
-    vtkRenderWindow* window;
-    vtkNew<vtkCallbackCommand> start;
-    vtkNew<vtkCallbackCommand> end;
-    unsigned long startTag = 0, endTag = 0;
-    QMetaObject::Connection swapped;
-    bool native;
-    bool armed = false, contextFailure = false;
-    qint64 renderStart = 0, renderNs = 0, finishNs = 0, renderFinished = 0, swapNs = -1;
-    int renders = 0;
+    const auto platform = QGuiApplication::platformName();
+    return platform != QStringLiteral("offscreen") && platform != QStringLiteral("minimal");
+}
 
-    RenderProbe(QVTKOpenGLNativeWidget* child, const bool nativeMode)
-        : widget(child), window(child->renderWindow()), native(nativeMode)
+std::uint64_t fnv1a(const void* data, const std::size_t size, std::uint64_t hash = 1469598103934665603ULL)
+{
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    for (std::size_t index = 0; index < size; ++index) { hash ^= bytes[index]; hash *= 1099511628211ULL; }
+    return hash;
+}
+
+std::uint64_t hashDrawPayload(const ge::rhi::DrawPayload& payload)
+{
+    std::uint64_t hash = fnv1a(nullptr, 0);
+    const std::uint64_t vertices = payload.vertices.size();
+    const std::uint64_t indices = payload.indices.size();
+    hash = fnv1a(&vertices, sizeof(vertices), hash);
+    hash = fnv1a(&indices, sizeof(indices), hash);
+    for (const auto& vertex : payload.vertices)
     {
-        start->SetClientData(this);
-        start->SetCallback([](vtkObject*, unsigned long, void* data, void*)
-        {
-            auto& probe = *static_cast<RenderProbe*>(data);
-            if (probe.armed) probe.renderStart = probe.epoch.nsecsElapsed();
-        });
-        end->SetClientData(this);
-        end->SetCallback([](vtkObject*, unsigned long, void* data, void*)
-        {
-            auto& probe = *static_cast<RenderProbe*>(data);
-            if (!probe.armed) return;
-            probe.renderNs += probe.epoch.nsecsElapsed() - probe.renderStart;
-            ++probe.renders;
-            if (probe.native)
-            {
-                auto* context = QOpenGLContext::currentContext();
-                if (!context || context != probe.widget->context())
-                { probe.contextFailure = true; return; }
-                const auto begin = probe.epoch.nsecsElapsed();
-                context->functions()->glFinish();
-                probe.finishNs += probe.epoch.nsecsElapsed() - begin;
-            }
-            probe.renderFinished = probe.epoch.nsecsElapsed();
-        });
-        startTag = window->AddObserver(vtkCommand::StartEvent, start);
-        endTag = window->AddObserver(vtkCommand::EndEvent, end);
-        swapped = QObject::connect(widget, &QOpenGLWidget::frameSwapped, widget, [this]
-        {
-            if (armed && renders > 0 && swapNs < 0) swapNs = epoch.nsecsElapsed();
-        });
+        hash = fnv1a(vertex.position, sizeof(vertex.position), hash);
+        hash = fnv1a(vertex.normal, sizeof(vertex.normal), hash);
+        hash = fnv1a(vertex.color, sizeof(vertex.color), hash);
     }
-    ~RenderProbe()
-    {
-        QObject::disconnect(swapped);
-        window->RemoveObserver(startTag);
-        window->RemoveObserver(endTag);
-    }
-    void reset()
-    {
-        renderNs = finishNs = renderFinished = 0;
-        swapNs = -1;
-        renders = 0;
-        contextFailure = false;
-        epoch.start();
-        armed = true;
-    }
-};
+    if (!payload.indices.empty())
+        hash = fnv1a(payload.indices.data(), payload.indices.size() * sizeof(std::uint32_t), hash);
+    return hash;
+}
 
 /** @brief Deterministic 5-percent-invalid range fixture with calibrated XY. */
 RangeFrame rangeFixture(const int width, const int height, const int revision, const bool topology)
@@ -164,48 +117,9 @@ QJsonObject summary(std::vector<double> samples)
         {"p50Ms", percentile(.5)}, {"p95Ms", percentile(.95)}, {"p99Ms", percentile(.99)}};
 }
 
-/** @brief Hashes exact geometry once outside timing, independently of cell index width. */
-QString outputHash(vtkPolyData* data)
-{
-    std::uint64_t hash = 1469598103934665603ULL;
-    const auto add = [&hash](const void* memory, const std::size_t size)
-    {
-        const auto* bytes = static_cast<const unsigned char*>(memory);
-        for (std::size_t i = 0; i < size; ++i) { hash ^= bytes[i]; hash *= 1099511628211ULL; }
-    };
-    if (!data || !data->GetPoints()) return {};
-    const vtkIdType points = data->GetNumberOfPoints(), cells = data->GetNumberOfCells();
-    add(&points, sizeof(points)); add(&cells, sizeof(cells));
-    for (auto* array : {data->GetPoints()->GetData(), data->GetPointData()->GetScalars()})
-        if (array) add(array->GetVoidPointer(0), std::size_t(array->GetNumberOfValues()) * array->GetDataTypeSize());
-    for (auto* cellArray : {data->GetVerts(), data->GetLines(), data->GetPolys(), data->GetStrips()})
-    {
-        const vtkTypeInt64 count = cellArray ? cellArray->GetNumberOfCells() : 0;
-        add(&count, sizeof(count));
-        if (count == 0) continue;
-        for (auto* array : {cellArray->GetOffsetsArray(), cellArray->GetConnectivityArray()})
-        {
-            const vtkTypeInt64 values = array->GetNumberOfValues();
-            add(&values, sizeof(values));
-            const auto hashValues = [&](auto* typed) {
-                const auto* buffer = typed->GetPointer(0);
-                for (vtkTypeInt64 i = 0; i < values; ++i) {
-                    const vtkTypeInt64 value = buffer[i];
-                    add(&value, sizeof(value));
-                }
-            };
-            if (auto* narrow = vtkAOSDataArrayTemplate<vtkTypeInt32>::SafeDownCast(array)) hashValues(narrow);
-            else if (auto* wide = vtkAOSDataArrayTemplate<vtkTypeInt64>::SafeDownCast(array)) hashValues(wide);
-            else return {}; // An unsupported observer is not geometry equivalence evidence.
-        }
-    }
-    return QString::number(hash, 16);
-}
-
 /** @brief Measures the real engine path; caller input preparation is outside the timed region. */
 bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, const int width,
-              const int height, const int warmup, const int iterations, const int runs,
-              const bool native, QString& error)
+              const int height, const int warmup, const int iterations, const int runs, QString& error)
 {
     const bool cloudMode = name.contains("pointcloud");
     const bool directCloud = name.contains("direct-pointcloud");
@@ -216,7 +130,31 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     if (name == "W2.range-pointcloud")
     {
         QJsonArray buildRuns, applyRuns;
-        PointCloudRenderPath path;
+        const auto sharedA = std::make_shared<const RangeFrame>(sourceA);
+        const auto sharedB = std::make_shared<const RangeFrame>(sourceB);
+        std::vector<std::size_t> rowsA, rowsB;
+        {
+            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                builder, sourceA, true, &rowsA);
+            if (!cloud) { error = "Standalone point-cloud fixture build failed"; return false; }
+        }
+        {
+            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                builder, sourceB, true, &rowsB);
+            if (!cloud) { error = "Standalone point-cloud fixture build failed"; return false; }
+        }
+        std::uint64_t hash = 0;
+        {
+            GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, sourceA, true, &rowsA);
+            if (!cloud) { error = "Standalone point-cloud hash fixture failed"; return false; }
+            const auto payload = ge::rhi::makeDrawPayload(cloud.value(),
+                ge::rhi::OrganizedSource{sharedA, rowsA, 1, {}, {}});
+            if (!payload) { error = "Standalone packed point-cloud hash failed"; return false; }
+            hash = hashDrawPayload(*payload);
+        }
         for (int run = 0; run < runs; ++run)
         {
             std::vector<double> builds, applies;
@@ -225,20 +163,24 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
                 QElapsedTimer timer;
                 timer.start();
                 GraphicsFrameBuilder builder(GraphicsFrameContext::local());
-                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, i % 2 ? sourceB : sourceA).value();
+                auto built = RangeFrameGeometryBuilder::buildPointCloud(
+                    builder, i % 2 ? sourceB : sourceA, true, i % 2 ? &rowsB : &rowsA).value();
                 const double buildMs = timer.nsecsElapsed() / 1'000'000.0;
                 timer.restart();
-                path.setPointCloud(std::move(built));
+                auto payload = ge::rhi::makeDrawPayload(built,
+                    ge::rhi::OrganizedSource{i % 2 ? sharedB : sharedA,
+                        i % 2 ? rowsB : rowsA, 1, {}, {}});
                 const double applyMs = timer.nsecsElapsed() / 1'000'000.0;
+                if (!payload) { error = "Packed point-cloud apply failed"; return false; }
                 if (i >= 0) { builds.push_back(buildMs); applies.push_back(applyMs); }
             }
             buildRuns.append(summary(builds)); applyRuns.append(summary(applies));
         }
-        const auto hash = outputHash(path.polyData());
         for (const auto& pair : {std::make_pair(QStringLiteral("build"), buildRuns),
                                  std::make_pair(QStringLiteral("apply"), applyRuns)})
             records.append(QJsonObject{{"workload", name}, {"stage", pair.first}, {"runs", pair.second},
-                {"outputHash", hash}, {"note", "Standalone CPU build/PointCloudRenderPath apply; not additive with the asynchronous engine end-to-end stages."}});
+                {"outputHash", QString::number(hash, 16)},
+                {"note", "Standalone CPU build/ge::rhi::makeDrawPayload apply; not additive with the asynchronous engine end-to-end stages."}});
     }
     PointCloudData cloudA, cloudB;
     std::optional<SurfaceMeshData> meshA, meshB;
@@ -265,44 +207,83 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
         auto published = std::move(builder).publish();
         return published ? std::move(published).value() : GraphicsFrame{};
     };
+
+    std::uint64_t hash = 0;
+    if (directCloud)
+    {
+        const auto payload = ge::rhi::makeDrawPayload(cloudB);
+        if (!payload) { error = "Direct point-cloud payload failed"; return false; }
+        hash = hashDrawPayload(*payload);
+    }
+    else if (directMesh)
+    {
+        const auto payload = ge::rhi::makeDrawPayload(*meshB);
+        if (!payload) { error = "Direct mesh payload failed"; return false; }
+        hash = hashDrawPayload(*payload);
+    }
+    else
+    {
+        auto shared = std::make_shared<const RangeFrame>(sourceB);
+        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*shared);
+        if (!prepared) { error = "Surface fixture preparation failed"; return false; }
+        const auto payload = ge::rhi::makeDrawPayload(*prepared, shared, 1);
+        if (!payload) { error = "Surface payload packing failed"; return false; }
+        hash = hashDrawPayload(*payload);
+    }
+
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setDiagnosticsEnabled(false);
     engine.resize(1280, 800);
+    engine.setAttribute(Qt::WA_ShowWithoutActivating);
     engine.show();
+    if (!waitFor([&] {
+            return engine.windowHandle() && engine.windowHandle()->isExposed();
+        }, 10000))
+    { error = "The Viewer window was not exposed on the native display"; return false; }
     engine.setFrame(frameFor(0));
     engine.setDisplayMode(cloudMode ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
-    auto seeded = std::make_shared<bool>(false);
-    perf::whenActivePresented(engine, [seeded] { *seeded = true; });
-    if (!waitFor([&] { return *seeded; })) { error = "Seed presentation timed out"; return false; }
-    auto* widget = engine.findChild<QVTKOpenGLNativeWidget*>();
-    if (!widget || (native && (!widget->isValid() || !widget->context())))
-    { error = "A real native Qt/VTK OpenGL context is unavailable"; return false; }
-    graphics["glContext"] = widget->context() != nullptr && widget->isValid();
+    auto* widget = engine.findChild<ge::rhi::RhiViewerWidget*>();
+    if (!widget || !waitFor([&] {
+            return widget->isVisible() && widget->window()->windowHandle()
+                && widget->window()->windowHandle()->isExposed()
+                && widget->stagedInspectionRevision() > 0
+                && widget->property("submittedInspectionRevision").toULongLong() > 0;
+        }, 10000))
+    {
+        error = QStringLiteral("The RHI widget did not expose and submit the seed geometry (QPA %1, visible %2, handle %3, exposed %4)")
+            .arg(QGuiApplication::platformName())
+            .arg(widget && widget->isVisible())
+            .arg(widget && widget->window()->windowHandle() != nullptr)
+            .arg(widget && widget->window()->windowHandle()
+                && widget->window()->windowHandle()->isExposed());
+        return false;
+    }
+    graphics["rhiWidget"] = true;
+    graphics["rhiApi"] = static_cast<int>(widget->api());
     graphics["windowWidth"] = widget->width(); graphics["windowHeight"] = widget->height();
     graphics["devicePixelRatio"] = widget->devicePixelRatioF();
-    if (native)
+
+    struct SubmitProbe
     {
-        widget->makeCurrent();
-        auto* functions = widget->context()->functions();
-        graphics["gpu"] = QString::fromLatin1(reinterpret_cast<const char*>(functions->glGetString(GL_RENDERER)));
-        graphics["vendor"] = QString::fromLatin1(reinterpret_cast<const char*>(functions->glGetString(GL_VENDOR)));
-        graphics["driverGlVersion"] = QString::fromLatin1(reinterpret_cast<const char*>(functions->glGetString(GL_VERSION)));
-        // Generic Qt render windows do not implement the standalone SupportsOpenGL probe.
-        QOpenGLShaderProgram probeProgram;
-        const bool supported = !widget->context()->isOpenGLES()
-            && probeProgram.addShaderFromSourceCode(QOpenGLShader::Vertex,
-                "#version 150\nin vec4 vertex; void main() { gl_Position = vertex; }")
-            && probeProgram.addShaderFromSourceCode(QOpenGLShader::Fragment,
-                "#version 150\nout vec4 color; void main() { color = vec4(1); }")
-            && probeProgram.link();
-        graphics["vtkGlSupport"] = supported ? QStringLiteral("Desktop GLSL 1.50 shader/link probe passed") : probeProgram.log();
-        widget->doneCurrent();
-        if (!supported)
-        { error = "The native GL implementation does not support VTK rendering"; return false; }
-    }
-    RenderProbe probe(widget, native);
-    const std::array<QString, 6> stages{"engine.setFrame", "engine.present", "vtk.render.cpu",
-                                       "gpu.finish.wait", "vtk.render.plusFinish", "qt.frameSwap.latency"};
+        QMetaObject::Connection connection;
+        QElapsedTimer epoch;
+        bool armed = false;
+        bool submitted = false;
+        qint64 submittedNs = 0;
+        int failures = 0;
+        QMetaObject::Connection failed;
+    } probe;
+    probe.epoch.start();
+    probe.connection = QObject::connect(widget, &QRhiWidget::frameSubmitted, widget, [&probe] {
+        if (!probe.armed || probe.submitted) return;
+        probe.submitted = true;
+        probe.submittedNs = probe.epoch.nsecsElapsed();
+    });
+    probe.failed = QObject::connect(widget, &QRhiWidget::renderFailed, widget, [&probe] {
+        if (probe.armed) ++probe.failures;
+    });
+    const std::array<QString, 4> stages{"engine.setFrame", "engine.present", "rhi.frameSubmitted",
+                                       "gpu.finish.wait"};
     std::map<QString, QJsonArray> stageRuns;
     for (int run = 0; run < runs; ++run)
     {
@@ -311,40 +292,40 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
         {
             auto frame = frameFor(i + warmup + run * iterations);
             auto completion = std::make_shared<std::pair<bool, qint64>>(false, 0);
-            probe.reset();
+            probe.epoch.restart();
+            probe.armed = true;
+            probe.submitted = false;
+            probe.submittedNs = 0;
+            probe.failures = 0;
             engine.setFrame(std::move(frame));
             const auto applied = probe.epoch.nsecsElapsed();
             const QElapsedTimer epoch = probe.epoch;
             perf::whenActivePresented(engine, [completion, epoch]
             { completion->second = epoch.nsecsElapsed(); completion->first = true; });
-            if (!waitFor([&] { return completion->first; })) { error = "Measured presentation timed out"; return false; }
-            if (native && !waitFor([&] { return probe.swapNs >= 0; }))
-            { error = "Native frameSwapped completion timed out"; return false; }
+            if (!waitFor([&] { return completion->first; }))
+            { error = "Measured presentation timed out"; return false; }
+            if (!waitFor([&] { return probe.submitted; }))
+            { error = "Native RHI frame submission timed out"; return false; }
             probe.armed = false;
-            if (probe.contextFailure || (native && probe.renders == 0))
-            { error = "VTK render did not complete in the expected GL context"; return false; }
-            if (native && vtkRenderError) { error = "VTK reported a rendering error"; return false; }
+            if (probe.failures != 0)
+            { error = "The RHI widget reported a render failure"; return false; }
             if (i < 0) continue;
             constexpr double ms = 1.0 / 1'000'000.0;
             samples[stages[0]].push_back(applied * ms);
-            samples[stages[1]].push_back(std::max(completion->second, probe.renderFinished) * ms);
-            if (probe.renders > 0) samples[stages[2]].push_back(probe.renderNs * ms);
-            if (native) samples[stages[4]].push_back((probe.renderNs + probe.finishNs) * ms);
-            if (native)
-            {
-                samples[stages[3]].push_back(probe.finishNs * ms);
-                samples[stages[5]].push_back(probe.swapNs * ms);
-            }
+            samples[stages[1]].push_back(std::max(completion->second, probe.submittedNs) * ms);
+            samples[stages[2]].push_back(probe.submittedNs * ms);
         }
         for (const auto& stage : stages) stageRuns[stage].append(summary(samples[stage]));
     }
-    const auto* view = engine.findChild<VtkViewWidget*>();
-    const auto hash = outputHash(view ? view->currentPolyData() : nullptr);
-    if (hash.isEmpty()) { error = "Presentation produced no geometry"; return false; }
+    QObject::disconnect(probe.connection);
+    QObject::disconnect(probe.failed);
+    const QString hashText = QStringLiteral("%1").arg(hash, 16, 16, QLatin1Char('0'));
     for (const auto& stage : stages)
         records.append(QJsonObject{{"workload", name}, {"stage", stage}, {"runs", stageRuns[stage]},
-            {"outputHash", hash},
-            {"note", "setFrame is GUI apply; present includes derived work and VTK return. Native adds immediate same-context glFinish. GPU wait is not a GPU timestamp. Qt swap is not physical display completion; caller fixture copies are excluded."}});
+            {"outputHash", hashText},
+            {"note", "setFrame is GUI apply; present includes derived work, RHI widget submission and target completion. "
+                "RHI does not expose GPU completion or Qt swap latency; gpu.finish.wait stays unavailable. "
+                "The output hash covers the deterministic packed fixture payload."}});
     std::fprintf(stderr, "[presentation-perf] completed %s\n", qPrintable(name));
     return true;
 }
@@ -352,18 +333,9 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
 
 int main(int argc, char** argv)
 {
-    const bool native = std::any_of(argv + 1, argv + argc, [](const char* argument)
-    { return QByteArray(argument) == "--native"; });
-    if (!native) qputenv("QT_QPA_PLATFORM", "offscreen");
-    else QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
-    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
-    vtkNew<vtkCallbackCommand> renderErrors;
-    renderErrors->SetCallback([](vtkObject*, unsigned long, void*, void*) { vtkRenderError = true; });
-    const auto errorTag = vtkOutputWindow::GetInstance()->AddObserver(vtkCommand::ErrorEvent, renderErrors);
     QCommandLineParser parser;
     parser.addHelpOption();
-    parser.addOption({"native", "Require real Qt/VTK GL presentation (default: offscreen CPU)."});
     parser.addOption({"out", "JSON report path.", "path", "presentation-perf.json"});
     parser.addOption({"iterations", "Measured samples per run.", "n", "30"});
     parser.addOption({"runs", "Runs per stage.", "n", "3"});
@@ -374,8 +346,8 @@ int main(int argc, char** argv)
     parser.process(application);
     QJsonObject graphics;
     QJsonArray records, errors;
-    if (native && (QGuiApplication::platformName() == "offscreen" || QGuiApplication::platformName() == "minimal"))
-        errors.append("--native requires a native QPA platform");
+    if (!nativeQpa())
+        errors.append("RHI presentation needs a native QPA platform (not offscreen/minimal)");
     const int width = parser.value("width").toInt(), height = parser.value("height").toInt();
     const int iterations = parser.value("iterations").toInt(), runs = parser.value("runs").toInt();
     const int warmup = parser.value("warmup").toInt();
@@ -388,19 +360,19 @@ int main(int argc, char** argv)
         if (!errors.empty()) break;
         if (!filter.isEmpty() && !name.contains(filter)) continue;
         QString error;
-        if (!workload(records, graphics, name, width, height, warmup, iterations, runs, native, error)) errors.append(error);
+        if (!workload(records, graphics, name, width, height, warmup, iterations, runs, error))
+            errors.append(error);
     }
     if (records.isEmpty() && errors.isEmpty()) errors.append("No workload selected");
     const QJsonObject meta{{"gitDescribe", GRAPHICSENGINE_PERF_GIT_DESCRIBE}, {"qt", qVersion()},
         {"buildType", GRAPHICSENGINE_PERF_BUILD_TYPE},
-        {"vtk", vtkVersion::GetVTKVersion()}, {"os", QSysInfo::prettyProductName()},
+        {"os", QSysInfo::prettyProductName()},
         {"qpaPlatform", QGuiApplication::platformName()}, {"openmpThreads", omp_get_max_threads()},
         {"width", width}, {"height", height}, {"debug", false}, {"graphics", graphics},
-        {"completionKind", native ? "native-gl-finish-and-qt-swap" : "offscreen-noGPU"}};
+        {"completionKind", "native-rhi-frame-submitted"}};
     QFile file(parser.value("out"));
     if (!file.open(QIODevice::WriteOnly)) return 2;
     file.write(QJsonDocument(QJsonObject{{"schema", 1}, {"meta", meta}, {"stages", records}, {"errors", errors}}).toJson());
-    vtkOutputWindow::GetInstance()->RemoveObserver(errorTag);
     if (!errors.empty()) std::fprintf(stderr, "%s\n", qPrintable(errors.first().toString()));
     return errors.empty() ? 0 : 3;
 }

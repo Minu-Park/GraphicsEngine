@@ -1,3 +1,4 @@
+GeNativeViewerValueProbe
 GraphicsEngineAnalysisComparisonTests
 GraphicsEngineAnalysisIdentityTests
 GraphicsEngineAnalysisPanelManagerTests
@@ -46,7 +47,6 @@ GraphicsEngineSettingsPanelTests
 GraphicsEngineSharedBrokerTests
 GraphicsEngineSnapshotAnalysisTests
 GraphicsEngineSourceTabsTests
-GraphicsEngineSurfaceRenderPathTests
-GraphicsEngineVtkViewWidgetTests
 GraphicsFrameSliceTests
+GraphicsRhiDrawCoreTests
 IpcChannelTests

@@ -1,10 +1,11 @@
+#include "WorkbenchRhiChecks.h"
 #include "WorkbenchFixtures.h"
 #include "data/GraphicsRangeGeometry.h"
+#include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "graphics/rhi/RhiDrawCore.h"
 
 #include <QApplication>
-#include <QCommandLineParser>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
@@ -24,6 +25,7 @@
 #include <type_traits>
 #include <utility>
 
+namespace ge::workbench::tests {
 namespace {
 using ge::rhi::DrawPayload;
 
@@ -198,7 +200,7 @@ std::optional<DrawPayload> pointPickFrame(std::uint64_t revision)
 }
 
 
-int verifyPointSizeUploadReuse(QApplication& app)
+int verifyPointSizeUploadReuseImpl(QApplication& app)
 {
     auto input = pointPickFrame(1);
     if (!input) return 8;
@@ -311,7 +313,7 @@ std::optional<ge::rhi::InspectionSample> inspectClick(View& view, QPointF positi
     return view.lastPick();
 }
 
-int verifyRangePick(QApplication& app, bool surface, bool pixelGrid = false)
+int verifyRangePickImpl(QApplication& app, bool surface, bool pixelGrid = false)
 {
     auto a = surface ? surfacePickFrame(1,pixelGrid) : pointPickFrame(1);
     auto b = surface ? surfacePickFrame(2,pixelGrid) : pointPickFrame(2);
@@ -432,7 +434,7 @@ std::optional<DrawPayload> scalarPickFrame(Code first, GraphicsImagePixelFormat 
     return ge::rhi::makeScalarImagePayload(std::move(image), revision);
 }
 
-int verifyScalarImagePick(QApplication& app, bool signedCodes)
+int verifyScalarImagePickImpl(QApplication& app, bool signedCodes)
 {
     constexpr auto max = std::uint32_t{4294967295U};
     constexpr auto min = std::int32_t{-2147483647};
@@ -515,55 +517,16 @@ int nonBackgroundSamples(const QImage& image)
     return different;
 }
 
-} // namespace
-
-int main(int argc,char** argv)
+int verifyRhiNativeImpl(QApplication& app)
 {
-    QApplication app(argc,argv);
-    QCoreApplication::setApplicationName(QStringLiteral("GE RHI Workbench"));
-    QCommandLineParser args;
-    args.setApplicationDescription(QStringLiteral("Opt-in native GraphicsEngine RHI proof"));
-    args.addHelpOption();
-    const QCommandLineOption checkOption(QStringLiteral("verify-native"),
-        QStringLiteral("Verify native API, three framebuffer images, depth and camera-only redraw, then exit."));
-    const QCommandLineOption pickOption(QStringLiteral("verify-point-pick"),
-        QStringLiteral("Verify native point inspection reads the last submitted frame."));
-    const QCommandLineOption pointSizeOption(QStringLiteral("verify-point-size-uploads"),
-        QStringLiteral("Verify submitted point sizes change pixels without re-uploading geometry."));
-    const QCommandLineOption surfacePickOption(QStringLiteral("verify-surface-pick"),
-        QStringLiteral("Verify native surface inspection reads the last submitted frame."));
-    const QCommandLineOption pixelGridPickOption(QStringLiteral("verify-pixelgrid-pick"),
-        QStringLiteral("Verify PixelGrid keeps pixel X/Y and original depth at the submitted surface."));
-    const QCommandLineOption scalarPickOption(QStringLiteral("verify-scalar-image-pick"),
-        QStringLiteral("Verify exact raw signed or unsigned Mono32 in the submitted native surface."),
-        QStringLiteral("domain"));
-    args.addOption(checkOption);
-    args.addOption(pickOption);
-    args.addOption(pointSizeOption);
-    args.addOption(surfacePickOption);
-    args.addOption(pixelGridPickOption);
-    args.addOption(scalarPickOption);
-    args.process(app);
-    if (args.isSet(scalarPickOption)) {
-        const auto domain = args.value(scalarPickOption);
-        if (domain == QStringLiteral("signed")) return verifyScalarImagePick(app,true);
-        if (domain == QStringLiteral("unsigned")) return verifyScalarImagePick(app,false);
-        return 7;
-    }
-    if (args.isSet(pointSizeOption)) return verifyPointSizeUploadReuse(app);
-    if (args.isSet(pickOption)) return verifyRangePick(app, false);
-    if (args.isSet(surfacePickOption)) return verifyRangePick(app, true);
-    if (args.isSet(pixelGridPickOption)) return verifyRangePick(app, true, true);
-    const bool check = args.isSet(checkOption);
-
     auto inputs = makeInputs();
     if (!inputs[0] || !inputs[1] || !inputs[2]) {
         std::cerr << "GE frame preparation failed\n";
         return 2;
     }
     QWidget window;
-    window.setWindowTitle(QStringLiteral("GE RHI Workbench — experimental · VTK-free"));
-    if (check) window.setAttribute(Qt::WA_ShowWithoutActivating);
+    window.setWindowTitle(QStringLiteral("GE RHI Workbench: native verification"));
+    window.setAttribute(Qt::WA_ShowWithoutActivating);
     auto* layout = new QVBoxLayout(&window);
     auto* row = new QHBoxLayout();
     layout->addLayout(row);
@@ -598,45 +561,50 @@ int main(int argc,char** argv)
     QImage before;
     std::size_t uploads = 0;
     bool changedCamera = false;
-    if (check) {
-        QTimer::singleShot(12'000,&app,[&] {
-            std::cerr << "No verified native RHI frame before deadline\n";
-            app.exit(3);
-        });
-        QObject::connect(&prove,&QTimer::timeout,&window,[&] {
-            if (!window.windowHandle() || !window.windowHandle()->isExposed()) return;
-            for (std::size_t i=0; i<views.size(); ++i)
-                if (!submitted[i] || views[i]->backend()!=expectedBackend) return;
-            if (!changedCamera) {
-                for (std::size_t i=0; i<views.size(); ++i) {
-                    const auto image = views[i]->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
-                    if (image.width()<16 || image.height()<16) { app.exit(4); return; }
-                    const auto pixels = nonBackgroundSamples(image);
-                    const auto center = image.pixel(image.width()/2,image.height()/2);
-                    const bool depth = i!=2 || qRed(center) > qBlue(center)+30;
-                    std::cout << names[i] << ": " << QRhi::backendName(views[i]->backend())
-                              << " " << image.width() << "x" << image.height()
-                              << ", non-background samples=" << pixels << ", depth=" << depth << '\n';
-                    if (pixels < 50 || !depth) { app.exit(4); return; }
-                    if (i==0) before = image;
-                }
-                changedCamera = true;
-                uploads = views[0]->geometryUploads();
-                submitted[0] = false;
-                rotate->click();
-                return;
+    QTimer::singleShot(12'000,&app,[&] {
+        std::cerr << "No verified native RHI frame before deadline\n";
+        app.exit(3);
+    });
+    QObject::connect(&prove,&QTimer::timeout,&window,[&] {
+        if (!window.windowHandle() || !window.windowHandle()->isExposed()) return;
+        for (std::size_t i=0; i<views.size(); ++i)
+            if (!submitted[i] || views[i]->backend()!=expectedBackend) return;
+        if (!changedCamera) {
+            for (std::size_t i=0; i<views.size(); ++i) {
+                const auto image = views[i]->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
+                if (image.width()<16 || image.height()<16) { app.exit(4); return; }
+                const auto pixels = nonBackgroundSamples(image);
+                const auto center = image.pixel(image.width()/2,image.height()/2);
+                const bool depth = i!=2 || qRed(center) > qBlue(center)+30;
+                std::cout << names[i] << ": " << QRhi::backendName(views[i]->backend())
+                          << " " << image.width() << "x" << image.height()
+                          << ", non-background samples=" << pixels << ", depth=" << depth << '\n';
+                if (pixels < 50 || !depth) { app.exit(4); return; }
+                if (i==0) before = image;
             }
-            const auto after = views[0]->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
-            const bool cameraProof = !after.isNull() && after != before && nonBackgroundSamples(after) >= 50
-                && views[0]->geometryUploads() == uploads;
-            std::cout << "Camera-only redraw reused geometry=" << cameraProof
-                      << ", DPR=" << window.windowHandle()->devicePixelRatio() << '\n';
-            app.exit(cameraProof ? 0 : 5);
-        });
-        prove.start();
-    }
-
+            changedCamera = true;
+            uploads = views[0]->geometryUploads();
+            submitted[0] = false;
+            rotate->click();
+            return;
+        }
+        const auto after = views[0]->grabFramebuffer().convertToFormat(QImage::Format_RGB32);
+        const bool cameraProof = !after.isNull() && after != before && nonBackgroundSamples(after) >= 50
+            && views[0]->geometryUploads() == uploads;
+        std::cout << "Camera-only redraw reused geometry=" << cameraProof
+                  << ", DPR=" << window.windowHandle()->devicePixelRatio() << '\n';
+        app.exit(cameraProof ? 0 : 5);
+    });
+    prove.start();
     window.resize(1000,480);
     window.show();
     return app.exec();
 }
+} // namespace
+
+int verifyRhiNative(QApplication& app) { return verifyRhiNativeImpl(app); }
+int verifyPointSizeUploadReuse(QApplication& app) { return verifyPointSizeUploadReuseImpl(app); }
+int verifyRangePick(QApplication& app, bool surface, bool pixelGrid) { return verifyRangePickImpl(app, surface, pixelGrid); }
+int verifyScalarImagePick(QApplication& app, bool signedCodes) { return verifyScalarImagePickImpl(app, signedCodes); }
+
+} // namespace ge::workbench::tests

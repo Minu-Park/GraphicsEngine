@@ -35,86 +35,79 @@ deadline. Run the ordinary test suite separately to check native shared-allocati
 process behavior with the normal backing store.
 
 
-### Native OpenGL VTK tests (explicit opt-in)
+<a id="native-opengl-vtk-tests-explicit-opt-in"></a>
+### Native RHI display probe and draw-core tests (explicit opt-in)
 
-Three `GraphicsEngineVtkViewWidgetTests` slots genuinely need a native OpenGL
-window and framebuffer: `debugRenderTimingFollowsNativeOptIn`,
-`reflectedRenderKeepsFrontFacesWithBackfaceCulling`, and
-`pointCloudGpuHeightColorMatchesCpuLookupTable`. They are not separate CTest
-registrations; the default offscreen CTest run skips exactly these three and
-runs every other slot unchanged, including
-`vtkRenderIncrementsRenderedSupersededCancelledAndResets`, which is render
-bookkeeping with no framebuffer oracle and stays in the default run.
-`GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetachFrameAttachBack`
-needs the VTK widget, uses the same opt-in gate and is likewise skipped by default; run it by
-invoking that executable directly with the same environment (for example
-`QT_QPA_PLATFORM=cocoa GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1` on macOS). Before
-rendering, both it and the three VTK slots verify the actual
-`QVTKOpenGLNativeWidget` context is desktop OpenGL 3.2 or newer, so under
-`GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1` a non-qualifying driver (for example an
-RDP session offering only GL 3.0) fails promptly with the context diagnostics
-instead of hanging in render/grab waits; every wait in the slot is bounded by
-a finite timeout. For the RHI Viewer, the same sequence is checked by
-`detachedRangeDrawsAfterDetachNewFrameAndAttachBack` in the
-[native product probe](../features/rendering.md#experimental-native-viewer). The
-adjacent `f4TabActionButtonsLogicalMetricsAtEffectiveDpr` slot runs in the
-default suite and additionally accepts `GRAPHICSENGINE_TEST_EXPECT_DPR`
-(fresh process per scale factor) plus `PLAYGROUND_844_EVIDENCE_DIR` to save
-the tab-strip grab under that directory.
+The RHI Viewer is the only 3D renderer. `GeNativeViewerValueProbe` drives the
+actual product Viewer on Metal (macOS), D3D11 (Windows) or Vulkan (Linux). It is
+registered with the `native-display` label only when the build enables
+`GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY=ON` (with tests, the renderer and the
+DEFAULT profile). Run it on a real native desktop:
 
-Run the three slots by invoking the test executable directly with
-`GRAPHICSENGINE_TEST_REQUIRE_NATIVE` set to exactly `1` and the native QPA
-(`windows` on Windows, `cocoa` on macOS), using the same Qt/VTK runtime paths
-as the configure step and a distinct `-o` report file per slot so native
-outputs never collide with each other or with CTest's `Testing/QtTest`
-reports. Substitute the configured build directory (for example `ge-build`
-in an enclosing workspace, `build` standalone), and restore the shell
-variables afterwards (the cleanup lines in each block) so native settings
-cannot leak into later default CTest runs:
-
-```powershell
-# Windows (PowerShell, multi-config build)
-$savedPath = $env:PATH
-$env:GRAPHICSENGINE_TEST_REQUIRE_NATIVE = '1'
-$env:QT_QPA_PLATFORM = 'windows'
-$env:PATH = "<Qt prefix>\bin;<VTK prefix>\bin;$env:PATH"
-.\build\Release\GraphicsEngineVtkViewWidgetTests.exe debugRenderTimingFollowsNativeOptIn -o native-debugRenderTiming.txt,txt
-.\build\Release\GraphicsEngineVtkViewWidgetTests.exe reflectedRenderKeepsFrontFacesWithBackfaceCulling -o native-reflectedRender.txt,txt
-.\build\Release\GraphicsEngineVtkViewWidgetTests.exe pointCloudGpuHeightColorMatchesCpuLookupTable -o native-pointCloudGpuHeight.txt,txt
-Remove-Item Env:GRAPHICSENGINE_TEST_REQUIRE_NATIVE, Env:QT_QPA_PLATFORM
-$env:PATH = $savedPath
+```text
+ctest --test-dir <build> -L native-display --output-on-failure
 ```
 
-```sh
-# macOS (single-config build)
-saved_path="$PATH"
-export GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1
-export QT_QPA_PLATFORM=cocoa
-export PATH="<Qt prefix>/bin:$PATH"   # plus the VTK runtime path if not already resolvable
-./build/GraphicsEngineVtkViewWidgetTests debugRenderTimingFollowsNativeOptIn -o native-debugRenderTiming.txt,txt
-./build/GraphicsEngineVtkViewWidgetTests reflectedRenderKeepsFrontFacesWithBackfaceCulling -o native-reflectedRender.txt,txt
-./build/GraphicsEngineVtkViewWidgetTests pointCloudGpuHeightColorMatchesCpuLookupTable -o native-pointCloudGpuHeight.txt,txt
-export PATH="$saved_path"
-unset GRAPHICSENGINE_TEST_REQUIRE_NATIVE QT_QPA_PLATFORM
+The probe covers startup backend selection, native file open/save capability,
+submitted scalar-image and derived-range reads, live detach/attach, clip-depth
+refits, large range offsets, direct geometry picking and the color/display
+settings. It requires a real exposed window and never treats a skipped or
+unexposed case as a pass: a missing native API, failed exposure or wrong backend
+fails the run. `GRAPHICSENGINE_VIEWER_BACKEND=rhi` and
+`GE_TEST_EXPECT_BACKEND=rhi` select and require the single RHI product backend in
+the lane scripts. On Linux the lane uses Mesa lavapipe (`mesa-vulkan-drivers`)
+under Xvfb; on Windows it uses the pinned Qt 6.12 MSVC kit on explicitly selected
+D3D11 WARP (`QSG_RHI_PREFER_SOFTWARE_RENDERER=1`). Those hosted runs establish
+software-rasterizer API behavior, not hardware qualification.
+
+`GraphicsRhiDrawCoreTests` exercises the same production `RhiDrawCore` without a
+widget or exposed window. It creates an offscreen QRhi device (Metal on macOS,
+D3D11 on Windows, Vulkan on Linux), draws into an RGBA8 texture with a
+DepthStencil buffer at the widget's default sample count, calls `didSubmit()` as
+the host does, and reads pixels back. It is registered in every RHI test build
+regardless of `GRAPHICSENGINE_TEST_NATIVE_VIEWER_DISPLAY`. Its rows cover
+occlusion order, submitted-frame picking for mesh, point-cloud, calibrated Range
+and scalar-image sources, logical point size, opacity, back-face culling, screen
+projection, graphics reset, upload replacement/cancellation, worker packing,
+surface appearance and the unit readout. Set
+`GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1` (or the existing
+`GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1`) to turn a missing device into a failure
+instead of a skip; the Linux and Windows lanes set it. `QT_QPA_PLATFORM=offscreen`
+is only the Qt platform; QRhi still uses the real graphics API. Edges and
+wireframe require `QRhi::NonFillPolygonMode`; `surfaceAppearance` fails instead
+of skipping when that feature is unavailable, and both lanes require its passing
+witness.
+
+The Workbench surface pixel probe exercises the product `RhiViewerWidget` in an
+exposed native window:
+
+```text
+QT_QPA_PLATFORM=cocoa ./build/workbench/workbench/GeWorkbench --verify-pixels surface --quit-after-ms 25000
+xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
+  ./build/workbench/workbench/GeWorkbench --verify-pixels surface --quit-after-ms 25000
 ```
+
+It rejects blank and stale framebuffers, verifies three spread calibrated
+readouts (row/column and X/Y/Z within the readout rounding, and not matching the
+other fixture revision's Z) against the committed RangeFrame, and verifies the
+fixture's exact 3529-point/6788-triangle topology through the CPU range geometry
+builder. `ctest -L native` in the Workbench build runs the merged RHI draw, pick,
+PixelGrid and signed/unsigned Mono32 checks described in the
+[Workbench instructions](../../workbench/README.md).
 
 Failure behavior is deliberate and never a silent pass:
 
-- Opt-in unset or empty: the three slots `SKIP` (including on a native QPA);
-  the rest of the suite is unaffected. This is the default CTest behavior.
-- Opt-in set to anything other than exactly `1`: the three slots `FAIL`.
-- Opt-in `1` with `offscreen`, `minimal`, or any QPA other than `windows` on
-  Windows / `cocoa` on macOS: the slots `FAIL`. Linux is unsupported for
-  requested native runs and `FAIL`s the same way, while the default Linux
-  run keeps skipping these slots.
-- Opt-in `1` but the window is not exposed, or the actual
-  `QVTKOpenGLNativeWidget` context is missing, invalid, cannot be made
-  current, reports empty version/vendor/renderer strings, or is below
-  OpenGL 3.2: the slots `FAIL`.
-- Diagnostics are reported with what is available at the failure point: a
-  wrong-QPA gate failure reports Qt/VTK/QPA, an unexposed-window failure adds
-  that summary, and the actual GL version/vendor/renderer (with the effective
-  widget device-pixel ratio) are included only once an OpenGL context exists.
+- Opt-in unset or empty: `GeNativeViewerValueProbe` is not registered; the rest
+  of the CTest suite is unaffected.
+- Missing RHI device with `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1`:
+  `GraphicsRhiDrawCoreTests` fails instead of skipping.
+- Missing native QPA, failed window exposure, wrong backend or failed pixel
+  readback: the native probe and Workbench surface probe fail.
+- Hosted Linux uses pinned Qt 6.12 with `libvtk9-dev`/`libvtk9.5` (without
+  `-qt` packages) and Mesa lavapipe; hosted Windows uses pinned Qt 6.12 archives
+  and the locked VTK/TIFF codec prefix without its older Qt winning at runtime.
+  The lane scripts verify archive hashes, the required test roster, the exact
+  materialized candidate tree and the selected adapter log.
 
 For widget-scale evidence, run the focused routing/ROI slots in separate
 fresh offscreen processes with `QT_SCALE_FACTOR=1` or `2` set before process
@@ -128,7 +121,6 @@ values as diagnostics.
 The default CTest registration is unchanged; unset
 `GRAPHICSENGINE_TEST_EXPECT_DPR` keeps the original logical coverage only.
 
-
 ## Completion Gate
 
 ### Focused presentation regressions
@@ -136,7 +128,7 @@ The default CTest registration is unchanged; unset
 `GraphicsEngineFrameRoutingTests` covers monitor pacing on/off and pending-timer
 flush, GUI/API settings readback, live diagnostic counters, empty/single/scalar
 mode chrome, eight-producer Ordered overload/shutdown, retained analysis
-snapshots and repeated first-3D/hide/show/clear transitions on the same VTK child.
+snapshots and repeated first-3D/hide/show/clear transitions on the same 3D view.
 The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `setFrameWorkerOrderedTicketWait`,
 `guiSetFrameAppliesBeforeReturnWhenNotPaused`, `guiSetFrameNeverBlocks`,
@@ -151,11 +143,6 @@ The unified ingress regressions are `setFrameUsesConfiguredPolicy`,
 `guiNeverJumpsQueuedWorkerItems`, `configuredGuiSyncRejectsOnlyAboveCeiling`,
 `configuredGuiDrainsPastWaitingTicket` and `fencedGuiOrderedRejectsBehindWaitingTicket`
 for the synchronous GUI snapshot and the waiting-ticket fence.
-`GraphicsEngineSurfaceRenderPathTests::twelveMegapixelStableTopologyReusesOwnedArrays`
-checks full 4000 x 3000 coverage, stable point/cell storage addresses, unchanged
-VTK payload memory and updated coordinates. It is a storage regression, not a
-process-RSS or GPU-throughput benchmark.
-
 `GraphicsEnginePlotViewWidgetTests::histogramXAxisHoverColorsTextAndLeavesOtherPlotsUnchanged`
 checks the rendered hover panel, cursor, bin popup, leave/reset, and non-Histogram
 behavior. Set `GRAPHICSENGINE_TEST_CAPTURE_DIR` to retain native widget captures
@@ -163,8 +150,7 @@ from this test and `modeChromeReflectsScalarCapabilityAndClearsStaleChoices`.
 Override the offscreen test environment with `QT_QPA_PLATFORM=windows`, `cocoa`
 or `xcb` when invoking the executables directly for native-platform evidence.
 Widget captures do not by themselves establish desktop-compositor or GPU
-acceptance. First-3D tests install the recommended VTK surface format before
-QApplication construction.
+acceptance.
 
 For MSVC AddressSanitizer validation, configure a separate Release tree with
 `CMAKE_C_FLAGS=/fsanitize=address`, `CMAKE_CXX_FLAGS=/fsanitize=address` and
@@ -175,10 +161,9 @@ ASan/UBSan/TSan or cross-platform matrix.
 
 Run `git diff --check`, the smallest focused tests, and the full configured suite for shared contracts. State separately whether native-window presentation, packaged runtime dependencies, and hardware-driven input were validated.
 
-Optional diagnostic regressions in `GraphicsEngineSurfaceRenderPathTests` verify
-partially overlapping source/derived span union, separate vector capacity,
-non-contiguous VTK array exclusion without materialization, and live payload
-replacement/Clear. Consumer integration tests must also verify default OFF,
-central/auxiliary opt-in, OFF-to-ON epoch reset and final journal records. Native
-VTK CPU Render execution and actual GPU/device performance remain distinct from
-offscreen metadata and lifecycle checks.
+`GraphicsRhiDrawCoreTests` covers the production draw core's offscreen pixel
+output and lifecycle on synthetic QRhi targets, including surface appearance,
+picking, upload replacement and worker packing. Actual native-window execution,
+GPU/device performance, physical display scan-out and hardware qualification
+remain distinct from those offscreen metadata and lifecycle checks and must be
+measured on the native display.
