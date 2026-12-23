@@ -147,8 +147,7 @@ out of the same process or install prefix.
 The surface pixel oracle reads the RHI framebuffer in an exposed native window;
 it does not capture the desktop or compare interactive compositor pixels. It is
 not a Qt-offscreen rendering claim, renderer pixel parity, or proof for all
-GPUs. See the GraphicsEngine [headless](../.github/workflows/ge-v2-headless.yml),
-[Linux RHI](../.github/workflows/ge-v2-qt-vtk.yml), and
+GPUs. See the GraphicsEngine [headless](../.github/workflows/ge-v2-headless.yml) and
 [Windows RHI](../.github/workflows/ge-v2-qt-vtk-windows.yml) workflows for the
 checks run on each supported CI lane. These are not vendor-hardware or
 host-integration tests.

@@ -262,7 +262,7 @@ Repeat with report suffixes 2 and 3, without overlapping builds or workloads.
 A small smoke may use `--width 320 --height 240 --warmup 1 --iterations 2 --runs 1`;
 it is not 12 MP performance evidence. The run requires an exposed native RHI
 widget, waits for real `QRhiWidget::frameSubmitted` submissions and fails on a
-render failure or a missing device. Hosted WARP/lavapipe runs establish API
+render failure or a missing device. Hosted WARP runs establish API
 behavior, not hardware qualification; do not treat a software adapter as a GPU
 baseline. Reports record the requested RHI API, actual viewport, DPR, QPA
 platform, Qt version, and OpenMP threads.

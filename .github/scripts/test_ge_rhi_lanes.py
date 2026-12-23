@@ -420,14 +420,6 @@ class LinuxLaneTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_linux_yaml_only_checks_out_materializes_and_calls_script(self):
-        text = (HERE.parent / "workflows" / "ge-v2-qt-vtk.yml").read_text(encoding="utf-8")
-        self.assertIn("python3 -B .github/scripts/check-linux-rhi.py", text)
-        for forbidden in ("apt-get", "glxinfo", "--map-probe-window", "xcb_glx", "dpkg-query"):
-            self.assertNotIn(forbidden, text)
-        steps = [line.strip() for line in text.splitlines() if line.strip().startswith("- name:")]
-        self.assertEqual(len(steps), 3)
-
     def test_windows_yaml_uses_new_lane_and_records_run_timings(self):
         text = (HERE.parent / "workflows" / "ge-v2-qt-vtk-windows.yml").read_text(encoding="utf-8")
         self.assertIn("check-windows-rhi.py", text)

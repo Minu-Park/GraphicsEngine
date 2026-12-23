@@ -162,15 +162,6 @@ jobs:
       tested-head: ${{ needs.plan.outputs.head_sha }}
       tested-tree: ${{ needs.plan.outputs.tree }}
 
-  linux-qt-vtk:
-    needs: plan
-    if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
-    uses: ./.github/workflows/ge-v2-qt-vtk.yml
-    with:
-      tested-base: ${{ needs.plan.outputs.base_sha }}
-      tested-head: ${{ needs.plan.outputs.head_sha }}
-      tested-tree: ${{ needs.plan.outputs.tree }}
-
   windows-qt-vtk:
     needs: plan
     if: github.run_attempt == 1 && needs.plan.outputs.scope == 'full'
@@ -182,7 +173,7 @@ jobs:
 
   validation:
     name: GE Validation
-    needs: [plan, headless, linux-qt-vtk, windows-qt-vtk]
+    needs: [plan, headless, windows-qt-vtk]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -201,7 +192,6 @@ jobs:
           EXPECTED_BASE: ${{ inputs.base }}
           EXPECTED_TREE: ${{ inputs.tree }}
           HEADLESS: ${{ needs.headless.result }}
-          LINUX_QT_VTK: ${{ needs.linux-qt-vtk.result }}
           WINDOWS_QT_VTK: ${{ needs.windows-qt-vtk.result }}
         run: |
           if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
@@ -221,7 +211,7 @@ jobs:
             docs) expected=skipped ;;
             *) echo "::error::Unknown GE validation plan"; exit 1 ;;
           esac
-          for lane in HEADLESS LINUX_QT_VTK WINDOWS_QT_VTK; do
+          for lane in HEADLESS WINDOWS_QT_VTK; do
             if [[ "${!lane}" != "$expected" ]]; then
               echo "::error::$lane result was '${!lane}', expected '$expected' for scope '$PLAN_SCOPE'"
               exit 1

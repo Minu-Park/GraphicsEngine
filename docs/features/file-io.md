@@ -86,8 +86,9 @@ after `IEND` are ignored. VTI,
 VTS and VTP run a shared XML pre-validator before VTK: counts are non-negative
 and bounded, extents and tuple products match stored data, offsets and
 raw/base64/compressed block framing are complete, and malformed metadata is
-refused with a specific message. PolyData topology is checked before
-triangulation, and reader exceptions become decode failures.
+refused with a specific message. Every compressed block must reach its declared size
+within the bound of its codec: 1032 for zlib, 256 for LZ4 and 8192 for LZMA. PolyData
+topology is checked before triangulation, and reader exceptions become decode failures.
 
 Image, scene and native-container/interchange readers construct failed results
 through `GraphicsFrameFileLoadResult::failure` and `frameFailure`. Admission

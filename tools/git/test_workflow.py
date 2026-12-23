@@ -307,8 +307,8 @@ class Fake:
             run_id, attempt = map(int, path.split("/")[2:5:2])
             row = next(row for row in self.runs if row["id"] == run_id)
             native = ("headless / headless (ubuntu-24.04)", "headless / headless (windows-2022)",
-                      "linux-qt-vtk / qt-vtk", "windows-qt-vtk / windows-framebuffer")
-            wrappers = ("headless", "linux-qt-vtk", "windows-qt-vtk")
+                      "windows-qt-vtk / windows-framebuffer")
+            wrappers = ("headless", "windows-qt-vtk")
             scope = native if self.ci_scope == "full" else wrappers
             concrete = [job(name=name, head=row["head_sha"], run_id=run_id, attempt=attempt, proof=False,
                             conclusion=("failure" if name in self.failed_ci_jobs else
