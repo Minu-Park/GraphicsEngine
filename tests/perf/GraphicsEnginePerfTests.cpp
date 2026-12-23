@@ -1004,7 +1004,7 @@ void runPointCloudWorkload(Runner& runner)
                         }
                     },
                     {},
-                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D until the derived cloud is rendered (offscreen)"),
+                    QStringLiteral("GraphicsEngine::setFrame in PointCloud3D until the derived cloud is presented; set a native RHI platform for an actual render"),
                     [&timedOut]() { return timedOut; }});
     }
 }
@@ -2110,7 +2110,6 @@ int main(int argc, char* argv[])
         // Deterministic raster painting; set QT_QPA_PLATFORM to override.
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
-    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
 
     QCommandLineParser parser;

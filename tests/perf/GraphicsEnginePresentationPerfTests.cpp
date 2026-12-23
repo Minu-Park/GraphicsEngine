@@ -333,7 +333,6 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
 
 int main(int argc, char** argv)
 {
-    GraphicsViewer::installDefaultSurfaceFormat();
     QApplication application(argc, argv);
     QCommandLineParser parser;
     parser.addHelpOption();
