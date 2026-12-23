@@ -541,6 +541,10 @@ bool parseSocketBody(const std::string& body, Ipc::native::IpcChannel::Message* 
             return false;
         }
     }
+    if (body.size() - offset > size_t(Ipc::native::IpcChannel::maximumPayloadBytes)) {
+        if (error) *error = "The IPC payload exceeds the 16 MiB limit.";
+        return false;
+    }
     message->payload = body.substr(offset);
     if (flags & kDescriptorFlag) {
         int fd = -1;
@@ -610,10 +614,12 @@ struct IpcChannel::Impl
             maximumPayloadBytes + 64, detail::envelopeMagic, detail::envelopeVersion, size);
     }
 
+    /** True when a frame that was not delivered yet is complete. */
     [[nodiscard]] bool hasCompleteDuplexFrame() const noexcept
     {
         size_t size = 0;
-        return inspectDuplexFrame(size) == DuplexFrameState::Complete;
+        return detail::inspectEnvelope(duplexReceiveStorage.get() + duplexConsumed, duplexReceiveSize - duplexConsumed,
+            maximumPayloadBytes + 64, detail::envelopeMagic, detail::envelopeVersion, size) == DuplexFrameState::Complete;
     }
 
     DuplexFrameState peekDuplexFrame(const char** body, size_t* size) noexcept
@@ -2862,6 +2868,13 @@ IpcChannel::ReceiveStatus IpcChannel::receive(Message* message, int timeoutMs, s
                 offset += 8;
                 message->descriptor.emplace(RegionDescriptor::adopt(
                     reinterpret_cast<HANDLE>(std::uintptr_t(value)), sizeBytes));
+            }
+            if (body->size() - offset > size_t(maximumPayloadBytes)) {
+                message->descriptor.reset();
+                io.release();
+                close();
+                if (error) *error = "The IPC payload exceeds the 16 MiB limit.";
+                return ReceiveStatus::Error;
             }
             message->payload = body->substr(offset);
 #else
