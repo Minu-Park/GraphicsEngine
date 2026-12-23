@@ -117,22 +117,28 @@ The validation workflow calls these platform lanes when required:
 | Workflow | Required coverage when affected |
 | --- | --- |
 | [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDKs including VTK-free MeshProjection, and native FramePlane and FrameBridge process tests |
-| [GE v2 Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux full Qt/VTK and software OpenGL framebuffer |
-| [GE v2 Windows Qt and VTK checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows full Qt/VTK, Workbench 2D/3D framebuffer, relocated MeshProjection SDK, and native RHI with bundled VTK file I/O |
+| [GE v2 Linux RHI checks](../../.github/workflows/ge-v2-qt-vtk.yml) | Linux RHI-only tree: pinned Qt 6.12, Mesa lavapipe Vulkan, full offscreen CTest, native-display probe, and Workbench pixels |
+| [GE v2 Windows RHI checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows RHI-only tree: pinned Qt 6.12 on D3D11 WARP, full offscreen CTest, native-display probe, Workbench pixels, and relocated MeshProjection SDK |
 
-The Windows full lane retains the locked legacy Qt/VTK and WGL tests. Its separate native
-RHI step uses a checksum-locked Qt 6.12 MSVC kit (including GuiPrivate and ShaderTools),
-the same admitted squash tree, and the existing locked VTK/TIFF file I/O dependencies.
-The probe loads Qt from the pinned kit beside its executable, even when CTest prepends
-the bundled file I/O runtime directory, which also contains an older Qt.
-The actual product Viewer must pass its display probe on explicitly selected D3D11 WARP,
-with no skipped or missing rendering, picking, or file-provider witnesses.
-`GraphicsRhiDrawCoreTests` must pass on the same adapter; it draws offscreen through the
-production draw core and covers picking, depth, device reset and worker vertex packing. The rechecked
-base, head, and tree are recorded in the step result. Hosted WARP is software rasterization
-using D3D11, not a hardware GPU result or a replacement for native-device qualification.
-Earlier successful v4 runs can still verify their original scope, but only a run that
-executes this new step attests the RHI configuration.
+Both lanes validate the RHI-only tree after the VTK renderer removal and use the shared
+[required CTest list](../../.github/scripts/rhi-tests.txt). Their shared Python helpers live
+in `.github/scripts/rhi_lane.py`. The Linux YAML only checks out, materializes the candidate
+and calls the candidate's `check-linux-rhi.py`; that script handles apt packages, rejects
+`libvtk9-qt-dev`/`libvtk9.5-qt` beside the pinned Qt 6.12 kit, checks `vulkaninfo`, installs
+the checksum-locked official Qt 6.12 kit (with GuiPrivate and ShaderTools), runs full CTest
+offscreen with `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1`, and runs the native-display probe
+and Workbench pixel checks under Xvfb with Mesa lavapipe. Only explicit platform-dependent
+probe skip rows are accepted on Linux; every other skip fails the lane.
+The Windows workflow installs the locked VTK/TIFF codec prefix with the unchanged installer
+stage, then runs trusted main's `check-windows-rhi.py` (and shared `rhi_lane.py`) against the
+admitted candidate tree. That script uses pinned Qt 6.12 archives, keeps pinned Qt app-local
+for test and Workbench executables, runs full CTest offscreen plus the native display probe
+and Workbench pixels on explicitly selected D3D11 WARP, requires the DrawCore
+`surfaceAppearance` witness without skips, and records the rechecked base, head, and tree.
+Both lanes build Workbench in the same tree as the tests; Workbench CTests are excluded from
+the offscreen registry and its image/surface pixel probes run explicitly. Hosted lavapipe and
+WARP are software rasterization, not hardware GPU qualification. Earlier successful v4 runs
+verify their original scope, but only a run with this RHI configuration attests it.
 
 Both existing headless jobs also opt into static native FramePlane with Qt/VTK
 discovery disabled. The two required parent/worker tests cover retained pixels
@@ -144,16 +150,17 @@ FrameBridge SDK and runs its existing relocated consumer checks with real
 parent/peer processes, including named routing and an atomic transaction.
 The regular portable preset and other SDK checks remain in place.
 
-Both Qt/VTK lanes build the full DEFAULT renderer composition with tests enabled.
-They require every test in the same [required CTest list](../../.github/scripts/qt-vtk-tests.txt),
-a non-skipped passing result for every registered test and the same named
+Both RHI lanes build the full DEFAULT RHI renderer composition with tests enabled.
+They require every test in the same [required CTest list](../../.github/scripts/rhi-tests.txt),
+a non-skipped passing result for every registered offscreen test and the same named
 QtTest witnesses. An ordinary PR may register new tests: the lanes name them in
 the log and they must pass as well. Add a new test to the list so that it
 cannot be dropped later. Removing or renaming a listed test changes trusted
-CI and needs [explicit owner approval](publication.md#merge). Any platform-specific or explicit opt-in QtTest row skips
-are reported separately and are not verification. Workbench is built in a
-separate composition for framebuffer evidence; the Windows lane also checks
-the relocated VTK-free MeshProjection SDK independently of the renderer.
+CI and needs [explicit owner approval](publication.md#merge). Platform-specific
+probe skips outside the explicit Linux allow-list are failures; Workbench is built
+in the same tree, its CTests are excluded from the offscreen registry, and its
+image/surface pixel probes run explicitly. The Windows lane also checks the
+relocated VTK-free MeshProjection SDK independently of the renderer.
 
 For docs-only changes the official CI evidence is the exact-tree documentation/policy
 check. For source, test or build changes, retain the required hosted lanes and
@@ -166,9 +173,12 @@ A PR that changes CI or the PR tools is validated and merged by the versions
 already on `main`, so it cannot authorize itself. Its run covers only part of
 such a change:
 
-- **Scripts in `.github/scripts` that a lane runs:** The lanes run the PR's own
-  copy. A pass therefore shows that the new script works, not that it still
-  catches what the old one caught. Review any relaxed check directly.
+- **Scripts in `.github/scripts` that a lane runs:** The Linux lane runs the
+  candidate's `check-linux-rhi.py` and `rhi_lane.py`; the Windows lane runs
+  trusted main's `check-windows-rhi.py` and `rhi_lane.py` against the candidate
+  source. A pass therefore shows that the scripts work, not that a changed
+  check in the candidate still catches what the old one caught. Review any
+  relaxed check directly.
 - **`tools/git` and the offline script tests:** The headless lane runs the PR's
   tests, but admission and merge use the copy on `main`.
 - **Workflow definitions, the planner, the status publisher and the Windows RHI
