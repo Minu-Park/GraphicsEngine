@@ -3954,6 +3954,37 @@ private slots:
         QCOMPARE(scheduler.displayedSourceSerial(), std::optional<std::uint64_t>(backend.m_nativeSourceSerial));
     }
 
+    void failedTileConversionSettlesAndStartsThePendingTile()
+    {
+        QObject context;
+        int accepted = 0, idle = 0;
+        QVector<std::uint64_t> dropped;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage&, const QRect&, NativeTileScheduler::PixelValues) { ++accepted; return true; },
+            [] {}, [&] { ++idle; });
+        scheduler.setDropRevisionCallback(
+            [&](const std::uint64_t revision, NativeTileScheduler::DropReason) { dropped.push_back(revision); });
+        std::atomic<int> conversions{0};
+        scheduler.m_beforeConversionForTest = [&conversions]
+        {
+            if (++conversions == 1) throw std::bad_alloc();
+        };
+        NativeTileScheduler::Request request;
+        request.source = makeBayerImage(8, 8);
+        request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
+        request.sourceRect = QRect(0, 0, 8, 8);
+        request.presentationSize = QSize(8, 8);
+        request.conversionRevision = 1;
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("could not convert an image tile"));
+        scheduler.request(request, request.sourceRect, true);
+        request.conversionRevision = 2;
+        scheduler.request(request, request.sourceRect, true);
+        QTRY_COMPARE(idle, 1);
+        QCOMPARE(dropped, QVector<std::uint64_t>({1}));
+        QCOMPARE(accepted, 1);
+        QVERIFY(!scheduler.busy());
+    }
+
     void tileSchedulerRejectsSupersededSource_data()
     {
         QTest::addColumn<bool>("range");

@@ -5,6 +5,15 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- The opt-in native 3D Viewer now applies the color source, the scalar range modes, surface opacity, edges, wireframe, Flat and Gouraud shading, point lighting and spherical points. It previously ignored these settings. Changing one redraws without uploading the positions again.
+- The opt-in native 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.
+- Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
+- Saving a mesh as points in a VTP file keeps its coordinate unit. Previously a mesh in micrometres or nanometres was written as millimetres.
+- Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.
+- Images whose decoded size exceeds 256 MiB, such as a 6000x6000 16-bit RGBA PNG, now open. Previously only some pixel formats did.
+- Loading a VTI or VTS file with a not-a-number sample in an integer channel stores zero, and an unknown coordinate mode falls back to uniform spacing.
+- The status text now says when a 3D view has too many points or not enough memory, instead of `No 3D frame`.
+- Per-source presentation statistics keep the registered sources and the 64 most recently removed ones, so a long session that adds and removes sources no longer grows without limit.
 - The opt-in native 3D Viewer now shades, fits, rotates and zooms data with a sample pitch down to 1 nm. Surfaces with a pitch of 10 nm or less previously lost their shading, and a view closer than about 10 nm did not turn.
 - The coordinates of a 3D pick now use the configured length unit, as the 2D readout does: `Automatic` shows the unit of the source instead of always millimetres. Millimetres show up to six decimals, so 1 nm is readable. This applies to both 3D Viewers, and the VTK readout now names its unit.
 - Renaming a source while one of its tabs is being dragged no longer cancels the drag or restores the old tab order.

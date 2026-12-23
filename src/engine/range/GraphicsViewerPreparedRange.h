@@ -95,17 +95,18 @@ struct GraphicsViewerPreparedRange
 // the VTK geometry flows to its renderer untouched.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packSurfaceForConfiguredBackend(
     GraphicsViewerPreparedRange& prepared, std::shared_ptr<const RangeFrame> source,
-    const std::atomic<bool>* cancelled)
+    const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
     if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Rhi) return nullptr;
     using Native = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
     auto* native = std::get_if<Native>(&prepared.value);
     assert(native != nullptr); // build() above returns the native variant in RHI mode.
-    return packPreparedRangeDrawPayload(*native, std::move(source), cancelled);
+    return packPreparedRangeDrawPayload(*native, std::move(source), colors, cancelled);
 #else
     (void)prepared;
     (void)source;
+    (void)colors;
     (void)cancelled;
     return nullptr;
 #endif
@@ -116,15 +117,17 @@ struct GraphicsViewerPreparedRange
 // leaving the cloud and its row starts for the VTK renderer.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPointCloudForConfiguredBackend(
     PointCloudData& cloud, std::shared_ptr<const RangeFrame> source,
-    std::vector<std::size_t>&& rowPointStarts, const std::atomic<bool>* cancelled)
+    std::vector<std::size_t>&& rowPointStarts, const ColorMappingSettings& colors,
+    const std::atomic<bool>* cancelled)
 {
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
     if (configuredGraphicsViewerBackend() != GraphicsViewerBackend::Rhi) return nullptr;
-    return packPreparedPointCloudDraw(cloud, std::move(source), std::move(rowPointStarts), cancelled);
+    return packPreparedPointCloudDraw(cloud, std::move(source), std::move(rowPointStarts), colors, cancelled);
 #else
     (void)cloud;
     (void)source;
     (void)rowPointStarts;
+    (void)colors;
     (void)cancelled;
     return nullptr;
 #endif
@@ -141,12 +144,13 @@ struct GraphicsViewerPreparedRange
 // backend is not RHI; the VTK renderer binds such data on the GUI thread.
 template<class Geometry>
 [[nodiscard]] std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectForConfiguredBackend(
-    const Geometry& geometry, const std::atomic<bool>* cancelled)
+    const Geometry& geometry, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
 #if defined(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER) || defined(GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER)
-    if (packsDirectGeometryOnWorker()) return packDirectDraw(geometry, cancelled);
+    if (packsDirectGeometryOnWorker()) return packDirectDraw(geometry, colors, cancelled);
 #endif
     (void)geometry;
+    (void)colors;
     (void)cancelled;
     return nullptr;
 }

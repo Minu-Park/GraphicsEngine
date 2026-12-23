@@ -159,6 +159,8 @@ private:
     DropRevision m_dropRevision;
     DropReason m_invalidationReason = DropReason::Cancelled;
     std::uint64_t m_acceptingRevision = 0;
+    /** Runs on the worker before a conversion; only a test sets it. */
+    std::function<void()> m_beforeConversionForTest;
     struct RangeState
     {
         RangeFrameImageConverter converter;

@@ -5,12 +5,14 @@
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/color/ColorLayerCatalog.h"
 
+#include <QDebug>
 #include <QObject>
 #include <QStringList>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <utility>
 
 namespace
@@ -162,59 +164,78 @@ void NativeTileScheduler::start(Job job)
     auto rangeState = m_rangeState;
     m_activeCancellation = std::make_shared<std::atomic<bool>>(false);
     auto cancellation = m_activeCancellation;
-    m_watcher.setFuture(QtConcurrent::run(&m_pool, [job = std::move(job), diagnostics, rangeState, cancellation]() mutable
+    m_watcher.setFuture(QtConcurrent::run(&m_pool, [job = std::move(job), diagnostics, rangeState, cancellation,
+                                                 beforeConversion = m_beforeConversionForTest]() mutable
     {
         Result result;
-        const auto conversionStarted = std::chrono::steady_clock::now();
-        if (job.request.plan.decoder == ImageDisplayPlan::Decoder::Range)
+        // A failed conversion returns a null image, so the job still settles:
+        // its revision is dropped and the pending request starts.
+        try
         {
-            result.convertedRange = true;
-            if (rangeState->epoch != job.request.rangeEpoch)
+            if (beforeConversion) beforeConversion();
+            const auto conversionStarted = std::chrono::steady_clock::now();
+            if (job.request.plan.decoder == ImageDisplayPlan::Decoder::Range)
             {
-                rangeState->converter.resetPinnedRange();
-                rangeState->epoch = job.request.rangeEpoch;
+                result.convertedRange = true;
+                if (rangeState->epoch != job.request.rangeEpoch)
+                {
+                    rangeState->converter.resetPinnedRange();
+                    rangeState->epoch = job.request.rangeEpoch;
+                }
+                result.image = rangeState->converter.convert(*job.request.rangeSource,
+                    job.request.rangeChannel, job.request.rangeOptions, job.request.sourceRect,
+                    job.request.presentationSize, job.request.sourceSerial, cancellation.get());
+                result.rangeOptions = rangeState->converter.resolvedOptions();
+                ImageDisplayTransform transform;
+                transform.setSourceImage(result.image, job.request.plan);
+                result.image = transform.displayImage();
             }
-            result.image = rangeState->converter.convert(*job.request.rangeSource,
-                job.request.rangeChannel, job.request.rangeOptions, job.request.sourceRect,
-                job.request.presentationSize, job.request.sourceSerial, cancellation.get());
-            result.rangeOptions = rangeState->converter.resolvedOptions();
-            ImageDisplayTransform transform;
-            transform.setSourceImage(result.image, job.request.plan);
-            result.image = transform.displayImage();
-        }
-        else result.image = NativeImageConversion::convertNativeTile(
-            job.request.source,
-            job.request.plan,
-            job.request.sourceRect,
-            job.request.presentationSize,
-            job.request.colorView,
-            kNativeTileOpenMpThreadLimit);
-        const auto conversionFinished = std::chrono::steady_clock::now();
-        if (diagnostics->enabled.load(std::memory_order_acquire))
-        {
-            const auto us = static_cast<quint64>(std::max<std::int64_t>(0,
-                std::chrono::duration_cast<std::chrono::microseconds>(
-                    conversionFinished - conversionStarted).count()));
-            std::lock_guard<std::mutex> lock(diagnostics->mutex);
-            diagnostics->conversion.add(us);
-        }
-        if (job.request.capturePixelValues && !result.image.isNull())
-        {
-            const QRect rect = job.request.sourceRect;
-            QStringList values;
-            values.reserve(rect.width() * rect.height());
-            for (int y = rect.top(); y <= rect.bottom(); ++y)
-                for (int x = rect.left(); x <= rect.right(); ++x)
-                    values.push_back(job.request.plan.hover == ImageDisplayPlan::Hover::Range
-                        ? ImageHoverSampler::rangePixelValueText(job.request.rangeSource.get(),
-                            job.request.rangeChannel, job.request.lengthUnit, QPoint(x, y))
-                        : ImageHoverSampler::nativePixelValueText(job.request.source, job.request.plan, QPoint(x, y)));
-            result.pixelValues = [rect, values = std::move(values)](const QPoint& pixel)
+            else result.image = NativeImageConversion::convertNativeTile(
+                job.request.source,
+                job.request.plan,
+                job.request.sourceRect,
+                job.request.presentationSize,
+                job.request.colorView,
+                kNativeTileOpenMpThreadLimit);
+            const auto conversionFinished = std::chrono::steady_clock::now();
+            if (diagnostics->enabled.load(std::memory_order_acquire))
             {
-                return rect.contains(pixel)
-                    ? values[(pixel.y() - rect.top()) * rect.width() + pixel.x() - rect.left()]
-                    : QString();
-            };
+                const auto us = static_cast<quint64>(std::max<std::int64_t>(0,
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        conversionFinished - conversionStarted).count()));
+                std::lock_guard<std::mutex> lock(diagnostics->mutex);
+                diagnostics->conversion.add(us);
+            }
+            if (job.request.capturePixelValues && !result.image.isNull())
+            {
+                const QRect rect = job.request.sourceRect;
+                QStringList values;
+                values.reserve(rect.width() * rect.height());
+                for (int y = rect.top(); y <= rect.bottom(); ++y)
+                    for (int x = rect.left(); x <= rect.right(); ++x)
+                        values.push_back(job.request.plan.hover == ImageDisplayPlan::Hover::Range
+                            ? ImageHoverSampler::rangePixelValueText(job.request.rangeSource.get(),
+                                job.request.rangeChannel, job.request.lengthUnit, QPoint(x, y))
+                            : ImageHoverSampler::nativePixelValueText(job.request.source, job.request.plan, QPoint(x, y)));
+                result.pixelValues = [rect, values = std::move(values)](const QPoint& pixel)
+                {
+                    return rect.contains(pixel)
+                        ? values[(pixel.y() - rect.top()) * rect.width() + pixel.x() - rect.left()]
+                        : QString();
+                };
+            }
+        }
+        catch (const std::exception& exception)
+        {
+            qWarning() << "GraphicsEngine could not convert an image tile:" << exception.what();
+            result.image = {};
+            result.pixelValues = {};
+        }
+        catch (...)
+        {
+            qWarning() << "GraphicsEngine could not convert an image tile.";
+            result.image = {};
+            result.pixelValues = {};
         }
         // The result keeps no reference to the source frame's storage.
         job.request.source = {};
