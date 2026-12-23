@@ -52,11 +52,12 @@ infinite scalar takes the end color of the ramp.
 - **Range.** `FrameAuto` spans the finite values of the shown frame. `FirstFrame` keeps the range of
   the first frame with values until the color settings change or the view is cleared; Surface and
   Point Cloud, and each quantity, have their own. `Fixed` uses the configured range of the quantity.
-- **Surface.** Flat shading lights each triangle, Gouraud each vertex and Phong each pixel. Edges and
-  wireframe use the edge color and need `QRhi::NonFillPolygonMode`; a device without it draws the
-  filled surface only. Wireframe takes precedence over edges.
+- **Surface.** Flat shading lights each triangle, Gouraud each vertex and Phong each pixel. Edges
+  are drawn over the surface in the edge color. Wireframe draws only the lines, in the mapped colors,
+  and takes precedence over edges. Both need `QRhi::NonFillPolygonMode`; a device without it draws
+  the filled surface only.
 - **Point cloud.** `renderPointsAsSpheres` cuts each point to a disc and lights it as a sphere. Picking
-  still uses the square footprint.
+  uses the same disc.
 - **Opacity.** Values between 0 and 1 blend without writing depth. Zero draws nothing and offers no
   pick target.
 
@@ -119,7 +120,7 @@ Point size is rounded to whole logical pixels, as for the VTK view, then mapped
 to the actual framebuffer in each direction. When the point primitive cannot
 draw the requested footprint, the native backend draws an instanced quad with the
 same point buffer and depth. A size change does not repack geometry. Picking
-uses the square footprint and original source of the last submitted draw, not
+uses the drawn footprint and original source of the last submitted draw, not
 the newly requested size or a wider VTK picker tolerance.
 
 For both choices in one binary, build with `GRAPHICSENGINE_EXPERIMENTAL_DUAL_VIEWER=ON` (instead of the native-only option). Launch the application with `GRAPHICSENGINE_VIEWER_BACKEND=rhi` to select the RHI path. An unset value or `vtk` keeps the existing VTK default; a bad value warns and selects VTK. The chosen backend is logged and captured before Viewer surface setup, so restart to switch. Before creating a window, hosts can use `GraphicsViewer::requiresOpenGLWidgetComposition()` to decide whether the selected Viewer needs a Qt OpenGL widget compositor. The query uses the same startup choice and fallback as the Viewer and does not describe any other host widget.
