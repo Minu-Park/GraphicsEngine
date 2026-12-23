@@ -278,7 +278,6 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
     std::array<double,3> viewUp = hint.viewUp;
     if (!usableDirection(viewUp) || normalizedCrossLength(lookDirection, viewUp) <= 1.e-8)
         viewUp = replacementViewUp(lookDirection);
-    const double distanceScale = std::isfinite(hint.distanceScale) ? hint.distanceScale : 1.0;
     // A file-view reset keeps the projection already established for this grid,
     // even if the other 3D display mode offers a different resource hint.
     camera.parallelProjection = m_preserveHint && m_established
@@ -293,7 +292,11 @@ GraphicsCameraState RhiViewerWidget::fittedCamera() const
         const double radius = std::hypot(m_halfExtent[0], m_halfExtent[1], m_halfExtent[2]);
         fittedDistance = std::max(fittedDistance, 1.1 * radius / std::sin(halfFov));
     }
-    const double distance = std::max(distanceScale, 1.0) * fittedDistance;
+    // The far plane below adds three spans to the distance.
+    const double reach = span * 3.0
+        + std::max({std::abs(m_center[0]), std::abs(m_center[1]), std::abs(m_center[2])});
+    const double distance = graphicsHintedCameraDistance(
+        fittedDistance, std::max(hint.distanceScale, 1.0), reach);
     for (int n = 0; n < 3; ++n) camera.position[n] = m_center[n] - distance * lookDirection[n];
     camera.clippingRange = {.01, (distance + span * 3.0)};
     return withContentClipping(camera);

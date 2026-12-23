@@ -34,6 +34,8 @@ struct GraphicsCameraState
     static constexpr double kMaximumRotationDegrees = 360.0;
     static constexpr double kMinimumDollyFactor = 0.01;
     static constexpr double kMaximumDollyFactor = 100.0;
+    /** Largest coordinate a Viewer gives the camera it forms from a view hint. */
+    static constexpr double kMaximumHintedCoordinate = 1.0e15;
 
     std::array<double, 3> position{}, focalPoint{}, viewUp{};
     std::array<double, 2> clippingRange{}, windowCenter{};
@@ -41,6 +43,19 @@ struct GraphicsCameraState
     double viewAngle = 30, parallelScale = 1;
     bool parallelProjection = false, useHorizontalViewAngle = false;
 };
+
+/**
+ * @brief Eye distance for a view hint: @p fittedDistance times @p scale.
+ *
+ * Keeps the fitted distance when the scaled one is not a number, overflows, or together with
+ * @p reach (the largest coordinate it is added to) exceeds kMaximumHintedCoordinate.
+ */
+[[nodiscard]] inline double graphicsHintedCameraDistance(
+    double fittedDistance, double scale, double reach) noexcept
+{
+    const double distance = fittedDistance * scale;
+    return distance + reach <= GraphicsCameraState::kMaximumHintedCoordinate ? distance : fittedDistance;
+}
 
 /** @brief Validates a manual zoom request; widget interaction may clamp to the same limits. */
 [[nodiscard]] inline bool graphics2DZoomIsValid(double percent) noexcept

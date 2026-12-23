@@ -1652,6 +1652,8 @@ private slots:
         QTest::newRow("huge up") << 9;
         QTest::newRow("tiny usable look") << 10;
         QTest::newRow("huge usable look") << 11;
+        QTest::newRow("overflowing distance scale") << 12;
+        QTest::newRow("distance scale beyond the camera range") << 13;
     }
 
     void unusableViewHintsStillFormCamera()
@@ -1672,6 +1674,8 @@ private slots:
         else if (kind == 9) hint.viewUp = {0,1.e150,0};
         else if (kind == 10) hint.lookDirection = {0,0,-1.e-90};
         else if (kind == 11) hint.lookDirection = {0,0,-1.e90};
+        else if (kind == 12) hint.distanceScale = std::numeric_limits<double>::max();
+        else if (kind == 13) hint.distanceScale = 1.e20;
 
         GraphicsFrameBuilder builder;
         SurfaceMeshData mesh;
@@ -1714,7 +1718,7 @@ private slots:
                                      view[0]/length(view)*up[1]/length(up) - view[1]/length(view)*up[0]/length(up)});
         QVERIFY2(cross > 1.e-8, "The formed camera must have a non-parallel view up");
         const std::array<double,3> defaultUp{0,1,0};
-        if (kind == 0 || kind == 7) {
+        if (kind == 0 || kind == 7 || kind == 12 || kind == 13) {
             // Valid hints (and a sanitized distance scale) keep the fitted
             // eye position exactly: span 2 fitted at four times the span.
             const std::array<double,3> look = kind == 0 ? std::array<double,3>{.6,0,-.8}

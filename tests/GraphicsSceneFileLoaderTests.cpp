@@ -889,6 +889,10 @@ private slots:
     void gfdForeignVersionIsRefusedWithReason();
     void gfdCoordinateUnitsRoundTripThroughFileAndBorrowedBuffer();
     void gfdInvalidCoordinateUnitByteIsRefused();
+    void gfdVertexChannelsAreBoundedByTheVertexCount_data();
+    void gfdVertexChannelsAreBoundedByTheVertexCount();
+    void gfdWriterRefusesValuesTheReaderRejects_data();
+    void gfdWriterRefusesValuesTheReaderRejects();
     void gfdVersion2GoldenSceneLoadsLiteralContent();
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
     void rejectsPg3dExtension();
@@ -2224,6 +2228,52 @@ void GraphicsSceneFileLoaderTests::gfdInvalidCoordinateUnitByteIsRefused()
         const auto loaded = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
         QVERIFY(!loaded.succeeded());
         QCOMPARE(loaded.error, GraphicsSceneFileError::InvalidData);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects_data()
+{
+    QTest::addColumn<QString>("field");
+    for (const char* const field : {"none", "range unit", "range xy mode", "wrapping range xy mode",
+                                    "field domain", "field sample kind", "image bit alignment"})
+    {
+        QTest::newRow(field) << QString::fromLatin1(field);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects()
+{
+    QFETCH(const QString, field);
+    GraphicsFrameBuilder builder;
+    RangeFrame range = makeRange();
+    if (field == QLatin1String("range unit")) range.lengthUnit = static_cast<GraphicsLengthUnit>(200);
+    if (field == QLatin1String("range xy mode"))
+        range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(200);
+    // 256 becomes 0 in the stored byte and would load as another mode.
+    if (field == QLatin1String("wrapping range xy mode"))
+        range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(256);
+    if (field == QLatin1String("field domain"))
+        range.rangeField.domain = static_cast<MeasurementValueDomain>(200);
+    if (field == QLatin1String("field sample kind"))
+        range.rangeField.sampleKind = static_cast<MeasurementSampleKind>(200);
+    builder.addRange("range", std::move(range), "Range");
+    GraphicsImage image = graphicsImageFromQImage(builder, makeImage()).value();
+    if (field == QLatin1String("image bit alignment"))
+        image.bitAlignment = static_cast<GraphicsImageBitAlignment>(200);
+    builder.addImage("image", std::move(image), "Image");
+    const GraphicsFrame frame = std::move(builder).publish().value();
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("scene.gfd"));
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, path);
+    const bool valid = field == QLatin1String("none");
+    QCOMPARE(saved.success, valid);
+    QCOMPARE(saved.error.isEmpty(), valid);
+    QCOMPARE(QFileInfo::exists(path), valid);
+    if (valid)
+    {
+        QVERIFY(GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local()).succeeded());
     }
 }
 
@@ -3690,6 +3740,86 @@ void GraphicsSceneFileLoaderTests::normalImageDecodeAllocatesOnceInDestinationCo
         QCOMPARE(counting->allocateCalls, std::size_t(1));
         QCOMPARE(counting->totalRequestedBytes, loaded.frame.images().front().payload.pixels.size());
     }
+}
+
+void GraphicsSceneFileLoaderTests::gfdVertexChannelsAreBoundedByTheVertexCount_data()
+{
+    QTest::addColumn<QString>("channel");
+    QTest::newRow("surface scalars") << QStringLiteral("scalars");
+    QTest::newRow("surface rgb") << QStringLiteral("surface rgb");
+    QTest::newRow("point cloud rgb") << QStringLiteral("cloud rgb");
+}
+
+void GraphicsSceneFileLoaderTests::gfdVertexChannelsAreBoundedByTheVertexCount()
+{
+    QFETCH(const QString, channel);
+    GraphicsFrameBuilder builder;
+    QByteArray samples;
+    if (channel == QLatin1String("scalars"))
+    {
+        const std::vector<float> values{101.25F, 202.5F, 303.75F};
+        samples = QByteArray(reinterpret_cast<const char*>(values.data()), int(values.size() * sizeof(float)));
+        SurfaceMeshData mesh = makeSurface();
+        mesh.scalars = makeSpan<float>(values);
+        builder.addSurface("surface", std::move(mesh));
+    }
+    else
+    {
+        const bool surface = channel == QLatin1String("surface rgb");
+        std::vector<std::uint8_t> rgb;
+        for (int index = 0; index < (surface ? 9 : 6); ++index) rgb.push_back(std::uint8_t(171 + index));
+        samples = QByteArray(reinterpret_cast<const char*>(rgb.data()), int(rgb.size()));
+        if (surface)
+        {
+            SurfaceMeshData mesh = makeSurface();
+            mesh.rgb = makeSpan<std::uint8_t>(rgb);
+            builder.addSurface("surface", std::move(mesh));
+        }
+        else
+        {
+            PointCloudData cloud = makePointCloud();
+            cloud.rgb = makeSpan<std::uint8_t>(rgb);
+            builder.addPointCloud("cloud", std::move(cloud));
+        }
+    }
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+    output.close();
+
+    // The array is stored as a little-endian element count, one padding length and the padding.
+    const qsizetype dataAt = encoded.indexOf(samples);
+    QVERIFY(dataAt > 0);
+    QCOMPARE(encoded.indexOf(samples, dataAt + 1), qsizetype(-1));
+    const qsizetype elementBytes = channel == QLatin1String("scalars") ? 4 : 1;
+    const auto stored = quint64(samples.size() / elementBytes);
+    qsizetype countAt = -1;
+    for (int padding = 0; padding < 8 && countAt < 0; ++padding)
+    {
+        const qsizetype candidate = dataAt - padding - 9;
+        if (candidate >= 0 && quint8(encoded[candidate + 8]) == padding
+            && qFromLittleEndian<quint64>(encoded.constData() + candidate) == stored) countAt = candidate;
+    }
+    QVERIFY(countAt > 0);
+
+    // Claim far more elements than the geometry has, with the bytes really present.
+    constexpr qsizetype extraBytes = 1024 * 1024;
+    qToLittleEndian<quint64>(stored + quint64(extraBytes / elementBytes), encoded.data() + countAt);
+    encoded.insert(dataAt, QByteArray(extraBytes, '\0'));
+
+    // The budget holds the geometry but not the oversized array, so an attempt to
+    // allocate it would be reported as Capacity.
+    auto allocator = std::make_shared<ManagedTestAllocator>(64U * 1024U);
+    GraphicsFrameContext context(allocator);
+    QBuffer input(&encoded);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto loaded = GraphicsSceneFileIO::readGraphicsFrame(input, context);
+    QVERIFY(!loaded.succeeded());
+    QCOMPARE(loaded.error, GraphicsSceneFileError::InvalidData);
+    QCOMPARE(loaded.frameError, GraphicsFrameError::InvalidInput);
+    QCOMPARE(allocator->managedBytes(), std::size_t(0));
 }
 
 void GraphicsSceneFileLoaderTests::admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback()

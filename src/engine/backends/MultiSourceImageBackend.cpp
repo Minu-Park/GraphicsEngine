@@ -1235,9 +1235,9 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
     // down would wipe QTabBar's pressed/drag state when this runs reentrantly
     // from a press-driven activation inside QTabBar::mousePressEvent. From
     // the press until the release has settled, the same set in a moved order
-    // is kept in place and only the current index/layout check are synced;
-    // without a drag a differing order falls through to the full rebuild
-    // below (logical restore).
+    // is kept in place and only the titles, current index and layout check are
+    // synced; without a drag a differing order falls through to the full
+    // rebuild below (logical restore).
     const bool dragUnsettled = m_tabDragActive || m_tabDragSettling;
     if (!m_attachGhostActive && m_tabBar != nullptr
         && m_tabBar->count() == m_attachedTabs.size())
@@ -1245,8 +1245,7 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
         bool exactMatch = true;
         for (int index = 0; index < m_attachedTabs.size(); ++index)
         {
-            if (m_tabBar->tabData(index).toString() != m_attachedTabs[index].tabId
-                || m_tabBar->tabText(index) != m_attachedTabs[index].title)
+            if (m_tabBar->tabData(index).toString() != m_attachedTabs[index].tabId)
             {
                 exactMatch = false;
                 break;
@@ -1261,12 +1260,10 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
             for (int barIndex = 0; barIndex < m_tabBar->count() && sameSetDuringDrag; ++barIndex)
             {
                 const QString barTabId = m_tabBar->tabData(barIndex).toString();
-                const QString barTitle = m_tabBar->tabText(barIndex);
                 bool matched = false;
                 for (const AttachedTab& attached : std::as_const(m_attachedTabs))
                 {
-                    if (attached.tabId == barTabId && attached.title == barTitle
-                        && !matchedTabIds.contains(attached.tabId))
+                    if (attached.tabId == barTabId && !matchedTabIds.contains(attached.tabId))
                     {
                         matched = true;
                         break;
@@ -1284,6 +1281,16 @@ void MultiSourceImageBackend::syncAttachedTabStripSelectors()
         }
         if (exactMatch || sameSetDuringDrag)
         {
+            for (int barIndex = 0; barIndex < m_tabBar->count(); ++barIndex)
+            {
+                const QString barTabId = m_tabBar->tabData(barIndex).toString();
+                const auto attached = std::find_if(m_attachedTabs.cbegin(), m_attachedTabs.cend(),
+                    [&barTabId](const AttachedTab& tab) { return tab.tabId == barTabId; });
+                if (attached != m_attachedTabs.cend() && m_tabBar->tabText(barIndex) != attached->title)
+                {
+                    m_tabBar->setTabText(barIndex, attached->title);
+                }
+            }
             // A selection that waits for the settlement stays the shown one.
             const QString currentTabId = dragUnsettled && !m_pendingActivatedTabId.isEmpty()
                 ? m_pendingActivatedTabId : m_activeAttachedTabId;

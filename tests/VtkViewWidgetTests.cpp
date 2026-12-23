@@ -616,6 +616,42 @@ private slots:
         QVERIFY(std::abs(camera->GetDistance() - initialDistance) < 1e-8);
     }
 
+    void unusableHintDistanceKeepsTheFittedDistance_data()
+    {
+        QTest::addColumn<double>("scale");
+        QTest::addColumn<double>("expectedScale");
+        QTest::newRow("valid") << 2.5 << 2.5;
+        QTest::newRow("large but usable") << 1.0e9 << 1.0e9;
+        QTest::newRow("beyond the camera range") << 1.0e20 << 1.0;
+        QTest::newRow("overflows when multiplied") << (std::numeric_limits<double>::max)() << 1.0;
+        QTest::newRow("infinite") << std::numeric_limits<double>::infinity() << 1.0;
+        QTest::newRow("not a number") << std::numeric_limits<double>::quiet_NaN() << 1.0;
+    }
+
+    void unusableHintDistanceKeepsTheFittedDistance()
+    {
+        QFETCH(double, scale);
+        QFETCH(double, expectedScale);
+        const auto distanceFor = [](VtkViewWidget& widget, const double distanceScale) {
+            InitialView3D hint;
+            hint.distanceScale = distanceScale;
+            widget.setInitialViewHint(hint);
+            widget.setPointCloud(makePointCloud());
+            return widget.m_renderer->GetActiveCamera()->GetDistance();
+        };
+        VtkViewWidget reference;
+        const double fitted = distanceFor(reference, 1.0);
+        QVERIFY(fitted > 0.0);
+        VtkViewWidget widget;
+        const double distance = distanceFor(widget, scale);
+        QVERIFY2(std::abs(distance / fitted - expectedScale) < 1.0e-6 * expectedScale,
+                 qPrintable(QStringLiteral("distance %1, fitted %2").arg(distance).arg(fitted)));
+        widget.resetCamera();
+        const double afterReset = widget.m_renderer->GetActiveCamera()->GetDistance();
+        QVERIFY2(std::abs(afterReset / fitted - expectedScale) < 1.0e-6 * expectedScale,
+                 qPrintable(QStringLiteral("distance after reset %1").arg(afterReset)));
+    }
+
     void resetRestoresCapturedCameraState()
     {
         VtkViewWidget widget;
@@ -1831,6 +1867,45 @@ private slots:
         drainTargetReceipts();
         QVERIFY(result.has_value());
         QCOMPARE(*result, State::SkippedHidden);
+    }
+
+    void hidingBeforeTheQueuedRenderSettlesItsObserver()
+    {
+        using State = graphics::SourceContributionTracker::TargetState;
+        auto counters = std::make_shared<graphics::PresentationPaintCounters>();
+        const std::size_t slot = counters->ensureSlot("a");
+        VtkViewWidget widget;
+        widget.setPaintCounters(counters);
+        widget.resize(320, 240);
+        widget.show();
+        if (!QTest::qWaitForWindowExposed(&widget)) QSKIP("No native window.");
+        QCoreApplication::processEvents();
+        counters->resetCounts();
+
+        const auto serial = widget.allocateConversionRevision();
+        widget.submitConversion(serial, slot);
+        std::vector<State> results;
+        widget.observeTarget(serial, [&](State state) { results.push_back(state); });
+        widget.setPointCloud(makePointCloud(), serial);
+        bool waiterRan = false;
+        widget.whenRendered([&]() { waiterRan = true; });
+        widget.hide();
+        QTRY_VERIFY(waiterRan);
+        drainTargetReceipts();
+        QCOMPARE(results, std::vector<State>{State::SkippedHidden});
+        QCOMPARE(counters->renderedFrames(), std::uint64_t(0U));
+
+        // The content stays pending: the next visible render completes it once.
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        waiterRan = false;
+        widget.whenRendered([&]() { waiterRan = true; });
+        QTRY_VERIFY(waiterRan);
+        drainTargetReceipts();
+        QCOMPARE(results.size(), std::size_t(1U));
+        std::vector<graphics::PresentationPaintCounters::SourceSnapshot> sources;
+        counters->snapshotSources(sources);
+        QCOMPARE(sources.at(slot).rendered, std::uint64_t(1U));
     }
 
     void targetObserversFollowExactConversion()

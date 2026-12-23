@@ -18159,7 +18159,8 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
         const QByteArray style = onRelease ? "select on release" : "select on press";
         // Each interruption synchronizes the strip while the drag or its settlement is open.
         for (const char* const interruption : {"none", "sync while dragging", "sync after release",
-                                               "activate another tab after release"})
+                                               "activate another tab after release",
+                                               "rename while dragging", "rename after release"})
         {
             QTest::newRow((style + ", " + interruption).constData()) << onRelease << QString::fromLatin1(interruption);
         }
@@ -18188,14 +18189,23 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
     QFETCH(const bool, selectOnRelease);
     QFETCH(const QString, interruption);
     const auto frame = [] {
-        F2bFrameSpec spec;
-        spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
-        return f2bFrame(spec);
+        return buildFrame([](GraphicsFrameBuilder& builder) {
+            QImage image(4, 4, QImage::Format_RGB888);
+            image.fill(Qt::green);
+            for (const std::string suffix : {"a", "b", "c"})
+            {
+                builder.addImage("image." + suffix, graphicsImageFromQImage(builder, image).value(),
+                                 "Image " + suffix, "");
+            }
+        });
     };
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
     QVERIFY(QTest::qWaitForWindowExposed(&engine));
     QVERIFY(engine.setFrame(frame()).admitted());
+    // A second registered source, without tabs, makes the source title part of the tab titles.
+    QVERIFY(engine.addSource({1U, "other", "Other"}).has_value());
+    const GraphicsSourceBinding renamedSource = engine.m_sourceState.sourceSlots.front().binding;
     auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
     QVERIFY(bar != nullptr && bar->isMovable());
     QCOMPARE(bar->count(), 3);
@@ -18216,7 +18226,13 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
     const auto syncStrip = [&engine] {
         engine.m_imageBackend->setHostManaged(true);
     };
+    const auto titles = [bar] {
+        QStringList texts;
+        for (int index = 0; index < bar->count(); ++index) texts.push_back(bar->tabText(index));
+        return texts;
+    };
     const QStringList before = order();
+    QCOMPARE(titles(), QStringList({"Image a", "Image b", "Image c"}));
     QCOMPARE(bar->currentIndex(), 0);
 
     // Drag the inactive last tab onto the first one. Its leading edge stays inside the bar: QTabBar
@@ -18229,9 +18245,23 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
     const QStringList moved{before[2], before[0], before[1]};
     QCOMPARE(order(), moved);
     if (interruption == QLatin1String("sync while dragging")) syncStrip();
+    const QStringList renamed{"Renamed: Image c", "Renamed: Image a", "Renamed: Image b"};
+    if (interruption == QLatin1String("rename while dragging"))
+    {
+        // Only the texts change; the dragged tab keeps its place under the pointer.
+        QVERIFY(engine.setSourceTitle(renamedSource, QStringLiteral("Renamed")));
+        QCOMPARE(order(), moved);
+        QCOMPARE(titles(), renamed);
+    }
     mouse(QEvent::MouseButtonRelease, to, Qt::NoButton);
     QString expectedActive = before[2];
     if (interruption == QLatin1String("sync after release")) syncStrip();
+    if (interruption == QLatin1String("rename after release"))
+    {
+        QVERIFY(engine.setSourceTitle(renamedSource, QStringLiteral("Renamed")));
+        QCOMPARE(order(), moved);
+        QCOMPARE(titles(), renamed);
+    }
     if (interruption == QLatin1String("activate another tab after release"))
     {
         // The later request wins over the tab that the drag selected.
