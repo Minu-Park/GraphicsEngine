@@ -1134,6 +1134,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             PRIVATE
                 GraphicsEngine::Viewer
                 Qt6::Test
+                TIFF::TIFF
                 VTK::CommonCore
                 VTK::CommonDataModel
                 VTK::IOXML

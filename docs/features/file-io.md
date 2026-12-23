@@ -215,10 +215,17 @@ TIFF polarity is normalized at this decode boundary because GE frames have no
 polarity field and larger samples are brighter everywhere: an unsigned 8, 16 or
 32-bit `PHOTOMETRIC_MINISWHITE` mono page loads as `maximum - sample` (per page,
 for strips and tiles alike), so the frame is min-is-black, matching the low-bit
-RGBA path. `PHOTOMETRIC_MINISBLACK`, RGB and palette pages are unchanged. Signed
-int32 and float32 MINISWHITE pages have no well-defined white point, so their
-samples load unchanged. The writers write `PHOTOMETRIC_MINISBLACK`, so a
-load-then-save round trip keeps the displayed appearance.
+RGBA path. This polarity rule does not apply to `PHOTOMETRIC_MINISBLACK`, RGB
+or palette pages. Signed int32 and float32 MINISWHITE pages have no well-defined
+white point, so their samples load unchanged. The writers write
+`PHOTOMETRIC_MINISBLACK`, so a load-then-save round trip keeps the displayed
+appearance.
+
+For 8- and 16-bit RGB+A TIFF pages, the native decoder converts explicitly
+associated alpha (premultiplied RGB) to straight RGBA at the original bit depth
+before publishing the frame. Fully transparent associated pixels have no
+recoverable RGB; unassociated samples are left unchanged. The Viewer and the
+singular QImage reader see the same straight-alpha source.
 
 `GraphicsImageScalar.h` supplies exact uint32/int32/float32 reads to conversion,
 hover, and analysis. Display windows live in copied display options and do not

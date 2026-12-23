@@ -165,6 +165,34 @@ bool tiffLowBitDecodeCheck(TIFF* tiff, QString& error)
     return true;
 }
 
+// TIFF scanline and tile reads return stored samples. GE RGBA formats are straight alpha.
+template<class Sample>
+void straightenTiffAlpha(std::uint8_t* pixels, const std::size_t size) noexcept
+{
+    constexpr std::uint32_t maximum = (std::numeric_limits<Sample>::max)();
+    constexpr std::size_t pixelBytes = 4 * sizeof(Sample);
+    for (std::size_t offset = 0; offset < size; offset += pixelBytes) {
+        auto* pixel = pixels + offset;
+        Sample alpha = 0;
+        std::memcpy(&alpha, pixel + 3 * sizeof(Sample), sizeof(Sample));
+        if (alpha == maximum)
+            continue;
+        if (alpha == 0) {
+            // Fully transparent associated pixels have no recoverable straight RGB.
+            std::memset(pixel, 0, 3 * sizeof(Sample));
+            continue;
+        }
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            auto* bytes = pixel + channel * sizeof(Sample);
+            Sample value = 0;
+            std::memcpy(&value, bytes, sizeof(Sample));
+            // Round to nearest at the original bit depth; 16-bit products and rounding fit uint32_t.
+            value = static_cast<Sample>((std::min)(maximum, (value * maximum + alpha / 2U) / alpha));
+            std::memcpy(bytes, &value, sizeof(Sample));
+        }
+    }
+}
+
 GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const std::uint64_t fileBytes,
                            std::uint64_t& storedTotal, QString& error, GraphicsFrameError& frameError)
 {
@@ -312,6 +340,17 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
             if(TIFFReadScanline(tiff,line.data(),y,p)<0) { error="Could not decode TIFF scanline."; return {}; }
             for(uint32_t x=0;x<width;++x) for(uint16_t c=0;c<lineComponents;++c)
                 store(x,y,planes>1?p:c,line.data()+(x*lineComponents+c)*componentBytes);
+        }
+    }
+    if (format == GraphicsImagePixelFormat::RGBA32 || format == GraphicsImagePixelFormat::RGBA64) {
+        uint16_t extraCount = 0;
+        uint16_t* extraKinds = nullptr;
+        if (TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &extraCount, &extraKinds)
+            && extraCount == 1 && extraKinds && extraKinds[0] == EXTRASAMPLE_ASSOCALPHA) {
+            if (format == GraphicsImagePixelFormat::RGBA32)
+                straightenTiffAlpha<std::uint8_t>(storage.data(), size);
+            else
+                straightenTiffAlpha<std::uint16_t>(storage.data(), size);
         }
     }
     GraphicsImage image; image.pixels = builder.seal(std::move(storage));
