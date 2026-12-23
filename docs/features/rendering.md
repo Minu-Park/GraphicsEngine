@@ -60,7 +60,30 @@ When the file I/O add-on is enabled (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`),
 
 ### Colors and appearance
 
-The RHI renderer reads the shared display and render options for color mode, scalar source, Rainbow range policy, opacity, edges, wireframe, flat/Gouraud/Phong shading, point size, point spheres, and point lighting.
+`resolveColorSource()` selects RGB, a scalar field or height for every view. When the selected quantity
+is missing, an explicit Original or Rainbow choice draws the black invalid-data color, and
+Automatic takes another available one. A vertex whose scalar is not a number is black too; an
+infinite scalar takes the end color of the ramp.
+
+- **Range.** `FrameAuto` spans the finite values of the shown frame. `FirstFrame` keeps the range of
+  the first frame with values until the color settings change or the view is cleared; Surface and
+  Point Cloud, and each quantity, have their own. `Fixed` uses the configured range of the quantity.
+- **Surface.** Flat shading lights each triangle, Gouraud each vertex and Phong each pixel. Edges
+  are drawn over the surface in the edge color. Wireframe draws only the lines, in the mapped colors,
+  and takes precedence over edges. Both need `QRhi::NonFillPolygonMode`; a device without it draws
+  the filled surface only.
+- **Point cloud.** `renderPointsAsSpheres` cuts each point to a disc and lights it as a sphere. Picking
+  uses the same disc.
+- **Opacity.** Values between 0 and 1 blend without writing depth. Zero draws nothing and offers no
+  pick target.
+
+A color, opacity, edge or shading change redraws without packing or uploading positions. Scalars other
+than height are a separate buffer of one Float32 per vertex, and only the selected field is packed. The
+derived-geometry worker packs it with the geometry of a new frame. Selecting another field packs and
+uploads that field on the GUI thread for the geometry already shown.
+
+Direct clouds and meshes may contain non-finite positions. Their valid points are drawn, and triangles
+that touch an invalid vertex are left out.
 
 `GraphicsRhiDrawCoreTests` covers the production `DrawCore` through an offscreen QRhi device (Metal on macOS, D3D11 on Windows with `QSG_RHI_PREFER_SOFTWARE_RENDERER=1` selecting WARP or the explicitly selected adapter, Vulkan on Linux), drawing into an RGBA8 texture with a DepthStencil buffer, submitting with `didSubmit()`, and comparing pixels and inspection results against independent fixtures. It covers colors and appearance, occlusion, picking for every payload kind, staged frames, projection, culling, point size and opacity, upload replacement, cancellation, and camera rejection. When no usable device exists the test skips with the reason unless `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1` (or `GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1`) requires one.
 
