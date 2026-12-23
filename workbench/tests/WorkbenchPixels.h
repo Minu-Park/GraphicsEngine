@@ -164,8 +164,10 @@ inline bool matchesSurfaceReadout(RhiViewerWidget& view, QString& text, const Gr
     static const QRegularExpression zPattern(
         QStringLiteral("Z\\s+(-?[0-9]+(?:\\.[0-9]+)?)\\s+(\\S+)"));
     std::set<std::size_t> samples;
+    // The sample under a position depends on the window size, so all three stay in the half of the
+    // surface without the invalid block, where a click has no sample to report.
     for (const auto [fx, fy] : std::array<std::pair<double, double>, 3>{
-             {{0.38, 0.30}, {0.50, 0.50}, {0.62, 0.70}}})
+             {{0.38, 0.30}, {0.50, 0.50}, {0.38, 0.70}}})
     {
         (void)click(fx, fy);
         const auto sampleMatch = samplePattern.match(text);
