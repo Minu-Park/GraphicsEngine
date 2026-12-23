@@ -386,6 +386,10 @@ private:
                             GraphicsSourcePresentationStats& source, std::uint32_t slot,
                             std::vector<WakeClass>& wakes, bool rearmAll);
     [[nodiscard]] GraphicsSourcePresentationStats& sourceStatsLocked(std::uint32_t slot);
+    /** Keeps a removed source's counts until kRetiredSourceStatsLimit later removals. */
+    void retireSourceStatsLocked(std::string id);
+    /** A registered source continues the counts it had under the same ID. */
+    void keepSourceStatsLocked(const std::string& id);
     void noteAdmissionWaitLocked(std::chrono::nanoseconds wait);
     void popTicketLocked(std::uint64_t ticket);
     void cancelLocked(std::vector<Item>& cancelledOut);
@@ -416,7 +420,10 @@ private:
     std::string m_configPendingReason;
     std::uint64_t m_lastFrameBytes = 0;
     PresentationByteLedger m_ledger;
+    static constexpr std::size_t kRetiredSourceStatsLimit = 64U;
     std::vector<GraphicsSourcePresentationStats> m_perSource;
+    /** Removed sources whose counts are still reported, oldest first. */
+    std::deque<std::string> m_retiredSourceIds;
     std::shared_ptr<graphics::PresentationPaintCounters> m_paintCounters;
     std::uint64_t m_admissionSequence = 0;
     bool m_fifoWakePosted = false;

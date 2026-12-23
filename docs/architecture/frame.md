@@ -11,10 +11,80 @@ IDs retain quadratic comparisons over normally small resource collections.
 - Frame content ownership: `GraphicsFrameContentPool` (`src/engine/GraphicsFrameContentPool.h`, header-only Core with no FrameWire or IPC dependency) is a bounded, thread-safe slot pool of `GraphicsFrameContent`. Each content it hands out is owned by a `std::allocate_shared` control block placed inside its slot; the control block's allocator holds the pool, so the pool outlives every outstanding frame, and the slot returns to the free list only when the control block is deallocated. The last frame reference, on any thread, calls `GraphicsFrameContent::reset()`, which drops every span, view, relationship and metadata value while keeping constructed elements and string capacity. A `GraphicsFrameContext` carries an optional pool owned by its source: the Local context and each `GraphicsLocalFrameContextSource` own pools of `kLocalContentPoolCapacity` (8) slots, a frame-plane producer session owns one pool of its granted credit count plus two slots shared by `context()` and `frameSource()`, and the host and reader sessions decode into bounded session pools. `GraphicsFrameBuilder` takes its content from the context's pool on first use and `publish()` hands it to the frame without allocating. A context without a pool, or with an exhausted pool, takes a heap content instead; that fallback is never a failure and is counted in `Stats::fallbacks`, `GraphicsFrameContentPool::unpooledAllocations()` (per binary module on Windows), `GraphicsLocalFrameContextSource::contentPoolStats()`, and `GraphicsFramePlaneStats::contentPoolFallbacks`. The builder keeps up to four reserved allocations inline and records any further ones in `GraphicsFrameContent::reservedRecords`, a reusable list that rides in the pooled slot (cleared at publish, abort and reset, never copied by `revise()`), so a steady frame with any number of reserves, such as a Camera Stereo frame, allocates nothing once the slot is warm. Each `GraphicsProducer::context()` owns a pool of `kLocalContentPoolCapacity` (8) slots, the Local rule, because a Managed producer is bounded by bytes rather than slots or credits; the pool moves with the producer and outlives it while frames are outstanding.
 - Resource recycling: `GraphicsFrameContent` holds each resource kind in a `GraphicsResourceList`, which recycles by count. Only the first `size()` elements belong to the frame; elements past it stay constructed in their default state, `clear()` resets used elements without destroying them, and storage grows only past the high-water mark. `GraphicsFrame::images()`, `ranges()`, `pointClouds()` and `surfaces()` return a `GraphicsResourceView` over the used prefix. The builder and content `add*()` calls take `std::string_view` names and a const or rvalue payload and copy-assign both into the next recycled element; an rvalue payload hands over its span references and is left in its default state, a const payload is copied and the caller keeps its references. `setMetadata()` copy-assigns. A producer that keeps its names, metadata and payload descriptors for the run therefore allocates nothing per frame once its pool slot is warm; descriptors can also be assigned on `content().ranges.back()` after adding a fresh payload such as `GraphicsRangeFrameWriter::takeFrame()`.
 
+## Installed frame types and binary compatibility
+
+`GRAPHICSENGINE_CONTRACT_HEADERS` in `CMakeLists.txt` is the complete list of
+installed frame headers. It holds what a producer needs to build a frame: the frame,
+image, Range and mesh types, the builder and its context, the image and Range
+writers, the adapter base and `GraphicsSourceDescriptor`. Import, accounting,
+presentation and display options are not part of it, and no consumer includes a
+header from a `detail/` directory.
+
+A separately built plugin and its host pass these objects to each other in one
+process, and each side contains its own copy of the inline code. The host is always
+built from the same or a later version than the plugin. From 1.0.0 the following
+therefore stays fixed within a major version:
+
+- The size, order, type and meaning of every data member, public or private,
+  including `GraphicsFrameContentPool`, whose slots both sides use.
+- The value of every enumerator. A new enumerator is only appended, and readers
+  must handle a value that they do not know.
+- The order of virtual functions. `GraphicsFrameAllocator` and
+  `GraphicsFrameContextSource` are implemented by the host, so a later version may
+  append a function under a new name. `GraphicsAllocation` is also implemented on
+  the plugin side, so it gets none.
+- The behavior of inline functions that change shared state, such as reference
+  counting, admission and pool slot reuse.
+
+New non-virtual functions and changes inside the writers do not affect a built plugin.
+`GraphicsEngineFrameLayoutTests` holds a frozen copy of these types and calls the
+current code through it. Its frozen part changes only with the major version.
+
+## Capture information
+
+`GraphicsResourceDescriptor::capture` holds when, by which camera, from which position
+and under which conditions a resource was taken. `GraphicsCaptureInfo.h` declares it.
+Every part is optional, and an empty value means that it is not known.
+
+- A producer sets only what the device reported with the frame, or a setting that cannot
+  have changed since. Otherwise it leaves the value out.
+- `time` is the start of the capture in the ticks of the device. A device with an unknown
+  tick rate still gives an order; `nanoseconds()` returns a value only when the rate and
+  the clock are known.
+- `region` is the position of the first pixel on the sensor. Cropping moves `region` and
+  `principalPoint`; other values stay.
+- `pose` maps a point of the resource into the system that `poseReferenceId` names. Its
+  translation has the length unit of the resource. The pose of an image is that of the
+  camera, in millimeters, with X right, Y down and Z forward. A Range on a `PixelGrid`
+  has no physical X/Y, so publishing it with a pose fails.
+- `attributes` holds capture conditions as named values with a unit. The constants in
+  `GraphicsAttributeName` are GenICam SFNC names, and a producer can add its own. A list
+  holds at most 256 attributes. `GraphicsFrameMetadata::attributes` is the same list for
+  values of the whole frame.
+- Publishing refuses a pose or calibration that is not finite, a rotation that is not a
+  unit quaternion, a focal length that is not positive, and an empty or repeated
+  attribute name. An attribute may hold a non-finite number, because a device can report
+  one. An enumerator that the reader does not know is kept.
+- GFD files and process transfers carry every field. `detail/GraphicsCaptureFields.h`
+  lists them once for both formats.
+- A Range that is projected from a mesh or point cloud keeps the capture information
+  without `region` and calibration, because its samples no longer lie on camera pixels.
+  It keeps the pose only in the XY plane, where the axes stay the same.
+- The Viewer does not apply pose, distortion or region.
+
+`GraphicsAttributeList` keeps its elements and their strings for the next frame, as
+`GraphicsResourceList` does, so a steady stream allocates nothing. That is also why
+`poseReferenceId` is not a member of the optional pose.
+
+`GraphicsFrameContent::extension` is reserved for data that a later version adds. Its
+type is undefined and the pointer is null today. Copies keep it and `reset()` clears it.
+Files and process transfers do not carry it.
+
 ## Native resource contracts
 
 - `GraphicsFrameStorage::declaredRetainedBytes()`: Qt-free overflow-safe accounting of declared readable image storage and buffer/string capacities for explicit consumer admission. Shared storage counts per call; allocator/control-block overhead and allocations beyond readable image size are unknown. It is not a resident-memory bound and is not called by streaming ingress.
 - `GraphicsImage`: shared storage plus validated dimensions, stride, bit depth, and pixel format for native 2D input.
+- `GraphicsWriteLayout.h`/`appendGraphicsAligned()`: overflow-checked size and offset planning for a producer that stores several arrays in one reservation.
 - `GraphicsRangeFrameWriter`: fills one organized range in caller-provided or ordinary storage. Its failed-rule code distinguishes invalid dimensions and unsupported block size from refused destination storage. When a destination request was possible, `blockBytes()` gives the required allocation size even if the request failed.
 - `GraphicsImageWriter.h`/`writeGraphicsImage()`: the one-copy path from a device buffer into a `GraphicsImage`. Plain copy, row-wise 16/32-bit byte-order swap, 16-bit mono shift, and 16-to-8-bit clamp write caller-provided storage or ordinary memory once. `writeGraphicsImageWithFailure()` validates the output layout before requesting destination storage and reports either the failed rule or an empty storage callback result. Consumers with borrowed storage can call `GraphicsImageValidation::layoutFailure()` for the layout part of `isValid()` and check their storage pointer separately. The validation reports fixed codes without formatting or copying diagnostic data.
 - `RangeFrame`: organized range values, optional auxiliary channels, invalid semantics, and physical calibration metadata.

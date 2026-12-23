@@ -12,6 +12,7 @@
  */
 
 #include "GraphicsFrame.h"
+#include "GraphicsSourceDescriptor.h"
 
 #include <atomic>
 #include <cstdint>
@@ -19,14 +20,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-
-/** Stable identity and title for one independently updating presentation source. */
-struct GraphicsSourceDescriptor
-{
-    unsigned int index = 0;
-    std::string id;
-    std::string displayName;
-};
 
 /**
  * Shared generation state for one producer-to-view presentation route.
@@ -152,6 +145,7 @@ struct GraphicsPresentationStats
     std::uint64_t physicalBytes = 0;
     std::uint64_t peakRetainedBytes = 0;
     std::uint64_t oldestPendingAgeNs = 0;
+    /** Registered sources and the 64 most recently removed ones. */
     std::vector<GraphicsSourcePresentationStats> perSource;
     /**
      * Observation only. Sum over drawing surfaces (`ImageGraphicsView` and `VtkViewWidget`) of

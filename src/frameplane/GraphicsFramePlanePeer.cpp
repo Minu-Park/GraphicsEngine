@@ -2170,7 +2170,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             GraphicsFramePlaneTestProbe::waitPeerPumpGate();
 #endif
             if (outbox.hasStateViolation()) {
-                running = protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                protocolFail(GraphicsProtocolError::OutboundStateViolation,
                     GE_PLANE_TEXT("Outbound link state violation."));
                 break;
             }
@@ -2192,7 +2192,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     goodbyeDeadline - std::chrono::steady_clock::now()).count();
                 if (remainingMs <= 0) {
-                    running = fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
+                    fail(GraphicsSessionEndReason::CleanGoodbye, GraphicsProtocolError::None);
                     break;
                 }
                 deadline.timeoutMs = std::min(deadline.timeoutMs, static_cast<int>(remainingMs));

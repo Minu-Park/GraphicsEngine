@@ -499,8 +499,19 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
     }
     else
     {
-        const QImage image = reader.read();
-        if (image.isNull())
+        // QImageReader refuses to allocate more than its process-wide limit (256 MiB by default).
+        // A matching image that already exists is filled in place, without that limit.
+        QImage image;
+        if (reader.size().isValid() && reader.imageFormat() != QImage::Format_Invalid)
+        {
+            image = QImage(reader.size(), reader.imageFormat());
+            if (image.isNull())
+            {
+                return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                    QStringLiteral("Not enough memory to decode the image."));
+            }
+        }
+        if (!reader.read(&image) || image.isNull())
         {
             return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed, reader.errorString());
         }

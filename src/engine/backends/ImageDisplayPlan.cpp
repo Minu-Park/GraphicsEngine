@@ -13,6 +13,13 @@ using Format = GraphicsImagePixelFormat;
 using Family = GraphicsImagePixelFamily;
 using namespace NativePixelDecoding;
 
+/** Rows are already a QImage format, so they are shown without conversion or tiles. */
+constexpr bool rowsAreQImageFormat(const Format format) noexcept
+{
+    return format == Format::Mono8 || format == Format::Mono16
+        || format == Format::RGB24 || format == Format::BGR24;
+}
+
 MonoRows packedMonoRows(const GraphicsImageBitAlignment alignment, const bool wordAligned)
 {
     if (!wordAligned)
@@ -154,7 +161,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
     switch (info.family)
     {
     case Family::Mono:
-        if (info.directQImageView)
+        if (rowsAreQImageFormat(format))
         {
             plan.decoder = Decoder::SourceView;
             plan.hover = Hover::Scalar;
@@ -184,7 +191,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
     case Family::Rgb:
         plan.hover = info.componentBits == 8 && (info.componentCount == 3 || info.alpha)
             ? Hover::PackedRgb8 : Hover::ConvertedSample;
-        if (info.directQImageView)
+        if (rowsAreQImageFormat(format))
         {
             plan.decoder = Decoder::SourceView;
             plan.sampleFormat = info.bgr ? QImage::Format_BGR888 : QImage::Format_RGB888;
@@ -221,7 +228,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         break;
     }
 
-    if (!info.directQImageView && info.componentBits != 0U)
+    if (!rowsAreQImageFormat(format) && info.componentBits != 0U)
     {
         const bool phaseSensitive = plan.decoder == Decoder::Bayer || plan.decoder == Decoder::BiColor;
         const bool ycbcr422 = plan.decoder == Decoder::YCbCr422;

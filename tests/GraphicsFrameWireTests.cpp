@@ -119,24 +119,32 @@ void rangeEncoding() {
     std::vector<std::uint8_t> output; WireWriter writer(output); Resolver resolver;
     auto result = encodeGraphicsFrameBody(frame.value(), resolver, writer); assert(result);
     const std::vector<std::uint8_t> expected = {
+        // Frame header, names and attribute count.
         1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        2, 0, 0, 0, 245, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+        // Record header and names.
+        2, 0, 0, 0, 37, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 1, 0, 0, 0, 114, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0,
-        0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 240,
-        63, 0, 0, 0, 0, 0, 0, 240, 63, 0, 0, 0, 0, 0, 0, 240,
-        63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Empty capture information.
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 5, 0, 0, 0, 114, 97, 110, 103, 101, 5, 0, 0, 0, 82, 97,
-        110, 103, 101, 0, 0, 0, 0, 3, 0, 2, 0, 0, 0, 0, 0, 9,
-        0, 0, 0, 105, 110, 116, 101, 110, 115, 105, 116, 121, 9, 0, 0, 0,
-        73, 110, 116, 101, 110, 115, 105, 116, 121, 0, 0, 0, 0, 1, 0, 2,
-        0, 0, 0, 0, 0, 10, 0, 0, 0, 99, 111, 110, 102, 105, 100, 101,
-        110, 99, 101, 10, 0, 0, 0, 67, 111, 110, 102, 105, 100, 101, 110, 99,
-        101, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 2, 0, 0,
-        0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
-        0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Payload and span rows.
+        1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 240, 63, 0, 0, 0, 0, 0, 0, 240, 63,
+        0, 0, 0, 0, 0, 0, 240, 63, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 114, 97, 110, 103,
+        101, 5, 0, 0, 0, 82, 97, 110, 103, 101, 0, 0, 0, 0, 3, 0,
+        2, 0, 0, 0, 0, 0, 9, 0, 0, 0, 105, 110, 116, 101, 110, 115,
+        105, 116, 121, 9, 0, 0, 0, 73, 110, 116, 101, 110, 115, 105, 116, 121,
+        0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 10, 0, 0, 0,
+        99, 111, 110, 102, 105, 100, 101, 110, 99, 101, 10, 0, 0, 0, 67, 111,
+        110, 102, 105, 100, 101, 110, 99, 101, 0, 0, 0, 0, 1, 0, 2, 0,
+        0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
     };
     assert(result.value() == expected.size()); assert(output == expected);
 }
@@ -150,31 +158,47 @@ void geometryEncoding(bool surface) {
     std::vector<std::uint8_t> output; WireWriter writer(output); Resolver resolver;
     auto result = encodeGraphicsFrameBody(frame.value(), resolver, writer); assert(result);
     const std::vector<std::uint8_t> cloud = {
+        // Frame header, names and attribute count.
         1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        3, 0, 0, 0, 118, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0,
+        0, 0, 0, 0,
+        // Record header and names.
+        3, 0, 0, 0, 166, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0,
         0, 0, 0, 0, 1, 0, 0, 0, 114, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0,
-        0, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
-        2, 0, 0, 0, 0, 0, 14, 0, 0, 0, 2, 0, 0, 0, 7, 0,
-        0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 17, 0,
-        0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0,
-        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Empty capture information.
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Payload and span rows.
+        1, 0, 0, 0, 1, 0, 0, 0, 115, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 14, 0, 0,
+        0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0,
+        0, 0, 0, 0, 0, 17, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0,
+        0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
     };
     const std::vector<std::uint8_t> mesh = {
+        // Frame header, names and attribute count.
         1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        4, 0, 0, 0, 166, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0,
+        0, 0, 0, 0,
+        // Record header and names.
+        4, 0, 0, 0, 214, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0,
         0, 0, 0, 0, 1, 0, 0, 0, 114, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0,
-        0, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
-        2, 0, 0, 0, 0, 0, 14, 0, 0, 0, 2, 0, 0, 0, 7, 0,
-        0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 15, 0,
-        0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 3, 0,
-        0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 2, 0, 0, 0, 7, 0,
-        0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 17, 0,
-        0, 0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0,
-        0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Empty capture information.
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Payload and span rows.
+        1, 0, 0, 0, 1, 0, 0, 0, 115, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 14, 0, 0,
+        0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0,
+        0, 0, 0, 0, 0, 15, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0,
+        0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0,
+        0, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+        0, 0, 0, 0, 0, 17, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0,
+        0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
     };
     const auto& expected = surface ? mesh : cloud;
     assert(result.value() == expected.size()); assert(output == expected);
@@ -188,12 +212,23 @@ void imageEncoding() {
     std::vector<std::uint8_t> output; WireWriter writer(output); Resolver resolver;
     auto result = encodeGraphicsFrameBody(frame.value(), resolver, writer); assert(result);
     const std::vector<std::uint8_t> expected = {
-        1,0,0,0, 0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,
-        0,0,0,0, 0,0,0,0, 0,0,0,0,
-        1,0, 0,0, 101,0,0,0, 1,0,0,0, 0,0,0,0, 0,0,0,0,
-        1,0,0,0,'i', 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
-        1,0,0,0, 1,0,0,0, 1,0,0,0, 0,0,0,0, 0,0,0,0, 2,0,0,0, 0,0,0,0, 0,0,0,0,0,0,0,0,
-        1,0, 0,0, 2,0,0,0, 7,0,0,0,0,0,0,0, 1,0,0,0,0,0,0,0
+        // Frame header, names and attribute count.
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+        // Record header and names.
+        1, 0, 0, 0, 149, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 105, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Empty capture information.
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        // Payload and span rows.
+        1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 7, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
     };
     assert(result.value() == expected.size()); assert(output == expected);
 }
@@ -454,6 +489,10 @@ void roundTripMixedOverlapping() {
 }
 
 void malformedInputs() {
+    // Offsets in a frame with one resource that has a one-letter id and no other names.
+    constexpr std::uint32_t kCapture = 48U; // empty capture information
+    constexpr std::size_t kRecord = 36U; // frame header, three empty names and no attributes
+    constexpr std::size_t kPayload = kRecord + 20U + 21U + kCapture; // record header and five names
     StorageArena arena;
     GraphicsFrameBuilder b;
     const auto blk = arena.addBlock(b, 1024, 16);
@@ -501,23 +540,23 @@ void malformedInputs() {
 
     // 2. Length/count overflow
     {
-        auto w = smallWire; writeU32At(w, 32 + 4, 19U); expectInvalid(w); // resourceBytes < 20
-        w = smallWire; writeU32At(w, 32 + 4, 102U); expectInvalid(w); // resourceBytes > remaining
-        w = smallWire; w.push_back(0); writeU32At(w, 32 + 4, 102U); expectInvalid(w); // trailing unparsed byte inside resourceBytes
+        auto w = smallWire; writeU32At(w, kRecord + 4, 19U); expectInvalid(w); // resourceBytes < 20
+        w = smallWire; writeU32At(w, kRecord + 4, 101U + kCapture + 1U); expectInvalid(w); // resourceBytes > remaining
+        w = smallWire; w.push_back(0); writeU32At(w, kRecord + 4, 101U + kCapture + 1U); expectInvalid(w); // trailing unparsed byte inside resourceBytes
         // Image stride * height overflow & width > INT_MAX
-        w = smallWire; writeU32At(w, 32 + 41, 0x80000000U); expectInvalid(w); // width > INT_MAX
-        w = smallWire; writeU32At(w, 32 + 45, 0x7FFFFFFFU); writeU32At(w, 32 + 49, 0x7FFFFFFFU); expectInvalid(w); // stride * height overflow
+        w = smallWire; writeU32At(w, kPayload + 0, 0x80000000U); expectInvalid(w); // width > INT_MAX
+        w = smallWire; writeU32At(w, kPayload + 4, 0x7FFFFFFFU); writeU32At(w, kPayload + 8, 0x7FFFFFFFU); expectInvalid(w); // stride * height overflow
         // Span byteOffset + bytes overflow & elementCount * sizeof(T) overflow
         w = rangeWire; writeU64At(w, w.size() - 16, (std::numeric_limits<std::uint64_t>::max)() - 1U); expectInvalid(w);
         w = surfaceWire; writeU64At(w, surfaceWire.size() - 8, (std::numeric_limits<std::uint64_t>::max)() / 2U); expectInvalid(w);
         // Range width * height overflow
-        w = rangeWire; writeU32At(w, 32 + 41, 0x10000U); writeU32At(w, 32 + 45, 0x10000U); expectInvalid(w);
+        w = rangeWire; writeU32At(w, kPayload + 0, 0x10000U); writeU32At(w, kPayload + 4, 0x10000U); expectInvalid(w);
         // bitsPerSample > 255 in Range rangeField
         w = rangeWire;
         // Locate rangeField.bitsPerSample in rangeWire (right before the 24-byte span row - wait: rangeField, intensityField, confidenceField)
-        // Use surfaceWire's scalar descriptor bitsPerSample (at offset: header 32 + resHdr 20 + 5 strings(21) + unit/res(4) + name(5) + 3 strings(12) + domain(2) + sampleKind(2) = 98)
+        // Use surfaceWire's scalar descriptor bitsPerSample (in the payload: unit/res(4) + name(5) + 3 strings(12) + domain(2) + sampleKind(2) = 25)
         w = surfaceWire;
-        writeU32At(w, 98, 256U);
+        writeU32At(w, kPayload + 25, 256U);
         expectInvalid(w);
     }
 
@@ -545,15 +584,15 @@ void malformedInputs() {
     // 5. Duplicate or missing required role & invalid cross-resource relationships
     {
         // Image with spanCount = 0 (missing Pixels)
-        auto w = smallWire; w.resize(w.size() - 24); writeU32At(w, 32 + 4, 101U - 24U); writeU32At(w, 32 + 8, 0U); expectInvalid(w);
+        auto w = smallWire; w.resize(w.size() - 24); writeU32At(w, kRecord + 4, 101U + kCapture - 24U); writeU32At(w, kRecord + 8, 0U); expectInvalid(w);
         // Image with spanCount = 2 (duplicate Pixels)
-        w = smallWire; w.insert(w.end(), smallWire.end() - 24, smallWire.end()); writeU32At(w, 32 + 4, 101U + 24U); writeU32At(w, 32 + 8, 2U); expectInvalid(w);
+        w = smallWire; w.insert(w.end(), smallWire.end() - 24, smallWire.end()); writeU32At(w, kRecord + 4, 101U + kCapture + 24U); writeU32At(w, kRecord + 8, 2U); expectInvalid(w);
         // Image with wrong role (Z instead of Pixels)
         w = smallWire; writeU16At(w, w.size() - 24, static_cast<std::uint16_t>(SpanRole::Z)); expectInvalid(w);
         // Range missing Z (replaced with Intensity)
         w = rangeWire; writeU16At(w, w.size() - 24, static_cast<std::uint16_t>(SpanRole::Intensity)); expectInvalid(w);
         // Range duplicate Z
-        w = rangeWire; w.insert(w.end(), rangeWire.end() - 24, rangeWire.end()); writeU32At(w, 32 + 4, 245U + 24U); writeU32At(w, 32 + 8, 2U); expectInvalid(w);
+        w = rangeWire; w.insert(w.end(), rangeWire.end() - 24, rangeWire.end()); writeU32At(w, kRecord + 4, 245U + kCapture + 24U); writeU32At(w, kRecord + 8, 2U); expectInvalid(w);
         // Range X without Y
         {
             GraphicsFrameBuilder rb;
@@ -564,8 +603,8 @@ void malformedInputs() {
             rb.addRange("r", rf);
             auto rw = encodeFrame(std::move(rb).publish().value(), arena);
             rw.resize(rw.size() - 24); // drop Y row
-            writeU32At(rw, 32 + 4, 245U + 24U);
-            writeU32At(rw, 32 + 8, 2U);
+            writeU32At(rw, kRecord + 4, 245U + kCapture + 24U);
+            writeU32At(rw, kRecord + 8, 2U);
             expectInvalid(rw);
         }
         // Duplicate resource ID and missing registration target
@@ -574,7 +613,7 @@ void malformedInputs() {
             db.addImage("dup", img);
             auto w1 = encodeFrame(std::move(db).publish().value(), arena);
             std::vector<std::uint8_t> two = w1;
-            two.insert(two.end(), w1.begin() + 32, w1.end());
+            two.insert(two.end(), w1.begin() + kRecord, w1.end());
             writeU32At(two, 0, 2U);
             expectInvalid(two);
 
@@ -586,7 +625,10 @@ void malformedInputs() {
             vb.content().images.push_back({{"img", "Img", "g", "rng", GraphicsImageRegistration::RegisteredToRange, ""}, img, std::nullopt});
             vb.content().ranges.push_back({{"rng", "Rng", "g", "", GraphicsImageRegistration::Unspecified, ""}, rf, std::nullopt});
             auto mw = encodeFrame(std::move(vb).publish().value(), arena);
-            mw[32 + 57] = 'x'; // mutate registeredResourceId "rng" -> "xng"
+            // After the record header and the names "img", "Img" and "g".
+            constexpr std::size_t kTarget = kRecord + 20U + 7U + 7U + 5U + 4U;
+            assert(mw[kTarget] == 'r');
+            mw[kTarget] = 'x'; // mutate registeredResourceId "rng" -> "xng"
             expectInvalid(mw);
         }
         // Surface missing Triangles (replaced with SurfaceScalars of wrong/right count)
@@ -597,8 +639,8 @@ void malformedInputs() {
         // Surface duplicate Field roleIndex 0
         w = surfaceWire;
         w.insert(w.end(), w.end() - 24, w.end());
-        writeU32At(w, 32 + 4, 166U + 24U);
-        writeU32At(w, 32 + 8, 4U);
+        writeU32At(w, kRecord + 4, 166U + kCapture + 24U);
+        writeU32At(w, kRecord + 8, 4U);
         expectInvalid(w);
         // Surface Field missing (roleIndex 1 instead of 0)
         w = surfaceWire;
@@ -610,16 +652,16 @@ void malformedInputs() {
     {
         auto w = smallWire; writeU32At(w, 4, 2U); expectInvalid(w); // frameFlags
         w = smallWire; writeU32At(w, 16, 0x10U); expectInvalid(w); // primaryFileComponent
-        w = smallWire; writeU16At(w, 32, 99U); expectInvalid(w); // ResourceKind
-        w = smallWire; writeU16At(w, 34, 2U); expectInvalid(w); // resource flags
-        w = smallWire; writeU32At(w, 32 + 16, 4U); expectInvalid(w); // registration
-        w = smallWire; writeU32At(w, 32 + 61, 1U); expectInvalid(w); // ImageFormat::Unknown
-        w = smallWire; writeU32At(w, 32 + 61, 999U); expectInvalid(w); // ImageFormat out of range
-        w = smallWire; w[32 + 65] = 3U; expectInvalid(w); // bitAlignment
-        w = rangeWire; writeU16At(w, 32 + 49, 0U); expectInvalid(w); // lengthUnit 0
-        w = rangeWire; writeU16At(w, 32 + 51, 9U); expectInvalid(w); // xyMode 9
-        w = surfaceWire; writeU16At(w, 94, 0U); expectInvalid(w); // domain 0
-        w = surfaceWire; writeU16At(w, 96, 9U); expectInvalid(w); // sampleKind 9
+        w = smallWire; writeU16At(w, kRecord, 99U); expectInvalid(w); // ResourceKind
+        w = smallWire; writeU16At(w, kRecord + 2, 2U); expectInvalid(w); // resource flags
+        w = smallWire; writeU32At(w, kRecord + 16, 4U); expectInvalid(w); // registration
+        w = smallWire; writeU32At(w, kPayload + 20, 1U); expectInvalid(w); // ImageFormat::Unknown
+        w = smallWire; writeU32At(w, kPayload + 20, 999U); expectInvalid(w); // ImageFormat out of range
+        w = smallWire; w[kPayload + 24] = 3U; expectInvalid(w); // bitAlignment
+        w = rangeWire; writeU16At(w, kPayload + 8, 0U); expectInvalid(w); // lengthUnit 0
+        w = rangeWire; writeU16At(w, kPayload + 10, 9U); expectInvalid(w); // xyMode 9
+        w = surfaceWire; writeU16At(w, kPayload + 21, 0U); expectInvalid(w); // domain 0
+        w = surfaceWire; writeU16At(w, kPayload + 23, 9U); expectInvalid(w); // sampleKind 9
     }
 
     // 7. Bad UTF-8
@@ -645,8 +687,8 @@ void malformedInputs() {
         auto w = smallWire; writeU32At(w, 0, 0U); expectInvalid(w); // 0 resources
         w = smallWire; writeU32At(w, 0, static_cast<std::uint32_t>(kMaxResources + 1U)); expectInvalid(w, GraphicsFrameError::Capacity);
         w = smallWire; writeU32At(w, 0, 100U); expectInvalid(w); // exceeds remaining bytes
-        w = smallWire; writeU32At(w, 32 + 8, static_cast<std::uint32_t>(kMaxSpans + 1U)); expectInvalid(w, GraphicsFrameError::Capacity);
-        w = surfaceWire; writeU32At(w, 32 + 12, static_cast<std::uint32_t>(kMaxSpans + 1U)); expectInvalid(w, GraphicsFrameError::Capacity);
+        w = smallWire; writeU32At(w, kRecord + 8, static_cast<std::uint32_t>(kMaxSpans + 1U)); expectInvalid(w, GraphicsFrameError::Capacity);
+        w = surfaceWire; writeU32At(w, kRecord + 12, static_cast<std::uint32_t>(kMaxSpans + 1U)); expectInvalid(w, GraphicsFrameError::Capacity);
         w = smallWire; writeU32At(w, w.size() - 20, static_cast<std::uint32_t>(kMaxStorageRefs)); expectInvalid(w); // storageIndex >= kMaxStorageRefs
         // String > kMaxStringBytes
         w = smallWire; writeU32At(w, 20, static_cast<std::uint32_t>(kMaxStringBytes + 1U)); expectInvalid(w, GraphicsFrameError::Capacity);

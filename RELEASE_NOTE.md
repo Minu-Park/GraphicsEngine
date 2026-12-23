@@ -5,6 +5,23 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- The installed frame headers are reduced to what a frame producer needs. `GraphicsFrameImport.h` is installed with the Engine component; `GraphicsFrameAccounting.h`, `GraphicsPresentation.h`, `GraphicsPresentationConfig.h` and `GraphicsRainbowRange.h` are no longer installed. `GraphicsSourceDescriptor` has its own header.
+- `engine/detail/GraphicsWriteLayout.h` and `appendAligned()` are replaced by `engine/GraphicsWriteLayout.h` and `appendGraphicsAligned()`.
+- `GraphicsImagePixelFormatInfo` no longer has `directQImageView`, which described Qt display.
+- Every image, Range, point cloud and surface can carry capture information: capture time, kind of content, sensor region, pose, camera identity and calibration, and capture conditions such as the exposure time (`GraphicsCaptureInfo`). A frame can carry attributes of its own. GFD files and process transfers keep all of it.
+- A test now fails when the memory layout or virtual function order of an installed frame type changes.
+- When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing. A backing that the disconnected process may still write to is neither reused nor freed until that process is known to have exited.
+- A producer class that is lowered more than once now returns all of its excess memory, also when a credit was published between the changes. A grant refused while a class was being deactivated no longer keeps its backing pinned.
+- A synchronous IPC receive now refuses a payload above 16 MiB, as the sender and the duplex receiver already did.
+- The opt-in native 3D Viewer now applies the color source, the scalar range modes, surface opacity, edges, wireframe, Flat and Gouraud shading, point lighting and spherical points. It previously ignored these settings. Changing one redraws without uploading the positions again.
+- The opt-in native 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.
+- Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
+- Saving a mesh as points in a VTP file keeps its coordinate unit. Previously a mesh in micrometres or nanometres was written as millimetres.
+- Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.
+- Images whose decoded size exceeds 256 MiB, such as a 6000x6000 16-bit RGBA PNG, now open. Previously only some pixel formats did.
+- Loading a VTI or VTS file with a not-a-number sample in an integer channel stores zero, and an unknown coordinate mode falls back to uniform spacing.
+- The status text now says when a 3D view has too many points or not enough memory, instead of `No 3D frame`.
+- Per-source presentation statistics keep the registered sources and the 64 most recently removed ones, so a long session that adds and removes sources no longer grows without limit.
 - The opt-in native 3D Viewer now shades, fits, rotates and zooms data with a sample pitch down to 1 nm. Surfaces with a pitch of 10 nm or less previously lost their shading, and a view closer than about 10 nm did not turn.
 - The coordinates of a 3D pick now use the configured length unit, as the 2D readout does: `Automatic` shows the unit of the source instead of always millimetres. Millimetres show up to six decimals, so 1 nm is readable. This applies to both 3D Viewers, and the VTK readout now names its unit.
 - Renaming a source while one of its tabs is being dragged no longer cancels the drag or restores the old tab order.
@@ -13,7 +30,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 - Saving a GFD file now fails when a Range, measurement field or image holds an enum value the reader does not accept; previously the file was saved but could not be opened. Loading a damaged GFD file no longer allocates color or scalar arrays larger than its geometry.
 - A Range shown as a 3D surface or point cloud now keeps updating when frames arrive faster than its geometry is built. Previously the view stayed on the old image until the stream slowed down. The shown geometry can be one build behind the newest frame.
 - The native 3D Viewer shows the original RGB values of a selected Range sample when the displayed frame carries RGB.
-- GFD files now store the GraphicsEngine version that wrote them instead of a schema number, and keep point-cloud and surface coordinate units, which previously loaded as millimetres. Files written from this layout on stay readable in later GraphicsEngine versions; files with the retired schema number must be saved again.
+- GFD files now store the GraphicsEngine version that wrote them, and keep point-cloud and surface coordinate units, which previously loaded as millimetres. A GFD file has no format number of its own.
 - GFD files no longer have fixed size limits, so any data that fits in memory can be saved and loaded again. Previously images above 1 GiB, Ranges above 50 megapixels, point clouds and surfaces above about 16.7 million points, vertices or triangles, more than 64 scalar fields and more than 1,024 sources were refused.
 - The opt-in native 3D Viewer now prepares directly supplied meshes, point clouds and scalar image surfaces on its existing worker instead of the GUI thread. The previous geometry stays until the new one is ready. The camera state of the first frame is available once it is shown, not when `setFrame()` returns. The VTK Viewer is unchanged.
 - The opt-in native 3D Viewer uploads geometry above 32 MiB over several frames instead of in one step, so the window keeps responding. The previous geometry stays visible until the new one is complete.

@@ -1,5 +1,6 @@
 #include "GraphicsSceneFileIO.h"
 #include "engine/GraphicsFrameBuilder.h"
+#include "engine/detail/GraphicsCaptureFields.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
@@ -11,11 +12,13 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -26,9 +29,8 @@
 namespace
 {
 constexpr char kMagic[] = "GFRM\0";
-// The header carries a zero marker followed by the GraphicsEngine version that
-// wrote the file. A nonzero marker is a legacy schema-number header. Sample
-// arrays remain aligned for borrowed typed spans.
+// The header carries the GraphicsEngine version that wrote the file. Sample arrays
+// remain aligned for borrowed typed spans.
 #if !defined(GRAPHICSENGINE_FILE_VERSION_MAJOR) || !defined(GRAPHICSENGINE_FILE_VERSION_MINOR) \
     || !defined(GRAPHICSENGINE_FILE_VERSION_PATCH)
 #error "GraphicsSceneFileIO requires the GraphicsEngine version compile definitions from CMake."
@@ -45,7 +47,6 @@ struct FileVersion
 constexpr FileVersion kRunningFileVersion{static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MAJOR),
                                           static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MINOR),
                                           static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_PATCH)};
-constexpr FileVersion kOldestSupportedFileVersion{quint16(2), quint16(0), quint16(0)};
 
 int compareFileVersions(const FileVersion& lhs, const FileVersion& rhs)
 {
@@ -711,42 +712,130 @@ bool readView(QDataStream& stream, std::optional<InitialView3D>& view)
     return true;
 }
 
+/** Writes the fields that GraphicsCaptureFields lists. */
+struct CaptureWriter
+{
+    QDataStream& stream;
+
+    bool value(const std::uint64_t field) { stream << static_cast<quint64>(field); return ok(); }
+    bool value(const std::int64_t field) { stream << static_cast<qint64>(field); return ok(); }
+    bool value(const std::uint32_t field) { stream << static_cast<quint32>(field); return ok(); }
+    bool value(const double field) { stream << field; return ok(); }
+    bool value(const std::string& field) { return writeString(stream, field); }
+    template <typename Enum, std::enable_if_t<std::is_enum_v<Enum>, int> = 0>
+    bool value(const Enum field)
+    {
+        static_assert(sizeof(Enum) == 1U);
+        stream << static_cast<quint8>(field);
+        return ok();
+    }
+    template <std::size_t N>
+    bool value(const std::array<double, N>& field)
+    {
+        for (const double component : field) stream << component;
+        return ok();
+    }
+    template <typename T, typename Visit>
+    bool optional(const std::optional<T>& field, Visit&& visit)
+    {
+        stream << static_cast<quint8>(field ? 1U : 0U);
+        return ok() && (!field || visit(*field));
+    }
+    template <typename Visit>
+    bool list(const GraphicsAttributeList& attributes, Visit&& visit)
+    {
+        stream << static_cast<quint32>(attributes.size());
+        for (const GraphicsAttribute& attribute : attributes)
+            if (!visit(attribute)) return false;
+        return ok();
+    }
+
+private:
+    [[nodiscard]] bool ok() const { return stream.status() == QDataStream::Ok; }
+};
+
+/** Reads the fields that GraphicsCaptureFields lists. Publishing the frame checks their values. */
+struct CaptureReader
+{
+    QDataStream& stream;
+
+    bool value(std::uint64_t& field) { return number<quint64>(field); }
+    bool value(std::int64_t& field) { return number<qint64>(field); }
+    bool value(std::uint32_t& field) { return number<quint32>(field); }
+    bool value(double& field) { stream >> field; return ok(); }
+    bool value(std::string& field) { return readString(stream, field); }
+    template <typename Enum, std::enable_if_t<std::is_enum_v<Enum>, int> = 0>
+    bool value(Enum& field) { return number<quint8>(field); }
+    template <std::size_t N>
+    bool value(std::array<double, N>& field)
+    {
+        for (double& component : field) stream >> component;
+        return ok();
+    }
+    template <typename T, typename Visit>
+    bool optional(std::optional<T>& field, Visit&& visit)
+    {
+        quint8 present = 0;
+        stream >> present;
+        if (!ok() || present > 1U) return false;
+        field.reset();
+        return present == 0U || visit(field.emplace());
+    }
+    template <typename Visit>
+    bool list(GraphicsAttributeList& attributes, Visit&& visit)
+    {
+        quint32 count = 0;
+        stream >> count;
+        if (!ok() || count > GraphicsAttributeList::kMaximumCount) return false;
+        attributes.clear();
+        for (quint32 index = 0; index < count; ++index)
+            if (!visit(attributes.appendRecycled())) return false;
+        return true;
+    }
+
+private:
+    // QDataStream has no overload for the standard 64-bit types of every platform.
+    template <typename Stored, typename Field>
+    bool number(Field& field)
+    {
+        Stored stored{};
+        stream >> stored;
+        field = static_cast<Field>(stored);
+        return ok();
+    }
+    [[nodiscard]] bool ok() const { return stream.status() == QDataStream::Ok; }
+};
+
 bool writeFrameMetadata(QDataStream& stream, const GraphicsFrameMetadata& metadata)
 {
-    return writeString(stream, metadata.sourceName)
-        && writeString(stream, metadata.cohortId)
-        && writeString(stream, metadata.frameId)
-        && (stream << static_cast<quint64>(metadata.frameIndex), stream.status() == QDataStream::Ok);
+    CaptureWriter writer{stream};
+    return writer.value(metadata.sourceName)
+        && writer.value(metadata.cohortId)
+        && writer.value(metadata.frameId)
+        && writer.value(metadata.frameIndex)
+        && GraphicsCaptureFields::visitAttributes(writer, metadata.attributes);
 }
 
 bool readFrameMetadata(QDataStream& stream, GraphicsFrameMetadata& metadata)
 {
-    if (!readString(stream, metadata.sourceName)
-        || !readString(stream, metadata.cohortId)
-        || !readString(stream, metadata.frameId))
-    {
-        return false;
-    }
-    // uint64_t is unsigned long on LP64, which does not match QDataStream's
-    // quint64 (unsigned long long). The on-disk field stays 64 bits.
-    quint64 frameIndex = 0;
-    stream >> frameIndex;
-    if (stream.status() != QDataStream::Ok)
-    {
-        return false;
-    }
-    metadata.frameIndex = static_cast<std::uint64_t>(frameIndex);
-    return true;
+    CaptureReader reader{stream};
+    return reader.value(metadata.sourceName)
+        && reader.value(metadata.cohortId)
+        && reader.value(metadata.frameId)
+        && reader.value(metadata.frameIndex)
+        && GraphicsCaptureFields::visitAttributes(reader, metadata.attributes);
 }
 
 bool writeResourceDescriptor(QDataStream& stream, const GraphicsResourceDescriptor& descriptor)
 {
+    CaptureWriter writer{stream};
     return writeString(stream, descriptor.id)
         && writeString(stream, descriptor.displayName)
         && writeString(stream, descriptor.groupId)
         && writeString(stream, descriptor.registeredResourceId)
         && (stream << static_cast<quint8>(descriptor.registration), stream.status() == QDataStream::Ok)
-        && writeString(stream, descriptor.sourceGridResourceId);
+        && writeString(stream, descriptor.sourceGridResourceId)
+        && GraphicsCaptureFields::visitCapture(writer, descriptor.capture);
 }
 
 bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& descriptor)
@@ -766,7 +855,9 @@ bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& des
         return false;
     }
     descriptor.registration = static_cast<GraphicsImageRegistration>(registration);
-    return readString(stream, descriptor.sourceGridResourceId);
+    CaptureReader reader{stream};
+    return readString(stream, descriptor.sourceGridResourceId)
+        && GraphicsCaptureFields::visitCapture(reader, descriptor.capture);
 }
 
 bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
@@ -1017,31 +1108,11 @@ GraphicsSceneFileLoadResult readSceneImpl(
     const QString truncatedDiagnostic = QStringLiteral(
         "The GraphicsFrame header is truncated and carries no complete GraphicsEngine version; "
         "save the file again with GraphicsEngine %1.").arg(runningVersion);
-    quint16 marker = 0;
-    stream >> marker;
-    if (stream.status() != QDataStream::Ok)
-    {
-        return sceneFailure(GraphicsSceneFileError::DecodeFailed, truncatedDiagnostic);
-    }
-    if (marker != 0)
-    {
-        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
-                            QStringLiteral("The GraphicsFrame file uses the retired format and must be saved again "
-                                           "with GraphicsEngine %1.").arg(runningVersion));
-    }
     FileVersion fileVersion;
     stream >> fileVersion.major >> fileVersion.minor >> fileVersion.patch;
     if (stream.status() != QDataStream::Ok)
     {
         return sceneFailure(GraphicsSceneFileError::DecodeFailed, truncatedDiagnostic);
-    }
-    if (compareFileVersions(fileVersion, kOldestSupportedFileVersion) < 0)
-    {
-        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
-                            QStringLiteral("The GraphicsFrame file was written by GraphicsEngine %1, which is below the "
-                                           "oldest supported version %2; this build is GraphicsEngine %3.")
-                                .arg(fileVersionString(fileVersion), fileVersionString(kOldestSupportedFileVersion),
-                                     runningVersion));
     }
     if (compareFileVersions(fileVersion, kRunningFileVersion) > 0)
     {
@@ -1210,7 +1281,7 @@ GraphicsFileSaveResult writeSceneImpl(const std::vector<GraphicsSceneFileSource>
     stream.setByteOrder(QDataStream::LittleEndian);
     if (stream.writeRawData(kMagic, static_cast<int>(sizeof(kMagic) - 1U)) != static_cast<int>(sizeof(kMagic) - 1U))
         return failure(QStringLiteral("Could not write the GraphicsFrame header."));
-    stream << quint16(0) << kRunningFileVersion.major << kRunningFileVersion.minor << kRunningFileVersion.patch;
+    stream << kRunningFileVersion.major << kRunningFileVersion.minor << kRunningFileVersion.patch;
     return writeSceneRecords(stream, device, sources);
 }
 

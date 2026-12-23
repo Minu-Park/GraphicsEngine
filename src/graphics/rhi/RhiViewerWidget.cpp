@@ -1,11 +1,13 @@
 #include "RhiViewerWidget.h"
 
+#include "engine/GraphicsDiagnosticBuffers.h"
 #include "graphics/LengthReadout.h"
 #include "graphics/PresentationCompletion.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QHideEvent>
 #include <QMenu>
@@ -761,7 +763,11 @@ void RhiViewerWidget::render(QRhiCommandBuffer* commands)
         noteRenderFailure();
         return;
     }
-    if (!m_core.draw(*device, *renderTarget(), *commands, size()))
+    QElapsedTimer timer;
+    if (m_diagnostics) timer.start();
+    const bool drawn = m_core.draw(*device, *renderTarget(), *commands, size());
+    if (timer.isValid()) m_renderTiming.add(quint64(timer.nsecsElapsed() / 1000));
+    if (!drawn)
     {
         noteRenderFailure();
         return;
@@ -1105,25 +1111,43 @@ void RhiViewerWidget::whenRendered(std::function<void()> completion)
 void RhiViewerWidget::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
 {
     if (!graphicsSurfaceAppearanceIsValid(options)) return;
-    const bool cullingChanged = options.backfaceCulling != m_surfaceOptions.backfaceCulling;
-    const bool hidden = options.opacity == 0.;
-    const bool visibilityChanged = hidden != (m_surfaceOptions.opacity == 0.);
+    if (options == m_surfaceOptions) return;
     m_surfaceOptions = options;
-    if (cullingChanged) m_core.setBackfaceCulling(options.backfaceCulling);
-    if (visibilityChanged) m_core.setSurfaceHidden(hidden);
-    if (cullingChanged || (visibilityChanged && m_hasTriangles)) update();
+    m_core.setSurfaceOptions(options);
+    if (m_hasTriangles) update();
 }
 void RhiViewerWidget::setPointCloudRenderOptions(const PointCloudRenderOptions& options)
 {
     if (!graphicsPointCloudAppearanceIsValid(options)) return;
-    const bool opacityChanged = options.opacity != m_cloudOptions.opacity;
-    const int pointSize = qRound(options.pointSize);
-    const bool sizeChanged = pointSize != qRound(m_cloudOptions.pointSize);
+    if (options == m_cloudOptions) return;
     m_cloudOptions = options;
-    if (opacityChanged) m_core.setPointCloudOpacity(static_cast<float>(options.opacity));
-    if (sizeChanged) m_core.setPointCloudSize(pointSize);
-    if ((opacityChanged || sizeChanged) && !m_hasTriangles) update();
+    m_core.setPointCloudOptions(options);
+    if (m_points && !m_hasTriangles) update();
 }
-QJsonObject RhiViewerWidget::diagnosticRenderTiming() const { return {}; }
-void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers&) const {}
+void RhiViewerWidget::setDiagnosticsEnabled(const bool enabled)
+{
+    if (enabled && !m_diagnostics) m_renderTiming = {};
+    m_diagnostics = enabled;
+}
+void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers) const
+{
+    using Buffers = GraphicsDiagnosticBuffers;
+    m_core.visitRetained([&buffers](const DrawPayload& payload, const ScalarChannel* scalars) {
+        Buffers::addVector(buffers.spans, payload.vertices, true);
+        Buffers::addVector(buffers.spans, payload.indices, true);
+        if (scalars) Buffers::addVector(buffers.spans, scalars->values, true);
+        if (!payload.source) return;
+        if (const auto* image = std::get_if<ScalarImageSource>(&*payload.source))
+            Buffers::addImage(buffers.spans, image->image, false);
+        else if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
+            Buffers::addRange(buffers.spans, *organized->range, false);
+        else {
+            const auto& geometry = std::get<GeometryVertexSource>(*payload.source);
+            Buffers::addVector(buffers.spans, geometry.xyz, false);
+            Buffers::addVector(buffers.spans, geometry.rgb, false);
+            Buffers::addVector(buffers.spans, geometry.scalar, false);
+            for (const auto& field : geometry.scalarFields) Buffers::addVector(buffers.spans, field.values, false);
+        }
+    });
+}
 }

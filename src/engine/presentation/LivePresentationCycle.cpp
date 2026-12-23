@@ -2,6 +2,7 @@
 
 #include "engine/GraphicsSceneTypes.h"
 
+#include <QDebug>
 #include <QTimer>
 #include <QtConcurrent>
 
@@ -266,7 +267,17 @@ int LivePresentationCycle::decideSlackDelayMs(const qint64 costUs, const int max
 
 void LivePresentationCycle::onCalculationFinished()
 {
-    std::any result = m_analysisWatcher.result();
+    std::any result;
+    // result() rethrows an exception that escaped the calculation. The owner
+    // still receives a completion, so the cycle ends and ingress resumes.
+    try
+    {
+        result = m_analysisWatcher.result();
+    }
+    catch (...)
+    {
+        qWarning() << "GraphicsEngine Live calculation failed.";
+    }
     if (m_callbacks.calculationFinished)
     {
         m_callbacks.calculationFinished(std::move(result));

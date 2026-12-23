@@ -15,6 +15,7 @@ Apply [AGENTS.md](../AGENTS.md) once. Consult [MEMORY.md](../MEMORY.md) only for
 | Agent delegation and implementation briefs | [delegation](workflow/delegation.md) | [review](workflow/review.md), [development](workflow/development.md) |
 | Documentation changes | [documentation](workflow/documentation.md) | — |
 | Test design and regression selection | [test-design](workflow/test-design.md) | [validation](operations/validation.md) |
+| Definitions of GF, GFD, Bridge, GE and GV; target API and layers | [engine-api](architecture/engine-api.md) | [engine](architecture/engine.md), [presentation](architecture/presentation.md) |
 | SDK targets, dependency boundaries and package composition | [ownership](architecture/ownership.md) | [build](operations/build.md) |
 | Frame validation, immutable roots and resource lifetime | [frame](architecture/frame.md) | [engine](architecture/engine.md) |
 | Headless engine, managed producer imports, budgets and provisioning | [engine](architecture/engine.md) | [frame](architecture/frame.md), [frame-broker](architecture/frame-broker.md) |
