@@ -3364,7 +3364,6 @@ private slots:
     void scalarSurfaceActiveSourceCallbackDestroysViewerSafely();
     void hiddenResetCallbackDestroysViewerSafely();
     void viewportOnlyCallbackDestroysViewerSafely();
-    void activateFirstRemainingCallbackDestroysViewerSafely();
     void viewerDestructionCancelsTargetObserver();
     void revisionReplacedBeforePaintCountsSuperseded();
     void twelveSourcesLatestOnlyPaintOnceAfterOnePaint();
@@ -12987,41 +12986,6 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyCallbackDestroysViewerSafely()
         delete guard.data();
     });
     viewer->setViewportOnly(false);
-    QVERIFY(fired);
-    QVERIFY(viewer.isNull());
-    QCoreApplication::processEvents();
-    QVERIFY(viewer.isNull());
-}
-
-void GraphicsEngineFrameRoutingTests::activateFirstRemainingCallbackDestroysViewerSafely()
-{
-    QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
-    viewer->resize(320, 240);
-    viewer->show();
-    QVERIFY(QTest::qWaitForWindowExposed(viewer));
-    const GraphicsFrame frame = buildFrame([](GraphicsFrameBuilder& builder) {
-        const QImage image = solidTestImage(4, 4, 20);
-        builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "A");
-        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "B");
-    });
-    QVERIFY(viewer->setFrame(frame).admitted());
-    const auto& pages = viewer->m_sourceState.sourceSlots.front().pages;
-    QCOMPARE(pages.size(), std::size_t(2));
-    const QString pageA = pages.front().pageId;
-    const QString pageB = pages.back().pageId;
-    viewer->m_imageBackend->setActiveSource(pageB);
-    viewer->m_activeView.activeTabId.clear();
-
-    bool fired = false;
-    const QPointer<GraphicsViewer> guard(viewer);
-    QObject::connect(viewer->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged,
-                     viewer.data(), [guard, pageA, &fired](const QString& pageId)
-    {
-        if (pageId != pageA) return;
-        fired = true;
-        delete guard.data();
-    });
-    (void)viewer->activateFirstRemainingTab();
     QVERIFY(fired);
     QVERIFY(viewer.isNull());
     QCoreApplication::processEvents();

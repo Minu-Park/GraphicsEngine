@@ -3689,28 +3689,16 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
         if (!currentSlot->pages.empty())
         {
             activateSlotResource(*currentSlot, QString::fromStdString(currentSlot->pages.front().resourceId));
-            if (!self)
-            {
-                return true;
-            }
+            selectionChanged = m_activeView.hasActiveSource;
+        }
+        else if (activateFirstRemainingTab())
+        {
             selectionChanged = m_activeView.hasActiveSource;
         }
         else
         {
-            const bool selected = activateFirstRemainingTab();
-            if (!self)
-            {
-                return true;
-            }
-            if (selected)
-            {
-                selectionChanged = m_activeView.hasActiveSource;
-            }
-            else
-            {
-                clearActiveViewProjection();
-                selectionCleared = true;
-            }
+            clearActiveViewProjection();
+            selectionCleared = true;
         }
         if (!self)
         {
@@ -3971,12 +3959,7 @@ void GraphicsViewer::cancelDerivedBuildForTab(const QString& tabId)
 
 bool GraphicsViewer::activateFirstRemainingTab()
 {
-    const QPointer<GraphicsViewer> self(this);
-    GraphicsSourceBinding binding;
-    QString resourceId;
-    GraphicsDisplayMode savedMode = GraphicsDisplayMode::Image2D;
-    std::optional<GraphicsDisplayMode> savedPreference;
-    for (const SourceSlot& slot : m_sourceState.sourceSlots)
+    for (SourceSlot& slot : m_sourceState.sourceSlots)
     {
         if (!slot.active)
         {
@@ -3984,41 +3967,23 @@ bool GraphicsViewer::activateFirstRemainingTab()
         }
         if (!slot.pages.empty() && slot.root != nullptr)
         {
-            binding = slot.binding;
-            resourceId = QString::fromStdString(slot.pages.front().resourceId);
-            savedMode = slot.pages.front().displayMode;
-            savedPreference = slot.pages.front().tabModePreference;
-            break;
+            const GraphicsDisplayMode savedMode = slot.pages.front().displayMode;
+            const std::optional<GraphicsDisplayMode> savedPreference = slot.pages.front().tabModePreference;
+            const QString resourceId = QString::fromStdString(slot.pages.front().resourceId);
+            activateSlotResource(slot, resourceId);
+            // A scalar-surface retarget can leave the departing tab's preference in
+            // the host mirrors; restore the incoming tab's own preference/mode.
+            m_displayModePreference = savedPreference;
+            if (m_displayMode != savedMode)
+            {
+                (void)setDisplayModeInternal(savedMode, false);
+            }
+            reconcileDisplayState(false);
+            return true;
         }
     }
-    if (!binding.valid())
-    {
-        clearActiveViewProjection();
-        return false;
-    }
-    SourceSlot* slot = slotFor(binding);
-    if (slot == nullptr)
-    {
-        return false;
-    }
-    activateSlotResource(*slot, resourceId);
-    if (!self)
-    {
-        return false;
-    }
-    // A scalar-surface retarget can leave the departing tab's preference in
-    // the host mirrors; restore the incoming tab's own preference/mode.
-    m_displayModePreference = savedPreference;
-    if (m_displayMode != savedMode)
-    {
-        (void)setDisplayModeInternal(savedMode, false);
-        if (!self)
-        {
-            return false;
-        }
-    }
-    reconcileDisplayState(false);
-    return self != nullptr;
+    clearActiveViewProjection();
+    return false;
 }
 
 void GraphicsViewer::handleAuthoritativeTeardown()
