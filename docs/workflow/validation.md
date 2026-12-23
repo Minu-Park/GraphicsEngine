@@ -20,17 +20,17 @@ ready or pushing a PR does not start hosted CI. An authorized coordinator
 arranges validation; explicit authorization to dispatch is separate from code
 review. A verified repository writer can dispatch for a ready, mergeable
 same-repository PR targeting current `main`, without updating its branch.
-The dispatcher binds the exact head to both the live branch and PR head
-refs, and takes the base from the live canonical `main` ref, not the PR
-API's potentially stale base SHA or GitHub's auxiliary test-merge ref.
-The dispatcher and trusted hosted planner independently use
-`git merge-tree --write-tree` on that pair; conflicting, empty or moved
-inputs stop admission. The planner verifies the write-authorized dispatcher,
-not review text or review status, and determines scope from the verified
-combined tree. A dispatch requires `main` at its tip. If `main` moves between the
-dispatch and the first step of the run, the run continues on the recorded base,
-provided that it is still in the history of `main`; the result then counts as a run on
-an earlier base, as described below.
+A dispatch names only the PR and its exact head, which must match both the
+live branch and the PR head ref. The run takes the `main` commit it was
+dispatched on as its base, not the PR API's potentially stale base SHA or
+GitHub's auxiliary test-merge ref, and computes the squash tree itself with
+`git merge-tree --write-tree`. The `base` and `tree` inputs are still accepted
+but ignored. A conflicting or empty squash or a moved PR head stops admission.
+The planner verifies the write-authorized dispatcher, not review text or review
+status, and determines scope from the combined tree. If `main` moves between the
+dispatch and the first step of the run, the run continues on its base, provided
+that it is still in the history of `main`; the result then counts as a run on an
+earlier base, as described below.
 
 Each required native lane recomputes that same tree from the admitted
 immutable base and head. It materializes a local detached Git worktree,

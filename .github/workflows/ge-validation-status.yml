@@ -12,9 +12,10 @@ on:
       base:
         type: string
         required: true
+      # A failed plan has no tested tree.
       tree:
         type: string
-        required: true
+        required: false
       result:
         type: string
         required: true

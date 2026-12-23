@@ -950,9 +950,16 @@ def verify_actions_context(base: str) -> None:
         raise Refused("admission requires a genuine workflow_dispatch on current repository main")
 
 
-def materialize_validation_tree(base: str, head: str, tree: str, destination: Path) -> str:
-    """Recompute the approved tree and check it out without public synthetic refs."""
-    base, head, tree = (sha(value, "planned validation revision") for value in (base, head, tree))
+def materialize_validation_tree(base: str, head: str, expected_tree: str | None,
+                                destination: Path) -> tuple[str, str]:
+    """Check out the squash tree of base and head without public synthetic refs.
+
+    The plan passes no expected tree: its checkout defines the tested one. Every
+    lane passes the planned tree and must reproduce it.
+    """
+    base, head = (sha(value, "planned validation revision") for value in (base, head))
+    if expected_tree is not None:
+        sha(expected_tree, "planned squash tree")
     verify_actions_context(base)
     if os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
         raise Refused("manual CI does not accept GitHub reruns; use a fresh manual dispatch")
@@ -961,7 +968,8 @@ def materialize_validation_tree(base: str, head: str, tree: str, destination: Pa
     # A base/head advance after admission cannot change what this lane builds.
     # Fetch the already-admitted immutable inputs, never a new branch tip.
     fetch_objects(base, head)
-    if local_squash(base, head) != tree:
+    tree = local_squash(base, head)
+    if expected_tree is not None and tree != expected_tree:
         raise Refused("lane recomputation does not match the admitted validation tree")
     if destination.exists() or destination.is_symlink():
         raise Refused("validation checkout requires a fresh destination")
@@ -979,7 +987,7 @@ def materialize_validation_tree(base: str, head: str, tree: str, destination: Pa
             checkout("write-tree").strip() != tree or
             checkout("status", "--porcelain", "--untracked-files=all").strip()):
         raise Refused("lane checkout does not match the exact verified squash tree")
-    return local
+    return local, tree
 
 
 def verify_run_dispatcher(run: dict, *, expected: tuple[str, str] | None = None) -> None:
@@ -1005,10 +1013,8 @@ def verify_dispatch_checkout(base: str) -> None:
     verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/validate_pr.py", WORKFLOW))
 
 
-def validate_in_actions(number: int, expected_head: str, expected_base: str,
-                        expected_tree: str) -> tuple[dict, str]:
+def validate_in_actions(number: int, expected_head: str, expected_base: str) -> tuple[dict, str]:
     base = sha(expected_base, "expected Actions base")
-    tree = sha(expected_tree, "expected Actions squash tree")
     verify_actions_context(base)
     try:
         run_id = positive_id(int(os.environ.get("GITHUB_RUN_ID", "")), "Actions run")
@@ -1026,8 +1032,7 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str,
     verify_dispatch_checkout(base)
     if not run_is_exact(run, pr, official_workflow()):
         raise Refused("GitHub run metadata does not bind the official dispatch to this exact PR, head and base")
-    if validation_tree(pr) != tree:
-        raise Refused("the current squash tree does not match the approved dispatch input")
+    tree = validation_tree(pr)
     latest = validation_admission(number, expected_head, base, allow_newer_main=True)
     if pr_binding(latest) != pr_binding(pr) or latest.get("body") != pr.get("body"):
         raise Refused("PR binding or policy marker changed before Actions admission completed")
@@ -1072,7 +1077,7 @@ def dispatch_validation(number: int, expected_head: str, *, dry_run: bool
     if pr_binding(pr) != pr_binding(latest) or pr.get("body") != latest.get("body"):
         raise Refused("PR binding or policy marker changed before dispatch")
     if not dry_run:
-        data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head, "base": base, "tree": tree}}
+        data = {"ref": MAIN, "inputs": {"pr": str(number), "head": head}}
         try:
             receipt = command("gh", "api", "--hostname", "github.com", "-X", "POST",
                               f"repos/{REPO}/actions/workflows/{identity}/dispatches",

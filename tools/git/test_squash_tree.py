@@ -192,6 +192,11 @@ class RealSquashTreeTests(unittest.TestCase):
             self.assertFalse(candidate.exists())
             self.assertEqual(validate_pr.main(["--materialize", str(candidate), "--expect-base", base,
                                                "--expect-head", self.head, "--expect-tree", tree]), 0)
+            # The plan passes no tree: its checkout defines the one that lanes reproduce.
+            _, planned = flow.materialize_validation_tree(base, self.head, None, candidate.with_name("plan"))
+            self.assertEqual(planned, tree)
+            with self.assertRaisesRegex(flow.Refused, "planned squash tree"):
+                flow.materialize_validation_tree(base, self.head, "", candidate.with_name("no tree"))
         self.assertEqual(self.git(lane, "show-ref"), refs_before)
         self.assertEqual(self.git(candidate, "rev-parse", "HEAD^{tree}"), tree)
         self.assertEqual(self.git(candidate, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:],

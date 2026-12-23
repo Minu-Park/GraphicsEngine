@@ -17,8 +17,9 @@ from _workflow import (REPO, Refused, dispatch_title, dispatch_validation,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Run from the checked-out current main commit with repository write authority. "
-        "Use --dispatch only when authorized to run CI. Validation binds PR, head, current base and squash tree; "
-        "review approval is independently required for merge. Use a fresh dispatch to retry; "
+        "Use --dispatch only when authorized to run CI. The request names the PR and head; the run takes the "
+        "main commit it was dispatched on as its base and computes the squash tree. "
+        "Review approval is independently required for merge. Use a fresh dispatch to retry; "
         "GitHub reruns are not validation evidence. Installing or replacing the workflow on "
         "trusted main is a separate owner-reviewed bootstrap."))
     parser.add_argument("pr", type=int, nargs="?", metavar="PR")
@@ -34,22 +35,22 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run_id = None
         if args.materialize is not None:
-            if args.pr is not None or not args.expect_base or not args.expect_tree:
-                raise Refused("Actions checkout needs --expect-base and --expect-tree, without a PR argument")
-            commit = materialize_validation_tree(args.expect_base, args.expect_head,
-                                                 args.expect_tree, args.materialize)
-            print(f"Verified local validation checkout {commit}, squash tree {args.expect_tree}")
+            if args.pr is not None or not args.expect_base:
+                raise Refused("Actions checkout needs --expect-base, without a PR argument")
+            commit, tree = materialize_validation_tree(args.expect_base, args.expect_head,
+                                                       args.expect_tree, args.materialize)
+            print(f"Verified local validation checkout {commit}, squash tree {tree}")
             return 0
         if args.pr is None:
             raise Refused("provide the pull request number")
         if args.admit:
-            if not args.expect_base or not args.expect_tree:
-                raise Refused("Actions admission needs --expect-base and --expect-tree")
-            pr, tree = validate_in_actions(args.pr, args.expect_head, args.expect_base, args.expect_tree)
+            if not args.expect_base or args.expect_tree is not None:
+                raise Refused("Actions admission needs --expect-base and computes the squash tree itself")
+            pr, tree = validate_in_actions(args.pr, args.expect_head, args.expect_base)
             prefix = "Admitted"
         else:
             if args.expect_base is not None or args.expect_tree is not None:
-                raise Refused("--expect-base and --expect-tree are only for trusted workflow admission")
+                raise Refused("--expect-base and --expect-tree are only for the trusted workflow")
             pr, tree, run_id = dispatch_validation(args.pr, args.expect_head, dry_run=args.dry_run)
             prefix = "Would dispatch" if args.dry_run else "Dispatch accepted"
         print(f"{prefix}: {dispatch_title(pr)} squash tree {tree}")

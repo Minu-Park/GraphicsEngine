@@ -33,7 +33,7 @@ RUN = {
     "repository": {"full_name": flow.REPO}, "head_repository": {"full_name": flow.REPO},
 }
 
-PLAN_FAILURE = {**ENV, "GE_STATUS_RESULT": "plan-failure"}
+PLAN_FAILURE = {**ENV, "GE_STATUS_TREE": "", "GE_STATUS_RESULT": "plan-failure"}
 PLAN_CONTEXT = "GE validation plan (display only) / PR #42"
 BUILD_CONTEXT = "GE validation / PR #42"
 PENDING = {
@@ -261,6 +261,12 @@ class StatusTests(unittest.TestCase):
             "target_url": status.RUN_URL + "121",
         }])
         self.assertNotIn(self.posts[0]["context"], (flow.CHECK, flow.LEGACY_OWNER_APPROVAL_CHECK))
+
+    def test_only_a_failed_plan_may_lack_a_tested_tree(self):
+        for result in ("pending", "success", "failure"):
+            with self.subTest(result=result), self.assertRaisesRegex(flow.Refused, "squash tree"):
+                status.publish({**ENV, "GE_STATUS_TREE": "", "GE_STATUS_RESULT": result})
+        self.assertFalse(self.posts)
 
     def test_plan_failure_never_trusts_wrong_event_head_base_or_actor(self):
         for key, value in (("GITHUB_ACTOR", "someone"), ("GITHUB_TRIGGERING_ACTOR", ""),
