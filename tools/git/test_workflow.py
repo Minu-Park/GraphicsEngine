@@ -716,7 +716,7 @@ class ToolTest(unittest.TestCase):
         endpoints = [call[6] for call in self.fake.calls if call[:2] == ("gh", "api")]
         self.assertFalse(any(path.endswith(("/reviews", "/comments")) or path == "graphql" for path in endpoints))
         self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
-                                               {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD, "base": BASE, "tree": TREE}})])
+                                               {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD}})])
 
     def test_dispatch_receipt_links_only_the_verified_first_exact_run(self):
         self.fake.checkout_head = BASE
@@ -981,7 +981,7 @@ class ToolTest(unittest.TestCase):
         for action in ("--dry-run", "--dispatch"):
             self.assertIn(TREE, self.cli(validate_pr, *common, action))
         self.assertEqual(self.fake.writes[0][2]["inputs"],
-                         {"pr": str(PR), "head": HEAD, "base": BASE, "tree": TREE})
+                         {"pr": str(PR), "head": HEAD})
         self.assertFalse(any(f"refs/pull/{PR}/merge" in call for call in self.fake.calls))
 
     def test_dispatch_refuses_conflict_wrong_ref_and_empty_changes(self):
@@ -1045,9 +1045,9 @@ class ToolTest(unittest.TestCase):
 
     def test_actions_admission_checks_dispatch_authority_and_exact_remote_binding(self):
         self.fake.checkout_head = BASE
-        admission = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--expect-tree", TREE, "--admit")
+        admission = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
         for case in ("approved", "actor-permission", "actor-login", "actor-id", "wrong-head", "draft",
-                     "wrong-run", "newer-main", "wrong-main", "not-dispatch", "wrong-tree"):
+                     "wrong-run", "newer-main", "wrong-main", "not-dispatch", "supplied-tree"):
             with self.subTest(case=case):
                 env = actions_env()
                 self.fake.permissions.clear()
@@ -1076,18 +1076,17 @@ class ToolTest(unittest.TestCase):
                     self.fake.absent_ancestor_pairs = {(BASE, OTHER)}
                 elif case == "not-dispatch":
                     env["GITHUB_EVENT_NAME"] = "pull_request"
-                elif case == "wrong-tree":
-                    self.fake.local_tree = OTHER
+                extra = ("--expect-tree", TREE) if case == "supplied-tree" else ()
                 with patch.dict(os.environ, env, clear=True):
-                    output = self.cli(validate_pr, *admission, success=(case in ("approved", "newer-main")))
-                if case == "newer-main":
-                    self.assertIn(f"base {BASE}", output)
+                    output = self.cli(validate_pr, *admission, *extra, success=(case in ("approved", "newer-main")))
+                if case in ("approved", "newer-main"):
+                    self.assertIn(f"base {BASE} squash tree {TREE}", output)
         self.assertEqual(self.fake.writes, [])
 
     def test_actions_admission_never_reads_review_records_even_if_absent_or_vetoed(self):
         self.fake.checkout_head = BASE
         self.fake.pr["body"] = "Merges after: #42"
-        args = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--expect-tree", TREE, "--admit")
+        args = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--admit")
         for rows in ([], [review("CHANGES_REQUESTED")], [review(head=OTHER)]):
             with self.subTest(rows=rows):
                 self.fake.review_rows = rows
@@ -1111,7 +1110,7 @@ class ToolTest(unittest.TestCase):
         self.fake.active_run["run_attempt"] = 2
         with patch.dict(os.environ, env, clear=True):
             self.assertIn("fresh manual dispatch", self.cli(validate_pr, str(PR), "--expect-head", HEAD,
-                                                            "--expect-base", BASE, "--expect-tree", TREE, "--admit", success=False))
+                                                            "--expect-base", BASE, "--admit", success=False))
         self.fake.runs.append(run(ident=21))
         self.fake.jobs = [job(run_id=21)]
         self.assertIn("CI run 21 attempt 1", self.ci_observation())

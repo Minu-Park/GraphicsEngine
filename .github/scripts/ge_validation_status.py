@@ -268,9 +268,10 @@ def publish(env) -> bool:
     number_text = env.get("GE_STATUS_PR", "")
     head = flow.sha(env.get("GE_STATUS_HEAD", ""), "reported PR head")
     base = flow.sha(env.get("GE_STATUS_BASE", ""), "reported base")
-    flow.sha(env.get("GE_STATUS_TREE", ""), "reported squash tree")
     result = env.get("GE_STATUS_RESULT")
     plan_failure = result == PLAN_FAILURE
+    if not plan_failure:
+        flow.sha(env.get("GE_STATUS_TREE", ""), "reported squash tree")
     valid_result = plan_failure or result in STATES
     run_id_text = env.get("GITHUB_RUN_ID", "")
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or

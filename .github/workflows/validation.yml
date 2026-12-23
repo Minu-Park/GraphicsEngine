@@ -1,5 +1,5 @@
 name: GE PR Validation
-run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ inputs.base }}'
+run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ github.sha }}'
 
 on:
   workflow_dispatch:
@@ -12,14 +12,17 @@ on:
         description: Exact current pull request head SHA
         type: string
         required: true
+      # The run takes its base from the main commit it was dispatched on and computes
+      # the squash tree itself. Remove these two once no dispatcher sends them:
+      # GitHub rejects a dispatch that carries an undeclared input.
       base:
-        description: Exact current main SHA (runs trusted workflow and planner)
+        description: Ignored; the run tests the main commit it was dispatched on
         type: string
-        required: true
+        required: false
       tree:
-        description: Exact prospective squash tree independently computed from live main and PR head
+        description: Ignored; the run computes the squash tree
         type: string
-        required: true
+        required: false
 
 permissions:
   contents: read
@@ -35,7 +38,7 @@ jobs:
     # the final gate rejects a skipped plan. Forks and candidate refs are not trusted.
     if: >-
       ${{ github.run_attempt == 1 && github.repository == 'Minu-Park/GraphicsEngine' &&
-          github.ref == 'refs/heads/main' && github.sha == inputs.base &&
+          github.ref == 'refs/heads/main' &&
           toJSON(github.event.repository.private) == 'false' }}
     permissions:
       actions: read
@@ -66,21 +69,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GE_VALIDATION_PR: ${{ inputs.pr }}
           GE_VALIDATION_HEAD: ${{ inputs.head }}
-          GE_VALIDATION_BASE: ${{ inputs.base }}
-          GE_EXPECTED_TREE: ${{ inputs.tree }}
+          GE_VALIDATION_BASE: ${{ github.sha }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
                 "$GITHUB_RUN_ATTEMPT" != 1 ||
                 "$GITHUB_SHA" != "$GE_VALIDATION_BASE" ||
                 ! "$GE_VALIDATION_PR" =~ ^[1-9][0-9]{0,9}$ ||
                 ! "$GE_VALIDATION_HEAD" =~ ^[0-9a-f]{40}$ ||
-                ! "$GE_VALIDATION_BASE" =~ ^[0-9a-f]{40}$ ||
-                ! "$GE_EXPECTED_TREE" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Manual GE validation requires main and exact PR, head, base and squash tree inputs"
+                ! "$GE_VALIDATION_BASE" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Manual GE validation requires main and exact PR and head inputs"
             exit 1
           fi
           python3 -B tools/git/validate_pr.py "$GE_VALIDATION_PR" --expect-head "$GE_VALIDATION_HEAD" \
-            --expect-base "$GE_VALIDATION_BASE" --expect-tree "$GE_EXPECTED_TREE" --admit
+            --expect-base "$GE_VALIDATION_BASE" --admit
           printf 'pr=%s\nhead=%s\nbase=%s\n' \
             "$GE_VALIDATION_PR" "$GE_VALIDATION_HEAD" "$GE_VALIDATION_BASE" >> "$GITHUB_OUTPUT"
 
@@ -94,10 +95,10 @@ jobs:
         env:
           GE_VALIDATION_BASE: ${{ steps.admit.outputs.base }}
           GE_PR_HEAD: ${{ steps.admit.outputs.head }}
-          GE_EXPECTED_TREE: ${{ inputs.tree }}
         run: |
+          # This checkout defines the tested tree. Every lane must reproduce it.
           python3 -B tools/git/validate_pr.py --materialize ../candidate \
-            --expect-base "$GE_VALIDATION_BASE" --expect-head "$GE_PR_HEAD" --expect-tree "$GE_EXPECTED_TREE"
+            --expect-base "$GE_VALIDATION_BASE" --expect-head "$GE_PR_HEAD"
 
       - name: Check changed Markdown and select validation lanes
         id: scope
@@ -106,14 +107,12 @@ jobs:
         env:
           GE_PR_HEAD: ${{ steps.admit.outputs.head }}
           GE_VALIDATION_BASE: ${{ steps.admit.outputs.base }}
-          GE_EXPECTED_TREE: ${{ inputs.tree }}
         run: |
           tested_tree="$(git rev-parse 'HEAD^{tree}')"
           export GE_VALIDATION_HEAD="$(git rev-parse HEAD)"
           parents="$(git rev-list --parents -n 1 HEAD)"
-          if [[ "$tested_tree" != "$GE_EXPECTED_TREE" ||
-                "$parents" != "$GE_VALIDATION_HEAD $GE_VALIDATION_BASE $GE_PR_HEAD" ]]; then
-            echo "::error::Checkout does not match the verified local squash tree"
+          if [[ "$parents" != "$GE_VALIDATION_HEAD $GE_VALIDATION_BASE $GE_PR_HEAD" ]]; then
+            echo "::error::Checkout does not combine the admitted base and head"
             exit 1
           fi
           python3 -B ../trusted/.github/scripts/ge_validation_plan.py
@@ -130,11 +129,10 @@ jobs:
     uses: ./.github/workflows/ge-validation-status.yml
     with:
       # A failed Plan has no guaranteed outputs. The isolated publisher
-      # checks dispatch inputs against live metadata and native job evidence.
+      # checks this binding against live metadata and native job evidence.
       pr: ${{ inputs.pr }}
       head: ${{ inputs.head }}
-      base: ${{ inputs.base }}
-      tree: ${{ inputs.tree }}
+      base: ${{ github.sha }}
       result: plan-failure
 
   status-pending:
@@ -189,8 +187,6 @@ jobs:
           TESTED_TREE: ${{ needs.plan.outputs.tree }}
           EXPECTED_PR: ${{ inputs.pr }}
           EXPECTED_HEAD: ${{ inputs.head }}
-          EXPECTED_BASE: ${{ inputs.base }}
-          EXPECTED_TREE: ${{ inputs.tree }}
           HEADLESS: ${{ needs.headless.result }}
           WINDOWS_QT_VTK: ${{ needs.windows-qt-vtk.result }}
         run: |
@@ -200,9 +196,8 @@ jobs:
           fi
           if [[ "$PLAN_RESULT" != success || ! "$TESTED_PR" =~ ^[1-9][0-9]{0,9}$ ||
                 "$TESTED_PR" != "$EXPECTED_PR" || -z "$TESTED_HEAD" || -z "$TESTED_BASE" ||
-                "$TESTED_HEAD" != "$EXPECTED_HEAD" || "$TESTED_BASE" != "$EXPECTED_BASE" ||
-                ! "$TESTED_TREE" =~ ^[0-9a-f]{40}$ ||
-                "$TESTED_TREE" != "$EXPECTED_TREE" ]]; then
+                "$TESTED_HEAD" != "$EXPECTED_HEAD" || "$TESTED_BASE" != "$GITHUB_SHA" ||
+                ! "$TESTED_TREE" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::GE validation plan failed, is missing, or has the wrong revision"
             exit 1
           fi

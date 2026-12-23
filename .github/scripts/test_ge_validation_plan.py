@@ -318,7 +318,7 @@ class AdmissionTests(unittest.TestCase):
                 "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
                 "GITHUB_RUN_ATTEMPT": "1",
                 "GITHUB_SHA": BASE, "GE_VALIDATION_PR": "35",
-                "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE, "GE_EXPECTED_TREE": TREE,
+                "GE_VALIDATION_HEAD": HEAD, "GE_VALIDATION_BASE": BASE,
                 "MOCK_EXIT": "0", "MOCK_OUTPUT": "",
                 "ARGUMENTS": str(arguments), "GITHUB_OUTPUT": str(output),
                 **overrides,
@@ -332,7 +332,7 @@ class AdmissionTests(unittest.TestCase):
         result, arguments, output = self.invoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(arguments, ["-B", "tools/git/validate_pr.py", "35", "--expect-head",
-                                     HEAD, "--expect-base", BASE, "--expect-tree", TREE, "--admit"])
+                                     HEAD, "--expect-base", BASE, "--admit"])
         self.assertEqual(output, ["pr=35", f"head={HEAD}", f"base={BASE}"])
 
     def test_binding_is_not_read_from_helper_stdout(self):
@@ -345,13 +345,27 @@ class AdmissionTests(unittest.TestCase):
             {"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_REF": "refs/heads/topic"},
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"GITHUB_SHA": HEAD}, {"GE_VALIDATION_PR": "35\nhead=x"},
-            {"GE_VALIDATION_HEAD": "not-a-sha"}, {"GE_VALIDATION_BASE": ""}, {"GE_EXPECTED_TREE": HEAD + "X"},
+            {"GE_VALIDATION_HEAD": "not-a-sha"}, {"GE_VALIDATION_BASE": ""},
         ):
             with self.subTest(override=override):
                 result, arguments, output = self.invoke(**override)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(arguments)
                 self.assertFalse(output)
+
+    def test_run_determines_base_and_tree_instead_of_reading_dispatch_inputs(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        inputs = text.split("    inputs:\n", 1)[1].split("\npermissions:", 1)[0]
+        required = dict(re.findall(r"(?ms)^      ([a-z]+):\n.*?^        required: (true|false)$", inputs))
+        self.assertEqual(required, {"pr": "true", "head": "true", "base": "false", "tree": "false"})
+        self.assertNotIn("inputs.base", text)
+        self.assertNotIn("inputs.tree", text)
+        self.assertIn("          GE_VALIDATION_BASE: ${{ github.sha }}\n",
+                      text.split("- name: Verify trusted dispatch and exact PR revision\n", 1)[1].split("run: |", 1)[0])
+        # Only the plan defines the tree; a lane must reproduce the planned one.
+        self.assertNotIn("--expect-tree", step_shell("Check out candidate as data"))
+        for path in WORKFLOW.parent.glob("ge-v2-*.yml"):
+            self.assertIn('--expect-tree "$GE_EXPECTED_TREE"', path.read_text(encoding="utf-8"), path.name)
 
     def test_rejected_dispatch_has_no_outputs(self):
         result, arguments, output = self.invoke(MOCK_EXIT="1")
@@ -400,8 +414,9 @@ class AdmissionTests(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && needs.plan.result == 'failure' }}", failed)
         self.assertIn("uses: ./.github/workflows/ge-validation-status.yml", failed)
         self.assertNotIn("needs.plan.outputs", failed)
-        for name in ("pr", "head", "base", "tree"):
-            self.assertIn(f"      {name}: ${{{{ inputs.{name} }}}}", failed)
+        for name, value in (("pr", "inputs.pr"), ("head", "inputs.head"), ("base", "github.sha")):
+            self.assertIn(f"      {name}: ${{{{ {value} }}}}", failed)
+        self.assertNotIn("      tree:", failed)
         self.assertIn("      result: plan-failure", failed)
         plan = caller.split("\n  plan:\n", 1)[1].split("\n  status-plan-failure:\n", 1)[0]
         self.assertIn(f"    name: {PLAN_JOB}\n", plan)
@@ -450,7 +465,7 @@ class VerdictTests(unittest.TestCase):
             **os.environ, "GITHUB_RUN_ATTEMPT": "1", "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
             "EXPECTED_PR": "35", "TESTED_PR": "35",
             "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
-            "EXPECTED_BASE": BASE, "TESTED_BASE": BASE, "EXPECTED_TREE": TREE, "TESTED_TREE": TREE,
+            "GITHUB_SHA": BASE, "TESTED_BASE": BASE, "TESTED_TREE": TREE,
             "HEADLESS": "success", "WINDOWS_QT_VTK": "success",
             **overrides,
         }
@@ -458,7 +473,7 @@ class VerdictTests(unittest.TestCase):
                               env=env, capture_output=True, text=True)
 
     def test_run_name_and_v4_proof_bind_exact_squash_without_review(self):
-        binding = "run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ inputs.base }}'"
+        binding = "run-name: 'GE PR #${{ inputs.pr }} head ${{ inputs.head }} base ${{ github.sha }}'"
         proof = ("      - name: 'Verified GE validation v4 for GE PR #${{ needs.plan.outputs.pr }} head "
                  "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }} "
                  "tree ${{ needs.plan.outputs.tree }}'")
@@ -505,8 +520,8 @@ class VerdictTests(unittest.TestCase):
             {"PLAN_RESULT": "skipped"}, {"PLAN_SCOPE": ""}, {"TESTED_HEAD": BASE},
             {"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
             {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
-            {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
-            {"TESTED_TREE": ""}, {"TESTED_TREE": BASE}, {"EXPECTED_TREE": HEAD},
+            {"TESTED_BASE": HEAD}, {"GITHUB_SHA": "c" * 40}, {"TESTED_HEAD": ""}, {"TESTED_BASE": ""},
+            {"TESTED_TREE": ""}, {"TESTED_TREE": "not-a-tree"},
             {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"HEADLESS": "cancelled"},
             {"WINDOWS_QT_VTK": "failure"}, {"WINDOWS_QT_VTK": ""}, {"WINDOWS_QT_VTK": "neutral"},
         ):
