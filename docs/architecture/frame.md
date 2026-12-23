@@ -47,8 +47,10 @@ include for the frame types. The rules that a producer sees are in [the API desi
 
 `GRAPHICSENGINE_CONTRACT_HEADERS` in `CMakeLists.txt` is the complete list of
 installed headers, all under `include/`. It holds what a producer needs to build a frame:
-the frame, image, Range and mesh types, the builder and its context, the adapter base and
-`GraphicsSourceDescriptor`. A consumer includes `GraphicsEngine/GraphicsFrame.h`; the
+the frame, image, Range and mesh types, the builder, the `GraphicsFrameContextSource` that
+a host passes to it, the adapter base and `GraphicsSourceDescriptor`. The inline code of
+these types also needs the internal types of `graphics_frame_detail`, such as the context
+and the allocations, so their headers are installed too. A consumer includes `GraphicsEngine/GraphicsFrame.h`; the
 headers under `GraphicsEngine/frame/` are parts of it and not paths of their own. The
 image and Range writers, import, accounting, presentation and display options are internal
 and stay under `src/`.
