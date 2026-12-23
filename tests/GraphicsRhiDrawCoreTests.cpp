@@ -1,5 +1,6 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameBuilder.h"
+#include "engine/backends/View3DBackend.h"
 #include "engine/range/GraphicsViewerPreparedDraw.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/rhi/RhiDrawCore.h"
@@ -1397,6 +1398,48 @@ private slots:
         }
     }
 
+
+    // Valid geometry that cannot be packed says why; a cancelled or empty one has no such reason.
+    void failedPackingReportsItsReason()
+    {
+        const auto failureOf = [](const std::size_t vertices, const std::size_t indices, auto&& pack) {
+            GraphicsViewerPreparedDrawPayload holder;
+            packDrawPayload(holder, vertices, indices, pack);
+            return holder.failure;
+        };
+        const auto refuse = [] { return std::optional<ge::rhi::DrawPayload>{}; };
+        using Failure = GraphicsViewerDrawFailure;
+        QCOMPARE(failureOf(ge::rhi::kMaximumDrawVertices, ge::rhi::kMaximumDrawIndices, refuse), Failure::None);
+        QCOMPARE(failureOf(ge::rhi::kMaximumDrawVertices + 1U, 0U, refuse), Failure::TooLarge);
+        QCOMPARE(failureOf(1U, ge::rhi::kMaximumDrawIndices + 1U, refuse), Failure::TooLarge);
+        QCOMPARE(failureOf(1U, 0U, []() -> std::optional<ge::rhi::DrawPayload> { throw std::bad_alloc(); }),
+                 Failure::NotEnoughMemory);
+        QCOMPARE(failureOf(1U, 0U, [] { return std::optional<ge::rhi::DrawPayload>(std::in_place); }), Failure::None);
+
+        View3DBackend backend;
+        const auto failed = [](const Failure reason) {
+            auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
+            holder->pointCount = 5;
+            holder->failure = reason;
+            return holder;
+        };
+        const QString tooLarge = QStringLiteral("Too many points for the 3D view");
+        const QString noMemory = QStringLiteral("Not enough memory for the 3D view");
+        backend.setPointCloudPayload(failed(Failure::TooLarge));
+        QCOMPARE(backend.statusSummary(), tooLarge);
+        backend.setSurfaceMeshPayload(failed(Failure::NotEnoughMemory));
+        QCOMPARE(backend.statusSummary(), noMemory);
+        backend.setScalarImagePayload(QSize(3, 3), failed(Failure::TooLarge));
+        QCOMPARE(backend.statusSummary(), tooLarge);
+        QVERIFY(!backend.setPreparedRangePayload({3, 3}, failed(Failure::NotEnoughMemory)));
+        QCOMPARE(backend.statusSummary(), noMemory);
+        backend.setPreparedRangePayload({3, 3}, failed(Failure::None));
+        QCOMPARE(backend.statusSummary(), QStringLiteral("No 3D frame"));
+        backend.clearData(Failure::Failed);
+        QCOMPARE(backend.statusSummary(), QStringLiteral("The 3D view could not be built"));
+        backend.clearData();
+        QCOMPARE(backend.statusSummary(), QStringLiteral("No 3D frame"));
+    }
 
     // Directly supplied geometry: the worker payload equals the synchronous one, shares the
     // frame's samples for picking, and an earlier cancellation leaves nothing to install.

@@ -16,6 +16,9 @@
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
+#include "engine/GraphicsViewerFileOperations.h"
+#include "engine/GraphicsViewerFileService.h"
+#include "engine/io/GraphicsSaveSnapshot.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
@@ -23,6 +26,9 @@
 #include <QDataStream>
 #include <QBuffer>
 #include <QFile>
+#include <QImageReader>
+#include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -40,7 +46,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -938,6 +946,10 @@ private slots:
     void restoresOnlyCompleteOrganizedGeometry();
     void preservesUnspecifiedRangeUnitsOnDisk();
     void importsStructuredGridWithoutUnitMetadata();
+    void structuredGridRejectsUndefinedIntegerSamplesAndModes();
+    void largeImagesDoNotDependOnTheQtAllocationLimit_data();
+    void largeImagesDoNotDependOnTheQtAllocationLimit();
+    void throwingDecodeKeepsTheSceneAndRunsTheWaitingOpen();
     void projectsUnorganizedGeometryWithExplicitOptions();
     void roundTripsGraphicsFrame();
     void binaryDeviceEncodingMatchesFileAndOwnsDecodedStorage();
@@ -1205,6 +1217,112 @@ void GraphicsSceneFileLoaderTests::importsStructuredGridWithoutUnitMetadata()
     QCOMPARE(range.lengthUnit, GraphicsLengthUnit::Unspecified);
     QVERIFY(range.rangeField.unitSymbol.empty());
     QCOMPARE(range.physicalZAt(0U), 10.0F);
+}
+
+void GraphicsSceneFileLoaderTests::structuredGridRejectsUndefinedIntegerSamplesAndModes()
+{
+    QTemporaryDir directory;
+    for (const char* mode : {"-1", "-2147483648", "99"})
+    {
+        const auto path = directory.filePath("grid.vti");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QByteArray codes;
+        for (const char* text = mode; *text; ++text) codes += QByteArray::number(int(*text)) + ' ';
+        codes += '0';
+        const QByteArray content = R"(<VTKFile type="ImageData" version="1.0" byte_order="LittleEndian">
+<ImageData WholeExtent="0 1 0 1 0 0" Origin="0 0 0" Spacing="2 2 1">
+<FieldData><Array type="String" Name="PlaygroundCoordinateMode" NumberOfTuples="1" format="ascii">)" + codes + R"(</Array></FieldData>
+<Piece Extent="0 1 0 1 0 0"><PointData>
+<DataArray type="Float32" Name="Z" format="ascii">10 11 12 13</DataArray>
+<DataArray type="Float32" Name="ConfidenceRaw" format="ascii">nan -5 7 1e30</DataArray>
+<DataArray type="Float32" Name="RGB" NumberOfComponents="3" format="ascii">nan 1 2 3 4 5 6 7 8 9 300 -1</DataArray>
+</PointData></Piece></ImageData></VTKFile>)";
+        QCOMPARE(file.write(content), content.size());
+        file.close();
+        const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto& range = loaded.frame.firstRange()->payload;
+        QCOMPARE(range.xyCoordinateMode, RangeFrameXYCoordinateMode::UniformPhysical);
+        using Raw = std::decay_t<decltype(range.confidenceRaw[0])>;
+        QCOMPARE(toVector(range.confidenceRaw),
+                 (std::vector<Raw>{0, 0, 7, (std::numeric_limits<Raw>::max)()}));
+        QCOMPARE(toVector(range.rgb), (std::vector<std::uint8_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255, 0}));
+    }
+}
+
+void GraphicsSceneFileLoaderTests::largeImagesDoNotDependOnTheQtAllocationLimit_data()
+{
+    QTest::addColumn<QImage::Format>("format");
+    QTest::addColumn<QString>("name");
+    QTest::newRow("rgba64") << QImage::Format_RGBA64 << "image.png";
+    QTest::newRow("rgb48") << QImage::Format_RGBX64 << "image.png";
+    QTest::newRow("indexed") << QImage::Format_Indexed8 << "image.png";
+    QTest::newRow("bilevel") << QImage::Format_Mono << "image.png";
+    QTest::newRow("argb32") << QImage::Format_ARGB32 << "image.png";
+    QTest::newRow("gray16") << QImage::Format_Grayscale16 << "image.png";
+    QTest::newRow("jpeg") << QImage::Format_RGB32 << "image.jpg";
+    QTest::newRow("bmp") << QImage::Format_RGB32 << "image.bmp";
+}
+
+void GraphicsSceneFileLoaderTests::largeImagesDoNotDependOnTheQtAllocationLimit()
+{
+    QFETCH(QImage::Format, format);
+    QFETCH(QString, name);
+    QTemporaryDir directory;
+    const auto path = directory.filePath(name);
+    QImage source(4096, 2100, QImage::Format_RGB32);
+    source.fill(QColor(200, 100, 50));
+    source.setPixelColor(4095, 2099, QColor(10, 20, 30));
+    QVERIFY(source.convertToFormat(format).save(path));
+    // 1 MiB is below the decoded size of every row, as 256 MiB is for a large image.
+    const int previous = QImageReader::allocationLimit();
+    const auto restore = qScopeGuard([previous] { QImageReader::setAllocationLimit(previous); });
+    QImageReader::setAllocationLimit(0);
+    const QImage expected = GraphicsInputFileLoader::loadImage(path);
+    QVERIFY(!expected.isNull());
+    QImageReader::setAllocationLimit(1);
+    const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(GraphicsInputFileLoader::loadImage(path), expected);
+    QCOMPARE(QImageReader::allocationLimit(), 1);
+}
+
+void GraphicsSceneFileLoaderTests::throwingDecodeKeepsTheSceneAndRunsTheWaitingOpen()
+{
+    GraphicsViewerFileService service = *configuredGraphicsViewerFileService();
+    service.supportsInput = [](const QString&) { return true; };
+    service.load = [](const QString& path, GraphicsFrameContext&) -> GraphicsSceneFileLoadResult
+    {
+        if (path == "memory") throw std::bad_alloc();
+        if (path == "error") throw std::runtime_error("broken");
+        if (path == "other") throw 1;
+        return {};
+    };
+    int begun = 0, ended = 0, submitted = 0;
+    QWidget parent;
+    GraphicsViewerFileOperations::Callbacks callbacks;
+    callbacks.beginLoading = [&] { ++begun; };
+    callbacks.endLoading = [&] { ++ended; };
+    callbacks.submitScene = [&](GraphicsSceneFileLoadResult&&, bool) { ++submitted; return false; };
+    GraphicsViewerFileOperations operations(&service, GraphicsFrameContext::local(), callbacks, parent);
+    const std::array<std::pair<const char*, const char*>, 3> cases{{
+        {"memory", "Not enough memory"}, {"error", "broken"}, {"other", "could not be opened"}}};
+    for (const auto& [path, message] : cases)
+    {
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(message));
+        operations.open(path, false);
+        QTRY_VERIFY(!operations.isDecoding());
+        QCOMPARE(begun, ended);
+        QCOMPARE(submitted, 0);
+    }
+    // The newer Open waits for the failing one, and still runs.
+    QTest::ignoreMessage(QtInfoMsg, QRegularExpression("discarded an Open"));
+    operations.open("memory", false);
+    operations.open("good", false);
+    QTRY_COMPARE(submitted, 1);
+    QVERIFY(!operations.isDecoding());
+    QCOMPARE(begun, ended);
 }
 
 void GraphicsSceneFileLoaderTests::projectsUnorganizedGeometryWithExplicitOptions()

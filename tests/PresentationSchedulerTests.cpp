@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSemaphore>
 #include <QThread>
 #include <QtTest/QtTest>
@@ -573,9 +574,24 @@ private slots:
     void inFlightVectorAnalysisNotDoubleCounted();
     void unboundedObservationSlotsNeverCapOrMove();
     void unusedObservationSlotsDoNotCreateRows();
+    void removedSourcesKeepBoundedCounts();
+    void replacedSourcesDoNotLendTheirSlotsToTheReplacement();
     void warmedContributionPathDoesNotAllocate();
 
     // LivePresentationCycle: the paired calculate, commit and pace cycle.
+    void throwingCalculationStillDeliversOneCompletion()
+    {
+        Harness harness;
+        harness.begin();
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Live calculation failed"));
+        QVERIFY(harness.cycle.dispatchCalculation([]() -> std::any { throw std::bad_alloc(); }));
+        QTRY_COMPARE(harness.finishedCount, 1);
+        QVERIFY(!harness.lastResult.has_value());
+        QVERIFY(harness.finishedOnGuiThread);
+        QVERIFY(harness.cycle.finishAndResumeIngress());
+        QCOMPARE(harness.resumes, 1);
+    }
+
     void beginPausesIngressOnce()
     {
         Harness harness;
@@ -3678,6 +3694,70 @@ void PresentationSchedulerTests::unusedObservationSlotsDoNotCreateRows()
     QCOMPARE(harness.scheduler.stats().perSource.size(), std::size_t(0));
     harness.counters->sourcePaintCounter("camC")->fetch_add(1);
     QCOMPARE(harness.scheduler.stats().perSource.size(), std::size_t(1));
+}
+
+void PresentationSchedulerTests::removedSourcesKeepBoundedCounts()
+{
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    const auto row = [&scheduler](const std::string& id) -> std::optional<GraphicsSourcePresentationStats>
+    {
+        const auto stats = scheduler.stats();
+        const auto it = std::find_if(stats.perSource.begin(), stats.perSource.end(),
+                                     [&id](const auto& source) { return source.sourceId == id; });
+        return it == stats.perSource.end() ? std::nullopt : std::optional(*it);
+    };
+    const auto live = scheduler.addRegisteredSource("live");
+    QVERIFY(live.has_value());
+    harness.counters->sourcePaintCounter("live")->fetch_add(5);
+    for (int i = 0; i < 1000; ++i)
+    {
+        const std::string id = "src-" + std::to_string(i);
+        const auto binding = scheduler.addRegisteredSource(id);
+        QVERIFY(binding.has_value());
+        // A reused slot must not show the counts of the source that had it before.
+        QVERIFY(!row(id).has_value());
+        harness.counters->sourcePaintCounter(id)->fetch_add(1);
+        QVERIFY(scheduler.removeRegisteredSource(*binding, cancelled));
+    }
+    // One live source, the 64 newest removed ones, and one slot that was free for the next source.
+    QCOMPARE(harness.counters->slotCount(), std::size_t(66));
+    QCOMPARE(scheduler.stats().perSource.size(), std::size_t(65));
+    QCOMPARE(row("live")->painted, std::uint64_t(5));
+    QCOMPARE(row("src-999")->painted, std::uint64_t(1));
+    QVERIFY(row("src-936").has_value());
+    QVERIFY(!row("src-935").has_value());
+
+    // A source that returns under its ID continues its counts, and no later removal forgets it.
+    QVERIFY(scheduler.addRegisteredSource("src-936").has_value());
+    harness.counters->sourcePaintCounter("src-936")->fetch_add(1);
+    for (int i = 0; i < 100; ++i)
+    {
+        const auto binding = scheduler.addRegisteredSource("again-" + std::to_string(i));
+        QVERIFY(scheduler.removeRegisteredSource(*binding, cancelled));
+    }
+    QCOMPARE(row("src-936")->painted, std::uint64_t(2));
+}
+
+void PresentationSchedulerTests::replacedSourcesDoNotLendTheirSlotsToTheReplacement()
+{
+    SchedulerHarness harness;
+    std::vector<PresentationScheduler::Item> cancelled;
+    std::set<std::string> first, second;
+    for (int i = 0; i < 200; ++i)
+    {
+        first.insert("first-" + std::to_string(i));
+        second.insert("second-" + std::to_string(i));
+    }
+    registerSources(harness.scheduler, first, cancelled);
+    std::vector<std::size_t> old;
+    for (const auto& id : first) old.push_back(harness.counters->ensureSlot(id));
+    registerSources(harness.scheduler, second, cancelled);
+    // The views settle the replaced conversions only now.
+    for (const std::size_t slot : old) harness.counters->noteSourceCancelled(slot);
+    for (const auto& source : harness.scheduler.stats().perSource)
+        QVERIFY2(source.sourceId.rfind("second-", 0) != 0, source.sourceId.c_str());
 }
 
 void PresentationSchedulerTests::unboundedObservationSlotsNeverCapOrMove()

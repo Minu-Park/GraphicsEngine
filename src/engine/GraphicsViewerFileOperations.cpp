@@ -16,6 +16,8 @@
 #include <QWidget>
 
 #include <cmath>
+#include <exception>
+#include <new>
 #include <utility>
 
 namespace
@@ -24,6 +26,14 @@ struct FileLoadResult
 {
     GraphicsSceneFileLoadResult scene;
 };
+
+GraphicsSceneFileLoadResult openFailure(const QString& diagnostic)
+{
+    GraphicsSceneFileLoadResult result;
+    result.error = GraphicsSceneFileError::DecodeFailed;
+    result.diagnostic = diagnostic;
+    return result;
+}
 
 /**
  * @brief Result summary shown beside the saved destination; empty when no size is known.
@@ -122,7 +132,15 @@ void GraphicsViewerFileOperations::beginDecode(const QString& filePath, const bo
     connect(watcher, &QFutureWatcher<FileLoadResult>::finished, this,
             [this, watcher, openSerial, offerRangeProjection]()
     {
-        FileLoadResult result = watcher->result();
+        FileLoadResult result;
+        try
+        {
+            result = watcher->result();
+        }
+        catch (...)
+        {
+            result.scene = openFailure(QStringLiteral("The file could not be opened."));
+        }
         watcher->deleteLater();
         const QPointer<GraphicsViewerFileOperations> self(this);
         // True while this Open's loading indicator has not been handed to its terminal event.
@@ -153,7 +171,20 @@ void GraphicsViewerFileOperations::beginDecode(const QString& filePath, const bo
     });
     watcher->setFuture(QtConcurrent::run([filePath, load = m_files->load, context = m_context]() mutable
     {
-        return FileLoadResult{load(filePath, context)};
+        // Classified here: QFuture replaces the type of an exception that leaves the worker.
+        try
+        {
+            return FileLoadResult{load(filePath, context)};
+        }
+        catch (const std::bad_alloc&)
+        {
+            return FileLoadResult{openFailure(QStringLiteral("Not enough memory to open the file."))};
+        }
+        catch (const std::exception& exception)
+        {
+            return FileLoadResult{openFailure(
+                QStringLiteral("The file could not be opened: %1").arg(QString::fromUtf8(exception.what())))};
+        }
     }));
 }
 

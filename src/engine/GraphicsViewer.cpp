@@ -296,6 +296,11 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
               {
                   finishLivePresentationCalculation(std::move(*jobs));
               }
+              else
+              {
+                  // A failed calculation has no jobs; present the frame without them.
+                  finishLivePresentationCalculation({});
+              }
           },
           [this]() { return m_diagnosticsEnabled; },
           [this]() { return m_diagnosticEpoch; }},
@@ -1452,6 +1457,14 @@ bool GraphicsViewer::submitDerivedBuild(graphics::presentation::DerivedBuildRequ
     return m_derivedBuildPipeline->submit(std::move(request));
 }
 
+static GraphicsViewerDrawFailure derivedBuildFailure(const graphics::presentation::DerivedBuildResult& result)
+{
+    if (result.drawPayload) return result.drawPayload->failure;
+    if (result.workerFailed) return GraphicsViewerDrawFailure::Failed;
+    return result.cloudError == GraphicsFrameError::Allocation || result.cloudError == GraphicsFrameError::Capacity
+        ? GraphicsViewerDrawFailure::NotEnoughMemory : GraphicsViewerDrawFailure::None;
+}
+
 graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildResult(
     graphics::presentation::DerivedBuildFinished finished)
 {
@@ -1578,7 +1591,7 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             m_activeView.pointCloudPointCount = 0;
             m_displayedDerivedSource.reset();
             m_directGeometryDisplayed = false;
-            m_view3DBackend->clearData();
+            m_view3DBackend->clearData(derivedBuildFailure(result));
         }
         if (self) completeDerivedViewReset(result.generation, cameraBefore);
         return {true, true};

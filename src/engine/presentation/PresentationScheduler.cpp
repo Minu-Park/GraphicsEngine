@@ -434,6 +434,36 @@ GraphicsSourcePresentationStats& PresentationScheduler::sourceStatsLocked(const 
     return m_perSource.back();
 }
 
+void PresentationScheduler::retireSourceStatsLocked(std::string id)
+{
+    if (id.empty())
+    {
+        return;
+    }
+    m_retiredSourceIds.push_back(std::move(id));
+    while (m_retiredSourceIds.size() > kRetiredSourceStatsLimit)
+    {
+        const std::string expired = std::move(m_retiredSourceIds.front());
+        m_retiredSourceIds.pop_front();
+        m_paintCounters->releaseSlot(expired);
+        m_perSource.erase(
+            std::remove_if(m_perSource.begin(), m_perSource.end(),
+                           [&expired](const auto& source) { return source.sourceId == expired; }),
+            m_perSource.end());
+        // Later rows moved; every source finds its row again by ID.
+        for (SourceEntry& entry : m_sources)
+        {
+            entry.statsIndex = -1;
+        }
+    }
+}
+
+void PresentationScheduler::keepSourceStatsLocked(const std::string& id)
+{
+    m_retiredSourceIds.erase(
+        std::remove(m_retiredSourceIds.begin(), m_retiredSourceIds.end(), id), m_retiredSourceIds.end());
+}
+
 void PresentationScheduler::noteAdmissionWaitLocked(const std::chrono::nanoseconds wait)
 {
     const auto count = wait.count() < 0 ? std::int64_t(0) : wait.count();
@@ -1149,6 +1179,14 @@ void PresentationScheduler::setRegisteredSources(
         ++m_topologyGeneration;
         m_ledger.releaseCurrent();
         m_steppedRoutes.clear();
+        std::vector<std::string> departing;
+        for (SourceEntry& entry : m_sources)
+        {
+            if (entry.incarnation != 0U && std::find(ids.begin(), ids.end(), entry.id) == ids.end())
+            {
+                departing.push_back(std::move(entry.id));
+            }
+        }
         m_sources.clear();
         m_sources.resize(ids.size() + 1U);
         for (std::size_t index = 0; index < m_sources.size(); ++index)
@@ -1159,8 +1197,15 @@ void PresentationScheduler::setRegisteredSources(
             entry.incarnation = ++m_nextIncarnation;
             if (index != 0U)
             {
+                keepSourceStatsLocked(entry.id);
                 entry.counterSlot = m_paintCounters->ensureSlot(entry.id);
             }
+        }
+        // After the new sources have their slots, so none of them takes over a
+        // slot whose last conversions the views have not settled yet.
+        for (std::string& id : departing)
+        {
+            retireSourceStatsLocked(std::move(id));
         }
         updateConfigStateLocked();
     }
@@ -1203,6 +1248,7 @@ std::optional<GraphicsSourceBinding> PresentationScheduler::addRegisteredSource(
     entry.incarnation = ++m_nextIncarnation;
     entry.committedRevision = 0;
     entry.statsIndex = -1;
+    keepSourceStatsLocked(entry.id);
     entry.counterSlot = m_paintCounters
         ? m_paintCounters->ensureSlot(entry.id)
         : graphics::PresentationPaintCounters::kInvalidSlotIndex;
@@ -1273,11 +1319,12 @@ bool PresentationScheduler::removeRegisteredSource(const GraphicsSourceBinding b
                            }),
             m_steppedRoutes.end());
         m_ledger.releaseCurrentSource(entry.id);
-        entry.id.clear();
+        std::string departing = std::exchange(entry.id, {});
         entry.incarnation = 0;
         entry.committedRevision = 0;
         entry.statsIndex = -1;
         entry.counterSlot = graphics::PresentationPaintCounters::kInvalidSlotIndex;
+        retireSourceStatsLocked(std::move(departing));
         updateQueueStatsLocked();
         updateConfigStateLocked();
     }

@@ -378,6 +378,16 @@ std::optional<double> vtkDoubleField(vtkFieldData* fieldData, const char* name)
     return field->GetComponent(0, 0);
 }
 
+/** @brief Converts a stored sample to an integer channel; a NaN has no integer value and becomes zero. */
+template <typename Value>
+Value vtkIntegerSample(const double value) noexcept
+{
+    static_assert(std::is_integral_v<Value> && sizeof(Value) <= 4U, "Every value must be exact as double.");
+    if (std::isnan(value)) return Value{};
+    return static_cast<Value>(std::clamp(value, static_cast<double>(std::numeric_limits<Value>::lowest()),
+                                         static_cast<double>(std::numeric_limits<Value>::max())));
+}
+
 /** @brief Reserves and fills a scalar channel directly from VTK, distinguishing absent data from admission failure. */
 template <typename Value>
 GraphicsFrameError readVtkScalarChannel(GraphicsFrameBuilder& builder,
@@ -403,13 +413,13 @@ GraphicsFrameError readVtkScalarChannel(GraphicsFrameBuilder& builder,
         return region.error();
     }
     Value* destination = region.value().data();
-    constexpr double minimum = static_cast<double>(std::numeric_limits<Value>::lowest());
-    constexpr double maximum = static_cast<double>(std::numeric_limits<Value>::max());
     for (vtkIdType index = 0; index < count; ++index)
     {
         const double value = array->GetComponent(index, 0);
         if constexpr (std::is_floating_point_v<Value>)
         {
+            constexpr double minimum = static_cast<double>(std::numeric_limits<Value>::lowest());
+            constexpr double maximum = static_cast<double>(std::numeric_limits<Value>::max());
             if (value < minimum || value > maximum)
             {
                 return GraphicsFrameError::InvalidInput;
@@ -418,7 +428,7 @@ GraphicsFrameError readVtkScalarChannel(GraphicsFrameBuilder& builder,
         }
         else
         {
-            destination[static_cast<std::size_t>(index)] = static_cast<Value>(std::clamp(value, minimum, maximum));
+            destination[static_cast<std::size_t>(index)] = vtkIntegerSample<Value>(value);
         }
     }
     target = builder.seal(std::move(region).value());
@@ -456,8 +466,8 @@ GraphicsFrameError readVtkRgbChannel(GraphicsFrameBuilder& builder,
         const std::size_t base = static_cast<std::size_t>(index) * 3U;
         for (int component = 0; component < 3; ++component)
         {
-            destination[base + static_cast<std::size_t>(component)] = static_cast<std::uint8_t>(
-                std::clamp(array->GetComponent(index, component), 0.0, 255.0));
+            destination[base + static_cast<std::size_t>(component)] =
+                vtkIntegerSample<std::uint8_t>(array->GetComponent(index, component));
         }
     }
     target = builder.seal(std::move(region).value());
@@ -502,12 +512,11 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     frame.lengthUnit = validLengthUnit && lengthUnit >= static_cast<int>(GraphicsLengthUnit::Millimeter)
         && lengthUnit <= static_cast<int>(GraphicsLengthUnit::Nanometer)
         ? static_cast<GraphicsLengthUnit>(lengthUnit) : GraphicsLengthUnit::Unspecified;
-    frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(static_cast<int>(
-        vtkStringField(data->GetFieldData(), kVtkCoordinateModeField).value_or(QStringLiteral("0")).toInt()));
-    if (static_cast<int>(frame.xyCoordinateMode) > static_cast<int>(RangeFrameXYCoordinateMode::ExplicitXY))
-    {
-        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-    }
+    const int coordinateMode =
+        vtkStringField(data->GetFieldData(), kVtkCoordinateModeField).value_or(QStringLiteral("0")).toInt();
+    frame.xyCoordinateMode = coordinateMode >= static_cast<int>(RangeFrameXYCoordinateMode::UniformPhysical)
+        && coordinateMode <= static_cast<int>(RangeFrameXYCoordinateMode::ExplicitXY)
+        ? static_cast<RangeFrameXYCoordinateMode>(coordinateMode) : RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = vtkDoubleField(data->GetFieldData(), "PlaygroundXScale").value_or(fallbackXScale);
     frame.yScale = vtkDoubleField(data->GetFieldData(), "PlaygroundYScale").value_or(fallbackYScale);
     frame.zScale = vtkDoubleField(data->GetFieldData(), "PlaygroundZScale").value_or(1.0);

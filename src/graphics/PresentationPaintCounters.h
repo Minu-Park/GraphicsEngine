@@ -105,6 +105,16 @@ public:
         {
             return existing->second;
         }
+        if (!m_freeSlots.empty())
+        {
+            const std::size_t reused = m_freeSlots.back();
+            m_freeSlots.pop_back();
+            // Events that arrived after the release belong to the old source.
+            clearCounts(*slotPtr(reused));
+            m_sourceIds[reused] = sourceId;
+            m_indexBySource.emplace(sourceId, reused);
+            return reused;
+        }
         const std::size_t index = m_sourceIds.size();
         const SlotLocation loc = locateSlot(index);
         if (m_blocks[loc.blockIndex].load(std::memory_order_relaxed) == nullptr)
@@ -121,6 +131,22 @@ public:
         m_indexBySource.emplace(sourceId, index);
         m_slotCount.store(index + 1U, std::memory_order_release);
         return index;
+    }
+
+    /**
+     * Cold path: forgets a removed source and lets a later source use its slot. The index stays
+     * valid, so a late event of the removed source is still safe to report.
+     */
+    void releaseSlot(const std::string& sourceId)
+    {
+        std::lock_guard<std::mutex> lock(m_slotMutex);
+        const auto existing = m_indexBySource.find(sourceId);
+        if (existing == m_indexBySource.end())
+        {
+            return;
+        }
+        m_freeSlots.push_back(existing->second);
+        m_indexBySource.erase(existing);
     }
 
     /** Stable pointer to the source's painted atomic; acquires slot on cold path if missing. */
@@ -218,7 +244,8 @@ public:
         for (std::size_t index = 0; index < m_sourceIds.size(); ++index)
         {
             const SourceCounters* counters = slotPtrConst(index);
-            if (counters == nullptr)
+            const auto owner = m_indexBySource.find(m_sourceIds[index]);
+            if (counters == nullptr || owner == m_indexBySource.end() || owner->second != index)
             {
                 continue;
             }
@@ -244,11 +271,7 @@ public:
         {
             if (SourceCounters* counters = slotPtr(index))
             {
-                counters->painted.store(0, std::memory_order_relaxed);
-                counters->rendered.store(0, std::memory_order_relaxed);
-                counters->superseded.store(0, std::memory_order_relaxed);
-                counters->cancelled.store(0, std::memory_order_relaxed);
-                counters->staleDiscarded.store(0, std::memory_order_relaxed);
+                clearCounts(*counters);
             }
         }
     }
@@ -268,6 +291,15 @@ private:
         std::size_t blockIndex = 0;
         std::size_t offset = 0;
     };
+
+    static void clearCounts(SourceCounters& counters) noexcept
+    {
+        counters.painted.store(0, std::memory_order_relaxed);
+        counters.rendered.store(0, std::memory_order_relaxed);
+        counters.superseded.store(0, std::memory_order_relaxed);
+        counters.cancelled.store(0, std::memory_order_relaxed);
+        counters.staleDiscarded.store(0, std::memory_order_relaxed);
+    }
 
     static SlotLocation locateSlot(const std::size_t index) noexcept
     {
@@ -313,6 +345,7 @@ private:
     mutable std::mutex m_slotMutex;
     std::vector<std::string> m_sourceIds;
     std::unordered_map<std::string, std::size_t> m_indexBySource;
+    std::vector<std::size_t> m_freeSlots;
     std::vector<std::unique_ptr<SlotBlock>> m_ownedBlocks;
     std::array<std::atomic<SlotBlock*>, kBlockCount> m_blocks{};
 };

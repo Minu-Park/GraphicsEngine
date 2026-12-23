@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -41,6 +42,10 @@ struct Vertex
     float normal[3]{};
     float color[4]{};
 };
+
+/** A QRhi buffer size is a 32-bit byte count, which bounds one draw. */
+inline constexpr std::size_t kMaximumDrawVertices = (std::numeric_limits<std::uint32_t>::max)() / sizeof(Vertex);
+inline constexpr std::size_t kMaximumDrawIndices = (std::numeric_limits<std::uint32_t>::max)() / sizeof(std::uint32_t);
 
 using NativeRangeSurface = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
 

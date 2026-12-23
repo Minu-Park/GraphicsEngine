@@ -52,7 +52,7 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
     const std::array<double, 3>& origin, const std::atomic<bool>* cancelled = nullptr)
 {
     if (!count || (!colors.empty() && colors.size() != count * 3U)
-        || count > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
+        || count > kMaximumDrawVertices)
         return std::nullopt;
     // Cancellation is observed at a coarse interval so a superseded or
     // cancelled build stops packing instead of running to completion.
@@ -324,7 +324,7 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, Organiz
 std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
-    if (!mesh.isValid() || mesh.triangles.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t))
+    if (!mesh.isValid() || mesh.triangles.size() > kMaximumDrawIndices)
         return std::nullopt;
     const auto origin = revision ? geometryOrigin(mesh.xyz, mesh.coordinateUnit) : std::array<double, 3>{};
     if (!validOrigin(origin)) return std::nullopt;
@@ -368,7 +368,7 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
     const bool haveTriangles = std::visit([&](const auto& cells) {
         const auto& indices = cells.connectivity;
         if (indices.empty() || indices.size() % 3U
-            || indices.size() > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t))
+            || indices.size() > kMaximumDrawIndices)
             return false;
         for (std::size_t i = 0; i < indices.size(); ++i) {
             if ((i & 65535U) == 0 && stopped()) return false;
@@ -394,7 +394,7 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     };
     auto topology = GraphicsGeometryDetail::prepareScalarImageSurface(image, cancelled);
     if (!revision || !topology || topology->samples.empty()
-        || topology->samples.size() > (std::numeric_limits<quint32>::max)() / sizeof(Vertex))
+        || topology->samples.size() > kMaximumDrawVertices)
         return std::nullopt;
 
     const auto first = topology->pixel(image, 0);
@@ -436,7 +436,7 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     if (stopped()) return std::nullopt;
     std::size_t triangleCount = 0;
     topology->visitTriangles([&](auto, auto, auto) { ++triangleCount; });
-    if (!triangleCount || triangleCount > (std::numeric_limits<quint32>::max)() / sizeof(std::uint32_t) / 3U)
+    if (!triangleCount || triangleCount > kMaximumDrawIndices / 3U)
         return std::nullopt;
     if (stopped()) return std::nullopt;
     out.indices.reserve(triangleCount * 3U);

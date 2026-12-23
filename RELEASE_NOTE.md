@@ -5,6 +5,11 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.
+- Images whose decoded size exceeds 256 MiB, such as a 6000x6000 16-bit RGBA PNG, now open. Previously only some pixel formats did.
+- Loading a VTI or VTS file with a not-a-number sample in an integer channel stores zero, and an unknown coordinate mode falls back to uniform spacing.
+- The status text now says when a 3D view has too many points or not enough memory, instead of `No 3D frame`.
+- Per-source presentation statistics keep the registered sources and the 64 most recently removed ones, so a long session that adds and removes sources no longer grows without limit.
 - Renaming a source while one of its tabs is being dragged no longer cancels the drag or restores the old tab order.
 - An initial view hint with an extremely large or non-finite distance scale now keeps the fitted distance in both 3D Viewers instead of producing an unusable camera.
 - An exact presentation observer of the VTK 3D view now reports `SkippedHidden` when the view is hidden before its queued render runs, instead of staying pending.

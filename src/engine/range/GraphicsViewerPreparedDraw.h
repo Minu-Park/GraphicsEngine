@@ -11,6 +11,7 @@
 #include "graphics/rhi/RhiDrawCore.h"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,15 @@
 #include <optional>
 #include <utility>
 #include <vector>
+
+/** Why geometry with valid data is not drawn. */
+enum class GraphicsViewerDrawFailure
+{
+    None,
+    TooLarge,
+    NotEnoughMemory,
+    Failed
+};
 
 struct GraphicsViewerPreparedDrawPayload
 {
@@ -31,6 +41,8 @@ struct GraphicsViewerPreparedDrawPayload
     std::size_t pointCount = 0;
     /** Triangle count of a directly supplied mesh, otherwise zero. */
     std::size_t triangleCount = 0;
+    /** Reason of a failed packing that the user can act on, otherwise None. */
+    GraphicsViewerDrawFailure failure = GraphicsViewerDrawFailure::None;
 
     /** False when packing failed; installing such a payload clears the view. */
     [[nodiscard]] bool isDrawable() const noexcept
@@ -48,21 +60,37 @@ struct GraphicsViewerPreparedDrawPayload
 // with this placeholder; install replaces it on the GUI thread.
 inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
 
+// Runs one packing into `holder` and records why it produced nothing. An allocation failure is a
+// packing failure, never an exception escaping the worker.
+template<class Pack>
+void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_t vertices,
+                     const std::size_t indices, Pack&& pack)
+{
+    try {
+        holder.payload = pack();
+    } catch (const std::bad_alloc&) {
+        holder.payload = std::nullopt;
+        holder.failure = GraphicsViewerDrawFailure::NotEnoughMemory;
+        return;
+    }
+    if (!holder.payload && (vertices > ge::rhi::kMaximumDrawVertices || indices > ge::rhi::kMaximumDrawIndices))
+        holder.failure = GraphicsViewerDrawFailure::TooLarge;
+}
+
 // Packs the range Surface payload on the calling (worker) thread and releases
 // the prepared arrays that only packing reads; the shared topology stays for
-// picking and the topology cache. An allocation failure while packing is a
-// packing failure (empty payload), never an exception escaping the worker.
+// picking and the topology cache.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedRangeDrawPayload(
     GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry& native,
     std::shared_ptr<const RangeFrame> source, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    try {
-        holder->payload = ge::rhi::makeDrawPayload(
+    const std::size_t indices = native.topology
+        ? std::visit([](const auto& cells) { return cells.connectivity.size(); }, native.topology->cells) : 0U;
+    packDrawPayload(*holder, native.xyz.size() / 3U, indices, [&] {
+        return ge::rhi::makeDrawPayload(
             native, std::move(source), kGraphicsViewerDeferredDrawRevision, cancelled);
-    } catch (const std::bad_alloc&) {
-        holder->payload = std::nullopt;
-    }
+    });
     std::vector<float>{}.swap(native.xyz);
     std::vector<float>{}.swap(native.heights);
     std::vector<float>{}.swap(native.intensity);
@@ -80,14 +108,12 @@ inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     holder->pointCount = cloud.isValid() ? cloud.xyz.size() / 3U : 0;
-    try {
-        holder->payload = ge::rhi::makeDrawPayload(cloud,
+    packDrawPayload(*holder, holder->pointCount, 0U, [&] {
+        return ge::rhi::makeDrawPayload(cloud,
             ge::rhi::OrganizedSource{std::move(source), std::move(rowPointStarts),
                 kGraphicsViewerDeferredDrawRevision, {}, {}},
             cancelled);
-    } catch (const std::bad_alloc&) {
-        holder->payload = std::nullopt;
-    }
+    });
     cloud = PointCloudData{};
     return holder;
 }
@@ -99,7 +125,9 @@ inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
     const PointCloudData& cloud, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    holder->payload = ge::rhi::makeDrawPayload(cloud, kGraphicsViewerDeferredDrawRevision, cancelled);
+    packDrawPayload(*holder, cloud.xyz.size() / 3U, 0U, [&] {
+        return ge::rhi::makeDrawPayload(cloud, kGraphicsViewerDeferredDrawRevision, cancelled);
+    });
     if (holder->payload) holder->pointCount = cloud.xyz.size() / 3U;
     return holder;
 }
@@ -108,7 +136,9 @@ inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
     const SurfaceMeshData& mesh, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    holder->payload = ge::rhi::makeDrawPayload(mesh, kGraphicsViewerDeferredDrawRevision, cancelled);
+    packDrawPayload(*holder, mesh.xyz.size() / 3U, mesh.triangles.size(), [&] {
+        return ge::rhi::makeDrawPayload(mesh, kGraphicsViewerDeferredDrawRevision, cancelled);
+    });
     if (holder->payload)
     {
         holder->pointCount = mesh.xyz.size() / 3U;
@@ -121,7 +151,11 @@ inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
     const GraphicsImage& image, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    holder->payload = ge::rhi::makeScalarImagePayload(image, kGraphicsViewerDeferredDrawRevision, cancelled);
+    const std::size_t samples = static_cast<std::size_t>((std::max)(image.width, 0))
+        * static_cast<std::size_t>((std::max)(image.height, 0));
+    packDrawPayload(*holder, samples, 0U, [&] {
+        return ge::rhi::makeScalarImagePayload(image, kGraphicsViewerDeferredDrawRevision, cancelled);
+    });
     return holder;
 }
 #endif

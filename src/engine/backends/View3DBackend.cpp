@@ -97,6 +97,11 @@ bool installPreparedDraw(VtkViewWidget&, const std::shared_ptr<GraphicsViewerPre
 }
 
 #endif
+
+GraphicsViewerDrawFailure drawFailure(const std::shared_ptr<GraphicsViewerPreparedDrawPayload>& holder)
+{
+    return holder ? holder->failure : GraphicsViewerDrawFailure::Failed;
+}
 }
 
 View3DBackend::View3DBackend(QWidget* parent)
@@ -216,11 +221,13 @@ bool View3DBackend::setPreparedRangePayload(
 {
     const auto [width, height] = extent;
     if (!width || !height) { clearData(); return false; }
+    const auto failure = drawFailure(payload);
     const bool visible = withRenderer(m_widget, [&](auto& view) {
         return installPreparedDraw(view, payload, conversionRevision);
     });
     m_statusIsPointCloud = false;
     m_statusSummary = visible ? tr("%1x%2").arg(width).arg(height) : tr("No 3D frame");
+    reportDrawFailure(failure);
     return visible;
 }
 
@@ -377,7 +384,9 @@ void View3DBackend::setPointCloudPayload(
     const std::uint64_t conversionRevision)
 {
     const std::size_t pointCount = payload ? payload->pointCount : 0;
+    const auto failure = drawFailure(payload);
     withRenderer(m_widget, [&](auto& view) { return installPreparedDraw(view, payload, conversionRevision); });
+    if (reportDrawFailure(failure)) return;
 
     if (!m_statusIsPointCloud || m_statusPointCount != pointCount)
     {
@@ -393,18 +402,21 @@ void View3DBackend::setSurfaceMeshPayload(
 {
     const std::size_t pointCount = payload ? payload->pointCount : 0;
     const std::size_t triangleCount = payload ? payload->triangleCount : 0;
+    const auto failure = drawFailure(payload);
     const bool visible = withRenderer(m_widget, [&](auto& view) {
         return installPreparedDraw(view, payload, conversionRevision);
     });
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
     m_statusSummary = visible ? tr("%1 pts / %2 tris").arg(pointCount).arg(triangleCount) : tr("No 3D frame");
+    reportDrawFailure(failure);
 }
 
 void View3DBackend::setScalarImagePayload(
     const QSize extent, std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
     const std::uint64_t conversionRevision)
 {
+    const auto failure = drawFailure(payload);
     const bool visible = withRenderer(m_widget, [&](auto& view) {
         return installPreparedDraw(view, payload, conversionRevision);
     });
@@ -412,6 +424,7 @@ void View3DBackend::setScalarImagePayload(
     m_statusSummary = visible
         ? tr("%1x%2 (X/Y pixels, Z value)").arg(extent.width()).arg(extent.height())
         : tr("No 3D frame");
+    reportDrawFailure(failure);
 }
 
 void View3DBackend::setSurfaceMesh(
@@ -493,6 +506,34 @@ void View3DBackend::setScreenProjection(const GraphicsScreenProjection::Transfor
 const GraphicsScreenProjection::Transform& View3DBackend::screenProjection() const noexcept
 {
     return withRenderer(m_widget, [&](auto& view) -> decltype(auto) { return view.screenProjection(); });
+}
+
+void View3DBackend::clearData(const GraphicsViewerDrawFailure reason)
+{
+    clearData();
+    reportDrawFailure(reason);
+}
+
+bool View3DBackend::reportDrawFailure(const GraphicsViewerDrawFailure reason)
+{
+    switch (reason)
+    {
+    case GraphicsViewerDrawFailure::None:
+        return false;
+    case GraphicsViewerDrawFailure::TooLarge:
+        m_statusSummary = tr("Too many points for the 3D view");
+        break;
+    case GraphicsViewerDrawFailure::NotEnoughMemory:
+        m_statusSummary = tr("Not enough memory for the 3D view");
+        break;
+    case GraphicsViewerDrawFailure::Failed:
+        m_statusSummary = tr("The 3D view could not be built");
+        break;
+    }
+    m_statusIsPointCloud = false;
+    m_statusPointCount = 0;
+    qWarning() << "[GraphicsEngine] outcome=not-rendered stage=3d-view reason=" << m_statusSummary;
+    return true;
 }
 
 void View3DBackend::clearData()
