@@ -951,12 +951,42 @@ private slots:
         QVERIFY(tiny != nearbyTiny);
         QVERIFY(tiny != QStringLiteral("0.000000"));
         QVERIFY(widget.formatAxisValue(1.4e-6) != widget.formatAxisValue(1.0e-6));
-        const QString offset = widget.formatAxisValue(1000.000001);
-        QVERIFY2(offset.contains(QStringLiteral("1000.000001")), qPrintable(offset));
-        const QString large = widget.formatAxisValue(2000000.0);
-        const QString largeSpan = widget.formatAxisValue(2000000.00001);
-        QVERIFY(large != largeSpan);
-        QVERIFY2(largeSpan.contains(QStringLiteral("2000000.00001")), qPrintable(largeSpan));
+        // Neighbouring 1 nm steps stay apart, also where the value is nowhere near an integer.
+        QCOMPARE(widget.formatAxisValue(1000.123456, 2.0e-6), QStringLiteral("1000.123456"));
+        QCOMPARE(widget.formatAxisValue(1000.123457, 2.0e-6), QStringLiteral("1000.123457"));
+        QCOMPARE(widget.formatAxisValue(1000.0, 2.0e-6), QStringLiteral("1000"));
+        QCOMPARE(widget.formatAxisValue(2000000.00001, 1.0e-5), QStringLiteral("2000000.00001"));
+        // A wide axis keeps its short ends.
+        QCOMPARE(widget.formatAxisValue(1000.123456, 50.0), QStringLiteral("1000.1235"));
+    }
+
+    void lengthReadoutsShowOneNanometreOnAWideAxis()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.xUnit = GraphicsLengthUnit::Millimeter;
+        data.yUnit = GraphicsLengthUnit::Millimeter;
+        AnalysisSeries series;
+        series.name = QStringLiteral("s");
+        series.x = {0.0, 10.000001, 20.0};
+        series.y = {100.0, 101.234567, 103.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        QCOMPARE(widget.formatXReadout(10.000001), QStringLiteral("10.000001"));
+        QCOMPARE(widget.formatYReadout(101.234567), QStringLiteral("101.234567"));
+        QCOMPARE(widget.formatYReadout(101.234567 - 100.0), QStringLiteral("1.234567"));
+        // Double rounding of a difference is not a value, and Float32 rounding is not a digit.
+        QCOMPARE(widget.formatYReadout(100.3 - 100.2 - 0.1), widget.formatYReadout(0.0));
+        QCOMPARE(widget.formatYReadout(static_cast<double>(123.456F)), QStringLiteral("123.456"));
+
+        widget.setLengthDisplayUnit(GraphicsLengthDisplayUnit::Micrometer);
+        QCOMPARE(widget.formatYReadout(101234.567), QStringLiteral("101234.567"));
+        // Without a unit the visible span decides.
+        data.xUnit.reset();
+        data.yUnit.reset();
+        widget.setAnalysisDataset(data);
+        QCOMPARE(widget.formatYReadout(101.234567), QStringLiteral("101.2346"));
     }
 
     void narrowAxisRangesAtOffsetKeepSpanAndDistinctTicks()
@@ -972,7 +1002,8 @@ private slots:
         widget.setAnalysisDataset(data);
         const PlotViewWidget::AxisRange range = widget.axisRange();
         QVERIFY(std::abs((range.maxY - range.minY) - 1.0e-6) < 1.0e-9);
-        QVERIFY(widget.formatAxisValue(range.minX) != widget.formatAxisValue(range.maxX));
+        const double spanX = range.maxX - range.minX;
+        QVERIFY(widget.formatAxisValue(range.minX, spanX) != widget.formatAxisValue(range.maxX, spanX));
         const auto ticks = widget.yAxisTicks(range);
         QVERIFY(ticks.offset != 0.0);
         QCOMPARE(ticks.labels.size(), 6);

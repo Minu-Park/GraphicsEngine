@@ -6180,6 +6180,8 @@ std::optional<bool> GraphicsViewer::commitAuthoritativeSlotRoot(SourceSlot& slot
     const QPointer<GraphicsViewer> self(this);
     const GraphicsSourceBinding binding = slot.binding;
     slot.root = std::move(root);
+    // Before the callbacks below: a frame that one of them submits must see this commit.
+    slot.committedAdmissionSequence = std::max(slot.committedAdmissionSequence, admissionSequence);
     slot.revision = ++m_sourceState.commitSerial;
     m_presentationScheduler->noteCommitted(binding, slot.revision);
     const std::optional<bool> tabsChanged = reconcileSourcePages(slot, admissionSequence);
@@ -6507,10 +6509,9 @@ std::optional<GraphicsFrameOutcome> GraphicsViewer::commitFenceOutcome(const Sch
 
 bool GraphicsViewer::itemWasOvertaken(const SchedulerItem& item) const noexcept
 {
-    if (item.request.isDocument())
-    {
-        return m_lastCommittedAdmissionSequence > item.admissionSequence;
-    }
+    // A document replaces the whole scene, so only a newer document makes it obsolete. A newer frame
+    // of one source, which a Live producer may commit first, must not drop an Open.
+    if (item.request.isDocument()) return m_lastCommittedDocumentSequence > item.admissionSequence;
     const SourceSlot* const slot = slotFor(item.request.source);
     return slot != nullptr && slot->committedAdmissionSequence > item.admissionSequence;
 }
@@ -6595,23 +6596,8 @@ GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
     if (!self) return receipt;
     if (receipt.applied)
     {
-        m_lastCommittedAdmissionSequence = std::max(m_lastCommittedAdmissionSequence,
-                                                    item.admissionSequence);
         if (isDocument)
-        {
-            for (SourceSlot& slot : m_sourceState.sourceSlots)
-            {
-                slot.committedAdmissionSequence = std::max(slot.committedAdmissionSequence,
-                                                           item.admissionSequence);
-            }
-        }
-        else if (SourceSlot* slot = slotFor(receipt.committed.has_value()
-                                                ? receipt.committed->source
-                                                : item.request.source))
-        {
-            slot->committedAdmissionSequence = std::max(slot->committedAdmissionSequence,
-                                                        item.admissionSequence);
-        }
+            m_lastCommittedDocumentSequence = std::max(m_lastCommittedDocumentSequence, item.admissionSequence);
         const SourceSlot* slot = slotFor(receipt.committed.has_value() ? receipt.committed->source
                                                                        : item.request.source);
         if (slot != nullptr) receipt.root = slot->root;

@@ -1054,7 +1054,7 @@ private:
     /** Claims one admitted item on the GUI thread: validates fences, starts Live pairing or commits.
      *  A `direct` item is the GUI caller's own frame and applies even for a hidden viewer. */
     void claimItem(SchedulerItem&& item, bool allowAsync, bool direct);
-    /** True when a newer applied commit has already overtaken this item's source or document. */
+    /** True when a newer frame of the item's source, or for a document a newer document, was committed. */
     [[nodiscard]] bool itemWasOvertaken(const SchedulerItem& item) const noexcept;
     /** Outcome of one commit transaction; the terminal event is delivered by the caller afterwards. */
     struct CommitReceipt
@@ -1633,8 +1633,8 @@ private:
     mutable std::mutex m_ingressMutex;
     mutable std::condition_variable m_ingressCallsChanged;
     std::uint64_t m_presentationGeneration = 0;
-    /** Latest GUI admission sequence whose frame or document commit applied. */
-    std::uint64_t m_lastCommittedAdmissionSequence = 0;
+    /** Admission sequence of the newest applied document. */
+    std::uint64_t m_lastCommittedDocumentSequence = 0;
     bool m_diagnosticsEnabled = false;
     GraphicsDiagnosticTiming m_diagnosticApply;
     GraphicsDiagnosticTiming m_diagnosticLiveAnalysis;

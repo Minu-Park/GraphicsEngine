@@ -3297,6 +3297,7 @@ private slots:
     void guiSetFrameCountsInStats();
     void guiSetFrameAppliesBeforeReturnWhenNotPaused();
     void supersededCallbackReentrantFrameKeepsNewestApplied();
+    void newerFrameOfOneSourceDoesNotDropAnOpen();
     void retiredPagesPruneViewerState();
     void guiSetFrameNeverBlocks();
     void guiSetFrameRejectedWhilePausedFull();
@@ -5723,6 +5724,42 @@ void GraphicsEngineFrameRoutingTests::supersededCallbackReentrantFrameKeepsNewes
     const auto snapshot = viewer.activeSourceSnapshot();
     QVERIFY(snapshot && snapshot->root);
     QCOMPARE(snapshot->root->metadata().frameIndex, std::uint64_t(2U));
+}
+
+void GraphicsEngineFrameRoutingTests::newerFrameOfOneSourceDoesNotDropAnOpen()
+{
+    // A Live source keeps committing frames that are newer than the pending Open.
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    const auto live = viewer.addSource({1U, "live", "Live"});
+    QVERIFY(live.has_value());
+    const QImage pixels(2, 2, QImage::Format_RGB888);
+    bool reentered = false;
+    std::thread worker([&]()
+    {
+        GraphicsSubmitOptions options;
+        options.onOutcome = [&](const GraphicsFrameEvent&)
+        {
+            if (std::exchange(reentered, true)) return;
+            GraphicsSubmitOptions next;
+            next.source = *live;
+            QVERIFY(viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 2U), std::move(next)).admitted());
+        };
+        options.source = *live;
+        QVERIFY(viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 1U), std::move(options)).admitted());
+    });
+    worker.join();
+
+    GraphicsSceneFileLoadResult scene;
+    scene.sources.push_back({{}, std::make_shared<const GraphicsFrame>(
+        singleImageFrame("image", pixels, "File", {}, 7U))});
+    QVERIFY(viewer.submitFileScene(std::move(scene), false));
+    QVERIFY(reentered);
+    const auto& file = viewer.m_sourceState.sourceSlots.front();
+    QVERIFY(file.root);
+    QCOMPARE(file.root->metadata().frameIndex, std::uint64_t(7U));
+    QVERIFY(viewer.m_sourceState.fileOrigin.has_value());
 }
 
 void GraphicsEngineFrameRoutingTests::retiredPagesPruneViewerState()

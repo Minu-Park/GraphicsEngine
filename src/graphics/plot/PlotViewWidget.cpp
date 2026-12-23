@@ -298,12 +298,11 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
 /**
  * @brief Formats a readout, tooltip, comparison or endpoint value.
  *
- * Ordinary values keep the established fixed-place style. Very small
- * magnitudes use scientific notation, and large values whose ordinary
- * four-place precision would erase a non-zero fraction retain enough
- * significant digits to distinguish a nanometre step at a large offset.
+ * Ordinary values have four decimals, very small ones scientific notation. @p decimals asks for
+ * more, for example to tell two ends of a narrow axis apart; places that a double, or a value that
+ * Float32 represents exactly, cannot hold are not shown. Zeros without information are dropped.
  */
-[[nodiscard]] QString formatAdaptiveValue(const double value)
+[[nodiscard]] QString formatAdaptiveValue(const double value, const int decimals = 0)
 {
     if (!std::isfinite(value))
     {
@@ -323,12 +322,11 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
         : 6;
     constexpr int kMinimumPrecision = 4;
     int precision = std::max(adaptiveDecimals, kMinimumPrecision);
-    if (magnitude >= 1000.0 && std::trunc(value) != value
-        && std::abs(value - std::round(value))
-               < 0.5 * std::pow(10.0, -precision))
+    if (decimals > precision && magnitude > 0.0)
     {
         const int exponent = static_cast<int>(std::floor(std::log10(magnitude)));
-        precision = std::max(precision, std::max(0, 14 - exponent));
+        const bool singlePrecision = magnitude < 1.0e30 && static_cast<double>(static_cast<float>(value)) == value;
+        precision = std::clamp((singlePrecision ? 6 : 14) - exponent, precision, decimals);
     }
     QString formatted = QString::number(value, 'f', precision);
     const int decimalPoint = formatted.indexOf(QLatin1Char('.'));
@@ -343,6 +341,33 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
         formatted.chop(1);
     }
     return formatted;
+}
+
+/** @brief Decimals that show a thousandth of an axis span. */
+[[nodiscard]] int decimalsForSpan(const double span)
+{
+    if (!std::isfinite(span) || span <= 0.0) return 0;
+    return std::clamp(static_cast<int>(std::ceil(-std::log10(span))) + 3, 0, 15);
+}
+
+/** @brief Decimals that show 1 nm in @p unit; zero for a value that is not a declared length. */
+[[nodiscard]] int decimalsForNanometre(const std::optional<GraphicsLengthUnit>& unit)
+{
+    if (!unit.has_value() || *unit == GraphicsLengthUnit::Unspecified) return 0;
+    const double nanometre = convertGraphicsLength(1.0, GraphicsLengthUnit::Nanometer, *unit);
+    return std::max(0, static_cast<int>(std::ceil(-std::log10(nanometre) - 1.0e-9)));
+}
+
+/**
+ * @brief Formats a value read from an axis: a length down to 1 nm, any other value to a thousandth of
+ *        the visible span. A difference that is only double rounding of the axis values reads as zero.
+ */
+[[nodiscard]] QString formatAxisReadout(const double value, const double minimum, const double maximum,
+                                        const std::optional<GraphicsLengthUnit>& unit)
+{
+    const double rounding = 1.0e-13 * std::max(std::abs(minimum), std::abs(maximum));
+    return formatAdaptiveValue(std::abs(value) <= rounding ? 0.0 : value,
+                               std::max(decimalsForSpan(maximum - minimum), decimalsForNanometre(unit)));
 }
 
 /** @brief Chooses decimal places that can represent a span without collapsing distinct bounds. */
@@ -1100,8 +1125,8 @@ PlotViewWidget::LayoutMetrics PlotViewWidget::layoutMetrics() const
     const QFontMetricsF metrics(font());
     const qreal bottomAxisHeight = metrics.height() + 8.0;
     const AxisRange range = axisRange();
-    const QString minXText = formatAxisValue(range.minX);
-    const QString maxXText = formatAxisValue(range.maxX);
+    const QString minXText = formatAxisValue(range.minX, range.maxX - range.minX);
+    const QString maxXText = formatAxisValue(range.maxX, range.maxX - range.minX);
     const qreal yValueWidth = yAxisValueWidth();
     const QFont axisTitleFont = axisLabelFont();
     const QFontMetricsF axisTitleMetrics(axisTitleFont);
@@ -1470,9 +1495,21 @@ double PlotViewWidget::plotToY(const double plotY, const QRectF& plot, const Axi
     return range.minY + (dataBottom - boundedPlotY) / (dataBottom - dataTop) * (range.maxY - range.minY);
 }
 
-QString PlotViewWidget::formatAxisValue(const double value) const
+QString PlotViewWidget::formatAxisValue(const double value, const double span) const
 {
-    return formatAdaptiveValue(value);
+    return formatAdaptiveValue(value, decimalsForSpan(span));
+}
+
+QString PlotViewWidget::formatXReadout(const double value) const
+{
+    const AxisRange range = axisRange();
+    return formatAxisReadout(value, range.minX, range.maxX, m_data.xUnit);
+}
+
+QString PlotViewWidget::formatYReadout(const double value) const
+{
+    const AxisRange range = axisRange();
+    return formatAxisReadout(value, range.minY, range.maxY, m_data.yUnit);
 }
 
 QString PlotViewWidget::formatSourceCodeValue(const double value) const
@@ -1491,7 +1528,7 @@ QString PlotViewWidget::formatSourceCodeValue(const double value) const
         return QString::number(static_cast<qlonglong>(rounded));
     }
 
-    return formatAxisValue(value);
+    return formatXReadout(value);
 }
 
 QString PlotViewWidget::formatCountValue(const double value) const
@@ -1603,7 +1640,7 @@ QString PlotViewWidget::formatYValue(const double value) const
 {
     return m_data.mode == AnalysisMode::Histogram
         ? formatCountValue(value)
-        : formatAxisValue(value);
+        : formatYReadout(value);
 }
 
 QString PlotViewWidget::xAxisLabel() const
@@ -1741,7 +1778,7 @@ QString PlotViewWidget::formatXRangeAnnotation(const XRangeSelection& selection,
 {
     const auto formatXValue = [this, discreteSource](const double value)
     {
-        return discreteSource ? formatSourceCodeValue(value) : formatAxisValue(value);
+        return discreteSource ? formatSourceCodeValue(value) : formatXReadout(value);
     };
     const QString lessThanOrEqual = QString(QChar(0x2264));
     const QString upperBoundary = exactHistogramBins
@@ -2151,7 +2188,7 @@ void PlotViewWidget::updateHistogramBinPopupControls()
         tr("Effective: %1\nBins: %2\nWidth: %3%4\nDomain: %5")
             .arg(effectiveMode,
                  binCount > 0 ? QString::number(binCount) : tr("n/a"),
-                 binWidth > 0.0 ? formatAxisValue(binWidth) : tr("n/a"),
+                 binWidth > 0.0 ? formatXReadout(binWidth) : tr("n/a"),
                  unit,
                  domain));
     m_updatingHistogramBinControls = false;
@@ -3121,12 +3158,12 @@ QString PlotViewWidget::inspectXAnnotation(const double x) const
             if (center.has_value())
             {
                 return QStringLiteral("%1: %2")
-                    .arg(label, formatAxisValue(*center));
+                    .arg(label, formatXReadout(*center));
             }
         }
     }
 
-    return QStringLiteral("%1: %2").arg(label, formatAxisValue(x));
+    return QStringLiteral("%1: %2").arg(label, formatXReadout(x));
 }
 
 QString PlotViewWidget::inspectYAnnotation(const AnalysisSeries& series, const double x) const
@@ -3142,7 +3179,7 @@ QString PlotViewWidget::inspectYAnnotation(const AnalysisSeries& series, const d
         ? tr("n/a")
         : (m_data.mode == AnalysisMode::Histogram
                ? formatCountValue(ordinate)
-               : formatAxisValue(ordinate));
+               : formatYReadout(ordinate));
     return QStringLiteral("%1: %2")
         .arg(compactYAxisValueLabel(series,
                                     m_data.mode == AnalysisMode::ProjectionProfile),
@@ -3191,9 +3228,9 @@ QString PlotViewWidget::inspectXYAnnotation(const AnalysisSeries& series,
         {
             const QString lessThanOrEqual = QString(QChar(0x2264));
             binLine = QStringLiteral("Bin: %1 %2 X < %3")
-                .arg(formatAxisValue(series.binEdges[index]),
+                .arg(formatXReadout(series.binEdges[index]),
                      lessThanOrEqual,
-                     formatAxisValue(series.binEdges[index + 1]));
+                     formatXReadout(series.binEdges[index + 1]));
         }
         lines.insert(lines.isEmpty() ? 0 : 1,
                      prefix.isEmpty() ? binLine
@@ -3239,7 +3276,7 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
                        });
     const QString xDelta = usesDiscreteUnitBins
         ? formatSourceCodeValue(currentX - referenceX)
-        : formatAxisValue(currentX - referenceX);
+        : formatXReadout(currentX - referenceX);
 
     QStringList lines{tr("Delta (B - A)"),
                       QStringLiteral("%1: %2").arg(xLabel, xDelta)};
@@ -3266,7 +3303,7 @@ QStringList PlotViewWidget::inspectComparisonDeltaLines() const
             {
                 deltaText = m_data.mode == AnalysisMode::Histogram
                     ? formatCountValue(delta)
-                    : formatAxisValue(delta);
+                    : formatYReadout(delta);
             }
         }
         if (multipleSeries && !seriesIdentity(*series).isEmpty())
@@ -3379,7 +3416,7 @@ QStringList PlotViewWidget::rangeAnnotationLines(const XRangeSelection& selectio
         {
             lines.push_back(QStringLiteral("%1: %2")
                                 .arg(compactYAxisValueLabel(*series, true),
-                                     mean.has_value() ? formatAxisValue(*mean) : tr("n/a")));
+                                     mean.has_value() ? formatYReadout(*mean) : tr("n/a")));
             if (m_data.mode == AnalysisMode::ProjectionProfile
                 && series->totalSampleCounts.size() == seriesValueCount(*series))
             {
@@ -3497,7 +3534,7 @@ QStringList PlotViewWidget::rangeComparisonDeltaLines() const
         }
         appendMetric(compactYAxisValueLabel(*series, true, false),
                      meanA.has_value() && meanB.has_value()
-                         ? formatAxisValue(*meanB - *meanA)
+                         ? formatYReadout(*meanB - *meanA)
                          : tr("n/a"));
     }
 
@@ -4040,10 +4077,10 @@ void PlotViewWidget::paintEvent(QPaintEvent* event)
     painter.setPen(secondaryText);
     painter.drawText(layout.minXRect,
                      Qt::AlignLeft | Qt::AlignVCenter,
-                     formatAxisValue(range.minX));
+                     formatAxisValue(range.minX, range.maxX - range.minX));
     painter.drawText(layout.maxXRect,
                      Qt::AlignRight | Qt::AlignVCenter,
-                     formatAxisValue(range.maxX));
+                     formatAxisValue(range.maxX, range.maxX - range.minX));
     const QFont axisTitleFont = axisLabelFont();
     painter.save();
     painter.setFont(axisTitleFont);
