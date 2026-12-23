@@ -261,13 +261,6 @@ private:
         double minimum = 0.0;
         double maximum = 1.0;
     };
-    // The first range of a stream, for ScalarRangeMode::FirstFrame.
-    struct PinnedRange
-    {
-        RainbowRangeKey key;
-        double minimum;
-        double maximum;
-    };
     // The pipeline is rebuilt when any of these changes.
     struct PipelineKey
     {
@@ -314,6 +307,7 @@ private:
         QSize pointSize;
         bool roundPoints;
         bool cullBackfaces;
+        bool wireframe; // Only the triangle edges were drawn.
     };
     std::optional<Scene> m_shown;
     std::optional<Scene> m_upload;
@@ -325,8 +319,8 @@ private:
     QRhi* m_rhi = nullptr;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_cloudOptions;
-    std::optional<PinnedRange> m_surfacePin;
-    std::optional<PinnedRange> m_cloudPin;
+    PinnedRainbowRanges m_surfacePins;
+    PinnedRainbowRanges m_cloudPins;
     std::size_t m_geometryUploads = 0;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;

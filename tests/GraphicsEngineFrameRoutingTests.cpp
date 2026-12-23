@@ -2292,6 +2292,98 @@ private slots:
         }
     }
 
+    void fileGridFitsTheViewport_data()
+    {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<double>("degrees");
+        QTest::addColumn<bool>("perspective");
+        for (const QSize size : {QSize(260, 520), QSize(400, 400), QSize(800, 300)})
+            for (const double degrees : {0.0, 90.0, -90.0, 30.0})
+                for (const bool perspective : {false, true})
+                    QTest::addRow("%dx%d, %g degrees, %s", size.width(), size.height(), degrees,
+                                  perspective ? "perspective" : "parallel") << size << degrees << perspective;
+    }
+
+    /**
+     * The view turns a file grid like its 2D picture, so the fit has to use the turned
+     * extents: a 40 x 8 mm grid whose columns run along world Y is wide on the screen.
+     */
+    void fileGridFitsTheViewport()
+    {
+        QFETCH(QSize, size);
+        QFETCH(double, degrees);
+        QFETCH(bool, perspective);
+        const double angle = degrees * 3.14159265358979323846 / 180.0;
+        std::vector<std::array<double, 2>> corners;
+        GraphicsFrame frame = buildFrame([&](auto& builder) {
+            RangeFrame range;
+            range.width = 5;
+            range.height = 2;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+            std::vector<float> xs, ys;
+            for (int row = 0; row < range.height; ++row)
+                for (int column = 0; column < range.width; ++column) {
+                    const double x = 10.0 * column, y = -8.0 * row;
+                    xs.push_back(float(x * std::cos(angle) - y * std::sin(angle)));
+                    ys.push_back(float(x * std::sin(angle) + y * std::cos(angle)));
+                    if (column % 4 == 0) corners.push_back({xs.back(), ys.back()});
+                }
+            range.xValues = adoptSpan(builder, std::move(xs));
+            range.yValues = adoptSpan(builder, std::move(ys));
+            range.zValues = adoptSpan(builder, std::vector<float>(10, 1.0F));
+            builder.addRange("range", range);
+            InitialView3D hint;
+            hint.lookDirection = {0.0, 0.0, -1.0};
+            hint.parallelProjection = !perspective;
+            builder.content().ranges.back().initialView = hint;
+            builder.content().metadata.loadedFromFile = true;
+        });
+        QVERIFY(frame.isValid());
+
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.resize(size);
+        engine.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        engine.setFrame(std::move(frame));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        auto* view = rhiView(engine);
+        QVERIFY(view);
+        QTRY_VERIFY(view->hasTriangles());
+        QTRY_VERIFY(view->cameraState().has_value());
+        QCOMPARE(view->cameraState()->parallelProjection, !perspective);
+
+        const auto verifyFit = [&](const char* stage) {
+            // Not only inside: the grid must also use a fair part of the view.
+            double left = 1.0e9, right = -1.0e9, low = 1.0e9, high = -1.0e9;
+            for (const auto& corner : corners) {
+                const auto point = projectedDisplayPoint(*view, corner[0], corner[1], 1.0);
+                left = std::min(left, point[0]);
+                right = std::max(right, point[0]);
+                low = std::min(low, point[1]);
+                high = std::max(high, point[1]);
+            }
+            const QString text = QStringLiteral("%1: x %2 to %3 of %4, y %5 to %6 of %7").arg(stage)
+                .arg(left).arg(right).arg(view->width()).arg(low).arg(high).arg(view->height());
+            QVERIFY2(left >= 0.0 && right <= view->width() && low >= 0.0 && high <= view->height(), qPrintable(text));
+            QVERIFY2(right - left > .35 * std::min(view->width(), view->height()), qPrintable(text));
+            // Columns run to the right on the screen, as in the 2D view.
+            const auto first = projectedDisplayPoint(*view, corners[0][0], corners[0][1], 1.0);
+            const auto last = projectedDisplayPoint(*view, corners[1][0], corners[1][1], 1.0);
+            QVERIFY2(last[0] > first[0] && std::abs(last[1] - first[1]) < 1.0, stage);
+        };
+        verifyFit("first view");
+        view->rotateCamera(25.0, 10.0);
+        view->zoomCamera(3.0);
+        engine.resetView();
+        verifyFit("reset");
+        // The action of the 3D tool bar.
+        view->zoomCamera(3.0);
+        engine.findChild<View3DBackend*>()->resetView();
+        verifyFit("tool bar reset");
+    }
+
     void liveFrameDoesNotInheritFileGridProjection_data()
     {
         QTest::addColumn<QString>("suffix");

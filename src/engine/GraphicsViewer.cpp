@@ -8470,9 +8470,11 @@ void GraphicsViewer::resetView()
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (isThreeDimensionalMode())
     {
+        // The fit depends on the projection, which a reset does not change:
+        // a file keeps the look direction that it was opened with.
+        updateScreenProjection();
         m_view3DBackend->resetView();
         if (!self) return;
-        updateScreenProjection();
         // The geometry still being built was not on screen for this reset.
         m_derivedViewReset.reset();
         if (m_derivedBuildPipeline->inFlight())

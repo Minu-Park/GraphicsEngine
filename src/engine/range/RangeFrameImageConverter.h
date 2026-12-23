@@ -49,10 +49,7 @@ public:
 
 private:
     ImageBufferPair m_buffers;
-    float m_pinnedMin = 0.0F;
-    float m_pinnedMax = 1.0F;
-    bool m_hasPinnedRange = false;
-    RainbowRangeKey m_pinnedRangeKey = RainbowRangeKey::Height;
+    PinnedRainbowRanges m_pinnedRanges;
     RangeImageDisplayOptions m_resolvedOptions;
     std::uint64_t m_cachedRevision = 0;
     RangeFrameChannel m_cachedChannel = RangeFrameChannel::Range;

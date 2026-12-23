@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <map>
 
 /**
  * @brief Numeric domain used by a Rainbow manual range.
@@ -38,6 +39,13 @@ struct RainbowRange
 {
     return graphicsRainbowBoundIsValid(range.minimum) && graphicsRainbowBoundIsValid(range.maximum);
 }
+
+/**
+ * @brief The first observed range of each quantity, for `ScalarRangeMode::FirstFrame`.
+ * @details A frame that lacks the selected quantity shows another one. That one gets
+ *          its own entry and leaves the others as they are.
+ */
+using PinnedRainbowRanges = std::map<RainbowRangeKey, RainbowRange>;
 
 struct RainbowRangeSet
 {
