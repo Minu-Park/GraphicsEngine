@@ -3,6 +3,8 @@
 import importlib.util
 import io
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -229,15 +231,34 @@ class SharedLaneTests(unittest.TestCase):
             for name, (test_class, identity, witnesses) in windows.TESTS.items()
         }
         self.assertEqual(windows.verify_report(xml, texts), "Microsoft Basic Render Driver")
-        with self.assertRaisesRegex(ValueError, "CTest"):
-            windows.verify_report(xml.replace('<testcase name="GeNativeViewerValueProbe"/>', ""), texts)
-        failed = xml.replace('<testcase name="GraphicsRhiDrawCoreTests"/>',
-                             '<testcase name="GraphicsRhiDrawCoreTests"><failure/></testcase>')
-        with self.assertRaisesRegex(ValueError, "CTest"):
-            windows.verify_report(failed, texts)
+        for bad_xml in (
+            xml.replace('<testcase name="GeNativeViewerValueProbe"/>', ""),
+            xml.replace('<testcase name="GeNativeViewerValueProbe"/>',
+                        '<testcase name="GeNativeViewerValueProbe"/><testcase name="GeNativeViewerValueProbe"/>'),
+            xml.replace('<testcase name="GeNativeViewerValueProbe"/>',
+                        '<testcase name="OtherProbe"/>'),
+        ):
+            with self.subTest(bad_xml=bad_xml), self.assertRaisesRegex(ValueError, "CTest"):
+                windows.verify_report(bad_xml, texts)
+        for result in ("failure", "error", "skipped"):
+            failed = xml.replace('<testcase name="GraphicsRhiDrawCoreTests"/>',
+                                 f'<testcase name="GraphicsRhiDrawCoreTests"><{result}/></testcase>')
+            with self.subTest(result=result), self.assertRaisesRegex(ValueError, "CTest"):
+                windows.verify_report(failed, texts)
         broken = {**texts, lane.PROBE: texts[lane.PROBE].replace("PASS   :", "XPASS  :", 1)}
         with self.assertRaisesRegex(ValueError, "witness"):
             windows.verify_report(xml, broken)
+        bad_vendor = {**texts, lane.DRAW_CORE: texts[lane.DRAW_CORE].replace(
+            "vendor 0x1414", "vendor 0x10DE")}
+        with self.assertRaisesRegex(ValueError, "WARP"):
+            windows.verify_report(xml, bad_vendor)
+        bad_flags = {**texts, lane.DRAW_CORE: texts[lane.DRAW_CORE].replace(
+            "flags 0x2", "flags 0x0")}
+        with self.assertRaisesRegex(ValueError, "WARP"):
+            windows.verify_report(xml, bad_flags)
+        extra_adapter = {**texts, lane.PROBE: texts[lane.PROBE] + "\nQDEBUG: qt.rhi.general: using this adapter"}
+        with self.assertRaisesRegex(ValueError, "WARP"):
+            windows.verify_report(xml, extra_adapter)
 
     def test_workbench_probe_uses_60_second_timeout_and_checks_output(self):
         adapter = ("qt.rhi.general: Adapter 0: 'Microsoft Basic Render Driver' "
@@ -294,22 +315,106 @@ class SharedLaneTests(unittest.TestCase):
         legacy_stdout.flush()
 
 
+class WindowsLaneRuntimeAndTreeTests(unittest.TestCase):
+    def test_windows_lane_requires_clean_exact_materialized_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(source), *args], text=True, encoding="utf-8"
+                ).strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "commit.gpgSign", "false")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            fixture = source / "fixture.txt"
+            fixture.write_text("admitted candidate\n", encoding="utf-8")
+            git("add", "fixture.txt")
+            git("commit", "-q", "-m", "head")
+            head = git("rev-parse", "HEAD")
+            tree = git("rev-parse", "HEAD^{tree}")
+            checkout = git("commit-tree", tree, "-p", base, "-p", head, "-m", "lane")
+            git("checkout", "-q", "--detach", checkout)
+            windows.verify_tree(source, base, head, tree)
+            for expected in ((head, base, tree), (base, head, git("rev-parse", f"{base}^{{tree}}"))):
+                with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, "exact"):
+                    windows.verify_tree(source, *expected)
+            fixture.write_text("not the admitted file\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "clean"):
+                windows.verify_tree(source, base, head, tree)
+
+    def test_pinned_runtime_is_staged_app_local_and_never_overwritten(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        build = root / "build"
+        build.mkdir()
+        executables = [build / f"{name}.exe" for name in windows.TESTS]
+        for executable in executables:
+            executable.touch()
+        qt = root / "pinned"
+        (qt / "bin").mkdir(parents=True)
+        for name in windows.PROBE_RUNTIME:
+            (qt / "bin" / name).write_bytes(f"pinned {name}".encode())
+        windows.stage_probe_runtime(build, qt)
+        self.assertEqual(
+            {path.name for path in build.iterdir()},
+            {*(path.name for path in executables), *windows.PROBE_RUNTIME},
+        )
+        for name in windows.PROBE_RUNTIME:
+            self.assertEqual((build / name).read_bytes(), (qt / "bin" / name).read_bytes())
+        existing = build / windows.PROBE_RUNTIME[-1]
+        with self.assertRaisesRegex(ValueError, "Refusing to replace"):
+            windows.stage_probe_runtime(build, qt)
+        self.assertEqual(existing.read_bytes(), (qt / "bin" / existing.name).read_bytes())
+        fresh = root / "fresh"
+        fresh.mkdir()
+        (qt / "bin" / windows.PROBE_RUNTIME[-1]).unlink()
+        with self.assertRaisesRegex(ValueError, "Missing pinned RHI probe runtime"):
+            windows.stage_probe_runtime(fresh, qt, [])
+        self.assertEqual(list(fresh.iterdir()), [])
+        missing = build / f"{lane.PROBE}.exe"
+        missing.unlink()
+        with self.assertRaisesRegex(ValueError, "executable"):
+            windows.stage_probe_runtime(build, qt)
+        missing.touch()
+
+
 class LinuxLaneTests(unittest.TestCase):
-    def test_package_rules_keep_vtk_codecs_without_vtk_qt(self):
+    def test_package_rules_allow_no_second_qt_sdk(self):
         for package in ("libvtk9-dev", "libvtk9.5", "mesa-vulkan-drivers", "vulkan-tools"):
             self.assertIn(package, linux.APT_PACKAGES)
-        for package in linux.FORBIDDEN_VTK_QT_PACKAGES:
+        for package in linux.FORBIDDEN_QT_SDK_PACKAGES:
             self.assertNotIn(package, linux.APT_PACKAGES)
-        linux.check_no_vtk_qt_packages(lambda name: "")
-        with self.assertRaisesRegex(ValueError, "libvtk9-qt-dev"):
-            linux.check_no_vtk_qt_packages(
-                lambda name: "install ok installed" if name == "libvtk9-qt-dev" else "")
-        with self.assertRaisesRegex(ValueError, "libvtk9.5-qt"):
-            linux.check_no_vtk_qt_packages(
-                lambda name: "install ok installed" if name == "libvtk9.5-qt" else "")
+            with self.assertRaisesRegex(ValueError, package):
+                linux.check_no_second_qt_sdk(
+                    lambda name: "install ok installed" if name == package else "")
+        # libvtk9-dev always brings libvtk9.5-qt; a removed package is not installed.
+        linux.check_no_second_qt_sdk(
+            lambda name: "install ok installed" if name == "libvtk9.5-qt" else "")
+        linux.check_no_second_qt_sdk(lambda name: "deinstall ok config-files")
         self.assertEqual(len(linux.QT_ARCHIVES), 3)
         for _, _, digest in linux.QT_ARCHIVES:
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_programs_load_only_the_pinned_qt(self):
+        kit = Path("/work/qt/lib")
+        core = "\tlibQt6Core.so.6 => /work/qt/lib/libQt6Core.so.6 (0x00007f0000000000)\n"
+        libc = ("\tlinux-vdso.so.1 (0x00007ffd00000000)\n"
+                "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f0000000000)\n"
+                "\t/lib64/ld-linux-x86-64.so.2 (0x00007f0000000000)\n")
+        self.assertEqual(linux.verify_loaded_qt("probe", core + libc, kit), 1)
+        self.assertEqual(linux.verify_loaded_qt("tool", libc, kit), 0)
+        for bad in (
+            "\tlibQt6Gui.so.6 => /lib/x86_64-linux-gnu/libQt6Gui.so.6 (0x00007f0000000000)\n",
+            "\tlibvtkGUISupportQt-9.5.so.1 => /lib/x86_64-linux-gnu/libvtkGUISupportQt-9.5.so.1 (0x0)\n",
+        ):
+            with self.assertRaisesRegex(ValueError, "outside the pinned kit"):
+                linux.verify_loaded_qt("probe", core + bad + libc, kit)
+        for bad in ("", core + "\tlibQt6Gui.so.6 => not found\n"):
+            with self.assertRaisesRegex(ValueError, "cannot resolve"):
+                linux.verify_loaded_qt("probe", bad, kit)
 
 
 class WorkflowTests(unittest.TestCase):

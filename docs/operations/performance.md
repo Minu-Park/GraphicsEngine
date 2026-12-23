@@ -13,8 +13,8 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 
 | Workload | Stages |
 | --- | --- |
-| W1 range (2 MP, 12 MP) | Range2D conversion; Surface apply with stable and changing invalid patterns; `GraphicsEngine::setFrame` in Range2D and Surface3D |
-| W2 point cloud (12 MP) | `buildPointCloud`; `PointCloudRenderPath` apply; `setFrame` in PointCloud3D (GUI-thread time only); `setFrame` until the derived cloud is rendered |
+| W1 range (2 MP, 12 MP) | Range2D conversion; `prepareRangeSurface` apply with retained and rebuilt topology for stable and changing invalid patterns; `GraphicsEngine::setFrame` in Range2D and Surface3D |
+| W2 point cloud (12 MP) | `buildPointCloud`; `ge::rhi::makeDrawPayload` organized point-cloud packing; `setFrame` in PointCloud3D (GUI-thread time only); `setFrame` until the derived cloud is presented through the RHI Viewer |
 | W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented; full-frame display transforms at 100% (Mono16 window, RGB24 and BGR24 red-only) |
 | W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
@@ -48,7 +48,7 @@ reports scanlines (compression plus buffered writes), finalize and staged publis
 separately. An accepted save should keep the heartbeat near its 5 ms period
 while the worker report carries the encode time. Judge p95 and max together with the
 explicit save wall time. Run separate processes for repeated observations and
-keep the same machine, Qt/VTK build, Qt platform, format and destination volume.
+keep the same machine, Qt 6.12 build, Qt platform, format and destination volume.
 Synthetic offscreen results do not establish physical-camera, native-display,
 Windows or disk-throughput acceptance. Disk-full behavior is covered separately
 by `GraphicsSaveFormatPlanTests` through a POSIX file-size limit.
@@ -65,7 +65,7 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 - Differences with overlapping ranges are reported as `noise`.
 - Any change in output hash fails unless the change intentionally alters output (`--allow-hash-change`).
 
-The default platform is `offscreen` (raster painting, no GL render). Qt creates no OpenGL context there, so VTK render calls return without uploading or drawing, and VTK stages measure data apply, not GPU rendering. Options that act only inside the GL render, such as `PointCloudRenderOptions::recenterCoordinates`, cannot be judged from these reports; measure them on the native platform or in a hidden VTK render window. Allocation counts cover C++ `operator new` only: QImage and `malloc()` are excluded, and on Windows only allocations made by the executable are counted. Peak RSS is cumulative for the process. Record macOS, Windows, and Linux reports separately.
+`GraphicsEnginePerfTests` defaults to `QT_QPA_PLATFORM=offscreen` when the variable is unset. Offscreen measures CPU conversion, `prepareRangeSurface`, worker packing, GUI apply and 2D raster paint; the RHI `QRhiWidget` has no usable device on the offscreen platform, so offscreen 3D presentation stages observe target settlement rather than a rendered RHI frame and do not establish GPU presentation. Set a native platform (`QT_QPA_PLATFORM=cocoa`, `windows` or `xcb`, on a native desktop or Xvfb with Vulkan) for RHI 3D presentation measurements. Allocation counts cover C++ `operator new` only: QImage and `malloc()` are excluded, and on Windows only allocations made by the executable are counted. Peak RSS is cumulative for the process. Record macOS, Windows, and Linux reports separately. Output hashes changed with the single RHI renderer: W1 and W2 hash the native prepared geometry or packed `DrawPayload` (positions, colors, normals, topology and indices) instead of VTK polydata, and `meta.vtk` is no longer recorded because VTK is only an optional file-codec dependency; `meta.qt`, platform and graphics fields remain. When crossing the VTK-to-RHI replacement, pass `--allow-hash-change` to `compare_perf.py` after deliberately confirming the new hashes. The 5% regression and 10% improvement thresholds are unchanged.
 
 #### Cross-platform OpenMP evidence
 
@@ -76,18 +76,18 @@ OpenMP results do not transfer between platforms. MSVC's default `/openmp` loads
 - A change that adds or widens an OpenMP region needs no `REGRESSION` on macOS and Windows. On Windows, also judge the tail with `--metric p99` and `--metric max`.
 - Keep the machine on AC power with its default power plan, close other heavy applications, and leave `OMP_*` and `KMP_*` unset unless the variable is the subject of the measurement.
 
-Windows run, from an x64 Visual Studio developer prompt with Qt and VTK available (PowerShell):
+Windows run, from an x64 Visual Studio developer prompt with Qt 6.12 and the optional VTK file-codec dependencies available (PowerShell):
 
 ```powershell
 cmake -S . -B build-perf -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_BUILD_PERF_TESTS=ON `
-  -DCMAKE_PREFIX_PATH="<Qt msvc2022_64 prefix>;<VTK install prefix>"
+  -DCMAKE_PREFIX_PATH="<Qt 6.12 msvc2022_64 kit>;<VTK codec prefix>"
 cmake --build build-perf --target GraphicsEnginePerfTests
 foreach ($i in 1..3) { .\build-perf\GraphicsEnginePerfTests.exe --out "candidate-$i.json" }
 python tests\perf\compare_perf.py --baseline baseline-1.json baseline-2.json baseline-3.json --candidate candidate-1.json candidate-2.json candidate-3.json
 python tests\perf\compare_perf.py --metric p99 --baseline baseline-1.json baseline-2.json baseline-3.json --candidate candidate-1.json candidate-2.json candidate-3.json
 ```
 
-The Qt and VTK runtime DLLs must be on `PATH` (or deployed beside the executable) before the executable starts.
+The Qt 6.12 runtime DLLs must be on `PATH` (or deployed beside the executable) before the executable starts; VTK codec DLLs are needed only when file-codec tests or saves use them.
 
 To measure an older revision with the current workloads and metadata, overlay only `tests/perf` onto a worktree of that revision. The `v1.6.0` sources with the perf target are `d9f4915`; overlaying `CMakeLists.txt` as well would reference later source files. The overlaid report's `gitDescribe` ends in `-dirty`, which is expected.
 
@@ -95,7 +95,7 @@ To measure an older revision with the current workloads and metadata, overlay on
 git worktree add --detach ..\ge-baseline d9f4915
 git -C ..\ge-baseline checkout main -- tests/perf
 cmake -S ..\ge-baseline -B build-perf-baseline -G Ninja -DCMAKE_BUILD_TYPE=Release -DGRAPHICSENGINE_BUILD_PERF_TESTS=ON `
-  -DCMAKE_PREFIX_PATH="<Qt msvc2022_64 prefix>;<VTK install prefix>"
+  -DCMAKE_PREFIX_PATH="<Qt 6.12 msvc2022_64 kit>;<VTK codec prefix>"
 cmake --build build-perf-baseline --target GraphicsEnginePerfTests
 foreach ($i in 1..3) { .\build-perf-baseline\GraphicsEnginePerfTests.exe --out "baseline-$i.json" }
 git worktree remove --force ..\ge-baseline
@@ -120,48 +120,51 @@ derived geometry readiness and zero live CPU payload after Clear, and reports
 vector reservations separately. Failure returns a nonzero status and an `errors`
 array; a filter containing `W7` must select and complete a lifecycle record.
 This workload does not use the generic runs/iterations settings or produce a
-latency distribution. Its hash covers geometry counts, not sample equality.
-The report identifies offscreen completion as `offscreen-noGPU`; native callback
-completion, cumulative process peak RSS, sampled CPU payload and GPU/transient
-peaks remain different measurements. No production API or private friend probe
-is added, and no blanket one-percent gate is imposed.
+latency distribution. Its `geometryWitness` records the installed RHI
+`stagedInspectionRevision` and primitive kind (`hasTriangles`) for surface,
+point cloud, replacement and clear; its hash covers that witness, not geometry
+counts or sample equality. RhiViewerWidget exposes no public point/cell count, so
+the previous VTK `geometryCounts` field is gone. The report identifies offscreen
+completion as `offscreen-noGPU`; native presentation completion, cumulative
+process peak RSS, sampled CPU payload and GPU/transient peaks remain different
+measurements. No production API or private friend probe is added, and no blanket
+one-percent gate is imposed.
 
 
 ### P6 same-machine baseline manifest
 
-Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt and VTK versions, display visibility and environment with every report. Run the ingress normal and mixed commands and the presentation offscreen and native commands below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
+Configure a Release renderer build with `GRAPHICSENGINE_BUILD_TESTS=ON` and `GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Record the commit, machine, Qt 6.12 version, RHI API and display visibility/environment with every report. Run the ingress normal and mixed commands and the presentation command below in three independent sequential processes per condition. Use the same inputs, warmup and platform for both revisions; retain the JSON and external peak RSS. The ingress apply hook is not a paint measurement, and Grid paints can exceed submitted frames. Record unavailable per-source paint and device workload metrics as missing rather than inferring them from applied counts. Device and Script workloads require their own consumer harness and hardware.
 
 Run 2 compares the candidate against `c3d3c54` (the matched Run 1 baseline) and, for the integration comparison, against `83e4b7f`, with one reading per condition from three separate processes. The compared metrics are applied and rendered frames per second (accepted, applied and rendered kept separate), p50, p95 and p99 apply and paint latency, GUI heartbeat p95 and maximum, retained, pending and peak pending bytes, C++ allocation counts, process peak RSS, drop reasons, per-source order and fairness, and output hashes. The commands are:
 
 ```text
 GraphicsEngineIngressPerfTests --seconds 8 --warmup 2 --out ingress-normal-N.json
 GraphicsEngineIngressPerfTests --mixed --seconds 8 --warmup 2 --out ingress-mixed-N.json
-GraphicsEnginePresentationPerfTests --out presentation-offscreen-N.json
-GraphicsEnginePresentationPerfTests --native --out presentation-native-N.json
+GraphicsEnginePresentationPerfTests --out presentation-N.json
 GraphicsEnginePerfTests --filter W5 --out perf-w5-N.json
 GraphicsEnginePerfTests --filter W6 --out perf-w6-N.json
 GraphicsEnginePerfTests --filter W7.sceneMemory --scene-diagnostics on --out perf-w7-on-N.json
 GraphicsEnginePerfTests --filter W9.save --out perf-w9-N.json
 ```
 
-Run the ingress commands on a native Qt platform and the presentation offscreen and `--native` commands as described below, for N = 1 to 3 per revision on the same machine. Compare the pooled JSON with `compare_perf.py` (regression above 5 percent with every candidate run slower, improvement from 10 percent, any unintended output-hash change fails). The per-frame ceiling row of the earlier plan does not exist: there is no per-frame ceiling, and `GraphicsEngineIngressPerfTests` has no ceiling option. A one-, two- and four-source supplement with a hot and a cold source is not provided by the current tools and is recorded as missing until a tool provides it.
+Run the ingress commands and `GraphicsEnginePresentationPerfTests` on a native Qt platform (the presentation tool now requires a native RHI display) as described below, for N = 1 to 3 per revision on the same machine. Compare the pooled JSON with `compare_perf.py` (regression above 5 percent with every candidate run slower, improvement from 10 percent, any unintended output-hash change fails). The per-frame ceiling row of the earlier plan does not exist: there is no per-frame ceiling, and `GraphicsEngineIngressPerfTests` has no ceiling option. A one-, two- and four-source supplement with a hot and a cold source is not provided by the current tools and is recorded as missing until a tool provides it.
 
 ### Viewer entry-point characterization
 
-The following tests pin the entry points of the single-ingress viewer: `setFrame` with a source binding is the only frame-data ingress and Open, projection, clear, Save and observation go through the entry points below. Names without a suite prefix are `GraphicsEngineFrameRoutingTests`. Native exact-revision render completion remains unpinned by the offscreen suite and needs a real Qt/VTK viewport on Windows and macOS.
+The following tests pin the entry points of the single-ingress viewer: `setFrame` with a source binding is the only frame-data ingress and Open, projection, clear, Save and observation go through the entry points below. Names without a suite prefix are `GraphicsEngineFrameRoutingTests`. Native exact-revision RHI render completion is exercised by `GeNativeViewerValueProbe` on a native Metal, D3D11 or Vulkan display; the offscreen suite uses an offscreen QRhi target for draw-core checks.
 
 Per-source observations use producer identities, not resource or page ids. A revision replaced before paint contributes superseded rather than painted. Observations do not extend the ingress conservation identity; multiple drawing surfaces may count one source separately. Global cancelled and staleDiscarded remain ingress outcomes, while the per-source observations below also cover conversion and pending paint outcomes. Snapshots are independently loaded relaxed atomics, not an atomic cross-counter snapshot.
 
 | Counter | Exact observation | Test evidence |
 |---|---|---|
-| Global painted | Each image paint or completed VTK render with newly installed content, summed over surfaces; unchanged repaints excluded. | `paintedFramesCountOncePerPresentedRevision`; `twelveSourcesLatestOnlyPaintOnceAfterOnePaint` |
-| Global rendered | Completed VTK renders with newly installed content; also included in global painted. | `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets`; `GraphicsViewer` 3D offscreen render remains unpinned. |
-| Global paintCalls | Every image-view paint and completed VTK render, including unchanged repaints. | `paintedFramesCountOncePerPresentedRevision` |
+| Global painted | Each image paint or completed RHI render with newly installed content, summed over surfaces; unchanged repaints excluded. | `paintedFramesCountOncePerPresentedRevision`; `twelveSourcesLatestOnlyPaintOnceAfterOnePaint`; `GeNativeViewerValueProbe::rhiNormalDrawReportsRendered3DExactlyOnce` |
+| Global rendered | Completed RHI renders with newly installed content; also included in global painted. | `GeNativeViewerValueProbe::rhiNormalDrawReportsRendered3DExactlyOnce`; `GraphicsRhiDrawCoreTests` covers offscreen draw-core submission. |
+| Global paintCalls | Every image-view paint and completed RHI render, including unchanged repaints. | `paintedFramesCountOncePerPresentedRevision` |
 | Global superseded | Conversions or installed revisions superseded or coalesced before completion. | `revisionReplacedBeforePaintCountsSuperseded` |
 | Per-source painted | New image content painted on a target for the contributing producer; an unchanged repaint does not increment it. | `sourcePaintedOncePerRevision`, `twelveSourcesLatestOnlyPaintOnceAfterOnePaint`, `mixedSceneMapsResourceIdsToProducerSources` |
-| Per-source rendered | New VTK content rendered on a target for the contributing producer. | `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` |
-| Per-source superseded | Submitted conversions, queued visible payloads or installed revisions replaced before completion. | `revisionReplacedBeforePaintCountsSuperseded`; `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` |
-| Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenCommitCancelStaleAndResetObservationCounters` and `VtkViewWidgetTests::vtkRenderIncrementsRenderedSupersededCancelledAndResets` pin clear; other paths unpinned. |
+| Per-source rendered | New RHI content rendered on a target for the contributing producer. | `GeNativeViewerValueProbe::rhiNormalDrawReportsRendered3DExactlyOnce`; `GraphicsRhiDrawCoreTests::newColorsDuringAnUploadKeepTheUpload` |
+| Per-source superseded | Submitted conversions, queued visible payloads or installed revisions replaced before completion. | `revisionReplacedBeforePaintCountsSuperseded`; `GraphicsRhiDrawCoreTests::newerGeometryWaitsForTheRunningUpload` |
+| Per-source cancelled | Submissions or queued/in-flight conversions dropped by clear, re-registration or shutdown; pending paint contributions cleared also count. | `hiddenCommitCancelStaleAndResetObservationCounters` and `GeNativeViewerValueProbe::rhiHideAfterRequestSettles`; other paths unpinned. |
 | Per-source staleDiscarded | Submissions or conversions discarded due to stale route, revision, mode, viewport or display options. | `hiddenCommitCancelStaleAndResetObservationCounters` pins route; other paths unpinned. |
 
 `warmedGuiAdmissionAllocationIsSteadyAndSourceIndependent` compares the C++ allocations of repeated warmed GUI admit-and-apply cycles through the scheduler (implicit source, bound source, and a pointer-sized terminal observer must allocate the same); `targetReceiptEnqueueDoesNotAllocate` pins the receipt enqueue. `warmedContributionPathDoesNotAllocate` counts C++ allocations in the warmed contribution tracker submit, install and paint-completion sequence for 12 registered sources; it does not measure Qt painting, conversion or allocations inside shared libraries. `unboundedObservationSlotsNeverCapOrMove` checks stable source slots through 320 registrations. `resetPresentationStats` resets the observation counters and preserves slot identity; `hiddenCommitCancelStaleAndResetObservationCounters` checks the zero values.
@@ -181,7 +184,7 @@ Per-source observations use producer identities, not resource or page ids. A rev
 | `clearData` | `clearRemovesActiveResourceIdentity`, `presentationStatsAccountForEveryOutcome` |
 | Shutdown and destruction | `destroyingEngineReleasesBlockedProducers`, `orderedShutdownDeliversTypedCancelledTerminal`, `shutdownWakesAllWaiters` |
 | Statistics, configuration and display options | `presentationStatsAccountForEveryOutcome`, `paintedFramesCountOncePerPresentedRevision`, `configStateReadbackAnyThread`, `displayOptionsCarryPresentationConfig` |
-| `presentationTarget` and `observePresentation` | `exactImageTargetCompletesOnlyItsSerial`, `pageTargetTracksItsOwnSource`, `renderObserverNeverCompletesFromDifferentTarget`, `GraphicsEnginePresentationSchedulerTests::targetReceiptEnqueueDoesNotAllocate`; the originating revision across renderer switches is not pinned because it requires a native GL context |
+| `presentationTarget` and `observePresentation` | `exactImageTargetCompletesOnlyItsSerial`, `pageTargetTracksItsOwnSource`, `renderObserverNeverCompletesFromDifferentTarget`, `GraphicsEnginePresentationSchedulerTests::targetReceiptEnqueueDoesNotAllocate`; the originating revision is pinned on the native RHI probe by `rhiNormalDrawReportsRendered3DExactlyOnce` and the large-geometry completion rows |
 | Frame and source readbacks | `sharedCurrentFrameSurvivesReplacementAndDestruction`, `sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity` |
 | Primary, file and projection notifications | `primaryChangesForNamedSourceAndSelection`, `generalFileLoadPreservesImageAndDepthRouting`, `interactiveLoadOffersProjectionOnlyForUnorganizedGeometry` |
 | Viewport, display, camera and selection controls | `viewportOnlyHidesChromeWhileEngineHidden`, `publicPageStateAndCommandsFollowModeFilter`, `sourceGridTransformCoversUniformExplicitAndDegenerateGrids` |
@@ -217,60 +220,63 @@ and visible/in-flight storage are outside that ledger. This is synthetic native
 Image2D evidence, not device/file decode, Surface throughput or physical-display
 latency. The tool reports errors rather than masking failed completion.
 
-Scalar allocation recovery is covered by
-`GraphicsEngineSurfaceRenderPathTests::scalarImageSurfaceAllocationFailureClearsAndRecovers`.
-It injects `std::bad_alloc` into the first and second large scalar grid-map
-allocations using real owned input, checks empty geometry/picking maps and
-unchanged source bytes, then renders a normal scalar input again. The test
-executable compiles the production `SurfaceRenderPath.cpp` directly so its
-replacement `operator new` also intercepts these vector allocations in Windows
-shared-library builds. Injection is thread-local and disabled outside the call;
-this is not a runtime allocation hook or an OS out-of-memory-killer guarantee.
+RHI draw-core packing and upload failures are covered by
+`GraphicsRhiDrawCoreTests::failedPackingReportsItsReason`,
+`workerPackingObservesCancellation`,
+`workerPackingStopsWhenCancelledDuringPacking`, and
+`largeGeometryReplacesThePreviousOneOnlyWhenUploaded`. They verify typed
+packing failures, cancellation, previous-frame display during upload and exact
+completion on the synthetic offscreen QRhi target; they are not a runtime
+out-of-memory or OS-killer guarantee.
 
 ### Native presentation comparison
 
 `GraphicsEnginePresentationPerfTests` is a private, non-CTest target under
-`GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Build Release. It measures stable/changing
-organized surfaces, range-derived clouds and direct cloud/mesh engine paths.
-W2 also records standalone CPU build/apply, which are not additive with engine
+`GRAPHICSENGINE_BUILD_PERF_TESTS=ON`. Build Release and run it on a native QPA
+platform with a working RHI API (Metal, D3D11 or Vulkan); it no longer has an
+offscreen or `--native` mode because the RHI `QRhiWidget` needs a native window
+and graphics device. It measures stable/changing organized surfaces,
+range-derived clouds and direct cloud/mesh engine paths on the single RHI Viewer.
+W2 also records standalone CPU `buildPointCloud` and organized
+`ge::rhi::makeDrawPayload` packing, which are not additive with engine
 end-to-end time. Use `--filter W1.range.stable`, `--filter W2.range-pointcloud`
 or `--filter direct-mesh` to isolate a workload in its own process. A filter that
-selects nothing fails. Output hashes cover coordinates, active scalars and exact
-cell topology; cell indices are canonicalized to signed 64-bit values so storage
-width changes can be compared. Compare hashes by workload and stage: standalone
-W2 and engine output can have different active scalars. Record process peak RSS
-externally (for example `/usr/bin/time -l` on macOS); it includes the fixture,
-Qt/VTK and resident driver allocations and is distinct from retained payload
-bytes or total GPU memory. Debug is off and caller fixture copies are outside
-timing.
+selects nothing fails. Output hashes cover the deterministic packed `DrawPayload`
+(vertex positions, normals, colors and exact triangle indices) produced for the
+workload fixture; the engine widgets do not expose their installed payload, so
+the hash is computed from the same fixture pipeline outside the measured runs.
+Compare hashes by workload and stage. Record process peak RSS externally (for
+example `/usr/bin/time -l` on macOS); it includes the fixture, Qt 6.12 and
+resident driver allocations and is distinct from retained payload bytes or total
+GPU memory. Debug is off and caller fixture copies are outside timing.
 
 For each side collect three independent reports, with three runs per stage,
 five warmups and 30 measured iterations (the defaults), on the same commit:
 
 ```powershell
-$env:QT_OPENGL = 'desktop'
-GraphicsEnginePresentationPerfTests --out offscreen-1.json
-GraphicsEnginePresentationPerfTests --native --out native-1.json
+$env:QT_QPA_PLATFORM = 'cocoa'   # or 'windows' / 'xcb' on a native display
+GraphicsEnginePresentationPerfTests --out native-1.json
 ```
 
 Repeat with report suffixes 2 and 3, without overlapping builds or workloads.
 A small smoke may use `--width 320 --height 240 --warmup 1 --iterations 2 --runs 1`;
-it is not 12 MP performance evidence. Native mode requires a native QPA platform,
-a real desktop GL context with a successful GLSL 1.50 compile/link probe, and no
-VTK render errors. It explicitly requests desktop OpenGL in the harness only;
-Qt's software fallback must not silently become a GPU baseline. Reports record
-renderer/vendor/driver GL version, Qt/VTK, actual viewport, DPR and OpenMP threads.
-Check every stage's geometry hash across processes and platforms before comparing.
+it is not 12 MP performance evidence. The run requires an exposed native RHI
+widget, waits for real `QRhiWidget::frameSubmitted` submissions and fails on a
+render failure or a missing device. Hosted WARP/lavapipe runs establish API
+behavior, not hardware qualification; do not treat a software adapter as a GPU
+baseline. Reports record the requested RHI API, actual viewport, DPR, QPA
+platform, Qt version, and OpenMP threads.
 
-`engine.setFrame` measures GUI apply. `engine.present` includes worker completion,
-VTK return and, in native mode, immediate same-context `glFinish`. The VTK render
-observer records wall time in Render before that finish, including driver work
-and any waits within Render; `gpu.finish.wait` is the remaining
-completion wait, not a GPU timestamp. `vtk.render.plusFinish` combines those
-observed render/finish intervals. `qt.frameSwap.latency` ends at Qt's swap signal,
-not physical display/compositor completion. Offscreen reports mark unavailable
-GPU/swap stages explicitly and retain identical stage names. No acquisition,
-admission, routing, ownership or OpenMP policy is changed by this harness.
+Kept metric/stage names are `engine.setFrame` and `engine.present`; the
+`gpu.finish.wait` stage remains present but explicitly unavailable because Qt's
+QRhiWidget does not expose GPU completion. The previous VTK-specific
+`vtk.render.cpu` and `vtk.render.plusFinish`, and `qt.frameSwap.latency`
+(QRhiWidget exposes no swap signal), are removed. `rhi.frameSubmitted` is added
+and records elapsed time from the start of the iteration to the next submitted
+QRhi frame; `engine.present` includes derived worker completion, RHI widget
+submission and the exact presentation-target completion. The 5% regression and
+10% improvement thresholds are unchanged. No acquisition, admission, routing,
+ownership or OpenMP policy is changed by this harness.
 
 ## 127 MP ownership smoke
 

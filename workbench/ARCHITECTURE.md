@@ -1,10 +1,10 @@
 # Workbench architecture
 
 GeWorkbench exercises the GE data path outside a host application. The native
-app uses the existing Qt/VTK Viewer. The independent CPU executable authors and
-reads the same neutral inputs through GE-managed storage, then writes PPM files
-without a display server. Both verify standalone GraphicsEngine behavior, not
-integration with a host application.
+app uses the single GraphicsEngine RHI Viewer (Metal, D3D11 or Vulkan). The
+independent CPU executable authors and reads the same neutral inputs through
+GE-managed storage, then writes PPM files without a display server. Both verify
+standalone GraphicsEngine behavior, not integration with a host application.
 
 ## Dependency direction
 
@@ -13,12 +13,12 @@ Contracts (frame layouts, retained backing, allocator interface)
   ↑ Engine     ↑ Cpu (numeric algorithms)    ↑ RenderInput    ↑ FrameWire
   └────────────┴─────────┬───────────────────┘
                   Workbench producers
-       Qt/VTK Viewer adapter | portable raster backend
+       RHI Viewer adapter | portable raster backend
 ```
 
 The `Cpu` library links only Contracts. `compose` accepts the same allocation
 interface for an Engine producer or for a process-local heap. Engine and Cpu
-need neither Qt, VTK, the other library, nor any presentation runtime.
+need neither Qt, VTK codecs, the other library, nor any rendering runtime.
 RenderInput is a header-only contract. The portable rendering library links
 only RenderInput, not test fixtures or the managed Engine. The CLI is the
 composition root that selects both a real Engine and the portable renderer.
@@ -55,15 +55,17 @@ composition root that selects both a real Engine and the portable renderer.
    schedule work, order generations, allocate a display surface, or define a
    serialized scene format.
 
-## Two renderers, one input boundary
+## One input boundary, two Workbench consumers
 
 - [Workbench adapter](WorkbenchAdapter.cpp): routes fixture frames or retained
   frames to the existing Viewer with a source binding, expected revision, and
   generation token. The adapter discards stale queued requests and suppresses
-  obsolete callbacks. The Engine admits backing; the Viewer owns submission and commit, paint, GUI affinity, mode,
-  grid/tabs, and detach/restore; the packet is not a second Scene owner. On close,
-  the adapter stops status updates, advances the generation, shuts down Viewer
-  presentation and destroys the Viewer before beginning Engine shutdown.
+  obsolete callbacks. The Engine admits backing; the Viewer owns submission and
+  commit, paint, GUI affinity, mode, grid/tabs, and detach/restore; the packet
+  is not a second Scene owner. On close, the adapter stops status updates,
+  advances the generation, shuts down Viewer presentation and destroys the
+  Viewer before beginning Engine shutdown. The Viewer's 3D widget is the RHI
+  viewer on Metal, D3D11 or Vulkan.
 - [Portable backend](portable/README.md): reads the same neutral frame inputs
   and uses the same CPU operations. It emits P6 bytes for supported image
   formats and a small orthographic point projection using GE's calibrated XYZ
@@ -72,11 +74,13 @@ composition root that selects both a real Engine and the portable renderer.
   executable owns its producer and releases it after rendering; independent
   processes do not share addresses. Its cloud/mesh paths consume actual point and triangle
   data, with an edge overlay for the mesh. This is an alternative renderer, not
-  Qt/VTK pixel or interaction parity.
+  RHI pixel or interaction parity.
 
-Qt and VTK belong to the interactive app and its native graphics context.
-Their packaging, platform runtime discovery, window-system permissions, and
-driver behavior are separate from GE core configuration or ABI. The Qt
+Qt and the RHI kit belong to the interactive app and its native graphics
+context. Their packaging, platform runtime discovery, window-system
+permissions, and driver behavior are separate from GE core configuration or
+ABI. VTK is not a rendering dependency; when viewer file codecs are enabled it
+supplies only file input/output conversion for the Viewer. The Qt
 LocalIpc/FramePlane Host/Peer control path is not the neutral packet and does
 not become Qt-free with it. `FrameWire` is a separate frame-body codec, not a
 control transport. No WebGL, vendor hardware, editor/plugin dependency, or new
@@ -106,9 +110,9 @@ the math does not require changing its scheduler, history, plots or overlays.
 
 ## Build and package
 
-Use the [Workbench commands](README.md) for the local Qt/VTK app
-(`ge-workbench`, native display needed for `ge-workbench-native`) and the
-dependency-free app (`ge-portable`). For an installed native SDK, build the
+Use the [Workbench commands](README.md) for the local Qt/RHI app
+(`ge-workbench`, native display needed for the native and surface pixel checks)
+and the dependency-free app (`ge-portable`). For an installed native SDK, build the
 HEADLESS profile and install to a fresh prefix; use a distinct build and prefix
 for static and shared variants:
 
@@ -137,15 +141,14 @@ out of the same process or install prefix.
 | Gate | What it actually checks |
 | --- | --- |
 | `ge-portable` | Native admission/retention, histogram and padded scalar CPU processing, calibrated range and retained image, immutable point/triangle geometry, renderer output, and the real CLI PPM file path and sequence bounds. |
-| `ge-workbench-native` | Source commits, replay without another import copy, stale-frame replacement, composition statistics and tab transfer. The hidden 2D test checks source-mapped image samples on two revisions. On macOS, the hidden native VTK test checks calibrated geometry and reads the renderer framebuffer; it rejects a blank or stale result. |
+| `ge-workbench-native` | Source commits, replay without another import copy, stale-frame replacement, composition statistics and tab transfer. The 2D test checks source-mapped image samples on two revisions. The mapped RHI surface test reads the real framebuffer, checks three spread calibrated readouts against the committed RangeFrame and rejects blank or stale results. The `native` label adds the merged RHI draw/pick/point-size checks. |
 | [Relocated package harness](../tests/InstalledHeadlessConsumer/run.cmake) | WIRE codec without Engine, managed Engine and CPU with retained backing/budget/compose, then CPU-only configure, link and runtime with no Engine import or runtime edge. It also rejects the missing archive, missing Contracts, and wrong Contracts version. |
 
-The Mac VTK oracle does not capture the desktop or compare interactive
-compositor pixels. It is not a Qt-offscreen OpenGL claim, renderer pixel parity,
-or proof for all GPUs. Windows `300bb7d` is earlier evidence for the initial UI
-and portable renderer, not verification of the later module/pixel changes.
-See the GraphicsEngine [headless](../.github/workflows/ge-v2-headless.yml),
-[Linux Qt/VTK](../.github/workflows/ge-v2-qt-vtk.yml), and
-[Windows framebuffer](../.github/workflows/ge-v2-qt-vtk-windows.yml) workflows
-for the checks run on each supported CI lane. These are not vendor-hardware
-or host-integration tests.
+The surface pixel oracle reads the RHI framebuffer in an exposed native window;
+it does not capture the desktop or compare interactive compositor pixels. It is
+not a Qt-offscreen rendering claim, renderer pixel parity, or proof for all
+GPUs. See the GraphicsEngine [headless](../.github/workflows/ge-v2-headless.yml),
+[Linux RHI](../.github/workflows/ge-v2-qt-vtk.yml), and
+[Windows RHI](../.github/workflows/ge-v2-qt-vtk-windows.yml) workflows for the
+checks run on each supported CI lane. These are not vendor-hardware or
+host-integration tests.

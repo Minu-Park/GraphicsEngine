@@ -29,9 +29,8 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
         if (surface)
         {
             auto prepared = std::make_shared<GraphicsViewerPreparedRange>(std::move(*surface));
-            // Null unless the configured backend packs on this worker.
-            result.drawPayload = packSurfaceForConfiguredBackend(
-                *prepared, request.source, request.colors, cancelled);
+            result.drawPayload = packPreparedRangeDrawPayload(
+                prepared->value, request.source, request.colors, cancelled);
             result.surface = std::move(prepared);
         }
     }
@@ -42,7 +41,7 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
             {
                 if constexpr (!std::is_same_v<std::decay_t<decltype(geometry)>, std::monostate>)
                 {
-                    if (geometry) result.drawPayload = packDirectForConfiguredBackend(*geometry, request.colors, cancelled);
+                    if (geometry) result.drawPayload = packDirectDraw(*geometry, request.colors, cancelled);
                 }
             },
             request.direct.value);
@@ -60,8 +59,7 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
             if (published)
             {
                 result.cloud = published.value().pointClouds().front().payload;
-                // Null unless the configured backend packs on this worker.
-                result.drawPayload = packPointCloudForConfiguredBackend(
+                result.drawPayload = packPreparedPointCloudDraw(
                     result.cloud, request.source, std::move(result.rowPointStarts), request.colors, cancelled);
             }
             else

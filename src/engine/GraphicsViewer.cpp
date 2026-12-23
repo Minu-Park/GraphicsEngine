@@ -8,7 +8,6 @@
 #include "engine/presentation/DerivedBuildPipeline.h"
 #include "engine/presentation/PresentationScheduler.h"
 
-#include "engine/backends/GraphicsViewerBackendSelection.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/View3DBackend.h"
@@ -230,25 +229,9 @@ public:
 
 [[nodiscard]] View3DBackend* createView3DBackend(QWidget* parent)
 {
-    GraphicsViewer::installDefaultSurfaceFormat();
     return new View3DBackend(parent);
 }
 
-}
-
-bool GraphicsViewer::requiresOpenGLWidgetComposition()
-{
-    return configuredGraphicsViewerBackend() == GraphicsViewerBackend::Vtk;
-}
-
-void GraphicsViewer::configureDefaultSurfaceFormat()
-{
-    configureGraphicsViewerSurfaceFormat();
-}
-
-void GraphicsViewer::installDefaultSurfaceFormat()
-{
-    installGraphicsViewerSurfaceFormat();
 }
 
 GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* parent)
@@ -1377,12 +1360,11 @@ bool GraphicsViewer::submitDirectGeometry(const graphics::presentation::DerivedB
 std::optional<graphics::presentation::DerivedBuildKind> GraphicsViewer::activeDerivedBuildKind() const
 {
     using Kind = graphics::presentation::DerivedBuildKind;
-    const bool packsDirect = packsDirectGeometryOnWorker();
     if (m_displayMode == GraphicsDisplayMode::PointCloud3D)
     {
         if (m_activeView.pointCloudData)
         {
-            return packsDirect ? std::optional(Kind::DirectPointCloud) : std::nullopt;
+            return Kind::DirectPointCloud;
         }
         return currentFrameView().canDerivePointCloud() ? std::optional(Kind::PointCloud) : std::nullopt;
     }
@@ -1395,9 +1377,9 @@ std::optional<graphics::presentation::DerivedBuildKind> GraphicsViewer::activeDe
     case SurfaceDisplaySource::RangeFrame:
         return Kind::Surface;
     case SurfaceDisplaySource::SurfaceMesh:
-        return packsDirect && m_activeView.surfaceMeshData ? std::optional(Kind::DirectSurfaceMesh) : std::nullopt;
+        return m_activeView.surfaceMeshData ? std::optional(Kind::DirectSurfaceMesh) : std::nullopt;
     case SurfaceDisplaySource::ScalarImage:
-        return packsDirect ? std::optional(Kind::DirectScalarImage) : std::nullopt;
+        return Kind::DirectScalarImage;
     case SurfaceDisplaySource::None:
         break;
     }
@@ -1535,18 +1517,13 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             if (!self) return {true, true};
             m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
             if (!self) return {true, true};
-            if (result.drawPayload)
-            {
-                // The worker already packed the payload and released the
-                // geometry arrays; installing only stamps and moves it.
-                m_view3DBackend->setPreparedRangePayload(
-                    result.surface->extent(), std::move(result.drawPayload), result.conversionRevision);
-            }
-            else
-            {
-                m_view3DBackend->setPreparedRange(
-                    std::move(*result.surface), std::move(result.source), result.conversionRevision);
-            }
+            // The worker already packed the payload and released the
+            // geometry arrays; installing only stamps and moves it.
+            Q_ASSERT(result.drawPayload);
+            m_view3DBackend->setPreparedRangePayload(
+                result.surface->extent(), std::move(result.drawPayload), result.conversionRevision);
+            if (!self) return {true, true};
+            updateScreenProjection();
         }
         else if (result.cloud.isValid()
                  || (result.drawPayload && result.drawPayload->pointCount > 0))
@@ -1565,20 +1542,12 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             // The source grid lets a 3D pick follow its row/column across frames.
             m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
             if (!self) return {true, true};
-            if (result.drawPayload)
-            {
-                m_view3DBackend->setPointCloudPayload(
-                    std::move(result.drawPayload),
-                    result.conversionRevision);
-            }
-            else
-            {
-                m_view3DBackend->setPointCloud(
-                    std::move(result.cloud),
-                    std::move(result.source),
-                    std::move(result.rowPointStarts),
-                    result.conversionRevision);
-            }
+            Q_ASSERT(result.drawPayload);
+            m_view3DBackend->setPointCloudPayload(
+                std::move(result.drawPayload),
+                result.conversionRevision);
+            if (!self) return {true, true};
+            updateScreenProjection();
         }
         else
         {
@@ -1629,6 +1598,8 @@ void GraphicsViewer::showDirectGeometry(graphics::presentation::DerivedBuildResu
         m_view3DBackend->setScalarImagePayload(
             QSize(image->width, image->height), std::move(result.drawPayload), result.conversionRevision);
     }
+    if (!self) return;
+    updateScreenProjection();
 }
 
 void GraphicsViewer::completeDerivedViewReset(
@@ -1691,44 +1662,6 @@ void GraphicsViewer::deferDerivedBuildsWhileHidden()
     m_hiddenRenderPending = true;
 }
 
-void GraphicsViewer::presentPointCloud(const PointCloudData& cloud, const bool notifyTask)
-{
-    if (notifyTask)
-    {
-        beginView3DRenderTask(tr("Displaying point cloud..."));
-    }
-    m_view3DBackend->setPointCloud(cloud, submitView3DConversionForResource());
-}
-
-void GraphicsViewer::presentPointCloud(PointCloudData&& cloud, const bool notifyTask)
-{
-    if (notifyTask)
-    {
-        beginView3DRenderTask(tr("Displaying point cloud..."));
-    }
-    m_view3DBackend->setPointCloud(
-        std::move(cloud), submitView3DConversionForResource());
-}
-
-void GraphicsViewer::presentSurfaceMesh(const SurfaceMeshData& mesh, const bool notifyTask)
-{
-    if (notifyTask)
-    {
-        beginView3DRenderTask(tr("Displaying surface mesh..."));
-    }
-    m_view3DBackend->setSurfaceMesh(mesh, submitView3DConversionForResource());
-}
-
-void GraphicsViewer::presentSurfaceMesh(SurfaceMeshData&& mesh, const bool notifyTask)
-{
-    if (notifyTask)
-    {
-        beginView3DRenderTask(tr("Displaying surface mesh..."));
-    }
-    m_view3DBackend->setSurfaceMesh(
-        std::move(mesh), submitView3DConversionForResource());
-}
-
 void GraphicsViewer::beginView3DRenderTask(const QString& text)
 {
     if (m_pendingView3DRenderTasks > 0)
@@ -1783,7 +1716,7 @@ void GraphicsViewer::beginLongTask(const QString& text)
     if (!m_longTaskOverlaySuppressed)
     {
         syncViewportOverlayMessage();
-        // Paint immediately before synchronous VTK geometry upload starts.
+        // Paint immediately before GUI-thread work starts.
         if (m_viewportOverlay != nullptr && m_viewportOverlay->isVisible())
         {
             m_viewportOverlay->repaint();
@@ -6352,7 +6285,7 @@ std::optional<GraphicsPresentationTarget> GraphicsViewer::presentationTarget(
             }
         }
     }
-    // In a 3D display mode the active image or range is shown by the VTK surface (derived geometry or a
+    // In a 3D display mode the active image or range is shown by the 3D view (derived geometry or a
     // scalar image surface), so its exact target is the 3D render, not the 2D page that is hidden then.
     const bool renderedBy3D = isThreeDimensionalMode()
         && m_activeView.hasActiveSource && m_activeView.activeSlot == key.source.slot
@@ -8480,6 +8413,7 @@ void GraphicsViewer::resetView()
         const QPointer<GraphicsViewer> self(this);
         m_view3DBackend->resetView();
         if (!self) return;
+        updateScreenProjection();
         // The geometry still being built was not on screen for this reset.
         m_derivedViewReset.reset();
         if (m_derivedBuildPipeline->inFlight())
@@ -8911,6 +8845,12 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
     return GraphicsScreenProjection::gridTransformThroughCamera(columnDirection, rowDirection, basis);
 }
 
+void GraphicsViewer::updateScreenProjection()
+{
+    if (!m_activeView.root) return;
+    m_view3DBackend->setScreenProjection(resolveScreenProjection());
+}
+
 const std::optional<InitialView3D>& GraphicsViewer::surfaceHintForActiveResource() const noexcept
 {
     return m_activeView.surfaceInitialView;
@@ -9019,7 +8959,11 @@ void GraphicsViewer::applyVisibleBackendPayload()
     const auto surfaceSource = m_displayMode == GraphicsDisplayMode::Surface3D
         ? resolveSurfaceDisplaySource() : SurfaceDisplaySource::None;
     // Resolve against the established camera before replacing the displayed payload.
-    if (render) m_view3DBackend->setScreenProjection(resolveScreenProjection());
+    if (render)
+    {
+        updateScreenProjection();
+        if (!self || !imageBackendGuard) return;
+    }
     const auto buildKind = activeDerivedBuildKind();
     if (!buildKind || (m_derivedBuildPipeline->isRunning() && m_derivedBuildPipeline->runningKind() != *buildKind))
         cancelDerivedBuild();
@@ -9109,24 +9053,15 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         else if (!render)
         {
-            // Deferred until shown; the previous geometry stays in the hidden VTK view.
+            // Deferred until shown; the previous geometry stays in the hidden 3D view.
         }
         else if (surfaceSource == SurfaceDisplaySource::ScalarImage)
         {
             m_view3DBackend->setInitialViewHint(std::nullopt);
             if (!self) return;
-            if (buildKind == graphics::presentation::DerivedBuildKind::DirectScalarImage)
-            {
-                submitDirectGeometry(*buildKind);
-                if (!self || !imageBackendGuard) return;
-                break;
-            }
-            beginView3DRenderTask(tr("Building image surface..."));
-            if (!self) return;
-            if (m_activeView.root == nullptr || !currentFrameView().hasValidImage()) return;
-            m_view3DBackend->setScalarImage(
-                *currentFrameView().nativeImage,
-                submitView3DConversionForResource());
+            if (buildKind) submitDirectGeometry(*buildKind);
+            if (!self || !imageBackendGuard) return;
+            break;
         }
         else if (surfaceSource == SurfaceDisplaySource::SurfaceMesh)
         {
@@ -9134,7 +9069,6 @@ void GraphicsViewer::applyVisibleBackendPayload()
             {
                 m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
                 if (buildKind) submitDirectGeometry(*buildKind);
-                else presentSurfaceMesh(*m_activeView.surfaceMeshData);
             }
             else if (!m_activeView.hasLiveSurfaceMeshData)
             {
@@ -9157,13 +9091,12 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         else if (!render)
         {
-            // Deferred until shown; the previous geometry stays in the hidden VTK view.
+            // Deferred until shown; the previous geometry stays in the hidden 3D view.
         }
         else if (m_activeView.pointCloudData != nullptr)
         {
             m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
             if (buildKind) submitDirectGeometry(*buildKind);
-            else presentPointCloud(*m_activeView.pointCloudData);
         }
         else
         {
@@ -10849,7 +10782,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
             {"pointClouds", static_cast<qint64>(m_activeView.root->pointClouds().size())},
             {"surfaces", static_cast<qint64>(m_activeView.root->surfaces().size())}}}, {"applyCpuWall", m_diagnosticApply.json()},
         {"imageConversionCpuWall", m_imageBackend->diagnosticTiming()},
-        {"vtkRenderCpuWall", m_view3DBackend->diagnosticRenderTiming()},
+        {"renderCpuWall", m_view3DBackend->diagnosticRenderTiming()},
         {"liveAnalysisCpuWall", m_diagnosticLiveAnalysis.json()},
         {"liveAnalysisGuiWall", m_diagnosticLiveAnalysisGui.json()},
         {"livePresentationWall", m_livePresentationCycle.diagnosticTiming().json()},
@@ -10870,7 +10803,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
         {"reservedVectorCapacityBytes", QString::number(totals.reservedVectorCapacityBytes)},
         {"memoryScope", "sampled-retained-cpu-spans"},
         {"timingScope", "CPU apply/Render calls include rejected/failed attempts; not GPU completion"},
-        {"exclusions", "GPU, allocator metadata, image staging, VTK spare capacity, non-contiguous VTK arrays, pending ingress, workers, analysis snapshots, transient peaks"},
+        {"exclusions", "GPU, allocator metadata, image staging, renderer spare capacity, non-contiguous external arrays, pending ingress, workers, analysis snapshots, transient peaks"},
         {"activeMode", static_cast<int>(m_displayMode)}, {"namedSourceCount", static_cast<qsizetype>(std::count_if(m_sourceState.sourceSlots.begin(), m_sourceState.sourceSlots.end(),
             [](const SourceSlot& slot) { return slot.active && slot.binding.slot != 0U && slot.root != nullptr; }))}};
 }

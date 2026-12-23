@@ -123,9 +123,11 @@ The validation workflow calls these platform lanes when required:
 Both lanes validate the RHI-only tree after the VTK renderer removal and use the shared
 [required CTest list](../../.github/scripts/rhi-tests.txt). Their shared Python helpers live
 in `.github/scripts/rhi_lane.py`. The Linux YAML only checks out, materializes the candidate
-and calls the candidate's `check-linux-rhi.py`; that script handles apt packages, rejects
-`libvtk9-qt-dev`/`libvtk9.5-qt` beside the pinned Qt 6.12 kit, checks `vulkaninfo`, installs
-the checksum-locked official Qt 6.12 kit (with GuiPrivate and ShaderTools), runs full CTest
+and calls the candidate's `check-linux-rhi.py`; that script handles apt packages, rejects a
+second Qt SDK beside the pinned Qt 6.12 kit, checks `vulkaninfo`, installs
+the checksum-locked official Qt 6.12 kit (with GuiPrivate and ShaderTools), requires that every
+built program loads Qt only from that kit, because `libvtk9-dev` also installs the system Qt
+runtime, runs full CTest
 offscreen with `GRAPHICSENGINE_TEST_REQUIRE_RHI_DEVICE=1`, and runs the native-display probe
 and Workbench pixel checks under Xvfb with Mesa lavapipe. Only explicit platform-dependent
 probe skip rows are accepted on Linux; every other skip fails the lane.

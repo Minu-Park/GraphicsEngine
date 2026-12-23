@@ -7,8 +7,8 @@
  * @file View3DBackend.h
  * @brief 3D backend adapter for GraphicsViewer.
  *
- * Hosts the selected 3D renderer (VTK or RHI) and forwards Surface3D and
- * PointCloud3D payloads to it.
+ * Hosts the RHI 3D renderer and forwards Surface3D and PointCloud3D payloads
+ * to it.
  * This backend does not process 2D image sequences.
  */
 
@@ -32,10 +32,10 @@
 #include <vector>
 
 struct GraphicsDiagnosticBuffers;
-struct GraphicsViewerPreparedRange;
 struct GraphicsViewerPreparedDrawPayload;
 enum class GraphicsViewerDrawFailure;
 class QAction;
+namespace ge::rhi { class RhiViewerWidget; }
 
 class GRAPHICSENGINE_EXPORT View3DBackend final : public QWidget
 {
@@ -51,28 +51,11 @@ public:
 
     explicit View3DBackend(QWidget* parent = nullptr);
 
-    void setRangeFrame(const RangeFrame& frame, std::uint64_t conversionRevision = 0);
-    /** Binds prepared organized Surface arrays on the GUI thread. */
-    void setPreparedRange(GraphicsViewerPreparedRange&& geometry, std::shared_ptr<const RangeFrame> source,
-                          std::uint64_t conversionRevision = 0);
     /** Installs a Surface payload packed on the derived worker; the extent
      *  carries the status text. Returns true when a frame was installed. */
     bool setPreparedRangePayload(std::pair<int, int> extent,
                                  std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
                                  std::uint64_t conversionRevision = 0);
-    /** @brief Displays an image surface with pixel X/Y and unmodified scalar Z. */
-    void setScalarImage(const GraphicsImage& image, std::uint64_t conversionRevision = 0);
-    void setRangeFrame(RangeFrame&& frame, std::uint64_t conversionRevision = 0);
-    void setPointCloud(const PointCloudData& cloud, std::uint64_t conversionRevision = 0);
-    void setPointCloud(PointCloudData&& cloud, std::uint64_t conversionRevision = 0);
-    /**
-     * @brief Displays a point cloud derived from @p source so picks follow grid samples.
-     * @param rowPointStarts Row table from `RangeFrameGeometryBuilder::buildPointCloud()`.
-     */
-    void setPointCloud(PointCloudData&& cloud,
-                       std::shared_ptr<const RangeFrame> source,
-                       std::vector<std::size_t> rowPointStarts,
-                       std::uint64_t conversionRevision = 0);
     /** Installs an organized PointCloud payload packed on the derived worker. */
     void setPointCloudPayload(std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
                               std::uint64_t conversionRevision = 0);
@@ -81,8 +64,6 @@ public:
                                std::uint64_t conversionRevision = 0);
     void setScalarImagePayload(QSize extent, std::shared_ptr<GraphicsViewerPreparedDrawPayload> payload,
                                std::uint64_t conversionRevision = 0);
-    void setSurfaceMesh(const SurfaceMeshData& mesh, std::uint64_t conversionRevision = 0);
-    void setSurfaceMesh(SurfaceMeshData&& mesh, std::uint64_t conversionRevision = 0);
     /** Completes after the next 3D render has returned. */
     void whenPresented(std::function<void()> completion);
     [[nodiscard]] std::uint64_t targetSerial() const noexcept { return m_targetSerial; }
@@ -148,7 +129,7 @@ private:
     friend class GraphicsViewer;
     void setNextRangeInspectionResource(QString);
     std::uint64_t m_targetSerial = 0;
-    QWidget* m_widget = nullptr;
+    ge::rhi::RhiViewerWidget* m_widget = nullptr;
     QAction* m_actionZoomIn = nullptr;
     QAction* m_actionZoomOut = nullptr;
     QAction* m_actionResetView = nullptr;
