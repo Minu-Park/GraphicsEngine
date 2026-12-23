@@ -178,6 +178,12 @@ def remote_tip(branch: str, *, optional: bool = False) -> str | None:
     return sha(fields[0], f"origin/{branch}")
 
 
+def fetch_objects(*revisions: str) -> None:
+    """Fetch commits from origin without writing refs or FETCH_HEAD."""
+    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
+        "--no-auto-maintenance", "origin", *revisions)
+
+
 def ancestor(older: str, newer: str, message: str) -> None:
     try:
         git("merge-base", "--is-ancestor", older, newer)
@@ -691,9 +697,7 @@ def prospective_squash(pr: dict, *, fetch: bool = True) -> SquashPreview:
         if refs != (base, head, merge):
             raise Refused("live GitHub test-merge refs disagree with PR head/base; retry preflight")
         if fetch:
-            git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
-                "--no-auto-maintenance", "origin", "refs/heads/main",
-                f"refs/pull/{number}/head", f"refs/pull/{number}/merge")
+            fetch_objects(f"refs/heads/{MAIN}", f"refs/pull/{number}/head", f"refs/pull/{number}/merge")
         if git("rev-list", "--parents", "-n", "1", merge).split() != [merge, base, head]:
             raise Refused("GitHub test merge does not have exact live main and PR head as parents")
         tree = sha(git("rev-parse", f"{merge}^{{tree}}").strip(), "prospective squash tree")
@@ -893,8 +897,13 @@ def verify_tools_at_base(base: str, paths: tuple[str, ...]) -> None:
             raise Refused("tool differs from current main; run it from an up-to-date trusted checkout")
 
 
-def validation_admission(number: int, expected_head: str, expected_base: str | None = None) -> dict:
-    """Bind current same-repository PR and refs without reading review records."""
+def validation_admission(number: int, expected_head: str, expected_base: str | None = None, *,
+                         allow_newer_main: bool = False) -> dict:
+    """Bind current same-repository PR and refs without reading review records.
+
+    A dispatched run keeps the base it was dispatched on. With ``allow_newer_main`` that
+    base may be an earlier commit of main, as merge evidence accepts it too.
+    """
     verify_origin()
     head = sha(expected_head, "expected head")
     pr = pull(number)
@@ -910,23 +919,27 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
         found[ref] = sha(oid, ref)
     if set(found) != set(refs) or any(found[ref] != head for ref in refs[1:]):
         raise Refused("PR and origin disagree about the current head")
-    base = found[refs[0]]
-    if expected_base is not None and sha(expected_base, "expected base") != base:
-        raise Refused("origin/main does not match the recorded validation base")
+    live = found[refs[0]]
+    base = live if expected_base is None else sha(expected_base, "expected base")
+    if base != live:
+        if not allow_newer_main:
+            raise Refused("origin/main does not match the recorded validation base")
+        fetch_objects(f"refs/heads/{MAIN}")
+        ancestor(base, live, "the recorded validation base is not part of origin/main")
     latest = pull(number)
     if (latest.get("draft") is not False or latest["head"]["ref"] != branch or
             latest["head"]["sha"] != head):
         raise Refused("PR head changed during validation admission")
-    # The PR API's base SHA is a lagging mirror. Only the live Git ref is
-    # the validation base, and only the actual local graph settles conflicts.
+    # The PR API's base SHA is a lagging mirror. Only the live Git ref, or the
+    # recorded commit of main, is the validation base, and only the actual local
+    # graph settles conflicts.
     return {**latest, "base": {**latest["base"], "sha": base}}
 
 
 def validation_tree(pr: dict) -> str:
     """Fetch canonical PR inputs as objects only, then compute the squash tree."""
     base, head = pr["base"]["sha"], pr["head"]["sha"]
-    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
-        "--no-auto-maintenance", "origin", f"refs/heads/{MAIN}", f"refs/pull/{pr['number']}/head")
+    fetch_objects(f"refs/heads/{MAIN}", f"refs/pull/{pr['number']}/head")
     return local_squash(base, head)
 
 
@@ -947,8 +960,7 @@ def materialize_validation_tree(base: str, head: str, tree: str, destination: Pa
     verify_dispatch_checkout(base)
     # A base/head advance after admission cannot change what this lane builds.
     # Fetch the already-admitted immutable inputs, never a new branch tip.
-    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
-        "--no-auto-maintenance", "origin", base, head)
+    fetch_objects(base, head)
     if local_squash(base, head) != tree:
         raise Refused("lane recomputation does not match the admitted validation tree")
     if destination.exists() or destination.is_symlink():
@@ -1010,13 +1022,13 @@ def validate_in_actions(number: int, expected_head: str, expected_base: str,
         raise Refused("GitHub did not confirm the same running attempt from Actions")
     verify_run_dispatcher(run, expected=(os.environ.get("GITHUB_ACTOR", "").casefold(),
                                          os.environ.get("GITHUB_TRIGGERING_ACTOR", "").casefold()))
-    pr = validation_admission(number, expected_head, base)
+    pr = validation_admission(number, expected_head, base, allow_newer_main=True)
     verify_dispatch_checkout(base)
     if not run_is_exact(run, pr, official_workflow()):
-        raise Refused("GitHub run metadata does not bind the official dispatch to this exact PR, head and current main")
+        raise Refused("GitHub run metadata does not bind the official dispatch to this exact PR, head and base")
     if validation_tree(pr) != tree:
         raise Refused("the current squash tree does not match the approved dispatch input")
-    latest = validation_admission(number, expected_head, base)
+    latest = validation_admission(number, expected_head, base, allow_newer_main=True)
     if pr_binding(latest) != pr_binding(pr) or latest.get("body") != pr.get("body"):
         raise Refused("PR binding or policy marker changed before Actions admission completed")
     return pr, tree
@@ -1091,8 +1103,7 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
     base = sha(remote_tip(MAIN), "live main")
     if remote_tip(branch) != head:
         raise Refused("PR and origin disagree about the current head")
-    git("fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "--recurse-submodules=no",
-        "--no-auto-maintenance", "origin", f"refs/heads/{MAIN}", f"refs/heads/{branch}")
+    fetch_objects(f"refs/heads/{MAIN}", f"refs/heads/{branch}")
     tools = ("tools/git/_workflow.py", "tools/git/merge_pr.py")
     if override is not None:
         tools += ("tools/git/owner_override.py",)

@@ -27,7 +27,10 @@ The dispatcher and trusted hosted planner independently use
 `git merge-tree --write-tree` on that pair; conflicting, empty or moved
 inputs stop admission. The planner verifies the write-authorized dispatcher,
 not review text or review status, and determines scope from the verified
-combined tree.
+combined tree. A dispatch requires `main` at its tip. If `main` moves between the
+dispatch and the first step of the run, the run continues on the recorded base,
+provided that it is still in the history of `main`; the result then counts as a run on
+an earlier base, as described below.
 
 Each required native lane recomputes that same tree from the admitted
 immutable base and head. It materializes a local detached Git worktree,
@@ -98,7 +101,9 @@ trusted Plan/setup failure after successful binding to the current PR head
 and base. It does not represent a build failure or replace the build status.
 Stale or invalid bindings, unauthorized dispatches, and initial checkout
 failures are not published on the PR; see the Actions run for those details.
-A later successful Plan clears its earlier diagnostic. If `main` moves
+A later successful Plan clears its earlier diagnostic. A run whose base was already
+behind `main` before its pending status shows that status only when the PR has no build
+status yet. If `main` moves
 while validation is running, the final publisher can replace only that run's
 latest pending status on the unchanged open PR head. A previous-base pass is
 shown as a green **Passed on previous main; merge tool rechecks** status that

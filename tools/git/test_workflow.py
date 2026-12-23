@@ -1047,14 +1047,15 @@ class ToolTest(unittest.TestCase):
         self.fake.checkout_head = BASE
         admission = (str(PR), "--expect-head", HEAD, "--expect-base", BASE, "--expect-tree", TREE, "--admit")
         for case in ("approved", "actor-permission", "actor-login", "actor-id", "wrong-head", "draft",
-                     "wrong-run", "wrong-main", "not-dispatch", "wrong-tree"):
+                     "wrong-run", "newer-main", "wrong-main", "not-dispatch", "wrong-tree"):
             with self.subTest(case=case):
                 env = actions_env()
                 self.fake.permissions.clear()
                 self.fake.active_run = run()
                 self.fake.remote = {"main": BASE, BRANCH: HEAD}
                 self.fake.pr = pr_state()
-                self.fake.local_tree = TREE
+                self.fake.local_tree = self.fake.historical_tree = TREE
+                self.fake.absent_ancestor_pairs = set()
                 if case == "actor-permission":
                     self.fake.permissions["dispatcher"] = "read"
                 elif case == "actor-login":
@@ -1067,14 +1068,20 @@ class ToolTest(unittest.TestCase):
                     self.fake.pr["draft"] = True
                 elif case == "wrong-run":
                     self.fake.active_run["display_title"] = "not the exact PR"
+                elif case == "newer-main":
+                    # Another PR landed between the dispatch and the first step of the run.
+                    self.fake.remote["main"] = OTHER
                 elif case == "wrong-main":
                     self.fake.remote["main"] = OTHER
+                    self.fake.absent_ancestor_pairs = {(BASE, OTHER)}
                 elif case == "not-dispatch":
                     env["GITHUB_EVENT_NAME"] = "pull_request"
                 elif case == "wrong-tree":
                     self.fake.local_tree = OTHER
                 with patch.dict(os.environ, env, clear=True):
-                    self.cli(validate_pr, *admission, success=(case == "approved"))
+                    output = self.cli(validate_pr, *admission, success=(case in ("approved", "newer-main")))
+                if case == "newer-main":
+                    self.assertIn(f"base {BASE}", output)
         self.assertEqual(self.fake.writes, [])
 
     def test_actions_admission_never_reads_review_records_even_if_absent_or_vetoed(self):

@@ -169,9 +169,34 @@ class StatusTests(unittest.TestCase):
                 self.pr = deepcopy(PR)
                 (self.pr[side] if side else self.pr)[key] = value
                 self.assertFalse(status.publish(ENV))
-        self.pr = deepcopy(PR)
-        self.main = OTHER
+        self.assertEqual(self.posts, [])
+
+    def test_run_whose_main_moved_still_shows_its_pending_status(self):
+        def move_main():
+            self.main = OTHER
+        for before_first_check in (True, False):
+            with self.subTest(before_first_check=before_first_check):
+                self.main = OTHER if before_first_check else BASE
+                self.changes_after_history = None if before_first_check else move_main
+                self.assertTrue(status.publish(ENV))
+                self.assertEqual([(post["state"], post["description"], post["target_url"]) for post in self.posts],
+                                 [("pending", f"Validation is running (base {BASE[:12]})", status.RUN_URL + "121")])
+                self.posts.clear()
+        self.changes_after_history = None
+
+        self.history[:] = [{**deepcopy(PENDING), "target_url": status.RUN_URL + "120"}]
+        self.assertFalse(status.publish(ENV))  # a visible result of another run stays
+        self.history.clear()
+        self.topic = OTHER
         self.assertFalse(status.publish(ENV))
+        self.topic = HEAD
+        self.run["display_title"] = "not the exact PR"
+        with self.assertRaisesRegex(flow.Refused, "does not bind"):
+            status.publish(ENV)
+        self.run = deepcopy(RUN)
+        self.allow_write = False
+        with self.assertRaisesRegex(flow.Refused, "authorized"):
+            status.publish(ENV)
         self.assertEqual(self.posts, [])
 
     def test_stale_rest_base_does_not_hide_a_current_main_run(self):
@@ -180,13 +205,11 @@ class StatusTests(unittest.TestCase):
         self.assertIn(f"base {BASE[:12]}", self.posts[0]["description"])
         self.assertEqual(self.posts[0]["state"], "pending")
 
-    def test_pr_head_base_and_branch_are_rechecked_after_ordering(self):
-        for binding in ("head", "main", "branch"):
+    def test_pr_head_and_branch_are_rechecked_after_ordering(self):
+        for binding in ("head", "branch"):
             def move_binding():
                 if binding == "head":
                     self.pr["head"]["sha"] = OTHER
-                elif binding == "main":
-                    self.main = OTHER
                 else:
                     self.pr["head"]["ref"] = "different-ref-with-same-sha"
             with self.subTest(binding=binding):
