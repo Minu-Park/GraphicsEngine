@@ -159,6 +159,9 @@ void everyResourceSharesOneBlock()
     range->lengthUnit = GraphicsLengthUnit::Micrometer;
     range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
     range.descriptor().displayName = "Range";
+    InitialView3D nearView;
+    nearView.distanceScale = 1.15;
+    range.initialView() = nearView;
     cloud.initialView() = InitialView3D{};
     assert(host.requests == 0);
 
@@ -203,6 +206,7 @@ void everyResourceSharesOneBlock()
     const RangeFrame& sealed = frame.firstRange()->payload;
     assert(frame.firstRange()->descriptor.displayName == "Range");
     assert(!frame.firstRange()->descriptor.capture.attributes.empty());
+    assert(frame.firstRange()->initialView == nearView);
     assert(sealed.zScale == 0.5 && sealed.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
     assert(sealed.zValues[3] == 3.0F && sealed.xValues[3] == 10.0F && sealed.yValues[3] == 20.0F);
     assert(sealed.validMask[3] == 1U && sealed.intensityValidMask[3] == 2U && sealed.confidenceValidMask[3] == 3U);

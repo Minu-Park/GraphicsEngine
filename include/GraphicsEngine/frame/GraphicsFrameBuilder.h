@@ -139,6 +139,8 @@ public:
         [[nodiscard]] std::uint16_t* intensityRaw() const { return samples(&RangeFrame::intensityRaw); }
         [[nodiscard]] std::uint16_t* confidenceRaw() const { return samples(&RangeFrame::confidenceRaw); }
         [[nodiscard]] std::uint8_t* rgb() const { return samples(&RangeFrame::rgb); }
+        /** Direction and distance of the first 3D view, for a sensor whose range is not seen best from above. */
+        [[nodiscard]] std::optional<InitialView3D>& initialView() const noexcept { return entry().initialView; }
 
     private:
         friend class GraphicsFrameBuilder;
