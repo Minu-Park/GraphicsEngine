@@ -854,6 +854,10 @@ if(GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER OR GRAPHICSENGINE_EXPERIMENTAL_DUAL
     qt_add_shaders(GraphicsViewer ge_rhi_shaders PREFIX "/ge/rhi" BASE "${native_shader_dir}"
         GLSL "100 es,120,150" HLSL "50" MSL "12"
         FILES "${native_shader_dir}/rhi3d.vert" "${native_shader_dir}/rhi3d.frag")
+    # The same fragment shader for round points.
+    qt_add_shaders(GraphicsViewer ge_rhi_round_shaders PREFIX "/ge/rhi" BASE "${native_shader_dir}"
+        GLSL "100 es,120,150" HLSL "50" MSL "12" DEFINES ROUND_POINTS
+        FILES "${native_shader_dir}/rhi3d.frag" OUTPUTS rhi3d_round.frag.qsb)
 endif()
 if(NOT GRAPHICSENGINE_EXPERIMENTAL_NATIVE_VIEWER)
     target_sources(GraphicsViewer PRIVATE

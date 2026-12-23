@@ -47,6 +47,9 @@ void saveStacksOnStall(); // tests/StallStacks.cpp
 
 namespace
 {
+// The test log uses the local 8-bit encoding; a byte array prints a micro sign as ASCII escapes.
+QByteArray logged(const QString& text) { return text.toUtf8(); }
+
 QObject* viewer3DBackend(const GraphicsViewer& viewer)
 {
     for (auto* child : viewer.findChildren<QObject*>())
@@ -872,7 +875,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,1500);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueB,2000);
-        qInfo() << "Real derived Range click, only after submit:" << valueA << valueB;
+        qInfo() << "Real derived Range click, only after submit:" << logged(valueA) << logged(valueB);
     }
 
     void detachedRangeDrawsAfterDetachNewFrameAndAttachBack()
@@ -2127,7 +2130,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(markerCenter(capture(),canvas->size()),2000);
         const auto first=*markerCenter(capture(),canvas->size());
         QVERIFY(QLineF(first,source()).length()<2.);
-        qInfo() << "Rendered RHI source marker:" << picked << first
+        qInfo() << "Rendered RHI source marker:" << logged(picked) << first
                 << "logical" << canvas->size() << "physical" << capture().size();
 
         // Yaw about the unchanged focal point foreshortens X but not Y.
@@ -2312,7 +2315,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedB,2000);
         QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),position).length()<4.,2000);
-        qInfo() << "Submitted calibrated reference plane:" << expectedA << expectedB;
+        qInfo() << "Submitted calibrated reference plane:" << logged(expectedA) << logged(expectedB);
 
         for (const auto& frame : std::array{
             std::tuple{500.f,std::uint16_t{303},true,"Picked sample has no valid point"},
@@ -2386,7 +2389,6 @@ private slots:
             vertex.position[0] = 2.f;
             vertex.position[1] = 2.f;
             vertex.position[2] = 2.f;
-            vertex.color[3] = 1.f;
         }
         payload.boundsMinimum = {-4.0, -2.0, 0.0};
         payload.boundsMaximum = {8.0, 10.0, 20.0};
@@ -2657,9 +2659,89 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),2500);
         QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),picked,2000);
-        qInfo() << "RHI Surface opacity 1/0/1: pixels and pick restored" << picked;
+        qInfo() << "RHI Surface opacity 1/0/1: pixels and pick restored" << logged(picked);
     }
 
+
+    void displaySettingsRecolorTheScene_data()
+    {
+        QTest::addColumn<bool>("cloud");
+        QTest::newRow("surface") << false;
+        QTest::newRow("point cloud") << true;
+    }
+
+    // The color settings of the Viewer reach the drawing, for the shown frame and for a new one.
+    void displaySettingsRecolorTheScene()
+    {
+        if (qgetenv("GE_TEST_EXPECT_BACKEND") == "vtk") QSKIP("RHI colors only");
+        QFETCH(bool,cloud);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        QVERIFY(native);
+        // Height grows to the right, intensity to the left.
+        const auto submit = [&] {
+            constexpr int side = 40;
+            GraphicsFrameBuilder builder;
+            RangeFrame range;
+            range.width = range.height = side;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            std::vector<float> z, intensity;
+            for (int i = 0; i < side * side; ++i) {
+                z.push_back(.01f * float(i % side));
+                intensity.push_back(float(side - i % side));
+            }
+            auto heights = builder.adopt(std::move(z));
+            auto values = builder.adopt(std::move(intensity));
+            if (!heights || !values) return false;
+            range.zValues = std::move(heights).value();
+            range.intensity = std::move(values).value();
+            builder.addRange("primary",std::move(range));
+            auto frame = std::move(builder).publish();
+            return frame && viewer.setFrame(std::move(frame).value()).status == GraphicsSubmitStatus::Accepted;
+        };
+        QVERIFY(submit());
+        viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),5000);
+        auto points = viewer.pointCloudRenderOptions();
+        points.pointSize = 20.; // Wider than the grid pitch on screen.
+        viewer.setPointCloudRenderOptions(points);
+        // Red minus blue near the left and the right border of the drawn grid.
+        const auto sides = [&] {
+            const auto image = native->grabFramebuffer();
+            std::vector<QRgb> row;
+            for (int x = 0; x < image.width(); ++x) {
+                const auto pixel = image.pixel(x,image.height() / 2);
+                if (std::max({qRed(pixel),qGreen(pixel),qBlue(pixel)}) > 60) row.push_back(pixel);
+            }
+            if (row.size() < 40) return std::pair{0,0};
+            const auto difference = [&](std::size_t at) { return qRed(row[at]) - qBlue(row[at]); };
+            return std::pair{difference(row.size() / 20),difference(row.size() - 1 - row.size() / 20)};
+        };
+        const auto grows = [&] { const auto s = sides(); return s.first < -60 && s.second > 60; };
+        const auto falls = [&] { const auto s = sides(); return s.first > 60 && s.second < -60; };
+
+        auto display = viewer.displayOptions();
+        display.colorOptions.colorMode = ColorMode::Rainbow;
+        display.colorOptions.scalarSource = ScalarFieldSource::Height;
+        viewer.setDisplayOptions(display);
+        QTRY_VERIFY_WITH_TIMEOUT(grows(),3000);
+        display.colorOptions.scalarSource = ScalarFieldSource::Intensity;
+        viewer.setDisplayOptions(display);
+        QTRY_VERIFY_WITH_TIMEOUT(falls(),3000);
+        const auto shown = native->property("submittedInspectionRevision").toULongLong();
+        QVERIFY(submit());
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > shown,5000);
+        QTRY_VERIFY_WITH_TIMEOUT(falls(),3000);
+        // A manual range above every value makes the whole grid blue.
+        display.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+        display.rainbowManualRanges.intensity = {1000.,2000.};
+        viewer.setDisplayOptions(display);
+        QTRY_VERIFY_WITH_TIMEOUT(sides().first < -60 && sides().second < -60,3000);
+    }
 
     void directGeometryPicksFrontOriginalVertex_data()
     {
@@ -2827,7 +2909,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong(),b,5000);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text(true),2000);
-        qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << text(false) << text(true);
+        qInfo() << (mesh ? "Native direct mesh" : "Native direct cloud") << logged(text(false)) << logged(text(true));
     }
 
     void pointCloudOpacityControlsPixelsAndSubmittedPick()
@@ -3009,7 +3091,7 @@ private slots:
         QTest::qWait(800);
 
         // Three upload pieces, so at least two frames still show the previous cloud.
-        constexpr int side = 1300;
+        constexpr int side = 1650;
         const auto large = present(directPointCloud(12.f, side));
         const auto installed = widget.stagedInspectionRevision();
         QVERIFY(installed != previous);

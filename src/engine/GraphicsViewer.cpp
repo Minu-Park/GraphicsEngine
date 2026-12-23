@@ -1441,6 +1441,7 @@ bool GraphicsViewer::submitDerivedBuild(graphics::presentation::DerivedBuildRequ
         return false;
     }
     request.conversionRevision = submitView3DConversionForResource();
+    request.colors = colorMapping();
     if (const PageEntry* entry = activeTabEntry())
     {
         request.fence.tabId = entry->pageId;

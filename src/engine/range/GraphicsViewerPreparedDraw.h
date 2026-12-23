@@ -60,14 +60,17 @@ struct GraphicsViewerPreparedDrawPayload
 // with this placeholder; install replaces it on the GUI thread.
 inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
 
-// Runs one packing into `holder` and records why it produced nothing. An allocation failure is a
-// packing failure, never an exception escaping the worker.
+// Runs one packing into `holder`, adds the scalar field that `colors` show, and
+// records why it produced nothing. An allocation failure is a packing failure,
+// never an exception escaping the worker.
 template<class Pack>
 void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_t vertices,
-                     const std::size_t indices, Pack&& pack)
+                     const std::size_t indices, const ColorMappingSettings& colors,
+                     const std::atomic<bool>* cancelled, Pack&& pack)
 {
     try {
         holder.payload = pack();
+        if (holder.payload && !ge::rhi::selectScalars(*holder.payload, colors, cancelled)) holder.payload.reset();
     } catch (const std::bad_alloc&) {
         holder.payload = std::nullopt;
         holder.failure = GraphicsViewerDrawFailure::NotEnoughMemory;
@@ -82,12 +85,13 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // picking and the topology cache.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedRangeDrawPayload(
     GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry& native,
-    std::shared_ptr<const RangeFrame> source, const std::atomic<bool>* cancelled)
+    std::shared_ptr<const RangeFrame> source, const ColorMappingSettings& colors,
+    const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     const std::size_t indices = native.topology
         ? std::visit([](const auto& cells) { return cells.connectivity.size(); }, native.topology->cells) : 0U;
-    packDrawPayload(*holder, native.xyz.size() / 3U, indices, [&] {
+    packDrawPayload(*holder, native.xyz.size() / 3U, indices, colors, cancelled, [&] {
         return ge::rhi::makeDrawPayload(
             native, std::move(source), kGraphicsViewerDeferredDrawRevision, cancelled);
     });
@@ -104,11 +108,12 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // captured first so a failed packing still reports the valid cloud size.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedPointCloudDraw(
     PointCloudData& cloud, std::shared_ptr<const RangeFrame> source,
-    std::vector<std::size_t>&& rowPointStarts, const std::atomic<bool>* cancelled)
+    std::vector<std::size_t>&& rowPointStarts, const ColorMappingSettings& colors,
+    const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     holder->pointCount = cloud.isValid() ? cloud.xyz.size() / 3U : 0;
-    packDrawPayload(*holder, holder->pointCount, 0U, [&] {
+    packDrawPayload(*holder, holder->pointCount, 0U, colors, cancelled, [&] {
         return ge::rhi::makeDrawPayload(cloud,
             ge::rhi::OrganizedSource{std::move(source), std::move(rowPointStarts),
                 kGraphicsViewerDeferredDrawRevision, {}, {}},
@@ -122,10 +127,10 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // thread. The payload shares the frame's immutable samples for picking. The
 // counts stay zero when packing fails, so the view is cleared.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const PointCloudData& cloud, const std::atomic<bool>* cancelled)
+    const PointCloudData& cloud, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    packDrawPayload(*holder, cloud.xyz.size() / 3U, 0U, [&] {
+    packDrawPayload(*holder, cloud.xyz.size() / 3U, 0U, colors, cancelled, [&] {
         return ge::rhi::makeDrawPayload(cloud, kGraphicsViewerDeferredDrawRevision, cancelled);
     });
     if (holder->payload) holder->pointCount = cloud.xyz.size() / 3U;
@@ -133,10 +138,10 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 }
 
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const SurfaceMeshData& mesh, const std::atomic<bool>* cancelled)
+    const SurfaceMeshData& mesh, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    packDrawPayload(*holder, mesh.xyz.size() / 3U, mesh.triangles.size(), [&] {
+    packDrawPayload(*holder, mesh.xyz.size() / 3U, mesh.triangles.size(), colors, cancelled, [&] {
         return ge::rhi::makeDrawPayload(mesh, kGraphicsViewerDeferredDrawRevision, cancelled);
     });
     if (holder->payload)
@@ -148,12 +153,12 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 }
 
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const GraphicsImage& image, const std::atomic<bool>* cancelled)
+    const GraphicsImage& image, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     const std::size_t samples = static_cast<std::size_t>((std::max)(image.width, 0))
         * static_cast<std::size_t>((std::max)(image.height, 0));
-    packDrawPayload(*holder, samples, 0U, [&] {
+    packDrawPayload(*holder, samples, 0U, colors, cancelled, [&] {
         return ge::rhi::makeScalarImagePayload(image, kGraphicsViewerDeferredDrawRevision, cancelled);
     });
     return holder;

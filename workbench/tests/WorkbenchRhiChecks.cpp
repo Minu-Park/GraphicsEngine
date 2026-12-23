@@ -65,7 +65,13 @@ public:
         m_core.setScreenProjection(projection);
         update();
     }
-    void setPointCloudSize(int logicalPixels) { m_core.setPointCloudSize(logicalPixels); update(); }
+    void setPointCloudSize(int logicalPixels)
+    {
+        PointCloudRenderOptions options;
+        options.pointSize = logicalPixels;
+        m_core.setPointCloudOptions(options);
+        update();
+    }
     auto backend() const { return m_backend; }
     auto geometryUploads() const { return m_core.geometryUploads(); }
     auto submittedInspectionRevision() const { return m_core.submittedInspectionRevision(); }
