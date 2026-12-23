@@ -140,6 +140,111 @@ private slots:
         QCOMPARE(direct.sampleCounts.total, published->sampleCounts.total);
     }
 
+    void defaultSourceAliasesMatchCapturedSource()
+    {
+        AnalysisRequest request = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame);
+        request.region.sourceId = QStringLiteral("__default__");
+        MeasurementSnapshot snapshot = rangeSnapshot();
+        snapshot.sourceId = QStringLiteral("");
+        const auto result = GraphicsViewer::calculateSnapshotAnalysis(request, snapshot);
+        QVERIFY2(result.isReady(), qPrintable(result.diagnostic));
+    }
+
+    void largeOffsetTinyRangeAnalysisKeepsPitch()
+    {
+        GraphicsFrameBuilder builder;
+        RangeFrame range;
+        range.width = 2;
+        range.height = 1;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xOffset = 1000.0;
+        range.xScale = 1.0e-6;
+        range.yOffset = 2000.0;
+        range.yScale = 1.0e-6;
+        range.zOffset = 1000.0;
+        range.zScale = 1.0e-6;
+        range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+        builder.addRange("range", std::move(range), "Range");
+        const auto root = std::make_shared<const GraphicsFrame>(
+            std::move(builder).publish().value());
+        const MeasurementSnapshot snapshot = *MeasurementSnapshot::fromGraphicsFrame(
+            root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Range);
+
+        AnalysisRequest measure = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame);
+        measure.region.center = QPointF(0.5, 0.0);
+        measure.region.width = 2.0;
+        measure.region.height = 1.0;
+        const auto measured = GraphicsViewer::calculateSnapshotAnalysis(measure, snapshot);
+        QVERIFY2(measured.isReady(), qPrintable(measured.diagnostic));
+        QCOMPARE(measured.dataset->statistics.size(), 1);
+        const auto& row = measured.dataset->statistics.front();
+        QCOMPARE(row.count, std::uint64_t(2));
+        QVERIFY(std::abs(row.minimum - 1000.0) < 1e-12);
+        QVERIFY(std::abs(row.maximum - 1000.000001) < 1e-12);
+
+        AnalysisRequest histogram = fullRequest(AnalysisMode::Histogram, AnalysisSourceKind::RangeFrame);
+        histogram.region = measure.region;
+        histogram.bins = 2;
+        histogram.histogramBinMode = HistogramBinMode::FixedCount;
+        const auto histogramResult = GraphicsViewer::calculateSnapshotAnalysis(histogram, snapshot);
+        QVERIFY2(histogramResult.isReady(), qPrintable(histogramResult.diagnostic));
+        QCOMPARE(histogramResult.dataset->series.size(), 1);
+        QVERIFY(histogramResult.dataset->minX >= 999.999999999);
+        QVERIFY(histogramResult.dataset->maxX <= 1000.000002);
+        std::uint64_t total = 0;
+        for (const auto count : histogramResult.dataset->series.front().binCounts) total += count;
+        QCOMPARE(total, std::uint64_t(2));
+
+        AnalysisRequest line = fullRequest(AnalysisMode::LineProfile, AnalysisSourceKind::RangeFrame);
+        line.region.shape = AnalysisRegionShape::Line;
+        line.region.line = QLine(0, 0, 1, 0);
+        const auto lineResult = GraphicsViewer::calculateSnapshotAnalysis(line, snapshot);
+        QVERIFY2(lineResult.isReady(), qPrintable(lineResult.diagnostic));
+        QCOMPARE(lineResult.dataset->series.size(), 1);
+        const auto& series = lineResult.dataset->series.front();
+        QCOMPARE(series.x.size(), 2);
+        QVERIFY(std::abs(series.x.back() - series.x.front() - 1.0e-6) < 1e-12);
+        QVERIFY(std::abs(series.y.front() - 1000.0) < 1e-12);
+        QVERIFY(std::abs(series.y.back() - 1000.000001) < 1e-12);
+    }
+
+    void signed32DeclaredBitsHistogramCoversSamples()
+    {
+        GraphicsFrameBuilder builder;
+        GraphicsImage image;
+        image.width = 2;
+        image.height = 1;
+        image.stride = 8;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono32Signed;
+        image.bitsPerPixel = 32;
+        image.declaredMonoSourceBits = 12;
+        const std::vector<std::int32_t> samples{-7, 8};
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(samples.data());
+        image.pixels = builder.adopt(std::vector<std::uint8_t>(
+            bytes, bytes + sizeof(std::int32_t) * samples.size())).value();
+        builder.addImage("image", std::move(image), "Image");
+        const auto root = std::make_shared<const GraphicsFrame>(
+            std::move(builder).publish().value());
+        const MeasurementSnapshot snapshot = *MeasurementSnapshot::fromGraphicsFrame(
+            root, "image", AnalysisSourceKind::Image, "source");
+        AnalysisRequest request = fullRequest(AnalysisMode::Histogram, AnalysisSourceKind::Image);
+        request.region.center = QPointF(0.5, 0.0);
+        request.region.width = 2.0;
+        request.region.height = 1.0;
+        request.bins = 256;
+        request.histogramBinMode = HistogramBinMode::Automatic;
+        const auto result = GraphicsViewer::calculateSnapshotAnalysis(request, snapshot);
+        QVERIFY2(result.isReady(), qPrintable(result.diagnostic));
+        QCOMPARE(result.dataset->series.size(), 1);
+        const auto& series = result.dataset->series.front();
+        std::uint64_t total = 0;
+        for (const auto count : series.binCounts) total += count;
+        QCOMPARE(total, std::uint64_t(2));
+        QVERIFY(series.binEdges.front() <= -7.0);
+        QVERIFY(series.binEdges.back() >= 8.0);
+    }
+
     void refusesUnsupportedRequestsWithDiagnostics()
     {
         auto request = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image);

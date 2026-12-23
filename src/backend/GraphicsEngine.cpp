@@ -166,6 +166,35 @@ void BrokerArenaEventBatch::pushFreedBlock(ManagedArenaBlock* const block) noexc
     m_freedTail = block;
 }
 
+void BrokerArenaEventBatch::notifyAndDestroyFreedBlocks() noexcept
+{
+    if (m_freedHead == nullptr) return;
+    // Clear inline entries without observers: the failure paths that use this
+    // method only hold detached blocks collected from a free chain.
+    m_inlineCount = 0;
+    ManagedArenaBlock* cur = m_freedHead;
+    m_freedHead = nullptr;
+    m_freedTail = nullptr;
+    while (cur != nullptr)
+    {
+        ManagedArenaBlock* next = cur->m_eventNext;
+        cur->m_eventNext = nullptr;
+        cur->m_prev = nullptr;
+        cur->m_next = nullptr;
+        // Collected blocks already consumed their pending notification flag
+        // when they entered this batch; each entry is one Freed event.
+        if (auto observer = cur->m_brokerObserver.lock())
+        {
+            observer->onArenaBackingEvent(
+                cur->m_brokerAllocationId,
+                BrokerArenaEventKind::Freed,
+                cur->m_brokerArenaSeq);
+        }
+        cur->destroyAccounted();
+        cur = next;
+    }
+}
+
 void BrokerArenaEventBatch::clear() noexcept
 {
     m_inlineCount = 0;
@@ -2722,6 +2751,16 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
 
     if (!commitOk)
     {
+        // The caller receives only the error, so any Freed events collected
+        // from blocks evicted before this failure must reach their observers
+        // directly instead of disappearing with the unreturned batch.
+        const std::uint64_t previousBrokerId = gCollectingBrokerId;
+        BrokerArenaEventBatch* const previousEvents = gCollectedBrokerEvents;
+        gCollectingBrokerId = 0U;
+        gCollectedBrokerEvents = nullptr;
+        events.notifyAndDestroyFreedBlocks();
+        gCollectingBrokerId = previousBrokerId;
+        gCollectedBrokerEvents = previousEvents;
         if (created) created->destroyAccounted();
         else releaseCommitment(footprint, 0U);
         return error;

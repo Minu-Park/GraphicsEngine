@@ -76,7 +76,7 @@ LiveAnalysisBindings::Epochs LiveAnalysisBindings::takeResultEpochs(const Analys
 {
     const auto recorded = m_resultEpochs.find(result.resultId);
     if (recorded == m_resultEpochs.end()) return currentEpochs(sourceId, result.region.key());
-    const Epochs epochs = recorded.value();
+    const Epochs epochs = recorded.value().epochs;
     m_resultEpochs.erase(recorded);
     return epochs;
 }
@@ -90,9 +90,44 @@ void LiveAnalysisBindings::setEpochs(LiveAnalysisBinding& binding, const Epochs&
 
 void LiveAnalysisBindings::recordResult(const AnalysisResult& result)
 {
+    const QString sourceId = AnalysisSourceResolver::canonicalSourceId(result.source.sourceId);
     m_resultEpochs.insert(result.resultId,
-                          currentEpochs(AnalysisSourceResolver::canonicalSourceId(result.source.sourceId),
-                                        result.region.key()));
+                          RecordedEpochs{sourceId, result.region.key(),
+                                         currentEpochs(sourceId, result.region.key())});
+}
+
+void LiveAnalysisBindings::forgetResult(const QUuid& resultId)
+{
+    if (m_resultEpochs.remove(resultId) > 0)
+    {
+        pruneEpochs();
+    }
+}
+
+void LiveAnalysisBindings::pruneEpochs()
+{
+    QSet<QString> usedSources;
+    QSet<AnalysisRegionKey> usedRegions;
+    for (const LiveAnalysisBinding& binding : std::as_const(m_bindings))
+    {
+        usedSources.insert(binding.sourceId);
+        usedRegions.insert(binding.request.region.key());
+    }
+    for (const RecordedEpochs& recorded : std::as_const(m_resultEpochs))
+    {
+        usedSources.insert(recorded.sourceId);
+        usedRegions.insert(recorded.regionKey);
+    }
+    for (auto it = m_sourceEpochs.begin(); it != m_sourceEpochs.end();)
+    {
+        if (usedSources.contains(it.key())) ++it;
+        else it = m_sourceEpochs.erase(it);
+    }
+    for (auto it = m_regionEpochs.begin(); it != m_regionEpochs.end();)
+    {
+        if (usedRegions.contains(it.key())) ++it;
+        else it = m_regionEpochs.erase(it);
+    }
 }
 
 void LiveAnalysisBindings::bindPlot(PlotViewWidget& plot, const AnalysisResult& result)
@@ -114,6 +149,7 @@ void LiveAnalysisBindings::bindPlot(PlotViewWidget& plot, const AnalysisResult& 
                                        && (candidate.plot.isNull() || candidate.plot.data() == closed);
                                }),
                 m_bindings.end());
+            pruneEpochs();
         });
     }
     binding->request = result.request;
@@ -153,6 +189,7 @@ void LiveAnalysisBindings::bindStatistics(const int firstRow, const AnalysisResu
         m_bindings.push_back(std::move(binding));
     }
     m_panel.setStatisticsLiveControlsVisible(true);
+    pruneEpochs();
     refreshAvailability();
 }
 
@@ -165,6 +202,7 @@ void LiveAnalysisBindings::reindexStatistics(const QHash<QUuid, int>& rows)
         if (row == rows.cend()) it = m_bindings.erase(it);
         else { it->statisticsRow = row.value(); ++it; }
     }
+    pruneEpochs();
     refreshAvailability();
 }
 
@@ -241,6 +279,7 @@ void LiveAnalysisBindings::invalidateSource(const QString& sourceId)
 {
     advance(m_sourceEpochs[AnalysisSourceResolver::canonicalSourceId(sourceId)]);
     refreshAvailability();
+    pruneEpochs();
 }
 
 void LiveAnalysisBindings::invalidateRegistration()
@@ -287,6 +326,7 @@ void LiveAnalysisBindings::removeRegion(const AnalysisRegionKey& regionKey)
         ++binding.requestGeneration;
         showState(binding, false, false);
     }
+    pruneEpochs();
 }
 
 void LiveAnalysisBindings::requestRefresh(const QString& sourceId)

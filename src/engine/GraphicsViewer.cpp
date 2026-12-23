@@ -973,7 +973,9 @@ void GraphicsViewer::setViewportOnly(const bool enabled)
 
     // Rebuild the normal backend layout so source-control visibility follows
     // the current display mode instead of a stale HMI-era widget state.
+    const QPointer<GraphicsViewer> self(this);
     refreshVisibleBackend();
+    if (!self) return;
     syncAttachedTabStrip();
 }
 
@@ -3687,16 +3689,28 @@ bool GraphicsViewer::retireClosedIndependentTab(const QString& tabId)
         if (!currentSlot->pages.empty())
         {
             activateSlotResource(*currentSlot, QString::fromStdString(currentSlot->pages.front().resourceId));
-            selectionChanged = m_activeView.hasActiveSource;
-        }
-        else if (activateFirstRemainingTab())
-        {
+            if (!self)
+            {
+                return true;
+            }
             selectionChanged = m_activeView.hasActiveSource;
         }
         else
         {
-            clearActiveViewProjection();
-            selectionCleared = true;
+            const bool selected = activateFirstRemainingTab();
+            if (!self)
+            {
+                return true;
+            }
+            if (selected)
+            {
+                selectionChanged = m_activeView.hasActiveSource;
+            }
+            else
+            {
+                clearActiveViewProjection();
+                selectionCleared = true;
+            }
         }
         if (!self)
         {
@@ -3957,7 +3971,12 @@ void GraphicsViewer::cancelDerivedBuildForTab(const QString& tabId)
 
 bool GraphicsViewer::activateFirstRemainingTab()
 {
-    for (SourceSlot& slot : m_sourceState.sourceSlots)
+    const QPointer<GraphicsViewer> self(this);
+    GraphicsSourceBinding binding;
+    QString resourceId;
+    GraphicsDisplayMode savedMode = GraphicsDisplayMode::Image2D;
+    std::optional<GraphicsDisplayMode> savedPreference;
+    for (const SourceSlot& slot : m_sourceState.sourceSlots)
     {
         if (!slot.active)
         {
@@ -3965,23 +3984,41 @@ bool GraphicsViewer::activateFirstRemainingTab()
         }
         if (!slot.pages.empty() && slot.root != nullptr)
         {
-            const GraphicsDisplayMode savedMode = slot.pages.front().displayMode;
-            const std::optional<GraphicsDisplayMode> savedPreference = slot.pages.front().tabModePreference;
-            const QString resourceId = QString::fromStdString(slot.pages.front().resourceId);
-            activateSlotResource(slot, resourceId);
-            // A scalar-surface retarget can leave the departing tab's preference in
-            // the host mirrors; restore the incoming tab's own preference/mode.
-            m_displayModePreference = savedPreference;
-            if (m_displayMode != savedMode)
-            {
-                (void)setDisplayModeInternal(savedMode, false);
-            }
-            reconcileDisplayState(false);
-            return true;
+            binding = slot.binding;
+            resourceId = QString::fromStdString(slot.pages.front().resourceId);
+            savedMode = slot.pages.front().displayMode;
+            savedPreference = slot.pages.front().tabModePreference;
+            break;
         }
     }
-    clearActiveViewProjection();
-    return false;
+    if (!binding.valid())
+    {
+        clearActiveViewProjection();
+        return false;
+    }
+    SourceSlot* slot = slotFor(binding);
+    if (slot == nullptr)
+    {
+        return false;
+    }
+    activateSlotResource(*slot, resourceId);
+    if (!self)
+    {
+        return false;
+    }
+    // A scalar-surface retarget can leave the departing tab's preference in
+    // the host mirrors; restore the incoming tab's own preference/mode.
+    m_displayModePreference = savedPreference;
+    if (m_displayMode != savedMode)
+    {
+        (void)setDisplayModeInternal(savedMode, false);
+        if (!self)
+        {
+            return false;
+        }
+    }
+    reconcileDisplayState(false);
+    return self != nullptr;
 }
 
 void GraphicsViewer::handleAuthoritativeTeardown()
@@ -4179,6 +4216,11 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
     {
         return;
     }
+    slot = slotFor(binding);
+    if (slot == nullptr)
+    {
+        return;
+    }
     for (const PageEntry& entry : std::as_const(slot->pages))
     {
         (void)advanceMeasurementGeneration(entry.pageId);
@@ -4187,6 +4229,11 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
         {
             return;
         }
+    }
+    slot = self ? slotFor(binding) : nullptr;
+    if (slot == nullptr)
+    {
+        return;
     }
     // Refresh the active projection alias zero-copy so a visible Detached GV renders the
     // new committed root regardless of the Originating GV's visibility.
@@ -5815,6 +5862,12 @@ bool GraphicsViewer::removeAnalysisResultFromAuthoritativeStore(const QUuid& res
         }
     }
     (void)closeAnalysisResultViews(resultId);
+    m_liveAnalysisBindings.forgetResult(resultId);
+    if (GraphicsViewer* const owner = m_authoritativeOwner.data();
+        owner != nullptr && owner != this)
+    {
+        owner->m_liveAnalysisBindings.forgetResult(resultId);
+    }
     return store.remove(resultId);
 }
 
@@ -5847,6 +5900,9 @@ void GraphicsViewer::withdrawSourcePage(const QString& pageId)
     // Phase A: drop the page key before any callback-running settlement, so a
     // reentrant completion never observes the withdrawn page as still keyed.
     m_sourceState.pageKeys.remove(pageId);
+    m_sourceState.measurementGenerations.remove(AnalysisSourceResolver::canonicalSourceId(pageId));
+    m_viewRateSamples.remove(pageId);
+    m_viewRateStartedMs.remove(pageId);
     const QPointer<GraphicsViewer> self(this);
     settleLiveBarrierTargetsForTab(pageId);
     if (!self)
@@ -6484,6 +6540,16 @@ std::optional<GraphicsFrameOutcome> GraphicsViewer::commitFenceOutcome(const Sch
     return std::nullopt;
 }
 
+bool GraphicsViewer::itemWasOvertaken(const SchedulerItem& item) const noexcept
+{
+    if (item.request.isDocument())
+    {
+        return m_lastCommittedAdmissionSequence > item.admissionSequence;
+    }
+    const SourceSlot* const slot = slotFor(item.request.source);
+    return slot != nullptr && slot->committedAdmissionSequence > item.admissionSequence;
+}
+
 void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, const bool direct)
 {
     const std::uint32_t slot = item.request.source.slot;
@@ -6493,6 +6559,14 @@ void GraphicsViewer::claimItem(SchedulerItem&& item, const bool allowAsync, cons
         logPresentationDrop(item, "cancelled", "detached-presentation-host");
         m_presentationScheduler->releaseInFlight(item.admissionSequence);
         deliverOutcome(item, GraphicsFrameOutcome::Cancelled);
+        return;
+    }
+    if (itemWasOvertaken(item))
+    {
+        m_presentationScheduler->recordSuperseded(slot);
+        logPresentationDrop(item, "coalesced", "superseded-before-application");
+        m_presentationScheduler->releaseInFlight(item.admissionSequence);
+        deliverOutcome(item, GraphicsFrameOutcome::Superseded);
         return;
     }
     if (const auto fence = commitFenceOutcome(item))
@@ -6556,6 +6630,23 @@ GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
     if (!self) return receipt;
     if (receipt.applied)
     {
+        m_lastCommittedAdmissionSequence = std::max(m_lastCommittedAdmissionSequence,
+                                                    item.admissionSequence);
+        if (isDocument)
+        {
+            for (SourceSlot& slot : m_sourceState.sourceSlots)
+            {
+                slot.committedAdmissionSequence = std::max(slot.committedAdmissionSequence,
+                                                           item.admissionSequence);
+            }
+        }
+        else if (SourceSlot* slot = slotFor(receipt.committed.has_value()
+                                                ? receipt.committed->source
+                                                : item.request.source))
+        {
+            slot->committedAdmissionSequence = std::max(slot->committedAdmissionSequence,
+                                                        item.admissionSequence);
+        }
         const SourceSlot* slot = slotFor(receipt.committed.has_value() ? receipt.committed->source
                                                                        : item.request.source);
         if (slot != nullptr) receipt.root = slot->root;
@@ -8124,6 +8215,7 @@ void GraphicsViewer::clearData()
         return;
     }
     m_viewRateSamples.clear();
+    m_viewRateStartedMs.clear();
     m_cachedFpsText.clear();
     m_lastFpsRefreshMs = -1;
     refreshVisibleBackend();
@@ -8286,7 +8378,9 @@ GraphicsViewState GraphicsViewer::viewState() const
     Q_ASSERT(QThread::currentThread() == thread());
     // An explicit query reports the latest committed page and camera, also while presentation is
     // deferred. Materializing is a view-state change, not a logical one, so the query stays const.
+    const QPointer<const GraphicsViewer> self(this);
     const_cast<GraphicsViewer*>(this)->materializeHiddenPresentation();
+    if (!self) return {};
     GraphicsViewState state;
     state.mode = m_displayMode;
     state.preferredMode = m_displayModePreference;
@@ -8330,7 +8424,9 @@ GraphicsViewState GraphicsViewer::viewState() const
 ImageViewWidget* GraphicsViewer::roiPageWidget(const QString& pageId) const
 {
     if (QThread::currentThread() != thread()) return nullptr;
+    const QPointer<const GraphicsViewer> self(this);
     const auto state = viewState();
+    if (!self) return nullptr;
     if (!state.viewport2D || QString::fromStdString(state.active2DSourceId) != pageId) return nullptr;
     // `widget()` materializes the deferred active page, exactly as the ROI reads did before.
     return m_imageBackend->widget();
@@ -8460,24 +8556,31 @@ void GraphicsViewer::materializeHiddenPresentation()
     // build the deferred 3D payload once, materialize the active 2D page and apply a pending reset.
     // Hidden commits alone still never render.
     if (isVisible() || m_flushingDisplayUpdate || m_displayUpdateDepth != 0) return;
+    const QPointer<GraphicsViewer> self(this);
     if (isThreeDimensionalMode() && std::exchange(m_hiddenRenderPending, false))
     {
         m_materializingHiddenRender = true;
-        const auto restore = qScopeGuard([this] { m_materializingHiddenRender = false; });
+        const auto restore = qScopeGuard([self]
+        {
+            if (self) self->m_materializingHiddenRender = false;
+        });
         requestDisplayRefresh(false, false);
+        if (!self) return;
     }
     m_imageBackend->materializeActivePage();
+    if (!self) return;
     if (std::exchange(m_resetViewPending, false)) resetView();
 }
 
 void GraphicsViewer::resetView()
 {
+    const QPointer<GraphicsViewer> self(this);
     bumpActiveTabGeneration();
     materializeHiddenPresentation();
+    if (!self) return;
     logGraphicsDiagnostic("view_reset", {{"displayMode", static_cast<int>(m_displayMode)}});
     if (isThreeDimensionalMode())
     {
-        const QPointer<GraphicsViewer> self(this);
         m_view3DBackend->resetView();
         if (!self) return;
         // The geometry still being built was not on screen for this reset.
@@ -10298,7 +10401,9 @@ AnalysisResult GraphicsViewer::calculateSnapshotAnalysis(AnalysisRequest request
     const auto reason = AnalysisCalculator::unsupportedReason(request);
     if (!reason.isEmpty()) return AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::InvalidRequest, reason);
     if (!source.isValid()) return AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::EmptySource, QStringLiteral("Captured analysis source is invalid."));
-    if (!request.region.sourceId.isEmpty() && request.region.sourceId != source.sourceId)
+    if (!request.region.sourceId.isEmpty()
+        && AnalysisSourceResolver::canonicalSourceId(request.region.sourceId)
+            != AnalysisSourceResolver::canonicalSourceId(source.sourceId))
         return AnalysisResultFactory::error(request, snapshot, AnalysisErrorCode::UnsupportedSource, QStringLiteral("The request does not identify the captured source."));
     request.region.sourceId = source.sourceId;
     try
