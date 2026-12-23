@@ -32,10 +32,13 @@ The optional VTK file I/O add-on is selected at build time with
 `GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`. It extends Open with STL, PLY, OBJ
 and VTP geometry plus VTI/VTS organized range, and enables explicit PNG depth
 import. It extends Save with the existing PLY, VTP, VTI and VTS choices when
-the active resource supports them. PLY writing uses a native ASCII serializer,
-but it is offered with the VTK PLY reader so the two are available together.
-Neither enabling the add-on nor removing it selects a renderer or hides the
-standard Open/Save operations. Formats absent from the build are not listed
+the active resource supports them. PLY reading and writing are native: the
+reader accepts ASCII and binary little/big-endian bodies, float and integer
+coordinates, color, normals, scalar properties, polygon faces and an optional
+`comment PlaygroundCoordinateUnit` hint, checking every count and index against
+the remaining bytes before allocating. Neither enabling
+the add-on nor removing it selects a renderer or hides the standard Open/Save
+operations. Formats absent from the build are not listed
 by the relevant chooser and a manually entered unavailable format is not written.
 
 Image and scene writers return `GraphicsFileSaveResult`, including the actual
@@ -54,7 +57,7 @@ supplied clouds and meshes hold Float32 coordinates and are written as `float`
 with nine significant digits, which reproduces the exact value. The VTI origin
 and spacing are Float64, and the organized-range `Z` point array exported in
 VTI and VTS is Float64 as well. A mesh saved as points keeps its coordinate unit. PLY
-has no unit field, so its coordinates are plain numbers.
+records a known unit in a comment and loads files without it as `Unspecified`.
 
 Import does not keep that precision for every format: PLY and VTP geometry
 loads into the Float32 coordinates of `PointCloudData` and `SurfaceMeshData`.
@@ -76,8 +79,15 @@ PGM/PNM parsing and PNG decoding reserve `zValues`, `validMask` and optional
 `rangeRaw` directly in the caller's `GraphicsFrameContext` before decoding
 sample payloads. Each decoder retains its row order, format checks and
 calibration error boundary; ASCII PGM parses tokens directly into the reserved
-buffers without an extra 16-bit array, binary PGM reads one scanline at a time,
-and PNG reserves before `vtkPNGReader::Update()`.
+buffers without an extra 16-bit array, and binary PGM reads one scanline at a
+time. Depth PNG checks its chunk structure, CRCs and size proof before Qt
+decodes into reserved buffers, preserving row order and `sBIT` reporting; bytes
+after `IEND` are ignored. VTI,
+VTS and VTP run a shared XML pre-validator before VTK: counts are non-negative
+and bounded, extents and tuple products match stored data, offsets and
+raw/base64/compressed block framing are complete, and malformed metadata is
+refused with a specific message. PolyData topology is checked before
+triangulation, and reader exceptions become decode failures.
 
 Image, scene and native-container/interchange readers construct failed results
 through `GraphicsFrameFileLoadResult::failure` and `frameFailure`. Admission
@@ -125,7 +135,12 @@ must be present; ASCII PGM needs at least two bytes per sample; a compressed str
 may declare at most its codec's maximum expansion of the stored bytes (Deflate/PNG
 1032, LZW 3641, PackBits 64). Only codecs with such a proven bound are accepted:
 TIFF supports no compression, LZW, Deflate and PackBits, and rejects others (CCITT,
-JPEG, ZSTD, LZMA and so on) as unsupported. Depth PNG accepts 8- and 16-bit
+JPEG, ZSTD, LZMA and so on) as unsupported. Uncompressed BMP payloads must fit
+the file, and a stated payload size may exceed the pixels by at most three
+bytes; RLE BMP stays within the format bound. JPEG pixels
+cannot exceed 512 times the file size. Low-bit TIFF pages decode their strips or
+tiles into scratch storage before the RGBA destination is reserved. Depth PNG
+accepts 8- and 16-bit
 grayscale only; 12-bit data is read from its 16-bit container with stored values
 unchanged, and 1/2/4-bit gray is rejected. Depth import reports `rangeBits` as the
 significant sample precision: PNG uses a valid grayscale `sBIT` when present and
@@ -133,8 +148,7 @@ otherwise the container width, while PGM uses the bits required by `maxval`
 (for example 12 for 4095). Stored sample codes and any source left alignment are
 preserved rather than unshifted. TIFF strips/tiles must lie inside the
 file and the stored bytes of all pages cannot exceed it, which bounds page count by
-file size. PNG depth reads its header with `UpdateInformation()` and is checked
-before VTK decodes.
+file size.
 
 The proof bounds the stream, so the decoder's allocation is at most the stored bytes
 times the codec expansion times the output bytes per stream byte. Highly
@@ -152,7 +166,7 @@ apply and is not changed. An exception that leaves a decoder also reports
 
 `GraphicsSceneFileIO` owns the `.gfd` round-trip container. Header parsing is separate from the aligned frame-record codec, which operates at the current absolute device offset. The whole-scene container is all little-endian: the magic `GFRM` followed by a zero byte (5 bytes), three `uint16` GraphicsEngine version components (major, minor, patch) identifying the version that wrote the file, a nonzero `uint32` source count, then per source a source ID blob and a display-name blob (each a `uint64` length plus bytes, empty for the implicit source), a `uint32` descriptor index, a `uint64` record length and the aligned frame record. The frame-level `writeGraphicsFrame` is the one-source scene with an empty ID, so its stream begins with the magic, the running version triplet and the source count `01 00 00 00`, followed by 16 zero bytes of empty blobs, a zero index and the record length; the container header through that first record length is 43 bytes. A file whose stored version is above the running GraphicsEngine version is refused before payload allocation as needing a newer GraphicsEngine. Any future change to this encoding must ship with a GraphicsEngine version increase and must keep reading every layout written since 1.0.0, selected by the stored GraphicsEngine version. Each record stores all resource arrays, descriptors, registration/group and source-grid relationships, metadata with its attributes, [capture information](../architecture/frame.md#capture-information), and resource-local 3D initial views as native payloads. Every sample array is written in little-endian host order at `alignof(T)` alignment with explicit writer padding, and every image payload starts at `GraphicsSceneFileIO::kPayloadAlignment` (8 bytes, a fixed format constant identical on every platform) from the stream start so an in-place slot stream anchored on its stored pixels stays aligned. Owned file/device reads reserve destination spans in the caller's `GraphicsFrameContext` and read image and sample payloads directly into them without staging buffers. On `Local` contexts, a read with an `owner` or `StorageResolver` borrows aligned arrays as `GraphicsSpan`s from the encoded `QBuffer` instead of allocating (a misaligned sample array fails the read, and Managed contexts reject span-only `owner` borrows per the admission contract). `GraphicsImage` is written by row layout and descriptor rather than PNG/`QImage`. Display mode and active resource are viewer state and are not stored. Range-derived point clouds and surfaces are not baked into the file. Leaf export uses only the active resource cohort; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve the selected organized RangeFrame for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Range-only PLY exports use points in 2D/default modes, while VTP prefers a mesh when one can be formed. Both PLY and VTP attempt triangulation in Surface3D and fall back to valid points for sparse ranges without triangles. PointCloud3D selects points even when a surface is available. Exports without valid geometry fail rather than producing empty files.
 
-The container has no fixed limit on array bytes, points, vertices, triangles, grid samples, scalar fields, strings, resources or sources; a frame that fits in memory can be saved and loaded again. Array and string sizes are stored as `uint64`, list counts as `uint32`. Stored counts are untrusted: the reader proves that the unread bytes can hold an array or string before allocating it, and lists grow only as their items are read, so a damaged count fails without a large allocation. Counts must also agree within a resource on both sides: a RangeFrame's per-sample channels hold at most one element per grid sample and its `rgb` three, a point cloud's or surface's `rgb` holds at most three elements per point or vertex, and `scalars` and each scalar field at most one. Raw transfers are split into parts of at most 1 GiB because `QDataStream` takes an `int` length before Qt 6.7; the split does not change the file. Each point-cloud and surface record stores its coordinate unit as one byte before its arrays, and every `GraphicsLengthUnit` value including `Unspecified` round-trips; out-of-range unit bytes are refused. The writer refuses an out-of-range Range length unit or XY mode, measurement-field domain or sample kind, or image bit alignment instead of saving a file the reader rejects.
+The container has no fixed limit on array bytes, points, vertices, triangles, grid samples, scalar fields, strings, resources or sources; a frame that fits in memory can be saved and loaded again. Array and string sizes are stored as `uint64`, list counts as `uint32`. Stored counts are untrusted: the reader proves that the unread bytes can hold an array or string before allocating it, and lists grow only as their items are read, so a damaged count fails without a large allocation. Counts must also agree within a resource on both sides: a RangeFrame's per-sample channels hold at most one element per grid sample and its `rgb` three, a point cloud's or surface's `rgb` holds at most three elements per point or vertex, and `scalars` and each scalar field at most one. Raw transfers are split into parts of at most 1 GiB because `QDataStream` takes an `int` length before Qt 6.7; the split does not change the file. Each point-cloud and surface record stores its coordinate unit as one byte before its arrays, and every `GraphicsLengthUnit` value including `Unspecified` round-trips; out-of-range unit bytes are refused. The reader refuses bytes left after the declared sources in a file and range calibration with non-finite offsets or scales, or zero or subnormal active X/Y scales; VTI/VTS fields and CSV spacing use the same rule. Header image dimensions that contradict a format-stated payload size are refused, while PGM bytes and self-consistent changes remain loadable. The writer refuses an out-of-range Range length unit or XY mode, measurement-field domain or sample kind, or image bit alignment instead of saving a file the reader rejects.
 
 Geometry file import uses `GeometryRangeBuilder::restoreGrid` after decoding, checking grid geometry first and reserving `zValues` directly in the caller's `GraphicsFrameBuilder` before writing samples so capacity, allocation, and disconnect errors propagate without building or admitting a temporary `Local` vector. A complete uniform XY grid with one finite height per node restores a `RangeFrame` directly from the original Z samples. A triangle mesh must also tile every grid cell with a pair of triangles. The Range and original Surface or Point Cloud share a group, so both views remain available. XYZ input accepts three space-delimited coordinates per nonempty line and skips lines beginning with `#`. A VTP coordinate unit is retained when declared. Original geometry is the only resource for arbitrary geometry imports. The separate `GeometryRangeBuilder::project` command accepts a `GraphicsFrameBuilder&`, projection plane, viewing side and positive spacing in source units, reserving `zValues` and `validMask` directly in the destination builder; `GeometryRangeBuilder::projectIntoFrame` takes the destination `GraphicsFrameContext&`. It uses the closest intersection for a mesh and the nearest depth among points assigned to a grid cell for a point cloud. Empty cells have an explicit invalid mask. Requested grids above two million samples are refused.
 
@@ -227,7 +241,7 @@ native TIFF action above is numeric. 3D image export is unavailable; Save does n
 
 Save captures an immutable `GraphicsSaveSnapshot` before the dialog: the whole scene (`scene`, every populated source root in descriptor order, shared and never deep-copied), the active range, point-cloud and surface aliases and views, and, only in a 2D display mode, the 2D backend's source image (a native image, a `QImage` or a shared RangeFrame) with the current display mappings. In Surface3D and PointCloud3D, and for a scene with only 3D data, no image is captured and no image format is offered; Save never captures the rendered viewport. `materializeFrame` returns the shared frame directly when no override is present, and both `materializeFrame` and `materializeSelection` retain existing sample allocations by reference without copying sample bytes even across viewer and backend teardown. `prepare` computes the format offer, default extension and filters from the scene, the source format and the writer capabilities without rendering. `execute` resolves the destination and only then materializes active overrides for the chosen format and renders 2D image pixels. A `.gfd` save writes the captured scene directly, so it does not pay the rendered conversion; selected geometry and a changed active payload are copied only when that format is actually chosen. The selection and roots are pinned at the click: a selection or content change while the dialog is open does not change the saved data.
 
-`graphicsSaveScratchTotals()` counts the justified Local scratch in `GraphicsSaveSnapshot` materialize, the range-derived point cloud and surface in `GraphicsSceneFileIO`, and the geometry preview grid. It counts new allocations only, so a frame that already owns its samples contributes zero copies. On the 2×2 uniform-range fixture the complete `.gfd` path records 0 calls (file 487 bytes); a view override calls `materializeFrame` once and still copies 0 bytes (file 547 bytes). PLY derives one 48-byte point cloud (file 263 bytes). VTP derives a surface of 3 allocations and 88 bytes (file 3009 bytes). VTI and VTS materialize the selection with 0 sample copies (files 3740 and 3970 bytes). A 2×2 PNG uses none of this scratch (file 100 bytes). A unit-spacing preview of four points copies 2 allocations and 20 bytes. A retained managed root still saves after the engine is destroyed. Export draws on no producer budget: materializing a view override or deriving export geometry uses Local scratch. Loading a saved file through a producer whose budget is too small returns `Capacity` and publishes no frame, and a save that fails leaves an existing destination unchanged.
+`graphicsSaveScratchTotals()` counts the justified Local scratch in `GraphicsSaveSnapshot` materialize, the range-derived point cloud and surface in `GraphicsSceneFileIO`, and the geometry preview grid. It counts new allocations only, so a frame that already owns its samples contributes zero copies. On the 2×2 uniform-range fixture the complete `.gfd` path records 0 calls (file 487 bytes); a view override calls `materializeFrame` once and still copies 0 bytes (file 547 bytes). PLY derives one 48-byte point cloud (file 299 bytes). VTP derives a surface of 3 allocations and 88 bytes (file 3009 bytes). VTI and VTS materialize the selection with 0 sample copies (files 3740 and 3970 bytes). A 2×2 PNG uses none of this scratch (file 100 bytes). A unit-spacing preview of four points copies 2 allocations and 20 bytes. A retained managed root still saves after the engine is destroyed. Export draws on no producer budget: materializing a view override or deriving export geometry uses Local scratch. Loading a saved file through a producer whose budget is too small returns `Capacity` and publishes no frame, and a save that fails leaves an existing destination unchanged.
 
 `GraphicsSaveCoordinator` gives the save request one worker and one completion
 point. The GUI half records snapshot, prepare and dialog stages; the worker half

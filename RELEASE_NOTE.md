@@ -22,6 +22,8 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 - When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing. A backing that the disconnected process may still write to is neither reused nor freed until that process is known to have exited.
 - A producer class that is lowered more than once now returns all of its excess memory, also when a credit was published between the changes. A grant refused while a class was being deactivated no longer keeps its backing pinned.
 - A synchronous IPC receive now refuses a payload above 16 MiB, as the sender and the duplex receiver already did.
+- Damaged and malformed files are refused with a message instead of crashing the application or using very much memory.
+- PLY now also loads binary big-endian files, double-precision coordinates, normals and scalar fields, and keeps the coordinate unit that GraphicsEngine writes.
 - Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
 - Saving a mesh as points in a VTP file keeps its coordinate unit. Previously a mesh in micrometres or nanometres was written as millimetres.
 - Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.

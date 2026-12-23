@@ -120,6 +120,51 @@ bool tiffStoredDataCoversPage(TIFF* tiff, const std::uint64_t fileBytes,
     return true;
 }
 
+bool tiffLowBitDecodeCheck(TIFF* tiff, QString& error)
+{
+    uint32_t width = 0, height = 0;
+    uint16_t samples = 1, planar = PLANARCONFIG_CONTIG;
+    TIFFGetField(tiff, TIFFTAG_IMAGEWIDTH, &width);
+    TIFFGetField(tiff, TIFFTAG_IMAGELENGTH, &height);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_SAMPLESPERPIXEL, &samples);
+    TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planar);
+    const uint16_t planes = planar == PLANARCONFIG_SEPARATE ? samples : 1U;
+    if (TIFFIsTiled(tiff)) {
+        uint32_t tw = 0, th = 0;
+        TIFFGetField(tiff, TIFFTAG_TILEWIDTH, &tw);
+        TIFFGetField(tiff, TIFFTAG_TILELENGTH, &th);
+        const tmsize_t tileBytes = TIFFTileSize(tiff);
+        if (!tw || !th || tileBytes <= 0 || static_cast<std::size_t>(tileBytes) > (std::numeric_limits<std::size_t>::max)()) {
+            error = QStringLiteral("Invalid TIFF tile layout.");
+            return false;
+        }
+        std::vector<unsigned char> tile(static_cast<std::size_t>(tileBytes));
+        for (uint16_t p = 0; p < planes; ++p)
+            for (uint32_t y = 0; y < height; y += th)
+                for (uint32_t x = 0; x < width; x += tw) {
+                    if (TIFFReadEncodedTile(tiff, TIFFComputeTile(tiff, x, y, 0, p), tile.data(), tileBytes) < 0) {
+                        error = QStringLiteral("Could not decode TIFF color layout.");
+                        return false;
+                    }
+                }
+    } else {
+        const tmsize_t scanBytes = TIFFScanlineSize(tiff);
+        if (scanBytes <= 0) {
+            error = QStringLiteral("Invalid TIFF scanline layout.");
+            return false;
+        }
+        std::vector<unsigned char> line(static_cast<std::size_t>(scanBytes));
+        for (uint16_t p = 0; p < planes; ++p)
+            for (uint32_t y = 0; y < height; ++y) {
+                if (TIFFReadScanline(tiff, line.data(), y, p) < 0) {
+                    error = QStringLiteral("Could not decode TIFF color layout.");
+                    return false;
+                }
+            }
+    }
+    return true;
+}
+
 GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameBuilder& builder, const std::uint64_t fileBytes,
                            std::uint64_t& storedTotal, QString& error, GraphicsFrameError& frameError)
 {
@@ -153,6 +198,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameBuilder& builder, const std:
         && static_cast<std::uint64_t>(width)*height
             <=(std::numeric_limits<std::size_t>::max)()/sizeof(uint32_t)) {
         if(!tiffStoredDataCoversPage(tiff,fileBytes,storedTotal,error)) return {};
+        if(!tiffLowBitDecodeCheck(tiff,error)) return {};
         const auto pixels=static_cast<std::size_t>(width)*height;
         // Reserve destination storage first so capacity/disconnect fails before decoding,
         // and libtiff decodes into it before in-place ABGR->RGBA reordering (zero payload copy).
@@ -320,6 +366,200 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& 
 }
 #endif
 
+std::uint32_t little32(const unsigned char* data) noexcept
+{
+    return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1]) << 8U)
+        | (static_cast<std::uint32_t>(data[2]) << 16U) | (static_cast<std::uint32_t>(data[3]) << 24U);
+}
+
+std::uint16_t big16(const unsigned char* data) noexcept
+{
+    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(data[0]) << 8U) | data[1]);
+}
+
+std::uint16_t little16(const unsigned char* data) noexcept
+{
+    return static_cast<std::uint16_t>(data[0] | (static_cast<std::uint16_t>(data[1]) << 8U));
+}
+
+bool validateBmpFile(const QString& path, QString& diagnostic)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) { diagnostic = QStringLiteral("Could not open the BMP file."); return false; }
+    const qint64 fileSize = file.size();
+    if (fileSize < 26) { diagnostic = QStringLiteral("The BMP header is incomplete."); return false; }
+    unsigned char header[54]{};
+    unsigned char prefix[18]{};
+    if (file.read(reinterpret_cast<char*>(prefix), 18) != 18) {
+        diagnostic = QStringLiteral("The BMP header is incomplete."); return false;
+    }
+    const std::uint32_t pixelOffset = little32(prefix + 10);
+    const std::uint32_t dibSize = little32(prefix + 14);
+    if (dibSize < 12U || static_cast<qint64>(14U) + dibSize > fileSize) {
+        diagnostic = QStringLiteral("The BMP DIB header is invalid."); return false;
+    }
+    const int headerBytes = dibSize == 12U ? 26 : 54;
+    if (fileSize < headerBytes || !file.seek(0)
+        || file.read(reinterpret_cast<char*>(header), headerBytes) != headerBytes) {
+        diagnostic = QStringLiteral("The BMP header is incomplete."); return false;
+    }
+    std::int64_t width = 0, heightSigned = 0;
+    std::uint16_t planes = 1, bpp = 0;
+    std::uint32_t compression = 0;
+    std::uint32_t imageSize = 0;
+    if (dibSize == 12U) {
+        width = little16(header + 18);
+        heightSigned = little16(header + 20);
+        planes = little16(header + 22);
+        bpp = little16(header + 24);
+    } else {
+        width = static_cast<std::int32_t>(little32(header + 18));
+        heightSigned = static_cast<std::int32_t>(little32(header + 22));
+        planes = little16(header + 26);
+        bpp = little16(header + 28);
+        compression = little32(header + 30);
+        imageSize = little32(header + 34);
+    }
+    if (width <= 0 || heightSigned == 0 || heightSigned == (std::numeric_limits<std::int32_t>::min)()
+        || width > (std::numeric_limits<int>::max)() || planes != 1) {
+        diagnostic = QStringLiteral("The BMP dimensions or plane count are invalid."); return false;
+    }
+    if (bpp != 1 && bpp != 2 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) {
+        diagnostic = QStringLiteral("The BMP bit depth is unsupported."); return false;
+    }
+    const std::int64_t height = heightSigned < 0 ? -heightSigned : heightSigned;
+    if (height > (std::numeric_limits<std::int32_t>::max)()) {
+        diagnostic = QStringLiteral("The BMP dimensions are unsupported."); return false;
+    }
+    if (pixelOffset < 14U + dibSize || static_cast<qint64>(pixelOffset) > fileSize) {
+        diagnostic = QStringLiteral("The BMP pixel data offset is outside the file."); return false;
+    }
+    if (compression != 0 && compression != 1 && compression != 2 && compression != 3 && compression != 6) {
+        diagnostic = QStringLiteral("The BMP compression is unsupported."); return false;
+    }
+    if ((compression == 1 && bpp != 8) || (compression == 2 && bpp != 4)
+        || ((compression == 3 || compression == 6) && bpp != 16 && bpp != 32)) {
+        diagnostic = QStringLiteral("The BMP compression does not match its bit depth."); return false;
+    }
+    const std::uint64_t rowBits = static_cast<std::uint64_t>(width) * bpp;
+    if (rowBits > (std::numeric_limits<std::uint64_t>::max)() - 31U) {
+        diagnostic = QStringLiteral("The BMP row size overflows."); return false;
+    }
+    const std::uint64_t rowBytes = ((rowBits + 31U) / 32U) * 4U;
+    if (rowBytes != 0 && static_cast<std::uint64_t>(height) > (std::numeric_limits<std::uint64_t>::max)() / rowBytes) {
+        diagnostic = QStringLiteral("The BMP pixel size overflows."); return false;
+    }
+    const std::uint64_t decodedBytes = rowBytes * static_cast<std::uint64_t>(height);
+    const std::uint64_t available = static_cast<std::uint64_t>(fileSize - pixelOffset);
+    const std::uint64_t fileLimit = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)()) / 4U;
+    if (static_cast<std::uint64_t>(width) > fileLimit / static_cast<std::uint64_t>(height)) {
+        diagnostic = QStringLiteral("The BMP dimensions exceed addressable memory."); return false;
+    }
+    if (compression == 1 || compression == 2) {
+        if (imageSize != 0 && imageSize > available) {
+            diagnostic = QStringLiteral("The BMP compressed payload is truncated."); return false;
+        }
+        const std::uint64_t compressed = imageSize != 0 ? imageSize : available;
+        if (compressed == 0 || decodedBytes > compressed * 128U) {
+            diagnostic = QStringLiteral("The BMP RLE payload is too small for the declared image."); return false;
+        }
+        return true;
+    }
+    if (decodedBytes > available) {
+        diagnostic = QStringLiteral("The BMP pixel payload is truncated."); return false;
+    }
+    if (imageSize != 0U
+        && (imageSize < decodedBytes || imageSize > decodedBytes + 3U)) {
+        diagnostic = QStringLiteral("The BMP image dimensions contradict its stored pixel payload."); return false;
+    }
+    return true;
+}
+
+bool validateJpegFile(const QString& path, QString& diagnostic)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) { diagnostic = QStringLiteral("Could not open the JPEG file."); return false; }
+    const std::uint64_t fileSize = static_cast<std::uint64_t>((std::max<qint64>)(0, file.size()));
+    auto readByte = [&](unsigned char& value) -> bool {
+        return file.read(reinterpret_cast<char*>(&value), 1) == 1;
+    };
+    unsigned char first = 0, second = 0;
+    if (!readByte(first) || !readByte(second)) {
+        diagnostic = QStringLiteral("The JPEG header is incomplete."); return false;
+    }
+    bool sawFrame = false;
+    while (true) {
+        unsigned char marker = 0;
+        if (!readByte(marker)) break;
+        if (marker == 0xFF) {
+            while (marker == 0xFF && readByte(marker)) {}
+            if (marker == 0xFF) continue;
+        } else {
+            continue;
+        }
+        if (marker == 0xD9 || marker == 0x00) break;
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+        if (marker >= 0x80 && marker <= 0xBF) continue;
+        unsigned char lengthBytes[2]{};
+        if (file.read(reinterpret_cast<char*>(lengthBytes), 2) != 2) {
+            diagnostic = QStringLiteral("The JPEG segment length is truncated."); return false;
+        }
+        const std::uint16_t length = big16(lengthBytes);
+        if (length < 2) { diagnostic = QStringLiteral("The JPEG segment length is invalid."); return false; }
+        const qint64 payloadSize = static_cast<qint64>(length) - 2;
+        const qint64 remaining = file.size() - file.pos();
+        if (remaining < payloadSize) {
+            diagnostic = QStringLiteral("The JPEG segment extends past the file."); return false;
+        }
+        const bool isFrame = (marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7)
+            || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF);
+        if (isFrame) {
+            if (payloadSize < 6) { diagnostic = QStringLiteral("The JPEG frame header is invalid."); return false; }
+            unsigned char frame[6]{};
+            if (file.read(reinterpret_cast<char*>(frame), 6) != 6) {
+                diagnostic = QStringLiteral("The JPEG frame header is truncated."); return false;
+            }
+            const std::uint16_t height = big16(frame + 1);
+            const std::uint16_t width = big16(frame + 3);
+            if (width == 0 || height == 0) {
+                diagnostic = QStringLiteral("The JPEG dimensions are invalid."); return false;
+            }
+            const std::uint64_t pixels = static_cast<std::uint64_t>(width) * height;
+            const std::uint64_t minimumBytes = (pixels + 511U) / 512U;
+            if (minimumBytes > fileSize) {
+                diagnostic = QStringLiteral("The JPEG dimensions cannot fit within the stored scan data."); return false;
+            }
+            if (pixels > static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)()) / 4U) {
+                diagnostic = QStringLiteral("The JPEG dimensions exceed addressable memory."); return false;
+            }
+            sawFrame = true;
+            if (payloadSize > 6) file.seek(file.pos() + payloadSize - 6);
+        } else if (marker == 0xDA) {
+            break;
+        } else {
+            file.seek(file.pos() + payloadSize);
+        }
+        if (file.pos() > file.size()) break;
+    }
+    if (!sawFrame) {
+        diagnostic = QStringLiteral("The JPEG file has no valid frame header."); return false;
+    }
+    return true;
+}
+
+bool prevalidateImageFile(const QString& path, QString& diagnostic)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return true;
+    unsigned char magic[2]{};
+    const qint64 got = file.read(reinterpret_cast<char*>(magic), 2);
+    file.close();
+    if (got < 2) return true;
+    if (magic[0] == 'B' && magic[1] == 'M') return validateBmpFile(path, diagnostic);
+    if (magic[0] == 0xFF && magic[1] == 0xD8) return validateJpegFile(path, diagnostic);
+    return true;
+}
+
 struct DirectQtDecodeSpec
 {
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
@@ -477,10 +717,19 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
         } catch (const std::bad_alloc&) {
             return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                 QStringLiteral("Not enough memory to decode the TIFF file."));
+        } catch (const std::exception&) {
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                QStringLiteral("The TIFF decoder failed."));
         }
 #else
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,QStringLiteral("TIFF support is unavailable."));
 #endif
+    }
+    QString imageDiagnostic;
+    if (!prevalidateImageFile(filePath, imageDiagnostic))
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+            imageDiagnostic, GraphicsSceneFileKind::GraphicsFrameFile);
     }
     QImageReader reader(filePath); reader.setAutoTransform(true);
     GraphicsFrameBuilder builder(context);

@@ -2,6 +2,7 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
+#include "RangeCalibrationValidation.h"
 
 #include "engine/GraphicsFrameBuilder.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -493,6 +494,12 @@ GraphicsFrameFileLoadResult loadDepthRasterChecked(
                         QStringLiteral("Not enough memory to decode the depth raster."),
                         GraphicsSceneFileKind::DepthRaster);
     }
+    catch (const std::exception&)
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                        QStringLiteral("The depth raster decoder failed."),
+                        GraphicsSceneFileKind::DepthRaster);
+    }
 }
 } // namespace GraphicsSceneFileLoaderDetail
 
@@ -555,6 +562,12 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
                 QStringLiteral("The third-party range CSV could not be decoded."),
                 GraphicsSceneFileKind::ThirdPartyRangeCsv,
                 GraphicsSceneFileError::DecodeFailed);
+        }
+        if (!GraphicsRangeCalibration::isValid(range.value()))
+        {
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                            QStringLiteral("The third-party range CSV calibration is invalid."),
+                            GraphicsSceneFileKind::ThirdPartyRangeCsv);
         }
         GraphicsFrameFileLoadResult result;
         result.kind = GraphicsSceneFileKind::ThirdPartyRangeCsv;
