@@ -117,7 +117,7 @@ The validation workflow calls these platform lanes when required:
 | Workflow | Required coverage when affected |
 | --- | --- |
 | [GE v2 headless checks](../../.github/workflows/ge-v2-headless.yml) | Linux and Windows headless tests, installed/relocated SDKs including VTK-free MeshProjection, and native FramePlane and FrameBridge process tests |
-| [GE v2 Windows RHI checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows RHI-only tree: pinned Qt 6.12 on D3D11 WARP, full offscreen CTest, native-display probe, Workbench pixels, and relocated MeshProjection SDK |
+| [GE v2 Windows RHI checks](../../.github/workflows/ge-v2-qt-vtk-windows.yml) | Windows RHI-only tree: pinned Qt 6.12 on D3D11 WARP, full offscreen CTest, native-display probe, and Workbench pixels |
 
 The Viewer, its renderer and the Workbench are validated on Windows only. The hosted Linux coverage
 is the headless lane, so a green run says nothing about the Viewer on Linux. State this in a claim
@@ -169,8 +169,8 @@ cannot be dropped later. Removing or renaming a listed test changes trusted
 CI and needs [explicit owner approval](publication.md#merge). Every skipped
 probe row is a failure; Workbench is built
 in the same tree, its CTests are excluded from the offscreen registry, and its
-image/surface pixel probes run explicitly. The lane also checks the
-relocated VTK-free MeshProjection SDK independently of the renderer.
+image/surface pixel probes run explicitly. The Windows headless lane checks
+MeshProjection without Qt or VTK.
 
 For docs-only changes the official CI evidence is the exact-tree documentation/policy
 check. For source, test or build changes, retain the required hosted lanes and

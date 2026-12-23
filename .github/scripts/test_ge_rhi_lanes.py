@@ -500,7 +500,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("51224441861", text)
         self.assertIn("15m04s", text)
         self.assertIn("CMAKE_BUILD_PARALLEL_LEVEL: 4", text)
-        self.assertIn("--parallel 4", text)
         self.assertIn("--sccache-dir", text)
         self.assertIn("actions/cache/restore@", text)
         self.assertIn("continue-on-error: true", text)
@@ -510,7 +509,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("actions/cache/save@", text)
         for forbidden in ("check-qt-vtk.py", "-Stage probe", "glxinfo", "--map-probe-window"):
             self.assertNotIn(forbidden, text)
-        self.assertIn("MeshProjection", text)
+        self.assertNotIn("InstalledMeshProjectionConsumer", text)
 
     def test_headless_yaml_uses_four_way_parallelism(self):
         text = (HERE.parent / "workflows" / "ge-v2-headless.yml").read_text(encoding="utf-8")
