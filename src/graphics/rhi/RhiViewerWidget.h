@@ -61,6 +61,11 @@ public:
     [[nodiscard]] const auto& screenProjection() const noexcept { return m_projection; }
     [[nodiscard]] std::optional<GraphicsCameraState> cameraState() const { return m_camera; }
     bool setCameraState(const GraphicsCameraState&);
+    /**
+     * @brief Rotates the camera and then moves it closer by @p dollyFactor, as one change.
+     * @return false, with the camera unchanged, when there is no camera or the result cannot be drawn.
+     */
+    bool adjustCamera(double azimuth, double elevation, double dollyFactor);
     void rotateCamera(double azimuth, double elevation);
     void zoomCamera(double factor);
     void resetCamera();
@@ -140,7 +145,7 @@ private:
     // A gesture; no value when it does not apply to that camera. Older geometry
     // stays visible during an upload and moves with the same gesture.
     using CameraGesture = std::function<std::optional<GraphicsCameraState>(GraphicsCameraState)>;
-    void moveCamera(const CameraGesture&);
+    bool moveCamera(const CameraGesture&);
     [[nodiscard]] GraphicsCameraState fittedCamera() const;
     [[nodiscard]] GraphicsCameraState withContentClipping(GraphicsCameraState, const ContentBounds&) const;
 

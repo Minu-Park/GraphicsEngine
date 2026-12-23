@@ -589,11 +589,18 @@ public:
     bool set2DZoom(double percent);
     /** @brief Applies the active populated 2D page's existing fit/manual toggle. */
     bool set2DFit(bool enabled);
-    /** @brief Adjusts a populated 3D camera through existing rotation/dolly paths with finite bounded input. */
+    /**
+     * @brief Rotates a populated 3D camera and then moves it closer by @p dollyFactor, as one change.
+     * @return false, with the camera unchanged, for invalid input, without a populated 3D view, or when
+     *         the result is outside the range that the renderer can draw.
+     */
     bool adjust3DCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor);
     /** @brief Centers a populated manual 2D page in logical source pixels through existing pan behavior. */
     bool set2DCenter(double x, double y);
-    /** @brief Assigns a validated complete populated render camera without changing original geometry or Reset state. */
+    /**
+     * @brief Assigns a complete camera to a populated 3D view without changing its geometry or Reset state.
+     * @return false, with the camera unchanged, when the renderer cannot draw with @p state.
+     */
     bool set3DCamera(const GraphicsCameraState& state);
 
     /**

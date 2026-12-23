@@ -133,6 +133,32 @@ std::array<double,3> rotated(const std::array<double,3>& value, std::array<doubl
     return result;
 }
 
+// Turns the eye around the focal point.
+GraphicsCameraState rotatedCamera(GraphicsCameraState camera, double azimuth, double elevation)
+{
+    std::array<double,3> delta;
+    for (int axis = 0; axis < 3; ++axis) delta[axis] = camera.position[axis] - camera.focalPoint[axis];
+    const auto spun = rotated(delta,camera.viewUp,azimuth);
+    // Elevation rotates around camera left, not right.
+    // Cursor and screen-projection signs stay unchanged.
+    const auto left = cross(spun,camera.viewUp);
+    const auto moved = rotated(spun,left,elevation);
+    for (int axis = 0; axis < 3; ++axis) camera.position[axis] = camera.focalPoint[axis] + moved[axis];
+    camera.viewUp = rotated(camera.viewUp,left,elevation);
+    return camera;
+}
+
+// Parallel projection changes its scale; perspective moves the eye.
+GraphicsCameraState dolliedCamera(GraphicsCameraState camera, double factor)
+{
+    if (factor == 1) return camera;
+    if (camera.parallelProjection) camera.parallelScale /= factor;
+    else for (int axis = 0; axis < 3; ++axis)
+        camera.position[axis] = camera.focalPoint[axis]
+            + (camera.position[axis] - camera.focalPoint[axis]) / factor;
+    return camera;
+}
+
 std::array<double,3> replacementViewUp(const std::array<double,3>& lookDirection)
 {
     for (const auto& candidate : std::array<std::array<double,3>,3>{{{0,1,0},{1,0,0},{0,0,1}}})
@@ -436,9 +462,9 @@ bool RhiViewerWidget::setCameraState(const GraphicsCameraState& camera)
     return true;
 }
 
-void RhiViewerWidget::moveCamera(const CameraGesture& gesture)
+bool RhiViewerWidget::moveCamera(const CameraGesture& gesture)
 {
-    if (!m_camera) return;
+    if (!m_camera) return false;
     const auto moved = [&](const GraphicsCameraState& camera, const ContentBounds& bounds, bool hasContent) {
         auto result = gesture(camera);
         // Orbit and perspective dolly move the eye relative to the content.
@@ -449,39 +475,31 @@ void RhiViewerWidget::moveCamera(const CameraGesture& gesture)
         return result;
     };
     const auto camera = moved(*m_camera, m_bounds, m_points != 0);
-    if (!camera || !setCameraState(*camera)) return;
+    if (!camera || !setCameraState(*camera)) return false;
     m_core.moveRetainedCameras([&](const GraphicsCameraState& retained, const DrawPayload& payload) {
         return moved(retained, contentBounds(payload), true).value_or(retained);
+    });
+    return true;
+}
+
+bool RhiViewerWidget::adjustCamera(double azimuth, double elevation, double dollyFactor)
+{
+    if (!graphicsCameraRotationIsValid(azimuth, elevation)) return false;
+    return moveCamera([=](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
+        if (azimuth != 0 || elevation != 0) camera = rotatedCamera(camera, azimuth, elevation);
+        if (!graphicsCameraDollyIsValid(camera, dollyFactor)) return std::nullopt;
+        return dolliedCamera(camera, dollyFactor);
     });
 }
 
 void RhiViewerWidget::rotateCamera(double azimuth, double elevation)
 {
-    if (!graphicsCameraRotationIsValid(azimuth, elevation)) return;
-    moveCamera([azimuth, elevation](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
-        std::array<double,3> delta;
-        for (int axis = 0; axis < 3; ++axis) delta[axis] = camera.position[axis] - camera.focalPoint[axis];
-        const auto spun = rotated(delta,camera.viewUp,azimuth);
-        // Elevation rotates around camera
-        // left, not right. Cursor and screen-projection signs stay unchanged.
-        const auto left = cross(spun,camera.viewUp);
-        const auto moved = rotated(spun,left,elevation);
-        for (int axis = 0; axis < 3; ++axis) camera.position[axis] = camera.focalPoint[axis] + moved[axis];
-        camera.viewUp = rotated(camera.viewUp,left,elevation);
-        return camera;
-    });
+    adjustCamera(azimuth, elevation, 1);
 }
 
 void RhiViewerWidget::zoomCamera(double factor)
 {
-    moveCamera([factor](GraphicsCameraState camera) -> std::optional<GraphicsCameraState> {
-        if (!graphicsCameraDollyIsValid(camera, factor)) return std::nullopt;
-        if (camera.parallelProjection) camera.parallelScale /= factor;
-        else for (int axis = 0; axis < 3; ++axis)
-            camera.position[axis] = camera.focalPoint[axis]
-                + (camera.position[axis] - camera.focalPoint[axis]) / factor;
-        return camera;
-    });
+    adjustCamera(0, 0, factor);
 }
 
 void RhiViewerWidget::setScreenProjection(const GraphicsScreenProjection::Transform& transform)

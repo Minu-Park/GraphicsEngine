@@ -301,10 +301,9 @@ std::optional<GraphicsCameraState> View3DBackend::cameraState() const
     return m_widget->cameraState();
 }
 
-void View3DBackend::adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
+bool View3DBackend::adjustCamera(double azimuthDegrees, double elevationDegrees, double dollyFactor)
 {
-    if (azimuthDegrees != 0 || elevationDegrees != 0) m_widget->rotateCamera(azimuthDegrees, elevationDegrees);
-    if (dollyFactor != 1) m_widget->zoomCamera(dollyFactor);
+    return m_widget->adjustCamera(azimuthDegrees, elevationDegrees, dollyFactor);
 }
 
 bool View3DBackend::setCameraState(const GraphicsCameraState& state)
