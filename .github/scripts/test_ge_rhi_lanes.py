@@ -1,0 +1,278 @@
+"""Offline checks for the shared RHI lane helpers and lane scripts."""
+
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+import rhi_lane as lane
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+linux = load("check_linux_rhi", "check-linux-rhi.py")
+windows = load("check_windows_rhi", "check-windows-rhi.py")
+
+
+def cases(names, child=""):
+    return [ET.fromstring(f'<testcase name="{name}">{child}</testcase>') for name in names]
+
+
+def registry(names, *, native=True):
+    tests = []
+    for name in names:
+        props = []
+        if name == lane.PROBE and native:
+            props = [{"name": "LABELS", "value": ["native-display"]}]
+        tests.append({"name": name, "properties": props})
+    tests.append({"name": "GeWorkbenchSurfacePixels", "properties": []})
+    tests.append({"name": "NewFeatureTests", "properties": []})
+    return {"tests": tests}
+
+
+def qtest_log(test_class, identity, witnesses, *, adapter="warp", witnessed=None,
+              skips=()):
+    adapter_name = ("Microsoft Basic Render Driver" if adapter == "warp"
+                    else "llvmpipe (LLVM 20, 256 bits)")
+    vendor, flags = ("0x1414", "0x2") if adapter == "warp" else ("0x10005", "0x0")
+    lines = [
+        "Config: Using QtTest library 6.12.0, Qt 6.12.0 (x86_64)",
+        f"QINFO  : {test_class}::initTestCase() {identity}",
+        f"QDEBUG : {test_class}::row() qt.rhi.general: Adapter 0: '{adapter_name}' "
+        f"(vendor {vendor} device 0x8C flags {flags})",
+        f"QDEBUG : {test_class}::row() qt.rhi.general:   using this adapter",
+    ]
+    for witness in (witnesses if witnessed is None else witnessed):
+        lines.append(f"PASS   : {test_class}::{witness}")
+    for method in skips:
+        lines.append(f"SKIP   : {test_class}::{method}() platform limitation")
+    lines.append(
+        f"Totals: {len(witnesses) + 2} passed, 0 failed, {len(skips)} skipped, "
+        "0 blacklisted, 3000ms"
+    )
+    return "\n".join(lines)
+
+
+class RosterAndRegistryTests(unittest.TestCase):
+    def test_roster_mentions_rhi_tree_and_matches_scripts(self):
+        text = lane.ROSTER.read_text(encoding="utf-8")
+        self.assertIn("RHI-only", text)
+        expected = lane.expected_tests()
+        self.assertEqual(expected, linux.EXPECTED)
+        self.assertIn(lane.PROBE, expected)
+        self.assertIn(lane.DRAW_CORE, expected)
+        self.assertNotIn("GraphicsEngineVtkViewWidgetTests", expected)
+        self.assertNotIn("GraphicsEngineSurfaceRenderPathTests", expected)
+
+    def test_registry_excludes_workbench_and_native_display_and_requires_label(self):
+        expected = lane.expected_tests()
+        registered = lane.check_registry(registry(expected), expected)
+        self.assertNotIn(lane.PROBE, registered)
+        self.assertNotIn("GeWorkbenchSurfacePixels", registered)
+        self.assertIn("NewFeatureTests", registered)
+        with self.assertRaisesRegex(ValueError, "native-display"):
+            lane.check_registry(registry(expected, native=False), expected)
+
+    def test_registration_and_results_cover_missing_duplicates_and_skips(self):
+        expected = lane.expected_tests()
+        with patch("builtins.print"):
+            lane.check_registration(expected, expected)
+            lane.check_registration(expected, [*expected, "NewFeatureTests"])
+        with self.assertRaisesRegex(ValueError, "missing"):
+            lane.check_registration(expected, expected[1:])
+        with self.assertRaisesRegex(ValueError, "duplicates"):
+            lane.check_registration(expected, [*expected, expected[0]])
+        registered = [*expected, "NewFeatureTests"]
+        lane.check_results(cases(registered), registered)
+        with self.assertRaisesRegex(ValueError, "NewFeatureTests"):
+            lane.check_results(cases(expected), registered)
+        for result in ("<failure/>", "<error/>", "<skipped/>"):
+            with self.subTest(result=result), self.assertRaisesRegex(ValueError, expected[0]):
+                lane.check_results(
+                    cases(expected[1:] + ["NewFeatureTests"]) + cases([expected[0]], result),
+                    registered,
+                )
+
+
+class SharedLaneTests(unittest.TestCase):
+    def test_one_witness_list_is_used_by_both_platforms(self):
+        self.assertEqual(windows.TESTS, lane.tests("D3D11"))
+        self.assertEqual(lane.tests("Vulkan")[lane.DRAW_CORE][1],
+                         "GraphicsRhiDrawCoreTests backend Vulkan")
+        for name in (lane.PROBE, lane.DRAW_CORE):
+            self.assertIs(windows.TESTS[name][2], lane.WITNESSES[name])
+        self.assertIn("surfaceAppearance()", lane.WITNESSES[lane.DRAW_CORE])
+
+    def test_rhi_log_accepts_lavapipe_and_rejects_bad_reports(self):
+        test_class, identity, witnesses = lane.tests("Vulkan")[lane.DRAW_CORE]
+        text = qtest_log(test_class, identity, witnesses, adapter="lavapipe")
+        self.assertEqual(
+            lane.verify_rhi_log(lane.DRAW_CORE, text, test_class=test_class,
+                                identity=identity, witnesses=witnesses, adapter="lavapipe"),
+            {"llvmpipe (LLVM 20, 256 bits)"},
+        )
+        for bad, error in (
+            (text.replace("Qt 6.12.0", "Qt 6.11.3"), "identity"),
+            (text.replace("llvmpipe", "AMD Radeon"), "lavapipe"),
+            (text.replace("using this adapter", "not selected"), "WARP"),
+            (text.replace("PASS   :", "SKIP   :", 1), "skipped"),
+            (text.replace("PASS   :", "XPASS  :", 1), "witness"),
+            (text.replace("0 skipped", "1 skipped"), "fewer rows"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                lane.verify_rhi_log(lane.DRAW_CORE, bad, test_class=test_class,
+                                    identity=identity, witnesses=witnesses,
+                                    adapter="lavapipe")
+
+    def test_probe_allows_only_the_explicit_linux_skip_rows(self):
+        self.assertEqual(lane.ALLOWED_PROBE_SKIPS, frozenset((
+            "rhiMinimizedWindowSettlesAndRestoreDrawsNewestContent",
+            "liveStreamFinishesWhileMinimizedAndAfterRestore",
+            "rhiEmbeddedWidgetSettlesWhileMinimized",
+            "rhiEmbeddedWidgetSettlesWhileCovered",
+            "rhiReparentedAncestorSettlesInSecondWindow",
+            "liveStreamFinishesWhileCoveredAndAfterUncover",
+        )))
+        test_class, identity, witnesses = lane.tests("Vulkan")[lane.PROBE]
+        allowed = qtest_log(
+            test_class, identity, witnesses, adapter="lavapipe",
+            skips=("rhiEmbeddedWidgetSettlesWhileCovered",),
+        )
+        with patch("builtins.print"):
+            lane.verify_rhi_log(
+                lane.PROBE, allowed, test_class=test_class, identity=identity,
+                witnesses=witnesses, adapter="lavapipe",
+                allowed_skips=lane.ALLOWED_PROBE_SKIPS,
+            )
+        unexpected = qtest_log(
+            test_class, identity, witnesses, adapter="lavapipe",
+            skips=("rhiSecondObserverAfterFailedDrawSettles",),
+        )
+        with self.assertRaisesRegex(ValueError, "Unexpected skipped RHI row"):
+            lane.verify_rhi_log(
+                lane.PROBE, unexpected, test_class=test_class, identity=identity,
+                witnesses=witnesses, adapter="lavapipe",
+                allowed_skips=lane.ALLOWED_PROBE_SKIPS,
+            )
+        draw_class, draw_identity, draw_witnesses = lane.tests("Vulkan")[lane.DRAW_CORE]
+        surface_skip = qtest_log(
+            draw_class, draw_identity, draw_witnesses, adapter="lavapipe",
+            skips=("surfaceAppearance",),
+        )
+        with self.assertRaisesRegex(ValueError, "skipped|witness"):
+            lane.verify_rhi_log(
+                lane.DRAW_CORE, surface_skip, test_class=draw_class,
+                identity=draw_identity, witnesses=draw_witnesses, adapter="lavapipe",
+            )
+
+    def test_named_report_requires_exact_ctest_names_and_no_skips(self):
+        xml = "<testsuites><testsuite>" + "".join(
+            f'<testcase name="{name}"/>' for name in windows.TESTS
+        ) + "</testsuite></testsuites>"
+        texts = {
+            name: qtest_log(test_class, identity, witnesses)
+            for name, (test_class, identity, witnesses) in windows.TESTS.items()
+        }
+        self.assertEqual(windows.verify_report(xml, texts), "Microsoft Basic Render Driver")
+        with self.assertRaisesRegex(ValueError, "CTest"):
+            windows.verify_report(xml.replace('<testcase name="GeNativeViewerValueProbe"/>', ""), texts)
+        failed = xml.replace('<testcase name="GraphicsRhiDrawCoreTests"/>',
+                             '<testcase name="GraphicsRhiDrawCoreTests"><failure/></testcase>')
+        with self.assertRaisesRegex(ValueError, "CTest"):
+            windows.verify_report(failed, texts)
+        broken = {**texts, lane.PROBE: texts[lane.PROBE].replace("PASS   :", "XPASS  :", 1)}
+        with self.assertRaisesRegex(ValueError, "witness"):
+            windows.verify_report(xml, broken)
+
+    def test_workbench_probe_uses_60_second_timeout_and_checks_output(self):
+        adapter = ("qt.rhi.general: Adapter 0: 'Microsoft Basic Render Driver' "
+                   "(vendor 0x1414 device 0x8C flags 0x2)\n"
+                   "qt.rhi.general:   using this adapter\n")
+        for mode, platform, prefix, extra, adapter_name in (
+            ("image", "offscreen", (), "", None),
+            ("surface", "windows", (), adapter, "warp"),
+            ("surface", "xcb", lane.XVFB_PREFIX, adapter, "warp"),
+        ):
+            output = lane.PROBE_MESSAGES[mode] + "\n" + extra
+            completed = mock.Mock(returncode=0, stdout=output)
+            with self.subTest(mode=mode, prefix=prefix), \
+                    patch.object(lane.subprocess, "run", return_value=completed) as run_call:
+                lane.run_workbench_probe(
+                    Path("/tmp/ge-build/workbench/GeWorkbench"), mode,
+                    {"QT_QPA_PLATFORM": platform}, adapter=adapter_name,
+                    prefix=prefix, timeout=60,
+                )
+                self.assertEqual(run_call.call_args.kwargs["timeout"], 60)
+                command = run_call.call_args.args[0]
+                self.assertEqual(command[:len(prefix)], prefix)
+                self.assertIn("--verify-pixels", command)
+                self.assertIn(mode, command)
+        for completed, error in (
+            (mock.Mock(returncode=1, stdout=""), "failed"),
+            (mock.Mock(returncode=0, stdout="wrong output"), "strict verification"),
+        ):
+            with self.assertRaisesRegex(ValueError, error), \
+                    patch.object(lane.subprocess, "run", return_value=completed):
+                lane.run_workbench_probe(
+                    Path("/tmp/x/GeWorkbench"), "image", {}, timeout=60)
+        bad_adapter = mock.Mock(
+            returncode=0,
+            stdout=lane.PROBE_MESSAGES["surface"] + "\n"
+            + adapter.replace("vendor 0x1414", "vendor 0x10DE"),
+        )
+        with self.assertRaisesRegex(ValueError, "WARP"), \
+                patch.object(lane.subprocess, "run", return_value=bad_adapter):
+            lane.run_workbench_probe(
+                Path("/tmp/x/GeWorkbench"), "surface", {}, adapter="warp", timeout=60)
+
+
+class LinuxLaneTests(unittest.TestCase):
+    def test_package_rules_keep_vtk_codecs_without_vtk_qt(self):
+        for package in ("libvtk9-dev", "libvtk9.5", "mesa-vulkan-drivers", "vulkan-tools"):
+            self.assertIn(package, linux.APT_PACKAGES)
+        for package in linux.FORBIDDEN_VTK_QT_PACKAGES:
+            self.assertNotIn(package, linux.APT_PACKAGES)
+        linux.check_no_vtk_qt_packages(lambda name: "")
+        with self.assertRaisesRegex(ValueError, "libvtk9-qt-dev"):
+            linux.check_no_vtk_qt_packages(
+                lambda name: "install ok installed" if name == "libvtk9-qt-dev" else "")
+        with self.assertRaisesRegex(ValueError, "libvtk9.5-qt"):
+            linux.check_no_vtk_qt_packages(
+                lambda name: "install ok installed" if name == "libvtk9.5-qt" else "")
+        self.assertEqual(len(linux.QT_ARCHIVES), 3)
+        for _, _, digest in linux.QT_ARCHIVES:
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_linux_yaml_only_checks_out_materializes_and_calls_script(self):
+        text = (HERE.parent / "workflows" / "ge-v2-qt-vtk.yml").read_text(encoding="utf-8")
+        self.assertIn("python3 -B .github/scripts/check-linux-rhi.py", text)
+        for forbidden in ("apt-get", "glxinfo", "--map-probe-window", "xcb_glx", "dpkg-query"):
+            self.assertNotIn(forbidden, text)
+        steps = [line.strip() for line in text.splitlines() if line.strip().startswith("- name:")]
+        self.assertEqual(len(steps), 3)
+
+    def test_windows_yaml_uses_new_lane_and_records_run_timings(self):
+        text = (HERE.parent / "workflows" / "ge-v2-qt-vtk-windows.yml").read_text(encoding="utf-8")
+        self.assertIn("check-windows-rhi.py", text)
+        self.assertIn("check-windows-qt-vtk.ps1 -Stage install", text)
+        self.assertIn("51224441861", text)
+        self.assertIn("15m04s", text)
+        for forbidden in ("check-qt-vtk.py", "-Stage probe", "glxinfo", "--map-probe-window"):
+            self.assertNotIn(forbidden, text)
+        self.assertIn("MeshProjection", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
