@@ -5,6 +5,7 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- The Viewer now uses the RHI 3D renderer only. The VTK/OpenGL 3D renderer, its build options and startup selector, and `PointCloudRenderOptions::recenterCoordinates` are removed together with `GraphicsViewer::requiresOpenGLWidgetComposition()`, `installDefaultSurfaceFormat()` and `configureDefaultSurfaceFormat()`; VTK remains only for the optional file I/O add-on (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`), and the diagnostics key `vtkRenderCpuWall` is now `renderCpuWall`.
 - Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
 - Saving a mesh as points in a VTP file keeps its coordinate unit. Previously a mesh in micrometres or nanometres was written as millimetres.
 - Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.

@@ -19,7 +19,7 @@ cap remains a GUI-thread command over adaptive pacing, not a new ingress policy.
 
 ## ROI geometry
 
-- Rectangle ROI creation commits all requested geometry before its single region-change notification. Scene reset clears active resource identity. Public VTK geometry setters warn and preserve current geometry/camera on invalid inputs.
+- Rectangle ROI creation commits all requested geometry before its single region-change notification. Scene reset clears active resource identity. Public 3D payload installation validates geometry before presentation and does not alter the modeless analysis scene.
 
 - `GraphicsEngine::activeRoi(pageId)` copies the optional analysis-highlighted ROI on the explicitly active populated 2D page. It reads the overlay's owning geometry repository, so removed/cleared identities cannot become a new selection. Pointer hover is separate. Multi-source analysis highlights are exclusive across pages; clearing the analysis selection clears all source highlights. This context does not run analysis or change selection.
 
