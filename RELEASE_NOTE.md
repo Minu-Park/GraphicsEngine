@@ -5,6 +5,8 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- Ctrl+left-drag in the native 3D Viewer spins the view around the current view axis, following the pointer with normal or reflected screen projection while leaving the camera position, focal point and clipping range unchanged.
+- Narrow or large-offset Rainbow ranges in the native 3D Viewer now keep their colors: scalar fields are packed relative to a range origin and the vertex shader applies the normalized residual of the scaled range minimum, so Fixed and pinned FirstFrame ranges no longer collapse to the wrong bin.
 - The Viewer now draws 3D views with the RHI renderer only (Metal, Direct3D 11 or Vulkan) and needs Qt 6.12. The notes below on the 3D Viewer describe this renderer. The VTK/OpenGL 3D renderer, its build options and startup selector, and `PointCloudRenderOptions::recenterCoordinates` are removed together with `GraphicsViewer::requiresOpenGLWidgetComposition()`, `installDefaultSurfaceFormat()` and `configureDefaultSurfaceFormat()`; VTK remains only for the optional file I/O add-on (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`), and the diagnostics key `vtkRenderCpuWall` is now `renderCpuWall`.
 - The 3D Viewer now applies the color source, the scalar range modes, surface opacity, edges, wireframe, Flat and Gouraud shading, point lighting and spherical points. It previously ignored these settings. Changing one redraws without uploading the positions again.
 - The 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.

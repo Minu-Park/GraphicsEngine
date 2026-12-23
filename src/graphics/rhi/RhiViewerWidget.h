@@ -130,6 +130,7 @@ private:
     [[nodiscard]] QString rangeInspectionText(const PickedRangeSample&) const;
     [[nodiscard]] QString inspectionText(const InspectionSample&) const;
     void panCamera(double dx, double dy);
+    void spinCamera(const QPointF& previous, const QPointF& current);
     struct ContentBounds
     {
         std::array<double,3> center{};
@@ -148,6 +149,7 @@ private:
         Qt::MouseButton button;
         QPointF position;
         bool pan;
+        bool spin = false;
         bool moved = false;
     };
     std::optional<Drag> m_drag;

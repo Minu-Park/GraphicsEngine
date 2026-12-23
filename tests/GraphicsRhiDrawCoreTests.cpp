@@ -1,5 +1,6 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameBuilder.h"
+#include "engine/GraphicsImageScalar.h"
 #include "engine/backends/View3DBackend.h"
 #include "engine/presentation/DerivedBuildPipeline.h"
 #include "engine/range/GraphicsViewerPreparedDraw.h"
@@ -584,6 +585,44 @@ bool showsColor(const QImage& image, int column, bool surface, const std::array<
         return false;
     }
     return true;
+}
+
+QColor expectedRainbowColor(double value, double minimum, double maximum)
+{
+    const double extent = maximum > minimum ? maximum - minimum : 1.0;
+    const double normalized = std::clamp((value - minimum) / extent, 0.0, 1.0);
+    const auto rgb = sampleRainbow(normalized);
+    return QColor::fromRgbF(float(rgb[0]), float(rgb[1]), float(rgb[2]));
+}
+
+bool colorNear(const QColor& actual, const QColor& expected, int tolerance = 2)
+{
+    return std::abs(actual.red() - expected.red()) <= tolerance
+        && std::abs(actual.green() - expected.green()) <= tolerance
+        && std::abs(actual.blue() - expected.blue()) <= tolerance;
+}
+
+bool sameFloats(const std::vector<float>& actual, const std::vector<float>& expected)
+{
+    if (actual.size() != expected.size()) return false;
+    for (std::size_t i = 0; i < actual.size(); ++i) {
+        if (std::isnan(actual[i]) && std::isnan(expected[i])) continue;
+        if (actual[i] != expected[i]) return false;
+    }
+    return true;
+}
+
+ge::rhi::DrawPayload colorPointPayload(bool scalarField, float value, std::uint64_t revision)
+{
+    GraphicsFrameBuilder builder;
+    PointCloudData cloud;
+    cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+    auto xyz = builder.adopt(std::vector<float>{0.f, 0.f, scalarField ? 0.f : value});
+    if (scalarField) cloud.scalarFields.push_back({"Intensity", own<float>(builder, {value}), {}});
+    if (xyz) cloud.xyz = std::move(xyz).value();
+    auto payload = ge::rhi::makeDrawPayload(cloud, revision);
+    Q_ASSERT(payload.has_value());
+    return std::move(*payload);
 }
 
 } // namespace
@@ -2006,7 +2045,8 @@ private slots:
             built = buildDerivedGeometry(request, &stop, context);
             QVERIFY(built.drawPayload && built.drawPayload->payload && built.drawPayload->payload->scalars);
             const auto& scalars = *built.drawPayload->payload->scalars;
-            QCOMPARE(scalars.values, (std::vector<float>{4, 5, 6, 7}));
+            QCOMPARE(scalars.origin, 4.0);
+            QCOMPARE(scalars.values, (std::vector<float>{0, 1, 2, 3}));
             QVERIFY(scalars.hasRange && scalars.minimum == 4.0 && scalars.maximum == 7.0);
         }
     }
@@ -2398,6 +2438,537 @@ private slots:
         for (int frame = 0; frame < 4; ++frame) image = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok && !core.uploading());
         QVERIFY(qRed(image.pixel(145, 100)) > 200 && qBlue(image.pixel(145, 100)) < 20);
+    }
+
+    void fixedAndPinnedLargeRangesKeepDoublePrecision_data()
+    {
+        QTest::addColumn<bool>("scalarField");
+        QTest::addColumn<int>("rangeMode"); // 0 Fixed, 1 FirstFrame
+        QTest::addColumn<double>("minimum");
+        QTest::addColumn<double>("maximum");
+        QTest::addColumn<double>("firstValue");
+        QTest::addColumn<double>("secondValue");
+        for (const bool scalar : {false, true}) {
+            const QByteArray kind = scalar ? QByteArray("intensity") : QByteArray("height");
+            QTest::newRow(qPrintable(kind + " fixed close"))
+                << scalar << 0 << 999.99998 << 1000.00002 << 1000.0 << 1000.0;
+            QTest::newRow(qPrintable(kind + " fixed exact"))
+                << scalar << 0 << 1000.0 << 1001.0 << 1000.625 << 1000.625;
+            QTest::newRow(qPrintable(kind + " fixed shifted"))
+                << scalar << 0 << 1000.00001 << 1001.00001 << 1000.625 << 1000.625;
+            QTest::newRow(qPrintable(kind + " fixed large offset"))
+                << scalar << 0 << 20000001.0 << 20000021.0 << 20000002.0 << 20000002.0;
+            QTest::newRow(qPrintable(kind + " first frame large offset"))
+                << scalar << 1 << 20000000.0 << 20000001.0 << 20000000.0 << 20000002.0;
+            QTest::newRow(qPrintable(kind + " fixed zero span"))
+                << scalar << 0 << 2.0 << 2.0 << 2.5 << 2.5;
+        }
+    }
+
+    void fixedAndPinnedLargeRangesKeepDoublePrecision()
+    {
+        QFETCH(bool, scalarField);
+        QFETCH(int, rangeMode);
+        QFETCH(double, minimum);
+        QFETCH(double, maximum);
+        QFETCH(double, firstValue);
+        QFETCH(double, secondValue);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = scalarField ? ScalarFieldSource::Intensity : ScalarFieldSource::Height;
+        settings.scalarRangeMode = rangeMode == 0 ? ScalarRangeMode::Fixed : ScalarRangeMode::FirstFrame;
+        const auto key = scalarField ? RainbowRangeKey::Intensity : RainbowRangeKey::Height;
+        settings.rainbowRanges.at(key) = RainbowRange{minimum, maximum};
+
+        ge::rhi::DrawCore core;
+        applyColors(core, settings);
+        const auto shoot = [&](float value, const QColor& expectedColor) {
+            core.setPayload(colorPointPayload(scalarField, value, 101));
+            GraphicsCameraState camera = makeCamera(false, 5.0);
+            if (!scalarField) {
+                camera.position = {0.0, 0.0, double(value) + 30.0};
+                camera.focalPoint = {0.0, 0.0, double(value)};
+            }
+            camera.clippingRange = {.1, 200.0};
+            QVERIFY(core.setCamera(camera));
+            bool ok = false;
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok);
+            const QColor actual(image.pixel(100, 100));
+            const QColor expected(expectedColor);
+            QVERIFY2(colorNear(actual, expected),
+                     qPrintable(QStringLiteral("value %1 in [%2,%3] gave %4 expected %5")
+                                    .arg(double(value)).arg(minimum).arg(maximum)
+                                    .arg(actual.name(), expected.name())));
+        };
+
+        if (rangeMode == 0) {
+            shoot(float(firstValue), expectedRainbowColor(firstValue, minimum, maximum));
+            // The same value inside a zero-span range is one unit wide at its minimum.
+            if (maximum > minimum || firstValue == minimum)
+                shoot(float(secondValue), expectedRainbowColor(secondValue, minimum, maximum));
+        } else {
+            shoot(float(firstValue), expectedRainbowColor(firstValue, firstValue, firstValue));
+            const double pinnedExtent = 1.0;
+            const double normalized = std::clamp((secondValue - firstValue) / pinnedExtent, 0.0, 1.0);
+            const auto rgb = sampleRainbow(normalized);
+            shoot(float(secondValue), QColor::fromRgbF(float(rgb[0]), float(rgb[1]), float(rgb[2])));
+        }
+    }
+
+    void fixedHeightRangeIgnoresUnrelatedRenderOrigin_data()
+    {
+        QTest::addColumn<double>("minimum");
+        QTest::addColumn<double>("maximum");
+        QTest::addColumn<double>("value");
+        QTest::newRow("close") << 999.99998 << 1000.00002 << 1000.0;
+        QTest::newRow("shifted") << 1000.00001 << 1001.00001 << 1000.625;
+        QTest::newRow("large offset") << 20000001.0 << 20000021.0 << 20000002.0;
+    }
+
+    void fixedHeightRangeIgnoresUnrelatedRenderOrigin()
+    {
+        QFETCH(double, minimum);
+        QFETCH(double, maximum);
+        QFETCH(double, value);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        GraphicsFrameBuilder builder;
+        PointCloudData cloud;
+        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        auto xyz = builder.adopt(std::vector<float>{-3.f, 0.f, 0.f, 0.f, 0.f, float(value)});
+        QVERIFY(xyz);
+        cloud.xyz = std::move(xyz).value();
+        auto payload = ge::rhi::makeDrawPayload(cloud, 105);
+        QVERIFY(payload);
+        ge::rhi::DrawCore core;
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Height;
+        settings.scalarRangeMode = ScalarRangeMode::Fixed;
+        settings.rainbowRanges.height = RainbowRange{minimum, maximum};
+        applyColors(core, settings);
+        core.setPayload(std::move(*payload));
+        GraphicsCameraState camera = makeCamera(false, 5.0);
+        camera.position = {0.0, 0.0, value + 30.0};
+        camera.focalPoint = {0.0, 0.0, value};
+        camera.clippingRange = {.1, 200.0};
+        QVERIFY(core.setCamera(camera));
+        bool ok = false;
+        const auto image = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok);
+        const QColor actual(image.pixel(100, 100));
+        const QColor expected = expectedRainbowColor(value, minimum, maximum);
+        QVERIFY2(colorNear(actual, expected),
+                 qPrintable(QStringLiteral("value %1 in [%2,%3] with origin 0 gave %4 expected %5")
+                                .arg(value).arg(minimum).arg(maximum).arg(actual.name(), expected.name())));
+    }
+
+    void maskedAuxiliarySamplesDoNotWidenColorRange_data()
+    {
+        QTest::addColumn<bool>("surface");
+        QTest::addColumn<bool>("confidence");
+        QTest::newRow("surface intensity mask") << true << false;
+        QTest::newRow("surface confidence mask") << true << true;
+        QTest::newRow("cloud intensity mask") << false << false;
+        QTest::newRow("cloud confidence mask") << false << true;
+    }
+
+    void maskedAuxiliarySamplesDoNotWidenColorRange()
+    {
+        QFETCH(bool, surface);
+        QFETCH(bool, confidence);
+        GraphicsFrameBuilder builder;
+        auto range = std::make_shared<RangeFrame>();
+        range->width = range->height = 3;
+        range->lengthUnit = GraphicsLengthUnit::Millimeter;
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range->xScale = range->yScale = 1.0;
+        range->xOffset = range->yOffset = -1.0;
+        range->zValues = own<float>(builder, std::vector<float>(9, 1.0f));
+        range->validMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(9, 1U));
+        std::vector<float> intensity(9, 10.0f), confidenceValues(9, 0.5f);
+        intensity[4] = 1000.0f;
+        confidenceValues[2] = 99.0f;
+        std::vector<std::uint8_t> intensityMask(9, 1U), confidenceMask(9, 1U);
+        intensityMask[4] = 0U;
+        confidenceMask[2] = 0U;
+        range->intensity = own<float>(builder, std::move(intensity));
+        range->confidence = own<float>(builder, std::move(confidenceValues));
+        range->intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
+        range->confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
+        QVERIFY(range->isValid());
+
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        settings.scalarSource = confidence ? ScalarFieldSource::Confidence : ScalarFieldSource::Intensity;
+        std::optional<ge::rhi::DrawPayload> payload;
+        if (surface) {
+            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            QVERIFY(prepared);
+            payload = ge::rhi::makeDrawPayload(*prepared, range, 102);
+        } else {
+            GraphicsFrameBuilder cloudBuilder;
+            std::vector<std::size_t> rows;
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, *range, true, &rows, nullptr);
+            QVERIFY(cloud);
+            cloudBuilder.addPointCloud("derived", std::move(cloud).value(), "Derived Point Cloud");
+            auto frame = std::move(cloudBuilder).publish();
+            QVERIFY(frame);
+            payload = ge::rhi::makeDrawPayload(frame.value().pointClouds().front().payload,
+                ge::rhi::OrganizedSource{range, std::move(rows), 102, {}, {}});
+        }
+        QVERIFY(payload);
+        QCOMPARE(payload->vertices.size(), std::size_t{9});
+        QVERIFY(ge::rhi::selectScalars(*payload, settings));
+        QVERIFY(payload->scalars && payload->scalars->hasRange);
+        const double expected = confidence ? 0.5 : 10.0;
+        QCOMPARE(payload->scalars->minimum, expected);
+        QCOMPARE(payload->scalars->maximum, expected);
+        const std::size_t maskedPoint = confidence ? 2 : 4;
+        QVERIFY(payload->scalars->values[maskedPoint] > 3.0e38f);
+        QVERIFY(std::all_of(payload->vertices.begin(), payload->vertices.end(),
+                            [](const ge::rhi::Vertex& vertex) { return vertex.color[3] != 0; }));
+        // The masked sample keeps its valid geometry and the source remains untouched.
+        QCOMPARE(range->intensity[4], 1000.0f);
+        QCOMPARE(range->confidence[2], 99.0f);
+    }
+
+    void scalarImageExactValuesThroughDrawAndPick_data()
+    {
+        QTest::addColumn<int>("formatIndex");
+        QTest::newRow("Mono16") << int(GraphicsImagePixelFormat::Mono16);
+        QTest::newRow("Mono32 unsigned") << int(GraphicsImagePixelFormat::Mono32);
+        QTest::newRow("Mono32 signed") << int(GraphicsImagePixelFormat::Mono32Signed);
+        QTest::newRow("Mono32 float") << int(GraphicsImagePixelFormat::Mono32Float);
+    }
+
+    void scalarImageExactValuesThroughDrawAndPick()
+    {
+        QFETCH(int, formatIndex);
+        const auto format = static_cast<GraphicsImagePixelFormat>(formatIndex);
+        constexpr int width = 4, height = 3;
+        std::vector<double> expected;
+        expected.reserve(width * height);
+        if (format == GraphicsImagePixelFormat::Mono16) {
+            for (int i = 0; i < width * height; ++i) expected.push_back(65535.0 - i);
+        } else if (format == GraphicsImagePixelFormat::Mono32) {
+            for (int i = 0; i < width * height; ++i) expected.push_back(4294967295.0 - i);
+        } else if (format == GraphicsImagePixelFormat::Mono32Signed) {
+            for (int i = 0; i < width * height; ++i) expected.push_back(-2147483648.0 + i);
+        } else {
+            expected = {-2.5, 1.0, 2.0, std::numeric_limits<double>::quiet_NaN(),
+                        3.5, 4.0, 5.0, 6.0,
+                        -7.0, 8.0, 9.0, std::numeric_limits<double>::infinity()};
+        }
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+
+        GraphicsFrameBuilder builder;
+        const int bytes = format == GraphicsImagePixelFormat::Mono16 ? 2 : 4;
+        const int stride = width * bytes + 4;
+        std::vector<std::uint8_t> storage(std::size_t(stride) * height, 0xEE);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+                const double value = expected[std::size_t(y) * width + x];
+                auto* target = storage.data() + std::size_t(y) * stride + std::size_t(x) * bytes;
+                const int index = y * width + x;
+                if (format == GraphicsImagePixelFormat::Mono16) {
+                    const auto bits = static_cast<std::uint16_t>(value);
+                    std::memcpy(target, &bits, sizeof(bits));
+                } else if (format == GraphicsImagePixelFormat::Mono32) {
+                    const auto bits = static_cast<std::uint32_t>(value);
+                    std::memcpy(target, &bits, sizeof(bits));
+                } else if (format == GraphicsImagePixelFormat::Mono32Signed) {
+                    const auto bits = static_cast<std::int32_t>(value);
+                    std::memcpy(target, &bits, sizeof(bits));
+                } else {
+                    const auto bits = static_cast<float>(format == GraphicsImagePixelFormat::Mono32Float
+                        && std::isnan(value) ? std::numeric_limits<double>::quiet_NaN() : value);
+                    if (index == 11) {
+                        const float infinity = std::numeric_limits<float>::infinity();
+                        std::memcpy(target, &infinity, sizeof(infinity));
+                    } else {
+                        std::memcpy(target, &bits, sizeof(bits));
+                    }
+                }
+            }
+        GraphicsImage image;
+        image.width = width;
+        image.height = height;
+        image.stride = stride;
+        image.pixelFormat = format;
+        image.pixels = own<std::uint8_t>(builder, std::move(storage));
+        QVERIFY(image.isValid());
+        auto payload = ge::rhi::makeScalarImagePayload(image, 103);
+        QVERIFY(payload);
+
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*payload));
+        SurfaceRenderOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::FrameAuto;
+        core.setSurfaceOptions(options);
+        const double originZ = expected.front();
+        GraphicsCameraState camera;
+        camera.parallelProjection = true;
+        camera.parallelScale = 3.0;
+        camera.position = {1.5, 1.0, originZ + 30.0};
+        camera.focalPoint = {1.5, 1.0, originZ};
+        camera.viewUp = {0, 1, 0};
+        camera.clippingRange = {.1, 200.0};
+        QVERIFY(core.setCamera(camera));
+        bool ok = false;
+        const auto rendered = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok);
+        QVERIFY(countColors(rendered, QRect(40, 55, 120, 90)).nonClear > 2000);
+        const auto leftPixel = QColor(rendered.pixel(50, 100));
+        const auto rightPixel = QColor(rendered.pixel(150, 100));
+        QVERIFY2(leftPixel != rightPixel,
+                 qPrintable(QStringLiteral("left %1 right %2").arg(leftPixel.name(), rightPixel.name())));
+
+        // Screen x = 100 + (worldX - 1.5) * 100 / 3, y = 100 - (worldY - 1) * 100 / 3.
+        const auto inspectWorld = [&](double worldX, double worldY) {
+            const QPointF point(100.0 + (worldX - 1.5) * 100.0 / 3.0,
+                                100.0 - (worldY - 1.0) * 100.0 / 3.0);
+            return core.inspect(point, logicalSize);
+        };
+        for (const auto& [column, row] : std::array<std::pair<int, int>, 6>{
+                 {{0, 1}, {1, 0}, {0, 0}, {1, 2}}}) {
+            const double value = expected[std::size_t(row) * width + column];
+            if (!std::isfinite(value)) continue;
+            const double towardX = column + 1 < width ? 0.08 : -0.08;
+            const double towardY = row + 1 < height ? 0.08 : -0.08;
+            const auto pick = inspectWorld(column + towardX, row + towardY);
+            QVERIFY2(pick.has_value(), qPrintable(QStringLiteral("no pick at %1,%2").arg(column).arg(row)));
+            const auto* pixel = std::get_if<ge::rhi::PickedScalarImagePixel>(&*pick);
+            QVERIFY(pixel);
+            QCOMPARE(pixel->pixel.x, column);
+            QCOMPARE(pixel->pixel.y, row);
+            QCOMPARE(pixel->pixel.value, value);
+        }
+        // A non-finite sample is a hole, not a rounded scalar.
+        if (format == GraphicsImagePixelFormat::Mono32Float) {
+            QVERIFY(!inspectWorld(3.0, 0.0).has_value());
+            QVERIFY(!inspectWorld(3.0, 2.0).has_value());
+        }
+    }
+
+    void invalidScalarImageStorageIsRefusedWithItsStatus()
+    {
+        GraphicsFrameBuilder builder;
+        struct InvalidCase {
+            GraphicsImagePixelFormat format;
+            int width, height, stride;
+            std::size_t bytes;
+            GraphicsImageFailure expected;
+        };
+        const std::array<InvalidCase, 4> cases{{
+            {GraphicsImagePixelFormat::Mono16, 3, 2, 4, 8, GraphicsImageFailure::StrideBelowMinimum},
+            {GraphicsImagePixelFormat::Mono32, 2, 2, 8, 8, GraphicsImageFailure::TruncatedBytes},
+            {GraphicsImagePixelFormat::Mono32Signed, 2, 2, 8, 8, GraphicsImageFailure::TruncatedBytes},
+            {GraphicsImagePixelFormat::RGB24, 2, 2, 6, 12, GraphicsImageFailure::None},
+        }};
+        for (const auto& item : cases) {
+            GraphicsImage image;
+            image.width = item.width;
+            image.height = item.height;
+            image.stride = item.stride;
+            image.pixelFormat = item.format;
+            image.pixels = own<std::uint8_t>(builder, std::vector<std::uint8_t>(item.bytes, 17));
+            const auto failure = GraphicsImageValidation::layoutFailure(
+                item.format, item.width, item.height, item.stride, item.bytes);
+            QCOMPARE(failure, item.expected);
+            if (item.format == GraphicsImagePixelFormat::RGB24) {
+                QVERIFY(image.isValid());
+                QVERIFY(!graphicsImageCanFormSurface(image));
+            } else {
+                QVERIFY(!image.isValid());
+                QVERIFY(!graphicsImageCanFormSurface(image));
+            }
+            QVERIFY(!ge::rhi::makeScalarImagePayload(image, 104));
+            const auto holder = packDirectDraw(image, {}, nullptr);
+            QVERIFY(holder && !holder->isDrawable());
+            View3DBackend backend;
+            backend.setScalarImagePayload(QSize(item.width, item.height), holder, 1);
+            QCOMPARE(backend.statusSummary(), QStringLiteral("No 3D frame"));
+        }
+    }
+
+    void rangeSurfaceTopologyMatchesSerialOracle_data()
+    {
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("height");
+        QTest::addColumn<bool>("withMask");
+        QTest::addColumn<bool>("explicitXY");
+        QTest::newRow("below parallel threshold") << 255 << 255 << true << false;
+        QTest::newRow("at parallel threshold") << 256 << 256 << true << false;
+        QTest::newRow("above parallel threshold") << 257 << 256 << true << false;
+        QTest::newRow("above finite holes") << 257 << 256 << false << false;
+        QTest::newRow("above explicit holes") << 257 << 256 << true << true;
+    }
+
+    void rangeSurfaceTopologyMatchesSerialOracle()
+    {
+        QFETCH(int, width);
+        QFETCH(int, height);
+        QFETCH(bool, withMask);
+        QFETCH(bool, explicitXY);
+        const std::size_t count = std::size_t(width) * std::size_t(height);
+        GraphicsFrameBuilder builder;
+        RangeFrame frame;
+        frame.width = width;
+        frame.height = height;
+        frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+        frame.xyCoordinateMode = explicitXY ? RangeFrameXYCoordinateMode::ExplicitXY
+                                            : RangeFrameXYCoordinateMode::UniformPhysical;
+        frame.xScale = 0.5;
+        frame.yScale = 0.75;
+        frame.xOffset = -20.0;
+        frame.yOffset = 12.0;
+        frame.zScale = 2.0;
+        frame.zOffset = -500.0;
+        std::vector<float> zValues(count);
+        for (std::size_t index = 0; index < count; ++index)
+            zValues[index] = float(index % 97U) * 0.25f;
+        if (withMask) {
+            std::vector<std::uint8_t> mask(count, 1U);
+            for (std::size_t index = 0; index < count; ++index) {
+                if ((index * 2654435761U) % 17U == 0U || (index * 40503U) % 29U == 0U)
+                    zValues[index] = std::numeric_limits<float>::quiet_NaN();
+                if ((index * 2246822519U) % 19U == 0U) mask[index] = 0U;
+            }
+            frame.validMask = own<std::uint8_t>(builder, std::move(mask));
+        } else {
+            for (std::size_t index = 0; index < count; ++index)
+                if ((index * 2654435761U) % 13U == 0U)
+                    zValues[index] = std::numeric_limits<float>::quiet_NaN();
+        }
+        if (explicitXY) {
+            std::vector<float> x(count), y(count);
+            for (std::size_t index = 0; index < count; ++index) {
+                const int column = int(index % std::size_t(width));
+                const int row = int(index / std::size_t(width));
+                x[index] = float(frame.xOffset + column * frame.xScale + row * 0.125);
+                y[index] = float(frame.yOffset + row * frame.yScale - column * 0.0625);
+                if ((index * 3266489917U) % 23U == 0U) y[index] = std::numeric_limits<float>::quiet_NaN();
+            }
+            frame.xValues = own<float>(builder, std::move(x));
+            frame.yValues = own<float>(builder, std::move(y));
+        }
+        frame.zValues = own<float>(builder, std::move(zValues));
+        std::vector<float> intensity(count), confidence(count);
+        std::vector<std::uint8_t> intensityMask(count, 1U), confidenceMask(count, 1U);
+        for (std::size_t index = 0; index < count; ++index) {
+            intensity[index] = float(index % 31U) * 2.5f;
+            confidence[index] = float(index % 11U) * 0.125f;
+            if ((index * 668265263U) % 31U == 0U) intensityMask[index] = 0U;
+            if ((index * 374761393U) % 37U == 0U) confidenceMask[index] = 0U;
+        }
+        frame.intensity = own<float>(builder, std::move(intensity));
+        frame.confidence = own<float>(builder, std::move(confidence));
+        frame.intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
+        frame.confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
+        QVERIFY(frame.isValid());
+
+        using Surface = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
+        const auto oracle = [&](const RangeFrame& source, Surface& output) {
+            const auto samples = std::size_t(source.width) * std::size_t(source.height);
+            std::vector<std::int64_t> ids(samples, -1);
+            std::vector<std::size_t> validIndices;
+            std::vector<float> xyz, heights, intensities, confidences;
+            for (int y = 0; y < source.height; ++y)
+                for (int x = 0; x < source.width; ++x) {
+                    const auto index = std::size_t(y) * source.width + x;
+                    if ((!source.validMask.empty() && source.validMask[index] == 0U)
+                        || !std::isfinite(source.heightMapXAt(index, x))
+                        || !std::isfinite(source.heightMapYAt(index, y))
+                        || !std::isfinite(source.physicalZAt(index)))
+                        continue;
+                    ids[index] = static_cast<std::int64_t>(validIndices.size());
+                    validIndices.push_back(index);
+                    xyz.insert(xyz.end(), {source.heightMapXAt(index, x), source.heightMapYAt(index, y),
+                                           source.physicalZAt(index)});
+                    heights.push_back(source.physicalZAt(index));
+                    intensities.push_back(source.intensitySampleIsValid(index)
+                        ? source.intensity[index] : std::numeric_limits<float>::quiet_NaN());
+                    confidences.push_back(source.confidenceSampleIsValid(index)
+                        ? source.confidence[index] : std::numeric_limits<float>::quiet_NaN());
+                }
+            std::vector<std::int32_t> connectivity;
+            for (int y = 0; y + 1 < source.height; ++y)
+                for (int x = 0; x + 1 < source.width; ++x) {
+                    const auto index = std::size_t(y) * source.width + x;
+                    const auto a = ids[index], b = ids[index + 1], c = ids[index + source.width],
+                               d = ids[index + source.width + 1];
+                    if (a >= 0 && b >= 0 && d >= 0)
+                        connectivity.insert(connectivity.end(), {std::int32_t(a), std::int32_t(b), std::int32_t(d)});
+                    if (a >= 0 && d >= 0 && c >= 0)
+                        connectivity.insert(connectivity.end(), {std::int32_t(a), std::int32_t(d), std::int32_t(c)});
+                }
+            std::vector<std::int32_t> offsets;
+            offsets.reserve(connectivity.size() / 3U + 1U);
+            for (std::size_t triangle = 0; triangle < connectivity.size() / 3U; ++triangle)
+                offsets.push_back(std::int32_t(triangle * 3U));
+            offsets.push_back(std::int32_t(connectivity.size()));
+            QCOMPARE(output.topology->width, source.width);
+            QCOMPARE(output.topology->height, source.height);
+            QCOMPARE(output.topology->explicitCoordinates, !source.xValues.empty());
+            QCOMPARE(output.topology->validIndices, validIndices);
+            QCOMPARE(output.topology->pointIds, ids);
+            QCOMPARE(output.xyz, xyz);
+            QCOMPARE(output.heights, heights);
+            QVERIFY(sameFloats(output.intensity, intensities));
+            QVERIFY(sameFloats(output.confidence, confidences));
+            const auto* cells = std::get_if<Surface::Topology::Cells<Surface::Topology::Narrow>>(
+                &output.topology->cells);
+            QVERIFY(cells);
+            QCOMPARE(cells->offsets, offsets);
+            QCOMPARE(cells->connectivity, connectivity);
+            const auto rangeOf = [](const std::vector<float>& values) {
+                double low = std::numeric_limits<double>::infinity(), high = -low;
+                bool found = false;
+                for (const float value : values) {
+                    if (!std::isfinite(value)) continue;
+                    low = found ? std::min(low, double(value)) : double(value);
+                    high = found ? std::max(high, double(value)) : double(value);
+                    found = true;
+                }
+                return std::array<double, 2>{low, high};
+            };
+            const auto expectedHeight = rangeOf(heights);
+            QCOMPARE(output.heightRange.minimum, expectedHeight[0]);
+            QCOMPARE(output.heightRange.maximum, expectedHeight[1]);
+            const auto expectedIntensity = rangeOf(intensities);
+            QCOMPARE(output.intensityRange.minimum, expectedIntensity[0]);
+            QCOMPARE(output.intensityRange.maximum, expectedIntensity[1]);
+            const auto expectedConfidence = rangeOf(confidences);
+            QCOMPARE(output.confidenceRange.minimum, expectedConfidence[0]);
+            QCOMPARE(output.confidenceRange.maximum, expectedConfidence[1]);
+        };
+
+        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frame);
+        QVERIFY(prepared && prepared->topology);
+        oracle(frame, *prepared);
+
+        // Changing finite heights reuses the topology while coordinates match the oracle.
+        std::vector<float> changedZ(frame.zValues.begin(), frame.zValues.end());
+        for (float& value : changedZ) {
+            if (std::isfinite(value)) value += 3.5f;
+        }
+        frame.zValues = own<float>(builder, std::move(changedZ));
+        const auto previousTopology = prepared->topology;
+        auto updated = GraphicsRangeGeometry::detail::prepareRangeSurface(frame, previousTopology);
+        QVERIFY(updated && updated->topology == previousTopology);
+        oracle(frame, *updated);
     }
 
     void lengthReadoutShowsOneNanometreInEveryUnit()

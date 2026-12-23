@@ -11,6 +11,7 @@ layout(std140, binding = 0) uniform SceneUniforms {
     vec4 point; // xy = sprite half extents in NDC, 0 without sprites; z = point size; w = 1 if NDC y is up, else -1
     vec4 style; // x = color source, y = lighting, z = opacity
     vec4 range; // x = scale, y = scaled minimum, z = 1 / scaled extent, w = larger scalars are invalid
+    vec4 rangeLow; // normalized residual of the scaled minimum beyond Float32
     vec4 solidColor;
 } ubuf;
 
@@ -46,7 +47,7 @@ vec3 mappedColor()
     if (ubuf.style.x > 2.5) return ubuf.solidColor.rgb;
     float value = ubuf.style.x < 1.5 ? inScalar : inPosition.z;
     if (ubuf.style.x < 1.5 && value > ubuf.range.w) return ubuf.solidColor.rgb;
-    return rainbow((value * ubuf.range.x - ubuf.range.y) * ubuf.range.z);
+    return rainbow((value * ubuf.range.x - ubuf.range.y) * ubuf.range.z - ubuf.rangeLow.x);
 }
 
 void main()

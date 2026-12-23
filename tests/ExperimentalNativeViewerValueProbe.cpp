@@ -1060,6 +1060,82 @@ private slots:
                      .arg(rotation).arg(reflected).arg(applied).arg(reference)));
     }
 
+    void nativeSpinFollowsPointerWhenReflected_data()
+    {
+        QTest::addColumn<double>("rotation");
+        QTest::addColumn<bool>("reflected");
+        QTest::addColumn<bool>("nanometres");
+        QTest::newRow("plain") << 0.0 << false << false;
+        QTest::newRow("reflected") << 0.0 << true << false;
+        QTest::newRow("rotated reflected") << 30.0 << true << false;
+        QTest::newRow("plain nanometres") << 0.0 << false << true;
+        QTest::newRow("reflected nanometres") << 0.0 << true << true;
+    }
+
+    void nativeSpinFollowsPointerWhenReflected()
+    {
+        QFETCH(double, rotation);
+        QFETCH(bool, reflected);
+        QFETCH(bool, nanometres);
+        constexpr int width = 640, height = 480;
+        const double unitScale = nanometres ? 1.0e-6 : 1.0;
+
+        GraphicsFrameBuilder builder;
+        std::vector<float> xyz;
+        for (int index = 0; index < 64; ++index) {
+            const double angle = index * 2.0 * 3.14159265358979323846 / 64.0;
+            xyz.insert(xyz.end(), {float(0.5 * std::cos(angle)),
+                                   float(0.5 * std::sin(angle)), 0.0F});
+        }
+        auto xyzSpan = builder.adopt(std::move(xyz));
+        QVERIFY(xyzSpan);
+        PointCloudData cloud;
+        cloud.coordinateUnit = nanometres ? GraphicsLengthUnit::Nanometer
+                                          : GraphicsLengthUnit::Millimeter;
+        cloud.xyz = std::move(xyzSpan).value();
+
+        ge::rhi::RhiViewerWidget widget;
+        widget.resize(width, height);
+        widget.setScreenProjection({rotation, reflected});
+        widget.setPointCloud(PointCloudData(cloud), 1);
+        const auto beforeCamera = widget.cameraState();
+        QVERIFY(beforeCamera);
+        QVERIFY(widget.pointCloudRenderOptions().pointSize > 0.0);
+        const auto displayAngle = [&](const std::array<double, 2>& point) {
+            return std::atan2(height / 2.0 - point[1], point[0] - width / 2.0)
+                * 180.0 / 3.14159265358979323846;
+        };
+        const double before = displayAngle(projectedDisplayPoint(
+            widget, 0.5 * unitScale, 0.0, 0.0));
+        const QPointF center(width / 2.0, height / 2.0);
+        const QPointF start = center + QPointF(100.0, 0.0);
+        const QPointF end = center + QPointF(50.0, -86.60254037844386);
+        QMouseEvent press(QEvent::MouseButtonPress, start, widget.mapToGlobal(start.toPoint()),
+                          Qt::LeftButton, Qt::LeftButton, Qt::ControlModifier);
+        QMouseEvent move(QEvent::MouseMove, end, widget.mapToGlobal(end.toPoint()),
+                         Qt::NoButton, Qt::LeftButton, Qt::ControlModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, end, widget.mapToGlobal(end.toPoint()),
+                            Qt::LeftButton, Qt::NoButton, Qt::ControlModifier);
+        QCoreApplication::sendEvent(&widget, &press);
+        QCoreApplication::sendEvent(&widget, &move);
+        QCoreApplication::sendEvent(&widget, &release);
+
+        const auto afterCamera = widget.cameraState();
+        QVERIFY(afterCamera);
+        QCOMPARE(afterCamera->position, beforeCamera->position);
+        QCOMPARE(afterCamera->focalPoint, beforeCamera->focalPoint);
+        QCOMPARE(afterCamera->clippingRange, beforeCamera->clippingRange);
+        QCOMPARE(afterCamera->parallelScale, beforeCamera->parallelScale);
+        QCOMPARE(afterCamera->parallelProjection, beforeCamera->parallelProjection);
+        QVERIFY(afterCamera->viewUp != beforeCamera->viewUp);
+        const double after = displayAngle(projectedDisplayPoint(
+            widget, 0.5 * unitScale, 0.0, 0.0));
+        const double sweep = std::remainder(after - before, 360.0);
+        QVERIFY2(sweep > 30.0 && sweep < 90.0,
+                 qPrintable(QStringLiteral("rotation=%1 reflected=%2 nanometres=%3 landmark swept %4 degrees")
+                                .arg(rotation).arg(reflected).arg(nanometres).arg(sweep)));
+    }
+
     void resourceInitialProjectionControlsDepthAndWheel_data()
     {
         QTest::addColumn<bool>("parallel");

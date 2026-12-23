@@ -15,6 +15,7 @@ layout(std140, binding = 0) uniform SceneUniforms {
     vec4 point;
     vec4 style; // x = color source, y = lighting: 0 none, 1 vertex, 2 smooth, 3 face, 4 point; z = opacity
     vec4 range;
+    vec4 rangeLow;
     vec4 solidColor;
 } ubuf;
 
