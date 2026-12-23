@@ -4,6 +4,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 
+#include "data/detail/GraphicsRangeCoordinateAccess.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <cstring>
@@ -36,6 +37,7 @@
 #include <vtkXMLStructuredGridWriter.h>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -289,7 +291,45 @@ GraphicsFileSaveResult writeVtkData(Writer* writer,
     return result;
 }
 
-std::optional<PointCloudData> pointCloudForExport(
+/** Geometry to export; `range` is its source when the coordinates come from a range. */
+template <typename Geometry>
+struct ExportGeometry
+{
+    Geometry data;
+    const RangeFrame* range = nullptr;
+};
+
+/**
+ * The export coordinates, one point after the other. Range-derived geometry has
+ * a point per renderable sample in row order; it is read from the range again,
+ * because its own coordinates are absolute Float32 millimetres, which cannot
+ * hold a nanometre pitch away from the origin.
+ */
+class ExportPositions
+{
+public:
+    ExportPositions(const GraphicsSpan<float>& xyz, const RangeFrame* range) : m_xyz(xyz), m_range(range) {}
+
+    [[nodiscard]] std::size_t count() const { return m_xyz.size() / 3U; }
+    [[nodiscard]] bool isDouble() const { return m_range != nullptr; }
+    [[nodiscard]] std::array<double, 3> next()
+    {
+        if (m_range == nullptr)
+        {
+            const std::size_t base = 3U * m_next++;
+            return {m_xyz[base], m_xyz[base + 1U], m_xyz[base + 2U]};
+        }
+        while (!m_range->physicalPointIsRenderable(m_next)) ++m_next;
+        return GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(*m_range, m_next++);
+    }
+
+private:
+    const GraphicsSpan<float>& m_xyz;
+    const RangeFrame* m_range;
+    std::size_t m_next = 0U;
+};
+
+std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
     const GraphicsFrame& frame,
     const std::optional<GraphicsDisplayMode> displayMode)
 {
@@ -299,7 +339,7 @@ std::optional<PointCloudData> pointCloudForExport(
     }
     if (const auto* resource = frame.firstPointCloud(); resource != nullptr)
     {
-        return resource->payload;
+        return ExportGeometry<PointCloudData>{resource->payload};
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
@@ -308,24 +348,25 @@ std::optional<PointCloudData> pointCloudForExport(
         if (cloud && cloud.value().isValid())
         {
             noteGraphicsSaveScratchPointCloud(cloud.value());
-            return std::move(cloud).value();
+            return ExportGeometry<PointCloudData>{std::move(cloud).value(), &resource->payload};
         }
     }
     if (const auto* resource = frame.firstSurface(); resource != nullptr)
     {
         PointCloudData cloud;
+        cloud.coordinateUnit = resource->payload.coordinateUnit;
         cloud.xyz = resource->payload.xyz;
         cloud.rgb = resource->payload.rgb;
         cloud.scalarFields = resource->payload.scalarFields;
         if (cloud.isValid())
         {
-            return cloud;
+            return ExportGeometry<PointCloudData>{std::move(cloud)};
         }
     }
     return std::nullopt;
 }
 
-std::optional<SurfaceMeshData> surfaceForExport(
+std::optional<ExportGeometry<SurfaceMeshData>> surfaceForExport(
     const GraphicsFrame& frame,
     const std::optional<GraphicsDisplayMode> displayMode)
 {
@@ -335,7 +376,7 @@ std::optional<SurfaceMeshData> surfaceForExport(
     }
     if (const auto* resource = frame.firstSurface(); resource != nullptr)
     {
-        return resource->payload;
+        return ExportGeometry<SurfaceMeshData>{resource->payload};
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
@@ -344,7 +385,7 @@ std::optional<SurfaceMeshData> surfaceForExport(
         if (mesh)
         {
             noteGraphicsSaveScratchSurface(mesh.value());
-            return std::move(mesh).value();
+            return ExportGeometry<SurfaceMeshData>{std::move(mesh).value(), &resource->payload};
         }
     }
     return std::nullopt;
@@ -663,12 +704,13 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
 }
 
 bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
-                    const bool hasRgb, const std::size_t triangleCount)
+                    const bool isDouble, const bool hasRgb, const std::size_t triangleCount)
 {
+    const char* type = isDouble ? "double" : "float";
     stream << "ply\nformat ascii 1.0\n";
     stream << (triangleCount == 0U ? "obj_info is_mesh 0\n" : "obj_info is_mesh 1\n");
     stream << "element vertex " << pointCount << "\n"
-           << "property float x\nproperty float y\nproperty float z\n";
+           << "property " << type << " x\nproperty " << type << " y\nproperty " << type << " z\n";
     if (hasRgb)
     {
         stream << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
@@ -683,7 +725,7 @@ bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
 }
 
 /** @brief Atomically writes validated XYZ/RGB data and optional triangle cells. */
-GraphicsFileSaveResult writePly(const GraphicsSpan<float>& xyz,
+GraphicsFileSaveResult writePly(ExportPositions positions,
                                const GraphicsSpan<std::uint8_t>& rgb,
                                const GraphicsSpan<std::uint32_t>& triangles,
                                const QString& filePath)
@@ -696,22 +738,24 @@ GraphicsFileSaveResult writePly(const GraphicsSpan<float>& xyz,
     }
     QTextStream stream(&file);
     stream.setLocale(QLocale::c());
-    stream.setRealNumberNotation(QTextStream::FixedNotation);
-    stream.setRealNumberPrecision(9);
-    const std::size_t pointCount = xyz.size() / 3U;
+    // Enough significant digits to read back the same Float32 or double value.
+    const int digits = positions.isDouble() ? std::numeric_limits<double>::max_digits10
+                                            : std::numeric_limits<float>::max_digits10;
+    stream.setRealNumberNotation(QTextStream::SmartNotation);
+    stream.setRealNumberPrecision(digits);
+    const std::size_t pointCount = positions.count();
     const std::size_t triangleCount = triangles.size() / 3U;
     {
         GraphicsSaveProfiler::StageTimer stage("writer.ply.encode");
-        if (!writePlyHeader(stream, pointCount, !rgb.empty(), triangleCount))
+        if (!writePlyHeader(stream, pointCount, positions.isDouble(), !rgb.empty(), triangleCount))
         {
             return failure(QStringLiteral("Could not write the PLY header."));
         }
         for (std::size_t point = 0; point < pointCount; ++point)
         {
             const std::size_t base = point * 3U;
-            stream << static_cast<double>(xyz[base]) << ' '
-                   << static_cast<double>(xyz[base + 1U]) << ' '
-                   << static_cast<double>(xyz[base + 2U]);
+            const auto position = positions.next();
+            stream << position[0] << ' ' << position[1] << ' ' << position[2];
             if (!rgb.empty())
             {
                 stream << ' ' << static_cast<unsigned int>(rgb[base])
@@ -743,23 +787,23 @@ GraphicsFileSaveResult writePly(const GraphicsSpan<float>& xyz,
 }
 
 /** @brief Validates point-cloud data before the shared PLY serializer. */
-GraphicsFileSaveResult savePointCloudPly(const PointCloudData& cloud, const QString& filePath)
+GraphicsFileSaveResult savePointCloudPly(const ExportGeometry<PointCloudData>& cloud, const QString& filePath)
 {
-    if (!cloud.isValid())
+    if (!cloud.data.isValid())
     {
         return failure(QStringLiteral("No valid point cloud is available."));
     }
-    return writePly(cloud.xyz, cloud.rgb, {}, filePath);
+    return writePly({cloud.data.xyz, cloud.range}, cloud.data.rgb, {}, filePath);
 }
 
 /** @brief Validates mesh data before the shared PLY serializer. */
-GraphicsFileSaveResult saveSurfacePly(const SurfaceMeshData& mesh, const QString& filePath)
+GraphicsFileSaveResult saveSurfacePly(const ExportGeometry<SurfaceMeshData>& mesh, const QString& filePath)
 {
-    if (!mesh.isValid())
+    if (!mesh.data.isValid())
     {
         return failure(QStringLiteral("No valid surface mesh is available."));
     }
-    return writePly(mesh.xyz, mesh.rgb, mesh.triangles, filePath);
+    return writePly({mesh.data.xyz, mesh.range}, mesh.data.rgb, mesh.data.triangles, filePath);
 }
 /** Reads one aligned frame record from the current stream position. */
 } // namespace
@@ -796,30 +840,31 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
                    const QString& filePath,
                    const std::optional<GraphicsDisplayMode> displayMode)
 {
-    const auto mesh = surfaceForExport(frame, displayMode);
+    const auto exportedMesh = surfaceForExport(frame, displayMode);
     // The Save offer accepts ranges with valid points even when no triangles
     // can be formed. Retain those points when the preferred mesh is absent.
-    const auto cloud = mesh.has_value() ? std::optional<PointCloudData>{}
+    const auto exportedCloud = exportedMesh.has_value() ? std::optional<ExportGeometry<PointCloudData>>{}
         : pointCloudForExport(frame, GraphicsDisplayMode::PointCloud3D);
-    if (!mesh.has_value() && !cloud.has_value())
+    if (!exportedMesh.has_value() && !exportedCloud.has_value())
     {
         return failure(QStringLiteral("No exportable 3D geometry is available."));
     }
 
     auto polyData = vtkSmartPointer<vtkPolyData>::New();
     auto points = vtkSmartPointer<vtkPoints>::New();
-    const GraphicsSpan<float>& coordinates = mesh.has_value() ? mesh->xyz : cloud->xyz;
-    const std::size_t pointCount = coordinates.size() / 3U;
+    const SurfaceMeshData* mesh = exportedMesh ? &exportedMesh->data : nullptr;
+    const PointCloudData* cloud = exportedCloud ? &exportedCloud->data : nullptr;
+    ExportPositions positions(mesh ? mesh->xyz : cloud->xyz, mesh ? exportedMesh->range : exportedCloud->range);
+    if (positions.isDouble()) points->SetDataTypeToDouble();
+    const std::size_t pointCount = positions.count();
     points->SetNumberOfPoints(static_cast<vtkIdType>(pointCount));
     for (std::size_t point = 0; point < pointCount; ++point)
     {
-        const std::size_t base = point * 3U;
-        points->SetPoint(static_cast<vtkIdType>(point),
-                         coordinates[base], coordinates[base + 1U], coordinates[base + 2U]);
+        points->SetPoint(static_cast<vtkIdType>(point), positions.next().data());
     }
     polyData->SetPoints(points);
 
-    if (mesh.has_value())
+    if (mesh)
     {
         auto polys = vtkSmartPointer<vtkCellArray>::New();
         for (std::size_t triangle = 0; triangle < mesh->triangles.size(); triangle += 3U)
@@ -863,19 +908,18 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
 
     auto image = vtkSmartPointer<vtkImageData>::New();
     image->SetDimensions(frame.width, frame.height, 1);
-    const double originX = frame.physicalXAt(0U, 0, GraphicsLengthUnit::Millimeter);
-    const double originY = frame.physicalYAt(0U, 0, GraphicsLengthUnit::Millimeter);
+    const auto origin = GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(frame, 0U);
     const double spacingX = convertGraphicsLength(
         frame.xScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
     const double spacingY = convertGraphicsLength(
         frame.yScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
-    if (!std::isfinite(originX) || !std::isfinite(originY)
+    if (!std::isfinite(origin[0]) || !std::isfinite(origin[1])
         || !std::isfinite(spacingX) || !std::isfinite(spacingY)
         || spacingX <= 0.0 || spacingY <= 0.0)
     {
         return failure(QStringLiteral("The RangeFrame grid geometry is invalid."));
     }
-    image->SetOrigin(originX, originY, 0.0);
+    image->SetOrigin(origin[0], origin[1], 0.0);
     image->SetSpacing(spacingX, spacingY, 1.0);
     addRangePointData(image->GetPointData(), image->GetFieldData(), frame);
 
@@ -898,6 +942,7 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
     auto grid = vtkSmartPointer<vtkStructuredGrid>::New();
     grid->SetDimensions(frame.width, frame.height, 1);
     auto points = vtkSmartPointer<vtkPoints>::New();
+    points->SetDataTypeToDouble();
     points->SetNumberOfPoints(static_cast<vtkIdType>(count));
     for (int y = 0; y < frame.height; ++y)
     {
@@ -905,15 +950,11 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
         {
             const std::size_t index = static_cast<std::size_t>(y)
                 * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
-            const double worldX = frame.physicalXAt(index, x, GraphicsLengthUnit::Millimeter);
-            const double worldY = frame.physicalYAt(index, y, GraphicsLengthUnit::Millimeter);
-            const double worldZ = frame.physicalZAt(index, GraphicsLengthUnit::Millimeter);
-            const bool finite = std::isfinite(worldX) && std::isfinite(worldY)
-                && std::isfinite(worldZ);
+            constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+            const auto world = GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(frame, index);
+            const bool finite = std::isfinite(world[0]) && std::isfinite(world[1]) && std::isfinite(world[2]);
             points->SetPoint(static_cast<vtkIdType>(index),
-                             finite ? worldX : std::numeric_limits<double>::quiet_NaN(),
-                             finite ? worldY : std::numeric_limits<double>::quiet_NaN(),
-                             finite ? worldZ : std::numeric_limits<double>::quiet_NaN());
+                             finite ? world[0] : nan, finite ? world[1] : nan, finite ? world[2] : nan);
         }
     }
     grid->SetPoints(points);

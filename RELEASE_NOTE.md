@@ -5,6 +5,8 @@ FrameBridge SDK. See [source revisions and installation](docs/operations/build.m
 
 ## Unreleased
 
+- Saving a Range as PLY, VTP or VTS now writes its Float64 coordinates, so a 1 nm sample pitch survives far from the origin. PLY declares `double` properties for such data. Previously the coordinates were rounded to Float32 millimetres.
+- Saving a mesh as points in a VTP file keeps its coordinate unit. Previously a mesh in micrometres or nanometres was written as millimetres.
 - Running out of memory while opening a file or converting a 2D view no longer ends the application. The current scene stays, the reason is logged, and a waiting Open or view update still runs.
 - Images whose decoded size exceeds 256 MiB, such as a 6000x6000 16-bit RGBA PNG, now open. Previously only some pixel formats did.
 - Loading a VTI or VTS file with a not-a-number sample in an integer channel stores zero, and an unknown coordinate mode falls back to uniform spacing.

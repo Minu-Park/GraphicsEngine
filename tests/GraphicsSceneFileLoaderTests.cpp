@@ -40,7 +40,11 @@
 #include <vtkPolyData.h>
 #include <vtkSmartPointer.h>
 #include <vtkUnsignedCharArray.h>
+#include <vtkXMLImageDataReader.h>
 #include <vtkXMLImageDataWriter.h>
+#include <vtkXMLPolyDataReader.h>
+#include <vtkXMLStructuredGridReader.h>
+#include <vtkStructuredGrid.h>
 
 #include <array>
 #include <algorithm>
@@ -989,6 +993,8 @@ private slots:
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
     void rejectsPg3dExtension();
     void exportsSupportedDerivedFormats();
+    void rangeExportsKeepNanometresFarFromTheOrigin();
+    void meshSavedAsPointsKeepsItsUnit();
     void plyAndVtpExportSameDisplayGeometry();
     void plyRangeExportRetainsPointFallback_data();
     void plyRangeExportRetainsPointFallback();
@@ -2795,6 +2801,109 @@ void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescript
 void GraphicsSceneFileLoaderTests::rejectsPg3dExtension()
 {
     QVERIFY(!GraphicsSceneFileLoader::supportsFile(QStringLiteral("legacy.pg3d")));
+}
+
+// Float32 steps are 7.6 nm at 100 mm, so only double coordinates keep these grids.
+void GraphicsSceneFileLoaderTests::rangeExportsKeepNanometresFarFromTheOrigin()
+{
+    RangeFrame range;
+    range.width = 3;
+    range.height = 2;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.xScale = range.yScale = range.zScale = 1.e-6;
+    range.xOffset = 100.0;
+    range.yOffset = -200.0;
+    range.zOffset = 50.0;
+    range.zValues = makeSpan<float>({0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 5.0F});
+    // The gap checks that each point keeps its own sample.
+    range.validMask = makeSpan<std::uint8_t>({1U, 1U, 1U, 0U, 1U, 1U});
+    const std::array<int, 5> samples{0, 1, 2, 4, 5};
+    const auto checkPoint = [&](const std::size_t point, const std::array<double, 3>& actual) {
+        const int sample = samples[point];
+        const std::array<double, 3> expected{100.0 + 1.e-6 * (sample % 3), -200.0 + 1.e-6 * (sample / 3), 50.0 + 1.e-6 * sample};
+        for (std::size_t axis = 0; axis < 3U; ++axis)
+            QVERIFY2(std::abs(actual[axis] - expected[axis]) < 1.e-12,
+                     qPrintable(QStringLiteral("point %1 axis %2 off by %3 mm").arg(point).arg(axis).arg(actual[axis] - expected[axis])));
+    };
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", range, "Range");
+    const GraphicsFrame frame = std::move(builder).publish().value();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    for (const auto mode : {GraphicsDisplayMode::PointCloud3D, GraphicsDisplayMode::Surface3D})
+    {
+        const auto ply = GraphicsSceneFileIO::savePly(frame, directory.filePath(QStringLiteral("far.ply")), mode);
+        QVERIFY2(ply.success, qPrintable(ply.error));
+        QFile file(ply.filePath);
+        QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QList<QByteArray> lines = file.readAll().split('\n');
+        QVERIFY(lines.contains("property double x"));
+        const auto first = lines.indexOf("end_header") + 1;
+        QVERIFY(first > 0 && lines.size() >= first + 5);
+        for (std::size_t point = 0; point < samples.size(); ++point)
+        {
+            const auto words = lines[first + static_cast<qsizetype>(point)].split(' ');
+            QCOMPARE(words.size(), 3);
+            checkPoint(point, {words[0].toDouble(), words[1].toDouble(), words[2].toDouble()});
+        }
+        const auto vtp = GraphicsSceneFileIO::saveVtp(frame, directory.filePath(QStringLiteral("far.vtp")), mode);
+        QVERIFY2(vtp.success, qPrintable(vtp.error));
+        auto reader = vtkSmartPointer<vtkXMLPolyDataReader>::New();
+        reader->SetFileName(QFile::encodeName(vtp.filePath).constData());
+        reader->Update();
+        QCOMPARE(reader->GetOutput()->GetNumberOfPoints(), vtkIdType(samples.size()));
+        for (std::size_t point = 0; point < samples.size(); ++point)
+        {
+            std::array<double, 3> position{};
+            reader->GetOutput()->GetPoint(static_cast<vtkIdType>(point), position.data());
+            checkPoint(point, position);
+        }
+    }
+
+    const auto vts = GraphicsSceneFileIO::saveVts(frame, directory.filePath(QStringLiteral("far.vts")));
+    QVERIFY2(vts.success, qPrintable(vts.error));
+    auto grid = vtkSmartPointer<vtkXMLStructuredGridReader>::New();
+    grid->SetFileName(QFile::encodeName(vts.filePath).constData());
+    grid->Update();
+    for (std::size_t point = 0; point < samples.size(); ++point)
+    {
+        std::array<double, 3> position{};
+        grid->GetOutput()->GetPoint(samples[point], position.data());
+        checkPoint(point, position);
+    }
+
+    // The origin 100.000001 mm is not a Float32 value either.
+    range.xOffset = 100.000001;
+    range.validMask = {};
+    GraphicsFrameBuilder shifted;
+    shifted.addRange("range", range, "Range");
+    const auto vti = GraphicsSceneFileIO::saveVti(std::move(shifted).publish().value(), directory.filePath(QStringLiteral("far.vti")));
+    QVERIFY2(vti.success, qPrintable(vti.error));
+    auto image = vtkSmartPointer<vtkXMLImageDataReader>::New();
+    image->SetFileName(QFile::encodeName(vti.filePath).constData());
+    image->Update();
+    QVERIFY(std::abs(image->GetOutput()->GetOrigin()[0] - 100.000001) < 1.e-12);
+}
+
+void GraphicsSceneFileLoaderTests::meshSavedAsPointsKeepsItsUnit()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    for (const auto unit : {GraphicsLengthUnit::Micrometer, GraphicsLengthUnit::Nanometer, GraphicsLengthUnit::Unspecified})
+    {
+        auto mesh = makeSurface();
+        mesh.coordinateUnit = unit;
+        GraphicsFrameBuilder builder;
+        builder.addSurface("surface", std::move(mesh), "Surface");
+        const auto saved = GraphicsSceneFileIO::saveVtp(std::move(builder).publish().value(),
+            directory.filePath(QStringLiteral("mesh.vtp")), GraphicsDisplayMode::PointCloud3D);
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY(loaded.succeeded() && loaded.frame.hasPointCloud());
+        QCOMPARE(loaded.frame.pointClouds().front().payload.coordinateUnit, unit);
+    }
 }
 
 void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
