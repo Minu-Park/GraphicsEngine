@@ -360,7 +360,7 @@ void GraphicsEngineChrome::updateColorViewMenu(const ColorLayerModel model,
         action->setDefaultWidget(host);
         m_viewMenu->addAction(action);
 
-        connect(slider, &QSlider::valueChanged, this, [this, valueLabel](const int value)
+        connect(slider, &QSlider::valueChanged, this, [this, valueLabel = valueLabel](const int value)
         {
             ImageColorView nextView = m_activeView;
             nextView.model = ColorLayerModel::Mono;
@@ -464,7 +464,7 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     auto* action = new QWidgetAction(m_viewMenu);
     action->setDefaultWidget(host);
     m_viewMenu->addAction(action);
-    connect(slider, &QSlider::valueChanged, this, [this, valueLabel](const int value)
+    connect(slider, &QSlider::valueChanged, this, [this, valueLabel = valueLabel](const int value)
     {
         ImageColorView nextView = m_activeView;
         nextView.model = ColorLayerModel::Mono;

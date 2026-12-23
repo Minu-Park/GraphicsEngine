@@ -1,5 +1,6 @@
 #include "RhiDrawCore.h"
 
+#include "data/detail/GraphicsRangeCoordinateAccess.h"
 #include "data/detail/GraphicsRangePointIdentity.h"
 
 #include "graphics/data/GraphicsData.h"
@@ -18,22 +19,6 @@
 #include <new>
 #include <type_traits>
 #include <utility>
-
-namespace GraphicsRangeGeometry::detail
-{
-struct RangeCoordinateAccess
-{
-    static std::array<double,3> at(const RangeFrame& frame, std::size_t sample)
-    {
-        constexpr auto unit = GraphicsLengthUnit::Millimeter;
-        const auto columns = static_cast<std::size_t>(frame.width);
-        const auto x = static_cast<int>(sample % columns), y = static_cast<int>(sample / columns);
-        return {frame.usesPixelGridXY() ? double(x) : frame.precisePhysicalXAt(sample,x,unit),
-                frame.usesPixelGridXY() ? double(y) : frame.precisePhysicalYAt(sample,y,unit),
-                frame.precisePhysicalZAt(sample,unit)};
-    }
-};
-}
 
 namespace ge::rhi {
 namespace {
