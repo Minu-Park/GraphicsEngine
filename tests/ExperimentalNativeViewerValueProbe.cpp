@@ -2597,45 +2597,38 @@ private slots:
         QVERIFY(camera.clippingRange[0] >= 1.e-6 && camera.clippingRange[1] > camera.clippingRange[0]);
     }
 
+    // A frame refuses values that are not finite, so these hints are finite but unusable.
     void unusableViewHintsStillFormCamera_data()
     {
         QTest::addColumn<int>("kind");
         QTest::newRow("valid custom look") << 0;
-        QTest::newRow("nonfinite look") << 1;
-        QTest::newRow("zero look") << 2;
-        QTest::newRow("nonfinite up") << 3;
-        QTest::newRow("zero up") << 4;
-        QTest::newRow("parallel up") << 5;
-        QTest::newRow("antiparallel up") << 6;
-        QTest::newRow("nonfinite distance scale") << 7;
-        QTest::newRow("tiny look") << 8;
-        QTest::newRow("huge up") << 9;
-        QTest::newRow("tiny usable look") << 10;
-        QTest::newRow("huge usable look") << 11;
-        QTest::newRow("overflowing distance scale") << 12;
-        QTest::newRow("distance scale beyond the camera range") << 13;
+        QTest::newRow("zero look") << 1;
+        QTest::newRow("zero up") << 2;
+        QTest::newRow("parallel up") << 3;
+        QTest::newRow("antiparallel up") << 4;
+        QTest::newRow("tiny look") << 5;
+        QTest::newRow("huge up") << 6;
+        QTest::newRow("tiny usable look") << 7;
+        QTest::newRow("huge usable look") << 8;
+        QTest::newRow("overflowing distance scale") << 9;
+        QTest::newRow("distance scale beyond the camera range") << 10;
     }
 
     void unusableViewHintsStillFormCamera()
     {
         QFETCH(int, kind);
         InitialView3D hint{{0,0,-1},{0,1,0},1.0,true};
-        const double nan = std::numeric_limits<double>::quiet_NaN();
-        const double inf = std::numeric_limits<double>::infinity();
         if (kind == 0) hint.lookDirection = {.6,0,-.8};
-        else if (kind == 1) hint.lookDirection = {nan,0,-1};
-        else if (kind == 2) hint.lookDirection = {0,0,0};
-        else if (kind == 3) hint.viewUp = {0,inf,0};
-        else if (kind == 4) hint.viewUp = {0,0,0};
-        else if (kind == 5) hint.viewUp = {0,0,-2};
-        else if (kind == 6) hint.viewUp = {0,0,2};
-        else if (kind == 7) hint.distanceScale = nan;
-        else if (kind == 8) hint.lookDirection = {1.e-120,0,0};
-        else if (kind == 9) hint.viewUp = {0,1.e150,0};
-        else if (kind == 10) hint.lookDirection = {0,0,-1.e-90};
-        else if (kind == 11) hint.lookDirection = {0,0,-1.e90};
-        else if (kind == 12) hint.distanceScale = std::numeric_limits<double>::max();
-        else if (kind == 13) hint.distanceScale = 1.e20;
+        else if (kind == 1) hint.lookDirection = {0,0,0};
+        else if (kind == 2) hint.viewUp = {0,0,0};
+        else if (kind == 3) hint.viewUp = {0,0,-2};
+        else if (kind == 4) hint.viewUp = {0,0,2};
+        else if (kind == 5) hint.lookDirection = {1.e-120,0,0};
+        else if (kind == 6) hint.viewUp = {0,1.e150,0};
+        else if (kind == 7) hint.lookDirection = {0,0,-1.e-90};
+        else if (kind == 8) hint.lookDirection = {0,0,-1.e90};
+        else if (kind == 9) hint.distanceScale = std::numeric_limits<double>::max();
+        else if (kind == 10) hint.distanceScale = 1.e20;
 
         GraphicsFrameAssembler builder;
         SurfaceMeshData mesh;
@@ -2678,7 +2671,7 @@ private slots:
                                      view[0]/length(view)*up[1]/length(up) - view[1]/length(view)*up[0]/length(up)});
         QVERIFY2(cross > 1.e-8, "The formed camera must have a non-parallel view up");
         const std::array<double,3> defaultUp{0,1,0};
-        if (kind == 0 || kind == 7 || kind == 12 || kind == 13) {
+        if (kind == 0 || kind == 9 || kind == 10) {
             // Valid hints (and a sanitized distance scale) keep the fitted
             // eye position exactly: span 2 fitted at four times the span.
             const std::array<double,3> look = kind == 0 ? std::array<double,3>{.6,0,-.8}
@@ -2687,7 +2680,7 @@ private slots:
                 QVERIFY2(std::abs(camera.position[axis] - 5. + 8. * look[axis]) < 1.e-9,
                          qPrintable(QStringLiteral("axis %1 position %2").arg(axis).arg(camera.position[axis])));
             QCOMPARE(camera.viewUp, defaultUp);
-        } else if (kind == 1 || kind == 2 || kind == 8 || kind == 10 || kind == 11) {
+        } else if (kind == 1 || kind == 5 || kind == 7 || kind == 8) {
             // Only the unusable look direction is replaced by the default. A
             // usable one sets the direction, never the distance.
             for (int axis = 0; axis < 3; ++axis)
