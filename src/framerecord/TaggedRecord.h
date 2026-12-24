@@ -194,6 +194,13 @@ public:
         nested(id, false, describe);
     }
 
+    /** A record that another function appends to the byte vector of this writer. */
+    template <typename Append>
+    void foreign(const FieldId id, Append&& append)
+    {
+        nested(id, true, append);
+    }
+
     /** A record that is there or not; @p describe gets the content. */
     template <typename T, typename Describe>
     void optional(const FieldId id, const std::optional<T>& content, Describe&& describe)
@@ -318,6 +325,17 @@ public:
         // The fields of a missing record are missing too.
         if (enter(id)) nested(m_at + m_fieldBytes, describe);
         else nested(m_at, describe);
+    }
+
+    /** The unchecked bytes of a record that another function reads; null when the field is missing. */
+    void foreign(const FieldId id, const void*& data, std::size_t& size) noexcept
+    {
+        data = nullptr;
+        size = 0U;
+        if (!enter(id)) return;
+        data = m_at;
+        size = m_fieldBytes;
+        m_at += m_fieldBytes;
     }
 
     template <typename T, typename Describe>

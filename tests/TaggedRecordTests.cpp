@@ -269,6 +269,39 @@ void writerRefusesWhatNoReaderTakes()
     writer.value(2U, 1);
     assert(writer.problem() == Problem::Damaged && output.empty());
 }
+
+/** A record that one function writes and reads can hold one that another function writes and reads. */
+void foreignRecordKeepsItsBytes()
+{
+    Bytes bytes;
+    RecordWriter writer(bytes);
+    writer.value(1U, 7U);
+    writer.foreign(2U, [&] {
+        RecordWriter inner(bytes);
+        inner.text(3U, "inner");
+        assert(inner.problem() == Problem::None);
+    });
+    writer.value(4U, 8U);
+    assert(writer.problem() == Problem::None);
+
+    RecordReader reader(bytes.data(), bytes.size());
+    std::uint32_t first = 0;
+    std::uint32_t last = 0;
+    const void* data = nullptr;
+    std::size_t size = 0;
+    reader.value(1U, first);
+    reader.foreign(2U, data, size);
+    reader.value(4U, last);
+    assert(reader.finish() == Problem::None && first == 7U && last == 8U);
+    RecordReader inner(data, size);
+    std::string text;
+    inner.text(3U, text);
+    assert(inner.finish() == Problem::None && text == "inner");
+
+    RecordReader without(bytes.data(), 16U);
+    without.foreign(2U, data, size);
+    assert(without.finish() == Problem::None && data == nullptr && size == 0U);
+}
 } // namespace
 
 int main()
@@ -280,5 +313,6 @@ int main()
     everyCutIsNoticed();
     textMustBeUtf8();
     writerRefusesWhatNoReaderTakes();
+    foreignRecordKeepsItsBytes();
     return 0;
 }
