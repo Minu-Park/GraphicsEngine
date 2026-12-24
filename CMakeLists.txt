@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(GraphicsEngine
-    VERSION 2.0.0
+    VERSION 1.0.0
     DESCRIPTION "Qt and RHI based graphics engine for generic 2D/3D range visualization."
     LANGUAGES C CXX
 )

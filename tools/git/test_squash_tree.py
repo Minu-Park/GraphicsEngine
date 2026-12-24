@@ -44,7 +44,7 @@ class RealSquashTreeTests(unittest.TestCase):
         self.git(self.source, "config", "core.hooksPath", str(empty))
         self.shared = self.source / "shared.txt"
         self.shared.write_text("alpha\n\n\n\nomega\n", encoding="utf-8")
-        (self.source / "CMakeLists.txt").write_text("project(GraphicsEngine VERSION 2.0.0)\n",
+        (self.source / "CMakeLists.txt").write_text("project(GraphicsEngine VERSION 1.0.0)\n",
                                                    encoding="utf-8")
         for name in ("tools/git/_workflow.py", "tools/git/validate_pr.py", flow.WORKFLOW):
             target = self.source / name
@@ -219,7 +219,7 @@ class RealSquashTreeTests(unittest.TestCase):
         self.git(self.source, "switch", "topic")
         changes = {".github/scripts/check.py": "print('checked')\n", "tools/git/extra.py": "VALUE = 1\n",
                    flow.WORKFLOW: "name: changed\n", ".github/CODEOWNERS": "* @owner\n",
-                   "CMakeLists.txt": "project(GraphicsEngine VERSION 2.0.1)\n"}
+                   "CMakeLists.txt": "project(GraphicsEngine VERSION 1.0.1)\n"}
         for name, text in changes.items():
             target = self.source / name
             target.parent.mkdir(exist_ok=True, parents=True)

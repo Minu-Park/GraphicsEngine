@@ -2657,14 +2657,10 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
                                    QStringLiteral("newer")}));
     }
 
-    // The running version and an earlier one pass the version gate and fail only
-    // at the missing first source record.
-    for (const auto& variant : {std::tuple{kFileVersionMajor, kFileVersionMinor, kFileVersionPatch},
-                                std::tuple{quint16(1), quint16(0), quint16(0)}})
+    // The running version passes the version gate and fails only at the missing first source record.
     {
-        const QString path = writeHeader(QStringLiteral("accepted-%1-%2-%3.gfd")
-                                             .arg(std::get<0>(variant)).arg(std::get<1>(variant)).arg(std::get<2>(variant)),
-                                         std::get<0>(variant), std::get<1>(variant), std::get<2>(variant), 1U);
+        const QString path = writeHeader(QStringLiteral("accepted.gfd"), kFileVersionMajor, kFileVersionMinor,
+                                         kFileVersionPatch, 1U);
         QVERIFY(!path.isEmpty());
         const auto result = GraphicsSceneFileIO::loadGraphicsScene(path, GraphicsFrameContext::local());
         QVERIFY(!result.succeeded());
