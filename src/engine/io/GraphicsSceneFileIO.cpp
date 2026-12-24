@@ -846,7 +846,7 @@ bool writeFrameMetadata(QDataStream& stream, const GraphicsFrameMetadata& metada
     return writer.value(metadata.sourceName)
         && writer.value(metadata.cohortId)
         && writer.value(metadata.frameId)
-        && writer.value(metadata.frameIndex)
+        && writer.optional(metadata.frameIndex, [&writer](auto& number) { return writer.value(number); })
         && visitAttributes(writer, metadata.attributes);
 }
 
@@ -856,7 +856,7 @@ bool readFrameMetadata(QDataStream& stream, GraphicsFrameMetadata& metadata)
     return reader.value(metadata.sourceName)
         && reader.value(metadata.cohortId)
         && reader.value(metadata.frameId)
-        && reader.value(metadata.frameIndex)
+        && reader.optional(metadata.frameIndex, [&reader](auto& number) { return reader.value(number); })
         && visitAttributes(reader, metadata.attributes);
 }
 

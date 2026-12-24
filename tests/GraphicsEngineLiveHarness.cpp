@@ -123,6 +123,7 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
     RangeFrame frame;
     frame.width = kLargeRangeWidth;
     frame.height = kLargeRangeHeight;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
     const std::size_t count = static_cast<std::size_t>(kLargeRangeWidth) * kLargeRangeHeight;

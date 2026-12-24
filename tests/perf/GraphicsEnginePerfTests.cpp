@@ -482,6 +482,7 @@ RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);

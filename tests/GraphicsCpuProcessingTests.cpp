@@ -332,6 +332,7 @@ void measureCalibratedRangeFields()
     range.width = 2;
     range.height = 2;
     range.lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 250.0;
     range.yScale = 500.0;
     range.zScale = 2.0;
@@ -421,6 +422,7 @@ void measureLargeOffsetTinyRangeAndTightRectangle()
     frame.width = 2;
     frame.height = 1;
     frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 1.0;
     frame.yScale = 1.0;
     frame.zOffset = 1000.0;

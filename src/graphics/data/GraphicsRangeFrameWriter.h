@@ -201,8 +201,9 @@ public:
     /**
      * @brief Seals the write region and returns the frame whose spans share it.
      *
-     * Metadata stays at the RangeFrame defaults apart from width and height;
-     * the caller fills scales, units, descriptors and identifiers.
+     * Metadata stays at the RangeFrame defaults apart from width, height and the
+     * ExplicitXY mode of a frame with X/Y channels; the caller fills scales with
+     * their mode, units, descriptors and identifiers.
      */
     [[nodiscard]] RangeFrame takeFrame()
     {
@@ -220,6 +221,7 @@ public:
         frame.zValues = sliced<float>(_z);
         frame.xValues = sliced<float>(_x);
         frame.yValues = sliced<float>(_y);
+        if (!frame.xValues.empty()) frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
         frame.validMask = sliced<std::uint8_t>(_validMask);
         frame.intensityValidMask = sliced<std::uint8_t>(_intensityValidMask);
         frame.confidenceValidMask = sliced<std::uint8_t>(_confidenceValidMask);

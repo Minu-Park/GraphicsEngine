@@ -1276,6 +1276,7 @@ void disjointAndOverlappingSpansCountedOnce()
     range.width = 4;
     range.height = 4;
     range.zValues = s1;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     range.xValues = s2;
     range.yValues = s3;
     builder.addRange("rng", range);

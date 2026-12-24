@@ -163,6 +163,7 @@ void cellPerimeterTriangulatesEveryValidityMask()
     for (unsigned mask = 0; mask != 16; ++mask) {
         GraphicsFrameAssembler source;
         RangeFrame grid;
+        grid.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         grid.width = grid.height = 2;
         grid.lengthUnit = GraphicsLengthUnit::Millimeter;
         grid.zValues = samples<float>(source, {3, 1, 4, 2});
@@ -191,6 +192,7 @@ void centerHoleKeepsCompactSurfaceTriangles()
 {
     GraphicsFrameAssembler source;
     RangeFrame grid;
+    grid.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     grid.width = grid.height = 3;
     grid.lengthUnit = GraphicsLengthUnit::Millimeter;
     grid.zValues = samples<float>(source, {2, 3, 5, 7, 11, 13, 17, 19, 23});
@@ -288,9 +290,6 @@ void preparesNativeSurfaceWithOriginalSamplesAndUnits()
     frame.height = 2;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
     frame.lengthUnit = GraphicsLengthUnit::Micrometer;
-    frame.xScale = 9000;
-    frame.yScale = 5000;
-    frame.xOffset = 2000;
     frame.zScale = 2;
     frame.zOffset = -1000;
     frame.zValues = samples<float>(source, {500, 9999, 1000, 1500, 2000, 2500});

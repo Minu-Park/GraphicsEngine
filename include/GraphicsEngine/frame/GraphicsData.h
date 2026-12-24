@@ -98,8 +98,12 @@ struct RangeFrame
     double xOffset = 0.0;
     double yOffset = 0.0;
     double zOffset = 0.0;
-    // PixelGrid: X/Y are pixel indices and xScale is unused. Z remains physical.
-    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    /**
+     * Where a sample lies in X/Y. Set UniformPhysical together with the X/Y scales and offsets, and ExplicitXY
+     * together with the X/Y values: a frame that has them without the mode is refused. The default claims no
+     * distances: X/Y are pixel indices. Z is physical in every mode.
+     */
+    RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
 
     // Adapter-provided depth/range samples. physicalZAt() is the canonical
     // physical Z domain consumed by Range2D and derived 3D views.
@@ -172,8 +176,7 @@ struct RangeFrame
     /** True when Surface3D/world X/Y must use column/row indices. */
     [[nodiscard]] bool usesPixelGridXY() const noexcept
     {
-        return xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
-            && xValues.empty() && yValues.empty();
+        return xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid;
     }
 
     /** True when X/Y are a regular UniformPhysical pitch in `lengthUnit`. */
@@ -626,12 +629,17 @@ namespace graphics_frame_detail
         return "the X/Y coordinate mode is unknown";
     if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY && range.xValues.empty())
         return "explicit X/Y coordinates are missing";
+    if (range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY && !range.xValues.empty())
+        return "X and Y values need the ExplicitXY coordinate mode";
     if (!isKnown(range.rangeField) || !isKnown(range.intensityField) || !isKnown(range.confidenceField))
         return "a field descriptor has an unknown domain or sample kind";
     for (const double value :
          {range.xScale, range.yScale, range.zScale, range.xOffset, range.yOffset, range.zOffset})
         if (!std::isfinite(value)) return "scales and offsets must be finite";
-    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical && range.xValues.empty())
+    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
+        && (range.xScale != 1.0 || range.yScale != 1.0 || range.xOffset != 0.0 || range.yOffset != 0.0))
+        return "X and Y scales and offsets need the UniformPhysical coordinate mode";
+    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical)
         for (const double scale : {range.xScale, range.yScale})
             if (std::fabs(scale) < (std::numeric_limits<double>::min)()) return "the X and Y scales must not be zero";
     return nullptr;

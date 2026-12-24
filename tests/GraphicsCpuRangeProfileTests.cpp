@@ -155,6 +155,7 @@ void centerFallbackKeepsRequestedClampedEndpoints()
     auto offPathEndpoint = diagonal();
     std::array<float, 15> x{};
     x[4] = std::numeric_limits<float>::quiet_NaN();
+    offPathEndpoint.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     offPathEndpoint.xValues = span(x);
     const auto pathOnly = profileRangeLine(offPathEndpoint, RangeFrameChannel::Intensity, mm, {6, 0, 7, 0});
     assert(pathOnly && pathOnly->distanceUnit == mm && !pathOnly->endpoints

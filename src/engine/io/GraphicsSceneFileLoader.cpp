@@ -292,6 +292,7 @@ GraphicsFrameFileLoadResult finishDepthRaster(
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = options.xPitchMm;
     frame.yScale = options.yPitchMm;
     frame.zScale = 1.0;

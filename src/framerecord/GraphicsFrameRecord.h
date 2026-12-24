@@ -5,7 +5,8 @@
  * @brief A GraphicsFrame as a tagged record, for a module or a process with another version of the frame types.
  *
  * The record holds everything of the frame except the samples. It names the place of each sample array as a storage
- * index and an offset; both sides must know the same storages. docs/architecture/frame-record.md lists the fields.
+ * index and an offset; both sides must know the same storages. docs/architecture/frame-record.md of the GraphicsEngine
+ * repository lists the fields.
  */
 
 #include "engine/GraphicsFrameInternals.h"

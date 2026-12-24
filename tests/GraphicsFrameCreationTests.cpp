@@ -120,7 +120,7 @@ void oneCallCreatesAFrame()
     const auto range = GraphicsFrame::fromRange(z.data(), 2, 3);
     assert(range && range.value().firstRange()->descriptor.id == "range");
     assert(range.value().firstRange()->payload.zValues[5] == 6.0F);
-    assert(range.value().firstRange()->payload.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
+    assert(range.value().firstRange()->payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
 
     const std::array<float, 9> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0};
     const auto cloud = GraphicsFrame::fromPointCloud(xyz.data(), 3U);
@@ -401,8 +401,19 @@ void errorsSayWhatIsWrong()
     // A frame that no file could store is refused here, where the producer sees it.
     assert(rejected([](auto&, Range& range) { range->zScale = nan; }) == scales);
     assert(rejected([](auto&, Range& range) { range->xOffset = infinity; }) == scales);
-    assert(rejected([](auto&, Range& range) { range->yScale = 0.0; })
-           == "range resource=range: the X and Y scales must not be zero");
+    assert(rejected([](auto&, Range& range) {
+               range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+               range->yScale = 0.0;
+           }) == "range resource=range: the X and Y scales must not be zero");
+    // Distances without their mode would be ignored, so the producer hears about it.
+    for (double RangeFrame::* const distance :
+         {&RangeFrame::xScale, &RangeFrame::yScale, &RangeFrame::xOffset, &RangeFrame::yOffset})
+        assert(rejected([distance](auto&, Range& range) { (*range).*distance = 0.5; })
+               == "range resource=range: X and Y scales and offsets need the UniformPhysical coordinate mode");
+    for (const auto mode : {RangeFrameXYCoordinateMode::PixelGrid, RangeFrameXYCoordinateMode::UniformPhysical})
+        assert(rejected([mode](GraphicsFrameBuilder& builder, Range&) {
+                   builder.addRange("explicit", 1, 1, GraphicsRangeChannel::XY)->xyCoordinateMode = mode;
+               }) == "range resource=explicit: X and Y values need the ExplicitXY coordinate mode");
     assert(rejected([](auto&, Range& range) { range->lengthUnit = static_cast<GraphicsLengthUnit>(9); })
            == "range resource=range: the length unit is unknown");
     assert(rejected([](auto&, Range& range) {
@@ -426,10 +437,12 @@ void errorsSayWhatIsWrong()
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 0U); })
            == "surface resource=mesh: there are no triangles");
 
-    // Scales that no coordinate uses need not be set, and a mirrored axis is allowed.
+    // A range claims no X/Y distances by itself, and a mirrored axis is allowed.
     GraphicsFrameBuilder grid;
-    grid.addRange("grid", 1, 1)->xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-    grid.addRange("mirrored", 1, 1)->xScale = -1.0;
+    assert(grid.addRange("grid", 1, 1)->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
+    auto mirrored = grid.addRange("mirrored", 1, 1);
+    mirrored->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    mirrored->xScale = -1.0;
     assert(grid.publish());
 
     // An error without its own reason has the text of its code, and a value has no reason.
@@ -591,7 +604,7 @@ void metadataIsFilledInSteps()
         GraphicsFrameBuilder builder(host);
         // The recycled content of the previous frame leaves nothing behind.
         assert(builder.metadata().sourceName.empty() && builder.metadata().frameId.empty());
-        assert(builder.metadata().frameIndex == 0U && builder.metadata().attributes.empty());
+        assert(!builder.metadata().frameIndex && builder.metadata().attributes.empty());
 
         builder.metadata().sourceName = "camera";
         auto range = builder.addRange("range", 1, 1);

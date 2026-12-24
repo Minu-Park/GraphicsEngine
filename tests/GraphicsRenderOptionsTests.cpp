@@ -39,6 +39,7 @@ std::vector<T> toVector(const GraphicsSpan<T>& span)
 RangeFrame makeRangeFrame()
 {
     RangeFrame frame;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.width = 2;
     frame.height = 1;
     frame.zValues = makeSpan<float>({1.0F, 2.0F});
@@ -53,6 +54,7 @@ RangeFrame makePhysicalRangeFrame()
     frame.width = 2;
     frame.height = 2;
     frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 2.0;
     frame.xOffset = 100.0;
     frame.yScale = 3.0;
@@ -61,6 +63,16 @@ RangeFrame makePhysicalRangeFrame()
     frame.validMask = makeSpan<std::uint8_t>({1U, 1U, 1U, 1U});
     frame.intensity = makeSpan<float>({10.0F, 20.0F, 30.0F, 40.0F});
     frame.confidence = makeSpan<float>({0.1F, 0.2F, 0.3F, 0.4F});
+    return frame;
+}
+
+/** The samples of makePhysicalRangeFrame() from a sensor that does not know its X/Y distances. */
+RangeFrame makePixelGridRangeFrame()
+{
+    RangeFrame frame = makePhysicalRangeFrame();
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+    frame.xScale = frame.yScale = 1.0;
+    frame.xOffset = frame.yOffset = 0.0;
     return frame;
 }
 
@@ -412,6 +424,7 @@ private slots:
     {
         constexpr int width = 20001; // Finer than the table, so every entry boundary is crossed.
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = width;
         frame.height = 1;
         std::vector<float> zValues(width);
@@ -656,6 +669,7 @@ private slots:
     void rangeTilesUseWholeSourceRangesAndExactSamples()
     {
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 17; frame.height = 11;
         frame.zScale = 2.5; frame.zOffset = -7;
         const std::size_t count = 17U * 11U;
@@ -702,6 +716,7 @@ private slots:
     void rangeTileFirstFramePinsValuesOutsideViewport()
     {
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 4; frame.height = 1;
         frame.zValues = makeSpan<float>({0, 10, 20, 100});
         RangeImageDisplayOptions options;
@@ -722,6 +737,7 @@ private slots:
     void tallRangePreviewUsesTheWholeSourceRange()
     {
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 1; frame.height = 600001;
         std::vector<float> zValues(600001, 500.0F);
         zValues.front() = 0; zValues.back() = 1000;
@@ -739,6 +755,7 @@ private slots:
     void cancelledRangeTileDoesNotPinAFirstFrame()
     {
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 2; frame.height = 1;
         frame.zValues = makeSpan<float>({0, 100});
         RangeImageDisplayOptions options;
@@ -825,6 +842,7 @@ private slots:
     void cancelledPointCloudClearsAllDerivedOutputs()
     {
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 2; frame.height = 2;
         frame.zValues = makeSpan<float>({1, 2, 3, 4});
         std::vector<std::size_t> starts{99, 99};
@@ -901,6 +919,7 @@ private slots:
     {
         RangeFrame frame = makeRangeFrame();
         frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.xScale = 2.0;
         frame.xOffset = 100.0;
         frame.zValues = makeSpan<float>({1000.0F, 2000.0F});
@@ -1355,6 +1374,7 @@ private slots:
         QCOMPARE(imageProjection.sourceSampleValid, std::uint64_t{6});
 
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 3;
         frame.height = 2;
         frame.zValues = makeSpan<float>(std::vector<float>(6, std::numeric_limits<float>::quiet_NaN()));
@@ -1372,6 +1392,7 @@ private slots:
     void projectionRetainsZeroSupportBinsAndPerBinCounts()
     {
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 3;
         frame.height = 1;
         frame.zValues = makeSpan<float>({1.0F, std::numeric_limits<float>::quiet_NaN(), 3.0F});
@@ -1581,6 +1602,7 @@ private slots:
         RangeFrame frame;
         frame.width = frame.height = 2;
         frame.lengthUnit = GraphicsLengthUnit::Micrometer;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.xScale = 250.0;
         frame.yScale = 500.0;
         frame.zScale = 2.0;
@@ -1881,6 +1903,7 @@ private slots:
     void invalidRangeMaskTerminatesEveryAnalysisModeAsEmpty()
     {
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 3;
         frame.height = 2;
         frame.zValues = makeSpan<float>(std::vector<float>(6, 0.0F));
@@ -2321,6 +2344,7 @@ private slots:
         QCOMPARE(exact.series.front().binCounts, QVector<std::uint64_t>({1, 1}));
 
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 3;
         frame.height = 2;
         frame.zValues = makeSpan<float>({1, 2, 3, 4, 5, 6});
@@ -2512,8 +2536,7 @@ private slots:
 
     void uncalibratedRangeProfilesUsePixelAxes()
     {
-        RangeFrame frame = makePhysicalRangeFrame();
-        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+        const RangeFrame frame = makePixelGridRangeFrame();
 
         AnalysisRequest request;
         setRectangle(request.region, QRect(0, 0, 2, 2));
@@ -2623,6 +2646,7 @@ private slots:
         RangeFrame frame = makeBentRangeLineFrame();
         auto x = toVector(frame.xValues);
         x[6] = std::numeric_limits<float>::quiet_NaN();
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
         frame.xValues = makeSpan(std::move(x));
         QVERIFY(frame.isValid());
         AnalysisRequest request;
@@ -2753,6 +2777,7 @@ private slots:
         // Even a depth-masked sample with missing XY invalidates both axes;
         // support, measurement means and measurement unit must be unchanged.
         const auto nan = std::numeric_limits<float>::quiet_NaN();
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
         frame.xValues = makeSpan<float>({0, 2, 8, 0, 2, 8, 0, 2, nan});
         const auto pixels = project();
         QVERIFY(!pixels.xUnit.has_value());
@@ -2821,16 +2846,9 @@ private slots:
         QVERIFY(project().series.isEmpty());
     }
 
-    void pixelGridIgnoresStoredPitchAndKeepsPhysicalZ()
+    void pixelGridHasNoDistancesAndKeepsPhysicalZ()
     {
-        RangeFrame frame = makePhysicalRangeFrame();
-        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-        // A stored pitch must not reach any result in this mode.
-        frame.xScale = 0.0;
-        frame.yScale = -1.0e6;
-        frame.xOffset = 1.0e9;
-        frame.yOffset = -1.0e9;
-
+        RangeFrame frame = makePixelGridRangeFrame();
         QVERIFY(frame.usesPixelGridXY());
         QVERIFY(!frame.hasUniformPhysicalXY());
         QVERIFY(!frame.hasPhysicalXY());
@@ -2842,12 +2860,14 @@ private slots:
         QCOMPARE(frame.heightMapYAt(0, 1, GraphicsLengthUnit::Millimeter), 1.0F);
         QCOMPARE(frame.physicalZAt(0, GraphicsLengthUnit::Millimeter), 1.0F);
 
+        // A pitch without its mode is a mistake of the producer, and still reaches no result.
         frame.xScale = 2.0;
         frame.yScale = 3.0;
+        QVERIFY(!frame.isValid());
         QVERIFY(!std::isfinite(frame.physicalXAt(0, 0, GraphicsLengthUnit::Millimeter)));
         QVERIFY(!frame.hasPhysicalXY());
         QVERIFY(!frame.canDerivePointCloud());
-        QVERIFY(frame.canDeriveSurface());
+        QVERIFY(!frame.canDeriveSurface());
 
         RangeFrame physical = makePhysicalRangeFrame();
         QVERIFY(physical.hasPhysicalXY());

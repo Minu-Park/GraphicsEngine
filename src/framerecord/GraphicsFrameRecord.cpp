@@ -287,7 +287,8 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
     io.text(1U, metadata.sourceName);
     io.text(2U, metadata.cohortId);
     io.text(3U, metadata.frameId);
-    io.value(4U, metadata.frameIndex);
+    // A record of its own keeps the number 0 apart from no number.
+    io.optional(4U, metadata.frameIndex, [&io](auto& number) { io.value(1U, number); });
     describeAttributes(io, 5U, metadata.attributes);
     io.value(6U, origin.loaded);
     io.value(7U, origin.component);

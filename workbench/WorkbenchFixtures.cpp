@@ -118,8 +118,8 @@ bool isFixtureFrame(FixtureKind kind, const GraphicsFrame& frame) noexcept
 std::optional<GraphicsRenderSource> makeFixtureRenderSource(FixtureKind kind,
     std::uint64_t generation, GraphicsFrame frame)
 {
-    if (!isFixtureFrame(kind, frame)) return std::nullopt;
-    const auto sequence = frame.metadata().frameIndex;
+    if (!isFixtureFrame(kind, frame) || !frame.metadata().frameIndex) return std::nullopt;
+    const std::uint64_t sequence = *frame.metadata().frameIndex;
     return GraphicsRenderSource::make(fixtureSourceId(kind), {generation, sequence}, std::move(frame));
 }
 
