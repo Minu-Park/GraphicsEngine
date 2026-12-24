@@ -11,6 +11,7 @@
 #include "frameplane/GraphicsFramePlanePeer.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
 #include "frameplane/GraphicsFrameWire.h"
+#include "framerecord/GraphicsFrameRecord.h"
 #include "frameplane/GraphicsPeerProcess.h"
 #include "graphics/data/GraphicsRangeFrameWriter.h"
 #include "ipc/NativeIpcChannel.h"
@@ -602,13 +603,13 @@ RawConnected connectRaw(GraphicsFramePlaneHost& host, GraphicsPeerInvitation& in
     return result;
 }
 
-/** Resolves every span to a fixed storage index, so a body can name storage a message never listed. */
-struct FixedIndexResolver final : GraphicsWireStorageResolver
+/** Puts all samples in a fixed storage, so a record can name storage a message never listed. */
+struct FixedIndexLocator final : GraphicsSampleLocator
 {
     std::uint32_t index = 0;
-    GraphicsResult<GraphicsWireStorageRef> resolve(const void*, std::size_t, std::size_t) const noexcept override
+    GraphicsResult<GraphicsStoragePlace> locate(const void*, std::size_t, std::size_t) const noexcept override
     {
-        return GraphicsWireStorageRef{index, 0U};
+        return GraphicsStoragePlace{index, 0U};
     }
 };
 
@@ -622,11 +623,10 @@ struct GraphicsGrantLike
 std::string encodeBodyWithIndex(const std::uint32_t index)
 {
     GraphicsFrame frame = makeFilledImageFrame(GraphicsFrameContext::local(), 1U, 16U);
-    FixedIndexResolver resolver;
-    resolver.index = index;
+    FixedIndexLocator locator;
+    locator.index = index;
     std::vector<std::uint8_t> body;
-    GraphicsFrameWire::WireWriter writer(body);
-    if (!encodeGraphicsFrameBody(frame, resolver, writer)) return {};
+    if (!writeGraphicsFrameRecord(frame, locator, body)) return {};
     return std::string(reinterpret_cast<const char*>(body.data()), static_cast<qsizetype>(body.size()));
 }
 
@@ -794,6 +794,7 @@ private slots:
     void zeroWriterTransactionForwardsAnOfferedBackingWithoutCredit();
     void mixedTransactionSealsOneWriterAndKeepsReferencesAndAliasesAcrossFrames();
     void alreadyPublishedReferencesNeedNoSecondSealAndOldFramesStillRefuseRepublication();
+    void transactionWithASurfaceArrives();
     void transactionRefusalsAreTypedAndLeaveFramesAndCreditsUntouched();
     void transactionFaultsAtEveryBoundaryNeverShowAPartialTransactionOrLeak();
     void hostRefusesHostileTransactionsBeforeSealingAnything();
@@ -9473,6 +9474,43 @@ void GraphicsFramePlaneTests::alreadyPublishedReferencesNeedNoSecondSealAndOldFr
     QVERIFY(!rig.hostSession().hasEnded());
 }
 
+/** The host checks the structure of a transaction before it maps any samples, so it must not read triangle indices then. */
+void GraphicsFramePlaneTests::transactionWithASurfaceArrives()
+{
+    TxnRig rig(2U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connect());
+    GraphicsFramePlanePeerSession& session = rig.session();
+
+    GraphicsFrame source;
+    GraphicsFrame received;
+    QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
+
+    GraphicsFrameAssembler builder(*session.context());
+    auto region = builder.reserve<std::uint8_t>(48U, 64U);
+    QVERIFY(region.hasValue());
+    const std::array<float, 9> points{0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F};
+    const std::array<std::uint32_t, 3> corners{0U, 1U, 2U};
+    std::memcpy(region.value().data(), points.data(), sizeof(points));
+    std::memcpy(region.value().data() + sizeof(points), corners.data(), sizeof(corners));
+    const GraphicsSpan<std::uint8_t> block = builder.seal(std::move(region).value());
+    SurfaceMeshData surface;
+    surface.xyz = GraphicsFrameAssembler::slice<float>(block, 0U, points.size()).value();
+    surface.triangles = GraphicsFrameAssembler::slice<std::uint32_t>(block, sizeof(points), corners.size()).value();
+    builder.addSurface("surface", surface);
+    builder.addImage("input", received.images()[0].payload);
+    auto frame = builder.publish();
+    QVERIFY(frame.hasValue());
+
+    QCOMPARE(publishTxn(session, {&frame.value()}), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    const GraphicsFrame result = rig.hostFrame(0U);
+    QCOMPARE(result.surfaces().size(), std::size_t{1U});
+    const auto& triangles = result.surfaces()[0].payload.triangles;
+    QCOMPARE(triangles.size(), corners.size());
+    QVERIFY(std::equal(triangles.begin(), triangles.end(), corners.begin()));
+}
+
 void GraphicsFramePlaneTests::transactionRefusalsAreTypedAndLeaveFramesAndCreditsUntouched()
 {
     TxnRig rig(2U);
@@ -9734,7 +9772,7 @@ void GraphicsFramePlaneTests::hostRefusesHostileTransactionsBeforeSealingAnythin
 
 void GraphicsFramePlaneTests::previousProtocolVersionIsRefusedWithATypedRejectAndNoLegacyPath()
 {
-    QCOMPARE(kProtocolVersion, std::uint32_t{5U});
+    QCOMPARE(kProtocolVersion, std::uint32_t{6U});
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-version", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
@@ -9743,7 +9781,7 @@ void GraphicsFramePlaneTests::previousProtocolVersionIsRefusedWithATypedRejectAn
     QVERIFY(hostHolder.hasValue());
     GraphicsFramePlaneHost& host = *hostHolder.value();
 
-    for (const std::uint32_t version : {4U, 3U, 6U}) {
+    for (const std::uint32_t version : {kProtocolVersion - 1U, kProtocolVersion - 2U, kProtocolVersion + 1U}) {
         std::string err;
         auto invitation = host.createProducerInvitation(1200U + version, producer, {{256U, 64U, 1U}}, &err);
         QVERIFY2(invitation != nullptr, err.c_str());

@@ -75,7 +75,7 @@ function(graphicsengine_embed_native_transport_for_allocation_probe target)
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_BINARY_DIR}/backend ${CMAKE_CURRENT_BINARY_DIR}/frameplane
         ${CMAKE_CURRENT_BINARY_DIR}/native-ipc)
-    target_link_libraries(${target} PRIVATE GraphicsEngine::Contracts GraphicsEngine::FrameWire Threads::Threads)
+    target_link_libraries(${target} PRIVATE GraphicsEngine::Contracts GraphicsEngine::FrameRecord Threads::Threads)
     if(WIN32)
         target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
         target_link_libraries(${target} PRIVATE advapi32 bcrypt)

@@ -1,0 +1,75 @@
+# Frame record
+
+A frame record is a `GraphicsFrame` as bytes, without its samples. It carries a frame between modules that were built
+with different versions of the frame types and between processes. The samples stay where they are; the record names
+their places.
+
+`GraphicsEngine::FrameRecord` (`src/framerecord/`) is an internal target. It links only `GraphicsEngine::Contracts` and
+has no Qt, VTK or operating system dependency.
+
+## Tagged records
+
+`TaggedRecord.h` defines the bytes and has no knowledge of frames, so a host can use it for records of its own.
+
+- A record is a sequence of fields: `u32 id`, `u32 size`, then `size` bytes. Everything is little-endian.
+- A number has 8 bytes: a two's complement integer or an IEEE 754 double. A boolean and an enumerator are integers.
+  Several doubles follow each other in one field.
+- A text is UTF-8 without a terminator, at most 65536 bytes.
+- A field can be a record of its own.
+
+These rules let a format grow without a new version number:
+
+- The fields come in ascending order of their ids. Only the elements of a list repeat an id.
+- A reader skips an id that it does not know.
+- A missing field is zero, false, empty or not there, and a writer leaves out a field with that value. New data for
+  which zero does not mean "unknown" therefore belongs in an optional record.
+- An id never gets another meaning or type. New data gets a new id.
+
+One function describes a type for both directions, so a writer and a reader cannot disagree. A number that does not fit
+the type of its field, a wrong size, a wrong order or a cut record is refused.
+
+## Fields of a frame
+
+The numbers never change after GraphicsEngine 1.0.0. `GraphicsFrameRecordTests` compares a frame that uses every field
+with bytes written by hand from this table.
+
+| Record | Fields |
+| --- | --- |
+| Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame index, 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list) |
+| Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional) |
+| Image | 16 width, 17 height, 18 stride, 19 pixel format, 20 bit alignment, 21 bits per pixel, 22 declared mono source bits, 23 source format, 24 frame sequence, 25 pixels |
+| Range | 16 width, 17 height, 18 length unit, 19 X/Y coordinate mode, 20–22 X, Y and Z scale, 23–25 X, Y and Z offset, 26 range bits, 27 intensity bits, 28 confidence bits, 29 range field, 30 intensity field, 31 confidence field, 32 sensor type, 33 frame id, 34 Z, 35 X, 36 Y, 37 valid mask, 38 intensity valid mask, 39 confidence valid mask, 40 intensity, 41 confidence, 42 raw range, 43 raw intensity, 44 raw confidence, 45 RGB |
+| Point cloud | 16 coordinate unit, 17 XYZ, 18 RGB, 19 scalar field (list) |
+| Surface | the fields of a point cloud, 20 triangles, 21 scalars |
+| Scalar field | 1 name, 2 field descriptor, 3 values |
+| Field descriptor | 1 id, 2 display name, 3 unit symbol, 4 domain, 5 sample kind, 6 bits per sample |
+| Capture information | 1 ticks, 2 ticks per second, 3 clock, 4 content, 5 region X, 6 region Y, 7 pose (optional), 8 pose reference id, 9 vendor, 10 model, 11 serial number, 12 calibration (optional), 13 attribute (list) |
+| Pose | 1 rotation, 2 translation |
+| Calibration | 1 focal length, 2 principal point, 3 distortion model, 4 distortion, 5 stereo baseline |
+| Attribute | 1 name, 2 unit, 3 type, 4 integer, 5 real, 6 text |
+| Initial view | 1 look direction, 2 view up, 3 distance scale, 4 parallel projection |
+| Samples | 1 storage, 2 offset in bytes, 3 count of values |
+
+An enumerator has the value that it has in the frame types, so an enumerator never gets another value either. One that
+the reader does not know passes through in the capture information. Elsewhere it decides how samples are read, so
+publishing refuses the frame.
+
+A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource and 256 attributes in a list.
+
+## Writing and reading
+
+- `writeGraphicsFrameRecord()` appends the record of a frame. It asks a `GraphicsSampleLocator` for the storage index and
+  offset of each sample array. It refuses a text that is not UTF-8 or too long, because no reader would take it, and then
+  leaves the output as it was.
+- `readGraphicsFrameRecord()` publishes the frame of a record on the context of the caller. It asks a
+  `GraphicsSampleProvider` for the samples at each place, which refuses a place outside its storage. The samples of the
+  frame are that storage, not copies. The error of the provider is passed on.
+- `checkGraphicsFrameRecord()` applies the same rules without publishing and without reading a sample. A host uses it
+  before it has mapped the storage. The one rule that it leaves out is that the triangles of a surface refer to existing
+  points.
+
+The content comes from the `GraphicsFrameContentPool` of the context and keeps the capacity of its strings, so a steady
+stream allocates nothing. A refused record publishes nothing and returns its content.
+
+GFD files do not use this record. A file has a fixed order of fields per file version; see
+[file I/O](../features/file-io.md).

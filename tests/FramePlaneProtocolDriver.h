@@ -13,7 +13,7 @@
 #include "FramePlaneTestSupport.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
-#include "frameplane/GraphicsFrameWire.h"
+#include "framerecord/GraphicsFrameRecord.h"
 #include "ipc/NativeIpcChannel.h"
 
 #include <string>
@@ -28,12 +28,12 @@
 
 namespace FramePlaneTest {
 
-/** Resolves every span to storage index 0 at byte offset 0, so a body can be encoded without any real storage. */
-struct FirstLeaseResolver final : GraphicsWireStorageResolver
+/** Puts all samples at offset 0 of storage 0, so a record can be written without any real storage. */
+struct FirstLeaseLocator final : GraphicsSampleLocator
 {
-    GraphicsResult<GraphicsWireStorageRef> resolve(const void*, std::size_t, std::size_t) const noexcept override
+    GraphicsResult<GraphicsStoragePlace> locate(const void*, std::size_t, std::size_t) const noexcept override
     {
-        return GraphicsWireStorageRef{0U, 0U};
+        return GraphicsStoragePlace{0U, 0U};
     }
 };
 
@@ -42,10 +42,8 @@ inline std::string encodeFirstLeaseImageBody(const std::uint8_t fill, const std:
 {
     GraphicsFrame frame = makeFilledImageFrame(GraphicsFrameContext::local(), fill, bytes);
     if (!frame.isValid()) return {};
-    FirstLeaseResolver resolver;
     std::vector<std::uint8_t> body;
-    GraphicsFrameWire::WireWriter writer(body);
-    if (!encodeGraphicsFrameBody(frame, resolver, writer)) return {};
+    if (!writeGraphicsFrameRecord(frame, FirstLeaseLocator{}, body)) return {};
     return std::string(reinterpret_cast<const char*>(body.data()), body.size());
 }
 

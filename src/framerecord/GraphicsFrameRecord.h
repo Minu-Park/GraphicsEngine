@@ -1,0 +1,65 @@
+#pragma once
+
+/**
+ * @file GraphicsFrameRecord.h
+ * @brief A GraphicsFrame as a tagged record, for a module or a process with another version of the frame types.
+ *
+ * The record holds everything of the frame except the samples. It names the place of each sample array as a storage
+ * index and an offset; both sides must know the same storages. docs/architecture/frame-record.md lists the fields.
+ */
+
+#include "engine/GraphicsFrameInternals.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+/** @brief The place of a sample array. */
+struct GraphicsStoragePlace
+{
+    std::uint32_t storage = 0;
+    std::uint64_t offset = 0;
+};
+
+/** @brief Tells the writer of a record where samples lie. */
+class GraphicsSampleLocator
+{
+public:
+    virtual ~GraphicsSampleLocator() = default;
+    [[nodiscard]] virtual GraphicsResult<GraphicsStoragePlace> locate(
+        const void* data, std::size_t bytes, std::size_t alignment) const noexcept = 0;
+};
+
+/** @brief Gives the reader of a record the samples at a place, or refuses a place that is not theirs. */
+class GraphicsSampleProvider
+{
+public:
+    virtual ~GraphicsSampleProvider() = default;
+    [[nodiscard]] virtual GraphicsResult<GraphicsSpan<std::uint8_t>> samples(
+        const GraphicsStoragePlace& place, std::uint64_t bytes, std::size_t alignment) const noexcept = 0;
+};
+
+/**
+ * @brief Appends the record of @p frame and returns its size. A refused frame leaves @p output as it was.
+ *
+ * It refuses a frame with a text that is not UTF-8 or too long, because no reader would take it.
+ */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsFrameRecord(
+    const GraphicsFrame& frame, const GraphicsSampleLocator& locator, std::vector<std::uint8_t>& output);
+
+/**
+ * @brief Publishes the frame of a record on @p context. Its samples are those of @p provider, not copies.
+ *
+ * All @p size bytes must belong to the record. The content comes from the pool of the context.
+ */
+[[nodiscard]] GraphicsResult<GraphicsFrame> readGraphicsFrameRecord(
+    const void* data, std::size_t size, const GraphicsSampleProvider& provider, GraphicsFrameContext& context);
+
+/**
+ * @brief Applies every rule of readGraphicsFrameRecord() except those that need the samples themselves.
+ *
+ * The provider may return addresses that cannot be read. The rule left out is that the triangles of a surface refer to
+ * existing points.
+ */
+[[nodiscard]] GraphicsFrameError checkGraphicsFrameRecord(
+    const void* data, std::size_t size, const GraphicsSampleProvider& provider, GraphicsFrameContext& context);

@@ -236,15 +236,15 @@ struct OfferCollect final
 };
 
 /** Maps a span of an offered frame to its storage index (the entry's position, which is its lease's position) and offset. */
-class OfferResolver final : public GraphicsWireStorageResolver
+class OfferLocator final : public GraphicsSampleLocator
 {
 public:
-    explicit OfferResolver(const OfferTable* const table) noexcept
+    explicit OfferLocator(const OfferTable* const table) noexcept
         : m_table(table)
     {
     }
 
-    GraphicsResult<GraphicsWireStorageRef> resolve(
+    GraphicsResult<GraphicsStoragePlace> locate(
         const void* const data, const std::size_t bytes, const std::size_t alignment) const noexcept override
     {
         const auto address = reinterpret_cast<std::uintptr_t>(data);
@@ -254,7 +254,7 @@ public:
             if (address < entry.first || address + bytes > entry.last) continue;
             // A direct backing is addressed from its payload base, a materialized one from its destination origin.
             const std::uintptr_t base = entry.direct ? reinterpret_cast<std::uintptr_t>(entry.ref->get()->base()) : entry.origin;
-            return GraphicsWireStorageRef{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(address - base)};
+            return GraphicsStoragePlace{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(address - base)};
         }
         return GraphicsFrameError::InvalidInput;
     }
@@ -265,8 +265,8 @@ private:
 
 } // namespace
 
-/** Structural import over probe allocations: the same bounds, extent and alignment rules the real import applies. */
-class PrevalidationImporter final : public GraphicsWireSpanImporter
+/** Stands in for the real storage with the same bounds, extents and alignment. Its samples cannot be read. */
+class PrevalidationProvider final : public GraphicsSampleProvider
 {
 public:
     struct Entry final
@@ -278,7 +278,7 @@ public:
         OfferExtent extent;
     };
 
-    PrevalidationImporter(const Entry* const entries, const std::size_t count) noexcept
+    PrevalidationProvider(const Entry* const entries, const std::size_t count) noexcept
         : m_entries(entries)
         , m_count(count)
     {
@@ -287,27 +287,24 @@ public:
     [[nodiscard]] bool sawIndexOutOfRange() const noexcept { return m_outOfRange; }
     [[nodiscard]] bool sawOutsideOffer() const noexcept { return m_outsideOffer; }
 
-    GraphicsResult<GraphicsSpan<std::uint8_t>> import(
-        const std::uint32_t storageIndex,
-        const std::uint64_t byteOffset,
-        const std::uint64_t bytes,
-        const std::size_t alignment) const noexcept override
+    GraphicsResult<GraphicsSpan<std::uint8_t>> samples(
+        const GraphicsStoragePlace& place, const std::uint64_t bytes, const std::size_t alignment) const noexcept override
     {
-        if (m_entries == nullptr || storageIndex >= m_count) {
+        if (m_entries == nullptr || place.storage >= m_count) {
             m_outOfRange = true;
             return GraphicsFrameError::InvalidInput;
         }
-        const Entry& entry = m_entries[storageIndex];
+        const Entry& entry = m_entries[place.storage];
         constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
-        if (byteOffset >= kMax || bytes >= kMax || alignment == 0U || (alignment & (alignment - 1U)) != 0U) {
+        if (place.offset >= kMax || bytes >= kMax || alignment == 0U || (alignment & (alignment - 1U)) != 0U) {
             return GraphicsFrameError::InvalidInput;
         }
-        if (byteOffset > entry.capacity || bytes > entry.capacity - byteOffset) return GraphicsFrameError::InvalidInput;
-        if (entry.reader && (byteOffset < entry.extent.begin || byteOffset + bytes > entry.extent.end)) {
+        if (place.offset > entry.capacity || bytes > entry.capacity - place.offset) return GraphicsFrameError::InvalidInput;
+        if (entry.reader && (place.offset < entry.extent.begin || place.offset + bytes > entry.extent.end)) {
             m_outsideOffer = true;
             return GraphicsFrameError::InvalidInput;
         }
-        const std::uintptr_t address = entry.base + static_cast<std::uintptr_t>(byteOffset);
+        const std::uintptr_t address = entry.base + static_cast<std::uintptr_t>(place.offset);
         if (address % alignment != 0U) return GraphicsFrameError::InvalidInput;
         return GraphicsFrameAssembler::importPublishedBytes(
             entry.probe, reinterpret_cast<const std::uint8_t*>(address), static_cast<std::size_t>(bytes));
@@ -3243,23 +3240,19 @@ struct GraphicsFramePlaneHostSession::Impl
                     views.push_back(std::move(view).value());
                 }
             }
-            LeaseViewImporter importer(views.data(), views.size());
+            const LeaseSampleProvider provider(views.data(), views.size());
             publishFramesScratch.clear();
             const auto clearFrames = detail::ScopeExit([&] { publishFramesScratch.clear(); });
             for (const FrameBodySlice& slice : publishFrameSlicesScratch) {
-                GraphicsFrameWire::WireReader reader(slice.data, slice.size);
                 auto decoded = [&] {
                     FRAMEPLANE_TEST_PROBE(HostPublishDecode);
-                    return decodeGraphicsFrameBody(reader, importer, decodeContext);
+                    return readGraphicsFrameRecord(slice.data, slice.size, provider, decodeContext);
                 }();
                 if (!decoded) {
                     return protocolFail(
-                        importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
+                        provider.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
                                                       : GraphicsProtocolError::FrameDecodeFailed,
                         GE_PLANE_TEXT("The frame body was refused."));
-                }
-                if (reader.remaining() != 0U) {
-                    return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Bytes trail the frame body."));
                 }
                 publishFramesScratch.push_back(std::move(decoded).value());
             }
@@ -3295,20 +3288,21 @@ struct GraphicsFramePlaneHostSession::Impl
     }
 
     /**
-     * Decodes every frame body of the current Publish against probe storage that has each entry's real capacity, offered
+     * Checks every frame of the current Publish against probe storage that has each entry's real capacity, offered
      * extent and alignment. A failure ends the session with the same named error the real decode would give, with no
-     * writer sealed and nothing visible. The scratch tables of handlePublish describe the batch.
+     * writer sealed and nothing visible. Only the real decode can check samples, such as the triangles of a surface.
+     * The scratch tables of handlePublish describe the batch.
      */
     [[nodiscard]] bool prevalidateTransaction()
     {
         constexpr std::uintptr_t kProbeBase =
             sizeof(std::uintptr_t) >= 8U ? (std::uintptr_t{1} << 46U) : (std::uintptr_t{1} << 28U);
-        std::vector<PrevalidationImporter::Entry> entries;
+        std::vector<PrevalidationProvider::Entry> entries;
         try {
             entries.reserve(publishLeasesScratch.size());
             for (std::size_t i = 0; i < publishLeasesScratch.size(); ++i) {
                 const PublishStorageRef& ref = publishLeasesScratch[i];
-                PrevalidationImporter::Entry entry;
+                PrevalidationProvider::Entry entry;
                 std::uint64_t capacity = 0U;
                 std::uint64_t alignment = 1U;
                 if (ref.role == StorageRole::Reader) {
@@ -3343,24 +3337,21 @@ struct GraphicsFramePlaneHostSession::Impl
             return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Validation storage is unavailable."));
         }
 
-        PrevalidationImporter importer(entries.data(), entries.size());
+        const PrevalidationProvider provider(entries.data(), entries.size());
         for (const FrameBodySlice& slice : publishFrameSlicesScratch) {
-            GraphicsFrameWire::WireReader reader(slice.data, slice.size);
-            auto decoded = decodeGraphicsFrameBody(reader, importer, decodeContext);
+            const GraphicsFrameError problem =
+                checkGraphicsFrameRecord(slice.data, slice.size, provider, decodeContext);
             if (FRAMEPLANE_TEST_FAULT(HostDecode)) {
                 return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Injected decode fault."));
             }
-            if (!decoded) {
-                if (importer.sawIndexOutOfRange()) {
+            if (problem != GraphicsFrameError::None) {
+                if (provider.sawIndexOutOfRange()) {
                     return protocolFail(GraphicsProtocolError::StorageIndexOutOfRange, GE_PLANE_TEXT("The frame body names a storage entry outside the table."));
                 }
-                if (importer.sawOutsideOffer()) {
+                if (provider.sawOutsideOffer()) {
                     return protocolFail(GraphicsProtocolError::ReferenceOutsideOffer, GE_PLANE_TEXT("A frame body reaches bytes the host did not offer."));
                 }
                 return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("The frame body was refused."));
-            }
-            if (reader.remaining() != 0U) {
-                return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Bytes trail the frame body."));
             }
         }
         return true;
@@ -3761,19 +3752,18 @@ struct GraphicsFramePlaneHostSession::Impl
         for (std::size_t i = 0; i < table.count; ++i) {
             const OfferEntry& entry = table.entries[i];
             offerLeasesScratch.push_back(PublishStorageRef{GraphicsSubmittedLease{entry.allocationId, 0U, entry.generation}});
-            // The extent this offer carries, in the payload offsets the frame bodies use (see OfferResolver).
+            // The extent this offer carries, in the payload offsets the frame bodies use (see OfferLocator).
             const std::uintptr_t extentBase =
                 entry.direct ? reinterpret_cast<std::uintptr_t>(entry.ref->get()->base()) : entry.origin;
             offerExtentsScratch.push_back(OfferExtent{
                 static_cast<std::uint64_t>(entry.first - extentBase), static_cast<std::uint64_t>(entry.last - extentBase)});
         }
         offerTailScratch.clear();
-        const OfferResolver resolver{&table};
-        GraphicsFrameWire::WireWriter writer(offerTailScratch);
+        const OfferLocator locator{&table};
         for (const GraphicsFrame& frame : frames) {
             const std::size_t sizeOffset = beginPublishFrame(offerTailScratch);
-            const auto body = encodeGraphicsFrameBody(frame, resolver, writer);
-            if (!body || body.value() == 0U) return {Status::InvalidFrame, 0U};
+            const auto body = writeGraphicsFrameRecord(frame, locator, offerTailScratch);
+            if (!body) return {Status::InvalidFrame, 0U};
             finishPublishFrame(offerTailScratch, sizeOffset, body.value());
         }
         const GraphicsOfferResult result = enqueueOffer(

@@ -46,7 +46,7 @@
 class GraphicsSharedAllocation;
 namespace GraphicsFramePlane
 {
-class PrevalidationImporter;
+class PrevalidationProvider;
 }
 
 namespace graphics_frame_detail
@@ -368,7 +368,7 @@ public:
 private:
     friend class ::GraphicsSharedAllocation;
     // Builds the spans of the host's structural validation of a publication transaction over probe storage.
-    friend class ::GraphicsFramePlane::PrevalidationImporter;
+    friend class ::GraphicsFramePlane::PrevalidationProvider;
 
     [[nodiscard]] GraphicsFrameContent& ensureContent()
     {

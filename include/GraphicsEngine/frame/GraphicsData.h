@@ -653,13 +653,21 @@ template <typename Geometry>
 
 [[nodiscard]] inline const char* payloadProblem(const PointCloudData& cloud) noexcept { return pointProblem(cloud); }
 
-[[nodiscard]] inline const char* payloadProblem(const SurfaceMeshData& surface) noexcept
+/** The rules of a surface that need no sample. */
+[[nodiscard]] inline const char* structureProblem(const SurfaceMeshData& surface) noexcept
 {
     if (const char* const problem = pointProblem(surface)) return problem;
     const std::size_t points = surface.xyz.size() / 3U;
     if (!surface.scalars.empty() && surface.scalars.size() != points) return "scalars need one value for each point";
     if (surface.triangles.empty() || surface.triangles.size() % 3U != 0U)
         return "triangles need three point indices each";
+    return nullptr;
+}
+
+[[nodiscard]] inline const char* payloadProblem(const SurfaceMeshData& surface) noexcept
+{
+    if (const char* const problem = structureProblem(surface)) return problem;
+    const std::size_t points = surface.xyz.size() / 3U;
     for (const std::uint32_t index : surface.triangles)
         if (index >= points) return "a triangle refers to a point that does not exist";
     return nullptr;

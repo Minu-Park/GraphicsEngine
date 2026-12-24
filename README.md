@@ -35,7 +35,7 @@ add_subdirectory(path/to/GraphicsEngine GraphicsEngine-build)
 target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 ```
 
-`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameWire` is the renderer-free frame-body codec, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. Fresh `DEFAULT` and `HEADLESS` builds use the same [native frame transport](docs/operations/build.md#select-native-frameplane-in-a-renderer-source-build). The RHI Viewer remains available in renderer builds.
+`GraphicsEngine::Viewer` is the `GraphicsViewer` widget. `GraphicsEngine::Engine` is the headless backend (managed arena, producers and frame contexts) and has no renderer dependency. `GraphicsEngine::FrameRecord` writes and reads a frame as bytes without its samples, and `GraphicsEngine::FramePlane` binds peer processes to the shared-backing broker (authenticated handshake, epochs, credits, publish, share and release) without a renderer. Fresh `DEFAULT` and `HEADLESS` builds use the same [native frame transport](docs/operations/build.md#select-native-frameplane-in-a-renderer-source-build). The RHI Viewer remains available in renderer builds.
 
 ### Frame types only
 

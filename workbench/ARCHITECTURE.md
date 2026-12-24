@@ -10,7 +10,7 @@ standalone GraphicsEngine behavior, not integration with a host application.
 
 ```
 Contracts (frame layouts, retained backing, allocator interface)
-  ↑ Engine     ↑ Cpu (numeric algorithms)    ↑ RenderInput    ↑ FrameWire
+  ↑ Engine     ↑ Cpu (numeric algorithms)    ↑ RenderInput    ↑ FrameRecord
   └────────────┴─────────┬───────────────────┘
                   Workbench producers
        RHI Viewer adapter | portable raster backend
@@ -81,7 +81,7 @@ context. Their packaging, platform runtime discovery, window-system
 permissions, and driver behavior are separate from GE core configuration or
 ABI. VTK is not a rendering dependency; when viewer file codecs are enabled it
 supplies only file input/output conversion for the Viewer. The FramePlane
-Host/Peer control path is not the neutral packet. `FrameWire` is a separate frame-body codec, not a
+Host/Peer control path is not the neutral packet. `FrameRecord` is a separate frame codec, not a
 control transport. No WebGL, vendor hardware, editor/plugin dependency, or new
 shared Scene API is delivered here.
 

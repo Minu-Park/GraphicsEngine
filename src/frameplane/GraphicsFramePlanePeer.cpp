@@ -394,17 +394,17 @@ struct TxnEntry final
 };
 
 /** Maps a span to the table entry whose range holds it; a Reader entry holds only spans inside its offered extents. */
-class TransactionResolver final : public GraphicsWireStorageResolver
+class TransactionLocator final : public GraphicsSampleLocator
 {
 public:
-    TransactionResolver(const TxnEntry* const entries, const std::size_t count, const TxnExtent* const extents) noexcept
+    TransactionLocator(const TxnEntry* const entries, const std::size_t count, const TxnExtent* const extents) noexcept
         : m_entries(entries)
         , m_count(count)
         , m_extents(extents)
     {
     }
 
-    GraphicsResult<GraphicsWireStorageRef> resolve(
+    GraphicsResult<GraphicsStoragePlace> locate(
         const void* const data, const std::size_t bytes, const std::size_t alignment) const noexcept override
     {
         const auto* const target = static_cast<const std::uint8_t*>(data);
@@ -424,7 +424,7 @@ public:
                 }
                 if (!inside) continue;
             }
-            return GraphicsWireStorageRef{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(offset)};
+            return GraphicsStoragePlace{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(offset)};
         }
         return GraphicsFrameError::InvalidInput;
     }
@@ -745,7 +745,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::vector<GraphicsSubmittedLease> txnLeases;
     std::size_t publishScratchCap = 0;
     std::vector<GraphicsSubmittedLease> publishLeasesScratch;
-    std::vector<LeaseStorageResolver::Range> publishRangesScratch;
+    std::vector<LeaseSampleLocator::Range> publishRangesScratch;
     std::vector<const GraphicsFrame*> publishFramesScratch;
     GraphicsSharedAllocationPool allocPool;
     std::shared_ptr<GraphicsFrameContentPool> framePool; // reader only: decoded frame content
@@ -1512,12 +1512,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 if (it == installs.end() || it->second.mapping->data() == nullptr) {
                     return GraphicsPublishResult::EncodeFailed;
                 }
-                publishRangesScratch.push_back(LeaseStorageResolver::Range{
+                publishRangesScratch.push_back(LeaseSampleLocator::Range{
                     static_cast<const std::uint8_t*>(it->second.mapping->data()) + it->second.layout.payloadOffset,
                     it->second.layout.payloadCapacity});
             }
         }
-        LeaseStorageResolver resolver(publishRangesScratch.data(), publishRangesScratch.size());
+        LeaseSampleLocator locator(publishRangesScratch.data(), publishRangesScratch.size());
 
         std::vector<std::uint8_t> wireBuf;
         std::size_t reserveTarget = 0U;
@@ -1545,11 +1545,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         beginPublishMessage(
             wireBuf, publishLeasesScratch.data(), leaseCount,
             routeBytes.data(), routeBytes.size(), frames.size());
-        GraphicsFrameWire::WireWriter writer(wireBuf);
         for (std::size_t i = 0; i < frames.size(); ++i) {
             const std::size_t sizeOffset = beginPublishFrame(wireBuf);
-            const auto bodyResult = encodeGraphicsFrameBody(*frames[i], resolver, writer);
-            if (!bodyResult || bodyResult.value() == 0U || wireBuf.empty()) {
+            const auto bodyResult = writeGraphicsFrameRecord(*frames[i], locator, wireBuf);
+            if (!bodyResult) {
                 returnBuffer(std::move(wireBuf));
                 return GraphicsPublishResult::EncodeFailed;
             }
@@ -1785,12 +1784,11 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
             beginPublishMessage(
                 record->buffer, txnRefs.data(), txnRefs.size(), routeBytes.data(), routeBytes.size(), frames.size());
-            const TransactionResolver resolver(txnEntries.data(), txnEntries.size(), txnExtents.data());
-            GraphicsFrameWire::WireWriter writer(record->buffer);
+            const TransactionLocator locator(txnEntries.data(), txnEntries.size(), txnExtents.data());
             for (std::size_t i = 0; i < frames.size(); ++i) {
                 const std::size_t sizeOffset = beginPublishFrame(record->buffer);
-                const auto bodyResult = encodeGraphicsFrameBody(*frames[i], resolver, writer);
-                if (!bodyResult || bodyResult.value() == 0U) {
+                const auto bodyResult = writeGraphicsFrameRecord(*frames[i], locator, record->buffer);
+                if (!bodyResult) {
                     releaseUncommittedTxnRecord(record);
                     return aborted(GraphicsPublishResult::EncodeFailed);
                 }
@@ -2891,19 +2889,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             readerViewsScratch.push_back(std::move(view).value());
         }
 
-        LeaseViewImporter importer(readerViewsScratch.data(), readerViewsScratch.size());
+        const LeaseSampleProvider provider(readerViewsScratch.data(), readerViewsScratch.size());
         readerFramesScratch.clear();
         bool decodeFailed = false;
-        bool trailingBytes = false;
         for (const FrameBodySlice& slice : readerFrameSlicesScratch) {
-            GraphicsFrameWire::WireReader reader(slice.data, slice.size);
-            auto decoded = decodeGraphicsFrameBody(reader, importer, decodeContext);
+            auto decoded = readGraphicsFrameRecord(slice.data, slice.size, provider, decodeContext);
             if (!decoded) {
                 decodeFailed = true;
-                break;
-            }
-            if (reader.remaining() != 0U) {
-                trailingBytes = true;
                 break;
             }
             readerFramesScratch.push_back(std::move(decoded).value());
@@ -2913,13 +2905,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (decodeFailed) {
             readerFramesScratch.clear();
             return protocolFail(
-                importer.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
+                provider.sawIndexOutOfRange() ? GraphicsProtocolError::StorageIndexOutOfRange
                                               : GraphicsProtocolError::FrameDecodeFailed,
                 GE_PLANE_TEXT("The frame body was refused."));
-        }
-        if (trailingBytes) {
-            readerFramesScratch.clear();
-            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Bytes trail the frame body."));
         }
         if (!recordOfferedExtents()) {
             readerFramesScratch.clear();

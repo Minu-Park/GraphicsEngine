@@ -440,6 +440,12 @@ struct GraphicsFrameContent
         return validationFailure().code == ValidationError::None;
     }
 
+    /** Like isValid(), without the rules that read samples; for content whose samples cannot be read yet. */
+    [[nodiscard]] bool hasValidStructure() const
+    {
+        return validationFailure(false).code == ValidationError::None;
+    }
+
     /** @brief Formats diagnostics only after the allocation-free rule evaluation rejects a frame. */
     [[nodiscard]] std::string validationFailureReason() const
     {
@@ -459,7 +465,7 @@ struct GraphicsFrameContent
         case ValidationError::UnexpectedTarget: message = "target without registration"; break;
         case ValidationError::MissingTarget: message = "registration target missing"; break;
         case ValidationError::RangeTargetNotFound: message = "range registration target not found="; break;
-        case ValidationError::InvalidSourceGrid: message = " has an invalid source grid relationship"; break;
+        case ValidationError::InvalidSourceGrid: message = "the source grid must be a range of the same group, resource="; break;
         case ValidationError::InvalidCapture: message = " has invalid capture information"; break;
         case ValidationError::PoseOnPixelGrid: message = " has a pose but no physical X/Y coordinates"; break;
         case ValidationError::InvalidFrameAttributes: message = "frame has invalid attributes"; break;
@@ -492,8 +498,17 @@ private:
         const char* problem = nullptr;
     };
 
+    template <typename Payload>
+    [[nodiscard]] static const char* problemOf(const Payload& payload, const bool readSamples) noexcept
+    {
+        // Only the rules of a surface read samples.
+        if constexpr (std::is_same_v<Payload, SurfaceMeshData>)
+            if (!readSamples) return structureProblem(payload);
+        return payloadProblem(payload);
+    }
+
     /** Resource counts are normally small; compare borrowed IDs without allocating or copying strings. */
-    [[nodiscard]] ValidationFailure validationFailure() const
+    [[nodiscard]] ValidationFailure validationFailure(const bool readSamples = true) const
     {
         const auto duplicateBefore = [this](const GraphicsResourceDescriptor& descriptor) {
             bool found = false;
@@ -511,7 +526,7 @@ private:
             for (const auto& resource : resources) {
                 const auto& descriptor = resource.descriptor;
                 if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
-                if (const char* const problem = payloadProblem(resource.payload))
+                if (const char* const problem = problemOf(resource.payload, readSamples))
                     return {ValidationError::InvalidPayload, &descriptor, kind, false, false, problem};
                 if (resource.initialView && !isUsable(*resource.initialView))
                     return {ValidationError::InvalidView, &descriptor, kind};
