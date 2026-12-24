@@ -51,6 +51,13 @@ struct BrokerAllocateResult final
     BrokerArenaEventBatch events;
 };
 
+struct BrokerAllocateBatchResult final
+{
+    std::vector<GraphicsAllocationRef> allocations;
+    std::vector<std::uint64_t> arenaSeqs;
+    BrokerArenaEventBatch events;
+};
+
 /** Whether a failed idle regrant may proceed to normal fresh allocation admission. */
 enum class BrokerRegrantOutcome : std::uint8_t
 {
@@ -121,6 +128,25 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         std::weak_ptr<BrokerArenaObserver> observer,
         Ipc::SharedRegion::CreateFailure* commitmentFailure = nullptr,
         GraphicsResourceEvidence* evidence = nullptr);
+
+    [[nodiscard]] static GraphicsResult<BrokerAllocateBatchResult> brokerAllocateFixedBatch(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t producerId,
+        std::size_t bytes,
+        std::size_t alignment,
+        const std::uint64_t* allocationIds,
+        std::size_t count,
+        std::uint64_t pinEpoch,
+        std::weak_ptr<BrokerArenaObserver> observer,
+        Ipc::SharedRegion::CreateFailure* commitmentFailure = nullptr,
+        GraphicsResourceEvidence* evidence = nullptr);
+
+    [[nodiscard]] static BrokerRegrantResult brokerRegrantFixed(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch) noexcept;
 
     [[nodiscard]] static BrokerRegrantResult brokerRegrantIdle(
         const std::shared_ptr<ManagedArena>& arena,

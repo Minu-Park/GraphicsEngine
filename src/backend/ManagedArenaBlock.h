@@ -39,7 +39,9 @@ enum class ManagedBackingKind : std::uint8_t
 enum class BrokerArenaEventKind : std::uint8_t
 {
     BecameIdle = 1,
-    Freed = 2
+    Freed = 2,
+    /** A fixed buffer-set backing lost its last reader while the set is still active; regrant it to its set. */
+    FixedReturned = 3
 };
 
 struct BrokerArenaEvent final
@@ -142,6 +144,10 @@ private:
     bool m_brokerRetired = false;
     // Quarantined with no references left: the arena keeps it mapped and charged until the broker clears quarantine.
     bool m_brokerQuarantineHeld = false;
+    // Fixed buffer-set backing: pinned to its set while active, never placed on the trimmable idle list.
+    bool m_brokerFixedSet = false;
+    // Fixed buffer-set backing with no references left, waiting for its set to regrant or retire it.
+    bool m_brokerFixedHeld = false;
     ManagedBackingKind m_backingKind = ManagedBackingKind::Heap;
     std::uint64_t m_brokerId = 0;
     std::uint64_t m_brokerAllocationId = 0;

@@ -33,6 +33,7 @@ using GraphicsPeerId = std::uint64_t;
 using GraphicsConnectionEpoch = std::uint64_t;
 using GraphicsAllocationId = std::uint64_t;
 using GraphicsLeaseId = std::uint64_t;
+using GraphicsBufferSetId = std::uint64_t;
 
 /** Structural backing feasibility for a current writer epoch. */
 enum class GraphicsClassFeasibility : std::uint8_t
@@ -205,6 +206,49 @@ struct GraphicsWriterGrant
     bool needsInstall = false;
     /** The grant allocated a new backing rather than regranting an Idle one. */
     bool newBacking = false;
+};
+
+/** Fixed-address buffer set owned by one producer epoch beside its elastic backing classes. */
+struct GraphicsBufferSetSpec
+{
+    std::size_t bytes = 0;
+    std::size_t alignment = 4096U;
+    std::size_t bufferCount = 0;
+};
+
+struct GraphicsBufferSetSlotGrant
+{
+    std::uint32_t slotIndex = 0;
+    GraphicsWriterGrant grant;
+};
+
+struct GraphicsCreatedBufferSet
+{
+    GraphicsBufferSetId setId = 0;
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    std::vector<GraphicsBufferSetSlotGrant> grants;
+};
+
+struct GraphicsBufferSetReturnedSlot
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    GraphicsBufferSetId setId = 0;
+    std::uint32_t slotIndex = 0;
+    GraphicsAllocationId allocationId = 0;
+};
+
+struct GraphicsBufferSetStats
+{
+    GraphicsBufferSetId setId = 0;
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    std::size_t bufferCount = 0;
+    std::size_t allocatedBackings = 0;
+    std::size_t withProducer = 0;
+    std::size_t withReaders = 0;
+    bool released = false;
 };
 
 struct GraphicsReaderLease
@@ -552,6 +596,40 @@ public:
         std::size_t alignment, GraphicsResourceEvidence* evidence);
 
     /**
+     * Allocates and pins a fixed set of @p spec.bufferCount shared backings all-or-nothing inside the global budget.
+     * The backings belong to this set alone: class buckets, reclaim and arena idle trimming never see them.
+     */
+    [[nodiscard]] GraphicsBrokerResult<GraphicsCreatedBufferSet> createBufferSet(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        const GraphicsBufferSetSpec& spec,
+        GraphicsResourceEvidence* evidence = nullptr);
+
+    /**
+     * Regrants @p slotIndex of active fixed set @p setId after its last reader released the backing.
+     * Succeeds regardless of memory pressure because the backing stayed charged to the set.
+     */
+    [[nodiscard]] GraphicsBrokerResult<GraphicsWriterGrant> regrantBufferSetSlot(
+        GraphicsBufferSetId setId,
+        std::uint32_t slotIndex,
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
+
+    /**
+     * Releases fixed set @p setId: free buffers are retired and freed at once; buffers still held by readers stay
+     * readable until their last reader drops and are then freed without ever being regranted.
+     */
+    [[nodiscard]] GraphicsBrokerResult<void> releaseBufferSet(
+        GraphicsBufferSetId setId,
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch);
+
+    /** Live stats of every active (unreleased) fixed buffer set belonging to (@p peerId, @p epoch). */
+    [[nodiscard]] std::vector<GraphicsBufferSetStats> bufferSetStats(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch) const;
+
+    /**
      * Identifies @p allocation as a host-local read-only view this broker created (see createLocalReaderView()) of a
      * backing that is still Published or Shared at the view's generation, so a retained frame's storage is recognized
      * as already broker-visible by the broker's own record and never by address. InvalidInput means the allocation is
@@ -686,6 +764,13 @@ public:
         [[nodiscard]] explicit operator bool() const noexcept { return context != nullptr && notify != nullptr; }
     };
 
+    struct FixedSlotReturnedCallback
+    {
+        std::shared_ptr<void> context;
+        void (*notify)(void* context, GraphicsBufferSetReturnedSlot returned) noexcept = nullptr;
+        [[nodiscard]] explicit operator bool() const noexcept { return context != nullptr && notify != nullptr; }
+    };
+
     class GRAPHICSENGINEBACKEND_EXPORT CallbackRegistration final
     {
     public:
@@ -733,6 +818,10 @@ public:
 
     /** Observes every revision-accepted budget event, including pressure and recovery, outside broker and arena locks. */
     [[nodiscard]] GraphicsBrokerResult<CallbackRegistration> setBudgetReclaimCallback(BudgetReclaimCallback callback);
+
+    /** Observes fixed buffer-set slots whose last reader dropped, outside broker and arena locks. */
+    [[nodiscard]] GraphicsBrokerResult<CallbackRegistration> setFixedSlotReturnedCallback(
+        FixedSlotReturnedCallback callback);
 
     void shutdown() noexcept;
 
