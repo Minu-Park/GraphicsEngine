@@ -22,6 +22,7 @@
 
 enum class GraphicsImageRegistration : std::uint8_t
 {
+    // Frame records store these values: only append.
     Unspecified,
     Unregistered,
     RegisteredToRange,
@@ -129,6 +130,7 @@ struct GraphicsFrameAccess;
 
 enum class GraphicsFrameComponent : std::uint8_t
 {
+    // Frame records store these values: only append.
     None = 0U,
     Image = 1U << 0U,
     Range = 1U << 1U,

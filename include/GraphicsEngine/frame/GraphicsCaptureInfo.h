@@ -38,6 +38,7 @@ template <typename Value>
 /** Epoch of a capture time. */
 enum class GraphicsClock : std::uint8_t
 {
+    // Frame records store these values: only append.
     /** No capture time. */
     None,
     /** Starts at an arbitrary moment chosen by the device. */
@@ -72,6 +73,7 @@ struct GraphicsCaptureTime
 /** What the samples measure, named as the GenICam SFNC components. */
 enum class GraphicsContentKind : std::uint8_t
 {
+    // Frame records store these values: only append.
     Unspecified,
     Intensity,
     Infrared,
@@ -116,6 +118,7 @@ struct GraphicsPose
 
 enum class GraphicsDistortionModel : std::uint8_t
 {
+    // Frame records store these values: only append.
     None,
     /** Radial and tangential, with the coefficients k1, k2, p1, p2, k3, k4, k5, k6. */
     BrownConrady
@@ -154,6 +157,7 @@ struct GraphicsCamera
 
 enum class GraphicsAttributeType : std::uint8_t
 {
+    // Frame records store these values: only append.
     Real,
     Integer,
     Boolean,
