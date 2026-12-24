@@ -236,6 +236,7 @@ private:
     {
         // A field below its predecessor is a mistake in a describe function, not in the data.
         if (id < m_nextId) return fail(Problem::Damaged);
+        if (size > (std::numeric_limits<std::uint32_t>::max)()) return fail(Problem::TooLong);
         m_nextId = id + 1U;
         const std::uint32_t head[2] = {id, static_cast<std::uint32_t>(size)};
         append(head, sizeof(head));
@@ -254,6 +255,8 @@ private:
         if (m_problem != Problem::None) return;
         const std::size_t headerAt = m_output.size();
         header(id, 0U);
+        // A foreign record would still append its bytes.
+        if (m_problem != Problem::None) return;
         const std::size_t contentAt = m_output.size();
         const FieldId nextId = m_nextId;
         m_nextId = 1U;

@@ -318,6 +318,13 @@ void foreignRecordKeepsItsBytes()
     inner.text(3U, text);
     assert(inner.finish() == Problem::None && text == "inner");
 
+    // After a mistake in the order of the ids the other function does not write any more.
+    Bytes refused{1U, 2U};
+    RecordWriter late(refused);
+    late.value(3U, 7U);
+    late.foreign(2U, [&] { refused.push_back(9U); });
+    assert(late.problem() == Problem::Damaged && (refused == Bytes{1U, 2U}));
+
     RecordReader without(bytes.data(), 16U);
     without.foreign(2U, data, size);
     assert(without.finish() == Problem::None && data == nullptr && size == 0U);
