@@ -8777,7 +8777,7 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
     // Only file inputs align to their 2D source grid. A live device frame owns
     // its own presentation, and reading a frame from an arbitrary device does
     // not add file provenance.
-    if (!m_activeView.root->metadata().loadedFromFile)
+    if (!GraphicsFrameAccess::fileOrigin(*m_activeView.root).loaded)
     {
         return {};
     }
@@ -9009,7 +9009,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
     // survival immediately after each such call, before the next member
     // access or argument evaluation on `this`.
     if (!self || !imageBackendGuard) return;
-    m_view3DBackend->setPreserveCameraOnHintChange(m_activeView.root->metadata().loadedFromFile);
+    m_view3DBackend->setPreserveCameraOnHintChange(GraphicsFrameAccess::fileOrigin(*m_activeView.root).loaded);
     m_imageBackend->setPresentationEnabled(isTwoDimensionalMode()
         || m_tabLayout.isGrid());
     if (!self || !imageBackendGuard) return;
@@ -9379,7 +9379,7 @@ void GraphicsViewer::applyDisplayModeFallback()
 
     // Single-kind file imports can carry extra display resources derived from the original.
     // Only honor that provenance while the original component is still present.
-    if (m_activeView.root && m_activeView.root->metadata().loadedFromFile)
+    if (m_activeView.root && GraphicsFrameAccess::fileOrigin(*m_activeView.root).loaded)
     {
         const auto prefer = [this](GraphicsDisplayMode mode, bool hasOriginal) {
             if (!hasOriginal || !sceneSupportsDisplayMode(mode)) return false;
@@ -9387,7 +9387,7 @@ void GraphicsViewer::applyDisplayModeFallback()
             return true;
         };
         bool selected = false;
-        switch (m_activeView.root->metadata().primaryFileComponent)
+        switch (GraphicsFrameAccess::fileOrigin(*m_activeView.root).component)
         {
         case GraphicsFrameComponent::Image:
             selected = prefer(GraphicsDisplayMode::Image2D, !m_activeView.root->images().empty());

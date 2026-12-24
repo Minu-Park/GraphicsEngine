@@ -184,50 +184,11 @@ int main()
     invalid.images.front().descriptor.id.clear();
     reject(invalid, "image resource has an empty id");
     invalid = registered; invalid.images.front().payload = {};
-    reject(invalid, "image resource=image has an invalid payload");
+    reject(invalid, "image resource=image: the pixel format is unknown");
     invalid = registered; invalid.images.front().descriptor.registeredResourceId.clear();
     reject(invalid, "image resource=image: registration target missing");
     invalid = registered; invalid.images.front().descriptor.registeredResourceId = "image";
     reject(invalid, "image resource=image: range registration target not found=image");
-
-    GraphicsFrameCallbackGate gate;
-    const auto token = gate.token();
-    GraphicsFrameCallbackGate::Lease active(token);
-    assert(active);
-    gate.beginShutdown();
-    GraphicsFrameCallbackGate::Lease late(token);
-    assert(!late);
-
-    GraphicsFrameCallbackGate drainGate;
-    const auto drainToken = drainGate.token();
-    std::atomic<bool> entered = false;
-    std::atomic<bool> release = false;
-    std::thread callback([drainToken, &entered, &release]() {
-        GraphicsFrameCallbackGate::Lease lease(drainToken);
-        assert(lease);
-        entered.store(true, std::memory_order_release);
-        while (!release.load(std::memory_order_acquire))
-        {
-            std::this_thread::yield();
-        }
-    });
-    while (!entered.load(std::memory_order_acquire))
-    {
-        std::this_thread::yield();
-    }
-
-    drainGate.beginShutdown();
-    std::atomic<bool> drained = false;
-    std::thread waiter([&drainGate, &drained]() {
-        drainGate.waitForDrain();
-        drained.store(true, std::memory_order_release);
-    });
-    std::this_thread::yield();
-    assert(!drained.load(std::memory_order_acquire));
-    release.store(true, std::memory_order_release);
-    callback.join();
-    waiter.join();
-    assert(drained.load(std::memory_order_acquire));
 
     // Immutable spans share their allocation and support concurrent const reads.
     GraphicsFrameAssembler spanBuilder;

@@ -24,7 +24,7 @@ inline constexpr ExpectedImage nextFrame{161, 2, 1515988, 32};
     const bool joined = expected.width == 322;
     if (frame.images().size() != 1 || !frame.ranges().empty()
         || metadata.sourceName != "Synthetic workbench" || metadata.cohortId != "workbench"
-        || metadata.loadedFromFile || metadata.frameIndex != expected.sequence
+        || metadata.frameIndex != expected.sequence
         || metadata.frameId != (joined ? kCompositeFrameId : kImageResourceId))
         return nullptr;
     const auto& resource = frame.images().front();

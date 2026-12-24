@@ -23,6 +23,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -51,24 +52,57 @@ enum class GraphicsFrameError : std::uint8_t
     ClassRefused
 };
 
-/** Minimal C++17 result: a value or a GraphicsFrameError, never both. */
+namespace graphics_frame_detail
+{
+[[nodiscard]] constexpr const char* errorText(const GraphicsFrameError error) noexcept
+{
+    switch (error)
+    {
+    case GraphicsFrameError::None: break;
+    case GraphicsFrameError::InvalidInput: return "The frame is not valid.";
+    case GraphicsFrameError::Capacity: return "The frame is too large.";
+    case GraphicsFrameError::Allocation: return "The memory for the frame could not be allocated.";
+    case GraphicsFrameError::Disconnected: return "The owner of the frame memory is gone.";
+    case GraphicsFrameError::StaleGeneration: return "The memory of the frame was taken back before it was used.";
+    case GraphicsFrameError::UnsealedWrite: return "The frame was published while it was still being written.";
+    case GraphicsFrameError::ClassNotPrepared: return "No frame memory of this size is prepared yet.";
+    case GraphicsFrameError::NoReadyCredit: return "No frame memory is free.";
+    case GraphicsFrameError::ClassRefused: return "Memory for frames of this size was refused.";
+    }
+    return "";
+}
+} // namespace graphics_frame_detail
+
+/** A value, or the error that explains why there is none. */
 template <typename T>
 class GraphicsResult final
 {
 public:
     GraphicsResult(T value) : m_value(std::move(value)) {}
     GraphicsResult(const GraphicsFrameError error) noexcept : m_error(error) {}
+    GraphicsResult(const GraphicsFrameError error, std::string reason) noexcept
+        : m_error(error), m_reason(std::move(reason))
+    {
+    }
 
     [[nodiscard]] bool hasValue() const noexcept { return m_value.has_value(); }
     explicit operator bool() const noexcept { return hasValue(); }
     [[nodiscard]] GraphicsFrameError error() const noexcept { return m_error; }
-    [[nodiscard]] T& value() & { return *m_value; }
-    [[nodiscard]] const T& value() const& { return *m_value; }
-    [[nodiscard]] T&& value() && { return std::move(*m_value); }
+    /** What went wrong, as text for a log. Empty when there is a value. */
+    [[nodiscard]] std::string reason() const
+    {
+        return m_reason.empty() ? graphics_frame_detail::errorText(m_error) : m_reason;
+    }
+    /** Throws std::bad_optional_access after an error. */
+    [[nodiscard]] T& value() & { return m_value.value(); }
+    [[nodiscard]] const T& value() const& { return m_value.value(); }
+    [[nodiscard]] T&& value() && { return std::move(m_value).value(); }
 
 private:
     std::optional<T> m_value;
     GraphicsFrameError m_error = GraphicsFrameError::None;
+    /** Empty when the text of the error says enough. */
+    std::string m_reason;
 };
 
 namespace graphics_frame_detail

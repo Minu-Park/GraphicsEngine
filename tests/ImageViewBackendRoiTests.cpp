@@ -869,7 +869,7 @@ private slots:
     void nativeAlphaSurvivesConversion_data()
     {
         QTest::addColumn<int>("format");
-        for (const auto& info : GraphicsImagePixelFormatTable::kFormats)
+        for (const auto& info : graphics_image_detail::PixelFormatTable::kFormats)
             if (info.family == GraphicsImagePixelFamily::Rgb && info.componentCount == 4)
                 QTest::newRow(info.name) << static_cast<int>(info.format);
     }

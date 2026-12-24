@@ -15,6 +15,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -46,6 +47,8 @@ using Error = GraphicsFrameError;
 static_assert(!std::is_copy_constructible_v<GraphicsFrameBuilder>);
 static_assert(!std::is_default_constructible_v<GraphicsFrameBuilder::Range>);
 static_assert(std::is_aggregate_v<GraphicsImageSource>);
+// A view comes only from a frame.
+static_assert(!std::is_constructible_v<GraphicsResourceView<GraphicsImageResource>, const GraphicsImageResource*, std::size_t>);
 
 /** Host memory of a limited size for each frame, which counts every request. */
 class HostSource final : public GraphicsFrameContextSource
@@ -342,6 +345,130 @@ void badDescriptionsAreRefused()
     }
 }
 
+void theProducerFillsAnImage()
+{
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    const auto tight = builder.addImage("tight", 3, 2, Format::Mono16, "Tight", "group");
+    const auto padded = builder.addImage("padded", 3, 2, Format::Mono8, {}, {}, 8);
+    const auto raw = builder.addImage("raw", 100, 2, Format::Raw, {}, {}, 5);
+    assert(tight->stride == 6 && padded->stride == 8 && raw->stride == 5);
+    assert(tight && host.requests == 1);
+    std::memset(tight.data(), 1, tight->pixels.size());
+    std::memset(padded.data(), 2, padded->pixels.size());
+    std::memset(raw.data(), 3, raw->pixels.size());
+    const GraphicsFrame frame = published(builder);
+    assert(frame.images()[0].descriptor.displayName == "Tight" && frame.images()[0].descriptor.groupId == "group");
+    assert(frame.images()[0].payload.pixels.size() == 12U && frame.images()[0].payload.pixels[11] == 1U);
+    assert(frame.images()[1].payload.pixels.size() == 16U && frame.images()[1].payload.pixels[15] == 2U);
+    assert(frame.images()[2].payload.pixels.size() == 10U && frame.images()[2].payload.pixels[9] == 3U);
+
+    const auto reason = [](const int width, const int height, const Format format, const int stride = 0) {
+        GraphicsFrameBuilder refused;
+        assert(refused.addImage("image", width, height, format, {}, {}, stride).data() == nullptr);
+        return refused.publish().reason();
+    };
+    assert(reason(0, 2, Format::Mono8) == "image resource=image: width and height must be positive");
+    assert(reason(4, 2, Format::Mono8, 3) == "image resource=image: the stride is smaller than one row");
+    assert(reason(4, 2, Format::Raw) == "image resource=image: the stride is missing, negative or too large");
+    assert(reason(4, 2, Format::Jpeg) == "image resource=image: there are no image bytes");
+}
+
+void errorsSayWhatIsWrong()
+{
+    // A camera that delivers no buffer must not become an image with undefined samples.
+    GraphicsFrameBuilder missing;
+    const auto image = missing.addImage("image", {nullptr, 4, 4, Format::Mono8});
+    assert(image.data() == nullptr);
+    const auto refused = missing.publish();
+    assert(refused.error() == Error::InvalidInput);
+    assert(refused.reason() == "image resource=image: there are no image bytes");
+
+    const auto rejected = [](const auto& change) {
+        GraphicsFrameBuilder builder;
+        auto range = builder.addRange("range", 1, 1);
+        range.z()[0] = 1.0F;
+        change(builder, range);
+        const auto result = builder.publish();
+        assert(result.error() == Error::InvalidInput);
+        return result.reason();
+    };
+    using Range = GraphicsFrameBuilder::Range;
+    const std::string scales = "range resource=range: scales and offsets must be finite";
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+    // A frame that no file could store is refused here, where the producer sees it.
+    assert(rejected([](auto&, Range& range) { range->zScale = nan; }) == scales);
+    assert(rejected([](auto&, Range& range) { range->xOffset = infinity; }) == scales);
+    assert(rejected([](auto&, Range& range) { range->yScale = 0.0; })
+           == "range resource=range: the X and Y scales must not be zero");
+    assert(rejected([](auto&, Range& range) { range->lengthUnit = static_cast<GraphicsLengthUnit>(9); })
+           == "range resource=range: the length unit is unknown");
+    assert(rejected([](auto&, Range& range) {
+               range->xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(-1);
+           }) == "range resource=range: the X/Y coordinate mode is unknown");
+    assert(rejected([](auto&, Range& range) { range->xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY; })
+           == "range resource=range: explicit X/Y coordinates are missing");
+    assert(rejected([](auto&, Range& range) {
+               range->intensityField.domain = static_cast<MeasurementValueDomain>(9);
+           }) == "range resource=range: a field descriptor has an unknown domain or sample kind");
+    assert(rejected([](auto&, Range& range) { range.initialView() = InitialView3D{{0.0, nan, 1.0}}; })
+           == "range resource=range has an initial view that is not finite");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addRange("range", 1, 1); })
+           == "duplicate resource id=range");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
+               builder.addImage("image", 1, 1, Format::Mono8)->bitAlignment = static_cast<GraphicsImageBitAlignment>(256);
+           }) == "image resource=image: the bit alignment is unknown");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
+               builder.addPointCloud("cloud", 1U)->coordinateUnit = static_cast<GraphicsLengthUnit>(9);
+           }) == "point-cloud resource=cloud: the coordinate unit is unknown");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 0U); })
+           == "surface resource=mesh: there are no triangles");
+
+    // Scales that no coordinate uses need not be set, and a mirrored axis is allowed.
+    GraphicsFrameBuilder grid;
+    grid.addRange("grid", 1, 1)->xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+    grid.addRange("mirrored", 1, 1)->xScale = -1.0;
+    assert(grid.publish());
+
+    // An error without its own reason has the text of its code, and a value has no reason.
+    HostSource host;
+    host.refusal = Error::NoReadyCredit;
+    GraphicsFrameBuilder full(host);
+    (void)full.addRange("range", 1, 1);
+    const auto dropped = full.publish();
+    assert(dropped.error() == Error::NoReadyCredit && !dropped.reason().empty());
+    GraphicsFrameBuilder good;
+    (void)good.addRange("range", 1, 1);
+    assert(good.publish().reason().empty());
+
+    bool thrown = false;
+    try
+    {
+        (void)dropped.value();
+    }
+    catch (const std::bad_optional_access&)
+    {
+        thrown = true;
+    }
+    assert(thrown);
+}
+
+void resourcesAfterPublishingAreHarmless()
+{
+    GraphicsFrameBuilder builder;
+    (void)builder.addRange("first", 1, 1);
+    const auto range = builder.addRange("range", 1, 1);
+    range.z()[0] = 1.0F;
+    const GraphicsFrame frame = published(builder);
+    range->zScale = 5.0;
+    range.descriptor().id = "changed";
+    builder.metadata().frameId = "changed";
+    assert(range.z() == nullptr && !range);
+    assert(frame.ranges()[1].payload.zScale == 1.0 && frame.ranges()[1].descriptor.id == "range");
+    assert(frame.metadata().frameId.empty());
+}
+
 void theFirstErrorIsKept()
 {
     HostSource host;
@@ -362,7 +489,9 @@ void theFirstErrorIsKept()
 
     GraphicsFrameBuilder once;
     once.addRange("range", 1, 1).z()[0] = 0.0F;
-    assert(once.publish() && once.publish().error() == Error::InvalidInput);
+    assert(once.publish());
+    const auto again = once.publish();
+    assert(again.error() == Error::InvalidInput && again.reason() == "The builder has already published its frame.");
     assert(once.addRange("late", 1, 1).z() == nullptr);
 }
 
@@ -510,6 +639,9 @@ int main()
     sourcesAreConverted();
     shortSourcesAreZeroFilled();
     badDescriptionsAreRefused();
+    theProducerFillsAnImage();
+    errorsSayWhatIsWrong();
+    resourcesAfterPublishingAreHarmless();
     theFirstErrorIsKept();
     addingAfterFilling();
     reservedMemoryIsDescribedLater();

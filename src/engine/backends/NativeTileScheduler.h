@@ -6,6 +6,7 @@
  */
 
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/backends/ImageDisplayPlan.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"

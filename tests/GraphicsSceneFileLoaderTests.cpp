@@ -1165,8 +1165,8 @@ private slots:
     void gfdInvalidCoordinateUnitByteIsRefused();
     void gfdVertexChannelsAreBoundedByTheVertexCount_data();
     void gfdVertexChannelsAreBoundedByTheVertexCount();
-    void gfdWriterRefusesValuesTheReaderRejects_data();
-    void gfdWriterRefusesValuesTheReaderRejects();
+    void gfdStoresEveryFrameThatCanBePublished_data();
+    void gfdStoresEveryFrameThatCanBePublished();
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdKeepsCaptureInformation();
     void gfdRefusesDamagedCaptureInformation();
@@ -1359,7 +1359,7 @@ void GraphicsSceneFileLoaderTests::restoresOnlyCompleteOrganizedGeometry()
     QCOMPARE(loaded.frame.hasRangeFrame(), organized);
     QCOMPARE(loaded.frame.hasSurfaceMesh(), suffix != QStringLiteral("xyz"));
     QCOMPARE(loaded.frame.hasPointCloud(), suffix == QStringLiteral("xyz"));
-    QCOMPARE(loaded.frame.metadata().primaryFileComponent,
+    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component,
              suffix == QStringLiteral("xyz") ? GraphicsFrameComponent::PointCloud : GraphicsFrameComponent::Surface);
     const auto& original = loaded.frame.hasSurfaceMesh() ? loaded.frame.surfaces().front().descriptor
                                                        : loaded.frame.pointClouds().front().descriptor;
@@ -1626,7 +1626,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QVERIFY(loaded.frame.surfaces().front().initialView.has_value());
     QCOMPARE(loaded.frame.surfaces().front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata().sourceName, std::string("test-source"));
-    QCOMPARE(loaded.frame.metadata().primaryFileComponent, GraphicsFrameComponent::None);
+    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::None);
 }
 
 void GraphicsSceneFileLoaderTests::alignedRecordAtNonzeroOffsetAndTruncation()
@@ -2445,7 +2445,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
 
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QCOMPARE(loaded.frame.metadata().primaryFileComponent, GraphicsFrameComponent::None);
+    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::None);
     QCOMPARE(loaded.frame.hasImage(), hasComponent(componentMask, 1));
     QCOMPARE(loaded.frame.hasRangeFrame(), hasComponent(componentMask, 2));
     QCOMPARE(loaded.frame.hasPointCloud(), hasComponent(componentMask, 4));
@@ -2574,7 +2574,7 @@ void GraphicsSceneFileLoaderTests::multiSourceGfdRoundTripsOriginalIdentities()
         QVERIFY(restored.root != nullptr);
         QCOMPARE(restored.root->metadata().frameId, original.root->metadata().frameId);
         QCOMPARE(restored.root->metadata().frameIndex, original.root->metadata().frameIndex);
-        QVERIFY(restored.root->metadata().loadedFromFile);
+        QVERIFY(GraphicsFrameAccess::fileOrigin(*restored.root).loaded);
         QCOMPARE(restored.root->images().size(), std::size_t(1));
         // Resource IDs are never rewritten and each source keeps its own samples.
         QCOMPARE(restored.root->images().front().descriptor.id, std::string("image"));
@@ -2786,7 +2786,7 @@ void GraphicsSceneFileLoaderTests::gfdInvalidCoordinateUnitByteIsRefused()
     }
 }
 
-void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects_data()
+void GraphicsSceneFileLoaderTests::gfdStoresEveryFrameThatCanBePublished_data()
 {
     QTest::addColumn<QString>("field");
     for (const char* const field : {"none", "range unit", "range xy mode", "wrapping range xy mode",
@@ -2796,7 +2796,7 @@ void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects_data()
     }
 }
 
-void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects()
+void GraphicsSceneFileLoaderTests::gfdStoresEveryFrameThatCanBePublished()
 {
     QFETCH(const QString, field);
     GraphicsFrameAssembler builder;
@@ -2816,20 +2816,18 @@ void GraphicsSceneFileLoaderTests::gfdWriterRefusesValuesTheReaderRejects()
     if (field == QLatin1String("image bit alignment"))
         image.bitAlignment = static_cast<GraphicsImageBitAlignment>(200);
     builder.addImage("image", std::move(image), "Image");
-    const GraphicsFrame frame = std::move(builder).publish().value();
+    const auto published = std::move(builder).publish();
+    const bool valid = field == QLatin1String("none");
+    QCOMPARE(published.hasValue(), valid);
+    QCOMPARE(published.reason().empty(), valid);
+    if (!valid) return;
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const QString path = directory.filePath(QStringLiteral("scene.gfd"));
-    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, path);
-    const bool valid = field == QLatin1String("none");
-    QCOMPARE(saved.success, valid);
-    QCOMPARE(saved.error.isEmpty(), valid);
-    QCOMPARE(QFileInfo::exists(path), valid);
-    if (valid)
-    {
-        QVERIFY(GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local()).succeeded());
-    }
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), path);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    QVERIFY(GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local()).succeeded());
 }
 
 void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()
@@ -3024,7 +3022,7 @@ void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescript
         QCOMPARE(restored.root->metadata().frameId, original.root->metadata().frameId);
         QCOMPARE(restored.root->metadata().frameIndex, original.root->metadata().frameIndex);
         QCOMPARE(restored.root->metadata().sourceName, original.root->metadata().sourceName);
-        QVERIFY(restored.root->metadata().loadedFromFile);
+        QVERIFY(GraphicsFrameAccess::fileOrigin(*restored.root).loaded);
         QCOMPARE(restored.root->images().front().descriptor.id, std::string("image"));
         QCOMPARE(restored.root->ranges().front().descriptor.id, std::string("grid"));
         QCOMPARE(restored.root->pointClouds().front().descriptor.id, std::string("cloud"));

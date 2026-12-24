@@ -7,6 +7,7 @@
  * @brief Owns the embedded analysis panel and its data/visibility lifecycle.
  */
 
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/analysis/AnalysisResult.h"
 
 #include <QObject>

@@ -100,7 +100,7 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
     std::shared_ptr<const void> storageOwner = {},
     StorageResolver storageResolver = {});
 
-/** Loads a whole .gfd scene; the roots carry `loadedFromFile` and fresh identity. */
+/** Loads a whole .gfd scene; the roots are marked as loaded from a file and have a fresh identity. */
 [[nodiscard]] GraphicsSceneFileLoadResult loadGraphicsScene(
     const QString& filePath,
     GraphicsFrameContext& context);

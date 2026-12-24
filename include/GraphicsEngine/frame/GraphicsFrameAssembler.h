@@ -343,13 +343,13 @@ public:
         if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
         const GraphicsFrameContent& content = ensureContent();
-        if (!content.isValid()) return GraphicsFrameError::InvalidInput;
+        if (!content.isValid()) return {GraphicsFrameError::InvalidInput, content.validationFailureReason()};
         if (m_context->isManaged() && !allSpansBelongToManagedDomain(content))
         {
             // Managed publication-domain rule: reject any frame referencing a backing that is
             // neither admitted in this engine nor reserved by this assembler (for example,
             // foreign or Local spans brought in via revise() or content()).
-            return GraphicsFrameError::InvalidInput;
+            return {GraphicsFrameError::InvalidInput, "The frame refers to memory of another owner."};
         }
         // The reserve records live in the content slot; drop them (capacity kept) before the slot becomes the frame.
         m_content->reservedRecords.clear();

@@ -95,7 +95,7 @@ constexpr const char* kNativeRasterHashes[] = {
     "bb4829fa607462dbaff61a25c7ae57ca3eb0e1026a1f06b087be77c49d069c84", // Mono 32 Signed
     "3694a05a0a1ba2138867606cbc312a7be3949bf20ce70751402755a14cb6b160", // Mono 32 Float
 };
-static_assert(std::size(kNativeRasterHashes) == GraphicsImagePixelFormatTable::kFormatCount);
+static_assert(std::size(kNativeRasterHashes) == graphics_image_detail::PixelFormatTable::kFormatCount);
 
 using D = Decoder;
 using H = Hover;
@@ -183,12 +183,12 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Signed
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Float
 };
-static_assert(std::size(kNativePlans) == GraphicsImagePixelFormatTable::kFormatCount);
+static_assert(std::size(kNativePlans) == graphics_image_detail::PixelFormatTable::kFormatCount);
 
 void addNativeRows()
 {
     QTest::addColumn<int>("formatCode");
-    for (const auto& info : GraphicsImagePixelFormatTable::kFormats)
+    for (const auto& info : graphics_image_detail::PixelFormatTable::kFormats)
         QTest::newRow(info.name) << static_cast<int>(info.format);
 }
 

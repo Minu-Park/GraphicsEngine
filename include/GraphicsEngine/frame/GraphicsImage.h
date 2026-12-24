@@ -4,8 +4,7 @@
  * @file GraphicsImage.h
  * @brief Lightweight native 2D image contract for GraphicsEngine producers.
  *
- * Device modules may include this header when they want to describe an owned
- * image payload without depending on the full scene/rendering type set.
+ * Consumers include GraphicsEngine/GraphicsFrame.h, which contains this header.
  */
 
 #include "GraphicsSpan.h"
@@ -158,7 +157,7 @@ struct GraphicsImagePixelFormatInfo
     }
 };
 
-namespace GraphicsImagePixelFormatTable
+namespace graphics_image_detail::PixelFormatTable
 {
 using Format = GraphicsImagePixelFormat;
 using Family = GraphicsImagePixelFamily;
@@ -286,9 +285,9 @@ static_assert(isIndexedByFormat(), "table entries must follow the enum order");
     const GraphicsImagePixelFormat format) noexcept
 {
     const auto index = static_cast<std::size_t>(format);
-    return index < GraphicsImagePixelFormatTable::kFormatCount
-        ? GraphicsImagePixelFormatTable::kFormats[index]
-        : GraphicsImagePixelFormatTable::kFormats[0];
+    return index < graphics_image_detail::PixelFormatTable::kFormatCount
+        ? graphics_image_detail::PixelFormatTable::kFormats[index]
+        : graphics_image_detail::PixelFormatTable::kFormats[0];
 }
 
 /** @brief First failed rule when validating or writing a native image. */
@@ -307,6 +306,29 @@ enum class GraphicsImageFailure
     ExcessBytes,
     StorageRefused
 };
+
+namespace graphics_image_detail
+{
+[[nodiscard]] constexpr const char* failureText(const GraphicsImageFailure failure) noexcept
+{
+    switch (failure)
+    {
+    case GraphicsImageFailure::None: break;
+    case GraphicsImageFailure::MissingBytes: return "there are no image bytes";
+    case GraphicsImageFailure::InvalidDimensions: return "width and height must be positive";
+    case GraphicsImageFailure::UnsupportedFormat: return "the pixel format is unknown";
+    case GraphicsImageFailure::InvalidStride: return "the stride is missing, negative or too large";
+    case GraphicsImageFailure::StrideBelowMinimum: return "the stride is smaller than one row";
+    case GraphicsImageFailure::ExtentOverflow: return "the image is too large";
+    case GraphicsImageFailure::TruncatedBytes: return "there are fewer bytes than stride * height";
+    case GraphicsImageFailure::OddWidth: return "the pixel format needs an even width";
+    case GraphicsImageFailure::UnsupportedConversion: return "the conversion does not fit the pixel format";
+    case GraphicsImageFailure::ExcessBytes: return "there are more bytes than the image needs";
+    case GraphicsImageFailure::StorageRefused: return "the memory for the image was refused";
+    }
+    return "";
+}
+} // namespace graphics_image_detail
 
 namespace GraphicsImageValidation
 {
@@ -469,14 +491,21 @@ struct GraphicsImage
     }
 
     /** @brief Reports whether storage, format, dimensions, and stride form a readable image. */
-    [[nodiscard]] bool isValid() const noexcept
-    {
-        return data() != nullptr
-            && GraphicsImageValidation::hasValidLayout(
-                pixelFormat,
-                width,
-                height,
-                stride,
-                pixels.size());
-    }
+    [[nodiscard]] bool isValid() const noexcept;
 };
+
+namespace graphics_frame_detail
+{
+/** Why a frame cannot hold @p image, or null. */
+[[nodiscard]] inline const char* payloadProblem(const GraphicsImage& image) noexcept
+{
+    const GraphicsImageFailure failure = GraphicsImageValidation::layoutFailure(
+        image.pixelFormat, image.width, image.height, image.stride, image.pixels.size());
+    if (failure != GraphicsImageFailure::None) return graphics_image_detail::failureText(failure);
+    if (static_cast<unsigned>(image.bitAlignment) > static_cast<unsigned>(GraphicsImageBitAlignment::MostSignificant))
+        return "the bit alignment is unknown";
+    return nullptr;
+}
+} // namespace graphics_frame_detail
+
+inline bool GraphicsImage::isValid() const noexcept { return graphics_frame_detail::payloadProblem(*this) == nullptr; }

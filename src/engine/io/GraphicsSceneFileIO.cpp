@@ -4,7 +4,6 @@
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
-#include "RangeCalibrationValidation.h"
 
 #include <QDataStream>
 #include <QBuffer>
@@ -424,10 +423,6 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame)
     {
         return false;
     }
-    if (!GraphicsRangeCalibration::isValid(frame))
-    {
-        return false;
-    }
     std::size_t expected = 0;
     if (!rangeSampleCount(frame.width, frame.height, expected))
     {
@@ -523,8 +518,7 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameAssembler& b
     frame.height = height;
     frame.lengthUnit = static_cast<GraphicsLengthUnit>(lengthUnit);
     frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinateMode);
-    return frame.isValid() && GraphicsRangeCalibration::isValid(frame)
-        ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
+    return frame.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
 }
 
 bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
@@ -905,7 +899,7 @@ GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameAssembler
     stream >> width >> height >> stride >> bitsPerPixel >> image.declaredMonoSourceBits
            >> sourceFormat >> pixelFormat >> bitAlignment >> frameSequence;
     if (stream.status() != QDataStream::Ok
-        || pixelFormat >= GraphicsImagePixelFormatTable::kFormatCount
+        || pixelFormat >= graphics_image_detail::PixelFormatTable::kFormatCount
         || bitAlignment > static_cast<quint8>(GraphicsImageBitAlignment::MostSignificant))
     {
         return GraphicsFrameError::InvalidInput;
@@ -1010,7 +1004,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                            QStringLiteral("The GraphicsFrame metadata is invalid."));
     }
-    builder.content().metadata.loadedFromFile = loadedFromFile;
+    builder.content().fileOrigin.loaded = loadedFromFile;
     GraphicsFrameError resourceError = GraphicsFrameError::None;
     const auto readResources = [&stream, &resourceError](auto& resources, const auto& readPayload)
     {

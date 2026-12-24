@@ -280,8 +280,8 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = 
             hint.parallelProjection = true;
             builder.content().surfaces.back().initialView = hint;
             builder.addRange("grid", std::move(grid), "Grid", "file-grid");
-            builder.content().metadata.loadedFromFile = true;
-            builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+            builder.content().fileOrigin.loaded = true;
+            builder.content().fileOrigin.component = GraphicsFrameComponent::Surface;
         }
     } else {
         PointCloudData cloud;
@@ -1762,8 +1762,8 @@ private slots:
             hint.parallelProjection = true;
             source.initialView = hint;
             builder.addRange("grid",std::move(grid),"Grid","file-grid");
-            builder.content().metadata.loadedFromFile = true;
-            builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+            builder.content().fileOrigin.loaded = true;
+            builder.content().fileOrigin.component = GraphicsFrameComponent::Surface;
         }
         auto frame = std::move(builder).publish();
         QVERIFY(frame);

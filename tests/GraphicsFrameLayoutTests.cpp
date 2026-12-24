@@ -156,9 +156,12 @@ struct Metadata
 {
     std::string sourceName, cohortId, frameId;
     std::uint64_t frameIndex = 0;
-    bool loadedFromFile = false;
-    GraphicsFrameComponent primaryFileComponent{};
     GraphicsAttributeList attributes;
+};
+struct FileOrigin
+{
+    bool loaded = false;
+    GraphicsFrameComponent component{};
 };
 struct Content
 {
@@ -167,6 +170,7 @@ struct Content
     GraphicsResourceList<PointCloudData> pointClouds;
     GraphicsResourceList<SurfaceMeshData> surfaces;
     GraphicsFrameMetadata metadata;
+    GraphicsFrameFileOrigin fileOrigin;
     GraphicsReservedRecords reservedRecords;
     std::shared_ptr<const GraphicsFrameExtension> extension;
 };
@@ -197,6 +201,12 @@ struct Span
     void* allocation;
     const void* data;
     std::size_t size;
+};
+struct Result
+{
+    std::optional<GraphicsAllocationSlice> value;
+    GraphicsFrameError error;
+    std::string reason;
 };
 template <typename Payload>
 struct ResourceList
@@ -382,13 +392,17 @@ void checkAggregates()
         return std::tie(v.time, v.content, v.region, v.pose, v.poseReferenceId, v.camera, v.attributes);
     });
     checkFields<GraphicsFrameMetadata, Frozen::Metadata>([](auto& v) {
-        [[maybe_unused]] auto& [f1, f2, f3, f4, f5, f6, f7] = v;
-        return std::tie(v.sourceName, v.cohortId, v.frameId, v.frameIndex, v.loadedFromFile,
-            v.primaryFileComponent, v.attributes);
+        [[maybe_unused]] auto& [f1, f2, f3, f4, f5] = v;
+        return std::tie(v.sourceName, v.cohortId, v.frameId, v.frameIndex, v.attributes);
+    });
+    checkFields<GraphicsFrameFileOrigin, Frozen::FileOrigin>([](auto& v) {
+        [[maybe_unused]] auto& [f1, f2] = v;
+        return std::tie(v.loaded, v.component);
     });
     checkFields<GraphicsFrameContent, Frozen::Content>([](auto& v) {
-        [[maybe_unused]] auto& [f1, f2, f3, f4, f5, f6, f7] = v;
-        return std::tie(v.images, v.ranges, v.pointClouds, v.surfaces, v.metadata, v.reservedRecords, v.extension);
+        [[maybe_unused]] auto& [f1, f2, f3, f4, f5, f6, f7, f8] = v;
+        return std::tie(v.images, v.ranges, v.pointClouds, v.surfaces, v.metadata, v.fileOrigin, v.reservedRecords,
+            v.extension);
     });
     checkFields<GraphicsSourceDescriptor, Frozen::Source>([](auto& v) {
         [[maybe_unused]] auto& [f1, f2, f3] = v;
@@ -416,6 +430,7 @@ static_assert(sizeof(GraphicsAllocationRef) == sizeof(void*));
 static_assert(sizeof(GraphicsAllocationLifeRef) == sizeof(void*));
 static_assert(sizeof(GraphicsAllocationLife) == sizeof(Frozen::Life));
 static_assert(sizeof(GraphicsAllocation) == sizeof(Frozen::Allocation));
+static_assert(sizeof(GraphicsResult<GraphicsAllocationSlice>) == sizeof(Frozen::Result));
 static_assert(sizeof(GraphicsSpan<float>) == sizeof(Frozen::Span));
 static_assert(sizeof(GraphicsAttributeList) == sizeof(Frozen::AttributeList));
 static_assert(sizeof(GraphicsReservedRecords) == sizeof(std::vector<GraphicsAllocationRef>));

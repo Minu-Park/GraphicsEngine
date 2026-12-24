@@ -2,6 +2,7 @@
 
 #include "PlotReadoutWidget.h"
 #include "PlotSeriesSummary.h"
+#include "graphics/data/MeasurementIdentity.h"
 #include "graphics/LengthReadout.h"
 
 #include <QApplication>

@@ -1,4 +1,5 @@
 #include "engine/analysis/AnalysisComparison.h"
+#include "graphics/data/MeasurementIdentity.h"
 
 #include <cmath>
 

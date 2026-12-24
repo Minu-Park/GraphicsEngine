@@ -942,9 +942,8 @@ void recycledContentCarriesNoStaleState()
         metadata.cohortId = "stale.cohort";
         metadata.frameId = "stale.frame";
         metadata.frameIndex = 41U;
-        metadata.loadedFromFile = true;
-        metadata.primaryFileComponent = GraphicsFrameComponent::Range;
         builder.metadata() = metadata;
+        builder.content().fileOrigin = {true, GraphicsFrameComponent::Range};
         GraphicsFrame stale = std::move(builder).publish().value();
         assert(stale.isValid() && stale.pointClouds().size() == 1U);
         slotContent = &stale.metadata();
@@ -970,8 +969,8 @@ void recycledContentCarriesNoStaleState()
 
     const auto& metadata = fresh.metadata();
     assert(metadata.sourceName.empty() && metadata.cohortId.empty() && metadata.frameId.empty());
-    assert(metadata.frameIndex == 0U && !metadata.loadedFromFile);
-    assert(metadata.primaryFileComponent == GraphicsFrameComponent::None);
+    assert(metadata.frameIndex == 0U && !GraphicsFrameAccess::fileOrigin(fresh).loaded);
+    assert(GraphicsFrameAccess::fileOrigin(fresh).component == GraphicsFrameComponent::None);
     assert(fresh.ranges().empty() && fresh.pointClouds().empty() && fresh.surfaces().empty());
     assert(fresh.images().size() == 1U);
     const auto& descriptor = fresh.images()[0].descriptor;

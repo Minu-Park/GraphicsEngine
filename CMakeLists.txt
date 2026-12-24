@@ -76,7 +76,6 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsAllocation.h
     include/GraphicsEngine/frame/GraphicsCaptureInfo.h
     include/GraphicsEngine/frame/GraphicsData.h
-    include/GraphicsEngine/frame/GraphicsFrameAdapter.h
     include/GraphicsEngine/frame/GraphicsFrameAssembler.h
     include/GraphicsEngine/frame/GraphicsFrameBuilder.h
     include/GraphicsEngine/frame/GraphicsFrameContentPool.h
@@ -700,10 +699,12 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisResultStore.h
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
+    src/graphics/data/GraphicsLengthDisplayUnit.h
     src/graphics/data/GraphicsRangeFrameWriter.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h
+    src/graphics/data/MeasurementIdentity.h
     src/graphics/plot/PlotInteractionState.h
     src/graphics/data/ScreenProjection.h
     src/graphics/LengthReadout.h

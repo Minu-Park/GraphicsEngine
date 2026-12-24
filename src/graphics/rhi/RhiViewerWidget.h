@@ -2,6 +2,7 @@
 
 #include "RhiDrawCore.h"
 #include "data/GraphicsReferencePlane.h"
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "graphics/PresentationPaintCounters.h"
 #include "graphics/data/GraphicsRenderOptions.h"

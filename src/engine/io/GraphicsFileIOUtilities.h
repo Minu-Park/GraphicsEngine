@@ -1,21 +1,20 @@
 #pragma once
 
+#include "engine/GraphicsFrameInternals.h"
+
 #include <QString>
-#include <GraphicsEngine/GraphicsFrame.h>
 
 namespace GraphicsFileIO
 {
 inline constexpr char kImportedGeometryGroup[] = "file-geometry";
 /**
- * @brief Derives file provenance from the absolute path and filename stem.
- * @details Also sets `loadedFromFile`. Every reach that builds metadata from a
- *          path marks the frame as file-sourced: the scene loader's
- *          `setFrameMetadata`, `GraphicsInputFileLoader`, and
- *          `loadStructuredRange`. `GraphicsSceneFileIO::loadGraphicsFrame` sets the
- *          flag itself for the GFD container, while `readGraphicsFrame` leaves it
- *          unset so a frame read from an arbitrary device adds no file provenance.
+ * @brief Names the frame after the absolute path and the filename stem, and marks it as loaded from a file.
+ * @param component The one kind of resource that the file holds, or None.
+ * @details `GraphicsSceneFileIO::loadGraphicsFrame` sets the mark itself for a GFD file, while
+ *          `readGraphicsFrame` leaves it unset, because an arbitrary device is no file.
  */
-[[nodiscard]] GraphicsFrameMetadata metadataForPath(const QString& path);
+void setFileMetadata(GraphicsFrameAssembler& builder, const QString& path,
+                     GraphicsFrameComponent component = GraphicsFrameComponent::None);
 /** @brief Adds the requested default extension only when the path has none. */
 [[nodiscard]] QString withDefaultExtension(const QString& path, const QString& extension);
 

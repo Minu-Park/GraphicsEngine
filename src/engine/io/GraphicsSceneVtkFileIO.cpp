@@ -1,5 +1,4 @@
 #include "GraphicsSceneFileIO.h"
-#include "RangeCalibrationValidation.h"
 #include "VtkXmlValidator.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
@@ -704,14 +703,14 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             frame.yValues = builder.seal(std::move(yRegion).value());
         }
     }
-    if (!frame.isValid() || !GraphicsRangeCalibration::isValid(frame))
+    if (!frame.isValid())
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data does not contain a valid RangeFrame."),
                            GraphicsSceneFileKind::DepthRaster);
     }
     builder.addRange("range", std::move(frame), "Range");
-    builder.metadata() = GraphicsFileIO::metadataForPath(filePath);
+    GraphicsFileIO::setFileMetadata(builder, filePath);
     builder.content().metadata.frameId = builder.content().ranges.front().payload.frameId;
     auto published = std::move(builder).publish();
     if (!published)

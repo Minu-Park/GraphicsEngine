@@ -76,7 +76,7 @@ struct ImageFormatMapping {
     GraphicsFrameWire::ImageFormat wire;
 };
 
-constexpr std::array<ImageFormatMapping, GraphicsImagePixelFormatTable::kFormatCount> kImageFormatMappings = {{
+constexpr std::array<ImageFormatMapping, graphics_image_detail::PixelFormatTable::kFormatCount> kImageFormatMappings = {{
     {GraphicsImagePixelFormat::Unknown, GraphicsFrameWire::ImageFormat::Unknown},
     {GraphicsImagePixelFormat::Mono8, GraphicsFrameWire::ImageFormat::Mono8},
     {GraphicsImagePixelFormat::Mono10Packed, GraphicsFrameWire::ImageFormat::Mono10Packed},
@@ -150,7 +150,7 @@ constexpr std::array<ImageFormatMapping, GraphicsImagePixelFormatTable::kFormatC
     {GraphicsImagePixelFormat::Mono32Signed, GraphicsFrameWire::ImageFormat::Mono32Signed},
     {GraphicsImagePixelFormat::Mono32Float, GraphicsFrameWire::ImageFormat::Mono32Float},
 }};
-static_assert(kImageFormatMappings.size() == GraphicsImagePixelFormatTable::kFormatCount);
+static_assert(kImageFormatMappings.size() == graphics_image_detail::PixelFormatTable::kFormatCount);
 
 std::uint32_t wireImageFormat(GraphicsImagePixelFormat format) noexcept {
     for (const auto& entry : kImageFormatMappings) {
@@ -339,6 +339,7 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
     const std::size_t resourceCount = frame.images().size() + frame.ranges().size() + frame.pointClouds().size() + frame.surfaces().size();
     if (!frame.isValid() || resourceCount > kMaxResources) return GraphicsFrameError::InvalidInput;
     const auto& meta = frame.metadata();
+    const GraphicsFrameFileOrigin origin = GraphicsFrameAccess::fileOrigin(frame);
     CaptureSizer frameSizer;
     if (!frameSizer.value(meta.sourceName) || !frameSizer.value(meta.cohortId) || !frameSizer.value(meta.frameId)
         || !GraphicsCaptureFields::visitAttributes(frameSizer, meta.attributes)) {
@@ -380,8 +381,8 @@ GraphicsResult<std::size_t> encodeGraphicsFrameBody(const GraphicsFrame& frame, 
 
     const auto start = w.size();
     w.reserve(start + size);
-    w.u32(static_cast<std::uint32_t>(resourceCount)); w.u32(meta.loadedFromFile ? 1 : 0); w.u64(meta.frameIndex);
-    w.u32(static_cast<std::uint32_t>(meta.primaryFileComponent));
+    w.u32(static_cast<std::uint32_t>(resourceCount)); w.u32(origin.loaded ? 1 : 0); w.u64(meta.frameIndex);
+    w.u32(static_cast<std::uint32_t>(origin.component));
     w.string(meta.sourceName); w.string(meta.cohortId); w.string(meta.frameId);
     CaptureWriter frameAttributes{w};
     (void)GraphicsCaptureFields::visitAttributes(frameAttributes, meta.attributes);
@@ -921,9 +922,9 @@ GraphicsFrameError decodeGraphicsFrameBodyInto(GraphicsFrameWire::WireReader& r,
         return toFrameError(countErr);
     }
 
-    content.metadata.loadedFromFile = frameFlags != 0U;
+    content.fileOrigin.loaded = frameFlags != 0U;
     content.metadata.frameIndex = frameIndex;
-    content.metadata.primaryFileComponent = static_cast<GraphicsFrameComponent>(primaryComponentCode);
+    content.fileOrigin.component = static_cast<GraphicsFrameComponent>(primaryComponentCode);
     if ((e = r.string(content.metadata.sourceName)) != WireError::None) return toFrameError(e);
     if ((e = r.string(content.metadata.cohortId)) != WireError::None) return toFrameError(e);
     if ((e = r.string(content.metadata.frameId)) != WireError::None) return toFrameError(e);
