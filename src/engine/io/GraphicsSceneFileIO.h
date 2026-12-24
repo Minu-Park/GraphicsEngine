@@ -57,9 +57,9 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
  * aligned range, point-cloud and surface sample arrays alias their encoded spans
  * without allocating. A sample array whose encoded address is not aligned to
  * alignof(T) fails the read; the writer guarantees alignment. A file is
- * readable only when its stored GraphicsEngine version is between 1.0.0 and
- * the running version inclusive; older layouts and newer versions are refused
- * before allocation. The caller must not recycle or modify published bytes
+ * readable when its stored GraphicsEngine version is not newer than the running
+ * version; a newer one is refused before allocation. The first version is 1.0.0,
+ * so there is no older one. The caller must not recycle or modify published bytes
  * while views are retained.
  * storageResolver may replace an encoded image span or sample-array span with
  * independently owned storage covering the declared byte count; it also
