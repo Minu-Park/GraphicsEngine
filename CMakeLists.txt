@@ -185,15 +185,18 @@ unset(_ge_contract_sources)
 set_target_properties(GraphicsEngineContracts PROPERTIES EXPORT_NAME Contracts VERSION ${PROJECT_VERSION})
 include(cmake/GraphicsEngineInstall.cmake)
 
-add_library(GraphicsEngineFrameWire STATIC src/frameplane/GraphicsFrameWire.cpp src/frameplane/GraphicsFrameWire.h)
-add_library(GraphicsEngine::FrameWire ALIAS GraphicsEngineFrameWire)
+add_library(GraphicsEngineFrameRecord STATIC
+    src/framerecord/GraphicsFrameRecord.cpp
+    src/framerecord/GraphicsFrameRecord.h
+    src/framerecord/TaggedRecord.h)
+add_library(GraphicsEngine::FrameRecord ALIAS GraphicsEngineFrameRecord)
 if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
-    set_target_properties(GraphicsEngineFrameWire PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    set_target_properties(GraphicsEngineFrameRecord PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
-target_include_directories(GraphicsEngineFrameWire PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(GraphicsEngineFrameWire PUBLIC GraphicsEngine::Contracts)
-set_target_properties(GraphicsEngineFrameWire PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
-graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameWire)
+target_include_directories(GraphicsEngineFrameRecord PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(GraphicsEngineFrameRecord PUBLIC GraphicsEngine::Contracts)
+set_target_properties(GraphicsEngineFrameRecord PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+graphicsengine_assert_no_qt_or_vtk(GraphicsEngineFrameRecord)
 
 add_library(GraphicsEngineRenderInput INTERFACE)
 add_library(GraphicsEngine::RenderInput ALIAS GraphicsEngineRenderInput)
@@ -217,12 +220,24 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     endif()
     add_executable(GraphicsEngineFrameWireTests tests/GraphicsFrameWireTests.cpp)
     set_target_properties(GraphicsEngineFrameWireTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
-    target_link_libraries(GraphicsEngineFrameWireTests PRIVATE GraphicsEngine::FrameWire)
+    target_include_directories(GraphicsEngineFrameWireTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(GraphicsEngineFrameWireTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineFrameWireTests COMMAND GraphicsEngineFrameWireTests)
+    add_executable(GraphicsEngineTaggedRecordTests tests/TaggedRecordTests.cpp)
+    set_target_properties(GraphicsEngineTaggedRecordTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_include_directories(GraphicsEngineTaggedRecordTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(GraphicsEngineTaggedRecordTests PRIVATE cxx_std_17)
+    add_test(NAME GraphicsEngineTaggedRecordTests COMMAND GraphicsEngineTaggedRecordTests)
+    add_executable(GraphicsEngineFrameRecordTests
+        tests/GraphicsFrameRecordTests.cpp tests/GraphicsCaptureFixture.h)
+    set_target_properties(GraphicsEngineFrameRecordTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineFrameRecordTests PRIVATE GraphicsEngine::FrameRecord)
+    add_test(NAME GraphicsEngineFrameRecordTests COMMAND GraphicsEngineFrameRecordTests)
     add_executable(GraphicsEngineCaptureInfoTests
         tests/GraphicsCaptureInfoTests.cpp tests/GraphicsCaptureFixture.h)
     set_target_properties(GraphicsEngineCaptureInfoTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
-    target_link_libraries(GraphicsEngineCaptureInfoTests PRIVATE GraphicsEngine::FrameWire)
+    target_include_directories(GraphicsEngineCaptureInfoTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(GraphicsEngineCaptureInfoTests PRIVATE GraphicsEngine::Contracts)
     add_test(NAME GraphicsEngineCaptureInfoTests COMMAND GraphicsEngineCaptureInfoTests)
     add_executable(GraphicsEngineFrameContractCompileTests
         tests/GraphicsFrameContractCompileTests.cpp
@@ -250,6 +265,27 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineFrameCreationTests tests/GraphicsFrameCreationTests.cpp)
     target_link_libraries(GraphicsEngineFrameCreationTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
     add_test(NAME GraphicsEngineFrameCreationTests COMMAND GraphicsEngineFrameCreationTests)
+    foreach(mode 17 20)
+        add_library(GraphicsEngineFrameLanguageMode${mode} OBJECT tests/GraphicsFrameLanguageModeTests.cpp)
+        target_link_libraries(GraphicsEngineFrameLanguageMode${mode} PRIVATE GraphicsEngine::Contracts)
+        target_compile_definitions(GraphicsEngineFrameLanguageMode${mode}
+            PRIVATE GRAPHICS_FRAME_LANGUAGE_MODE_FUNCTION=runFrames${mode})
+        set_target_properties(GraphicsEngineFrameLanguageMode${mode} PROPERTIES
+            CXX_STANDARD ${mode} CXX_STANDARD_REQUIRED ON AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    endforeach()
+    # The linker keeps the first copy that it sees, so each mode comes first once.
+    foreach(order "17;20" "20;17")
+        list(GET order 0 first)
+        list(GET order 1 second)
+        set(name GraphicsEngineFrameLanguageMode${first}FirstTests)
+        add_executable(${name}
+            $<TARGET_OBJECTS:GraphicsEngineFrameLanguageMode${first}>
+            $<TARGET_OBJECTS:GraphicsEngineFrameLanguageMode${second}>
+            tests/GraphicsFrameLanguageModeMain.cpp)
+        target_link_libraries(${name} PRIVATE GraphicsEngine::Contracts Threads::Threads)
+        set_target_properties(${name} PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+        add_test(NAME ${name} COMMAND ${name})
+    endforeach()
     set_target_properties(GraphicsEngineFrameContractCompileTests GraphicsEngineFrameBuilderContractTests
         GraphicsEngineFrameLayoutTests GraphicsEngineFrameCreationTests
         PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
@@ -267,6 +303,7 @@ set(_ge_frame_plane_sources
     src/frameplane/GraphicsFramePlaneStorage.h
     src/frameplane/GraphicsFramePlaneTypes.cpp
     src/frameplane/GraphicsFramePlaneTypes.h
+    src/frameplane/GraphicsFrameWire.h
     src/frameplane/GraphicsPeerProcess.cpp
     src/frameplane/GraphicsPeerProcess.h
 )
@@ -306,7 +343,7 @@ function(graphicsengine_add_frame_plane)
         PUBLIC
             GraphicsEngine::Engine
             GraphicsEngine::NativeIpc
-            GraphicsEngine::FrameWire
+            GraphicsEngine::FrameRecord
             Threads::Threads
     )
     if(WIN32)

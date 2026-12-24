@@ -13,8 +13,8 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-/** Version 5 adds sequenced class demands and terminal demand results; other versions are rejected at Hello. */
-inline constexpr std::uint32_t kProtocolVersion = 5u;
+/** Both ends need the same version; others are rejected at Hello. Version 6 carries frames as tagged records. */
+inline constexpr std::uint32_t kProtocolVersion = 6u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 /** Highest aggregate effective writer-slot target one producer epoch may reach across all of its classes. */
@@ -368,7 +368,7 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void finishPublishFrame(
 
 /**
  * Decodes a Publish v3 message into @p leasesOut and @p framesOut (reusing capacity) and returns
- * non-owning views of route bytes and each FrameWire body inside [@p data, @p data + @p size).
+ * non-owning views of route bytes and each frame record inside [@p data, @p data + @p size).
  */
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT DecodePayloadStatus decodePublishView(
     const char* data,

@@ -24,8 +24,8 @@ Apply [AGENTS.md](../AGENTS.md) once. Consult [MEMORY.md](../MEMORY.md) only for
 | Admission, Ordered/LatestOnly, tickets, hidden viewers, Live pacing | [presentation](architecture/presentation.md) | [scene](architecture/scene.md) |
 | Local IPC, duplex pump and OS mapping rights | [ipc](architecture/ipc.md) | [frame-plane](architecture/frame-plane.md) |
 | Shared backing broker, grants and leases | [frame-broker](architecture/frame-broker.md) | [engine](architecture/engine.md), [frame-plane](architecture/frame-plane.md) |
-| Peer process sessions, credits and publication | [frame-plane](architecture/frame-plane.md) | [frame-broker](architecture/frame-broker.md), [ipc](architecture/ipc.md), [frame-wire](architecture/frame-wire.md) |
-| Wire metadata codec | [frame-wire](architecture/frame-wire.md) | [frame](architecture/frame.md) |
+| Peer process sessions, credits and publication | [frame-plane](architecture/frame-plane.md) | [frame-broker](architecture/frame-broker.md), [ipc](architecture/ipc.md), [frame-record](architecture/frame-record.md) |
+| Frames as bytes, tagged records | [frame-record](architecture/frame-record.md) | [frame](architecture/frame.md) |
 | 2D image, Bayer, native tiles, pixel labels | [image](features/image.md) | [image-validation](operations/image-validation.md), [frame](architecture/frame.md) |
 | Range2D, calibration, range-derived geometry | [range](features/range.md) | [rendering](features/rendering.md), [frame](architecture/frame.md) |
 | VTK, Surface3D, PointCloud3D | [rendering](features/rendering.md) | [presentation](architecture/presentation.md), [validation](operations/validation.md) |

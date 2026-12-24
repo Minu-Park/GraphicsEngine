@@ -53,7 +53,7 @@ without a Viewer, through the same code.
 | `GraphicsEngine::Viewer` | GV and its panels | Engine, Formats, Qt Widgets, optionally VTK |
 
 Contracts, Engine and Bridge need neither Qt nor VTK, and their public headers
-use standard library types only. Cpu, RangeGeometry, MeshProjection, FrameWire,
+use standard library types only. Cpu, RangeGeometry, MeshProjection, FrameRecord,
 NativeIpc and FramePlane are internal parts without a public contract.
 
 ## Delivery

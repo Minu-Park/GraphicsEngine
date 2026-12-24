@@ -106,6 +106,6 @@ This legacy path is a navigation-only migration pointer. Start at the [single ro
 
 - [architecture/frame-plane.md#frame-plane-sessions](architecture/frame-plane.md#frame-plane-sessions)
 
-## FrameWire Neutral Codec
+## Frame Record
 
-- [architecture/frame-wire.md#framewire-neutral-codec](architecture/frame-wire.md#framewire-neutral-codec)
+- [architecture/frame-record.md#frame-record](architecture/frame-record.md#frame-record)

@@ -2,16 +2,16 @@
 
 /**
  * @file GraphicsFramePlaneStorage.h
- * @brief Frame-plane private storage resolver and importer for the FrameWire codec.
+ * @brief The storage of a message, for the frame records in it.
  *
- * A message names its storage as an ordered lease list; the frame body refers to a backing only by its position in
- * that list. The resolver maps a published span back to that position on the sending side, and the importer maps a
+ * A message names its storage as an ordered lease list; a frame record refers to a backing only by its position in
+ * that list. The locator maps a published span back to that position on the sending side, and the provider maps a
  * position to a read-only allocation on the receiving side. A position outside the list is refused, so a body can
  * never reach a backing its message did not name.
  */
 
 #include "backend/GraphicsSharedAllocation.h"
-#include "frameplane/GraphicsFrameWire.h"
+#include "framerecord/GraphicsFrameRecord.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,7 +21,7 @@
 namespace GraphicsFramePlane {
 
 /** Sender side: finds the lease whose payload range holds a span. */
-class LeaseStorageResolver final : public GraphicsWireStorageResolver
+class LeaseSampleLocator final : public GraphicsSampleLocator
 {
 public:
     struct Range
@@ -30,13 +30,13 @@ public:
         std::size_t capacity = 0;
     };
 
-    LeaseStorageResolver(const Range* const ranges, const std::size_t rangeCount) noexcept
+    LeaseSampleLocator(const Range* const ranges, const std::size_t rangeCount) noexcept
         : m_ranges(ranges)
         , m_rangeCount(rangeCount)
     {
     }
 
-    GraphicsResult<GraphicsWireStorageRef> resolve(
+    GraphicsResult<GraphicsStoragePlace> locate(
         const void* data, const std::size_t bytes, const std::size_t alignment) const noexcept override
     {
         const auto* target = static_cast<const std::uint8_t*>(data);
@@ -51,7 +51,7 @@ public:
             const auto offset = static_cast<std::size_t>(target - range.base);
             if (offset <= range.capacity && bytes <= range.capacity - offset)
             {
-                return GraphicsWireStorageRef{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(offset)};
+                return GraphicsStoragePlace{static_cast<std::uint32_t>(index), static_cast<std::uint64_t>(offset)};
             }
         }
         return GraphicsFrameError::InvalidInput;
@@ -62,34 +62,31 @@ private:
     std::size_t m_rangeCount = 0;
 };
 
-/** Receiver side: imports spans from a caller-owned borrowed array of read-only allocations for a message's lease list. */
-class LeaseViewImporter final : public GraphicsWireSpanImporter
+/** Receiver side: gives spans of a caller-owned borrowed array of read-only allocations for a message's lease list. */
+class LeaseSampleProvider final : public GraphicsSampleProvider
 {
 public:
-    LeaseViewImporter(const GraphicsAllocationRef* const views, const std::size_t viewCount) noexcept
+    LeaseSampleProvider(const GraphicsAllocationRef* const views, const std::size_t viewCount) noexcept
         : m_views(views)
         , m_viewCount(viewCount)
     {
     }
 
-    /** True when the body named a storage index outside the lease list. */
+    /** True when a record named a storage index outside the lease list. */
     [[nodiscard]] bool sawIndexOutOfRange() const noexcept { return m_outOfRange; }
 
-    GraphicsResult<GraphicsSpan<std::uint8_t>> import(
-        const std::uint32_t storageIndex,
-        const std::uint64_t byteOffset,
-        const std::uint64_t bytes,
-        const std::size_t alignment) const noexcept override
+    GraphicsResult<GraphicsSpan<std::uint8_t>> samples(
+        const GraphicsStoragePlace& place, const std::uint64_t bytes, const std::size_t alignment) const noexcept override
     {
-        if (m_views == nullptr || storageIndex >= m_viewCount)
+        if (m_views == nullptr || place.storage >= m_viewCount)
         {
             m_outOfRange = true;
             return GraphicsFrameError::InvalidInput;
         }
         constexpr auto kMax = static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
-        if (byteOffset >= kMax || bytes >= kMax) return GraphicsFrameError::InvalidInput;
+        if (place.offset >= kMax || bytes >= kMax) return GraphicsFrameError::InvalidInput;
         return GraphicsSharedAllocation::importReadOnlyBytes(
-            m_views[storageIndex], static_cast<std::size_t>(byteOffset), static_cast<std::size_t>(bytes), alignment);
+            m_views[place.storage], static_cast<std::size_t>(place.offset), static_cast<std::size_t>(bytes), alignment);
     }
 
 private:

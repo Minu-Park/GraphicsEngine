@@ -5,11 +5,11 @@
 | Owner | Responsibility | Dependencies |
 | --- | --- | --- |
 | `GraphicsEngine::Contracts` | Neutral frame/layout values and immutable backing contracts | C++ standard library |
-| `GraphicsEngine::FrameWire` | Encode and validate frame payload metadata | Contracts; does not schedule frames or own backing |
+| `GraphicsEngine::FrameRecord` | Write, read and check a frame as a tagged record | Contracts; does not schedule frames or own backing |
 | `GraphicsEngine::Engine` | Producer admission, managed storage reuse, budgets and backing lifetime | Contracts, threads and native platform backing |
 | Native shared region operations | Create/map/duplicate/close using OS rights, with no resource policy | OS primitives; no GUI dependency |
 | `GraphicsEngine::NativeIpc` | Bounded messages and local OS descriptor transfer | Native Engine owns descriptor handles; no Qt, VTK or renderer |
-| `GraphicsEngine::FramePlane` | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameWire and NativeIpc; no Qt/VTK dependencies |
+| `GraphicsEngine::FramePlane` | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameRecord and NativeIpc; no Qt/VTK dependencies |
 | `GraphicsEngine::Viewer` | GUI-affine source bindings, accepted-root transactions, topology, projection and rendering | Presentation adapters, Qt and RHI; VTK only with the optional file codecs |
 | Internal `GraphicsEngineImageRaster` | 2D display plans, native raster conversion and source-value hover sampling | Qt GUI/Presentation and the existing OpenMP path; no VTK. Objects are linked into Viewer. |
 

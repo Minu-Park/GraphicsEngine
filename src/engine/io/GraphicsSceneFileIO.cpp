@@ -1,6 +1,5 @@
 #include "GraphicsSceneFileIO.h"
 #include "engine/GraphicsFrameInternals.h"
-#include "engine/detail/GraphicsCaptureFields.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
@@ -712,7 +711,42 @@ bool readView(QDataStream& stream, std::optional<InitialView3D>& view)
     return true;
 }
 
-/** Writes the fields that GraphicsCaptureFields lists. */
+/*
+ * The stored capture fields, for both directions. A CaptureWriter or CaptureReader stops when a member returns false.
+ * This order is the file format of GraphicsEngine 1.0.0 and cannot change.
+ */
+
+template <typename Fields, typename Attributes>
+[[nodiscard]] bool visitAttributes(Fields& io, Attributes& attributes)
+{
+    // All members are stored whatever the type is, so a reader keeps a type it does not know.
+    return io.list(attributes, [&io](auto& attribute) {
+        return io.value(attribute.name) && io.value(attribute.unit) && io.value(attribute.type)
+            && io.value(attribute.integer) && io.value(attribute.real) && io.value(attribute.text);
+    });
+}
+
+template <typename Fields, typename Capture>
+[[nodiscard]] bool visitCapture(Fields& io, Capture& capture)
+{
+    return io.value(capture.time.ticks) && io.value(capture.time.ticksPerSecond) && io.value(capture.time.clock)
+        && io.value(capture.content)
+        && io.value(capture.region.x) && io.value(capture.region.y)
+        && io.optional(capture.pose, [&io](auto& pose) {
+               return io.value(pose.rotation) && io.value(pose.translation);
+           })
+        && io.value(capture.poseReferenceId)
+        && io.value(capture.camera.vendor) && io.value(capture.camera.model)
+        && io.value(capture.camera.serialNumber)
+        && io.optional(capture.camera.calibration, [&io](auto& calibration) {
+               return io.value(calibration.focalLength) && io.value(calibration.principalPoint)
+                   && io.value(calibration.distortionModel) && io.value(calibration.distortion)
+                   && io.value(calibration.stereoBaseline);
+           })
+        && visitAttributes(io, capture.attributes);
+}
+
+/** Writes the fields that visitCapture() lists. */
 struct CaptureWriter
 {
     QDataStream& stream;
@@ -754,7 +788,7 @@ private:
     [[nodiscard]] bool ok() const { return stream.status() == QDataStream::Ok; }
 };
 
-/** Reads the fields that GraphicsCaptureFields lists. Publishing the frame checks their values. */
+/** Reads the fields that visitCapture() lists. Publishing the frame checks their values. */
 struct CaptureReader
 {
     QDataStream& stream;
@@ -813,7 +847,7 @@ bool writeFrameMetadata(QDataStream& stream, const GraphicsFrameMetadata& metada
         && writer.value(metadata.cohortId)
         && writer.value(metadata.frameId)
         && writer.value(metadata.frameIndex)
-        && GraphicsCaptureFields::visitAttributes(writer, metadata.attributes);
+        && visitAttributes(writer, metadata.attributes);
 }
 
 bool readFrameMetadata(QDataStream& stream, GraphicsFrameMetadata& metadata)
@@ -823,7 +857,7 @@ bool readFrameMetadata(QDataStream& stream, GraphicsFrameMetadata& metadata)
         && reader.value(metadata.cohortId)
         && reader.value(metadata.frameId)
         && reader.value(metadata.frameIndex)
-        && GraphicsCaptureFields::visitAttributes(reader, metadata.attributes);
+        && visitAttributes(reader, metadata.attributes);
 }
 
 bool writeResourceDescriptor(QDataStream& stream, const GraphicsResourceDescriptor& descriptor)
@@ -835,7 +869,7 @@ bool writeResourceDescriptor(QDataStream& stream, const GraphicsResourceDescript
         && writeString(stream, descriptor.registeredResourceId)
         && (stream << static_cast<quint8>(descriptor.registration), stream.status() == QDataStream::Ok)
         && writeString(stream, descriptor.sourceGridResourceId)
-        && GraphicsCaptureFields::visitCapture(writer, descriptor.capture);
+        && visitCapture(writer, descriptor.capture);
 }
 
 bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& descriptor)
@@ -857,7 +891,7 @@ bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& des
     descriptor.registration = static_cast<GraphicsImageRegistration>(registration);
     CaptureReader reader{stream};
     return readString(stream, descriptor.sourceGridResourceId)
-        && GraphicsCaptureFields::visitCapture(reader, descriptor.capture);
+        && visitCapture(reader, descriptor.capture);
 }
 
 bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)

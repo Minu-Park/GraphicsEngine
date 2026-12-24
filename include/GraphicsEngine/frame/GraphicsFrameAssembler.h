@@ -46,7 +46,7 @@
 class GraphicsSharedAllocation;
 namespace GraphicsFramePlane
 {
-class PrevalidationImporter;
+class PrevalidationProvider;
 }
 
 namespace graphics_frame_detail
@@ -254,8 +254,7 @@ public:
     [[nodiscard]] GraphicsFrameContent& content() { return ensureContent(); }
     [[nodiscard]] const GraphicsFrameContent& content() const noexcept
     {
-        static const GraphicsFrameContent empty;
-        return m_content ? *m_content : empty;
+        return m_content ? *m_content : defaultValue<GraphicsFrameContent>();
     }
 
     /** Seeds this transaction from a published frame without copying samples. */
@@ -368,7 +367,7 @@ public:
 private:
     friend class ::GraphicsSharedAllocation;
     // Builds the spans of the host's structural validation of a publication transaction over probe storage.
-    friend class ::GraphicsFramePlane::PrevalidationImporter;
+    friend class ::GraphicsFramePlane::PrevalidationProvider;
 
     [[nodiscard]] GraphicsFrameContent& ensureContent()
     {

@@ -35,10 +35,15 @@ EXPECTED_TESTS = {PACKAGE_TEST} | {
         "Backend",
         "FrameLayout",
         "FrameCreation",
+        "FrameLanguageMode17First",
+        "FrameLanguageMode20First",
         "CaptureInfo",
         "RangeGeometry",
         "RangeGeometryCancellation",
         "MeshProjection",
+        "TaggedRecord",
+        "FrameRecord",
+        "FrameWire",
     )
 }
 

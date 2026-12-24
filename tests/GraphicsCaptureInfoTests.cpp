@@ -5,7 +5,6 @@
 
 #include "GraphicsCaptureFixture.h"
 #include "engine/GraphicsFrameInternals.h"
-#include "frameplane/GraphicsFrameWire.h"
 
 #include <cassert>
 #include <cstdlib>
@@ -111,7 +110,7 @@ void attributesReplaceByName()
 }
 
 /** One image, Range, cloud and surface over shared storage, each with its own capture information. */
-struct Scene final : GraphicsWireStorageResolver, GraphicsWireSpanImporter
+struct Scene final
 {
     GraphicsSpan<std::uint8_t> block;
 
@@ -154,49 +153,7 @@ struct Scene final : GraphicsWireStorageResolver, GraphicsWireSpanImporter
         fill(content.surfaces.back().descriptor.capture, 4U);
         content.metadata.attributes.setText("inspection-station-identifier", "station 7");
     }
-
-    [[nodiscard]] GraphicsFrame frame() const
-    {
-        GraphicsFrameAssembler builder;
-        addTo(builder.content());
-        return std::move(builder).publish().value();
-    }
-
-    GraphicsResult<GraphicsWireStorageRef> resolve(const void* data, std::size_t, std::size_t) const noexcept override
-    {
-        return GraphicsWireStorageRef{0U, static_cast<std::uint64_t>(static_cast<const std::uint8_t*>(data) - block.data())};
-    }
-    GraphicsResult<GraphicsSpan<std::uint8_t>> import(
-        std::uint32_t, const std::uint64_t offset, const std::uint64_t bytes, std::size_t) const noexcept override
-    {
-        return GraphicsFrameAssembler::slice<std::uint8_t>(
-            block, static_cast<std::size_t>(offset), static_cast<std::size_t>(bytes));
-    }
-
-    [[nodiscard]] std::vector<std::uint8_t> encode(const GraphicsFrame& source) const
-    {
-        std::vector<std::uint8_t> bytes;
-        GraphicsFrameWire::WireWriter writer(bytes);
-        const auto written = encodeGraphicsFrameBody(source, *this, writer);
-        assert(written && written.value() == bytes.size());
-        return bytes;
-    }
-    [[nodiscard]] GraphicsResult<GraphicsFrame> decode(
-        const std::vector<std::uint8_t>& bytes, GraphicsFrameContext& context = GraphicsFrameContext::local()) const
-    {
-        GraphicsFrameWire::WireReader reader(bytes.data(), bytes.size());
-        return decodeGraphicsFrameBody(reader, *this, context);
-    }
 };
-
-void assertSame(const GraphicsFrame& a, const GraphicsFrame& b)
-{
-    assert(same(a.firstImage()->descriptor.capture, b.firstImage()->descriptor.capture));
-    assert(same(a.firstRange()->descriptor.capture, b.firstRange()->descriptor.capture));
-    assert(same(a.firstPointCloud()->descriptor.capture, b.firstPointCloud()->descriptor.capture));
-    assert(same(a.firstSurface()->descriptor.capture, b.firstSurface()->descriptor.capture));
-    assert(same(a.metadata().attributes, b.metadata().attributes));
-}
 
 void publishRefusesInvalidCapture()
 {
@@ -237,62 +194,10 @@ void publishRefusesInvalidCapture()
     }).empty());
 }
 
-void wireKeepsEveryField()
-{
-    const Scene scene;
-    const GraphicsFrame source = scene.frame();
-    const std::vector<std::uint8_t> bytes = scene.encode(source);
-    const auto decoded = scene.decode(bytes);
-    assert(decoded);
-    assertSame(source, decoded.value());
-
-    // An enumerator of a later version survives.
-    GraphicsFrameAssembler builder;
-    scene.addTo(builder.content());
-    builder.content().images.back().descriptor.capture.content = static_cast<GraphicsContentKind>(200);
-    const auto later = scene.decode(scene.encode(std::move(builder).publish().value()));
-    assert(later && static_cast<int>(later.value().firstImage()->descriptor.capture.content) == 200);
-
-    // Every shorter message is refused.
-    for (std::size_t size = 0; size < bytes.size(); ++size)
-        assert(!scene.decode(std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size))));
-}
-
-void wireRefusesDamagedCapture()
-{
-    const Scene scene;
-    GraphicsFrameAssembler builder;
-    GraphicsImage image;
-    image.pixels = scene.span<std::uint8_t>(1U);
-    image.width = image.height = image.stride = 1;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    builder.addImage("i", image);
-    const std::vector<std::uint8_t> bytes = scene.encode(std::move(builder).publish().value());
-    assert(scene.decode(bytes));
-
-    // Frame header 36, record header 20, five names 21, then the capture information.
-    constexpr std::size_t captureAt = 36U + 20U + 21U;
-    constexpr std::size_t poseAt = captureAt + 8U + 8U + 1U + 1U + 4U + 4U;
-    constexpr std::size_t calibrationAt = poseAt + 1U + 4U * 4U;
-    constexpr std::size_t countAt = calibrationAt + 1U;
-    const auto refused = [&](const std::size_t at, const std::vector<std::uint8_t>& values, const GraphicsFrameError error) {
-        std::vector<std::uint8_t> damaged = bytes;
-        std::copy(values.begin(), values.end(), damaged.begin() + static_cast<std::ptrdiff_t>(at));
-        return scene.decode(damaged).error() == error;
-    };
-    assert(refused(poseAt, {2U}, GraphicsFrameError::InvalidInput));
-    assert(refused(calibrationAt, {2U}, GraphicsFrameError::InvalidInput));
-    assert(refused(countAt, {0xFFU, 0xFFU, 0xFFU, 0xFFU}, GraphicsFrameError::Capacity));
-    assert(refused(countAt, {5U}, GraphicsFrameError::InvalidInput));
-    // The count of the frame attributes, after three empty names.
-    assert(refused(32U, {0xFFU, 0xFFU, 0xFFU, 0xFFU}, GraphicsFrameError::Capacity));
-}
-
-/** A steady stream reuses the storage of earlier frames, for a producer and for a receiving process. */
+/** A steady stream reuses the storage of earlier frames. */
 void steadyStreamAllocatesNothing()
 {
     const Scene scene;
-    const std::vector<std::uint8_t> bytes = scene.encode(scene.frame());
     auto pool = GraphicsFrameContentPool::create(2U);
     GraphicsFrameContext context = GraphicsFrameContext::local().withContentPool(pool);
     const auto produce = [&] {
@@ -301,10 +206,9 @@ void steadyStreamAllocatesNothing()
         const auto frame = std::move(builder).publish();
         assert(frame);
     };
-    const auto receive = [&] { assert(scene.decode(bytes, context)); };
-    for (int index = 0; index < 4; ++index) { produce(); receive(); }
+    for (int index = 0; index < 4; ++index) produce();
     countAllocations = true;
-    for (int index = 0; index < 32; ++index) { produce(); receive(); }
+    for (int index = 0; index < 32; ++index) produce();
     countAllocations = false;
     assert(allocations == 0U);
 
@@ -343,8 +247,6 @@ int main()
     captureTimeConverts();
     attributesReplaceByName();
     publishRefusesInvalidCapture();
-    wireKeepsEveryField();
-    wireRefusesDamagedCapture();
     steadyStreamAllocatesNothing();
     extensionIsPassedOn();
     return 0;
