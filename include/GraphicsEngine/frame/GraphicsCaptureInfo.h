@@ -10,11 +10,30 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+namespace graphics_frame_detail
+{
+/**
+ * The default value of a type, which lives until the program ends.
+ *
+ * Use it instead of a `static const Value` in a header. Where std::string is constexpr (C++20) a compiler may put such an
+ * object into read-only memory without any code that sets it, while a C++17 file sets it at run time. The linker keeps one
+ * object and one function, and those may come from different files. A pointer to storage is set at run time in every mode.
+ */
+template <typename Value>
+[[nodiscard]] const Value& defaultValue() noexcept
+{
+    alignas(Value) static unsigned char storage[sizeof(Value)];
+    static const Value* const value = ::new (static_cast<void*>(storage)) Value();
+    return *value;
+}
+} // namespace graphics_frame_detail
 
 /** Epoch of a capture time. */
 enum class GraphicsClock : std::uint8_t
@@ -321,8 +340,7 @@ private:
     /** Copy-assigns the default value, which clears the strings and keeps their capacity. */
     static void resetElement(GraphicsAttribute& element) noexcept
     {
-        static const GraphicsAttribute empty{};
-        element = empty;
+        element = graphics_frame_detail::defaultValue<GraphicsAttribute>();
     }
 
     std::vector<GraphicsAttribute> m_storage;

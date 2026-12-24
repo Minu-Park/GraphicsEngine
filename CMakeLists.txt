@@ -265,6 +265,27 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineFrameCreationTests tests/GraphicsFrameCreationTests.cpp)
     target_link_libraries(GraphicsEngineFrameCreationTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
     add_test(NAME GraphicsEngineFrameCreationTests COMMAND GraphicsEngineFrameCreationTests)
+    foreach(mode 17 20)
+        add_library(GraphicsEngineFrameLanguageMode${mode} OBJECT tests/GraphicsFrameLanguageModeTests.cpp)
+        target_link_libraries(GraphicsEngineFrameLanguageMode${mode} PRIVATE GraphicsEngine::Contracts)
+        target_compile_definitions(GraphicsEngineFrameLanguageMode${mode}
+            PRIVATE GRAPHICS_FRAME_LANGUAGE_MODE_FUNCTION=runFrames${mode})
+        set_target_properties(GraphicsEngineFrameLanguageMode${mode} PROPERTIES
+            CXX_STANDARD ${mode} CXX_STANDARD_REQUIRED ON AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    endforeach()
+    # The linker keeps the first copy that it sees, so each mode comes first once.
+    foreach(order "17;20" "20;17")
+        list(GET order 0 first)
+        list(GET order 1 second)
+        set(name GraphicsEngineFrameLanguageMode${first}FirstTests)
+        add_executable(${name}
+            $<TARGET_OBJECTS:GraphicsEngineFrameLanguageMode${first}>
+            $<TARGET_OBJECTS:GraphicsEngineFrameLanguageMode${second}>
+            tests/GraphicsFrameLanguageModeMain.cpp)
+        target_link_libraries(${name} PRIVATE GraphicsEngine::Contracts Threads::Threads)
+        set_target_properties(${name} PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+        add_test(NAME ${name} COMMAND ${name})
+    endforeach()
     set_target_properties(GraphicsEngineFrameContractCompileTests GraphicsEngineFrameBuilderContractTests
         GraphicsEngineFrameLayoutTests GraphicsEngineFrameCreationTests
         PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)

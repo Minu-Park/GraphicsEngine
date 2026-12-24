@@ -331,8 +331,7 @@ private:
     /** Copy-assigns the default value: drops spans and views, clears strings, keeps capacity. */
     static void resetElement(value_type& element) noexcept
     {
-        static const value_type empty{};
-        element = empty;
+        element = defaultValue<value_type>();
     }
 
     std::vector<value_type> m_storage;
@@ -669,12 +668,11 @@ public:
     /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */
     void reset() noexcept
     {
-        static const GraphicsFrameMetadata emptyMetadata{};
         images.clear();
         ranges.clear();
         pointClouds.clear();
         surfaces.clear();
-        metadata = emptyMetadata;
+        metadata = defaultValue<GraphicsFrameMetadata>();
         fileOrigin = {};
         reservedRecords.clear();
         extension.reset();
@@ -747,8 +745,7 @@ public:
 
     [[nodiscard]] const GraphicsFrameMetadata& metadata() const noexcept
     {
-        static const GraphicsFrameMetadata empty;
-        return m_content ? m_content->metadata : empty;
+        return m_content ? m_content->metadata : graphics_frame_detail::defaultValue<GraphicsFrameMetadata>();
     }
 
     [[nodiscard]] bool hasImage() const noexcept

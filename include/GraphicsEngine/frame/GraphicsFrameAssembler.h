@@ -254,8 +254,7 @@ public:
     [[nodiscard]] GraphicsFrameContent& content() { return ensureContent(); }
     [[nodiscard]] const GraphicsFrameContent& content() const noexcept
     {
-        static const GraphicsFrameContent empty;
-        return m_content ? *m_content : empty;
+        return m_content ? *m_content : defaultValue<GraphicsFrameContent>();
     }
 
     /** Seeds this transaction from a published frame without copying samples. */

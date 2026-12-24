@@ -79,6 +79,10 @@ New non-virtual functions do not affect a built plugin.
 `GraphicsEngineFrameLayoutTests` holds a frozen copy of these types and calls the
 current code through it. Its frozen part changes only with the major version.
 
+The headers need C++17 or newer, and files of different language modes can meet in one program. A header therefore has no
+`static const` object of a class type: use `graphics_frame_detail::defaultValue<T>()`, which explains why.
+`GraphicsEngineFrameLanguageMode17FirstTests` and `…20FirstTests` link both modes in both orders.
+
 ## Capture information
 
 `GraphicsResourceDescriptor::capture` holds when, by which camera, from which position
