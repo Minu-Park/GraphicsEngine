@@ -47,7 +47,7 @@ struct GraphicsImageSource
      */
     std::size_t bytes = 0;
     GraphicsImageConversion conversion = GraphicsImageConversion::Copy;
-    /** Significant bits of a wider sample; zero means unknown. ShiftMono16 needs it. */
+    /** Significant bits of a wider sample, for example 12 for Mono12 in 16 bits; zero means unknown. ShiftMono16 needs it. */
     std::uint8_t significantBits = 0;
 
     /** @brief Reports why these samples cannot become an image, or None. */
