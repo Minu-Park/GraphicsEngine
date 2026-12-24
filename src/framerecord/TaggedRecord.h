@@ -50,6 +50,7 @@ namespace TaggedRecord
 using FieldId = std::uint32_t;
 
 inline constexpr std::size_t kHeaderBytes = 8U;
+/** The limit of a text for which a format sets none of its own. */
 inline constexpr std::size_t kMaximumTextBytes = 65536U;
 
 enum class Problem : std::uint8_t
@@ -178,10 +179,10 @@ public:
         append(numbers.data(), sizeof(zeros));
     }
 
-    void text(const FieldId id, const std::string& content)
+    void text(const FieldId id, const std::string& content, const std::size_t maximumBytes = kMaximumTextBytes)
     {
         if (content.empty()) return;
-        if (content.size() > kMaximumTextBytes) return fail(Problem::TooLong);
+        if (content.size() > maximumBytes) return fail(Problem::TooLong);
         if (!isUtf8(content.data(), content.size())) return fail(Problem::NotUtf8);
         header(id, content.size());
         append(content.data(), content.size());
@@ -305,7 +306,7 @@ public:
         if (!copy(numbers.data(), Count * sizeof(double))) fail(Problem::Damaged);
     }
 
-    void text(const FieldId id, std::string& content)
+    void text(const FieldId id, std::string& content, const std::size_t maximumBytes = kMaximumTextBytes)
     {
         if (!enter(id))
         {
@@ -313,7 +314,7 @@ public:
             return;
         }
         const auto* const data = reinterpret_cast<const char*>(m_at);
-        if (m_fieldBytes > kMaximumTextBytes) return fail(Problem::TooLong);
+        if (m_fieldBytes > maximumBytes) return fail(Problem::TooLong);
         if (!isUtf8(data, m_fieldBytes)) return fail(Problem::NotUtf8);
         content.assign(data, m_fieldBytes);
         m_at += m_fieldBytes;

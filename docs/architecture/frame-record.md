@@ -14,8 +14,8 @@ has no Qt, VTK or operating system dependency.
 - A record is a sequence of fields: `u32 id`, `u32 size`, then `size` bytes. Everything is little-endian.
 - A number has 8 bytes: a two's complement integer or an IEEE 754 double. A boolean and an enumerator are integers.
   Several doubles follow each other in one field.
-- A text is UTF-8 without a terminator, at most 65536 bytes.
-- A field can be a record of its own.
+- A text is UTF-8 without a terminator, at most 65536 bytes unless a format sets another limit.
+- A field can be a record of its own, also one that another function writes and reads.
 
 These rules let a format grow without a new version number:
 

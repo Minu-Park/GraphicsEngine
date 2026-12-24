@@ -270,6 +270,26 @@ void writerRefusesWhatNoReaderTakes()
     assert(writer.problem() == Problem::Damaged && output.empty());
 }
 
+void aFormatCanSetItsOwnTextLimit()
+{
+    const std::string longer(kMaximumTextBytes + 1U, 'x');
+    for (const std::size_t limit : {longer.size() - 1U, longer.size()})
+    {
+        const Problem expected = limit < longer.size() ? Problem::TooLong : Problem::None;
+        Bytes output;
+        RecordWriter writer(output);
+        writer.text(6U, longer, limit);
+        assert(writer.problem() == expected);
+
+        const Bytes bytes = text(6U, longer);
+        RecordReader reader(bytes.data(), bytes.size());
+        std::string content;
+        reader.text(6U, content, limit);
+        assert(reader.finish() == expected);
+        assert(expected != Problem::None || (output == bytes && content == longer));
+    }
+}
+
 /** A record that one function writes and reads can hold one that another function writes and reads. */
 void foreignRecordKeepsItsBytes()
 {
@@ -313,6 +333,7 @@ int main()
     everyCutIsNoticed();
     textMustBeUtf8();
     writerRefusesWhatNoReaderTakes();
+    aFormatCanSetItsOwnTextLimit();
     foreignRecordKeepsItsBytes();
     return 0;
 }
