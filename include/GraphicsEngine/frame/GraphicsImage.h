@@ -13,6 +13,12 @@
 #include <cstdint>
 #include <limits>
 
+/**
+ * @brief How the pixels of an image are stored.
+ *
+ * @details The RGB and BGR names without "Packed" count the bits of a whole pixel. RGB24 is
+ *          what GenICam calls RGB8, BGR24 is BGR8, RGBA32 is RGBa8 and RGB48 is RGB16.
+ */
 enum class GraphicsImagePixelFormat
 {
     Unknown,
@@ -481,7 +487,10 @@ struct GraphicsImage
     int sourceFormat = 0;
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
     GraphicsImageBitAlignment bitAlignment = GraphicsImageBitAlignment::Packed;
-    /** Producer frame counter; informational. */
+    /**
+     * Counter of this image when the images of one frame are counted separately; informational.
+     * The number of the frame itself is GraphicsFrameMetadata::frameIndex.
+     */
     std::uint64_t frameSequence = 0;
 
     /** @brief Returns the first pixel byte, or null without storage. */

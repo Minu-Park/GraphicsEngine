@@ -395,8 +395,9 @@ void errorsSayWhatIsWrong()
     };
     using Range = GraphicsFrameBuilder::Range;
     const std::string scales = "range resource=range: scales and offsets must be finite";
-    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    constexpr double infinity = std::numeric_limits<double>::infinity();
+    // Static, because MSVC refuses to use a local constant in a lambda that captures nothing.
+    static constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    static constexpr double infinity = std::numeric_limits<double>::infinity();
     // A frame that no file could store is refused here, where the producer sees it.
     assert(rejected([](auto&, Range& range) { range->zScale = nan; }) == scales);
     assert(rejected([](auto&, Range& range) { range->xOffset = infinity; }) == scales);
