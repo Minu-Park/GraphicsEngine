@@ -389,14 +389,16 @@ GraphicsFrame workerPayloadRangeFrame(int kind)
     range.width = 6;
     range.height = 5;
     range.lengthUnit = GraphicsLengthUnit::Millimeter;
-    range.xScale = 0.5;
-    range.yScale = 2.0;
-    range.xOffset = 10.0;
-    range.yOffset = -20.0;
     range.zScale = 2.0;
     range.zOffset = -100.0;
-    if (kind == 1 || kind == 5) range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    if (kind == 2) range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+    if (kind != 2) {
+        range.xyCoordinateMode = kind == 1 || kind == 5 ? RangeFrameXYCoordinateMode::ExplicitXY
+                                                       : RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = 0.5;
+        range.yScale = 2.0;
+        range.xOffset = 10.0;
+        range.yOffset = -20.0;
+    }
     const std::size_t count = 30;
     std::vector<float> z(count);
     for (std::size_t i = 0; i < count; ++i) z[i] = static_cast<float>(i) * 0.25F;
@@ -1694,6 +1696,7 @@ private slots:
         RangeFrame large;
         large.width = 2000;
         large.height = 1500;
+        large.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         large.xScale = large.yScale = 0.1;
         auto region = builder.reserve<float>(2000U * 1500U).value();
         for (std::size_t i = 0; i < 2000U * 1500U; ++i)
@@ -2033,6 +2036,7 @@ private slots:
             } else {
                 auto range = std::make_shared<RangeFrame>();
                 range->width = range->height = 2;
+                range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
                 range->zValues = own<float>(builder, {0, 0, 0, 0});
                 range->intensity = own<float>(builder, {4, 5, 6, 7});
                 request.source = std::move(range);
@@ -3032,6 +3036,7 @@ private slots:
                 y[index] = float(frame.yOffset + row * frame.yScale - column * 0.0625);
                 if ((index * 3266489917U) % 23U == 0U) y[index] = std::numeric_limits<float>::quiet_NaN();
             }
+            frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
             frame.xValues = own<float>(builder, std::move(x));
             frame.yValues = own<float>(builder, std::move(y));
         }

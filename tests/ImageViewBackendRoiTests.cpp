@@ -822,6 +822,7 @@ private slots:
         RangeFrame range;
         range.width = range.height = 3;
         range.lengthUnit = GraphicsLengthUnit::Micrometer;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.yScale = aspect;
         range.zScale = 2;
         range.zOffset = 345;
@@ -4265,6 +4266,7 @@ private slots:
             RangeFrame range;
             range.width = 64;
             range.height = 64;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.xScale = 0.1;
             range.yScale = 0.1;
             auto z = builder.reserve<float>(64U * 64U).value();
@@ -4450,6 +4452,7 @@ private slots:
         auto rangeShared = std::make_shared<RangeFrame>();
         rangeShared->width = 64;
         rangeShared->height = 64;
+        rangeShared->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         rangeShared->xScale = 0.1;
         rangeShared->yScale = 0.1;
         {

@@ -145,6 +145,11 @@ if (image)
   to the same members that a reader sees. A channel that was not requested is null.
 - **`metadata()` returns the metadata of the whole frame.** It can be filled in several
   steps: a host may set the source name before a producer sets the frame number.
+  `frameIndex` is optional, so a counter that starts at 0 differs from no counter.
+- **A Range claims no distances by itself.** Its mode is `PixelGrid` until the producer
+  sets `UniformPhysical` with the X/Y scales and offsets, or adds the `XY` channel, which
+  selects `ExplicitXY`. `publish()` refuses scales, offsets or X/Y values without their
+  mode, because a view would silently ignore them.
 - **An image source is read when the memory is obtained**, so it must stay valid until
   `publish()` returns. `bytes` limits what is read: missing bytes become zero. The source
   also states byte order, bit shift and narrowing to 8 bits. A null data pointer is an

@@ -378,6 +378,7 @@ bool sameSpanVec(const GraphicsSpan<T>& a, const std::vector<T>& b)
 RangeFrame makeRange()
 {
     RangeFrame frame;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.width = 2;
     frame.height = 2;
     frame.zValues = makeSpan<float>({1.0F, 2.0F, 3.0F, 4.0F});
@@ -2011,6 +2012,7 @@ void GraphicsSceneFileLoaderTests::binarySampleResolverRetainsExternalTypedStora
     GraphicsFrameAssembler builder;
     auto samples = std::make_shared<std::vector<float>>(std::vector<float>{3.25F, -7.5F, 1.0F, 2.0F});
     RangeFrame range;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.width = 2; range.height = 2;
     range.zValues = builder.borrow<float>(samples, samples->data(), samples->size(), GraphicsBorrow::Immutable).value();
     builder.addRange("range", range);
@@ -2173,6 +2175,7 @@ void GraphicsSceneFileLoaderTests::gfdRangeRgbBeyondScalarLimitWrites()
     constexpr std::size_t sampleCount = 4100U * 4100U;
     GraphicsFrameAssembler builder;
     RangeFrame range;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.width = 4100;
     range.height = 4100;
     range.zValues = filledSpan<float>(builder, sampleCount, 1.0F);
@@ -2232,6 +2235,7 @@ void GraphicsSceneFileLoaderTests::gfdHasNoFixedArraySizeLimit()
         if (kind == QLatin1String("range"))
         {
             RangeFrame range;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.width = 13376;
             range.height = 9528;
             const auto samples = std::size_t(range.width) * std::size_t(range.height);
@@ -2364,6 +2368,7 @@ void GraphicsSceneFileLoaderTests::gfdLargeFramesKeepTheirValues()
         if (kind == QLatin1String("range"))
         {
             RangeFrame range;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.width = 13376;
             range.height = 9528;
             range.zValues = numbered(builder, std::size_t(13376) * 9528U);
@@ -2979,6 +2984,7 @@ void GraphicsSceneFileLoaderTests::gfdMultiSourceRoundTripPreservesRootsDescript
         const std::array<float, 4> samples{1.F, 2.F, 3.F, float(pixel)};
         const GraphicsSpan<float> shared = builder.copy<float>(samples.data(), samples.size()).value();
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         range.zValues = shared;
@@ -3138,6 +3144,7 @@ void GraphicsSceneFileLoaderTests::rangeExportsKeepNanometresFarFromTheOrigin()
     }
 
     // The origin 100.000001 mm is not a Float32 value either.
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xOffset = 100.000001;
     range.validMask = {};
     GraphicsFrameAssembler shifted;
@@ -4782,13 +4789,13 @@ void GraphicsSceneFileLoaderTests::gfdHugeStoredCountsFailBeforeAllocation()
     QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
     output.close();
 
-    // Offsets from the documented container: a 43-byte header, then three empty strings, the frame
-    // index and the frame attribute, image, range and cloud counts. An empty rgb array follows xyz before the fields.
+    // Offsets from the documented container: a 43-byte header, then three empty strings, a zero
+    // byte for a frame without a number, and the frame attribute, image, range and cloud counts. An empty rgb array follows xyz before the fields.
     const qsizetype dataAt = encoded.indexOf(QByteArray(reinterpret_cast<const char*>(xyz.data()), 24));
     QVERIFY(dataAt > 0);
     constexpr qsizetype sourceCountAt = 11;
     constexpr qsizetype firstStringAt = 43;
-    constexpr qsizetype cloudCountAt = firstStringAt + 4 * 8 + 3 * 4;
+    constexpr qsizetype cloudCountAt = firstStringAt + 3 * 8 + 1 + 3 * 4;
     const qsizetype fieldCountAt = dataAt + 24 + 9;
     if (field == QLatin1String("array"))
     {
@@ -5052,6 +5059,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
         auto intRes = rangeBuilder.copy<float>(intData.data(), intData.size());
         QVERIFY(intRes.hasValue());
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         range.zValues = std::move(zRes).value();
@@ -5146,6 +5154,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
     GraphicsFrameAssembler localBuilder(GraphicsFrameContext::local());
     const std::array<float, 4> zData{1.0F, 2.0F, 3.0F, 4.0F};
     RangeFrame range;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.width = 2;
     range.height = 2;
     range.zValues = localBuilder.copy<float>(zData.data(), zData.size()).value();
@@ -5722,8 +5731,6 @@ void GraphicsSceneFileLoaderTests::rangeCalibrationModesRoundTrip()
         else
         {
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-            range.xScale = 0.0;
-            range.yScale = 0.0;
             range.zScale = 0.0;
         }
         GraphicsFrameAssembler builder;
@@ -5737,8 +5744,8 @@ void GraphicsSceneFileLoaderTests::rangeCalibrationModesRoundTrip()
         const auto& actual = loaded.frame.ranges().front().payload;
         QCOMPARE(actual.xyCoordinateMode, explicitXY ? RangeFrameXYCoordinateMode::ExplicitXY
                                                      : RangeFrameXYCoordinateMode::PixelGrid);
-        QCOMPARE(actual.xScale, 0.0);
-        QCOMPARE(actual.yScale, 0.0);
+        QCOMPARE(actual.xScale, explicitXY ? 0.0 : 1.0);
+        QCOMPARE(actual.yScale, explicitXY ? 0.0 : 1.0);
         QVERIFY(sameSpan(actual.zValues, makeRange().zValues));
         if (explicitXY)
         {

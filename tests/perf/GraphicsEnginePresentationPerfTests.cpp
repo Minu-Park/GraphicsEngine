@@ -85,6 +85,7 @@ RangeFrame rangeFixture(const int width, const int height, const int revision, c
 {
     RangeFrame frame;
     frame.width = width; frame.height = height;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = frame.yScale = 0.02;
     const std::size_t count = static_cast<std::size_t>(width) * height;
     GraphicsFrameAssembler builder(GraphicsFrameContext::local());

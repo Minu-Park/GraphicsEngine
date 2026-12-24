@@ -266,6 +266,7 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = 
             RangeFrame grid;
             grid.width = grid.height = 2;
             grid.lengthUnit = GraphicsLengthUnit::Micrometer;
+            grid.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             grid.xOffset = x;
             grid.yOffset = y;
             grid.xScale = grid.yScale = 1000;
@@ -1748,6 +1749,7 @@ private slots:
             RangeFrame grid;
             grid.width = grid.height = 2;
             grid.lengthUnit = GraphicsLengthUnit::Micrometer;
+            grid.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             grid.xOffset = grid.yOffset = -1000.;
             grid.xScale = grid.yScale = 2000.;
             auto depth = builder.adopt(std::vector<float>(4,0.f));
@@ -1911,6 +1913,7 @@ private slots:
         const auto makeFrame = [](float depth, std::uint16_t raw, std::optional<Rgb> firstColor) {
             RangeFrame range;
             range.width = range.height = 2;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.xOffset = 1000000.007;
             range.yOffset = -999999.994;
             range.zOffset = 1000000.011;
@@ -2482,6 +2485,7 @@ private slots:
         RangeFrame range;
         range.width = range.height = 5;
         range.lengthUnit = GraphicsLengthUnit::Nanometer;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.xScale = range.yScale = range.zScale = pitch;
         range.xOffset = range.yOffset = -2. * pitch;
         auto z = builder.adopt(std::vector<float>(25, 3.f));
@@ -3126,6 +3130,7 @@ private slots:
             RangeFrame range;
             range.width=range.height=5;
             range.lengthUnit=unit;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.xOffset=range.yOffset=-2.;
             std::vector<float> depth(25,0.f);
             depth[18]=peak; // (x,y)=(1,1), held off the reference plane.
@@ -4246,7 +4251,7 @@ private slots:
         };
         const auto committedIndex = [&]() {
             const auto snapshot = viewer.activeSourceSnapshot();
-            return snapshot && snapshot->root ? snapshot->root->metadata().frameIndex
+            return snapshot && snapshot->root ? snapshot->root->metadata().frameIndex.value()
                                               : std::uint64_t{0};
         };
 
@@ -4696,7 +4701,7 @@ private slots:
         };
         const auto committedIndex = [&]() {
             const auto snapshot = viewer.activeSourceSnapshot();
-            return snapshot && snapshot->root ? snapshot->root->metadata().frameIndex
+            return snapshot && snapshot->root ? snapshot->root->metadata().frameIndex.value()
                                               : std::uint64_t{0};
         };
 

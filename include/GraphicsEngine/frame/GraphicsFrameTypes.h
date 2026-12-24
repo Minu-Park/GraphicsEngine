@@ -38,8 +38,8 @@ struct GraphicsFrameMetadata
     std::string cohortId;
     /** What the producer calls this frame, for example a file name. */
     std::string frameId;
-    /** Counts the frames of the source. */
-    std::uint64_t frameIndex = 0;
+    /** The number that the source gave this frame; 0 is a number like any other. Empty when it gave none. */
+    std::optional<std::uint64_t> frameIndex;
     /** Values that belong to the whole frame rather than to the capture of one resource. */
     GraphicsAttributeList attributes;
 };
@@ -708,7 +708,7 @@ public:
      * these functions, and its class creates frames with more resources or channels.
      */
     [[nodiscard]] static GraphicsResult<GraphicsFrame> fromImage(const GraphicsImageSource& source);
-    /** @p z holds `width * height` samples, row by row. */
+    /** @p z holds `width * height` samples, row by row. X/Y are pixel indices without a distance. */
     [[nodiscard]] static GraphicsResult<GraphicsFrame> fromRange(const float* z, int width, int height);
     /** @p xyz holds three coordinates for each point. */
     [[nodiscard]] static GraphicsResult<GraphicsFrame> fromPointCloud(const float* xyz, std::size_t pointCount);

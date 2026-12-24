@@ -137,6 +137,7 @@ struct Scene final
         image.pixelFormat = GraphicsImagePixelFormat::Mono8;
         content.addImage("image", image);
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = range.height = 2;
         range.zValues = span<float>(4U);
         content.addRange("range", range);

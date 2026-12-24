@@ -165,6 +165,7 @@ int main()
     {
         GraphicsFrameAssembler source;
         RangeFrame frame;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         frame.width = 2;
         frame.height = 4;
         auto z = source.adopt(std::vector<float>{1, 2, 3, 4, 5, 6, 7, 8});

@@ -575,9 +575,12 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     frame.lengthUnit = validLengthUnit && lengthUnit >= static_cast<int>(GraphicsLengthUnit::Millimeter)
         && lengthUnit <= static_cast<int>(GraphicsLengthUnit::Nanometer)
         ? static_cast<GraphicsLengthUnit>(lengthUnit) : GraphicsLengthUnit::Unspecified;
-    const int coordinateMode =
-        vtkStringField(data->GetFieldData(), kVtkCoordinateModeField).value_or(QStringLiteral("0")).toInt();
-    frame.xyCoordinateMode = coordinateMode >= static_cast<int>(RangeFrameXYCoordinateMode::UniformPhysical)
+    // The grid of a file from another program always has physical coordinates.
+    bool validCoordinateMode = false;
+    const int coordinateMode = vtkStringField(data->GetFieldData(), kVtkCoordinateModeField)
+        .value_or(QString()).toInt(&validCoordinateMode);
+    frame.xyCoordinateMode = validCoordinateMode
+        && coordinateMode >= static_cast<int>(RangeFrameXYCoordinateMode::PixelGrid)
         && coordinateMode <= static_cast<int>(RangeFrameXYCoordinateMode::ExplicitXY)
         ? static_cast<RangeFrameXYCoordinateMode>(coordinateMode) : RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = vtkDoubleField(data->GetFieldData(), "PlaygroundXScale").value_or(fallbackXScale);
@@ -701,6 +704,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             }
             frame.xValues = builder.seal(std::move(xRegion).value());
             frame.yValues = builder.seal(std::move(yRegion).value());
+            frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
         }
     }
     if (!frame.isValid())

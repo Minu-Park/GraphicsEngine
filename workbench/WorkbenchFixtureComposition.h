@@ -17,9 +17,9 @@ namespace ge::workbench {
     const GraphicsFrame& current, GraphicsFrameContext& context)
 {
     if (!current.isValid() || current.images().size() != 1
-        || current.images().front().descriptor.id != kImageResourceId)
+        || current.images().front().descriptor.id != kImageResourceId || !current.metadata().frameIndex)
         return GraphicsFrameError::InvalidInput;
-    const auto sequence = current.metadata().frameIndex;
+    const std::uint64_t sequence = *current.metadata().frameIndex;
     if (sequence == (std::numeric_limits<std::uint64_t>::max)())
         return GraphicsFrameError::Capacity;
 

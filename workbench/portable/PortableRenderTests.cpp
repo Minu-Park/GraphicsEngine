@@ -126,6 +126,7 @@ int main()
     near.width = 2;
     near.height = 1;
     near.lengthUnit = GraphicsLengthUnit::Micrometer;
+    near.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     near.xScale = 500;
     near.yScale = 800;
     near.zScale = 250;

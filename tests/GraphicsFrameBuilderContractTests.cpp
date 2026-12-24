@@ -471,6 +471,7 @@ void accountingCountsSharedAllocationOnce()
     range.width = 2;
     range.height = 2;
     range.zValues = firstHalf;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     range.xValues = secondHalf;
     range.yValues = secondHalf;
     builder.addRange("r", range);
@@ -575,6 +576,7 @@ void publishMarksSharedAllocationOnceAndStaysConsistent()
     range.width = 2;
     range.height = 2;
     range.zValues = first;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     range.xValues = second;
     range.yValues = second;
     builder.addRange("r", range);
@@ -969,7 +971,7 @@ void recycledContentCarriesNoStaleState()
 
     const auto& metadata = fresh.metadata();
     assert(metadata.sourceName.empty() && metadata.cohortId.empty() && metadata.frameId.empty());
-    assert(metadata.frameIndex == 0U && !GraphicsFrameAccess::fileOrigin(fresh).loaded);
+    assert(!metadata.frameIndex && !GraphicsFrameAccess::fileOrigin(fresh).loaded);
     assert(GraphicsFrameAccess::fileOrigin(fresh).component == GraphicsFrameComponent::None);
     assert(fresh.ranges().empty() && fresh.pointClouds().empty() && fresh.surfaces().empty());
     assert(fresh.images().size() == 1U);

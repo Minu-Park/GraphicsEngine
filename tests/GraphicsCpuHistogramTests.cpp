@@ -148,6 +148,7 @@ void rangeHistogramKeepsNanometrePitchAtOffset()
     frame.width = 2;
     frame.height = 1;
     frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 1.0;
     frame.yScale = 1.0;
     frame.zOffset = 1000.0;

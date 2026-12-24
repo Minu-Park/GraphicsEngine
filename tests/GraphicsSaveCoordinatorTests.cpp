@@ -93,6 +93,7 @@ GraphicsFrame makeRangeFrame()
 {
     GraphicsFrameAssembler builder;
     RangeFrame range;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.width = range.height = 2;
     range.zValues = builder.adopt(std::vector<float>{1.F, 2.F, 3.F, 4.F}).value();
     builder.content().ranges.push_back({{"range"}, range, {}});
@@ -440,6 +441,7 @@ void GraphicsSaveCoordinatorTests::managedSnapshotExecutesAndReleasesAfterEngine
         GraphicsProducer producer = std::move(producerRes).value();
         GraphicsFrameAssembler builder(producer.context());
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         const std::array<float, 4> zVals{11.0F, 22.0F, 33.0F, 44.0F};
@@ -478,6 +480,7 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
         GraphicsProducer producer = std::move(producerRes).value();
         GraphicsFrameAssembler builder(producer.context());
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         const std::array<float, 4> zVals{5.F, 6.F, 7.F, 8.F};
@@ -541,6 +544,7 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
     kept.close();
     GraphicsFrameAssembler localBuilder;
     RangeFrame keptRange;
+    keptRange.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     keptRange.width = 1;
     keptRange.height = 1;
     keptRange.zValues = localBuilder.adopt(std::vector<float>{1.F}).value();

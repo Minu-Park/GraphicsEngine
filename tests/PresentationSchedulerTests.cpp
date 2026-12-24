@@ -3327,7 +3327,7 @@ void PresentationSchedulerTests::orderedBurst100AllAdmittedInOrder()
         auto item = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
         if (item)
         {
-            applied.push_back(item->request.frame.metadata().frameIndex);
+            applied.push_back(item->request.frame.metadata().frameIndex.value());
         }
         else
         {

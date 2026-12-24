@@ -243,6 +243,7 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
     QVERIFY(directory.isValid());
     GraphicsFrameAssembler builder;
     RangeFrame range;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.width = range.height = 2;
     range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
     builder.content().ranges.push_back({{"first"}, range, {}});
@@ -296,6 +297,7 @@ void GraphicsSaveFormatPlanTests::gfdSaveWritesEverySourceOfTheScene()
     {
         GraphicsFrameAssembler builder;
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = range.height = 2;
         range.zValues = makeSpan<float>(values);
         builder.content().ranges.push_back({{"range"}, range, {}});
@@ -345,6 +347,7 @@ void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
 {
     GraphicsFrameAssembler baseBuilder;
     RangeFrame first;
+    first.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     first.width = first.height = 2;
     first.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
     baseBuilder.content().ranges.push_back({{"first"}, first, {}});
@@ -411,6 +414,7 @@ void GraphicsSaveFormatPlanTests::sceneWriterFailurePreservesExistingFile()
 
     GraphicsFrameAssembler builder;
     RangeFrame range;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.width = range.height = 2;
     range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
     builder.content().ranges.push_back({{"range"}, range, {}});
@@ -551,6 +555,7 @@ void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAc
 
         GraphicsFrameAssembler builder(producer.context());
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         const std::array<float, 4> zVals{1.0F, 2.0F, 3.0F, 4.0F};

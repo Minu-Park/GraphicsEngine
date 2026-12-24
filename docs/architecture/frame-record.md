@@ -35,7 +35,8 @@ with bytes written by hand from this table, and holds the values of the enumerat
 
 | Record | Fields |
 | --- | --- |
-| Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame index, 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list) |
+| Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list) |
+| Frame number | 1 number; without this record the source gave none |
 | Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional) |
 | Image | 16 width, 17 height, 18 stride, 19 pixel format, 20 bit alignment, 21 bits per pixel, 22 declared mono source bits, 23 source format, 24 frame sequence, 25 pixels |
 | Range | 16 width, 17 height, 18 length unit, 19 X/Y coordinate mode, 20–22 X, Y and Z scale, 23–25 X, Y and Z offset, 26 range bits, 27 intensity bits, 28 confidence bits, 29 range field, 30 intensity field, 31 confidence field, 32 sensor type, 33 frame id, 34 Z, 35 X, 36 Y, 37 valid mask, 38 intensity valid mask, 39 confidence valid mask, 40 intensity, 41 confidence, 42 raw range, 43 raw intensity, 44 raw confidence, 45 RGB |

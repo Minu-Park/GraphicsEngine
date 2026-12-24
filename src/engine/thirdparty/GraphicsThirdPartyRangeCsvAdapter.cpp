@@ -232,6 +232,7 @@ GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     const SamplingPlan sampling = makeSamplingPlan(layout.width, layout.height, sampleBudget);
 
     RangeFrame frame;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.width = sampling.width;
     frame.height = sampling.height;
     const std::size_t sampleCount = static_cast<std::size_t>(frame.width)

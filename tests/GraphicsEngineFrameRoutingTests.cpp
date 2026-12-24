@@ -551,6 +551,7 @@ GraphicsFrame singleImageFrame(std::string id, const QImage& image,
 RangeFrame makeRange(GraphicsFrameAssembler& builder)
 {
     RangeFrame frame;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.width = 2;
     frame.height = 2;
     frame.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
@@ -599,6 +600,7 @@ RangeFrame makeRangeGrid(GraphicsFrameAssembler& builder, const int width, const
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.1;
     frame.yScale = 0.1;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
@@ -2061,6 +2063,7 @@ private slots:
 
         GraphicsFrameAssembler rangeBuilder;
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         range.zValues = copySpan(rangeBuilder, {1.0F, 2.0F, 3.0F, 4.0F});
@@ -2243,6 +2246,7 @@ private slots:
 
         GraphicsFrameAssembler builder;
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         range.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
@@ -2407,6 +2411,7 @@ private slots:
         const QString path = directory.filePath(QStringLiteral("range.") + suffix);
         GraphicsFrameAssembler builder;
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
         range.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
@@ -2787,6 +2792,7 @@ private slots:
             RangeFrame range;
             range.width = 2;
             range.height = 2;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.xScale = 1.0;
             range.yScale = 1.0;
             range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
@@ -2869,6 +2875,7 @@ private slots:
         hint.viewUp = {0, -1, 0};
         GraphicsFrameAssembler builder;
         RangeFrame range;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2; range.height = 2;
         range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
         builder.addRange("range", range, "Range");
@@ -3780,7 +3787,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     QCOMPARE(engine.liveAnalysisMaxHz(), 0); // Adaptive cadence has no fixed 30 Hz ceiling.
     const auto submit = [&](GraphicsFrame root)
     {
-        const double value = root.metadata().frameIndex;
+        const double value = static_cast<double>(root.metadata().frameIndex.value());
         FrameInput input;
         input.payload = std::move(root);
         input.onApplied = [&engine, value]()
@@ -3892,7 +3899,7 @@ void GraphicsEngineFrameRoutingTests::livePresentationCancellationAndExactComple
     QTRY_VERIFY(engine.m_livePresentationCycle.isActive());
     QVERIFY(!done.load());
     QCOMPARE(plot->analysisData().statistics.front().mean, 10.0);
-    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(0));
+    QVERIFY(!activeRoot(engine).metadata().frameIndex);
     auto edited = engine.m_liveAnalysisBindings.front().request;
     edited.histogramBinMode = HistogramBinMode::FixedCount;
     edited.bins = 16;
@@ -5596,7 +5603,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     {
         auto input = presentation(11U, [&engine, &applied]()
         {
-            applied.push_back(activeRoot(engine).metadata().frameIndex);
+            applied.push_back(activeRoot(engine).metadata().frameIndex.value());
         });
         input.onTerminal = [&done, &accepted](GraphicsFrameOutcome outcome)
         {
@@ -5976,7 +5983,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesBeforeReturnWhenNotPause
     options.onOutcome = [&](const GraphicsFrameEvent& event)
     {
         if (event.outcome == GraphicsFrameOutcome::Applied)
-            observed.push_back(activeRoot(engine).metadata().frameIndex);
+            observed.push_back(activeRoot(engine).metadata().frameIndex.value());
     };
     const auto result = engine.setFrame(presentationFor(7U).payload, options);
     QVERIFY(result.admitted());
@@ -6025,7 +6032,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
     const auto deferred = engine.setFrame(presentationFor(1U).payload);
     QVERIFY(deferred.admitted());
     QVERIFY(deadline.elapsed() < 1000);
-    QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(0U));
+    QVERIFY(!activeRoot(engine).metadata().frameIndex);
 
     deadline.restart();
     const auto rejected = engine.setFrame(presentationFor(2U).payload);
@@ -6423,7 +6430,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerCommitsLatestDataAndRendersItO
     const auto observe = [&](const GraphicsFrameEvent& event)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        events.emplace_back(event.outcome, event.root != nullptr ? event.root->metadata().frameIndex : 0U);
+        events.emplace_back(event.outcome, event.root != nullptr ? event.root->metadata().frameIndex.value() : 0U);
     };
     const auto eventCount = [&]() { std::lock_guard<std::mutex> lock(mutex); return events.size(); };
     const auto appliedCount = [&]()
@@ -6588,7 +6595,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerCommitsOrderedTicketsInOrder()
         {
             FrameInput input;
             input.payload = std::move(frame);
-            input.onTerminal = [&, index = input.payload.metadata().frameIndex](GraphicsFrameOutcome outcome)
+            input.onTerminal = [&, index = input.payload.metadata().frameIndex.value()](GraphicsFrameOutcome outcome)
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 events.emplace_back(outcome, index);
@@ -9795,6 +9802,7 @@ GraphicsFrame f1MultiResourceFrame(const std::string& imageId, const QColor& col
         RangeFrame range;
         range.width = 2;
         range.height = 2;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.xScale = 0.1;
         range.yScale = 0.1;
         auto region = builder.reserve<float>(4).value();
@@ -10219,6 +10227,7 @@ RangeFrame f2aRange(GraphicsFrameAssembler& builder, const float base, const boo
     RangeFrame range;
     range.width = 4;
     range.height = 4;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 0.1;
     range.yScale = 0.1;
     auto z = builder.reserve<float>(16).value();
@@ -11270,6 +11279,7 @@ RangeFrame f2cRange(GraphicsFrameAssembler& builder, const int size, const float
     RangeFrame range;
     range.width = size;
     range.height = size;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 0.1;
     range.yScale = 0.1;
     auto z = builder.reserve<float>(static_cast<std::size_t>(size * size)).value();

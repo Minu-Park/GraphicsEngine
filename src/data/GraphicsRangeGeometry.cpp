@@ -189,6 +189,7 @@ GraphicsResult<RangeFrame> restore(GraphicsFrameAssembler& builder,
     range.width = static_cast<int>(width);
     range.height = static_cast<int>(height);
     range.lengthUnit = unit;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = x.pitch;
     range.yScale = y.pitch;
     range.xOffset = x.origin;
@@ -664,6 +665,7 @@ GraphicsResult<ProjectionRasterRegions> projectionRaster(
     regions.range.width = layout.grid.width;
     regions.range.height = layout.grid.height;
     regions.range.lengthUnit = unit;
+    regions.range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     regions.range.xOffset = layout.low[layout.axes[0]];
     regions.range.yOffset = layout.low[layout.axes[1]];
     regions.range.xScale = regions.range.yScale = spacing;

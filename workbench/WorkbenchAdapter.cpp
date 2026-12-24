@@ -215,8 +215,8 @@ public:
     {
         const auto b = binding(_status.selected);
         const auto snapshot = b ? _viewer->sourceSnapshot(*b) : std::nullopt;
-        if (!snapshot || !snapshot->root) return false;
-        return queue(Request{_status.selected, snapshot->root->metadata().frameIndex, nextGeneration(),
+        if (!snapshot || !snapshot->root || !snapshot->root->metadata().frameIndex) return false;
+        return queue(Request{_status.selected, *snapshot->root->metadata().frameIndex, nextGeneration(),
                              snapshot->root, snapshot->revision});
     }
 
@@ -233,7 +233,7 @@ public:
             return false;
         }
         if (!selectSource(FixtureKind::Image)) return false;
-        const auto sequence = result.value().metadata().frameIndex;
+        const std::uint64_t sequence = *result.value().metadata().frameIndex;
         return queue(Request{FixtureKind::Image, sequence, nextGeneration(),
             std::make_shared<const GraphicsFrame>(std::move(result).value()), current->revision});
     }

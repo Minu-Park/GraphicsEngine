@@ -23,6 +23,7 @@ exists. Source measurements, ROI/hover values and analysis never use that raster
 ### RangeFrame
 
 - Preserve native sample values, invalid markers, scale, offset, distance unit, and physical X/Y calibration.
+- Set `UniformPhysical` or `ExplicitXY` where X/Y distances are known. The default `PixelGrid` claims none.
 - Keep display-unit conversion out of the measurement representation.
 - Verify Range, Intensity, and Confidence routing independently.
 - Avoid an unconditional full-frame copy or scan on the GUI thread.

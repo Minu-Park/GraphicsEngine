@@ -290,7 +290,7 @@ Bytes fullRecord()
         text(1U, "surface"), number(16U, 3), place(17U, 1, 64, 9), place(18U, 1, 100, 9), place(20U, 1, 128, 3),
         place(21U, 1, 112, 3)});
     return join({
-        text(1U, "source \xED\x95\x9C"), text(2U, "cohort"), text(3U, "frame"), number(4U, 42),
+        text(1U, "source \xED\x95\x9C"), text(2U, "cohort"), text(3U, "frame"), record(4U, {number(1U, 42)}),
         record(5U, {text(1U, "Station"), number(3U, 3), text(6U, "seven")}), number(6U, 1), number(7U, 15),
         image, range, cloud, surface});
 }
@@ -306,6 +306,20 @@ bool sameDescriptor(const GraphicsResourceDescriptor& a, const GraphicsResourceD
     return a.id == b.id && a.displayName == b.displayName && a.groupId == b.groupId
         && a.registeredResourceId == b.registeredResourceId && a.registration == b.registration
         && a.sourceGridResourceId == b.sourceGridResourceId && same(a.capture, b.capture);
+}
+
+/** The first frame of a counter that starts at 0 is not a frame without a number. */
+void frameNumberZeroIsANumber()
+{
+    const Storage storage;
+    for (const std::optional<std::uint64_t> index : {std::optional<std::uint64_t>(), std::optional<std::uint64_t>(0U)})
+    {
+        GraphicsFrameAssembler builder;
+        builder.content().metadata.frameIndex = index;
+        builder.addImage("image", monoImage(storage.put<std::uint8_t>(0U, 0U, {1, 2})));
+        const auto copy = read(write(std::move(builder).publish().value(), storage), storage);
+        assert(copy && copy.value().metadata().frameIndex == index);
+    }
 }
 
 void storedBytesAreTheFormat()
@@ -508,7 +522,8 @@ void refusalsOfTheStorageArePassedOn()
             return block;
         }
     };
-    const Bytes good = record(17U, {text(1U, "r"), number(16U, 1), number(17U, 1), number(19U, 0), place(34U, 0, 0, 1)});
+    const Bytes good = record(17U, {text(1U, "r"), number(16U, 1), number(17U, 1), reals(20U, {1.0}), reals(21U, {1.0}),
+                                    place(34U, 0, 0, 1)});
     Fixed fixed;
     fixed.block = GraphicsFrameAssembler::slice<std::uint8_t>(storage.blocks[0], 16U, 4U).value();
     assert(read(good, fixed));
@@ -622,6 +637,7 @@ static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 
 int main()
 {
     storedBytesAreTheFormat();
+    frameNumberZeroIsANumber();
     smallFrameHasFewBytes();
     laterFieldsAreSkipped();
     damagedRecordsAreRefused();
