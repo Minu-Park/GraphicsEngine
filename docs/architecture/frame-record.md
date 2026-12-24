@@ -31,7 +31,7 @@ the type of its field, a wrong size, a wrong order or a cut record is refused.
 ## Fields of a frame
 
 The numbers never change after GraphicsEngine 1.0.0. `GraphicsFrameRecordTests` compares a frame that uses every field
-with bytes written by hand from this table.
+with bytes written by hand from this table, and holds the values of the enumerators.
 
 | Record | Fields |
 | --- | --- |

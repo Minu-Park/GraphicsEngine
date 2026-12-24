@@ -22,6 +22,7 @@
 
 enum class GraphicsImageRegistration : std::uint8_t
 {
+    // Frame records store these values: only append.
     Unspecified,
     Unregistered,
     RegisteredToRange,
@@ -122,9 +123,6 @@ private:
     std::size_t m_size = 0;
 };
 
-/** Frame data added within a major version. Undefined, and never present, in the first release. */
-struct GraphicsFrameExtension;
-
 namespace graphics_frame_detail
 {
 class GraphicsFrameAssembler;
@@ -132,6 +130,7 @@ struct GraphicsFrameAccess;
 
 enum class GraphicsFrameComponent : std::uint8_t
 {
+    // Frame records store these values: only append.
     None = 0U,
     Image = 1U << 0U,
     Range = 1U << 1U,
@@ -388,11 +387,6 @@ struct GraphicsFrameContent
     GraphicsFrameFileOrigin fileOrigin;
     /** Builder bookkeeping, not content; see GraphicsReservedRecords. */
     GraphicsReservedRecords reservedRecords;
-    /**
-     * Room for later data, because no member can be added within a major version. Code that does
-     * not know the type passes the pointer on and must not refuse the frame because of it.
-     */
-    std::shared_ptr<const GraphicsFrameExtension> extension;
 
     [[nodiscard]] bool hasImage() const noexcept
     {
@@ -675,7 +669,6 @@ public:
         metadata = defaultValue<GraphicsFrameMetadata>();
         fileOrigin = {};
         reservedRecords.clear();
-        extension.reset();
     }
 
 private:

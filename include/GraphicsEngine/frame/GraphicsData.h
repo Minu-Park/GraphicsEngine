@@ -32,6 +32,7 @@
 /** Identifies the source length unit of RangeFrame geometry and samples. */
 enum class GraphicsLengthUnit : std::uint8_t
 {
+    // Frame records store these values: only append.
     Millimeter,
     Micrometer,
     Nanometer,
@@ -71,6 +72,7 @@ enum class GraphicsLengthUnit : std::uint8_t
 
 enum class RangeFrameXYCoordinateMode
 {
+    // Frame records store these values: only append.
     /** Uncalibrated image grid; X/Y are pixel indices. */
     PixelGrid,
     /** Uniform X/Y calibration described by scale and offset. */

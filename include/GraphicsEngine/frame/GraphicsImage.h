@@ -21,6 +21,7 @@
  */
 enum class GraphicsImagePixelFormat
 {
+    // Frame records store these values: only append.
     Unknown,
     Mono8,
     Mono10Packed,
@@ -97,6 +98,7 @@ enum class GraphicsImagePixelFormat
 
 enum class GraphicsImageBitAlignment
 {
+    // Frame records store these values: only append.
     Packed,
     LeastSignificant,
     MostSignificant

@@ -47,7 +47,7 @@ include for the frame types. The rules that a producer sees are in [the API desi
 - A Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels have
   the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
 
-## Installed frame types and binary compatibility
+## Installed frame types
 
 `GRAPHICSENGINE_CONTRACT_HEADERS` in `CMakeLists.txt` is the complete list of
 installed headers, all under `include/`. It holds what a producer needs to build a frame:
@@ -59,25 +59,13 @@ headers under `GraphicsEngine/frame/` are parts of it and not paths of their own
 image and Range writers, import, accounting, presentation and display options are internal
 and stay under `src/`.
 
-A separately built plugin and its host pass these objects to each other in one
-process, and each side contains its own copy of the inline code. The host is always
-built from the same or a later version than the plugin. From 1.0.0 the following
-therefore stays fixed within a major version:
+These types are C++ of one build. Modules that were built apart, such as a plugin and its host, do not pass them to each
+other, not even in one process: a frame crosses as a [frame record](frame-record.md), and the samples stay where they
+are. A member, a virtual function or a class can therefore change in any version without an effect on a program that is
+already built. From 1.0.0 the following stays within a major version:
 
-- The size, order, type and meaning of every data member, public or private,
-  including `GraphicsFrameContentPool`, whose slots both sides use.
-- The value of every enumerator. A new enumerator is only appended, and readers
-  must handle a value that they do not know.
-- The order of virtual functions. `GraphicsFrameAllocator` and
-  `GraphicsFrameContextSource` are implemented by the host, so a later version may
-  append a function under a new name. `GraphicsAllocation` is also implemented on
-  the plugin side, so it gets none.
-- The behavior of inline functions that change shared state, such as reference
-  counting, admission and pool slot reuse.
-
-New non-virtual functions do not affect a built plugin.
-`GraphicsEngineFrameLayoutTests` holds a frozen copy of these types and calls the
-current code through it. Its frozen part changes only with the major version.
+- Source that uses the public names keeps compiling. A new member of a structure is therefore appended.
+- An enumerator that a frame record or a GFD file stores keeps its value, and a new one is only appended.
 
 The headers need C++17 or newer, and files of different language modes can meet in one program. A header therefore has no
 `static const` object of a class type: use `graphics_frame_detail::defaultValue<T>()`, which explains why.
@@ -117,10 +105,6 @@ Every part is optional, and an empty value means that it is not known.
 `GraphicsAttributeList` keeps its elements and their strings for the next frame, as
 `GraphicsResourceList` does, so a steady stream allocates nothing. That is also why
 `poseReferenceId` is not a member of the optional pose.
-
-`GraphicsFrameContent::extension` is reserved for data that a later version adds. Its
-type is undefined and the pointer is null today. Copies keep it and `reset()` clears it.
-Files and process transfers do not carry it.
 
 `GraphicsFrameContent::fileOrigin` says whether a file loader made the frame and which kind of
 resource the file held. A Viewer uses it to choose the first view. It is no metadata of the

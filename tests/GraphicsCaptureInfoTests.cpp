@@ -224,22 +224,6 @@ void steadyStreamAllocatesNothing()
     assert(plain.value().metadata().attributes.empty());
 }
 
-/** Code of this version passes later data on and drops it with the frame. */
-void extensionIsPassedOn()
-{
-    const Scene scene;
-    const auto owner = std::make_shared<int>(1);
-    const std::shared_ptr<const GraphicsFrameExtension> extension(
-        owner, reinterpret_cast<const GraphicsFrameExtension*>(owner.get()));
-    GraphicsFrameContent content;
-    scene.addTo(content);
-    content.extension = extension;
-    assert(content.isValid());
-    GraphicsFrameContent copy = content;
-    assert(copy.extension == extension);
-    copy.reset();
-    assert(!copy.extension && content.extension == extension);
-}
 } // namespace
 
 int main()
@@ -248,6 +232,5 @@ int main()
     attributesReplaceByName();
     publishRefusesInvalidCapture();
     steadyStreamAllocatesNothing();
-    extensionIsPassedOn();
     return 0;
 }

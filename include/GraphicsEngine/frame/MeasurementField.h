@@ -19,6 +19,7 @@
  */
 enum class MeasurementValueDomain : std::uint8_t
 {
+    // Frame records store these values: only append.
     Native,
     Decoded,
     Calibrated,
@@ -31,6 +32,7 @@ enum class MeasurementValueDomain : std::uint8_t
  */
 enum class MeasurementSampleKind : std::uint8_t
 {
+    // Frame records store these values: only append.
     Pixel,
     GridSample,
     Point,

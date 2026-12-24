@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <new>
 #include <string>
@@ -567,6 +568,55 @@ void steadyStreamAllocatesNothing()
     const auto small = read(smallRecord(), storage, context);
     assert(small && write(small.value(), storage) == smallRecord());
 }
+
+// A record holds the numbers of the enumerators. A new one goes to the end of its line here, and of the enumeration.
+template <typename Enum>
+constexpr std::int64_t numberOf(const Enum enumerator) noexcept { return static_cast<std::int64_t>(enumerator); }
+/** Whether @p all have the numbers from zero on, in this order. */
+template <typename Enum>
+constexpr bool numbered(const std::initializer_list<Enum> all) noexcept
+{
+    std::int64_t next = 0;
+    for (const Enum enumerator : all)
+        if (numberOf(enumerator) != next++) return false;
+    return true;
+}
+using F = GraphicsImagePixelFormat;
+static_assert(numbered({
+    F::Unknown, F::Mono8, F::Mono10Packed, F::Mono12Packed, F::Mono14Packed, F::Mono16, F::Mono32, F::Binary,
+    F::RGB24, F::BGR24, F::YCbCr422_8, F::YCbCr422_8_CbYCrY, F::RGBA32, F::RGB30, F::RGB48, F::BGR48,
+    F::RGB10Packed, F::RGB12Packed, F::RGB14Packed, F::BGR10Packed, F::BGR12Packed, F::BGR14Packed, F::RGBA10Packed,
+    F::RGBA12Packed, F::RGBA14Packed, F::RGBA64, F::BGRA32, F::BGRA10Packed, F::BGRA12Packed, F::BGRA14Packed,
+    F::BGRA64, F::RGBX32, F::RGBX10Packed, F::RGBX12Packed, F::RGBX14Packed, F::RGBX64, F::BayerGR8, F::BayerGR10,
+    F::BayerGR12, F::BayerGR14, F::BayerGR16, F::BayerRG8, F::BayerRG10, F::BayerRG12, F::BayerRG14, F::BayerRG16,
+    F::BayerGB8, F::BayerGB10, F::BayerGB12, F::BayerGB14, F::BayerGB16, F::BayerBG8, F::BayerBG10, F::BayerBG12,
+    F::BayerBG14, F::BayerBG16, F::BiColorRGBG8, F::BiColorRGBG10, F::BiColorRGBG12, F::BiColorGRGB8,
+    F::BiColorGRGB10, F::BiColorGRGB12, F::BiColorBGRG8, F::BiColorBGRG10, F::BiColorBGRG12, F::BiColorGBGR8,
+    F::BiColorGBGR10, F::BiColorGBGR12, F::Raw, F::Jpeg, F::Mono32Signed, F::Mono32Float}));
+static_assert(numbered({GraphicsImageBitAlignment::Packed, GraphicsImageBitAlignment::LeastSignificant,
+    GraphicsImageBitAlignment::MostSignificant}));
+static_assert(numbered({GraphicsImageRegistration::Unspecified, GraphicsImageRegistration::Unregistered,
+    GraphicsImageRegistration::RegisteredToRange, GraphicsImageRegistration::RangeRegisteredToImage}));
+static_assert(numbered({GraphicsLengthUnit::Millimeter, GraphicsLengthUnit::Micrometer, GraphicsLengthUnit::Nanometer,
+    GraphicsLengthUnit::Unspecified}));
+static_assert(numbered({RangeFrameXYCoordinateMode::PixelGrid, RangeFrameXYCoordinateMode::UniformPhysical,
+    RangeFrameXYCoordinateMode::ExplicitXY}));
+static_assert(numbered({MeasurementValueDomain::Native, MeasurementValueDomain::Decoded,
+    MeasurementValueDomain::Calibrated, MeasurementValueDomain::Derived, MeasurementValueDomain::Displayed}));
+static_assert(numbered({MeasurementSampleKind::Pixel, MeasurementSampleKind::GridSample, MeasurementSampleKind::Point,
+    MeasurementSampleKind::Scalar}));
+static_assert(numbered({GraphicsClock::None, GraphicsClock::Device, GraphicsClock::Tai, GraphicsClock::Utc}));
+static_assert(numbered({GraphicsContentKind::Unspecified, GraphicsContentKind::Intensity,
+    GraphicsContentKind::Infrared, GraphicsContentKind::Ultraviolet, GraphicsContentKind::Range,
+    GraphicsContentKind::Reflectance, GraphicsContentKind::Confidence, GraphicsContentKind::Scatter,
+    GraphicsContentKind::Disparity, GraphicsContentKind::Multispectral}));
+static_assert(numbered({GraphicsDistortionModel::None, GraphicsDistortionModel::BrownConrady}));
+static_assert(numbered({GraphicsAttributeType::Real, GraphicsAttributeType::Integer, GraphicsAttributeType::Boolean,
+    GraphicsAttributeType::Text}));
+static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 1
+              && numberOf(graphics_frame_detail::GraphicsFrameComponent::Range) == 2
+              && numberOf(graphics_frame_detail::GraphicsFrameComponent::PointCloud) == 4
+              && numberOf(graphics_frame_detail::GraphicsFrameComponent::Surface) == 8);
 } // namespace
 
 int main()
