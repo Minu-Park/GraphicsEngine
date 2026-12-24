@@ -2912,9 +2912,11 @@ private slots:
                                                : RangeFrameXYCoordinateMode::UniformPhysical;
             range.lengthUnit=unit;
             const double scale=unit == GraphicsLengthUnit::Micrometer ? 1000. : 1.;
-            range.xOffset=999.*scale;
-            range.yOffset=-scale;
-            range.xScale=range.yScale=scale;
+            if (!pixelGrid) {
+                range.xOffset=999.*scale;
+                range.yOffset=-scale;
+                range.xScale=range.yScale=scale;
+            }
             range.zScale=.002*scale;
             range.zOffset=-scale;
             const auto index=static_cast<std::size_t>(width+1); // Original column 1, row 1.
@@ -3383,6 +3385,7 @@ private slots:
             RangeFrame range;
             range.width = range.height = side;
             range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             std::vector<float> z, intensity;
             for (int i = 0; i < side * side; ++i) {
                 z.push_back(.01f * float(i % side));
