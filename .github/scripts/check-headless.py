@@ -33,7 +33,6 @@ EXPECTED_TESTS = {PACKAGE_TEST} | {
         "NativeHistogram",
         "NativeSharedRegion",
         "Backend",
-        "FrameLayout",
         "FrameCreation",
         "FrameLanguageMode17First",
         "FrameLanguageMode20First",

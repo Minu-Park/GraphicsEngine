@@ -567,6 +567,22 @@ void steadyStreamAllocatesNothing()
     const auto small = read(smallRecord(), storage, context);
     assert(small && write(small.value(), storage) == smallRecord());
 }
+
+/** A record holds the numbers of the enumerators, so a new one is only appended. */
+template <typename Enum>
+constexpr int code(const Enum enumerator) noexcept { return static_cast<int>(enumerator); }
+static_assert(code(GraphicsImagePixelFormat::Mono16) == 5 && code(GraphicsImagePixelFormat::RGB24) == 8
+              && code(GraphicsImagePixelFormat::BayerGR8) == 36 && code(GraphicsImagePixelFormat::BiColorRGBG8) == 56
+              && code(GraphicsImagePixelFormat::Raw) == 68 && code(GraphicsImagePixelFormat::Mono32Float) == 71);
+static_assert(code(GraphicsImageBitAlignment::MostSignificant) == 2);
+static_assert(code(GraphicsImageRegistration::RangeRegisteredToImage) == 3);
+static_assert(code(graphics_frame_detail::GraphicsFrameComponent::Surface) == 8);
+static_assert(code(GraphicsLengthUnit::Unspecified) == 3 && code(RangeFrameXYCoordinateMode::ExplicitXY) == 2);
+static_assert(code(MeasurementValueDomain::Displayed) == 4 && code(MeasurementSampleKind::Scalar) == 3);
+static_assert(code(GraphicsClock::Utc) == 3);
+static_assert(code(GraphicsContentKind::Range) == 4 && code(GraphicsContentKind::Multispectral) == 9);
+static_assert(code(GraphicsDistortionModel::BrownConrady) == 1);
+static_assert(code(GraphicsAttributeType::Text) == 3);
 } // namespace
 
 int main()

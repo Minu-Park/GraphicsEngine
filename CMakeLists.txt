@@ -259,9 +259,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(NAME GraphicsEngineFrameBuilderContractTests
         COMMAND GraphicsEngineFrameBuilderContractTests)
     # Links only the installed frame types, so it also proves that those headers are complete.
-    add_executable(GraphicsEngineFrameLayoutTests tests/GraphicsFrameLayoutTests.cpp)
-    target_link_libraries(GraphicsEngineFrameLayoutTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
-    add_test(NAME GraphicsEngineFrameLayoutTests COMMAND GraphicsEngineFrameLayoutTests)
     add_executable(GraphicsEngineFrameCreationTests tests/GraphicsFrameCreationTests.cpp)
     target_link_libraries(GraphicsEngineFrameCreationTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
     add_test(NAME GraphicsEngineFrameCreationTests COMMAND GraphicsEngineFrameCreationTests)
@@ -287,7 +284,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         add_test(NAME ${name} COMMAND ${name})
     endforeach()
     set_target_properties(GraphicsEngineFrameContractCompileTests GraphicsEngineFrameBuilderContractTests
-        GraphicsEngineFrameLayoutTests GraphicsEngineFrameCreationTests
+        GraphicsEngineFrameCreationTests
         PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 endif()
 

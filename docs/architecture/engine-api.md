@@ -69,29 +69,27 @@ Installed binary packages are not offered.
 Contracts is the exception: its headers can be installed, because a consumer may ship
 them in its own SDK for separately built plugins. The installed CMake package is named
 `GraphicsEngine`, so later parts can join it without a new package. Such a plugin and its
-host exchange GF objects within one process, so the API and the memory layout of the
-Contracts types must not change within a major version;
-[frame types](frame.md#installed-frame-types-and-binary-compatibility) has the rules.
-Between processes only the Bridge protocol has to match.
+host exchange [frame records](frame-record.md) and shared samples, never GF objects, so
+each can contain another version of the types. [Frame types](frame.md#installed-frame-types)
+says what stays within a major version. Between processes only the Bridge protocol has to match.
 
 GraphicsEngine SDK 1.0.0 promises the GF types only. The other parts keep changing in
 source until a later version adds them.
 
 ## Capture information
 
-No member can be added to a frame type within a major version, so what a frame can say
-about its capture has to be complete before 1.0.0. Each resource has its own
-`GraphicsCaptureInfo`, because one frame can hold data from several cameras.
+Each resource has its own `GraphicsCaptureInfo`, because one frame can hold data from
+several cameras. A later version can add members to it.
 [Frame types](frame.md#capture-information) describes the rules. The choices are:
 
 - **Capture conditions are attributes, not members.** Devices report different sets, and
-  a new name needs no layout change.
+  a new name needs no new member.
 - **Files and transfers carry every field.** Size is not a reason to leave one out.
 - **Display is unchanged in 1.0.0.** The Viewer does not apply pose, distortion or
   region.
-- **One place for later data.** `GraphicsFrameContent::extension` points to a type that
-  stays undefined in 1.0.0. A later 1.x can put normals, mesh textures and other new
-  data there. Code that does not know the type ignores it and must not refuse the frame.
+- **Later data gets a member and a field number.** Normals, mesh textures and other new
+  data can come in any 1.x. An older reader of a frame record skips the field and still
+  shows the rest of the frame.
 
 ## Creating a frame
 
@@ -458,7 +456,7 @@ Each step leaves the module buildable and is accepted by itself.
    `GraphicsEngine/GraphicsFrame.h` reads, creates and fills every resource kind. The
    five device plugins convert their frames without a hidden name, with one memory
    request per frame, no extra copy and no allocation in a steady stream. A check fails
-   when the layout of a Contracts type changes. [Capture information](#capture-information) survives a GFD round trip
+   when the bytes of a [frame record](frame-record.md) change. [Capture information](#capture-information) survives a GFD round trip
    and a process transfer unchanged, and a steady stream that fills it allocates nothing.
 2. **Entry points.** The same local frame shown directly and shown after an
    explicit import gives equal display, managed bytes and copy counts; a second

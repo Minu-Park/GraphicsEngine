@@ -122,9 +122,6 @@ private:
     std::size_t m_size = 0;
 };
 
-/** Frame data added within a major version. Undefined, and never present, in the first release. */
-struct GraphicsFrameExtension;
-
 namespace graphics_frame_detail
 {
 class GraphicsFrameAssembler;
@@ -388,11 +385,6 @@ struct GraphicsFrameContent
     GraphicsFrameFileOrigin fileOrigin;
     /** Builder bookkeeping, not content; see GraphicsReservedRecords. */
     GraphicsReservedRecords reservedRecords;
-    /**
-     * Room for later data, because no member can be added within a major version. Code that does
-     * not know the type passes the pointer on and must not refuse the frame because of it.
-     */
-    std::shared_ptr<const GraphicsFrameExtension> extension;
 
     [[nodiscard]] bool hasImage() const noexcept
     {
@@ -675,7 +667,6 @@ public:
         metadata = defaultValue<GraphicsFrameMetadata>();
         fileOrigin = {};
         reservedRecords.clear();
-        extension.reset();
     }
 
 private:

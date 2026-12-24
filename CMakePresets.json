@@ -61,7 +61,6 @@
         "GraphicsEngineNativeHistogramTests",
         "GraphicsEngineNativeSharedRegionTests",
         "GraphicsEngineBackendTests",
-        "GraphicsEngineFrameLayoutTests",
         "GraphicsEngineFrameCreationTests",
         "GraphicsEngineFrameLanguageMode17FirstTests",
         "GraphicsEngineFrameLanguageMode20FirstTests",
@@ -96,7 +95,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GraphicsEngine((WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|FrameLayout|FrameCreation|FrameLanguageMode(17|20)First|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection|TaggedRecord|FrameRecord|FrameWire)Tests|EmbeddedPluginSdkTest)$"
+          "name": "^GraphicsEngine((WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|FrameCreation|FrameLanguageMode(17|20)First|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection|TaggedRecord|FrameRecord|FrameWire)Tests|EmbeddedPluginSdkTest)$"
         }
       }
     },

@@ -28,7 +28,6 @@
 - The 3D Viewer draws the valid samples of a direct cloud or mesh that also holds non-finite positions, instead of showing nothing.
 - `GraphicsImagePixelFormatInfo` no longer has `directQImageView`, which described Qt display.
 - Every image, Range, point cloud and surface can carry capture information: capture time, kind of content, sensor region, pose, camera identity and calibration, and capture conditions such as the exposure time (`GraphicsCaptureInfo`). A frame can carry attributes of its own. GFD files and process transfers keep all of it.
-- A test now fails when the memory layout or virtual function order of an installed frame type changes.
 - A frame plane host no longer reads a freed session list when a producer or reader connects while another session delivers a frame or a memory budget change is handled. This could crash the host.
 - When a hung producer process is replaced and later disconnects, the replacement keeps its frames. Previously the disconnect could withdraw a backing that the replacement was already writing. A backing that the disconnected process may still write to is neither reused nor freed until that process is known to have exited.
 - A producer class that is lowered more than once now returns all of its excess memory, also when a credit was published between the changes. A grant refused while a class was being deactivated no longer keeps its backing pinned.

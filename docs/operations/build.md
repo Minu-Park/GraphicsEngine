@@ -90,7 +90,7 @@ The Workbenches still require standalone builds; see the [Workbench instructions
 
 ## Install the frame types
 
-The one CMake package is `GraphicsEngine`. It holds the [frame types](../architecture/frame.md#installed-frame-types-and-binary-compatibility):
+The one CMake package is `GraphicsEngine`. It holds the [frame types](../architecture/frame.md#installed-frame-types):
 `GraphicsEngine/GraphicsFrame.h`, the headers under `GraphicsEngine/frame/` that it
 includes, and the target `GraphicsEngine::Contracts`. All other parts come as source.
 
