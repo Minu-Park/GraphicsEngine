@@ -2,7 +2,6 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
 #include "GraphicsFileIOUtilities.h"
-#include "RangeCalibrationValidation.h"
 
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -28,11 +27,6 @@ namespace GraphicsSceneFileLoaderDetail
 using GraphicsLoadFormatPlan::Context;
 using GraphicsLoadFormatPlan::Route;
 
-void setFrameMetadata(GraphicsFrameAssembler& builder, const QString& path)
-{
-    builder.metadata() = GraphicsFileIO::metadataForPath(path);
-}
-
 GraphicsFrameFileLoadResult finishPointCloudLoad(
     GraphicsFrameAssembler& builder,
     const QString& path,
@@ -50,8 +44,7 @@ GraphicsFrameFileLoadResult finishPointCloudLoad(
     builder.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", kImportedGeometryGroup);
     if (!builder.content().ranges.empty())
         builder.content().pointClouds.back().descriptor.sourceGridResourceId = builder.content().ranges.back().descriptor.id;
-    setFrameMetadata(builder, path);
-    builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::PointCloud;
+    setFileMetadata(builder, path, GraphicsFrameComponent::PointCloud);
     auto published = std::move(builder).publish();
     if (!published)
     {
@@ -317,8 +310,7 @@ GraphicsFrameFileLoadResult finishDepthRaster(
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
     builder.addRange("range", std::move(frame), "Range");
-    setFrameMetadata(builder, filePath);
-    builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Range;
+    setFileMetadata(builder, filePath, GraphicsFrameComponent::Range);
     auto published = std::move(builder).publish();
     if (!published)
     {
@@ -563,7 +555,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
                 GraphicsSceneFileKind::ThirdPartyRangeCsv,
                 GraphicsSceneFileError::DecodeFailed);
         }
-        if (!GraphicsRangeCalibration::isValid(range.value()))
+        if (!range.value().isValid())
         {
             return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                             QStringLiteral("The third-party range CSV calibration is invalid."),
@@ -573,8 +565,7 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
         result.kind = GraphicsSceneFileKind::ThirdPartyRangeCsv;
         builder.addRange("range", std::move(range).value(), "Range");
         result.diagnostic = std::move(diagnostic);
-        setFrameMetadata(builder, filePath);
-        builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Range;
+        setFileMetadata(builder, filePath, GraphicsFrameComponent::Range);
         auto published = std::move(builder).publish();
         if (!published)
         {

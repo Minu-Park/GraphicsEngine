@@ -10,6 +10,7 @@
  * calculated by AnalysisCalculator.
  */
 
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/analysis/AnalysisTypes.h"
 
 #include <QWidget>

@@ -4,6 +4,7 @@ struct GraphicsViewerPreparedRange;
 struct GraphicsViewerPreparedDrawPayload;
 struct GraphicsViewerRangeTopology;
 struct GraphicsSaveSnapshot;
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "graphics/plot/PlotInteractionState.h"
 
 #include "GraphicsEngineExport.h"

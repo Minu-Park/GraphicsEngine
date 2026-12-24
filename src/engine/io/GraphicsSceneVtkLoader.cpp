@@ -213,8 +213,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
     builder.addSurface("surface", std::move(mesh).value(), "Surface", kImportedGeometryGroup);
     if (!builder.content().ranges.empty())
         builder.content().surfaces.back().descriptor.sourceGridResourceId = builder.content().ranges.back().descriptor.id;
-    setFrameMetadata(builder, filePath);
-    builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+    setFileMetadata(builder, filePath, GraphicsFrameComponent::Surface);
     auto published = std::move(builder).publish();
     if (!published)
     {

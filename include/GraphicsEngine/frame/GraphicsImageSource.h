@@ -34,7 +34,7 @@ enum class GraphicsImageConversion
  */
 struct GraphicsImageSource
 {
-    /** First sample. Null describes an image that the producer fills itself. */
+    /** First sample. */
     const void* data = nullptr;
     int width = 0;
     int height = 0;
@@ -73,6 +73,7 @@ struct ImagePlan
     return bits >= 32U ? 4U : bits >= 16U ? 2U : 1U;
 }
 
+/** Does not look at the samples, so it also plans an image that the producer fills. */
 [[nodiscard]] inline GraphicsImageFailure planImage(const GraphicsImageSource& source, ImagePlan& plan) noexcept
 {
     constexpr auto maximumStride = static_cast<std::size_t>((std::numeric_limits<int>::max)());
@@ -233,6 +234,7 @@ inline void writeImage(const GraphicsImageSource& source, const ImagePlan& plan,
 
 inline GraphicsImageFailure GraphicsImageSource::failure() const noexcept
 {
+    if (data == nullptr) return GraphicsImageFailure::MissingBytes;
     graphics_image_detail::ImagePlan plan;
     return graphics_image_detail::planImage(*this, plan);
 }

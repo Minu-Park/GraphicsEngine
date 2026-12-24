@@ -175,7 +175,7 @@ void readsNativeAnalysisCodesWithoutDisplayScaling()
     assert(sampleAnalysisPixel(words, 1, 0, Channel::Raw) == 939);
     auto malformedAlignment = words;
     malformedAlignment.bitAlignment = static_cast<Align>(127);
-    assert(malformedAlignment.isValid()); // Buffer geometry alone does not validate producer metadata.
+    assert(!malformedAlignment.isValid());
     assert(!sampleAnalysisPixel(malformedAlignment, 1, 0, Channel::Raw));
 
     const auto bgr = encodedImage(Format::BGR48, 1, 1, 8, {0x21, 0x43, 0x65, 0x87, 0xa9, 0xcb, 0xde, 0xad});

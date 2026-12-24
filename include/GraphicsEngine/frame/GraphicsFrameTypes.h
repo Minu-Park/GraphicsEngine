@@ -28,50 +28,17 @@ enum class GraphicsImageRegistration : std::uint8_t
     RangeRegisteredToImage
 };
 
-enum class GraphicsFrameComponent : std::uint8_t
-{
-    None = 0U,
-    Image = 1U << 0U,
-    Range = 1U << 1U,
-    PointCloud = 1U << 2U,
-    Surface = 1U << 3U,
-    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
-};
-
-[[nodiscard]] constexpr GraphicsFrameComponent operator|(
-    const GraphicsFrameComponent lhs,
-    const GraphicsFrameComponent rhs) noexcept
-{
-    return static_cast<GraphicsFrameComponent>(
-        static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs));
-}
-
-[[nodiscard]] constexpr bool hasGraphicsFrameComponent(
-    const GraphicsFrameComponent value,
-    const GraphicsFrameComponent component) noexcept
-{
-    return (static_cast<std::uint8_t>(value) & static_cast<std::uint8_t>(component)) != 0U;
-}
-
-/** Optional producer request used by third-party adapters before assembly. */
-struct GraphicsFrameRequest
-{
-    GraphicsFrameComponent components = GraphicsFrameComponent::All;
-    bool includeRangeAuxiliaryChannels = true;
-    bool includePointCloudColors = true;
-};
-
 /** Metadata shared by all resources in a frame. */
 struct GraphicsFrameMetadata
 {
+    /** Who produced the frame, for example the name of a camera. */
     std::string sourceName;
+    /** The same for frames that belong together, for example those of one trigger. */
     std::string cohortId;
+    /** What the producer calls this frame, for example a file name. */
     std::string frameId;
+    /** Counts the frames of the source. */
     std::uint64_t frameIndex = 0;
-    // Runtime provenance set by file loaders. The scene codec preserves source metadata independently.
-    bool loadedFromFile = false;
-    /** Original component of a single-kind file import, before optional derived resources. */
-    GraphicsFrameComponent primaryFileComponent = GraphicsFrameComponent::None;
     /** Values that belong to the whole frame rather than to the capture of one resource. */
     GraphicsAttributeList attributes;
 };
@@ -110,7 +77,16 @@ using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
 
 struct GraphicsImageSource;
 
-/** Read-only, contiguous view over the resources of one kind in a frame. */
+namespace graphics_frame_detail
+{
+template <typename Payload>
+class GraphicsResourceList;
+}
+
+/**
+ * The resources of one kind in a frame. The view and every reference taken from it are valid
+ * while a handle of that frame exists, so keep the GraphicsFrame, not the view.
+ */
 template <typename T>
 class GraphicsResourceView final
 {
@@ -120,11 +96,6 @@ public:
     using iterator = const T*;
 
     constexpr GraphicsResourceView() noexcept = default;
-    constexpr GraphicsResourceView(const T* const data, const std::size_t size) noexcept
-        : m_data(data)
-        , m_size(size)
-    {
-    }
 
     [[nodiscard]] constexpr const T* data() const noexcept { return m_data; }
     [[nodiscard]] constexpr std::size_t size() const noexcept { return m_size; }
@@ -138,6 +109,15 @@ public:
     [[nodiscard]] constexpr const T& back() const noexcept { return m_data[m_size - 1U]; }
 
 private:
+    template <typename Payload>
+    friend class graphics_frame_detail::GraphicsResourceList;
+
+    constexpr GraphicsResourceView(const T* const data, const std::size_t size) noexcept
+        : m_data(data)
+        , m_size(size)
+    {
+    }
+
     const T* m_data = nullptr;
     std::size_t m_size = 0;
 };
@@ -148,6 +128,40 @@ struct GraphicsFrameExtension;
 namespace graphics_frame_detail
 {
 class GraphicsFrameAssembler;
+struct GraphicsFrameAccess;
+
+enum class GraphicsFrameComponent : std::uint8_t
+{
+    None = 0U,
+    Image = 1U << 0U,
+    Range = 1U << 1U,
+    PointCloud = 1U << 2U,
+    Surface = 1U << 3U,
+    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
+};
+
+[[nodiscard]] constexpr GraphicsFrameComponent operator|(
+    const GraphicsFrameComponent lhs,
+    const GraphicsFrameComponent rhs) noexcept
+{
+    return static_cast<GraphicsFrameComponent>(
+        static_cast<std::uint8_t>(lhs) | static_cast<std::uint8_t>(rhs));
+}
+
+[[nodiscard]] constexpr bool hasGraphicsFrameComponent(
+    const GraphicsFrameComponent value,
+    const GraphicsFrameComponent component) noexcept
+{
+    return (static_cast<std::uint8_t>(value) & static_cast<std::uint8_t>(component)) != 0U;
+}
+
+/** What a file loader knows about a frame; a Viewer opens such a frame differently from a live one. */
+struct GraphicsFrameFileOrigin
+{
+    bool loaded = false;
+    /** Component that the file itself held, when it held only one kind. */
+    GraphicsFrameComponent component = GraphicsFrameComponent::None;
+};
 
 /**
  * Resources of one kind in a GraphicsFrameContent, recycled by count.
@@ -372,6 +386,7 @@ struct GraphicsFrameContent
     GraphicsResourceList<PointCloudData> pointClouds;
     GraphicsResourceList<SurfaceMeshData> surfaces;
     GraphicsFrameMetadata metadata;
+    GraphicsFrameFileOrigin fileOrigin;
     /** Builder bookkeeping, not content; see GraphicsReservedRecords. */
     GraphicsReservedRecords reservedRecords;
     /**
@@ -435,7 +450,8 @@ struct GraphicsFrameContent
         {
         case ValidationError::None: break;
         case ValidationError::EmptyId: message = " has an empty id"; break;
-        case ValidationError::InvalidPayload: message = " has an invalid payload"; break;
+        case ValidationError::InvalidPayload: message = ": "; break;
+        case ValidationError::InvalidView: message = " has an initial view that is not finite"; break;
         case ValidationError::DuplicateId: message = "duplicate resource id="; break;
         case ValidationError::EmptyFrame: message = "frame has no resources"; break;
         case ValidationError::UnsupportedRegistration: message = "unsupported registration on resource="; break;
@@ -451,7 +467,7 @@ struct GraphicsFrameContent
         const std::string id = failure.descriptor ? failure.descriptor->id : std::string();
         if (failure.kind)
             return std::string(failure.kind) + " resource" + (id.empty() ? "" : "=" + id)
-                + message;
+                + message + (failure.problem ? failure.problem : "");
         if (failure.imageRegistration)
             return "image resource=" + id + ": " + message
                 + (failure.includeTarget ? failure.descriptor->registeredResourceId : "");
@@ -461,7 +477,7 @@ struct GraphicsFrameContent
 private:
     enum class ValidationError : std::uint8_t
     {
-        None, EmptyId, InvalidPayload, DuplicateId, EmptyFrame, UnsupportedRegistration,
+        None, EmptyId, InvalidPayload, InvalidView, DuplicateId, EmptyFrame, UnsupportedRegistration,
         UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
         InvalidSourceGrid, InvalidCapture, PoseOnPixelGrid, InvalidFrameAttributes
     };
@@ -472,6 +488,8 @@ private:
         const char* kind = nullptr;
         bool imageRegistration = false;
         bool includeTarget = false;
+        /** The rule that an invalid payload breaks. */
+        const char* problem = nullptr;
     };
 
     /** Resource counts are normally small; compare borrowed IDs without allocating or copying strings. */
@@ -493,7 +511,10 @@ private:
             for (const auto& resource : resources) {
                 const auto& descriptor = resource.descriptor;
                 if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
-                if (!resource.isValid()) return {ValidationError::InvalidPayload, &descriptor, kind};
+                if (const char* const problem = payloadProblem(resource.payload))
+                    return {ValidationError::InvalidPayload, &descriptor, kind, false, false, problem};
+                if (resource.initialView && !isUsable(*resource.initialView))
+                    return {ValidationError::InvalidView, &descriptor, kind};
                 if (!descriptor.capture.isValid()) return {ValidationError::InvalidCapture, &descriptor, kind};
                 if (duplicateBefore(descriptor)) return {ValidationError::DuplicateId, &descriptor};
             }
@@ -630,7 +651,6 @@ public:
         return *this;
     }
 
-    /** Copy-assigns @p value, reusing the metadata string capacity of this content. */
     /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */
     void reset() noexcept
     {
@@ -640,6 +660,7 @@ public:
         pointClouds.clear();
         surfaces.clear();
         metadata = emptyMetadata;
+        fileOrigin = {};
         reservedRecords.clear();
         extension.reset();
     }
@@ -760,6 +781,7 @@ public:
         return m_content && m_content->isValid();
     }
 
+    /** Why isValid() is false; empty for a valid frame. */
     [[nodiscard]] std::string validationFailureReason() const
     {
         if (!m_content) return "frame has no resources";
@@ -768,6 +790,7 @@ public:
 
 private:
     friend class graphics_frame_detail::GraphicsFrameAssembler;
+    friend struct graphics_frame_detail::GraphicsFrameAccess;
 
     explicit GraphicsFrame(std::shared_ptr<const graphics_frame_detail::GraphicsFrameContent> content) noexcept
         : m_content(std::move(content))
@@ -779,6 +802,15 @@ private:
 
 namespace graphics_frame_detail
 {
+/** What GraphicsEngine code reads from a frame besides the public members. */
+struct GraphicsFrameAccess final
+{
+    [[nodiscard]] static GraphicsFrameFileOrigin fileOrigin(const GraphicsFrame& frame) noexcept
+    {
+        return frame.m_content ? frame.m_content->fileOrigin : GraphicsFrameFileOrigin{};
+    }
+};
+
 template <typename Span, typename Visitor>
 void visitSpan(Span& span, Visitor& visit) noexcept
 {

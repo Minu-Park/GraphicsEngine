@@ -370,8 +370,8 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& 
     if (!tiff) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, QStringLiteral("Could not open TIFF."));
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
     GraphicsFrameAssembler builder(context);
-    GraphicsFrameMetadata meta = GraphicsFileIO::metadataForPath(path);
-    const std::string group = "file:" + meta.sourceName;
+    GraphicsFileIO::setFileMetadata(builder, path, GraphicsFrameComponent::Image);
+    const std::string group = "file:" + builder.metadata().sourceName;
     const auto fileBytes = static_cast<std::uint64_t>((std::max<qint64>)(0, QFileInfo(path).size()));
     std::uint64_t storedTotal=0;
     std::size_t page=0;
@@ -391,9 +391,7 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& 
         if (TIFFLastDirectory(tiff.get())) break;
         if (!TIFFReadDirectory(tiff.get())) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
     } while(true);
-    meta.cohortId = group;
-    meta.primaryFileComponent = GraphicsFrameComponent::Image;
-    builder.metadata() = std::move(meta);
+    builder.metadata().cohortId = group;
     auto published = std::move(builder).publish();
     if (!published) {
         return GraphicsFrameFileLoadResult::frameFailure(
@@ -816,9 +814,7 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
     }
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
     builder.addImage("image",std::move(native),"Image");
-    GraphicsFrameMetadata meta = GraphicsFileIO::metadataForPath(filePath);
-    meta.primaryFileComponent = GraphicsFrameComponent::Image;
-    builder.metadata() = std::move(meta);
+    GraphicsFileIO::setFileMetadata(builder, filePath, GraphicsFrameComponent::Image);
     auto published = std::move(builder).publish();
     if (!published) {
         return GraphicsFrameFileLoadResult::frameFailure(

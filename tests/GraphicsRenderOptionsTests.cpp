@@ -1,3 +1,4 @@
+#include "graphics/data/MeasurementIdentity.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -2655,10 +2656,11 @@ private slots:
         frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
         frame.xValues = makeSpan<float>({100.0F, 102.0F, 100.0F, 102.0F});
         frame.yValues = makeSpan<float>({50.0F, 50.0F, 53.0F, 53.0F});
-        frame.xScale = std::numeric_limits<double>::quiet_NaN();
-        frame.yScale = std::numeric_limits<double>::quiet_NaN();
-        frame.xOffset = std::numeric_limits<double>::quiet_NaN();
-        frame.yOffset = std::numeric_limits<double>::quiet_NaN();
+        // A stored pitch must not reach any result in this mode.
+        frame.xScale = 0.0;
+        frame.yScale = -1.0e6;
+        frame.xOffset = 1.0e9;
+        frame.yOffset = -1.0e9;
 
         AnalysisRequest request;
         setRectangle(request.region, QRect(0, 0, 2, 2));
@@ -2823,10 +2825,11 @@ private slots:
     {
         RangeFrame frame = makePhysicalRangeFrame();
         frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-        frame.xScale = std::numeric_limits<double>::quiet_NaN();
-        frame.yScale = std::numeric_limits<double>::quiet_NaN();
-        frame.xOffset = std::numeric_limits<double>::quiet_NaN();
-        frame.yOffset = std::numeric_limits<double>::quiet_NaN();
+        // A stored pitch must not reach any result in this mode.
+        frame.xScale = 0.0;
+        frame.yScale = -1.0e6;
+        frame.xOffset = 1.0e9;
+        frame.yOffset = -1.0e9;
 
         QVERIFY(frame.usesPixelGridXY());
         QVERIFY(!frame.hasUniformPhysicalXY());

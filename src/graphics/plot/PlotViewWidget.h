@@ -1,4 +1,5 @@
 #pragma once
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "graphics/plot/PlotInteractionState.h"
 
 #include "GraphicsEnginePresentationExport.h"

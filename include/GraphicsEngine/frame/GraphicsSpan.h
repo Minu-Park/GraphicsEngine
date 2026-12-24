@@ -61,11 +61,13 @@ public:
     [[nodiscard]] std::size_t sizeBytes() const noexcept { return m_size * sizeof(T); }
 
     [[nodiscard]] const T& operator[](const std::size_t index) const noexcept { return m_data[index]; }
+    /** Throws std::out_of_range for an index past the end; operator[] does not check. */
     [[nodiscard]] const T& at(const std::size_t index) const
     {
         if (index >= m_size) throw std::out_of_range("GraphicsSpan index out of range");
         return m_data[index];
     }
+    /** front() and back() need a span that is not empty. */
     [[nodiscard]] const T& front() const noexcept { return m_data[0]; }
     [[nodiscard]] const T& back() const noexcept { return m_data[m_size - 1U]; }
 
@@ -76,9 +78,9 @@ public:
     [[nodiscard]] const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
     [[nodiscard]] const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
 
-    /** The allocation that keeps these samples alive; the accounting identity. */
+    /** For GraphicsEngine code: the allocation that keeps these samples alive; the accounting identity. */
     [[nodiscard]] const graphics_frame_detail::GraphicsAllocationRef& allocation() const noexcept { return m_allocation; }
-    /** Byte offset of the first sample inside its allocation. */
+    /** For GraphicsEngine code: byte offset of the first sample inside its allocation. */
     [[nodiscard]] std::size_t byteOffset() const noexcept
     {
         return m_allocation ? static_cast<std::size_t>(reinterpret_cast<const std::byte*>(m_data)

@@ -8,10 +8,10 @@
  * the producer then fills its samples and members, and publish() returns the frame. The
  * builder obtains the memory of everything added so far in one block when samples are
  * first accessed, or in publish(). It remembers the first error, so only the result of
- * publish() has to be checked.
+ * publish() has to be checked. Samples that the producer does not write have no defined value.
  *
- * The builder is neither copyable nor movable, so the resources that it returns can refer
- * to it. Destroying it without publishing releases its memory.
+ * The builder is neither copyable nor movable, because the resources that it returns refer
+ * to it; they must not outlive it. Destroying it without publishing releases its memory.
  */
 
 #include "GraphicsFrameAssembler.h"
@@ -29,6 +29,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -66,11 +67,12 @@ class GraphicsFrameBuilder final
     using FrameContext = graphics_frame_detail::GraphicsFrameContext;
     using RangeLayout = graphics_frame_detail::GraphicsRangeFrameLayout;
     using RangePlan = graphics_frame_detail::GraphicsRangeWriteLayout;
+    using Component = graphics_frame_detail::GraphicsFrameComponent;
 
     /**
-     * A resource of the frame under construction, valid until publish(). `->` reaches the
-     * members that a reader of the frame sees. Sample pointers are null after an error, and
-     * for a channel that was not requested.
+     * A resource of the frame under construction. `->` reaches the members that a reader of
+     * the frame sees. Sample pointers are null after an error, after publish(), and for a
+     * channel that was not requested. Changes after publish() have no effect.
      */
     template <typename Payload>
     class Resource
@@ -91,7 +93,10 @@ class GraphicsFrameBuilder final
 
         [[nodiscard]] GraphicsResource<Payload>& entry() const noexcept
         {
-            return GraphicsFrameBuilder::resources<Payload>(m_builder->m_assembler.content())[m_index];
+            auto& resources = GraphicsFrameBuilder::resources<Payload>(m_builder->m_assembler.content());
+            // publish() took the content away; what is written now goes into one that is dropped.
+            while (resources.size() <= m_index) (void)resources.appendRecycled();
+            return resources[m_index];
         }
 
         template <typename T>
@@ -195,37 +200,37 @@ public:
     GraphicsFrameBuilder& operator=(GraphicsFrameBuilder&&) = delete;
 
     /**
-     * Adds an image. The samples of @p source are read when the memory is obtained, so they
-     * must stay valid until publish(). Copied rows are stored without padding; samples that
-     * are used in place, see reserve(), keep the stride of @p source. Without samples the
-     * producer fills the returned image. Always step from row to row by `stride` of the image.
+     * Adds a copy of existing samples. They are read when the memory is obtained, so they must
+     * stay valid until publish(). Copied rows are stored without padding; samples that are used
+     * in place, see reserve(), keep the stride of @p source. Always step from row to row by
+     * `stride` of the image.
      */
     Image addImage(const std::string_view id, const GraphicsImageSource& source,
                    const std::string_view displayName = {}, const std::string_view groupId = {})
     {
         graphics_image_detail::ImagePlan plan;
-        const GraphicsImageFailure failure = graphics_image_detail::planImage(source, plan);
-        GraphicsImage image;
-        image.width = source.width;
-        image.height = source.height;
-        image.pixelFormat = plan.format;
-        image.declaredMonoSourceBits = source.significantBits;
-        const bool valid = failure == GraphicsImageFailure::None;
-        const bool placed = valid && useReservedMemory(source, plan, image);
-        if (valid && !placed) image.stride = static_cast<int>(plan.stride);
+        const GraphicsImageFailure failure = source.data == nullptr
+            ? GraphicsImageFailure::MissingBytes : graphics_image_detail::planImage(source, plan);
+        return addPlannedImage(id, source, plan, failure, displayName, groupId);
+    }
 
-        Pending pending;
-        pending.kind = GraphicsFrameComponent::Image;
-        pending.image = source;
-        pending.bytes = plan.bytes;
-        pending.alignment = plan.alignment;
-        const std::size_t index = append(id, std::move(image), displayName, groupId);
-        if (!valid)
-            fail(failure == GraphicsImageFailure::ExtentOverflow ? GraphicsFrameError::Capacity
-                                                                 : GraphicsFrameError::InvalidInput);
-        else if (!placed)
-            declare(pending, index);
-        return Image(*this, index);
+    /**
+     * Adds an image that the producer fills through the result. The rows follow each other
+     * without padding unless @p stride states the bytes from one row to the next. Raw needs a
+     * stride. A JPEG has no fixed size: write it into the memory of reserve() and add it from there.
+     */
+    Image addImage(const std::string_view id, const int width, const int height, const GraphicsImagePixelFormat format,
+                   const std::string_view displayName = {}, const std::string_view groupId = {}, const int stride = 0)
+    {
+        const GraphicsImageSource shape{nullptr, width, height, format, stride};
+        graphics_image_detail::ImagePlan plan;
+        GraphicsImageFailure failure = graphics_image_detail::planImage(shape, plan);
+        if (failure == GraphicsImageFailure::None)
+        {
+            plan.stride = plan.sourceStride;
+            plan.bytes = plan.stride * static_cast<std::size_t>(height);
+        }
+        return addPlannedImage(id, shape, plan, failure, displayName, groupId);
     }
 
     /** Adds a Range with Z samples and @p channels. */
@@ -240,7 +245,7 @@ public:
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
 
         Pending pending;
-        pending.kind = GraphicsFrameComponent::Range;
+        pending.kind = Component::Range;
         pending.range = rangeLayout(width, height, channels);
         const auto plan = graphics_frame_detail::planGraphicsRangeWrite(pending.range);
         const std::size_t index = append(id, std::move(range), displayName, groupId);
@@ -252,7 +257,8 @@ public:
         }
         else
         {
-            fail(plan.error());
+            failResource("range", id, plan.error() == GraphicsFrameError::Capacity
+                ? "the grid is too large" : "width and height must be positive", plan.error());
         }
         return Range(*this, index);
     }
@@ -264,10 +270,10 @@ public:
     {
         const std::size_t index = append(id, PointCloudData{}, displayName, groupId);
         Pending pending;
-        pending.kind = GraphicsFrameComponent::PointCloud;
+        pending.kind = Component::PointCloud;
         pending.points = pointCount;
         pending.rgb = channels == GraphicsPointCloudChannel::Rgb;
-        declareGeometry(pending, index);
+        declareGeometry(pending, id, index);
         return PointCloud(*this, index);
     }
 
@@ -281,12 +287,12 @@ public:
         };
         const std::size_t index = append(id, SurfaceMeshData{}, displayName, groupId);
         Pending pending;
-        pending.kind = GraphicsFrameComponent::Surface;
+        pending.kind = Component::Surface;
         pending.points = pointCount;
         pending.triangles = triangleCount;
         pending.rgb = has(GraphicsSurfaceChannel::Rgb);
         pending.scalars = has(GraphicsSurfaceChannel::Scalars);
-        declareGeometry(pending, index);
+        declareGeometry(pending, id, index);
         return Surface(*this, index);
     }
 
@@ -298,21 +304,20 @@ public:
      */
     [[nodiscard]] std::uint8_t* reserve(const std::size_t bytes)
     {
-        if (bytes == 0U) fail(GraphicsFrameError::InvalidInput);
+        if (bytes == 0U) fail(GraphicsFrameError::InvalidInput, "reserve() needs a size.");
         return commit(bytes) ? const_cast<std::uint8_t*>(m_reservedMemory.data()) : nullptr;
     }
 
-    /** Identity and attributes of the whole frame, valid until publish(). A new frame has none. */
+    /** Identity and attributes of the whole frame. A new frame has none; changes after publish() have no effect. */
     [[nodiscard]] GraphicsFrameMetadata& metadata() { return m_assembler.metadata(); }
 
     /**
-     * Returns the immutable frame, or the first error of this builder. A builder publishes
-     * once; its resources and their sample pointers must not be used afterwards.
+     * Returns the immutable frame, or the first error of this builder with its reason. A
+     * builder publishes once. Sample pointers obtained before must not be written afterwards.
      */
     [[nodiscard]] GraphicsResult<GraphicsFrame> publish()
     {
-        if (m_assembler.isPublished()) return GraphicsFrameError::InvalidInput;
-        if (!commit()) return m_error;
+        if (!commit()) return {m_error, m_errorReason};
         m_reservedMemory = {};
         return m_assembler.publish();
     }
@@ -321,7 +326,7 @@ private:
     /** A resource whose memory is not obtained yet. */
     struct Pending
     {
-        GraphicsFrameComponent kind = GraphicsFrameComponent::None;
+        Component kind = Component::None;
         bool rgb = false;
         bool scalars = false;
         /** Position in the resource list of its kind. */
@@ -352,7 +357,6 @@ private:
     [[nodiscard]] std::size_t append(const std::string_view id, Payload&& payload, const std::string_view displayName,
                                      const std::string_view groupId)
     {
-        if (m_assembler.isPublished()) fail(GraphicsFrameError::InvalidInput);
         FrameContent& content = m_assembler.content();
         if constexpr (std::is_same_v<Payload, GraphicsImage>)
             content.addImage(id, std::move(payload), displayName, groupId);
@@ -363,6 +367,34 @@ private:
         else
             content.addSurface(id, std::move(payload), displayName, groupId);
         return resources<Payload>(content).size() - 1U;
+    }
+
+    Image addPlannedImage(const std::string_view id, const GraphicsImageSource& source,
+                          const graphics_image_detail::ImagePlan& plan, const GraphicsImageFailure failure,
+                          const std::string_view displayName, const std::string_view groupId)
+    {
+        GraphicsImage image;
+        image.width = source.width;
+        image.height = source.height;
+        image.pixelFormat = plan.format;
+        image.declaredMonoSourceBits = source.significantBits;
+        const bool valid = failure == GraphicsImageFailure::None;
+        const bool placed = valid && useReservedMemory(source, plan, image);
+        if (valid && !placed) image.stride = static_cast<int>(plan.stride);
+
+        Pending pending;
+        pending.kind = Component::Image;
+        pending.image = source;
+        pending.bytes = plan.bytes;
+        pending.alignment = plan.alignment;
+        const std::size_t index = append(id, std::move(image), displayName, groupId);
+        if (!valid)
+            failResource("image", id, graphics_image_detail::failureText(failure),
+                         failure == GraphicsImageFailure::ExtentOverflow ? GraphicsFrameError::Capacity
+                                                                         : GraphicsFrameError::InvalidInput);
+        else if (!placed)
+            declare(pending, index);
+        return Image(*this, index);
     }
 
     [[nodiscard]] static RangeLayout rangeLayout(const int width, const int height,
@@ -388,14 +420,16 @@ private:
         return layout;
     }
 
-    void declareGeometry(Pending& pending, const std::size_t index)
+    void declareGeometry(Pending& pending, const std::string_view id, const std::size_t index)
     {
-        const bool isSurface = pending.kind == GraphicsFrameComponent::Surface;
+        const bool isSurface = pending.kind == Component::Surface;
+        const char* const kind = isSurface ? "surface" : "point-cloud";
         if (pending.points == 0U || (isSurface && pending.triangles == 0U))
-            return fail(GraphicsFrameError::InvalidInput);
+            return failResource(kind, id, pending.points == 0U ? "there are no points" : "there are no triangles");
         // All channels of one point take 19 bytes at most, and one triangle takes 12.
         constexpr std::size_t maximum = (std::numeric_limits<std::size_t>::max)() / 64U;
-        if (pending.points > maximum || pending.triangles > maximum) return fail(GraphicsFrameError::Capacity);
+        if (pending.points > maximum || pending.triangles > maximum)
+            return failResource(kind, id, "it is too large", GraphicsFrameError::Capacity);
         // The four-byte channels come first, so no channel needs padding.
         pending.bytes = pending.points * 3U * sizeof(float) + pending.triangles * 3U * sizeof(std::uint32_t)
             + (pending.scalars ? pending.points * sizeof(float) : 0U) + (pending.rgb ? pending.points * 3U : 0U);
@@ -424,9 +458,17 @@ private:
         for (Pending& pending : m_pendingOverflow) visit(pending);
     }
 
-    void fail(const GraphicsFrameError error) noexcept
+    void fail(const GraphicsFrameError error, std::string reason = {}) noexcept
     {
-        if (m_error == GraphicsFrameError::None) m_error = error;
+        if (m_error != GraphicsFrameError::None) return;
+        m_error = error;
+        m_errorReason = std::move(reason);
+    }
+
+    void failResource(const char* const kind, const std::string_view id, const char* const problem,
+                      const GraphicsFrameError error = GraphicsFrameError::InvalidInput)
+    {
+        fail(error, std::string(kind) + " resource=" + std::string(id) + ": " + problem);
     }
 
     /** Points @p image at its samples in the memory of reserve(); false when they have to be copied. */
@@ -456,7 +498,8 @@ private:
     /** Obtains one block for every pending resource and @p reservedBytes; false after an error. */
     [[nodiscard]] bool commit(const std::size_t reservedBytes = 0U)
     {
-        if (m_assembler.isPublished()) fail(GraphicsFrameError::InvalidInput);
+        if (m_assembler.isPublished())
+            fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
         if (m_error != GraphicsFrameError::None) return false;
         if (reservedBytes == 0U && m_pendingInlineCount == 0U) return true;
 
@@ -490,7 +533,8 @@ private:
         if (m_source == nullptr) return true;
         if (m_sourceOpened)
         {
-            fail(GraphicsFrameError::InvalidInput);
+            fail(GraphicsFrameError::InvalidInput,
+                 "A resource was added after the memory of the frame was obtained. Add every resource before filling one.");
             return false;
         }
         m_sourceOpened = true;
@@ -518,7 +562,7 @@ private:
         };
         const std::size_t xyzBytes = pending.points * 3U * sizeof(float);
         const std::size_t rgbBytes = pending.rgb ? pending.points * 3U : 0U;
-        if (pending.kind == GraphicsFrameComponent::Image)
+        if (pending.kind == Component::Image)
         {
             assign(m_assembler.content().images[pending.index].payload.pixels, 0U, pending.bytes);
             graphics_image_detail::ImagePlan plan;
@@ -526,7 +570,7 @@ private:
                 && graphics_image_detail::planImage(pending.image, plan) == GraphicsImageFailure::None)
                 graphics_image_detail::writeImage(pending.image, plan, memory);
         }
-        else if (pending.kind == GraphicsFrameComponent::Range)
+        else if (pending.kind == Component::Range)
         {
             const auto layout = graphics_frame_detail::planGraphicsRangeWrite(pending.range);
             if (!layout) return;
@@ -548,7 +592,7 @@ private:
             channel(range.confidenceRaw, plan.confidenceRaw);
             channel(range.rgb, plan.rgb);
         }
-        else if (pending.kind == GraphicsFrameComponent::PointCloud)
+        else if (pending.kind == Component::PointCloud)
         {
             PointCloudData& cloud = m_assembler.content().pointClouds[pending.index].payload;
             assignNext(cloud.xyz, xyzBytes);
@@ -577,11 +621,12 @@ private:
     bool m_sourceOpened = false;
     /** The first error, which publish() returns. */
     GraphicsFrameError m_error = GraphicsFrameError::None;
+    /** Empty when the text of the error says enough, so a refusal of memory allocates nothing. */
+    std::string m_errorReason;
 };
 
 inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromImage(const GraphicsImageSource& source)
 {
-    if (source.data == nullptr) return GraphicsFrameError::InvalidInput;
     GraphicsFrameBuilder builder;
     builder.addImage("image", source);
     return builder.publish();
@@ -589,7 +634,7 @@ inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromImage(const GraphicsImag
 
 inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromRange(const float* const z, const int width, const int height)
 {
-    if (z == nullptr) return GraphicsFrameError::InvalidInput;
+    if (z == nullptr) return {GraphicsFrameError::InvalidInput, "There are no Z samples."};
     GraphicsFrameBuilder builder;
     const auto range = builder.addRange("range", width, height);
     if (float* const samples = range.z()) std::memcpy(samples, z, range->zValues.sizeBytes());
@@ -598,7 +643,7 @@ inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromRange(const float* const
 
 inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromPointCloud(const float* const xyz, const std::size_t pointCount)
 {
-    if (xyz == nullptr) return GraphicsFrameError::InvalidInput;
+    if (xyz == nullptr) return {GraphicsFrameError::InvalidInput, "There are no XYZ samples."};
     GraphicsFrameBuilder builder;
     const auto cloud = builder.addPointCloud("point-cloud", pointCount);
     if (float* const samples = cloud.xyz()) std::memcpy(samples, xyz, cloud->xyz.sizeBytes());
@@ -609,7 +654,8 @@ inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromSurface(
     const float* const xyz, const std::size_t pointCount, const std::uint32_t* const triangles,
     const std::size_t triangleCount)
 {
-    if (xyz == nullptr || triangles == nullptr) return GraphicsFrameError::InvalidInput;
+    if (xyz == nullptr || triangles == nullptr)
+        return {GraphicsFrameError::InvalidInput, "There are no XYZ samples or no triangles."};
     GraphicsFrameBuilder builder;
     const auto surface = builder.addSurface("surface", pointCount, triangleCount);
     if (surface)

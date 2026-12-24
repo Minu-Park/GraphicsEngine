@@ -531,7 +531,7 @@ GraphicsFrame singleImageFrame(std::string id, GraphicsImage image,
     return buildFrame([&](GraphicsFrameAssembler& builder) {
         builder.addImage(std::move(id), std::move(image), std::move(displayName), std::move(groupId));
         if (frameIndex) builder.content().metadata.frameIndex = *frameIndex;
-        builder.content().metadata.loadedFromFile = loadedFromFile;
+        builder.content().fileOrigin.loaded = loadedFromFile;
     });
 }
 
@@ -544,7 +544,7 @@ GraphicsFrame singleImageFrame(std::string id, const QImage& image,
         builder.addImage(std::move(id), graphicsImageFromQImage(builder, image).value(),
                          std::move(displayName), std::move(groupId));
         if (frameIndex) builder.content().metadata.frameIndex = *frameIndex;
-        builder.content().metadata.loadedFromFile = loadedFromFile;
+        builder.content().fileOrigin.loaded = loadedFromFile;
     });
 }
 
@@ -2105,7 +2105,7 @@ private slots:
             QVERIFY(QTest::qWaitForWindowExposed(&engine));
             engine.loadFile(path);
             QTRY_VERIFY(activeRoot(engine).isValid());
-            QVERIFY(activeRoot(engine).metadata().loadedFromFile);
+            QVERIFY(GraphicsFrameAccess::fileOrigin(activeRoot(engine)).loaded);
             const auto twoDimensionalMode = path == png
                 ? GraphicsDisplayMode::Image2D : GraphicsDisplayMode::Range2D;
             engine.setDisplayMode(twoDimensionalMode);
@@ -2338,7 +2338,7 @@ private slots:
             hint.lookDirection = {0.0, 0.0, -1.0};
             hint.parallelProjection = !perspective;
             builder.content().ranges.back().initialView = hint;
-            builder.content().metadata.loadedFromFile = true;
+            builder.content().fileOrigin.loaded = true;
         });
         QVERIFY(frame.isValid());
 
@@ -2425,7 +2425,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&engine));
         engine.loadFile(path);
         QTRY_VERIFY(activeRoot(engine).isValid());
-        QVERIFY(activeRoot(engine).metadata().loadedFromFile);
+        QVERIFY(GraphicsFrameAccess::fileOrigin(activeRoot(engine)).loaded);
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = rhiView(engine);
         QVERIFY(view);
@@ -2444,7 +2444,7 @@ private slots:
             liveBuilder.content().ranges.back().initialView = liveHint;
             liveBuilder.content().metadata.frameId = "live-frame";
         });
-        QVERIFY(!live.metadata().loadedFromFile);
+        QVERIFY(!GraphicsFrameAccess::fileOrigin(live).loaded);
         const auto stagedBefore = view->stagedInspectionRevision();
         engine.setFrame(live);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
@@ -2498,7 +2498,7 @@ private slots:
         mesh.triangles = copySpan(builder, {0U, 1U, 3U, 0U, 3U, 2U});
         builder.addSurface("surface", std::move(mesh), "Surface", GraphicsFileIO::kImportedGeometryGroup);
         builder.content().surfaces.back().descriptor.sourceGridResourceId = "range";
-        builder.content().metadata.loadedFromFile = true;
+        builder.content().fileOrigin.loaded = true;
         GraphicsFrame frame = std::move(builder).publish().value();
 
         GraphicsViewer engine(GraphicsFrameContext::local());
@@ -2623,7 +2623,7 @@ private slots:
             .addPointCloud("cloud", std::move(cloud), "Cloud", "cohort");
         builder.content().surfaces.front().descriptor.sourceGridResourceId = "second";
         builder.content().pointClouds.front().descriptor.sourceGridResourceId = "first";
-        builder.content().metadata.loadedFromFile = true;
+        builder.content().fileOrigin.loaded = true;
         GraphicsFrame frame = std::move(builder).publish().value();
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480); engine.show();
@@ -2663,7 +2663,7 @@ private slots:
                 cloud.xyz = xyzSpan;
                 builder.addPointCloud("geometry", std::move(cloud), "Cloud", "geometry-group");
             }
-            builder.content().metadata.loadedFromFile = true;
+            builder.content().fileOrigin.loaded = true;
         });
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
@@ -2802,7 +2802,7 @@ private slots:
             builder.content().ranges.back().initialView = adapterHint;
             builder.content().surfaces.back().initialView = adapterHint;
             builder.content().pointClouds.back().initialView = neutralHint;
-            builder.content().metadata.loadedFromFile = true;
+            builder.content().fileOrigin.loaded = true;
         });
 
         GraphicsViewer engine(GraphicsFrameContext::local());
@@ -2873,7 +2873,7 @@ private slots:
         range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
         builder.addRange("range", range, "Range");
         builder.content().ranges.back().initialView = hint;
-        builder.content().metadata.loadedFromFile = true;
+        builder.content().fileOrigin.loaded = true;
         GraphicsFrame frame = std::move(builder).publish().value();
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
@@ -2908,7 +2908,7 @@ private slots:
         engine.clearData();
         engine.setFrame(buildFrame([&](GraphicsFrameAssembler& unhintedBuilder) {
             unhintedBuilder.addRange("range", range, "Range");
-            unhintedBuilder.content().metadata.loadedFromFile = true;
+            unhintedBuilder.content().fileOrigin.loaded = true;
         }));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
@@ -2934,7 +2934,7 @@ private slots:
             GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
                 builder.addRange("range", range, "Range");
                 builder.content().ranges.back().initialView = hint;
-                builder.content().metadata.loadedFromFile = true;
+                builder.content().fileOrigin.loaded = true;
             });
             GraphicsViewer engine(GraphicsFrameContext::local());
             engine.setFrame(std::move(frame));
@@ -3151,8 +3151,8 @@ private slots:
     {
         GraphicsFrame output = buildFrame([](GraphicsFrameAssembler& builder) {
             builder.addRange("range", makeRange(builder));
-            builder.content().metadata.loadedFromFile = true;
-            builder.content().metadata.primaryFileComponent = GraphicsFrameComponent::Surface;
+            builder.content().fileOrigin.loaded = true;
+            builder.content().fileOrigin.component = GraphicsFrameComponent::Surface;
         });
 
         GraphicsViewer engine(GraphicsFrameContext::local());

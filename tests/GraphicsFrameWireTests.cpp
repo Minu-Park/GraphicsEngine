@@ -341,8 +341,9 @@ void roundTripImage() {
     img.frameSequence = 9876543210ULL;
 
     InitialView3D view{{0.1, 0.2, 0.3}, {0.0, 1.0, 0.0}, 2.5, true};
-    GraphicsFrameMetadata meta{"src-\xED\x95\x9C\xEA\xB8\x80", "cohort-\xC2\xB5m", "frame-1", 42ULL, true, GraphicsFrameComponent::Image};
+    GraphicsFrameMetadata meta{"src-\xED\x95\x9C\xEA\xB8\x80", "cohort-\xC2\xB5m", "frame-1", 42ULL};
     srcBuilder.metadata() = meta;
+    srcBuilder.content().fileOrigin = {true, GraphicsFrameComponent::Image};
     srcBuilder.content().images.push_back({{"img-0", "Image 0", "grp", "", GraphicsImageRegistration::Unregistered, ""}, img, view});
     auto srcFrame = std::move(srcBuilder).publish();
     assert(srcFrame);
@@ -354,7 +355,7 @@ void roundTripImage() {
     const auto& df = decoded.value();
     assert(df.isValid() && df.images().size() == 1 && df.ranges().empty() && df.pointClouds().empty() && df.surfaces().empty());
     assert(df.metadata().sourceName == meta.sourceName && df.metadata().cohortId == meta.cohortId && df.metadata().frameId == meta.frameId);
-    assert(df.metadata().frameIndex == 42ULL && df.metadata().loadedFromFile && df.metadata().primaryFileComponent == GraphicsFrameComponent::Image);
+    assert(df.metadata().frameIndex == 42ULL && GraphicsFrameAccess::fileOrigin(df).loaded && GraphicsFrameAccess::fileOrigin(df).component == GraphicsFrameComponent::Image);
     const auto& di = df.images()[0];
     assert(di.descriptor.id == "img-0" && di.descriptor.displayName == "Image 0" && di.descriptor.groupId == "grp");
     assert(di.descriptor.registration == GraphicsImageRegistration::Unregistered && di.initialView == view);
@@ -459,7 +460,8 @@ void roundTripMixedOverlapping() {
     mesh.rgb = sharedRgb;
     mesh.scalarFields.push_back({"s0", sharedScalars, {"s0", "S0", "", MeasurementValueDomain::Native, MeasurementSampleKind::Point, 0}});
 
-    srcBuilder.metadata() = {"mix", "c", "f", 9ULL, false, GraphicsFrameComponent::All};
+    srcBuilder.metadata() = {"mix", "c", "f", 9ULL};
+    srcBuilder.content().fileOrigin.component = GraphicsFrameComponent::All;
     srcBuilder.content().images.push_back({{"img", "Img", "g", "rng", GraphicsImageRegistration::RegisteredToRange, ""}, img, std::nullopt});
     srcBuilder.content().ranges.push_back({{"rng", "Rng", "g", "", GraphicsImageRegistration::Unspecified, ""}, rng, std::nullopt});
     srcBuilder.content().pointClouds.push_back({{"pc", "PC", "g", "", GraphicsImageRegistration::Unspecified, "rng"}, cloud, std::nullopt});
@@ -651,7 +653,7 @@ void malformedInputs() {
     // 6. Bad enum
     {
         auto w = smallWire; writeU32At(w, 4, 2U); expectInvalid(w); // frameFlags
-        w = smallWire; writeU32At(w, 16, 0x10U); expectInvalid(w); // primaryFileComponent
+        w = smallWire; writeU32At(w, 16, 0x10U); expectInvalid(w); // component of the file
         w = smallWire; writeU16At(w, kRecord, 99U); expectInvalid(w); // ResourceKind
         w = smallWire; writeU16At(w, kRecord + 2, 2U); expectInvalid(w); // resource flags
         w = smallWire; writeU32At(w, kRecord + 16, 4U); expectInvalid(w); // registration

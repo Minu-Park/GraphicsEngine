@@ -38,15 +38,6 @@ enum class GraphicsLengthUnit : std::uint8_t
     Unspecified
 };
 
-/** Selects the unit used for numeric measurement presentation. */
-enum class GraphicsLengthDisplayUnit : std::uint8_t
-{
-    Automatic,
-    Millimeter,
-    Micrometer,
-    Nanometer
-};
-
 [[nodiscard]] constexpr double convertGraphicsLength(
     const double value,
     const GraphicsLengthUnit sourceUnit,
@@ -68,30 +59,6 @@ enum class GraphicsLengthDisplayUnit : std::uint8_t
     return targetUnit == GraphicsLengthUnit::Nanometer
         ? millimeters * 1000000.0
         : (targetUnit == GraphicsLengthUnit::Micrometer ? millimeters * 1000.0 : millimeters);
-}
-
-[[nodiscard]] constexpr GraphicsLengthUnit resolveGraphicsLengthUnit(
-    const GraphicsLengthDisplayUnit displayUnit,
-    const GraphicsLengthUnit sourceUnit) noexcept
-{
-    // An unspecified source carries no unit at all. Keep it unitless so every
-    // presentation path shows bare numbers instead of re-labelling them as mm
-    // or rescaling them into the selected display unit.
-    if (sourceUnit == GraphicsLengthUnit::Unspecified) return GraphicsLengthUnit::Unspecified;
-
-    switch (displayUnit)
-    {
-    case GraphicsLengthDisplayUnit::Automatic:
-        break;
-    case GraphicsLengthDisplayUnit::Millimeter:
-        return GraphicsLengthUnit::Millimeter;
-    case GraphicsLengthDisplayUnit::Micrometer:
-        return GraphicsLengthUnit::Micrometer;
-    case GraphicsLengthDisplayUnit::Nanometer:
-        return GraphicsLengthUnit::Nanometer;
-    }
-
-    return sourceUnit;
 }
 
 [[nodiscard]] constexpr const char* graphicsLengthUnitSymbol(const GraphicsLengthUnit unit) noexcept
@@ -195,82 +162,10 @@ struct RangeFrame
     std::string frameId;
 
     /**
-     * @brief Validates buffer sizes against width and height.
-     *
-     * @return
-     * Returns true when zValues and all optional buffers have valid sizes.
+     * @brief Reports whether every channel has `width * height` samples and the calibration
+     *        can be used: scales and offsets are finite, and uniform X/Y scales are not zero.
      */
-    [[nodiscard]] bool isValid() const
-    {
-        if (width <= 0 || height <= 0)
-        {
-            return false;
-        }
-
-        const auto unsignedWidth = static_cast<std::size_t>(width);
-        const auto unsignedHeight = static_cast<std::size_t>(height);
-        if (unsignedHeight > (std::numeric_limits<std::size_t>::max)() / unsignedWidth)
-        {
-            return false;
-        }
-        const std::size_t expected = unsignedWidth * unsignedHeight;
-        if (zValues.size() != expected)
-        {
-            return false;
-        }
-
-        if (!validMask.empty() && validMask.size() != expected)
-        {
-            return false;
-        }
-
-        if ((!intensityValidMask.empty() && intensityValidMask.size() != expected)
-            || (!confidenceValidMask.empty() && confidenceValidMask.size() != expected))
-        {
-            return false;
-        }
-
-        if (!xValues.empty() && xValues.size() != expected)
-        {
-            return false;
-        }
-
-        if (!yValues.empty() && yValues.size() != expected)
-        {
-            return false;
-        }
-
-        if (xValues.empty() != yValues.empty())
-        {
-            return false;
-        }
-
-        if (!intensity.empty() && intensity.size() != expected)
-        {
-            return false;
-        }
-
-        if (!confidence.empty() && confidence.size() != expected)
-        {
-            return false;
-        }
-
-        if ((!rangeRaw.empty() && rangeRaw.size() != expected)
-            || (!intensityRaw.empty() && intensityRaw.size() != expected)
-            || (!confidenceRaw.empty() && confidenceRaw.size() != expected))
-        {
-            return false;
-        }
-
-        if (!rgb.empty()
-            && (expected > (std::numeric_limits<std::size_t>::max)() / 3U
-                || rgb.size() != expected * 3U))
-        {
-            return false;
-        }
-
-        return true;
-    }
+    [[nodiscard]] bool isValid() const noexcept;
 
     /** True when Surface3D/world X/Y must use column/row indices. */
     [[nodiscard]] bool usesPixelGridXY() const noexcept
@@ -649,29 +544,7 @@ struct PointCloudData
     GraphicsSpan<std::uint8_t> rgb;
     std::vector<ScalarField> scalarFields;
 
-    [[nodiscard]] bool isValid() const
-    {
-        if (xyz.empty() || (xyz.size() % 3U) != 0U)
-        {
-            return false;
-        }
-
-        const std::size_t pointCount = xyz.size() / 3U;
-        if (!rgb.empty() && rgb.size() != pointCount * 3U)
-        {
-            return false;
-        }
-
-        for (const ScalarField& field : scalarFields)
-        {
-            if (!field.isValidFor(pointCount))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    [[nodiscard]] bool isValid() const noexcept;
 };
 
 /**
@@ -691,47 +564,7 @@ struct SurfaceMeshData
     GraphicsSpan<std::uint8_t> rgb;
     std::vector<ScalarField> scalarFields;
 
-    [[nodiscard]] bool isValid() const
-    {
-        if (xyz.empty() || (xyz.size() % 3U) != 0U)
-        {
-            return false;
-        }
-
-        if (triangles.empty() || (triangles.size() % 3U) != 0U)
-        {
-            return false;
-        }
-
-        const std::size_t pointCount = xyz.size() / 3U;
-        if (!scalars.empty() && scalars.size() != pointCount)
-        {
-            return false;
-        }
-
-        if (!rgb.empty() && rgb.size() != pointCount * 3U)
-        {
-            return false;
-        }
-
-        for (const ScalarField& field : scalarFields)
-        {
-            if (!field.isValidFor(pointCount))
-            {
-                return false;
-            }
-        }
-
-        for (const std::uint32_t index : triangles)
-        {
-            if (static_cast<std::size_t>(index) >= pointCount)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    [[nodiscard]] bool isValid() const noexcept;
 };
 
 struct InitialView3D
@@ -754,3 +587,93 @@ struct InitialView3D
         return !(*this == other);
     }
 };
+
+namespace graphics_frame_detail
+{
+[[nodiscard]] inline bool isKnown(const GraphicsLengthUnit unit) noexcept
+{
+    return static_cast<unsigned>(unit) <= static_cast<unsigned>(GraphicsLengthUnit::Unspecified);
+}
+
+[[nodiscard]] inline bool isKnown(const MeasurementFieldDescriptor& field) noexcept
+{
+    return static_cast<unsigned>(field.domain) <= static_cast<unsigned>(MeasurementValueDomain::Displayed)
+        && static_cast<unsigned>(field.sampleKind) <= static_cast<unsigned>(MeasurementSampleKind::Scalar);
+}
+
+/** Why a frame cannot hold @p range, or null. A frame that passes can also be stored in every file. */
+[[nodiscard]] inline const char* payloadProblem(const RangeFrame& range) noexcept
+{
+    if (range.width <= 0 || range.height <= 0) return "width and height must be positive";
+    const auto width = static_cast<std::size_t>(range.width);
+    const auto height = static_cast<std::size_t>(range.height);
+    if (height > (std::numeric_limits<std::size_t>::max)() / 3U / width) return "the grid is too large";
+    const std::size_t samples = width * height;
+    if (range.zValues.size() != samples) return "Z needs width * height samples";
+    const auto fits = [samples](const auto& channel, const std::size_t values = 1U) {
+        return channel.empty() || channel.size() == samples * values;
+    };
+    if (!fits(range.xValues) || !fits(range.yValues) || range.xValues.empty() != range.yValues.empty())
+        return "X and Y need width * height samples each, or none";
+    if (!fits(range.validMask) || !fits(range.intensityValidMask) || !fits(range.confidenceValidMask)
+        || !fits(range.intensity) || !fits(range.confidence) || !fits(range.rangeRaw) || !fits(range.intensityRaw)
+        || !fits(range.confidenceRaw) || !fits(range.rgb, 3U))
+        return "an optional channel does not have width * height samples";
+    if (!isKnown(range.lengthUnit)) return "the length unit is unknown";
+    if (static_cast<unsigned>(range.xyCoordinateMode) > static_cast<unsigned>(RangeFrameXYCoordinateMode::ExplicitXY))
+        return "the X/Y coordinate mode is unknown";
+    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY && range.xValues.empty())
+        return "explicit X/Y coordinates are missing";
+    if (!isKnown(range.rangeField) || !isKnown(range.intensityField) || !isKnown(range.confidenceField))
+        return "a field descriptor has an unknown domain or sample kind";
+    for (const double value :
+         {range.xScale, range.yScale, range.zScale, range.xOffset, range.yOffset, range.zOffset})
+        if (!std::isfinite(value)) return "scales and offsets must be finite";
+    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical && range.xValues.empty())
+        for (const double scale : {range.xScale, range.yScale})
+            if (std::fabs(scale) < (std::numeric_limits<double>::min)()) return "the X and Y scales must not be zero";
+    return nullptr;
+}
+
+/** Rules shared by point clouds and surfaces: coordinates, colors and scalar fields of the points. */
+template <typename Geometry>
+[[nodiscard]] const char* pointProblem(const Geometry& geometry) noexcept
+{
+    if (geometry.xyz.empty() || geometry.xyz.size() % 3U != 0U) return "XYZ needs three values for each point";
+    if (!geometry.rgb.empty() && geometry.rgb.size() != geometry.xyz.size())
+        return "RGB needs three values for each point";
+    if (!isKnown(geometry.coordinateUnit)) return "the coordinate unit is unknown";
+    for (const ScalarField& field : geometry.scalarFields)
+    {
+        if (!field.isValidFor(geometry.xyz.size() / 3U)) return "a scalar field needs one value for each point";
+        if (!isKnown(field.descriptor)) return "a scalar field has an unknown domain or sample kind";
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline const char* payloadProblem(const PointCloudData& cloud) noexcept { return pointProblem(cloud); }
+
+[[nodiscard]] inline const char* payloadProblem(const SurfaceMeshData& surface) noexcept
+{
+    if (const char* const problem = pointProblem(surface)) return problem;
+    const std::size_t points = surface.xyz.size() / 3U;
+    if (!surface.scalars.empty() && surface.scalars.size() != points) return "scalars need one value for each point";
+    if (surface.triangles.empty() || surface.triangles.size() % 3U != 0U)
+        return "triangles need three point indices each";
+    for (const std::uint32_t index : surface.triangles)
+        if (index >= points) return "a triangle refers to a point that does not exist";
+    return nullptr;
+}
+
+[[nodiscard]] inline bool isUsable(const InitialView3D& view) noexcept
+{
+    bool finite = std::isfinite(view.distanceScale);
+    for (const double value : view.lookDirection) finite = finite && std::isfinite(value);
+    for (const double value : view.viewUp) finite = finite && std::isfinite(value);
+    return finite;
+}
+} // namespace graphics_frame_detail
+
+inline bool RangeFrame::isValid() const noexcept { return graphics_frame_detail::payloadProblem(*this) == nullptr; }
+inline bool PointCloudData::isValid() const noexcept { return graphics_frame_detail::payloadProblem(*this) == nullptr; }
+inline bool SurfaceMeshData::isValid() const noexcept { return graphics_frame_detail::payloadProblem(*this) == nullptr; }

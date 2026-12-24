@@ -8,8 +8,7 @@
 namespace GraphicsSceneFileLoaderDetail
 {
 using GraphicsFileIO::kImportedGeometryGroup;
-
-void setFrameMetadata(GraphicsFrameAssembler& builder, const QString& path);
+using GraphicsFileIO::setFileMetadata;
 
 GraphicsFrameFileLoadResult finishPointCloudLoad(
     GraphicsFrameAssembler& builder,

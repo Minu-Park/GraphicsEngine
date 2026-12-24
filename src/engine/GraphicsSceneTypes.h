@@ -11,6 +11,7 @@
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "GraphicsImageScalar.h"
 #include "GraphicsPresentationConfig.h"
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 

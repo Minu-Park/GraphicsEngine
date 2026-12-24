@@ -6,15 +6,14 @@
 
 namespace GraphicsFileIO
 {
-GraphicsFrameMetadata metadataForPath(const QString& path)
+void setFileMetadata(GraphicsFrameAssembler& builder, const QString& path, const GraphicsFrameComponent component)
 {
     const QFileInfo info(path);
-    GraphicsFrameMetadata metadata;
+    GraphicsFrameMetadata& metadata = builder.metadata();
     metadata.sourceName = info.absoluteFilePath().toUtf8().toStdString();
     metadata.cohortId = metadata.sourceName;
     metadata.frameId = info.baseName().toUtf8().toStdString();
-    metadata.loadedFromFile = true;
-    return metadata;
+    builder.content().fileOrigin = {true, component};
 }
 
 QString withDefaultExtension(const QString& path, const QString& extension)

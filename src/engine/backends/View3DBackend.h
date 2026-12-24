@@ -12,6 +12,7 @@
  * This backend does not process 2D image sequences.
  */
 
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "graphics/data/GraphicsRenderOptions.h"

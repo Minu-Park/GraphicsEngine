@@ -12,6 +12,7 @@
  * metadata through the analysis result.
  */
 
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 

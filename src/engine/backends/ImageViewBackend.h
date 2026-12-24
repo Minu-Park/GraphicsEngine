@@ -10,6 +10,7 @@
  * Range2D hover, analysis request forwarding, and zoom/status integration.
  */
 
+#include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"

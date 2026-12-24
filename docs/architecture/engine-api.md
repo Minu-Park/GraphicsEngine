@@ -128,6 +128,16 @@ if (range)                                // false when the memory was refused
     decode(packet, range.z(), range.validMask());
 
 auto frame = builder.publish();           // the frame, or the first error
+if (!frame)
+    log(frame.reason());                  // "range resource=range: scales and offsets must be finite"
+```
+
+An image that the producer fills needs only its shape:
+
+```cpp
+auto image = builder.addImage("image", width, height, GraphicsImagePixelFormat::Mono8);
+if (image)
+    camera.read(image.data(), image->pixels.size());
 ```
 
 - **Add, then fill.** `add*()` states the shape. The first access to samples, or
@@ -139,15 +149,26 @@ auto frame = builder.publish();           // the frame, or the first error
   steps: a host may set the source name before a producer sets the frame number.
 - **An image source is read when the memory is obtained**, so it must stay valid until
   `publish()` returns. `bytes` limits what is read: missing bytes become zero. The source
-  also states byte order, bit shift and narrowing to 8 bits. Without a data pointer the
-  producer fills the image through the returned resource.
-- **One place for errors.** The builder keeps the first error and `publish()` returns it.
-  Calls after an error do nothing, and sample pointers are null, so a producer tests the
+  also states byte order, bit shift and narrowing to 8 bits. A null data pointer is an
+  error, so a camera that delivers no buffer cannot become an image with undefined samples.
+- **Samples that nobody writes have no defined value.** The builder does not clear memory
+  that the producer fills, because that would cost a write of every sample. A Range marks
+  samples without a measurement in its valid mask or with a NaN in Z.
+- **One place for errors.** The builder keeps the first error, and `publish()` returns it
+  with a `reason()` that names the resource and the rule. After an error a resource can
+  still be described, but its sample pointers are null, so a producer tests the
   resource before it fills one. Refusal is normal in a live stream: a host refuses memory
   while its readers still hold all of it. A producer that wants to leave out a bad image
   checks `GraphicsImageSource::failure()` before adding it.
 - **Adding after filling** works for a builder without a host source, which allocates
   again. A host source gives the memory of a frame once, so there it is an error.
+- **A published frame can be stored.** Publishing refuses what a file or another process could
+  not take: sizes that do not match, scales, offsets and initial views that are not finite,
+  uniform X/Y scales of zero, explicit X/Y without coordinates, and unknown enumerators.
+- **The builder is done after `publish()`.** Its resources and metadata can still be used
+  without harm, but have no effect. Keep the frame while using what it returns: `images()`,
+  `metadata()` and a resource refer to it. A span such as `pixels` keeps its samples alive
+  by itself.
 - **Memory first, description later.** A device that writes into its destination before
   the layout is known calls `builder.reserve(bytes)` and later adds an image source that
   points into that memory. It is used in place when it needs no conversion.

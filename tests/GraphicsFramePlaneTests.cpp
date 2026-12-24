@@ -1387,7 +1387,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         if (builderOpensSource) {
             GraphicsFrameBuilder builder(session.frameSource());
             const auto image = builder.addImage(
-                kImageId, {nullptr, 16, 16, GraphicsImagePixelFormat::Mono8}, "Peer image display name", kGroupId);
+                kImageId, 16, 16, GraphicsImagePixelFormat::Mono8, "Peer image display name", kGroupId);
             const auto range =
                 builder.addRange(kRangeId, 8, 8, GraphicsRangeChannel::None, "Peer range display name", kGroupId);
             if (!range) return false;
