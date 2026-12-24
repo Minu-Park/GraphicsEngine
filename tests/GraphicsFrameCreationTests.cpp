@@ -715,6 +715,177 @@ void aSourceWithoutAPoolStillWorks()
     second.addRange("range", 1, 1).z()[0] = 1.0F;
     assert(published(second).hasRangeFrame() && local.contentPoolStats().acquisitions == 1U);
 }
+
+void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
+{
+    class FixedSource final : public GraphicsFrameContextSource
+    {
+    public:
+        explicit FixedSource(std::size_t capacity)
+            : m_capacity(capacity)
+            , m_storage(capacity, std::uint8_t{0xABU})
+            , m_allocator(std::make_shared<FixedAllocator>(m_storage.data(), capacity))
+        {
+        }
+        std::uint8_t* data() noexcept { return m_storage.data(); }
+        std::size_t size() const noexcept { return m_capacity; }
+        void fill(const std::uint8_t pattern) noexcept { std::memset(m_storage.data(), pattern, m_capacity); }
+
+    private:
+        class FixedAllocation final : public GraphicsAllocation
+        {
+        public:
+            FixedAllocation(std::byte* const memory, const std::size_t bytes) noexcept
+                : GraphicsAllocation(memory, bytes, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
+            {
+            }
+            void destroy() noexcept override { delete this; }
+        };
+        class FixedAllocator final : public GraphicsFrameAllocator
+        {
+        public:
+            FixedAllocator(std::uint8_t* const base, const std::size_t capacity) noexcept
+                : m_base(base)
+                , m_capacity(capacity)
+            {
+            }
+            GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, std::size_t) noexcept override
+            {
+                if (bytes > m_capacity) return GraphicsFrameError::Capacity;
+                auto* alloc = new FixedAllocation(reinterpret_cast<std::byte*>(m_base), m_capacity);
+                return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
+            }
+            std::uint8_t* m_base = nullptr;
+            std::size_t m_capacity = 0;
+        };
+
+        GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t bytes) noexcept override
+        {
+            if (bytes > m_capacity) return GraphicsFrameError::Capacity;
+            return GraphicsFrameContext(m_allocator, m_pool);
+        }
+        std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
+        std::size_t fixedBufferBytes() const noexcept override { return m_capacity; }
+
+        std::size_t m_capacity = 0;
+        std::vector<std::uint8_t> m_storage;
+        std::shared_ptr<FixedAllocator> m_allocator;
+        std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
+    };
+
+    // Works without reserve(): zero-copy placement, row padding cleared, short payload tail cleared.
+    FixedSource source(64U);
+    source.fill(0xABU);
+    // Write 3x2 Mono8 image with stride 8 at offset 0 (row padding bytes [3..7] and [11..15] have 0xAB).
+    for (int row = 0; row < 2; ++row)
+        for (int col = 0; col < 3; ++col)
+            source.data()[row * 8 + col] = static_cast<std::uint8_t>(10 + row * 3 + col);
+    {
+        GraphicsFrameBuilder builder(source);
+        builder.addImage("padded", {source.data(), 3, 2, Format::Mono8, 8});
+        const GraphicsFrame frame = published(builder);
+        const GraphicsImage& img = frame.firstImage()->payload;
+        assert(img.data() == source.data());
+        assert(img.stride == 8);
+        assert(img.data()[0] == 10U && img.data()[2] == 12U);
+        assert(img.data()[3] == 0U && img.data()[7] == 0U);
+        assert(img.data()[8] == 13U && img.data()[10] == 15U);
+        assert(img.data()[11] == 0U && img.data()[15] == 0U);
+    }
+
+    // Short payload: bytes past source.bytes are zeroed even when pre-filled with 0xCD.
+    source.fill(0xCDU);
+    {
+        GraphicsFrameBuilder builder(source);
+        builder.addImage("short", {source.data(), 4, 2, Format::Mono8, 0, 5U});
+        const GraphicsFrame frame = published(builder);
+        const GraphicsImage& img = frame.firstImage()->payload;
+        assert(img.data() == source.data());
+        assert(img.data()[0] == 0xCDU && img.data()[4] == 0xCDU);
+        assert(img.data()[5] == 0U && img.data()[7] == 0U);
+    }
+
+    // Past-end overlap is refused with a clear message and never copied onto itself.
+    {
+        GraphicsFrameBuilder builder(source);
+        builder.addImage("past-end", {source.data() + 56, 4, 4, Format::Mono8});
+        const auto result = builder.publish();
+        assert(!result && result.error() == Error::InvalidInput);
+        assert(result.reason().find("reach outside the fixed frame buffer") != std::string::npos);
+    }
+
+    // Partial overlap starting before the buffer is refused with a clear message.
+    {
+        class SubFixedSource final : public GraphicsFrameContextSource
+        {
+        public:
+            SubFixedSource(std::uint8_t* const ptr, const std::size_t len)
+                : m_len(len)
+                , m_allocator(std::make_shared<Alloc>(ptr, len))
+            {
+            }
+        private:
+            class Ref final : public GraphicsAllocation
+            {
+            public:
+                Ref(std::byte* const p, const std::size_t n) noexcept
+                    : GraphicsAllocation(p, n, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
+                {
+                }
+                void destroy() noexcept override { delete this; }
+            };
+            class Alloc final : public GraphicsFrameAllocator
+            {
+            public:
+                Alloc(std::uint8_t* const p, const std::size_t n) noexcept : m_p(p), m_n(n) {}
+                GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t b, std::size_t) noexcept override
+                {
+                    if (b > m_n) return GraphicsFrameError::Capacity;
+                    return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(new Ref(reinterpret_cast<std::byte*>(m_p), m_n)), 0U, b};
+                }
+                std::uint8_t* m_p;
+                std::size_t m_n;
+            };
+            GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t b) noexcept override
+            {
+                return b <= m_len ? GraphicsResult<GraphicsFrameContext>(GraphicsFrameContext(m_allocator, m_pool))
+                                  : GraphicsResult<GraphicsFrameContext>(GraphicsFrameError::Capacity);
+            }
+            std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
+            std::size_t fixedBufferBytes() const noexcept override { return m_len; }
+            std::size_t m_len;
+            std::shared_ptr<Alloc> m_allocator;
+            std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
+        };
+
+        std::vector<std::uint8_t> arena(96U, 0x11U);
+        SubFixedSource sub(arena.data() + 32U, 32U);
+        GraphicsFrameBuilder beforeStart(sub);
+        beforeStart.addImage("before-start", {arena.data() + 28U, 4, 4, Format::Mono8});
+        const auto badBefore = beforeStart.publish();
+        assert(!badBefore && badBefore.error() == Error::InvalidInput);
+        assert(badBefore.reason().find("reach outside the fixed frame buffer") != std::string::npos);
+
+        GraphicsFrameBuilder misaligned(sub);
+        misaligned.addImage("unaligned", {arena.data() + 33U, 2, 2, Format::Mono16});
+        const auto badAlign = misaligned.publish();
+        assert(!badAlign && badAlign.error() == Error::InvalidInput);
+        assert(badAlign.reason().find("not aligned") != std::string::npos);
+
+        GraphicsFrameBuilder converted(sub);
+        GraphicsImageSource swapped{arena.data() + 32U, 2, 2, Format::Mono16};
+        swapped.conversion = GraphicsImageConversion::SwapByteOrder;
+        converted.addImage("swapped", swapped);
+        const auto badConv = converted.publish();
+        assert(!badConv && badConv.error() == Error::InvalidInput);
+        assert(badConv.reason().find("cannot be converted in place") != std::string::npos);
+
+        // Explicit reserve() on a fixed-buffer builder is refused cleanly.
+        GraphicsFrameBuilder doubleReserve(sub);
+        assert(doubleReserve.reserve(16U) == nullptr);
+        assert(doubleReserve.publish().error() == Error::InvalidInput);
+    }
+}
 } // namespace
 
 int main()
@@ -737,5 +908,6 @@ int main()
     aWarmStreamAllocatesNoBookkeeping();
     metadataIsFilledInSteps();
     aSourceWithoutAPoolStillWorks();
+    fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap();
     return 0;
 }

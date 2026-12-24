@@ -217,6 +217,18 @@ public:
         , m_sourceContext(std::in_place, nullptr, Access::contentPool(source))
         , m_assembler(*m_sourceContext)
     {
+        if (const std::size_t fixed = Access::fixedBufferBytes(source); fixed != 0U)
+        {
+            m_fixedBuffer = true;
+            try
+            {
+                (void)commit(fixed);
+            }
+            catch (...)
+            {
+                fail(GraphicsFrameError::Allocation);
+            }
+        }
     }
     GraphicsFrameBuilder(const GraphicsFrameBuilder&) = delete;
     GraphicsFrameBuilder& operator=(const GraphicsFrameBuilder&) = delete;
@@ -405,8 +417,10 @@ private:
         image.pixelFormat = plan.format;
         image.declaredMonoSourceBits = source.significantBits;
         const bool valid = failure == GraphicsImageFailure::None;
-        const bool placed = valid && useReservedMemory(source, plan, image);
-        if (valid && !placed) image.stride = static_cast<int>(plan.stride);
+        const char* reservedError = nullptr;
+        const ReservedPlacement placement =
+            valid ? placeInReservedMemory(source, plan, image, reservedError) : ReservedPlacement::Outside;
+        if (valid && placement == ReservedPlacement::Outside) image.stride = static_cast<int>(plan.stride);
 
         Pending pending;
         pending.kind = Component::Image;
@@ -418,7 +432,10 @@ private:
             failResource("image", id, graphics_image_detail::failureText(failure),
                          failure == GraphicsImageFailure::ExtentOverflow ? GraphicsFrameError::Capacity
                                                                          : GraphicsFrameError::InvalidInput);
-        else if (!placed)
+        else if (placement == ReservedPlacement::Invalid)
+            failResource("image", id, reservedError ? reservedError : "image samples do not fit in the reserved buffer",
+                         GraphicsFrameError::InvalidInput);
+        else if (placement == ReservedPlacement::Outside)
             declare(pending, index);
         return Image(*this, index);
     }
@@ -533,28 +550,78 @@ private:
         fail(error, std::string(kind) + " resource=" + std::string(id) + ": " + problem);
     }
 
-    /** Points @p image at its samples in the memory of reserve(); false when they have to be copied. */
-    [[nodiscard]] bool useReservedMemory(const GraphicsImageSource& source, const graphics_image_detail::ImagePlan& plan,
-                                         GraphicsImage& image) const noexcept
+    enum class ReservedPlacement : std::uint8_t { Outside, Placed, Invalid };
+
+    /**
+     * Points @p image at its samples in the memory of reserve() or of a fixed buffer. Rejects any
+     * range that overlaps the reserved memory without fitting inside it cleanly, so an image inside
+     * the buffer is never copied onto itself and a partial overlap becomes a clear error.
+     */
+    [[nodiscard]] ReservedPlacement placeInReservedMemory(const GraphicsImageSource& source,
+                                                          const graphics_image_detail::ImagePlan& plan,
+                                                          GraphicsImage& image,
+                                                          const char*& errorReason) const noexcept
     {
-        const auto address = reinterpret_cast<std::uintptr_t>(source.data);
+        if (m_assembler.isPublished() || source.data == nullptr || m_reservedMemory.empty())
+            return ReservedPlacement::Outside;
         const auto first = reinterpret_cast<std::uintptr_t>(m_reservedMemory.data());
-        if (m_assembler.isPublished() || source.data == nullptr || first == 0U || address < first
-            || address - first >= m_reservedMemory.size() || address % plan.alignment != 0U
-            || source.conversion != GraphicsImageConversion::Copy)
-            return false;
-        const auto offset = static_cast<std::size_t>(address - first);
+        if (first == 0U) return ReservedPlacement::Outside;
+        const auto reservedSize = m_reservedMemory.size();
+        const auto last = first + reservedSize;
+        const auto address = reinterpret_cast<std::uintptr_t>(source.data);
         const bool isJpeg = source.format == GraphicsImagePixelFormat::Jpeg;
         const std::size_t stride = isJpeg ? plan.stride : plan.sourceStride;
-        const std::size_t bytes = isJpeg ? plan.bytes : stride * static_cast<std::size_t>(source.height);
-        if (stride > static_cast<std::size_t>((std::numeric_limits<int>::max)())
-            || bytes > m_reservedMemory.size() - offset)
-            return false;
+        const auto height = static_cast<std::size_t>(source.height);
+        if (!isJpeg && stride > 0U && height > (std::numeric_limits<std::size_t>::max)() / stride)
+        {
+            errorReason = "image extent overflows address space";
+            return ReservedPlacement::Invalid;
+        }
+        const std::size_t bytes = isJpeg ? plan.bytes : stride * height;
+        if (bytes == 0U) return ReservedPlacement::Outside;
+
+        // Overlap check without pointer/integer wraparound: [address, address + bytes) vs [first, last).
+        const bool startsBeforeEnd = address < last;
+        const bool endsAfterStart = address >= first || (first - address) < bytes;
+        if (!(startsBeforeEnd && endsAfterStart)) return ReservedPlacement::Outside;
+
+        if (address < first || bytes > last - address)
+        {
+            if (!m_fixedBuffer) return ReservedPlacement::Outside;
+            errorReason = "image samples reach outside the fixed frame buffer";
+            return ReservedPlacement::Invalid;
+        }
+        if (address % plan.alignment != 0U)
+        {
+            if (!m_fixedBuffer) return ReservedPlacement::Outside;
+            errorReason = "image samples in the fixed frame buffer are not aligned";
+            return ReservedPlacement::Invalid;
+        }
+        if (source.conversion != GraphicsImageConversion::Copy)
+        {
+            if (!m_fixedBuffer) return ReservedPlacement::Outside;
+            errorReason = "image samples in the fixed frame buffer cannot be converted in place";
+            return ReservedPlacement::Invalid;
+        }
+        if (stride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        {
+            if (!m_fixedBuffer) return ReservedPlacement::Outside;
+            errorReason = "image stride exceeds the maximum supported value";
+            return ReservedPlacement::Invalid;
+        }
+        const auto offset = static_cast<std::size_t>(address - first);
         image.stride = static_cast<int>(stride);
         image.pixels = m_reservedMemory.subspan(offset, bytes);
+        auto* const writable = const_cast<std::uint8_t*>(image.pixels.data());
         if (source.bytes != 0U && source.bytes < bytes)
-            std::memset(const_cast<std::uint8_t*>(image.pixels.data()) + source.bytes, 0, bytes - source.bytes);
-        return true;
+            std::memset(writable + source.bytes, 0, bytes - source.bytes);
+        if (m_fixedBuffer && !isJpeg && stride > plan.sourceRowBytes)
+        {
+            const std::size_t pad = stride - plan.sourceRowBytes;
+            for (std::size_t row = 0U; row < height; ++row)
+                std::memset(writable + row * stride + plan.sourceRowBytes, 0, pad);
+        }
+        return ReservedPlacement::Placed;
     }
 
     /** Obtains one block for every pending resource and @p reservedBytes; false after an error. */
@@ -692,6 +759,7 @@ private:
     /** Only a frame that adds more resources at once than fit inline allocates this. */
     std::vector<Pending> m_pendingOverflow;
     bool m_sourceOpened = false;
+    bool m_fixedBuffer = false;
     /** The first error, which publish() returns. */
     GraphicsFrameError m_error = GraphicsFrameError::None;
     /** Empty when the text of the error says enough, so a refusal of memory allocates nothing. */

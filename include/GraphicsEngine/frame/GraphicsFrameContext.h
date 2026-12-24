@@ -305,6 +305,11 @@ private:
     {
         return graphics_frame_detail::GraphicsFrameContext::local().contentPool();
     }
+    /**
+     * Nonzero when this source already owns one fixed writable buffer of that byte size, so
+     * GraphicsFrameBuilder binds it at construction without an explicit reserve() call.
+     */
+    [[nodiscard]] virtual std::size_t fixedBufferBytes() const noexcept { return 0U; }
 };
 
 namespace graphics_frame_detail
@@ -321,6 +326,10 @@ struct GraphicsFrameContextAccess final
         const GraphicsFrameContextSource& source) noexcept
     {
         return source.contentPool();
+    }
+    [[nodiscard]] static std::size_t fixedBufferBytes(const GraphicsFrameContextSource& source) noexcept
+    {
+        return source.fixedBufferBytes();
     }
 };
 } // namespace graphics_frame_detail
