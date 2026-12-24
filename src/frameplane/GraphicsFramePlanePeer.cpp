@@ -614,6 +614,72 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         std::size_t frameCount = 0;
     };
 
+    struct PendingCreateBufferSet final
+    {
+        std::uint64_t requestId = 0;
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        std::size_t bufferCount = 0;
+        GraphicsFixedBufferSet::SlotReturnedCallback onSlotReturned;
+        OutboundLink link;
+        bool linkDone = false;
+        bool completed = false;
+        GraphicsResult<std::unique_ptr<GraphicsFixedBufferSet>> result{GraphicsFrameError::Disconnected};
+    };
+
+    struct PendingReleaseBufferSet final
+    {
+        GraphicsBufferSetId setId = 0;
+        OutboundLink link;
+    };
+
+    struct StagedFixedSlot final
+    {
+        std::uint32_t slotIndex = 0;
+        GraphicsAllocationId allocationId = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        void* data = nullptr;
+        GraphicsAllocationRef writableBacking;
+        GraphicsAllocationRef writableAlias;
+    };
+
+    struct StagedBufferSet final
+    {
+        std::vector<StagedFixedSlot> slots;
+        bool failed = false;
+    };
+
+    struct FixedBufferSlot final
+    {
+        GraphicsAllocationId allocationId = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        void* data = nullptr;
+        GraphicsAllocationRef writableBacking;
+        GraphicsAllocationRef writableAlias;
+        bool inFlight = false;
+    };
+
+    struct FixedBufferSetState final
+    {
+        std::weak_ptr<Core> core;
+        GraphicsBufferSetId setId = 0;
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        std::size_t bufferCount = 0;
+
+        mutable std::mutex slotMutex;
+        std::vector<FixedBufferSlot> slots;
+
+        std::mutex callbackMutex;
+        std::condition_variable callbackCv;
+        bool released = false;
+        std::size_t callbacksInFlight = 0;
+        std::thread::id callbackThread{};
+        GraphicsFixedBufferSet::SlotReturnedCallback onSlotReturned;
+    };
+
     class PeerFrameContextSource final : public GraphicsFrameContextSource
     {
     public:
@@ -704,6 +770,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
 
     mutable std::mutex creditWaitMutex;
     std::condition_variable creditCv;
+
+    // Fixed buffer sets (separate from wallet and classStateMutex).
+    mutable std::mutex bufferSetMutex;
+    std::condition_variable bufferSetCv;
+    std::uint64_t nextBufferSetRequestId = 1;
+    std::unordered_map<std::uint64_t, std::shared_ptr<PendingCreateBufferSet>> pendingBufferSetCreates;
+    std::unordered_map<PendingReleaseBufferSet*, std::unique_ptr<PendingReleaseBufferSet>> pendingBufferSetReleases;
+    std::unordered_map<GraphicsBufferSetId, std::shared_ptr<FixedBufferSetState>> activeBufferSets;
+    std::vector<GraphicsBufferSetId> releasedBufferSetIds;
+    // I/O thread only: slots received ahead of BufferSetCreated in FIFO order.
+    std::unordered_map<GraphicsBufferSetId, StagedBufferSet> stagedBufferSets;
 
     std::shared_ptr<FrameScopePoolState> frameScopePool;
     PeerFrameContextSource frameSourceImpl;
@@ -1499,8 +1576,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
 
         std::lock_guard<std::mutex> pubLock(publishMutex);
-        const std::size_t leaseCount = wallet->takeSubmittedLeasesBatch(
+        std::size_t leaseCount = wallet->takeSubmittedLeasesBatch(
             frames.data(), frames.size(), publishLeasesScratch.data(), publishScratchCap);
+        if (leaseCount == 0U) {
+            leaseCount = takeFixedSetSubmittedLeases(
+                frames.data(), frames.size(), publishLeasesScratch.data(), publishScratchCap);
+        }
         if (leaseCount == 0U) return GraphicsPublishResult::NoGrantedStorage;
 
         publishRangesScratch.clear();
@@ -1593,6 +1674,266 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return GraphicsPublishResult::Closed;
         }
         return GraphicsPublishResult::Sent;
+    }
+
+    struct FixedAllocationCollect final
+    {
+        std::array<const GraphicsAllocation*, 16U> items{};
+        std::size_t count = 0;
+        bool overflow = false;
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (span.empty() || overflow) return;
+            const GraphicsAllocation* const alloc = span.allocation().get();
+            if (alloc == nullptr) {
+                overflow = true;
+                return;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                if (items[i] == alloc) return;
+            }
+            if (count >= items.size()) {
+                overflow = true;
+                return;
+            }
+            items[count++] = alloc;
+        }
+    };
+
+    [[nodiscard]] std::size_t takeFixedSetSubmittedLeases(
+        const GraphicsFrame* const* const frames,
+        const std::size_t frameCount,
+        GraphicsSubmittedLease* const outLeases,
+        const std::size_t maxLeases) noexcept
+    {
+        if (frames == nullptr || frameCount == 0U || outLeases == nullptr || maxLeases == 0U) return 0U;
+
+        FixedAllocationCollect collected;
+        for (std::size_t i = 0; i < frameCount; ++i) {
+            if (frames[i] == nullptr) return 0U;
+            const std::size_t before = collected.count;
+            graphics_frame_detail::forEachSpan(*frames[i], collected);
+            if (collected.overflow || collected.count == before) return 0U;
+        }
+        if (collected.count == 0U || collected.count > maxLeases) return 0U;
+
+        std::vector<GraphicsAllocationRef> releasedRefs;
+        std::size_t outCount = 0U;
+        {
+            std::lock_guard<std::mutex> setLock(bufferSetMutex);
+            if (activeBufferSets.empty()) return 0U;
+            struct Match final
+            {
+                FixedBufferSetState* state = nullptr;
+                std::size_t slotIndex = 0;
+            };
+            std::array<Match, 16U> matches{};
+            for (std::size_t k = 0; k < collected.count; ++k) {
+                bool found = false;
+                for (const auto& [setId, statePtr] : activeBufferSets) {
+                    (void)setId;
+                    std::lock_guard<std::mutex> slotLock(statePtr->slotMutex);
+                    for (std::size_t idx = 0; idx < statePtr->slots.size(); ++idx) {
+                        const FixedBufferSlot& slot = statePtr->slots[idx];
+                        if (!slot.inFlight && slot.writableAlias
+                            && slot.writableAlias.get() == collected.items[k]) {
+                            matches[k] = Match{statePtr.get(), idx};
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (!found) return 0U;
+            }
+            for (std::size_t k = 0; k < collected.count; ++k) {
+                FixedBufferSetState* const state = matches[k].state;
+                std::lock_guard<std::mutex> slotLock(state->slotMutex);
+                FixedBufferSlot& slot = state->slots[matches[k].slotIndex];
+                if (slot.inFlight || !slot.writableAlias) return 0U;
+                outLeases[outCount++] = GraphicsSubmittedLease{slot.allocationId, slot.leaseId, slot.generation};
+                slot.inFlight = true;
+                slot.leaseId = 0U;
+                slot.generation = 0U;
+                releasedRefs.push_back(std::move(slot.writableAlias));
+                releasedRefs.push_back(std::move(slot.writableBacking));
+            }
+        }
+        releasedRefs.clear();
+        return outCount;
+    }
+
+    [[nodiscard]] GraphicsResult<std::unique_ptr<GraphicsFixedBufferSet>> createBufferSet(
+        const std::size_t bytes,
+        const std::size_t alignment,
+        const std::size_t bufferCount,
+        GraphicsFixedBufferSet::SlotReturnedCallback onSlotReturned)
+    {
+        if (!canWrite || bytes == 0U || alignment == 0U || (alignment & (alignment - 1U)) != 0U
+            || bufferCount == 0U || bufferCount > (std::numeric_limits<std::uint32_t>::max)()) {
+            return GraphicsFrameError::InvalidInput;
+        }
+        if (closed.load(std::memory_order_acquire) || goodbyeStarted.load(std::memory_order_acquire)) {
+            return GraphicsFrameError::Disconnected;
+        }
+
+        auto pending = std::make_shared<PendingCreateBufferSet>();
+        pending->bytes = bytes;
+        pending->alignment = alignment;
+        pending->bufferCount = bufferCount;
+        pending->onSlotReturned = std::move(onSlotReturned);
+
+        bool shouldWake = false;
+        Outbox::CommitStatus commitStatus = Outbox::CommitStatus::Closed;
+        {
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            if (closed.load(std::memory_order_acquire) || goodbyeStarted.load(std::memory_order_acquire)) {
+                return GraphicsFrameError::Disconnected;
+            }
+            pending->requestId = nextBufferSetRequestId++;
+            pending->link.bind(&outbox, pending.get(), OutboundKind::PeerCreateBufferSet);
+            pendingBufferSetCreates.emplace(pending->requestId, pending);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            OutboundBatch batch;
+            batch.push(pending->link);
+            commitStatus = outbox.commitLocked(batch, &shouldWake);
+            if (commitStatus != Outbox::CommitStatus::Committed) {
+                pendingBufferSetCreates.erase(pending->requestId);
+            }
+        }
+        outbox.wakeOutsideLock(shouldWake);
+        if (commitStatus != Outbox::CommitStatus::Committed) {
+            return GraphicsFrameError::Disconnected;
+        }
+
+        std::unique_lock<std::mutex> lock(bufferSetMutex);
+        bufferSetCv.wait(lock, [&] {
+            return pending->completed || closed.load(std::memory_order_acquire);
+        });
+        if (!pending->completed) {
+            pendingBufferSetCreates.erase(pending->requestId);
+            return GraphicsFrameError::Disconnected;
+        }
+        return std::move(pending->result);
+    }
+
+    void queueReleaseBufferSetMessage(const GraphicsBufferSetId setId) noexcept
+    {
+        if (setId == 0U || closed.load(std::memory_order_acquire)) return;
+        bool shouldWake = false;
+        {
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            auto rec = std::make_unique<PendingReleaseBufferSet>();
+            rec->setId = setId;
+            PendingReleaseBufferSet* const raw = rec.get();
+            rec->link.bind(&outbox, raw, OutboundKind::PeerReleaseBufferSet);
+            auto inserted = pendingBufferSetReleases.emplace(raw, std::move(rec));
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            OutboundBatch batch;
+            batch.push(inserted.first->second->link);
+            if (outbox.commitLocked(batch, &shouldWake) != Outbox::CommitStatus::Committed) {
+                pendingBufferSetReleases.erase(inserted.first);
+            }
+        }
+        outbox.wakeOutsideLock(shouldWake);
+    }
+
+    void releaseBufferSetState(const std::shared_ptr<FixedBufferSetState>& state) noexcept
+    {
+        if (!state) return;
+        GraphicsFixedBufferSet::SlotReturnedCallback droppedCb;
+        {
+            std::unique_lock<std::mutex> cbLock(state->callbackMutex);
+            if (state->released) return;
+            state->released = true;
+            if (state->callbackThread != std::this_thread::get_id()) {
+                state->callbackCv.wait(cbLock, [&] { return state->callbacksInFlight == 0U; });
+            }
+            droppedCb = std::move(state->onSlotReturned);
+        }
+        droppedCb = {};
+
+        const GraphicsBufferSetId setId = state->setId;
+        {
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            activeBufferSets.erase(setId);
+            if (setId != 0U) releasedBufferSetIds.push_back(setId);
+        }
+
+        std::vector<GraphicsAllocationRef> droppedAllocations;
+        {
+            std::lock_guard<std::mutex> slotLock(state->slotMutex);
+            droppedAllocations.reserve(state->slots.size() * 2U);
+            for (auto& slot : state->slots) {
+                slot.inFlight = true;
+                slot.leaseId = 0U;
+                slot.generation = 0U;
+                if (slot.writableAlias) droppedAllocations.push_back(std::move(slot.writableAlias));
+                if (slot.writableBacking) droppedAllocations.push_back(std::move(slot.writableBacking));
+            }
+        }
+        // Drop unused slot allocations first so their Release messages commit ahead of ReleaseBufferSet.
+        droppedAllocations.clear();
+        queueReleaseBufferSetMessage(setId);
+    }
+
+    [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFixedSlot(
+        const std::shared_ptr<FixedBufferSetState>& state, const std::size_t index) noexcept
+    {
+        if (!state || closed.load(std::memory_order_acquire)) return GraphicsFrameError::Disconnected;
+        GraphicsAllocationRef alias;
+        {
+            std::lock_guard<std::mutex> slotLock(state->slotMutex);
+            if (index >= state->slots.size()) return GraphicsFrameError::InvalidInput;
+            const FixedBufferSlot& slot = state->slots[index];
+            if (slot.inFlight || !slot.writableAlias
+                || slot.writableAlias->state() != GraphicsAllocationState::Writable) {
+                return GraphicsFrameError::NoReadyCredit;
+            }
+            alias = slot.writableAlias;
+        }
+        FrameScopeAllocator* scopeSlot = nullptr;
+        {
+            std::lock_guard<std::mutex> poolLock(frameScopePool->mutex);
+            if (!frameScopePool->freeSlots.empty()) {
+                scopeSlot = frameScopePool->freeSlots.back();
+                frameScopePool->freeSlots.pop_back();
+            }
+        }
+        if (scopeSlot == nullptr) {
+            scopeSlot = new (std::nothrow) FrameScopeAllocator();
+            if (scopeSlot == nullptr) return GraphicsFrameError::Allocation;
+        }
+        scopeSlot->resetForCredit(std::move(alias), state->bytes, domainId, weak_from_this());
+        std::shared_ptr<GraphicsFrameAllocator> alloc(
+            scopeSlot,
+            FrameScopeDeleter{frameScopePool},
+            FrameScopeControlAllocator<char>{frameScopePool});
+        return GraphicsFrameContext(std::move(alloc), producerContentPool);
+    }
+
+    [[nodiscard]] bool resetFixedSlot(
+        const std::shared_ptr<FixedBufferSetState>& state, const std::size_t index) noexcept
+    {
+        if (!state) return false;
+        GraphicsAllocationRef oldAlias;
+        {
+            std::lock_guard<std::mutex> slotLock(state->slotMutex);
+            if (index >= state->slots.size()) return false;
+            FixedBufferSlot& slot = state->slots[index];
+            if (slot.inFlight || !slot.writableBacking) return false;
+            if (slot.writableAlias && slot.writableAlias->state() == GraphicsAllocationState::Writable) {
+                return true;
+            }
+            auto renewed = allocPool.createWritableAlias(slot.writableBacking);
+            if (!renewed) return false;
+            oldAlias = std::move(slot.writableAlias);
+            slot.writableAlias = std::move(renewed).value();
+        }
+        oldAlias = {};
+        return true;
     }
 
     [[nodiscard]] GraphicsPublishResult publish(
@@ -1921,6 +2262,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 }
             }
         }
+        {
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            for (auto& [reqId, pending] : pendingBufferSetCreates) {
+                (void)reqId;
+                if (!pending->completed) {
+                    pending->result = GraphicsFrameError::Disconnected;
+                    pending->completed = true;
+                }
+            }
+        }
+        bufferSetCv.notify_all();
         notifyWaiters();
     }
 
@@ -2014,6 +2366,22 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
         case OutboundKind::PeerGoodbye: {
             const std::size_t wireBytes = encodeGoodbyeInline(controlTxBuffer.data(), grantsReceivedIoThread);
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            break;
+        }
+        case OutboundKind::PeerCreateBufferSet: {
+            const auto* const req = static_cast<const PendingCreateBufferSet*>(link.record);
+            const std::size_t wireBytes = encodeCreateBufferSetInline(
+                controlTxBuffer.data(), req->requestId, req->bytes, req->alignment,
+                static_cast<std::uint32_t>(req->bufferCount));
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            break;
+        }
+        case OutboundKind::PeerReleaseBufferSet: {
+            const auto* const rel = static_cast<const PendingReleaseBufferSet*>(link.record);
+            const std::size_t wireBytes = encodeReleaseBufferSetInline(controlTxBuffer.data(), rel->setId);
             tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
             tx.sliceCount = 1U;
             break;
@@ -2113,6 +2481,45 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             goodbyeDeadline = std::chrono::steady_clock::now()
                 + std::chrono::milliseconds(kGracefulGoodbyeTimeoutMs);
             break;
+        case OutboundKind::PeerCreateBufferSet: {
+            auto* const req = static_cast<PendingCreateBufferSet*>(link.record);
+            std::shared_ptr<PendingCreateBufferSet> dropped;
+            {
+                std::lock_guard<std::mutex> lock(bufferSetMutex);
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    outbox.completeLocked(link);
+                }
+                req->linkDone = true;
+                if (req->completed) {
+                    const auto it = pendingBufferSetCreates.find(req->requestId);
+                    if (it != pendingBufferSetCreates.end()) {
+                        dropped = std::move(it->second);
+                        pendingBufferSetCreates.erase(it);
+                    }
+                }
+            }
+            dropped.reset();
+            break;
+        }
+        case OutboundKind::PeerReleaseBufferSet: {
+            auto* const rel = static_cast<PendingReleaseBufferSet*>(link.record);
+            std::unique_ptr<PendingReleaseBufferSet> dropped;
+            {
+                std::lock_guard<std::mutex> lock(bufferSetMutex);
+                {
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    outbox.completeLocked(link);
+                }
+                const auto it = pendingBufferSetReleases.find(rel);
+                if (it != pendingBufferSetReleases.end()) {
+                    dropped = std::move(it->second);
+                    pendingBufferSetReleases.erase(it);
+                }
+            }
+            dropped.reset();
+            break;
+        }
         default:
             outbox.complete(link);
             break;
@@ -2129,9 +2536,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
         LeaseRecordMap droppedLeases;
         std::vector<LeaseRecordMap::node_type> droppedFreeNodes;
+        std::unordered_map<std::uint64_t, std::shared_ptr<PendingCreateBufferSet>> droppedCreates;
+        std::unordered_map<PendingReleaseBufferSet*, std::unique_ptr<PendingReleaseBufferSet>> droppedReleases;
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
             std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            std::lock_guard<std::mutex> setLock(bufferSetMutex);
             std::lock_guard<std::mutex> outLock(outbox.mutex());
             OutboundLink* detached = outbox.unlinkAllLocked();
             while (detached != nullptr) {
@@ -2145,9 +2555,22 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
             droppedLeases.swap(leaseRecords);
             droppedFreeNodes.swap(freeLeaseNodes);
+            for (auto& [reqId, pending] : pendingBufferSetCreates) {
+                (void)reqId;
+                if (!pending->completed) {
+                    pending->result = GraphicsFrameError::Disconnected;
+                    pending->completed = true;
+                }
+            }
+            droppedCreates.swap(pendingBufferSetCreates);
+            droppedReleases.swap(pendingBufferSetReleases);
         }
+        stagedBufferSets.clear();
         droppedLeases.clear();
         droppedFreeNodes.clear();
+        droppedCreates.clear();
+        droppedReleases.clear();
+        bufferSetCv.notify_all();
         notifyWaiters();
     }
 
@@ -2273,6 +2696,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             break;
         case MessageType::ClassRefused:
             if (canWrite) return handleClassRefused(payload);
+            break;
+        case MessageType::BufferSetGrant:
+            if (canWrite) return handleBufferSetGrant(payload);
+            break;
+        case MessageType::BufferSetCreated:
+            if (canWrite) return handleBufferSetCreated(payload);
             break;
         default:
             break;
@@ -2587,6 +3016,255 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         notifyWaiters();
         return true;
     }
+
+    bool handleBufferSetGrant(PlaneBytesView payload)
+    {
+        BufferSetGrantMessage grant;
+        if (!decodeBufferSetGrant(payload, &grant)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed BufferSetGrant."));
+        }
+        if (goodbyeStarted.load(std::memory_order_acquire)) {
+            return true;
+        }
+
+        std::shared_ptr<FixedBufferSetState> activeSet;
+        bool alreadyReleased = false;
+        {
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            const auto it = activeBufferSets.find(grant.setId);
+            if (it != activeBufferSets.end()) {
+                activeSet = it->second;
+            } else {
+                alreadyReleased = std::find(releasedBufferSetIds.begin(), releasedBufferSetIds.end(), grant.setId)
+                    != releasedBufferSetIds.end();
+            }
+        }
+
+        if (alreadyReleased) {
+            // Regrant raced with release(): accept the grant count for Goodbye and return the lease at once.
+            ++grantsReceivedIoThread;
+            statGrants.fetch_add(1U, std::memory_order_relaxed);
+            if (PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(grant.leaseId, grant.generation)) {
+                {
+                    std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                    leaseRec->writeAllocationId = grant.allocationId;
+                }
+                enqueueRelease(grant.leaseId, grant.generation);
+            }
+            return true;
+        }
+
+        Installed installed;
+        {
+            std::lock_guard<std::mutex> lock(installMutex);
+            const auto it = installs.find(grant.allocationId);
+            if (it == installs.end()) {
+                if (failedWritableInstalls.count(grant.allocationId) != 0U) {
+                    if (!activeSet) stagedBufferSets[grant.setId].failed = true;
+                    return true;
+                }
+                return protocolFail(GraphicsProtocolError::UnknownBacking,
+                    detail::formatText("BufferSetGrant names backing %1, which is not installed.", grant.allocationId));
+            }
+            installed = it->second;
+        }
+        if (!sameLayout(installed.layout, grant.mappedBytes, grant.payloadOffset, grant.payloadCapacity, grant.alignment)) {
+            return protocolFail(GraphicsProtocolError::GrantRejected,
+                GE_PLANE_TEXT("BufferSetGrant does not match its installed backing."));
+        }
+
+        PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(grant.leaseId, grant.generation);
+        if (leaseRec == nullptr) {
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Duplicate fixed grant lease id."));
+        }
+        {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            leaseRec->writeAllocationId = grant.allocationId;
+        }
+
+        auto bound = allocPool.bindWritable(
+            installed.mapping, installed.layout, grant.generation, domainId, releaseHook(*leaseRec));
+        if (!bound) {
+            {
+                std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                recycleLeaseRecordLocked(grant.leaseId);
+            }
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Fixed grant could not be bound."));
+        }
+        auto alias = allocPool.createWritableAlias(bound.value());
+        if (!alias) {
+            bound.value() = {};
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("Fixed grant alias could not be bound."));
+        }
+
+        ++grantsReceivedIoThread;
+        statGrants.fetch_add(1U, std::memory_order_relaxed);
+        void* const payloadPtr = static_cast<std::uint8_t*>(installed.mapping->data()) + installed.layout.payloadOffset;
+
+        if (!activeSet) {
+            auto& staged = stagedBufferSets[grant.setId];
+            staged.slots.push_back(StagedFixedSlot{
+                grant.slotIndex, grant.allocationId, grant.leaseId, grant.generation,
+                payloadPtr, std::move(bound).value(), std::move(alias).value()});
+            return true;
+        }
+
+        if (grant.slotIndex >= activeSet->bufferCount) {
+            alias.value() = {};
+            bound.value() = {};
+            return protocolFail(GraphicsProtocolError::GrantRejected, GE_PLANE_TEXT("BufferSetGrant slot out of range."));
+        }
+
+        GraphicsAllocationRef oldBacking;
+        GraphicsAllocationRef oldAlias;
+        {
+            std::lock_guard<std::mutex> slotLock(activeSet->slotMutex);
+            FixedBufferSlot& slot = activeSet->slots[grant.slotIndex];
+            oldBacking = std::move(slot.writableBacking);
+            oldAlias = std::move(slot.writableAlias);
+            slot.allocationId = grant.allocationId;
+            slot.leaseId = grant.leaseId;
+            slot.generation = grant.generation;
+            slot.data = payloadPtr;
+            slot.writableBacking = std::move(bound).value();
+            slot.writableAlias = std::move(alias).value();
+            slot.inFlight = false;
+        }
+        oldAlias = {};
+        oldBacking = {};
+
+        GraphicsFixedBufferSet::SlotReturnedCallback cb;
+        {
+            std::lock_guard<std::mutex> cbLock(activeSet->callbackMutex);
+            if (activeSet->released || !activeSet->onSlotReturned) return true;
+            cb = activeSet->onSlotReturned;
+            ++activeSet->callbacksInFlight;
+            activeSet->callbackThread = std::this_thread::get_id();
+        }
+        // Run the user's slot-returned callback with zero GraphicsEngine locks held.
+        try {
+            cb(static_cast<std::size_t>(grant.slotIndex));
+        } catch (...) {
+        }
+        {
+            std::lock_guard<std::mutex> cbLock(activeSet->callbackMutex);
+            activeSet->callbackThread = std::thread::id{};
+            if (activeSet->callbacksInFlight > 0U && --activeSet->callbacksInFlight == 0U) {
+                activeSet->callbackCv.notify_all();
+            }
+        }
+        return true;
+    }
+
+    bool handleBufferSetCreated(PlaneBytesView payload)
+    {
+        BufferSetCreatedMessage reply;
+        if (!decodeBufferSetCreated(payload, &reply)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed BufferSetCreated."));
+        }
+
+        StagedBufferSet staged;
+        if (reply.setId != 0U) {
+            const auto sIt = stagedBufferSets.find(reply.setId);
+            if (sIt != stagedBufferSets.end()) {
+                staged = std::move(sIt->second);
+                stagedBufferSets.erase(sIt);
+            }
+        }
+
+        std::shared_ptr<PendingCreateBufferSet> pending;
+        {
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            const auto it = pendingBufferSetCreates.find(reply.requestId);
+            if (it != pendingBufferSetCreates.end()) {
+                pending = it->second;
+            }
+        }
+        if (!pending) {
+            // Caller gone; release any staged slots and tell the host to drop the set.
+            staged.slots.clear();
+            if (reply.setId != 0U) {
+                {
+                    std::lock_guard<std::mutex> lock(bufferSetMutex);
+                    releasedBufferSetIds.push_back(reply.setId);
+                }
+                queueReleaseBufferSetMessage(reply.setId);
+            }
+            return true;
+        }
+
+        if (reply.setId == 0U) {
+            const auto err = static_cast<GraphicsFrameError>(reply.error);
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            pending->result = GraphicsResult<std::unique_ptr<GraphicsFixedBufferSet>>(err, reply.reason);
+            pending->completed = true;
+            if (pending->linkDone) pendingBufferSetCreates.erase(reply.requestId);
+            bufferSetCv.notify_all();
+            return true;
+        }
+
+        const bool allMapped = !staged.failed && staged.slots.size() == pending->bufferCount;
+        std::vector<FixedBufferSlot> orderedSlots;
+        bool indicesValid = allMapped;
+        if (indicesValid) {
+            orderedSlots.resize(pending->bufferCount);
+            std::vector<bool> seen(pending->bufferCount, false);
+            for (auto& item : staged.slots) {
+                if (item.slotIndex >= pending->bufferCount || seen[item.slotIndex]) {
+                    indicesValid = false;
+                    break;
+                }
+                seen[item.slotIndex] = true;
+                FixedBufferSlot& dst = orderedSlots[item.slotIndex];
+                dst.allocationId = item.allocationId;
+                dst.leaseId = item.leaseId;
+                dst.generation = item.generation;
+                dst.data = item.data;
+                dst.writableBacking = std::move(item.writableBacking);
+                dst.writableAlias = std::move(item.writableAlias);
+                dst.inFlight = false;
+            }
+        }
+
+        if (!indicesValid) {
+            orderedSlots.clear();
+            staged.slots.clear();
+            {
+                std::lock_guard<std::mutex> lock(bufferSetMutex);
+                releasedBufferSetIds.push_back(reply.setId);
+                pending->result = GraphicsResult<std::unique_ptr<GraphicsFixedBufferSet>>(
+                    GraphicsFrameError::Allocation, "One or more fixed buffers could not be mapped in the worker.");
+                pending->completed = true;
+                if (pending->linkDone) pendingBufferSetCreates.erase(reply.requestId);
+            }
+            queueReleaseBufferSetMessage(reply.setId);
+            bufferSetCv.notify_all();
+            return true;
+        }
+
+        auto state = std::make_shared<FixedBufferSetState>();
+        state->core = weak_from_this();
+        state->setId = reply.setId;
+        state->bytes = pending->bytes;
+        state->alignment = pending->alignment;
+        state->bufferCount = pending->bufferCount;
+        state->slots = std::move(orderedSlots);
+        state->onSlotReturned = std::move(pending->onSlotReturned);
+
+        auto handle = makeFixedBufferSetHandle(state);
+        {
+            std::lock_guard<std::mutex> lock(bufferSetMutex);
+            activeBufferSets.emplace(reply.setId, std::move(state));
+            pending->result = std::move(handle);
+            pending->completed = true;
+            if (pending->linkDone) pendingBufferSetCreates.erase(reply.requestId);
+        }
+        bufferSetCv.notify_all();
+        return true;
+    }
+
+    static std::unique_ptr<GraphicsFixedBufferSet> makeFixedBufferSetHandle(
+        std::shared_ptr<FixedBufferSetState> state);
 
     bool handleClassUpdate(PlaneBytesView payload)
     {
@@ -2945,6 +3623,93 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     }
 };
 
+struct GraphicsFixedBufferSet::State final
+{
+    std::shared_ptr<GraphicsFramePlanePeerSession::Core::FixedBufferSetState> inner;
+};
+
+std::unique_ptr<GraphicsFixedBufferSet> GraphicsFramePlanePeerSession::Core::makeFixedBufferSetHandle(
+    std::shared_ptr<FixedBufferSetState> state)
+{
+    auto wrapper = std::make_shared<GraphicsFixedBufferSet::State>();
+    wrapper->inner = std::move(state);
+    return std::unique_ptr<GraphicsFixedBufferSet>(new GraphicsFixedBufferSet(std::move(wrapper)));
+}
+
+GraphicsFixedBufferSet::GraphicsFixedBufferSet(std::shared_ptr<State> state) noexcept
+    : m_state(std::move(state))
+{
+}
+
+GraphicsFixedBufferSet::~GraphicsFixedBufferSet()
+{
+    release();
+}
+
+GraphicsFixedBufferSet::GraphicsFixedBufferSet(GraphicsFixedBufferSet&& other) noexcept = default;
+GraphicsFixedBufferSet& GraphicsFixedBufferSet::operator=(GraphicsFixedBufferSet&& other) noexcept
+{
+    if (this != &other) {
+        release();
+        m_state = std::move(other.m_state);
+    }
+    return *this;
+}
+
+GraphicsBufferSetId GraphicsFixedBufferSet::id() const noexcept
+{
+    return (m_state && m_state->inner) ? m_state->inner->setId : 0U;
+}
+
+std::size_t GraphicsFixedBufferSet::size() const noexcept
+{
+    return (m_state && m_state->inner) ? m_state->inner->bufferCount : 0U;
+}
+
+std::size_t GraphicsFixedBufferSet::bytes() const noexcept
+{
+    return (m_state && m_state->inner) ? m_state->inner->bytes : 0U;
+}
+
+std::size_t GraphicsFixedBufferSet::alignment() const noexcept
+{
+    return (m_state && m_state->inner) ? m_state->inner->alignment : 0U;
+}
+
+void* GraphicsFixedBufferSet::data(const std::size_t index) const noexcept
+{
+    if (!m_state || !m_state->inner) return nullptr;
+    auto& inner = *m_state->inner;
+    std::lock_guard<std::mutex> lock(inner.slotMutex);
+    return index < inner.slots.size() ? inner.slots[index].data : nullptr;
+}
+
+GraphicsResult<GraphicsFrameContext> GraphicsFixedBufferSet::beginSlot(const std::size_t index) noexcept
+{
+    if (!m_state || !m_state->inner) return GraphicsFrameError::Disconnected;
+    const auto core = m_state->inner->core.lock();
+    if (!core) return GraphicsFrameError::Disconnected;
+    return core->beginFixedSlot(m_state->inner, index);
+}
+
+bool GraphicsFixedBufferSet::resetSlot(const std::size_t index) noexcept
+{
+    if (!m_state || !m_state->inner) return false;
+    const auto core = m_state->inner->core.lock();
+    if (!core) return false;
+    return core->resetFixedSlot(m_state->inner, index);
+}
+
+void GraphicsFixedBufferSet::release() noexcept
+{
+    if (!m_state || !m_state->inner) return;
+    auto inner = std::move(m_state->inner);
+    m_state.reset();
+    if (const auto core = inner->core.lock()) {
+        core->releaseBufferSetState(inner);
+    }
+}
+
 GraphicsFramePlanePeerSession::GraphicsFramePlanePeerSession(std::shared_ptr<Core> core) noexcept
     : m_core(std::move(core))
 {
@@ -3145,6 +3910,15 @@ GraphicsCreditWaitStatus GraphicsFramePlanePeerSession::waitForCredit(
 void GraphicsFramePlanePeerSession::notifyCreditWaiters() noexcept
 {
     m_core->notifyWaiters();
+}
+
+GraphicsResult<std::unique_ptr<GraphicsFixedBufferSet>> GraphicsFramePlanePeerSession::createBufferSet(
+    const std::size_t bytes,
+    const std::size_t alignment,
+    const std::size_t bufferCount,
+    GraphicsFixedBufferSet::SlotReturnedCallback onSlotReturned)
+{
+    return m_core->createBufferSet(bytes, alignment, bufferCount, std::move(onSlotReturned));
 }
 
 GraphicsBorrowCheck GraphicsFramePlanePeerSession::checkBorrowedSpan(

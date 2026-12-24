@@ -185,6 +185,58 @@ enum class GraphicsBorrowCheck : std::uint8_t
     OutsideOfferedExtents
 };
 
+class GraphicsFramePlanePeerSession;
+
+/**
+ * Move-only handle to a fixed-address shared buffer set created on a producer peer session.
+ * Every buffer keeps the same virtual address for the lifetime of the set.
+ */
+class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFixedBufferSet final
+{
+public:
+    /** Called on the peer session I/O thread with no GraphicsEngine lock held when the last reader drops slot @p slotIndex. */
+    using SlotReturnedCallback = std::function<void(std::size_t slotIndex)>;
+
+    ~GraphicsFixedBufferSet();
+    GraphicsFixedBufferSet(const GraphicsFixedBufferSet&) = delete;
+    GraphicsFixedBufferSet& operator=(const GraphicsFixedBufferSet&) = delete;
+    GraphicsFixedBufferSet(GraphicsFixedBufferSet&& other) noexcept;
+    GraphicsFixedBufferSet& operator=(GraphicsFixedBufferSet&& other) noexcept;
+
+    [[nodiscard]] GraphicsBufferSetId id() const noexcept;
+    [[nodiscard]] std::size_t size() const noexcept;
+    [[nodiscard]] std::size_t bytes() const noexcept;
+    [[nodiscard]] std::size_t alignment() const noexcept;
+    /** Fixed writable address of buffer @p index; null when out of range or after release(). */
+    [[nodiscard]] void* data(std::size_t index) const noexcept;
+
+    /**
+     * Returns a single-frame context backed by buffer @p index without allocating.
+     * Fails when @p index is out of range, currently in flight, or after release().
+     */
+    [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginSlot(std::size_t index) noexcept;
+
+    /**
+     * Renews buffer @p index for another local frame build when a frame built on it was never
+     * published on the frame plane (for example an incomplete grab, refused delivery, or fallback copy).
+     */
+    [[nodiscard]] bool resetSlot(std::size_t index) noexcept;
+
+    /**
+     * Ends producer use of this set. Waits for any running SlotReturnedCallback to return, guarantees
+     * no further callbacks run, releases unused writer leases, and tells the host to retire the set
+     * (frames still held by readers stay readable until their last reader drops). Must not be called
+     * from inside SlotReturnedCallback.
+     */
+    void release() noexcept;
+
+private:
+    friend class GraphicsFramePlanePeerSession;
+    struct State;
+    explicit GraphicsFixedBufferSet(std::shared_ptr<State> state) noexcept;
+    std::shared_ptr<State> m_state;
+};
+
 class GRAPHICSENGINEFRAMEPLANE_EXPORT GraphicsFramePlanePeerSession final
 {
 public:
@@ -286,6 +338,18 @@ public:
     /** Wakes any threads currently waiting in waitForCredit(). */
     void notifyCreditWaiters() noexcept;
 
+    /**
+     * Producer only: allocates a fixed-address set of @p bufferCount shared buffers of (@p bytes, @p alignment)
+     * all-or-nothing inside the global budget. Refused at once when the budget does not allow it.
+     * @p onSlotReturned runs on the session I/O thread with no GraphicsEngine lock held whenever the last reader
+     * releases a published buffer of this set, and never after the returned handle is released or destroyed.
+     */
+    [[nodiscard]] GraphicsResult<std::unique_ptr<GraphicsFixedBufferSet>> createBufferSet(
+        std::size_t bytes,
+        std::size_t alignment,
+        std::size_t bufferCount,
+        GraphicsFixedBufferSet::SlotReturnedCallback onSlotReturned);
+
     /** Sends one Publish for a frame built from context() or frameSource(). The frame stays valid until its holders drop. */
     [[nodiscard]] GraphicsPublishResult publish(
         const GraphicsFrame& frame,
@@ -335,6 +399,7 @@ public:
 
 private:
     friend class GraphicsFramePlanePeer;
+    friend class GraphicsFixedBufferSet;
     struct Core;
     explicit GraphicsFramePlanePeerSession(std::shared_ptr<Core> core) noexcept;
     std::shared_ptr<Core> m_core;

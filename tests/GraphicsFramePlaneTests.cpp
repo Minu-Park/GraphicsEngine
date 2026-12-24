@@ -809,6 +809,8 @@ private slots:
     void offerEncodeFailureRollsBackProvisionalMaterialization();
     void foreignSessionWriterBackingIsRefusedEvenWithMatchingPublishedLeaseId();
     void frameSourceContextEnforcesBorrowAuthorityAndRejectsExternalAdmission();
+    void fixedBufferSetRoundTripPressureAndRelease();
+    void fixedBufferSetOverBudgetRefusedAllOrNothing();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -9772,7 +9774,7 @@ void GraphicsFramePlaneTests::hostRefusesHostileTransactionsBeforeSealingAnythin
 
 void GraphicsFramePlaneTests::previousProtocolVersionIsRefusedWithATypedRejectAndNoLegacyPath()
 {
-    QCOMPARE(kProtocolVersion, std::uint32_t{6U});
+    QCOMPARE(kProtocolVersion, std::uint32_t{7U});
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-version", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
@@ -10328,6 +10330,217 @@ void GraphicsFramePlaneTests::frameSourceContextEnforcesBorrowAuthorityAndReject
     auto adopted = builder.adopt(std::vector<std::uint8_t>(16U, 0x33U));
     QVERIFY(!adopted.hasValue());
     QCOMPARE(adopted.error(), GraphicsFrameError::InvalidInput);
+}
+
+void GraphicsFramePlaneTests::fixedBufferSetRoundTripPressureAndRelease()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 6U});
+    auto producer = engine.registerProducer({"fp-fixed-roundtrip", 0U, kSlotBytes * 6U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3101U, producer, {{kSlotBytes, 64U, 2U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    GraphicsFramePlanePeerSession& peer = *connected.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *connected.acc.session;
+
+    std::mutex retMutex;
+    std::condition_variable retCv;
+    std::vector<std::size_t> returnedSlots;
+    std::atomic<bool> blockNextCallback{false};
+    std::promise<void> callbackEntered;
+    std::promise<void> allowCallbackExit;
+    auto allowExitFuture = allowCallbackExit.get_future().share();
+    bool callbackEnteredSignalled = false;
+    GraphicsFixedBufferSet* setPtr = nullptr;
+    std::atomic<bool> callbackCalledSessionWithoutDeadlock{false};
+
+    auto created = peer.createBufferSet(kSlotBytes, 4096U, 3U, [&](const std::size_t slot) {
+        const auto s = peer.stats();
+        if (setPtr && setPtr->data(slot) != nullptr && s.grants >= 3U) {
+            callbackCalledSessionWithoutDeadlock.store(true, std::memory_order_release);
+        }
+        if (blockNextCallback.exchange(false, std::memory_order_acq_rel)) {
+            if (!callbackEnteredSignalled) {
+                callbackEnteredSignalled = true;
+                callbackEntered.set_value();
+            }
+            allowExitFuture.wait();
+        }
+        {
+            std::lock_guard<std::mutex> lock(retMutex);
+            returnedSlots.push_back(slot);
+        }
+        retCv.notify_all();
+    });
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+    setPtr = set.get();
+    QCOMPARE(set->size(), std::size_t{3U});
+    QCOMPARE(set->bytes(), kSlotBytes);
+    QCOMPARE(set->alignment(), std::size_t{4096U});
+
+    std::array<void*, 3> initialAddrs{};
+    for (std::size_t i = 0; i < 3U; ++i) {
+        initialAddrs[i] = set->data(i);
+        QVERIFY(initialAddrs[i] != nullptr);
+        QCOMPARE(static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(initialAddrs[i]) % 4096U), std::size_t{0U});
+    }
+
+    const auto snaps0 = hostSession.bufferSetSnapshots();
+    QCOMPARE(snaps0.size(), std::size_t{1U});
+    QCOMPARE(snaps0[0].setId, set->id());
+    QCOMPARE(snaps0[0].bufferCount, std::size_t{3U});
+    QCOMPARE(snaps0[0].withProducer, std::size_t{3U});
+    QCOMPARE(snaps0[0].withReaders, std::size_t{0U});
+
+    const auto buildSlotFrame = [&](const std::size_t slot, const std::uint8_t pattern) -> GraphicsFrame {
+        auto ctxRes = set->beginSlot(slot);
+        if (!ctxRes) return {};
+        std::memset(set->data(slot), pattern, kSlotBytes);
+        GraphicsFrameAssembler assembler(ctxRes.value());
+        auto reserved = assembler.reserve<std::uint8_t>(kSlotBytes, 64U);
+        if (!reserved) return {};
+        const auto sealed = assembler.seal(std::move(reserved).value());
+        GraphicsImage img;
+        img.width = 64;
+        img.height = 64;
+        img.stride = 64;
+        img.bitsPerPixel = 8;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        img.pixels = sealed;
+        assembler.addImage("image", std::move(img));
+        auto frameRes = std::move(assembler).publish();
+        return frameRes ? std::move(frameRes).value() : GraphicsFrame{};
+    };
+
+    // resetSlot() renews a slot locally when the built frame was never published.
+    {
+        GraphicsFrame discarded = buildSlotFrame(0U, 0x11U);
+        QVERIFY(discarded.isValid());
+        discarded = {};
+        QVERIFY(set->resetSlot(0U));
+    }
+
+    // Publish slot 0, verify Host receives exact pattern and snapshot reports withReaders == 1.
+    GraphicsFrame frame0 = buildSlotFrame(0U, 0x22U);
+    QVERIFY(frame0.isValid());
+    QCOMPARE(frame0.firstImage()->payload.data(), static_cast<const std::uint8_t*>(initialAddrs[0]));
+    QCOMPARE(peer.publish(frame0), GraphicsPublishResult::Sent);
+    frame0 = {};
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    QCOMPARE(observer.retainedFrame(0).firstImage()->payload.data()[0], std::uint8_t{0x22U});
+
+    const auto snaps1 = hostSession.bufferSetSnapshots();
+    QCOMPARE(snaps1.size(), std::size_t{1U});
+    QCOMPARE(snaps1[0].withProducer, std::size_t{2U});
+    QCOMPARE(snaps1[0].withReaders, std::size_t{1U});
+
+    // Drop retained frame -> slot 0 returns to producer at exact same address without holding GE locks.
+    observer.dropRetainedFrames();
+    {
+        std::unique_lock<std::mutex> lock(retMutex);
+        QVERIFY(retCv.wait_for(lock, std::chrono::seconds(5), [&] { return returnedSlots.size() == 1U; }));
+        QCOMPARE(returnedSlots[0], std::size_t{0U});
+    }
+    QVERIFY(callbackCalledSessionWithoutDeadlock.load(std::memory_order_acquire));
+    QCOMPARE(set->data(0U), initialAddrs[0]);
+
+    // Reuse slot 0 with a new pattern and publish slot 1 while holding slot 1 on Host across set->release().
+    GraphicsFrame frame0Again = buildSlotFrame(0U, 0x33U);
+    QVERIFY(frame0Again.isValid());
+    QCOMPARE(peer.publish(frame0Again), GraphicsPublishResult::Sent);
+    frame0Again = {};
+    GraphicsFrame frame1 = buildSlotFrame(1U, 0x44U);
+    QVERIFY(frame1.isValid());
+    QCOMPARE(peer.publish(frame1), GraphicsPublishResult::Sent);
+    frame1 = {};
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 3U; }));
+
+    // Deterministic barrier: block callback for slot 0 return, call release() from another thread,
+    // verify release() waits for the running callback and never delivers callbacks afterwards.
+    blockNextCallback.store(true, std::memory_order_release);
+    GraphicsFrame keptAfterRelease = observer.retainedFrame(1U);
+    observer.dropRetainedFrames();
+    QCOMPARE(callbackEntered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    std::atomic<bool> releaseFinished{false};
+    std::thread releaser([&] {
+        set->release();
+        releaseFinished.store(true, std::memory_order_release);
+    });
+    allowCallbackExit.set_value();
+    releaser.join();
+    QVERIFY(releaseFinished.load(std::memory_order_acquire));
+
+    // Frame held by Host stays readable after release(), and dropping it fires NO callback!
+    QCOMPARE(keptAfterRelease.firstImage()->payload.data()[0], std::uint8_t{0x44U});
+    const std::size_t countAfterRelease = [&] {
+        std::lock_guard<std::mutex> lock(retMutex);
+        return returnedSlots.size();
+    }();
+    keptAfterRelease = {};
+    QVERIFY(waitUntil([&] { return hostSession.bufferSetSnapshots().empty(); }));
+    {
+        std::lock_guard<std::mutex> lock(retMutex);
+        QCOMPARE(returnedSlots.size(), countAfterRelease);
+    }
+
+    set.reset();
+    peer.close();
+    hostSession.close();
+}
+
+void GraphicsFramePlaneTests::fixedBufferSetOverBudgetRefusedAllOrNothing()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 3U});
+    auto producer = engine.registerProducer({"fp-fixed-budget", 0U, kSlotBytes * 3U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3102U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    GraphicsFramePlanePeerSession& peer = *connected.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *connected.acc.session;
+
+    // Publish and retain 1 elastic frame (4096 bytes), leaving 2 x 4096 in budget.
+    QVERIFY(publishWhenCredited(peer, 0x66U, kSlotBytes));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    QCOMPARE(observer.retainedFrame(0).firstImage()->payload.data()[0], std::uint8_t{0x66U});
+
+    // Requesting 3 x 4096 fixed buffers must be refused all-or-nothing without touching the held elastic frame.
+    const auto refused = peer.createBufferSet(kSlotBytes, 4096U, 3U, [](std::size_t) {});
+    QVERIFY(!refused.hasValue());
+    QCOMPARE(refused.error(), GraphicsFrameError::Capacity);
+    QVERIFY(hostSession.bufferSetSnapshots().empty());
+    QCOMPARE(observer.retainedFrame(0).firstImage()->payload.data()[0], std::uint8_t{0x66U});
+
+    // Requesting 2 x 4096 fits inside the remaining budget and succeeds.
+    auto accepted = peer.createBufferSet(kSlotBytes, 4096U, 2U, [](std::size_t) {});
+    QVERIFY2(accepted.hasValue(), accepted.reason().c_str());
+    QCOMPARE(accepted.value()->size(), std::size_t{2U});
+    QCOMPARE(hostSession.bufferSetSnapshots().size(), std::size_t{1U});
+
+    accepted.value()->release();
+    observer.dropRetainedFrames();
+    peer.close();
+    hostSession.close();
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)

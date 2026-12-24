@@ -193,6 +193,23 @@ struct GraphicsClassControlSnapshot
     std::optional<std::size_t> globalManagedBytes;
 };
 
+/** Copied live observation of one active fixed buffer set owned by a producer session. */
+struct GraphicsBufferSetSnapshot
+{
+    GraphicsPeerId peerId = 0;
+    GraphicsConnectionEpoch epoch = 0;
+    GraphicsBufferSetId setId = 0;
+    std::size_t bytes = 0;
+    std::size_t alignment = 0;
+    std::size_t bufferCount = 0;
+    std::size_t allocatedBackings = 0;
+    std::size_t withProducer = 0;
+    std::size_t withReaders = 0;
+    std::uint64_t observationRevision = 0;
+    std::optional<std::size_t> globalMemoryBudgetBytes;
+    std::optional<std::size_t> globalManagedBytes;
+};
+
 /** Consumer callbacks; all run on the reporting session's I/O thread. */
 struct GraphicsFramePlaneHostCallbacks
 {
@@ -210,6 +227,8 @@ struct GraphicsFramePlaneHostCallbacks
     std::function<void(const GraphicsClassControlResult& result)> onClassControl;
     /** Optional sink for class resource decisions, delivered on the session I/O thread outside owner locks. */
     std::function<void(const GraphicsFrameResourceObservation& observation)> onResourceObservation;
+    /** Optional notification when a producer session creates or releases a fixed buffer set (session I/O thread). */
+    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch)> onBufferSetChanged;
 };
 
 /** One accepted peer. The host keeps it registered until the session has ended and a later accept() or shutdown(). */
@@ -241,6 +260,9 @@ public:
     /** Copies the latest control and allocation observation for an exact class, or returns empty if the class has no control or declaration record. */
     [[nodiscard]] std::optional<GraphicsClassControlSnapshot> classSnapshot(
         std::size_t bytes, std::size_t alignment) const;
+
+    /** Copies live observations for every active fixed buffer set belonging to this producer session. */
+    [[nodiscard]] std::vector<GraphicsBufferSetSnapshot> bufferSetSnapshots() const;
 
     /** Queues a growth-only batch. True means accepted for processing. Use submitClassControl for outcomes. */
     [[nodiscard]] bool prepareClasses(Span<const GraphicsBackingClass> classes);
@@ -440,7 +462,8 @@ private:
         GraphicsSharedBroker::BackingFreedRegistration freedRegistration,
         GraphicsSharedBroker::CapacityAvailableRegistration capacityRegistration,
         GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration,
-        GraphicsSharedBroker::CallbackRegistration budgetRegistration) noexcept;
+        GraphicsSharedBroker::CallbackRegistration budgetRegistration,
+        GraphicsSharedBroker::CallbackRegistration fixedSlotReturnedRegistration) noexcept;
 
     [[nodiscard]] std::unique_ptr<GraphicsPeerInvitation> createReaderInvitationImpl(
         GraphicsPeerId peerId,
@@ -458,6 +481,7 @@ private:
     GraphicsSharedBroker::CapacityAvailableRegistration m_capacityRegistration;
     GraphicsSharedBroker::ReclaimNeededRegistration m_reclaimRegistration;
     GraphicsSharedBroker::CallbackRegistration m_budgetRegistration;
+    GraphicsSharedBroker::CallbackRegistration m_fixedSlotReturnedRegistration;
 };
 
 } // namespace GraphicsFramePlane

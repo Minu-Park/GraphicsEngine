@@ -13,8 +13,8 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-/** Both ends need the same version; others are rejected at Hello. Version 6 carries frames as tagged records. */
-inline constexpr std::uint32_t kProtocolVersion = 6u;
+/** Both ends need the same version; others are rejected at Hello. Version 7 adds fixed buffer sets. */
+inline constexpr std::uint32_t kProtocolVersion = 7u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 /** Highest aggregate effective writer-slot target one producer epoch may reach across all of its classes. */
@@ -89,7 +89,11 @@ enum class MessageType : std::uint16_t
     ClassUpdate = 13,
     ClassDemand = 14,
     ClassRefused = 15,
-    ClassDemandResult = 16
+    ClassDemandResult = 16,
+    CreateBufferSet = 17,
+    BufferSetCreated = 18,
+    BufferSetGrant = 19,
+    ReleaseBufferSet = 20
 };
 
 struct HelloMessage
@@ -276,6 +280,41 @@ struct ReclaimMessage
     std::uint64_t count = 0;
 };
 
+struct CreateBufferSetMessage
+{
+    std::uint64_t requestId = 0;
+    std::uint64_t bytes = 0;
+    std::uint64_t alignment = 0;
+    std::uint32_t bufferCount = 0;
+};
+
+struct BufferSetCreatedMessage
+{
+    std::uint64_t requestId = 0;
+    GraphicsBufferSetId setId = 0;
+    /** GraphicsFrameError value (0 on success). */
+    std::uint32_t error = 0;
+    std::string reason;
+};
+
+struct BufferSetGrantMessage
+{
+    GraphicsBufferSetId setId = 0;
+    std::uint32_t slotIndex = 0;
+    GraphicsAllocationId allocationId = 0;
+    GraphicsLeaseId leaseId = 0;
+    std::uint32_t generation = 0;
+    std::uint64_t mappedBytes = 0;
+    std::uint64_t payloadOffset = 0;
+    std::uint64_t payloadCapacity = 0;
+    std::uint64_t alignment = 0;
+};
+
+struct ReleaseBufferSetMessage
+{
+    GraphicsBufferSetId setId = 0;
+};
+
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool generateNonce128(
     std::array<std::uint8_t, kNonceBytes>& out,
     PlaneText* error = nullptr);
@@ -422,5 +461,17 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void encodeFrameFromTail(
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassRefused(const ClassRefusedMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRefused(PlaneBytesView payload, ClassRefusedMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeCreateBufferSet(const CreateBufferSetMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeCreateBufferSet(PlaneBytesView payload, CreateBufferSetMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeBufferSetCreated(const BufferSetCreatedMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeBufferSetCreated(PlaneBytesView payload, BufferSetCreatedMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeBufferSetGrant(const BufferSetGrantMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeBufferSetGrant(PlaneBytesView payload, BufferSetGrantMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeReleaseBufferSet(const ReleaseBufferSetMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeReleaseBufferSet(PlaneBytesView payload, ReleaseBufferSetMessage* out);
 
 } // namespace GraphicsFramePlane
