@@ -39,6 +39,9 @@ EXPECTED_TESTS = {PACKAGE_TEST} | {
         "RangeGeometry",
         "RangeGeometryCancellation",
         "MeshProjection",
+        "TaggedRecord",
+        "FrameRecord",
+        "FrameWire",
     )
 }
 
