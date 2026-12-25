@@ -9,6 +9,26 @@ inline std::atomic<int> shrinkIdleMilliseconds{30000};
 inline std::atomic<std::size_t> retryProbeBytes{0};
 inline std::atomic<unsigned> retryAttemptCount{0};
 inline std::atomic<std::int64_t> retryAttemptNs[8]{};
+/** Holds the threads that reach one point while it is closed; entered tells that one has. */
+struct Gate final
+{
+    std::atomic<bool> closed{false};
+    std::atomic<bool> entered{false};
+    void close() noexcept { entered.store(false); closed.store(true); }
+    void open() noexcept { closed.store(false); }
+    void wait() noexcept
+    {
+        if (!closed.load()) return;
+        entered.store(true);
+        while (closed.load()) std::this_thread::yield();
+    }
+};
+/** createBufferSet() has queued its request and has not begun to wait for the reply. */
+inline Gate bufferSetRequested;
+/** The release of a buffer set holds the buffer set lock and takes the lease index lock next. */
+inline Gate bufferSetReleasing;
+/** The ended Peer session is about to take its locks and drop every queued record. */
+inline Gate peerReap;
 inline std::atomic<bool> demandScanGate{false};
 inline std::atomic<bool> demandScanEntered{false};
 inline void waitDemandScanGate() noexcept

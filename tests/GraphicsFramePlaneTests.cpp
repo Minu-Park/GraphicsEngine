@@ -815,6 +815,9 @@ private slots:
     void fixedBufferSetReleaseFromCallbackDoesNotDeadlock();
     void fixedBufferSetRepeatedStartStopDoesNotGrowMetadata();
     void memoryOfAFrameKeptAfterItsBufferSetIsReportedWhenGivenBack();
+    void sessionEndDuringBufferSetRequestKeepsItsRecord();
+    void sessionEndDuringBufferSetReleaseDoesNotDeadlock();
+    void bufferSetRequestFromItsOwnCallbackIsRefused();
     void fixedBufferSetFailedPublishLeavesSlotUnsealed();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
@@ -10826,6 +10829,147 @@ void GraphicsFramePlaneTests::memoryOfAFrameKeptAfterItsBufferSetIsReportedWhenG
     QVERIFY(observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3108U).has_value());
     connected.acc.session->close();
     other.acc.session->close();
+}
+
+namespace {
+/** One producer session for the tests of buffer sets at the end of a session. */
+struct BufferSetRig final
+{
+    static constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine{{kSlotBytes * 16U}};
+    std::decay_t<decltype(engine.registerProducer({}).value())> producer =
+        engine.registerProducer({"fp-buffer-set-end", 0U, kSlotBytes * 16U}).value();
+    GraphicsSharedBroker broker{engine};
+    HostObserver observer;
+    decltype(GraphicsFramePlaneHost::create(broker, {})) host =
+        GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    std::unique_ptr<GraphicsPeerInvitation> invitation;
+    Connected connected;
+
+    explicit BufferSetRig(const GraphicsPeerId peerId)
+    {
+        std::string error;
+        invitation = host.value()->createProducerInvitation(peerId, producer, {{kSlotBytes, 64U, 1U}}, &error);
+        if (invitation) connected = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    }
+    [[nodiscard]] bool ok() const { return connected.acc && connected.conn; }
+    [[nodiscard]] GraphicsFramePlanePeerSession& peer() { return *connected.conn.session; }
+};
+}
+
+void GraphicsFramePlaneTests::sessionEndDuringBufferSetRequestKeepsItsRecord()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Needs the frame plane test probes.");
+#else
+    namespace Probe = GraphicsFramePlaneTestProbe;
+    BufferSetRig rig(3109U);
+    QVERIFY(rig.ok());
+
+    // The I/O thread stands before its next turn, so the request stays queued.
+    {
+        std::lock_guard<std::mutex> lock(peerGateMutex);
+        peerGateEntered = false;
+        peerGateClosed = true;
+    }
+    const auto openPump = [] {
+        { std::lock_guard<std::mutex> lock(peerGateMutex); peerGateClosed = false; }
+        peerGateCondition.notify_all();
+    };
+    {
+        std::unique_lock<std::mutex> lock(peerGateMutex);
+        QVERIFY(peerGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return peerGateEntered; }));
+    }
+    Probe::bufferSetRequested.close();
+    Probe::peerReap.close();
+    std::atomic<bool> returned{false};
+    GraphicsFrameError error = GraphicsFrameError::InvalidInput;
+    std::thread creator([&] {
+        auto created = rig.peer().createBufferSet(4096U, 4096U, 2U, [](std::size_t) {});
+        error = created.hasValue() ? GraphicsFrameError::InvalidInput : created.error();
+        returned.store(true);
+    });
+    const auto finish = qScopeGuard([&] {
+        openPump();
+        Probe::bufferSetRequested.open();
+        Probe::peerReap.open();
+        if (creator.joinable()) creator.join();
+    });
+    QVERIFY(waitUntil([] { return Probe::bufferSetRequested.entered.load(); }));
+
+    // The other end goes away. The session is closed now, but its records are still queued.
+    rig.connected.acc.session->close();
+    openPump();
+    QVERIFY(waitUntil([] { return Probe::peerReap.entered.load(); }));
+    Probe::bufferSetRequested.open();
+    // Can only miss an early return, never report one that did not happen.
+    QTest::qWait(50);
+    QVERIFY(!returned.load());
+
+    Probe::peerReap.open();
+    creator.join();
+    QCOMPARE(error, GraphicsFrameError::Disconnected);
+#endif
+}
+
+void GraphicsFramePlaneTests::sessionEndDuringBufferSetReleaseDoesNotDeadlock()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Needs the frame plane test probes.");
+#else
+    namespace Probe = GraphicsFramePlaneTestProbe;
+    BufferSetRig rig(3110U);
+    QVERIFY(rig.ok());
+    auto created = rig.peer().createBufferSet(4096U, 4096U, 2U, [](std::size_t) {});
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+
+    Probe::bufferSetReleasing.close();
+    Probe::peerReap.close();
+    std::thread releaser([&] { set->release(); });
+    const auto finish = qScopeGuard([&] {
+        Probe::peerReap.open();
+        Probe::bufferSetReleasing.open();
+        if (releaser.joinable()) releaser.join();
+    });
+    QVERIFY(waitUntil([] { return Probe::bufferSetReleasing.entered.load(); }));
+    rig.connected.acc.session->close();
+    QVERIFY(waitUntil([] { return Probe::peerReap.entered.load(); }));
+    // The I/O thread now takes its locks while the release holds the first one and still needs the second.
+    Probe::peerReap.open();
+    QTest::qWait(50);
+    Probe::bufferSetReleasing.open();
+    releaser.join();
+    // Ending the session joins its I/O thread.
+    rig.connected.conn.session.reset();
+#endif
+}
+
+void GraphicsFramePlaneTests::bufferSetRequestFromItsOwnCallbackIsRefused()
+{
+    BufferSetRig rig(3111U);
+    QVERIFY(rig.ok());
+    std::promise<GraphicsFrameError> answer;
+    auto created = rig.peer().createBufferSet(4096U, 4096U, 2U, [&](std::size_t) {
+        auto nested = rig.peer().createBufferSet(4096U, 4096U, 1U, [](std::size_t) {});
+        answer.set_value(nested.hasValue() ? GraphicsFrameError::Capacity : nested.error());
+    });
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+    {
+        auto context = set->beginSlot(0U);
+        QVERIFY(context.hasValue());
+        GraphicsFrameBuilder builder(context.value());
+        std::memset(set->data(0U), 0x42, 4096U);
+        builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+        auto built = builder.publish();
+        QVERIFY(built.hasValue());
+        QCOMPARE(rig.peer().publish(built.value()), GraphicsPublishResult::Sent);
+    }
+    auto future = answer.get_future();
+    QVERIFY(waitUntil([&] { return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+    QCOMPARE(future.get(), GraphicsFrameError::InvalidInput);
+    set->release();
 }
 
 void GraphicsFramePlaneTests::fixedBufferSetFailedPublishLeavesSlotUnsealed()

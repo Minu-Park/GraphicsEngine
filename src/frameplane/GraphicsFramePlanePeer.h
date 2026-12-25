@@ -341,6 +341,7 @@ public:
     /**
      * Producer only: allocates a fixed-address set of @p bufferCount shared buffers of (@p bytes, @p alignment)
      * all-or-nothing inside the global budget. Refused at once when the budget does not allow it.
+     * Waits for the host's answer or the end of the session; refused with InvalidInput on the session I/O thread.
      * @p onSlotReturned runs on the session I/O thread with no GraphicsEngine lock held whenever the last reader
      * releases a published buffer of this set, and never after the returned handle is released or destroyed.
      */

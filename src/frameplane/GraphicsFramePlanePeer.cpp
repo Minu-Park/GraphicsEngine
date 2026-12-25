@@ -794,7 +794,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::atomic<bool> closed{false};
     std::atomic<bool> localClose{false};
 
-    // Lock order: publishMutex -> classStateMutex -> leaseIndexMutex -> outbox.mutex().
+    // Lock order: publishMutex -> classStateMutex -> bufferSetMutex -> leaseIndexMutex -> outbox.mutex().
+    // A set's slotMutex is taken inside bufferSetMutex and takes no other lock.
     // Never hold installMutex inside outbox.mutex(). installMutex is a leaf: it is taken inside
     // classStateMutex only to stamp a failed writable backing's failure generation, and no holder
     // of installMutex takes classStateMutex while holding it. waitForCredit() takes
@@ -1848,6 +1849,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (closed.load(std::memory_order_acquire) || goodbyeStarted.load(std::memory_order_acquire)) {
             return GraphicsFrameError::Disconnected;
         }
+        // The reply arrives on the I/O thread, so a call from there would wait for itself.
+        if (std::this_thread::get_id() == ioThread.get_id()) return GraphicsFrameError::InvalidInput;
 
         auto pending = std::make_shared<PendingCreateBufferSet>();
         pending->bytes = bytes;
@@ -1878,14 +1881,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             return GraphicsFrameError::Disconnected;
         }
 
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        GraphicsFramePlaneTestProbe::bufferSetRequested.wait();
+#endif
+        // Closing completes the request as well. This thread never drops it: its link stays in the outbox until
+        // the I/O thread has sent or unlinked it, and only then may the record go.
         std::unique_lock<std::mutex> lock(bufferSetMutex);
-        bufferSetCv.wait(lock, [&] {
-            return pending->completed || closed.load(std::memory_order_acquire);
-        });
-        if (!pending->completed) {
-            pendingBufferSetCreates.erase(pending->requestId);
-            return GraphicsFrameError::Disconnected;
-        }
+        bufferSetCv.wait(lock, [&] { return pending->completed; });
         return std::move(pending->result);
     }
 
@@ -1907,6 +1909,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         {
             std::lock_guard<std::mutex> pubLock(publishMutex);
             std::lock_guard<std::mutex> setLock(bufferSetMutex);
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+            GraphicsFramePlaneTestProbe::bufferSetReleasing.wait();
+#endif
             std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
             activeBufferSets.erase(setId);
             std::size_t tracked = 0U;
@@ -2636,14 +2641,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (activeTx != nullptr) {
             activeTx->reset();
         }
+#ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+        GraphicsFramePlaneTestProbe::peerReap.wait();
+#endif
         LeaseRecordMap droppedLeases;
         std::vector<LeaseRecordMap::node_type> droppedFreeNodes;
         std::unordered_map<std::uint64_t, std::shared_ptr<PendingCreateBufferSet>> droppedCreates;
         std::unordered_map<PendingReleaseBufferSet*, std::unique_ptr<PendingReleaseBufferSet>> droppedReleases;
         {
             std::lock_guard<std::mutex> clsLock(classStateMutex);
-            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
             std::lock_guard<std::mutex> setLock(bufferSetMutex);
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
             std::lock_guard<std::mutex> outLock(outbox.mutex());
             OutboundLink* detached = outbox.unlinkAllLocked();
             while (detached != nullptr) {
