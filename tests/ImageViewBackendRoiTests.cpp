@@ -3097,6 +3097,56 @@ private slots:
         QCOMPARE(isolated.pixelColor(0, 0), QColor(165, 0, 0));
     }
 
+    void bayerTilesMatchTheFullConversion_data()
+    {
+        bayerPixelLabelsPreserveOriginalSamples_data();
+    }
+
+    // GE-167: a tile reads the rows of the frame itself, so each of its pixels
+    // must equal the same pixel of the whole demosaiced frame, borders included.
+    void bayerTilesMatchTheFullConversion()
+    {
+        QFETCH(int, format);
+        QFETCH(int, bits);
+        QFETCH(int, alignment);
+        constexpr int width = 23;
+        constexpr int height = 13;
+        const bool words = bits > 8 && alignment != int(GraphicsImagePacking::Packed);
+        const int stride = (words ? width * 2 : (width * bits + 7) / 8) + 5;
+        const auto source = buildNativeImage(
+            GraphicsImagePixelFormat(format), width, height, stride,
+            [&](std::uint8_t* bytes) {
+                std::uint32_t state = 2463534242U;
+                for (int i = 0; i < stride * height; ++i)
+                {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    bytes[i] = static_cast<std::uint8_t>(state >> 24);
+                }
+                if (words && alignment == int(GraphicsImagePacking::LowBits))
+                    for (int y = 0; y < height; ++y)
+                        for (int x = 0; x < width; ++x)
+                            bytes[y * stride + x * 2 + 1] &= static_cast<std::uint8_t>((1U << (bits - 8)) - 1U);
+            },
+            GraphicsImagePacking(alignment));
+        QImage buffer;
+        const auto full = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(), 1);
+        QCOMPARE(full.size(), QSize(width, height));
+        const auto plan = ImageDisplayPlan::resolve(source, {});
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                for (const QSize extent : {QSize(1, 1), QSize(5, 3), QSize(width, height)})
+                {
+                    const QRect request = QRect(QPoint(x, y), extent).intersected(QRect(0, 0, width, height));
+                    const QRect rect = NativeImageConversion::normalizedNativeTileRect(source, plan, request);
+                    const auto tile = NativeImageConversion::convertBayerTile(
+                        source, plan, request, QSize(), 1, NativeImageConversion::kAllRgbChannels);
+                    QVERIFY(rect.contains(request));
+                    QCOMPARE(tile, full.copy(rect));
+                }
+    }
+
     void biColorAndYcbcrKeepFixedPixels()
     {
         using Format = GraphicsImagePixelFormat;

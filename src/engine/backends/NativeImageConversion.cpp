@@ -662,8 +662,8 @@ bool convertBayer8FullInto(
  * Demosaics Bayer data into RGB888.
  *
  * @param region Source samples shown by the output, in frame coordinates; an
- *        invalid rect means the whole frame. Samples around the region may be
- *        read as interpolation neighbors, so a tile crop can carry a margin.
+ *        invalid rect means the whole frame. Samples around the region are
+ *        read as interpolation neighbors, so adjacent tiles meet without a seam.
  *
  * At a presentation scale of at least 0.5 every output pixel is interpolated
  * per CFA phase (bilinear: each missing color is the mean of its nearest
@@ -1072,12 +1072,6 @@ std::optional<GraphicsImage> copyNativeTileSource(
     return cropped;
 }
 
-/**
- * Demosaics one Bayer tile. The crop carries an aligned margin of at least one
- * sample, so interpolation at the tile border reads the true neighbors and
- * adjacent tiles meet without a seam. The margin keeps the CFA phase because
- * phase-sensitive crops start on even coordinates.
- */
 QImage convertBayerTile(
     const GraphicsImage& source,
     const Plan& plan,
@@ -1087,25 +1081,19 @@ QImage convertBayerTile(
     const quint8 rgbMask)
 {
     const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
-    if (plan.decoder != Decoder::Bayer || !rect.isValid())
-    {
-        return {};
-    }
-    const QRect expanded = normalizedNativeTileRect(source, plan, rect.adjusted(-2, -2, 2, 2));
-    const std::optional<GraphicsImage> cropped = copyNativeTileSource(source, plan, expanded);
-    if (!cropped.has_value())
+    if (plan.decoder != Decoder::Bayer || !rect.isValid() || !hasReadableRows(source))
     {
         return {};
     }
     return convertBayerImage(
-        *cropped,
+        source,
         plan.bayerPattern,
         plan.componentBits,
         plan.sampleFormat,
         presentationSize.isValid() ? presentationSize : rect.size(),
         maxWorkerThreads,
         rgbMask,
-        rect.translated(-expanded.topLeft()));
+        rect);
 }
 
 QImage convertNativeTile(
