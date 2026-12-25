@@ -44,7 +44,7 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
 {
     const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
     return GraphicsCpu::detail::readRgbCodes(row, static_cast<std::size_t>(pixel.x()),
-        16, plan.componentCount, plan.bgr, plan.alpha, image.bitAlignment, false);
+        16, plan.componentCount, plan.bgr, plan.alpha, image.packing);
 }
 
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */
@@ -55,8 +55,7 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
         line,
         pixel.x(),
         plan.componentBits,
-        image.bitAlignment,
-        plan.tile.wordAligned);
+        image.packing);
     const BayerChannel channel = bayerChannelAt(plan.bayerPattern, pixel.x(), pixel.y());
     const QString channelName = channel == BayerChannel::Red
         ? QStringLiteral("R")
@@ -74,7 +73,7 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
 [[nodiscard]] unsigned nativeMonoCode(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
     const auto* line = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
-    return readComponent(line, pixel.x(), plan.componentBits, image.bitAlignment, plan.tile.wordAligned);
+    return readComponent(line, pixel.x(), plan.componentBits, image.packing);
 }
 }
 
@@ -226,7 +225,7 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
             return tr("X%1 Y%2 | %3")
                 .arg(pixel.x())
                 .arg(pixel.y())
-                .arg(graphicsImageFormatName(image.pixelFormat));
+                .arg(graphicsImageFormatName(image));
         }
         const QColor color = sampleImage.pixelColor(localPixel);
         if (plan.model == ColorLayerModel::Mono)

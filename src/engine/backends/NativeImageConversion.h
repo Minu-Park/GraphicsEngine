@@ -113,6 +113,6 @@ struct BayerOutputLayout
     const ImageColorView& colorView,
     int maxWorkerThreads);
 
-/** @brief Returns the display name of @p format, for example "Mono 12 Packed". */
-[[nodiscard]] QString graphicsImageFormatName(GraphicsImagePixelFormat format);
+/** @brief Names the format and packing of @p image, for example "Mono 12 Packed". */
+[[nodiscard]] QString graphicsImageFormatName(const GraphicsImage& image);
 }

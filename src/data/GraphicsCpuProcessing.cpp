@@ -110,7 +110,6 @@ GraphicsResult<GraphicsImage> compose(GraphicsFrameContext& context, int width, 
 {
     const int bytes = pixelBytes(first.pixelFormat);
     if (!bytes || width <= 0 || height <= 0 || first.pixelFormat != second.pixelFormat
-        || first.bitAlignment != second.bitAlignment
         || first.declaredMonoSourceBits != second.declaredMonoSourceBits
         || !first.isValid() || !second.isValid()
         || !fits(first, firstPlacement, width, height)
@@ -139,7 +138,6 @@ GraphicsResult<GraphicsImage> compose(GraphicsFrameContext& context, int width, 
         image.stride = static_cast<int>(stride);
         image.pixelFormat = first.pixelFormat;
         image.bitsPerPixel = bytes * 8;
-        image.bitAlignment = first.bitAlignment;
         image.declaredMonoSourceBits = first.declaredMonoSourceBits;
         builder.addImage("composed", std::move(image));
         auto published = std::move(builder).publish();

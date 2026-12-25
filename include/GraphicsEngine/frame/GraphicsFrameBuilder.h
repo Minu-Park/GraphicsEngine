@@ -254,11 +254,14 @@ public:
      * Adds an image that the producer fills through the result. The rows follow each other
      * without padding unless @p stride states the bytes from one row to the next. Raw needs a
      * stride. A JPEG has no fixed size: write it into the memory of reserve() and add it from there.
+     * @p packing states how the producer writes samples of 10, 12 and 14 bits.
      */
     Image addImage(const std::string_view id, const int width, const int height, const GraphicsImagePixelFormat format,
-                   const std::string_view displayName = {}, const std::string_view groupId = {}, const int stride = 0)
+                   const std::string_view displayName = {}, const std::string_view groupId = {}, const int stride = 0,
+                   const GraphicsImagePacking packing = GraphicsImagePacking::Packed)
     {
-        const GraphicsImageSource shape{nullptr, width, height, format, stride};
+        GraphicsImageSource shape{nullptr, width, height, format, stride};
+        shape.packing = packing;
         graphics_image_detail::ImagePlan plan;
         GraphicsImageFailure failure = graphics_image_detail::planImage(shape, plan);
         if (failure == GraphicsImageFailure::None)
@@ -427,6 +430,7 @@ private:
         image.height = source.height;
         image.pixelFormat = plan.format;
         image.declaredMonoSourceBits = source.significantBits;
+        image.packing = source.packing;
         const bool valid = failure == GraphicsImageFailure::None;
         const char* reservedError = nullptr;
         const ReservedPlacement placement =
@@ -826,7 +830,7 @@ private:
             GraphicsImage& img = entry.payload;
             if (img.pixels.empty() || img.pixels.allocation().get() == fixedAlloc) continue;
             if (img.pixelFormat == GraphicsImagePixelFormat::Jpeg || img.stride <= 0 || img.height <= 0) continue;
-            const std::size_t minRow = GraphicsImageValidation::minimumRowBytes(img.pixelFormat, img.width);
+            const std::size_t minRow = GraphicsImageValidation::minimumRowBytes(img.pixelFormat, img.packing, img.width);
             const auto stride = static_cast<std::size_t>(img.stride);
             if (minRow == 0U || stride <= minRow) continue;
             auto* const writable = const_cast<std::uint8_t*>(img.pixels.data());

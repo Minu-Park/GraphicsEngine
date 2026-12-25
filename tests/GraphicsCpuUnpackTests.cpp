@@ -14,7 +14,7 @@
 
 namespace {
 using Format = GraphicsImagePixelFormat;
-using Alignment = GraphicsImageBitAlignment;
+using Packing = GraphicsImagePacking;
 
 struct Layout
 {
@@ -27,20 +27,20 @@ struct Layout
 
 // Do not use production pixel format layout or reader code to encode fixtures.
 constexpr Layout layouts[]{
-    {Format::Binary, 1}, {Format::Mono8, 8}, {Format::Mono10Packed, 10},
-    {Format::Mono12Packed, 12}, {Format::Mono14Packed, 14}, {Format::Mono16, 16},
+    {Format::Binary, 1}, {Format::Mono8, 8}, {Format::Mono10, 10},
+    {Format::Mono12, 12}, {Format::Mono14, 14}, {Format::Mono16, 16},
     {Format::RGB24, 8, 3}, {Format::BGR24, 8, 3, true},
     {Format::RGBA32, 8, 4, false, true}, {Format::BGRA32, 8, 4, true, true},
-    {Format::RGBX32, 8, 4}, {Format::RGB30, 10, 3},
+    {Format::RGBX32, 8, 4},
     {Format::RGB48, 16, 3}, {Format::BGR48, 16, 3, true},
     {Format::RGBA64, 16, 4, false, true}, {Format::BGRA64, 16, 4, true, true},
     {Format::RGBX64, 16, 4},
-    {Format::RGB10Packed, 10, 3}, {Format::RGB12Packed, 12, 3}, {Format::RGB14Packed, 14, 3},
-    {Format::BGR10Packed, 10, 3, true}, {Format::BGR12Packed, 12, 3, true}, {Format::BGR14Packed, 14, 3, true},
-    {Format::RGBA10Packed, 10, 4, false, true}, {Format::RGBA12Packed, 12, 4, false, true},
-    {Format::RGBA14Packed, 14, 4, false, true}, {Format::BGRA10Packed, 10, 4, true, true},
-    {Format::BGRA12Packed, 12, 4, true, true}, {Format::BGRA14Packed, 14, 4, true, true},
-    {Format::RGBX10Packed, 10, 4}, {Format::RGBX12Packed, 12, 4}, {Format::RGBX14Packed, 14, 4},
+    {Format::RGB10, 10, 3}, {Format::RGB12, 12, 3}, {Format::RGB14, 14, 3},
+    {Format::BGR10, 10, 3, true}, {Format::BGR12, 12, 3, true}, {Format::BGR14, 14, 3, true},
+    {Format::RGBA10, 10, 4, false, true}, {Format::RGBA12, 12, 4, false, true},
+    {Format::RGBA14, 14, 4, false, true}, {Format::BGRA10, 10, 4, true, true},
+    {Format::BGRA12, 12, 4, true, true}, {Format::BGRA14, 14, 4, true, true},
+    {Format::RGBX10, 10, 4}, {Format::RGBX12, 12, 4}, {Format::RGBX14, 14, 4},
 };
 
 constexpr unsigned code(int bits, int x, int y, int storageChannel)
@@ -55,14 +55,25 @@ void putCode(std::uint8_t* row, int start, int bits, unsigned value)
             row[(start + i) / 8] |= static_cast<std::uint8_t>(1U << ((start + i) % 8));
 }
 
-GraphicsImage sourceImage(const Layout& format, Alignment alignment, bool words, int stride)
+/** Stores two codes in three bytes: high byte, both low parts, high byte. */
+void putPairedCode(std::uint8_t* row, int index, int bits, unsigned value)
+{
+    auto* pair = row + index / 2 * 3;
+    const bool second = index % 2 != 0;
+    const unsigned low = value & ((1U << (bits - 8)) - 1U);
+    pair[second ? 2 : 0] = static_cast<std::uint8_t>(value >> (bits - 8));
+    pair[1] |= static_cast<std::uint8_t>(second ? low << 4U : low);
+}
+
+GraphicsImage sourceImage(const Layout& format, Packing packing, int stride)
 {
     GraphicsFrameAssembler builder;
     auto result = builder.reserve<std::uint8_t>(3 * stride);
     assert(result);
     auto bytes = std::move(result).value();
+    const bool words = packing == Packing::LowBits || packing == Packing::HighBits;
     const int storageBits = words ? 16 : format.bits;
-    const int active = (5 * format.components * storageBits + 7) / 8;
+    const int active = packing == Packing::PackedPairs ? 8 : (5 * format.components * storageBits + 7) / 8;
     const unsigned mask = (1U << format.bits) - 1U;
     for (int y = 0; y < 3; ++y)
     {
@@ -73,9 +84,14 @@ GraphicsImage sourceImage(const Layout& format, Alignment alignment, bool words,
             for (int c = 0; c < format.components; ++c)
             {
                 unsigned value = code(format.bits, x, y, c);
+                if (packing == Packing::PackedPairs)
+                {
+                    putPairedCode(row, x, format.bits, value);
+                    continue;
+                }
                 if (words)
                 {
-                    if (alignment == Alignment::MostSignificant)
+                    if (packing == Packing::HighBits)
                         value = (value << (16 - format.bits)) | ((1U << (16 - format.bits)) - 1U);
                     else
                         value |= 0xFFFFU ^ mask;
@@ -90,7 +106,7 @@ GraphicsImage sourceImage(const Layout& format, Alignment alignment, bool words,
     image.stride = stride;
     image.pixelFormat = format.format;
     image.declaredMonoSourceBits = format.format == Format::Mono16 ? 12 : 0;
-    image.bitAlignment = alignment;
+    image.packing = packing;
     image.frameSequence = 0x10000009bULL;
     return image;
 }
@@ -129,16 +145,16 @@ void testUnpackImageCodes()
     auto& context = author.context();
     for (const auto& format : layouts)
     {
-        const auto packedMin = (5 * format.components * format.bits + 7) / 8;
-        const bool highPacked = format.bits > 8 && format.bits < 16;
-        for (const auto alignment : {Alignment::Packed, Alignment::LeastSignificant, Alignment::MostSignificant})
-            for (const bool words : {false, true})
+        for (const auto packing : {Packing::Packed, Packing::LowBits, Packing::HighBits, Packing::PackedPairs})
+            for (const int padding : {0, 7})
             {
-                if (words && (!highPacked || alignment == Alignment::Packed))
+                const auto rowBytes = GraphicsImageValidation::minimumRowBytes(format.format, packing, 5);
+                if (!GraphicsImageValidation::supportsPacking(format.format, packing))
+                {
+                    assert(rowBytes == 0U);
                     continue;
-                const int stride = words ? 5 * format.components * 2 + 3
-                    : packedMin + (alignment == Alignment::Packed ? 7 : 0);
-                const auto input = sourceImage(format, alignment, words, stride);
+                }
+                const auto input = sourceImage(format, packing, static_cast<int>(rowBytes) + padding);
                 const auto complete = GraphicsCpu::unpackImageCodes(context, input);
                 assert(complete && complete.value().data() != input.data());
                 expectImage(complete.value(), format, 5, 3, 0, 0, 5, 3);
@@ -154,7 +170,7 @@ void testUnpackImageCodes()
                 expectImage(last.value(), format, 1, 1, 4, 2, 1, 1);
             }
     }
-    auto input = sourceImage(layouts[3], Alignment::Packed, false, 8);
+    auto input = sourceImage(layouts[3], Packing::Packed, 8);
     const auto* sourceBytes = input.data();
     assert(GraphicsCpu::unpackImageCodes(context, input, {{}, 2, 0}).error() == GraphicsFrameError::InvalidInput);
     assert(GraphicsCpu::unpackImageCodes(context, input, {GraphicsCpu::ImageRect{-1, 0, 4, 1}})
@@ -172,8 +188,12 @@ void testUnpackImageCodes()
         assert(GraphicsCpu::unpackImageCodes(context, bad).error() == GraphicsFrameError::InvalidInput);
     }
     auto bad = input;
-    bad.bitAlignment = static_cast<Alignment>(99);
-    assert(GraphicsCpu::unpackImageCodes(context, bad).error() == GraphicsFrameError::InvalidInput);
+    // A row that is too short for its packing is refused, not read as another one.
+    for (const auto packing : {Packing::LowBits, Packing::HighBits, static_cast<Packing>(99)})
+    {
+        bad.packing = packing;
+        assert(GraphicsCpu::unpackImageCodes(context, bad).error() == GraphicsFrameError::InvalidInput);
+    }
     bad = input;
     ++bad.stride;
     assert(GraphicsCpu::unpackImageCodes(context, bad).error() == GraphicsFrameError::InvalidInput);

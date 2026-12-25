@@ -24,12 +24,7 @@ GraphicsResult<GraphicsImage> demosaicBayer(GraphicsFrameContext& context,
         || (options.rgbMask & ~0x07U) != 0)
         return GraphicsFrameError::InvalidInput;
 
-    using Alignment = GraphicsImageBitAlignment;
-    if (source.bitAlignment != Alignment::Packed && source.bitAlignment != Alignment::LeastSignificant
-        && source.bitAlignment != Alignment::MostSignificant)
-        return GraphicsFrameError::InvalidInput;
     const int bits = format.componentBits;
-    const bool wordAligned = graphics::detail::usesBayerWords(source, bits);
 
     const auto region = options.region.value_or(ImageRect{0, 0, source.width, source.height});
     if (!fits(region.x, region.width, source.width) || !fits(region.y, region.height, source.height))
@@ -62,7 +57,7 @@ GraphicsResult<GraphicsImage> demosaicBayer(GraphicsFrameContext& context,
         }
         else
         {
-            const graphics::detail::BayerRasterRows rows(source, format.cfa, bits, wordAligned,
+            const graphics::detail::BayerRasterRows rows(source, format.cfa, bits,
                 {region.x, region.y, region.width, region.height, width, height, options.rgbMask});
             for (int y = 0; y < height; ++y)
                 rows.write(y, output.data() + static_cast<std::size_t>(y) * rowBytes);

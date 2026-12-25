@@ -908,7 +908,7 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image)
            << image.declaredMonoSourceBits
            << static_cast<qint32>(image.sourceFormat)
            << static_cast<quint8>(image.pixelFormat);
-    if (!writeEnum(stream, image.bitAlignment, GraphicsImageBitAlignment::MostSignificant))
+    if (!writeEnum(stream, image.packing, GraphicsImagePacking::PackedPairs))
     {
         return false;
     }
@@ -928,19 +928,19 @@ GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameAssembler
     qint32 bitsPerPixel = 0;
     qint32 sourceFormat = 0;
     quint8 pixelFormat = 0;
-    quint8 bitAlignment = 0;
+    quint8 packing = 0;
     quint64 frameSequence = 0;
     stream >> width >> height >> stride >> bitsPerPixel >> image.declaredMonoSourceBits
-           >> sourceFormat >> pixelFormat >> bitAlignment >> frameSequence;
+           >> sourceFormat >> pixelFormat >> packing >> frameSequence;
     if (stream.status() != QDataStream::Ok
         || pixelFormat >= graphics_image_detail::PixelFormatTable::kFormatCount
-        || bitAlignment > static_cast<quint8>(GraphicsImageBitAlignment::MostSignificant))
+        || packing > static_cast<quint8>(GraphicsImagePacking::PackedPairs))
     {
         return GraphicsFrameError::InvalidInput;
     }
 
-    const auto bits = graphicsImagePixelFormatInfo(static_cast<GraphicsImagePixelFormat>(pixelFormat)).componentBits;
-    const std::size_t alignment = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
+    const std::size_t alignment = graphics_image_detail::componentAlignment(
+        static_cast<GraphicsImagePixelFormat>(pixelFormat), static_cast<GraphicsImagePacking>(packing));
     quint64 size = 0;
     quint8 padding = 0;
     stream >> size >> padding;
@@ -1019,7 +1019,7 @@ GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameAssembler
     image.bitsPerPixel = bitsPerPixel;
     image.sourceFormat = sourceFormat;
     image.pixelFormat = static_cast<GraphicsImagePixelFormat>(pixelFormat);
-    image.bitAlignment = static_cast<GraphicsImageBitAlignment>(bitAlignment);
+    image.packing = static_cast<GraphicsImagePacking>(packing);
     image.frameSequence = static_cast<std::uint64_t>(frameSequence);
     return image.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
 }

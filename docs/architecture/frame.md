@@ -51,11 +51,31 @@ include for the frame types. The rules that a producer sees are in [the API desi
   bound, such as a viewer snapshot or Save, first copies it with `detachFixedBufferFrame()`;
   display and frames in ordinary or elastic shared memory are not copied.
 - `GraphicsImageSource` rows that are copied or converted are stored without padding,
-  except for a packed format of unknown layout, which keeps its stride. Samples in the memory of `reserve(bytes)` that need no conversion are used in place and
+  except for `Raw`, whose rows are known only from the stride. Samples in the memory of `reserve(bytes)` that need no conversion are used in place and
   keep the source stride. `writeGraphicsImage()` always keeps the source stride. Both use
   the same sample conversions.
 - A Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels have
   the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
+
+## Pixel format and packing
+
+`GraphicsImagePixelFormat` says what the samples mean, and `GraphicsImagePacking` how samples of 10, 12 and 14 bits lie
+in memory. Every other depth fills its bytes and is `Packed`.
+
+| Packing | Memory of one row | GenICam name of 12-bit mono |
+| --- | --- | --- |
+| `Packed` | samples without gaps, lowest bit first | `Mono12p` |
+| `LowBits` | one sample in the low bits of each 16-bit little-endian word | `Mono12` |
+| `HighBits` | one sample in the high bits of each such word | none |
+| `PackedPairs` | two samples of 10 or 12 bits in three bytes, high bits outside, low bits in the middle byte | `Mono12Packed` (GigE Vision) |
+
+- Format, packing and width give the bytes of a row (`GraphicsImageValidation::minimumRowBytes()`). A stride below that,
+  or a packing that the format cannot have, is refused. No reader guesses the packing from the stride.
+- Each row starts at a byte. A device that continues the bits of one row in the next, such as `Mono12p` of width 5
+  without padding, has no stride; its producer writes the rows once to a layout of the table.
+- The frame keeps the packing: the builder uses samples in place or copies them, and never unpacks. Display, analysis
+  and `unpackImageCodes()` read every packing and get the same codes.
+- Mono samples of 12 bits in words can also be `Mono16` with 12 `significantBits`. Both keep the codes.
 
 ## Installed frame types
 

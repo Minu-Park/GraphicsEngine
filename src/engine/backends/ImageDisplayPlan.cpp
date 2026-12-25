@@ -20,11 +20,16 @@ constexpr bool rowsAreQImageFormat(const Format format) noexcept
         || format == Format::RGB24 || format == Format::BGR24;
 }
 
-MonoRows packedMonoRows(const GraphicsImageBitAlignment alignment, const bool wordAligned)
+MonoRows packedMonoRows(const GraphicsImagePacking packing)
 {
-    if (!wordAligned)
-        return MonoRows::Packed;
-    return alignment == GraphicsImageBitAlignment::LeastSignificant ? MonoRows::WordLsb : MonoRows::WordMsb;
+    switch (packing)
+    {
+    case GraphicsImagePacking::Packed: break;
+    case GraphicsImagePacking::LowBits: return MonoRows::LowBits;
+    case GraphicsImagePacking::HighBits: return MonoRows::HighBits;
+    case GraphicsImagePacking::PackedPairs: return MonoRows::PackedPairs;
+    }
+    return MonoRows::Packed;
 }
 
 ColorLayerModel rasterModel(const QImage::Format format)
@@ -236,9 +241,9 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
     {
         const bool phaseSensitive = plan.decoder == Decoder::Bayer || plan.decoder == Decoder::BiColor;
         const bool ycbcr422 = plan.decoder == Decoder::YCbCr422;
-        const bool wordAligned = usesWordAlignedComponents(source, info.componentBits, info.componentCount);
-        plan.tile = {info.componentBits, info.componentCount, phaseSensitive, ycbcr422, wordAligned};
-        const int byteAlignment = wordAligned ? 1 : 8 / std::gcd(info.packedBitsPerPixel(), 8);
+        const int storedBits = GraphicsImageValidation::storedBitsPerPixel(format, source.packing);
+        plan.tile = {info.componentBits, info.componentCount, phaseSensitive, ycbcr422, storedBits};
+        const int byteAlignment = 8 / std::gcd(storedBits, 8);
         plan.tileAlignment = phaseSensitive || ycbcr422 ? std::lcm(byteAlignment, 2) : byteAlignment;
     }
 
@@ -263,7 +268,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         && (plan.decoder == Decoder::SourceView || plan.decoder == Decoder::Rgba32View);
     if (plan.decoder == Decoder::Bayer && info.componentBits == 8U && allChannels)
         plan.profile = &ImageRenderingPolicy::kBayer8;
-    if (format == Format::Mono12Packed && source.bitAlignment == GraphicsImageBitAlignment::Packed
+    if (format == Format::Mono12 && source.packing == GraphicsImagePacking::Packed
         && view.model == ColorLayerModel::Mono && view.monoWindowBits == 8U)
         plan.profile = &ImageRenderingPolicy::kMono12Packed;
 
@@ -316,7 +321,7 @@ Plan forNativeDecode(Plan plan, const GraphicsImage& source,
 {
     plan.rgbMask = rgbMask;
     if (plan.decoder == Decoder::PackedMono)
-        plan.monoRows = packedMonoRows(source.bitAlignment, usesWordAlignedComponents(source, plan.componentBits, 1));
+        plan.monoRows = packedMonoRows(source.packing);
     if (plan.rgba32)
     {
         const bool aligned = reinterpret_cast<std::uintptr_t>(source.data()) % 4 == 0

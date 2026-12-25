@@ -29,31 +29,32 @@ namespace {
     return (packed >> bitShift) & ((1U << bitCount) - 1U);
 }
 
-[[nodiscard]] inline bool usesWordAlignedComponents(
-    const GraphicsImage& source, const int componentBits, const int componentCount) noexcept
+/** Reads a sample of 10 or 12 bits that shares three bytes with its neighbor. */
+[[nodiscard]] inline std::uint32_t readPairedBits(
+    const std::uint8_t* row, const std::size_t index, const int bitCount) noexcept
 {
-    // Match legacy Qt interpretation: a logical packed 10/12/14-bit row
-    // declared as LSB/MSB uses words only if the complete word row fits.
-    return source.bitAlignment != GraphicsImageBitAlignment::Packed
-        && componentBits > 8 && componentBits < 16 && componentCount > 0
-        && source.width > 0 && source.stride > 0
-        && static_cast<std::uint64_t>(source.stride)
-            >= static_cast<std::uint64_t>(source.width) * static_cast<unsigned>(componentCount) * 2U;
+    const auto* pair = row + index / 2U * 3U;
+    const bool second = (index & 1U) != 0U;
+    const std::uint32_t high = pair[second ? 2U : 0U];
+    const std::uint32_t low = second ? pair[1] >> 4U : pair[1] & 0xFU;
+    const int lowBits = bitCount - 8;
+    return (high << lowBits) | (low & ((1U << lowBits) - 1U));
 }
 
 [[nodiscard]] inline std::uint32_t readComponent(
     const std::uint8_t* row, const std::size_t index, const int bitCount,
-    const GraphicsImageBitAlignment alignment, const bool wordAligned) noexcept
+    const GraphicsImagePacking packing) noexcept
 {
     if (bitCount == 8)
         return row[index];
     if (bitCount == 16)
         return readLittleEndian16(row + index * 2U);
-    if (wordAligned)
+    switch (packing)
     {
-        const std::uint32_t word = readLittleEndian16(row + index * 2U);
-        return alignment == GraphicsImageBitAlignment::LeastSignificant
-            ? word & ((1U << bitCount) - 1U) : word >> (16 - bitCount);
+    case GraphicsImagePacking::Packed: break;
+    case GraphicsImagePacking::LowBits: return readLittleEndian16(row + index * 2U) & ((1U << bitCount) - 1U);
+    case GraphicsImagePacking::HighBits: return readLittleEndian16(row + index * 2U) >> (16 - bitCount);
+    case GraphicsImagePacking::PackedPairs: return readPairedBits(row, index, bitCount);
     }
     return readPackedBits(row, index * static_cast<std::size_t>(bitCount), bitCount);
 }
@@ -81,9 +82,9 @@ template<int Bits>
 
 [[nodiscard]] inline std::uint16_t readMonoCode(
     const std::uint8_t* row, const int x, const int componentBits,
-    const GraphicsImageBitAlignment alignment, const bool wordAligned) noexcept
+    const GraphicsImagePacking packing) noexcept
 {
-    if (!wordAligned)
+    if (packing == GraphicsImagePacking::Packed)
     {
         switch (componentBits)
         {
@@ -93,7 +94,7 @@ template<int Bits>
         }
     }
     return static_cast<std::uint16_t>(readComponent(row, static_cast<std::size_t>(x),
-                                                    componentBits, alignment, wordAligned));
+                                                    componentBits, packing));
 }
 
 struct RgbCodes
@@ -103,13 +104,12 @@ struct RgbCodes
 
 [[nodiscard]] inline RgbCodes readRgbCodes(
     const std::uint8_t* row, const std::size_t x, const int componentBits, const int componentCount,
-    const bool bgr, const bool alpha, const GraphicsImageBitAlignment alignment,
-    const bool wordAligned) noexcept
+    const bool bgr, const bool alpha, const GraphicsImagePacking packing) noexcept
 {
     const auto offset = x * static_cast<std::size_t>(componentCount);
     const auto value = [&](const std::size_t channel) {
         return static_cast<std::uint16_t>(readComponent(row, offset + channel,
-                                                        componentBits, alignment, wordAligned));
+                                                        componentBits, packing));
     };
     // RGBX's fourth word is not alpha; do not even read it as one.
     return {value(bgr ? 2 : 0), value(1), value(bgr ? 0 : 2),

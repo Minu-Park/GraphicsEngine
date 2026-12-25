@@ -15,7 +15,7 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 | --- | --- |
 | W1 range (2 MP, 12 MP) | Range2D conversion; `prepareRangeSurface` apply with retained and rebuilt topology for stable and changing invalid patterns; `GraphicsEngine::setFrame` in Range2D and Surface3D |
 | W2 point cloud (12 MP) | `buildPointCloud`; `ge::rhi::makeDrawPayload` organized point-cloud packing; `setFrame` in PointCloud3D (GUI-thread time only); `setFrame` until the derived cloud is presented through the RHI Viewer |
-| W3 image (3840×2160) | Mono8, Mono12Packed, RGB24, YCbCr422, BayerRG12, RGB48 at Fit, 100%, and 200% until presented; full-frame display transforms at 100% (Mono16 window, RGB24 and BGR24 red-only) |
+| W3 image (3840×2160) | Mono8, packed Mono12, RGB24, YCbCr422, packed BayerRG12, RGB48 at Fit, 100%, and 200% until presented; full-frame display transforms at 100% (Mono16 window, RGB24 and BGR24 red-only) |
 | W4 concurrent | BayerRG12 200% tiles while background threads build 12 MP clouds and Range2D images |
 | W5 ingress | Three-source LatestOnly flood for 3 s: throughput, coalescing, and per-source fairness |
 | W6 source cache | Three registered 2 MP sources: named single-image sources and mixed image/range replacement through `setFrame` with source bindings on the GUI thread; input allocation and deferred paint excluded |

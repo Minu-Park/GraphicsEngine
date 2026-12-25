@@ -1,6 +1,7 @@
 #pragma once
 
 #include "data/detail/Bayer8RowDemosaic.h"
+#include "data/detail/GraphicsImageCodeReaders.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
@@ -11,14 +12,6 @@ namespace graphics::detail
 {
 namespace
 {
-
-// The declared alignment selects words only when the complete row fits them.
-// Valid shorter 10/12/14-bit rows retain the existing packed interpretation.
-[[nodiscard]] inline bool usesBayerWords(const GraphicsImage& image, const int bits) noexcept
-{
-    return bits > 8 && bits < 16 && image.bitAlignment != GraphicsImageBitAlignment::Packed
-        && image.width > 0 && image.stride > 0 && image.width <= image.stride / 2;
-}
 
 struct BayerRaster
 {
@@ -33,9 +26,9 @@ class BayerRasterRows
 {
 public:
     BayerRasterRows(const GraphicsImage& image, const GraphicsImageCfaPattern phase,
-                    const int bits, const bool wordAligned, const BayerRaster raster) noexcept
+                    const int bits, const BayerRaster raster) noexcept
         : image_(image), phase_(phase), cell_(bayer8Cell(phase)), bits_(bits),
-          wordAligned_(wordAligned), raster_(raster),
+          raster_(raster),
           interpolate_(std::int64_t{2} * raster.outputWidth >= raster.width
                        && std::int64_t{2} * raster.outputHeight >= raster.height)
     {
@@ -119,24 +112,7 @@ private:
 
     [[nodiscard]] std::uint32_t read(const std::uint8_t* const bytes, const int x) const noexcept
     {
-        if (bits_ == 8) return bytes[x];
-        if (bits_ == 16 || wordAligned_)
-        {
-            const auto* const word = bytes + static_cast<std::size_t>(x) * 2U;
-            const auto value = std::uint32_t{word[0]} | (std::uint32_t{word[1]} << 8U);
-            if (bits_ == 16) return value;
-            if (image_.bitAlignment == GraphicsImageBitAlignment::LeastSignificant)
-                return value & ((1U << bits_) - 1U);
-            return value >> (16 - bits_);
-        }
-
-        const auto offset = static_cast<std::size_t>(x) * static_cast<unsigned>(bits_);
-        const auto shift = static_cast<unsigned>(offset % 8U);
-        const auto* const first = bytes + offset / 8U;
-        std::uint32_t packed = 0;
-        for (unsigned i = 0; i < (shift + static_cast<unsigned>(bits_) + 7U) / 8U; ++i)
-            packed |= std::uint32_t{first[i]} << (8U * i);
-        return (packed >> shift) & ((1U << bits_) - 1U);
+        return GraphicsCpu::detail::readComponent(bytes, static_cast<std::size_t>(x), bits_, image_.packing);
     }
 
     [[nodiscard]] std::uint32_t neighbors(const int x, const int y,
@@ -194,7 +170,6 @@ private:
     GraphicsImageCfaPattern phase_;
     Bayer8Cell cell_;
     int bits_;
-    bool wordAligned_;
     BayerRaster raster_;
     bool interpolate_;
 };

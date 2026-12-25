@@ -17,7 +17,7 @@
 namespace {
 using GraphicsCpu::ColorDecodeOptions;
 using Format = GraphicsImagePixelFormat;
-using Alignment = GraphicsImageBitAlignment;
+using Alignment = GraphicsImagePacking;
 
 GraphicsImage sourceImage(const std::vector<std::uint8_t>& bytes, int width, int height,
                           int stride, Format format, Alignment alignment = Alignment::Packed)
@@ -31,7 +31,7 @@ GraphicsImage sourceImage(const std::vector<std::uint8_t>& bytes, int width, int
     image.height = height;
     image.stride = stride;
     image.pixelFormat = format;
-    image.bitAlignment = alignment;
+    image.packing = alignment;
     image.frameSequence = 374;
     builder.addImage("sensor", std::move(image));
     auto frame = std::move(builder).publish();
@@ -63,11 +63,11 @@ void bicolorCases()
         for (int depth = 0; depth < 3; ++depth)
         {
             const int bits = 8 + 2 * depth;
-            for (const auto alignment : {Alignment::Packed, Alignment::LeastSignificant, Alignment::MostSignificant})
+            for (const auto alignment : {Alignment::Packed, Alignment::LowBits, Alignment::HighBits})
             {
-                for (bool useWords : {false, true})
                 {
-                    if (useWords && (depth == 0 || alignment == Alignment::Packed)) continue;
+                    const bool useWords = alignment != Alignment::Packed;
+                    if (useWords && depth == 0) continue;
                     const int row = useWords ? 8 : bits / 2;
                     const int stride = useWords ? 10 : row + 1;
                     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(stride) * 3, 253);
@@ -81,7 +81,7 @@ void bicolorCases()
                             const unsigned raw = (sample[y][x] << (bits - 8)) | tail;
                             if (useWords)
                             {
-                                const auto word = alignment == Alignment::MostSignificant
+                                const auto word = alignment == Alignment::HighBits
                                     ? (raw << (16 - bits)) | ((1U << (16 - bits)) - 1U)
                                     : raw | (0xFFFFU & ~((1U << bits) - 1U));
                                 buffer[2 * x] = static_cast<std::uint8_t>(word);
@@ -97,8 +97,6 @@ void bicolorCases()
                             }
                         }
                     }
-                    // Packed stride is 6/7 for 10/12-bit, also exercising
-                    // valid short packed fallback when a word mode is declared.
                     const auto source = sourceImage(bytes, 4, 3, stride, formats[phase][depth], alignment);
                     ColorDecodeOptions options;
                     options.region = GraphicsCpu::ImageRect{1, 0, 3, 2};

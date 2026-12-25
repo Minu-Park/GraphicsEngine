@@ -74,7 +74,7 @@ void testDemosaicBayer()
         GraphicsImageWriterSource spec;
         spec.data = bytes.data(); spec.size = bytes.size();
         spec.width = 5; spec.height = 3; spec.stride = 11; spec.pixelFormat = Format::BayerRG12;
-        spec.bitAlignment = GraphicsImageBitAlignment::Packed;
+        spec.packing = GraphicsImagePacking::Packed;
         GraphicsFrameAssembler builder;
         const auto raw = writeGraphicsImage(builder, spec);
         assert(raw.isValid());
@@ -87,9 +87,7 @@ void testDemosaicBayer()
         retained = std::move(result).value();
         assertUniformRgb(retained, 3, 1, {0x32, 0x00, 0xbb});
 
-        // Some producers label short packed rows as word-aligned. When
-        // valid packed bytes fit but full words do not, obey the same fallback
-        // as the Viewer (stride 9 < width*2, but the active packed row is 8).
+        // Rows that are too short for 16-bit words are refused, not read as packed ones.
         const std::array<std::uint8_t, 27> shortRows{
             0x21, 0x63, 0x75, 0x21, 0x63, 0x75, 0x21, 0x03, 0xf1,
             0x56, 0xa7, 0xbb, 0x56, 0xa7, 0xbb, 0x56, 0x07, 0xf2,
@@ -98,13 +96,13 @@ void testDemosaicBayer()
         shortSpec.data = shortRows.data();
         shortSpec.size = shortRows.size();
         shortSpec.stride = 9;
-        for (auto alignment : {GraphicsImageBitAlignment::LeastSignificant, GraphicsImageBitAlignment::MostSignificant}) {
-            shortSpec.bitAlignment = alignment;
-            const auto shortRaw = writeGraphicsImage(builder, shortSpec);
-            const auto fallback = GraphicsCpu::demosaicBayer(context, shortRaw, options);
-            assert(fallback);
-            assertUniformRgb(fallback.value(), 3, 1, {0x32, 0x00, 0xbb});
-            assert(std::equal(shortRows.begin(), shortRows.end(), shortRaw.data()));
+        for (auto alignment : {GraphicsImagePacking::LowBits, GraphicsImagePacking::HighBits}) {
+            shortSpec.packing = alignment;
+            assert(!writeGraphicsImage(builder, shortSpec).isValid());
+            auto shortRaw = raw;
+            shortRaw.stride = 9;
+            shortRaw.packing = alignment;
+            assert(!GraphicsCpu::demosaicBayer(context, shortRaw, options));
         }
 
         options.outputWidth = 2;

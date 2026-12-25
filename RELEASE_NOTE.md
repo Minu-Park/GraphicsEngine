@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A pixel format now says only what the samples mean, and `GraphicsImagePacking` says how samples of 10, 12 and 14 bits lie in memory: without gaps (`Packed`, GenICam `Mono12p`), in the low or high bits of 16-bit words, or two in three bytes (`PackedPairs`, GigE Vision `Mono12Packed`, which is new). It replaces `GraphicsImageBitAlignment` and is part of `GraphicsImageSource` and `GraphicsFrameBuilder::addImage()`. The formats lose the suffix `Packed` (`Mono12Packed` is now `Mono12`), and `RGB30`, a second name of `RGB10`, is removed. See [pixel format and packing](docs/architecture/frame.md#pixel-format-and-packing).
+- Bayer and RGB samples of 10, 12 and 14 bits in 16-bit words keep their values. Previously the size of a row was always that of packed samples: copied rows lost their end, and in a fixed device buffer the right quarter or more of each row became black. A stride that is too small for the packing is refused instead of being read as packed.
 - A frame that crosses a process border is now a record of numbered fields (`GraphicsEngine::FrameRecord`, which replaces `GraphicsEngine::FrameWire`). A reader skips fields that it does not know, so later versions can add information to frames without breaking earlier readers. The frame plane protocol has version 6. See [frame record](docs/architecture/frame-record.md).
 - A surface that a peer publishes in one transaction together with a frame that it received no longer crashes the host. The host checked the triangles before their memory was mapped.
 - Files of different C++ language modes can use the frame types in one program, for example an SDK built as C++17 and its user as C++20. Such a program could crash when a frame was released.

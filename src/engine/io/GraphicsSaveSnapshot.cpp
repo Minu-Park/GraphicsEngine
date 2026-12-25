@@ -144,9 +144,9 @@ bool GraphicsSaveImageSource::isGrayscale() const
     switch (nativeImage->pixelFormat)
     {
     case GraphicsImagePixelFormat::Mono8:
-    case GraphicsImagePixelFormat::Mono10Packed:
-    case GraphicsImagePixelFormat::Mono12Packed:
-    case GraphicsImagePixelFormat::Mono14Packed:
+    case GraphicsImagePixelFormat::Mono10:
+    case GraphicsImagePixelFormat::Mono12:
+    case GraphicsImagePixelFormat::Mono14:
     case GraphicsImagePixelFormat::Mono16:
     case GraphicsImagePixelFormat::Mono32:
     case GraphicsImagePixelFormat::Binary:

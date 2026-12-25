@@ -39,7 +39,7 @@ and `pixelOverlay4kPanPaintBudget` natively at both scale factors. The latter re
 This measures viewport pan/paint, not acquisition, decoding or desktop-compositor completion.
 `nativeMaximumZoomRasterBudget` separately measures 4K native `GraphicsImage`
 inputs at 102400% over 20 post-warmup apply-through-paint samples per format.
-Mono8/RGB24 must alias source storage; Mono12Packed/RGB48 must allocate at most
+Mono8/RGB24 must alias source storage; packed Mono12 and RGB48 must allocate at most
 one raster sample per aligned source pixel and less than 1 MiB per viewport tile.
 The same budget covers BayerRG8 and both YCbCr422 byte layouts. Nonuniform color
 fixtures compare every tiny tile pixel with the full-frame decoder at all four

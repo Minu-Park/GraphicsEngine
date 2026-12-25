@@ -501,8 +501,8 @@ void errorsSayWhatIsWrong()
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addRange("range", 1, 1); })
            == "duplicate resource id=range");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
-               builder.addImage("image", 1, 1, Format::Mono8)->bitAlignment = static_cast<GraphicsImageBitAlignment>(256);
-           }) == "image resource=image: the bit alignment is unknown");
+               builder.addImage("image", 1, 1, Format::Mono8)->packing = static_cast<GraphicsImagePacking>(256);
+           }) == "image resource=image: the pixel format cannot have this packing");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
                builder.addPointCloud("cloud", 1U)->coordinateUnit = static_cast<GraphicsLengthUnit>(9);
            }) == "point-cloud resource=cloud: the coordinate unit is unknown");
@@ -716,63 +716,178 @@ void aSourceWithoutAPoolStillWorks()
     assert(published(second).hasRangeFrame() && local.contentPoolStats().acquisitions == 1U);
 }
 
-void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
+class FixedSource final : public GraphicsFrameContextSource
 {
-    class FixedSource final : public GraphicsFrameContextSource
+public:
+    explicit FixedSource(std::size_t capacity)
+        : m_capacity(capacity)
+        , m_storage(capacity, std::uint8_t{0xABU})
+        , m_allocator(std::make_shared<FixedAllocator>(m_storage.data(), capacity))
+    {
+    }
+    std::uint8_t* data() noexcept { return m_storage.data(); }
+    std::size_t size() const noexcept { return m_capacity; }
+    void fill(const std::uint8_t pattern) noexcept { std::memset(m_storage.data(), pattern, m_capacity); }
+
+private:
+    class FixedAllocation final : public GraphicsAllocation
     {
     public:
-        explicit FixedSource(std::size_t capacity)
-            : m_capacity(capacity)
-            , m_storage(capacity, std::uint8_t{0xABU})
-            , m_allocator(std::make_shared<FixedAllocator>(m_storage.data(), capacity))
+        FixedAllocation(std::byte* const memory, const std::size_t bytes) noexcept
+            : GraphicsAllocation(memory, bytes, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
         {
         }
-        std::uint8_t* data() noexcept { return m_storage.data(); }
-        std::size_t size() const noexcept { return m_capacity; }
-        void fill(const std::uint8_t pattern) noexcept { std::memset(m_storage.data(), pattern, m_capacity); }
-
-    private:
-        class FixedAllocation final : public GraphicsAllocation
+        void destroy() noexcept override { delete this; }
+    };
+    class FixedAllocator final : public GraphicsFrameAllocator
+    {
+    public:
+        FixedAllocator(std::uint8_t* const base, const std::size_t capacity) noexcept
+            : m_base(base)
+            , m_capacity(capacity)
         {
-        public:
-            FixedAllocation(std::byte* const memory, const std::size_t bytes) noexcept
-                : GraphicsAllocation(memory, bytes, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
-            {
-            }
-            void destroy() noexcept override { delete this; }
-        };
-        class FixedAllocator final : public GraphicsFrameAllocator
-        {
-        public:
-            FixedAllocator(std::uint8_t* const base, const std::size_t capacity) noexcept
-                : m_base(base)
-                , m_capacity(capacity)
-            {
-            }
-            GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, std::size_t) noexcept override
-            {
-                if (bytes > m_capacity) return GraphicsFrameError::Capacity;
-                auto* alloc = new FixedAllocation(reinterpret_cast<std::byte*>(m_base), m_capacity);
-                return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
-            }
-            std::uint8_t* m_base = nullptr;
-            std::size_t m_capacity = 0;
-        };
-
-        GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t bytes) noexcept override
+        }
+        GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, std::size_t) noexcept override
         {
             if (bytes > m_capacity) return GraphicsFrameError::Capacity;
-            return GraphicsFrameContext(m_allocator, m_pool);
+            auto* alloc = new FixedAllocation(reinterpret_cast<std::byte*>(m_base), m_capacity);
+            return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
         }
-        std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
-        std::size_t fixedBufferBytes() const noexcept override { return m_capacity; }
-
+        std::uint8_t* m_base = nullptr;
         std::size_t m_capacity = 0;
-        std::vector<std::uint8_t> m_storage;
-        std::shared_ptr<FixedAllocator> m_allocator;
-        std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
     };
 
+    GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t bytes) noexcept override
+    {
+        if (bytes > m_capacity) return GraphicsFrameError::Capacity;
+        return GraphicsFrameContext(m_allocator, m_pool);
+    }
+    std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
+    std::size_t fixedBufferBytes() const noexcept override { return m_capacity; }
+
+    std::size_t m_capacity = 0;
+    std::vector<std::uint8_t> m_storage;
+    std::shared_ptr<FixedAllocator> m_allocator;
+    std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
+};
+
+/** Writes one code of @p bits as @p packing says, bit by bit and apart from the readers of the engine. */
+void putCode(std::uint8_t* const row, const int index, const int bits, const GraphicsImagePacking packing, unsigned code)
+{
+    int start = index * bits;
+    if (packing == GraphicsImagePacking::LowBits || packing == GraphicsImagePacking::HighBits)
+        start = index * 16 + (packing == GraphicsImagePacking::HighBits ? 16 - bits : 0);
+    if (packing == GraphicsImagePacking::PackedPairs)
+    {
+        const int pair = index / 2 * 24;
+        const bool second = index % 2 != 0;
+        const unsigned low = code & ((1U << (bits - 8)) - 1U);
+        row[(pair + (second ? 16 : 0)) / 8] = static_cast<std::uint8_t>(code >> (bits - 8));
+        start = pair + (second ? 12 : 8);
+        code = low;
+    }
+    for (int bit = 0; bit < bits; ++bit)
+        if ((code & (1U << bit)) != 0U)
+            row[(start + bit) / 8] = static_cast<std::uint8_t>(row[(start + bit) / 8] | (1U << ((start + bit) % 8)));
+}
+
+/** A Bayer or Mono image of 10, 12 or 14 bits keeps its bytes on every way into a frame. */
+void everyPackingKeepsItsSamples()
+{
+    using Packing = GraphicsImagePacking;
+    constexpr int width = 7, height = 3;
+    int checked = 0;
+    for (const Format format : {Format::Mono10, Format::Mono12, Format::Mono14, Format::BayerRG10, Format::BayerGR12,
+                                Format::BayerBG14, Format::BiColorRGBG10, Format::RGB12})
+        for (const Packing packing : {Packing::Packed, Packing::LowBits, Packing::HighBits, Packing::PackedPairs})
+            for (const std::size_t padding : {std::size_t{0}, std::size_t{4}})
+            {
+                const auto& info = graphicsImagePixelFormatInfo(format);
+                const std::size_t rowBytes = GraphicsImageValidation::minimumRowBytes(format, packing, width);
+                GraphicsImageSource source{nullptr, width, height, format, static_cast<int>(rowBytes + padding)};
+                source.packing = packing;
+                if (!GraphicsImageValidation::supportsPacking(format, packing))
+                {
+                    std::uint8_t byte = 0;
+                    source.data = &byte;
+                    assert(source.failure() == GraphicsImageFailure::UnsupportedPacking);
+                    continue;
+                }
+                const std::size_t stride = rowBytes + padding;
+                FixedSource device(stride * height);
+                device.fill(0xE7U);
+                for (int y = 0; y < height; ++y)
+                {
+                    auto* const row = device.data() + static_cast<std::size_t>(y) * stride;
+                    std::memset(row, 0, rowBytes);
+                    for (int sample = 0; sample < width * info.componentCount; ++sample)
+                        putCode(row, sample, info.componentBits, packing,
+                                (1U << info.componentBits) - 1U - 37U * static_cast<unsigned>(sample + 5 * y));
+                }
+                const std::vector<std::uint8_t> delivered(device.data(), device.data() + device.size());
+                const auto keepsSamples = [&](const GraphicsImage& image, const std::size_t expectedStride) {
+                    assert(image.isValid() && image.packing == packing && image.pixelFormat == format);
+                    assert(static_cast<std::size_t>(image.stride) == expectedStride);
+                    for (std::size_t y = 0U; y < height; ++y)
+                        assert(std::memcmp(image.data() + y * expectedStride, delivered.data() + y * stride, rowBytes) == 0);
+                };
+
+                // Rows from other memory are stored without their padding.
+                source.data = delivered.data();
+                keepsSamples(copied(source), rowBytes);
+
+                // The memory of reserve() keeps the stride.
+                GraphicsFrameBuilder reserving;
+                std::uint8_t* const reserved = reserving.reserve(delivered.size());
+                std::memcpy(reserved, delivered.data(), delivered.size());
+                source.data = reserved;
+                reserving.addImage("image", source);
+                const GraphicsFrame reservedFrame = published(reserving);
+                assert(reservedFrame.firstImage()->payload.data() == reserved);
+                keepsSamples(reservedFrame.firstImage()->payload, stride);
+
+                // The buffer of a device is used in place. Only the padding behind the samples is cleared.
+                source.data = device.data();
+                GraphicsFrameBuilder fixed(device);
+                fixed.addImage("image", source);
+                const GraphicsFrame fixedFrame = published(fixed);
+                const GraphicsImage& inPlace = fixedFrame.firstImage()->payload;
+                assert(inPlace.data() == device.data());
+                keepsSamples(inPlace, stride);
+                for (std::size_t y = 0U; y < height; ++y)
+                    for (std::size_t x = rowBytes; x < stride; ++x) assert(inPlace.data()[y * stride + x] == 0U);
+
+                // A producer that writes the samples itself gets rows of the size that the packing needs.
+                GraphicsFrameBuilder filling;
+                auto filled = filling.addImage("image", width, height, format, {}, {}, 0, packing);
+                assert(static_cast<std::size_t>(filled->stride) == rowBytes);
+                for (std::size_t y = 0U; y < height; ++y)
+                    std::memcpy(filled.data() + y * rowBytes, delivered.data() + y * stride, rowBytes);
+                keepsSamples(published(filling).firstImage()->payload, rowBytes);
+
+                // Rows of another packing are refused when they are too short, never read as this one.
+                if (rowBytes > GraphicsImageValidation::minimumRowBytes(format, Packing::Packed, width))
+                {
+                    source.stride = static_cast<int>(rowBytes) - 1;
+                    assert(source.failure() == GraphicsImageFailure::StrideBelowMinimum);
+                }
+                ++checked;
+            }
+    assert(checked == 2 * (8 * 3 + 4 + 1));
+
+    // Big-endian words of 12 bits are swapped like the ones of 16 bits.
+    const std::uint8_t swapped[]{0x0A, 0xBC, 0x01, 0x23};
+    GraphicsImageSource words{swapped, 2, 1, Format::BayerRG12};
+    words.packing = Packing::LowBits;
+    words.conversion = GraphicsImageConversion::SwapByteOrder;
+    const GraphicsImage ordered = copied(words);
+    assert(ordered.data()[0] == 0xBCU && ordered.data()[1] == 0x0AU && ordered.data()[3] == 0x01U);
+    words.packing = Packing::Packed;
+    assert(words.failure() == GraphicsImageFailure::UnsupportedConversion);
+}
+
+void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
+{
     // Works without reserve(): zero-copy placement, row padding cleared, short payload tail cleared.
     FixedSource source(64U);
     source.fill(0xABU);
@@ -1072,6 +1187,7 @@ int main()
     aWarmStreamAllocatesNoBookkeeping();
     metadataIsFilledInSteps();
     aSourceWithoutAPoolStillWorks();
+    everyPackingKeepsItsSamples();
     fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap();
     return 0;
 }

@@ -150,7 +150,7 @@ GraphicsImageWriterSource baseSource(
     source.pixelFormat = format;
     source.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
     source.sourceFormat = 0x01080001;
-    source.bitAlignment = GraphicsImageBitAlignment::Packed;
+    source.packing = GraphicsImagePacking::Packed;
     source.frameSequence = 7U;
     return source;
 }
@@ -264,7 +264,7 @@ private slots:
         QCOMPARE(image.declaredMonoSourceBits, std::uint8_t{0});
         QCOMPARE(image.sourceFormat, 0x01080001);
         QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Mono8);
-        QCOMPARE(image.bitAlignment, GraphicsImageBitAlignment::Packed);
+        QCOMPARE(image.packing, GraphicsImagePacking::Packed);
         QCOMPARE(image.frameSequence, std::uint64_t{23});
         verifyBytes(image, bytes);
     }
@@ -379,7 +379,6 @@ private slots:
             baseSource(bytes.data(), bytes.size(), 3, 2, 8, GraphicsImagePixelFormat::Mono16);
         source.operation = GraphicsImageWriterOperation::ShiftMono16;
         source.declaredMonoSourceBits = static_cast<std::uint8_t>(declaredBits);
-        source.bitAlignment = GraphicsImageBitAlignment::LeastSignificant;
 
         std::vector<std::uint8_t> expected = bytes;
         shiftSamples(expected, declaredBits);
@@ -387,7 +386,7 @@ private slots:
         GraphicsFrameAssembler builder;
         const GraphicsImage image = writeGraphicsImage(builder, source);
         QCOMPARE(image.declaredMonoSourceBits, static_cast<std::uint8_t>(declaredBits));
-        QCOMPARE(image.bitAlignment, GraphicsImageBitAlignment::LeastSignificant);
+        QCOMPARE(image.packing, GraphicsImagePacking::Packed);
         verifyBytes(image, expected);
     }
 
@@ -598,7 +597,7 @@ private slots:
             QVERIFY(!writeGraphicsImageWithFailure(refusingBuilder, source, &failure).isValid());
             QCOMPARE(failure, expected);
             QCOMPARE(GraphicsImageValidation::layoutFailure(
-                source.pixelFormat, source.width, source.height, source.stride, source.size),
+                source.pixelFormat, source.packing, source.width, source.height, source.stride, source.size),
                 expected == GraphicsImageFailure::StorageRefused
                     ? GraphicsImageFailure::None : expected);
         };

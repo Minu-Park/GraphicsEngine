@@ -160,8 +160,8 @@ GraphicsFrame fullFrame(const Storage& storage)
     image.width = 2;
     image.height = 2;
     image.stride = 3;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    image.bitAlignment = GraphicsImageBitAlignment::MostSignificant;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono12;
+    image.packing = GraphicsImagePacking::PackedPairs;
     image.bitsPerPixel = 12;
     image.declaredMonoSourceBits = 10;
     image.sourceFormat = -7;
@@ -268,7 +268,7 @@ Bytes fullRecord()
     const Bytes image = record(16U, {
         text(1U, "image"), text(2U, "Image"), text(3U, "group"), text(4U, "range"), number(5U, 2), capture,
         record(8U, {reals(1U, {0.1, 0.2, 0.3}), reals(2U, {0.0, 1.0, 0.0}), reals(3U, {2.5}), number(4U, 1)}),
-        number(16U, 2), number(17U, 2), number(18U, 3), number(19U, 1), number(20U, 2), number(21U, 12),
+        number(16U, 2), number(17U, 2), number(18U, 3), number(19U, 3), number(20U, 3), number(21U, 12),
         number(22U, 10), number(23U, -7), number(24U, 9'876'543'210), place(25U, 0, 17, 6)});
     const Bytes range = record(17U, {
         text(1U, "range"), text(3U, "group"), number(16U, 2), number(17U, 1), number(18U, 1), number(19U, 2), reals(20U, {0.5}),
@@ -598,18 +598,18 @@ constexpr bool numbered(const std::initializer_list<Enum> all) noexcept
 }
 using F = GraphicsImagePixelFormat;
 static_assert(numbered({
-    F::Unknown, F::Mono8, F::Mono10Packed, F::Mono12Packed, F::Mono14Packed, F::Mono16, F::Mono32, F::Binary,
-    F::RGB24, F::BGR24, F::YCbCr422_8, F::YCbCr422_8_CbYCrY, F::RGBA32, F::RGB30, F::RGB48, F::BGR48,
-    F::RGB10Packed, F::RGB12Packed, F::RGB14Packed, F::BGR10Packed, F::BGR12Packed, F::BGR14Packed, F::RGBA10Packed,
-    F::RGBA12Packed, F::RGBA14Packed, F::RGBA64, F::BGRA32, F::BGRA10Packed, F::BGRA12Packed, F::BGRA14Packed,
-    F::BGRA64, F::RGBX32, F::RGBX10Packed, F::RGBX12Packed, F::RGBX14Packed, F::RGBX64, F::BayerGR8, F::BayerGR10,
+    F::Unknown, F::Mono8, F::Mono10, F::Mono12, F::Mono14, F::Mono16, F::Mono32, F::Binary,
+    F::RGB24, F::BGR24, F::YCbCr422_8, F::YCbCr422_8_CbYCrY, F::RGBA32, F::RGB48, F::BGR48,
+    F::RGB10, F::RGB12, F::RGB14, F::BGR10, F::BGR12, F::BGR14, F::RGBA10,
+    F::RGBA12, F::RGBA14, F::RGBA64, F::BGRA32, F::BGRA10, F::BGRA12, F::BGRA14,
+    F::BGRA64, F::RGBX32, F::RGBX10, F::RGBX12, F::RGBX14, F::RGBX64, F::BayerGR8, F::BayerGR10,
     F::BayerGR12, F::BayerGR14, F::BayerGR16, F::BayerRG8, F::BayerRG10, F::BayerRG12, F::BayerRG14, F::BayerRG16,
     F::BayerGB8, F::BayerGB10, F::BayerGB12, F::BayerGB14, F::BayerGB16, F::BayerBG8, F::BayerBG10, F::BayerBG12,
     F::BayerBG14, F::BayerBG16, F::BiColorRGBG8, F::BiColorRGBG10, F::BiColorRGBG12, F::BiColorGRGB8,
     F::BiColorGRGB10, F::BiColorGRGB12, F::BiColorBGRG8, F::BiColorBGRG10, F::BiColorBGRG12, F::BiColorGBGR8,
     F::BiColorGBGR10, F::BiColorGBGR12, F::Raw, F::Jpeg, F::Mono32Signed, F::Mono32Float}));
-static_assert(numbered({GraphicsImageBitAlignment::Packed, GraphicsImageBitAlignment::LeastSignificant,
-    GraphicsImageBitAlignment::MostSignificant}));
+static_assert(numbered({GraphicsImagePacking::Packed, GraphicsImagePacking::LowBits,
+    GraphicsImagePacking::HighBits, GraphicsImagePacking::PackedPairs}));
 static_assert(numbered({GraphicsImageRegistration::Unspecified, GraphicsImageRegistration::Unregistered,
     GraphicsImageRegistration::RegisteredToRange, GraphicsImageRegistration::RangeRegisteredToImage}));
 static_assert(numbered({GraphicsLengthUnit::Millimeter, GraphicsLengthUnit::Micrometer, GraphicsLengthUnit::Nanometer,

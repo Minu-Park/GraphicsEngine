@@ -51,8 +51,8 @@ class BiColorRows
 {
 public:
     BiColorRows(const GraphicsImage& source, GraphicsImageCfaPattern phase,
-                int bits, bool words, ColorRaster raster) noexcept
-        : source_(source), phase_(phase), bits_(bits), words_(words), raster_(raster) {}
+                int bits, ColorRaster raster) noexcept
+        : source_(source), phase_(phase), bits_(bits), raster_(raster) {}
 
     void write(int y, std::uint8_t* out) const noexcept
     {
@@ -77,7 +77,7 @@ private:
     {
         const auto* const bytes = source_.data() + static_cast<std::size_t>(y) * source_.stride;
         const auto code = GraphicsCpu::detail::readComponent(
-            bytes, static_cast<std::size_t>(x), bits_, source_.bitAlignment, words_);
+            bytes, static_cast<std::size_t>(x), bits_, source_.packing);
         return static_cast<std::uint8_t>(code >> (bits_ - 8));
     }
 
@@ -102,7 +102,6 @@ private:
     const GraphicsImage& source_;
     GraphicsImageCfaPattern phase_;
     int bits_;
-    bool words_;
     ColorRaster raster_;
 };
 

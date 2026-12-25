@@ -3036,7 +3036,7 @@ private slots:
             image.pixelFormat = item.format;
             image.pixels = own<std::uint8_t>(builder, std::vector<std::uint8_t>(item.bytes, 17));
             const auto failure = GraphicsImageValidation::layoutFailure(
-                item.format, item.width, item.height, item.stride, item.bytes);
+                item.format, image.packing, item.width, item.height, item.stride, item.bytes);
             QCOMPARE(failure, item.expected);
             if (item.format == GraphicsImagePixelFormat::RGB24) {
                 QVERIFY(image.isValid());
