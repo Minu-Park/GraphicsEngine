@@ -138,6 +138,21 @@ if (image)
     camera.read(image.data(), image->pixels.size());
 ```
 
+For a directly supplied point cloud, declare any additional measured fields before obtaining its samples:
+
+```cpp
+auto cloud = builder.addPointCloud("points", pointCount);
+MeasurementFieldDescriptor intensity{"geometry.intensity", "Intensity", "ADU",
+    MeasurementValueDomain::Native, MeasurementSampleKind::Point, 16};
+if (cloud.addScalarField("Intensity", intensity) && cloud)
+    decodeCloud(packet, cloud.xyz(), cloud.scalarValues("Intensity"));
+```
+
+Each named field has one writable Float32 sample per point and shares the planned frame allocation.
+The builder requires non-empty, unique field names within this cloud; the descriptor follows the
+existing optional frame-field metadata contract. Declare all fields before accessing any samples.
+`scalarValues(name)` is null for a missing field, a refused or already published frame.
+
 - **Add, then fill.** `add*()` states the shape. The first access to samples, or
   `publish()`, obtains the memory for everything added so far in one block. A device
   plugin therefore no longer calculates sizes and offsets.

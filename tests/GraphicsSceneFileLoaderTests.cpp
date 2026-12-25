@@ -1,4 +1,5 @@
 #include "GraphicsCaptureFixture.h"
+#include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/VtkPolyDataGeometry.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/GraphicsImageScalar.h"
@@ -1163,6 +1164,7 @@ private slots:
     void multiSourceGfdRoundTripsOriginalIdentities();
     void gfdForeignVersionIsRefusedWithReason();
     void gfdCoordinateUnitsRoundTripThroughFileAndBorrowedBuffer();
+    void builderPointScalarFieldsRoundTripThroughGfd();
     void gfdInvalidCoordinateUnitByteIsRefused();
     void gfdVertexChannelsAreBoundedByTheVertexCount_data();
     void gfdVertexChannelsAreBoundedByTheVertexCount();
@@ -2733,6 +2735,58 @@ void GraphicsSceneFileLoaderTests::gfdCoordinateUnitsRoundTripThroughFileAndBorr
         QVERIFY2(borrowed.succeeded(), qPrintable(borrowed.diagnostic));
         QVERIFY(borrowed.frame.pointClouds().front().payload.coordinateUnit == unit);
         QVERIFY(borrowed.frame.surfaces().front().payload.coordinateUnit == unit);
+    }
+}
+
+void GraphicsSceneFileLoaderTests::builderPointScalarFieldsRoundTripThroughGfd()
+{
+    GraphicsFrameBuilder builder;
+    const auto cloud = builder.addPointCloud("cloud",3U,GraphicsPointCloudChannel::Rgb,"Measured cloud");
+    const MeasurementFieldDescriptor intensity{"geometry.i","Intensity","ADU",MeasurementValueDomain::Native,
+                                              MeasurementSampleKind::Point,16};
+    const MeasurementFieldDescriptor confidence{"geometry.c","Confidence","%",MeasurementValueDomain::Decoded,
+                                               MeasurementSampleKind::Point,32};
+    QVERIFY(cloud.addScalarField("Intensity",intensity));
+    QVERIFY(cloud.addScalarField("Confidence",confidence));
+    const std::array<float,9> xyz{1.f,2.f,3.f,4.f,5.f,6.f,7.f,8.f,9.f};
+    const std::array<std::uint8_t,9> rgb{1,2,3,4,5,6,7,8,9};
+    const std::array<float,3> i{4.f,5.f,6.f}, c{.25f,.5f,.75f};
+    QVERIFY(cloud.xyz() && cloud.rgb() && cloud.scalarValues("Intensity") && cloud.scalarValues("Confidence"));
+    std::copy(xyz.begin(),xyz.end(),cloud.xyz());
+    std::copy(rgb.begin(),rgb.end(),cloud.rgb());
+    std::copy(i.begin(),i.end(),cloud.scalarValues("Intensity"));
+    std::copy(c.begin(),c.end(),cloud.scalarValues("Confidence"));
+    auto result=builder.publish();
+    QVERIFY(result);
+    const GraphicsFrame frame=std::move(result).value();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path=directory.filePath(QStringLiteral("fields.gfd"));
+    const auto saved=GraphicsSceneFileIO::saveGraphicsFrame(frame,path);
+    QVERIFY2(saved.success,qPrintable(saved.error));
+    auto context=GraphicsFrameContext::local();
+    const auto opened=configuredGraphicsViewerFileService()->load(path,context);
+    QVERIFY2(opened.succeeded(),qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(),std::size_t{1});
+    const auto& reloaded=opened.sources.front().root->pointClouds();
+    QCOMPARE(reloaded.size(),std::size_t{1});
+    QCOMPARE(reloaded[0].descriptor.id,std::string("cloud"));
+    QCOMPARE(reloaded[0].descriptor.displayName,std::string("Measured cloud"));
+    const auto& actual=reloaded[0].payload;
+    const auto& original=frame.pointClouds()[0].payload;
+    QVERIFY(sameSpan(actual.xyz,original.xyz) && sameSpan(actual.rgb,original.rgb));
+    QCOMPARE(actual.scalarFields.size(),std::size_t{2});
+    for (std::size_t index=0;index<2;++index) {
+        const auto& decoded=actual.scalarFields[index];
+        const auto& expected=original.scalarFields[index];
+        QCOMPARE(decoded.name,expected.name);
+        QVERIFY(sameSpan(decoded.values,expected.values));
+        QCOMPARE(decoded.descriptor.id,expected.descriptor.id);
+        QCOMPARE(decoded.descriptor.displayName,expected.descriptor.displayName);
+        QCOMPARE(decoded.descriptor.unitSymbol,expected.descriptor.unitSymbol);
+        QCOMPARE(decoded.descriptor.domain,expected.descriptor.domain);
+        QCOMPARE(decoded.descriptor.sampleKind,expected.descriptor.sampleKind);
+        QCOMPARE(decoded.descriptor.bitsPerSample,expected.descriptor.bitsPerSample);
     }
 }
 
