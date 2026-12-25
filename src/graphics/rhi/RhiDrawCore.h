@@ -150,6 +150,7 @@ struct PickedGeometryVertex
     GraphicsLengthUnit lengthUnit;     // Of the source.
     std::optional<float> scalar;
     std::optional<std::array<std::uint8_t, 3>> rgb;
+    QString scalarName; // The selected original named field of a direct cloud; empty for the mesh's legacy scalar.
 };
 using InspectionSample = std::variant<PickedRangeSample, PickedScalarImagePixel, PickedGeometryVertex>;
 
@@ -223,6 +224,9 @@ public:
     // Top-left logical widget coordinates. A staged camera or frame is not
     // pickable; the last submitted viewport matrix and source are one pair.
     [[nodiscard]] std::optional<InspectionSample> inspect(QPointF, QSize logicalSize) const;
+    // Refresh a retained direct point's named value only from its submitted draw.
+    // Returns true when the field or value has changed, without changing the pick's identity.
+    bool updatePointScalar(PickedGeometryVertex&) const;
     [[nodiscard]] std::optional<QPointF> submittedMarkerPosition(const InspectionSample&, QSize logicalSize) const;
     [[nodiscard]] RangePickUpdate followRangePick(const RangePickAnchor&) const;
     [[nodiscard]] std::optional<SubmittedCalibratedRange> submittedCalibratedRange() const;
@@ -308,6 +312,7 @@ private:
         bool roundPoints;
         bool cullBackfaces;
         bool wireframe; // Only the triangle edges were drawn.
+        std::optional<ScalarFieldSource> scalarSource; // Field used for the encoded/submitted colors.
     };
     std::optional<Scene> m_shown;
     std::optional<Scene> m_upload;
