@@ -49,12 +49,17 @@ enum class GraphicsFrameReceptionKind : std::uint8_t
 struct GraphicsFrameSourceSnapshot
 {
     std::uint32_t sourceIndex = 0;
+    /** UTF-8 display name of the source; empty when unnamed. */
+    std::string sourceName;
     GraphicsFrameReceptionKind receptionKind = GraphicsFrameReceptionKind::Unknown;
     std::uint64_t bufferCount = 0;
     std::uint64_t bufferBytes = 0;
-    std::uint64_t withDevice = 0;
-    std::uint64_t inUseByReaders = 0;
-    std::uint64_t freeBuffers = 0;
+    /** Buffers currently held by the camera/producer; absent when not known. */
+    std::optional<std::uint64_t> withDevice;
+    /** Buffers currently held by readers; absent when not known. */
+    std::optional<std::uint64_t> inUseByReaders;
+    /** Free/available buffers; absent when not known. */
+    std::optional<std::uint64_t> freeBuffers;
     std::uint64_t deliveredFrames = 0;
     std::uint64_t copiedOnShortageFrames = 0;
 };
@@ -66,11 +71,6 @@ struct GraphicsFrameResourceSnapshot
     std::uint64_t bindingGeneration = 0;
     std::optional<std::uint64_t> peerEpoch;
     std::uint64_t observationRevision = 0;
-    /** UTF-8 label for the scope of the frame capacity and buffer counts. */
-    std::string scopeLabel;
-    std::optional<std::uint64_t> effectiveFrameCapacity;
-    std::optional<std::uint64_t> allocatedBuffers;
-    std::optional<std::uint64_t> availableBuffers;
     std::optional<std::uint64_t> globalMemoryBudgetBytes;
     std::optional<std::uint64_t> allocatedMemoryBytes;
     std::vector<GraphicsFrameSourceSnapshot> sources;

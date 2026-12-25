@@ -33,6 +33,8 @@ function(graphicsengine_add_presentation)
         "${presentation_root}/src/graphics/image/ImageOverlayScrollBarController.h"
         "${presentation_root}/src/graphics/image/LineProfileOverlayController.cpp"
         "${presentation_root}/src/graphics/image/LineProfileOverlayController.h"
+        "${presentation_root}/src/engine/settings/GraphicsFrameBufferBar.cpp"
+        "${presentation_root}/src/engine/settings/GraphicsFrameBufferBar.h"
         "${presentation_root}/src/engine/settings/GraphicsSettingsPanel.cpp"
         "${presentation_root}/src/engine/settings/GraphicsSettingsPanel.h"
         "${presentation_root}/src/engine/settings/GraphicsSettingsDialog.cpp"
