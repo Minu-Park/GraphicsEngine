@@ -813,6 +813,8 @@ private slots:
     void fixedBufferSetOverBudgetRefusedAllOrNothing();
     void fixedBufferSetReleaseOrderingWithPendingPublishAndRegrant();
     void fixedBufferSetReleaseFromCallbackDoesNotDeadlock();
+    void fixedBufferSetRepeatedStartStopDoesNotGrowMetadata();
+    void fixedBufferSetFailedPublishLeavesSlotUnsealed();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -10636,7 +10638,7 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseFromCallbackDoesNotDeadlock()
     auto producer = engine.registerProducer({"fp-fixed-self-release", 0U, kSlotBytes * 6U}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
-    observer.retainFrames = false; // Drop host frames immediately so slots return to peer callback.
+    observer.retainFrames = true; // Hold both frames until both are published, then drop together.
     auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
     QVERIFY(hostHolder.hasValue());
     GraphicsFramePlaneHost& host = *hostHolder.value();
@@ -10661,7 +10663,8 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseFromCallbackDoesNotDeadlock()
     QVERIFY2(created.hasValue(), created.reason().c_str());
     set = std::move(created).value();
 
-    // Publish two slots: the first return triggers set->release() on the callback thread; the second must not fire.
+    // Publish two slots while held on the host, then drop both together: the first return triggers
+    // set->release() on the callback thread; the second must not fire.
     for (std::size_t idx = 0U; idx < 2U; ++idx) {
         auto ctxRes = set->beginSlot(idx);
         QVERIFY(ctxRes.hasValue());
@@ -10673,6 +10676,8 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseFromCallbackDoesNotDeadlock()
         QVERIFY(built.hasValue());
         QCOMPARE(peer.publish(built.value()), GraphicsPublishResult::Sent);
     }
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 2U; }));
+    observer.dropRetainedFrames();
 
     QVERIFY(waitUntil([&] { return callbacks.load(std::memory_order_acquire) == 1; }));
     QVERIFY(waitUntil([&] { return hostSession.bufferSetSnapshots().empty(); }));
@@ -10681,6 +10686,127 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseFromCallbackDoesNotDeadlock()
     set.reset();
     peer.goodbye();
     const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3104U);
+    QVERIFY(ended.has_value());
+    QVERIFY2(ended->reason == GraphicsSessionEndReason::CleanGoodbye, ended->detail.c_str());
+    hostSession.close();
+}
+
+void GraphicsFramePlaneTests::fixedBufferSetRepeatedStartStopDoesNotGrowMetadata()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 8U});
+    auto producer = engine.registerProducer({"fp-fixed-repeat", 0U, kSlotBytes * 8U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = false;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3105U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    GraphicsFramePlanePeerSession& peer = *connected.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *connected.acc.session;
+
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        auto created = peer.createBufferSet(kSlotBytes, 4096U, 2U, [](std::size_t) {});
+        QVERIFY2(created.hasValue(), created.reason().c_str());
+        auto set = std::move(created).value();
+
+        auto ctxRes = set->beginSlot(0U);
+        QVERIFY(ctxRes.hasValue());
+        auto ctx = std::move(ctxRes).value();
+        GraphicsFrameBuilder builder(ctx);
+        std::memset(set->data(0U), static_cast<int>(0x10 + cycle), kSlotBytes);
+        builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+        auto built = builder.publish();
+        QVERIFY(built.hasValue());
+        QCOMPARE(peer.publish(built.value()), GraphicsPublishResult::Sent);
+        built = GraphicsFrameError::InvalidInput;
+        QVERIFY(waitUntil([&] { return observer.frameCount() == static_cast<std::size_t>(cycle + 1); }));
+
+        set->release();
+        set.reset();
+        QVERIFY(waitUntil([&] {
+            return broker.trackedBufferSetCount() == 0U && peer.releasedBufferSetCount() == 0U;
+        }));
+    }
+
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+    QCOMPARE(peer.releasedBufferSetCount(), std::size_t{0U});
+    const auto arenaStats = hostSession.globalArenaStats();
+    QVERIFY(arenaStats.has_value());
+
+    peer.goodbye();
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3105U);
+    QVERIFY(ended.has_value());
+    QVERIFY2(ended->reason == GraphicsSessionEndReason::CleanGoodbye, ended->detail.c_str());
+    hostSession.close();
+}
+
+void GraphicsFramePlaneTests::fixedBufferSetFailedPublishLeavesSlotUnsealed()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 8U});
+    auto producer = engine.registerProducer({"fp-fixed-unsealed", 0U, kSlotBytes * 8U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = false;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3106U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    GraphicsFramePlanePeerSession& peer = *connected.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *connected.acc.session;
+
+    auto created = peer.createBufferSet(kSlotBytes, 4096U, 2U, [](std::size_t) {});
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+
+    auto ctxRes = set->beginSlot(0U);
+    QVERIFY(ctxRes.hasValue());
+    auto ctx = std::move(ctxRes).value();
+    GraphicsFrameBuilder builder(ctx);
+    std::memset(set->data(0U), 0x55, kSlotBytes);
+    builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+    auto fixedBuilt = builder.publish();
+    QVERIFY(fixedBuilt.hasValue());
+
+    // A second frame in LocalHeap makes the batch unencodable as a fixed-buffer batch; slot 0 must stay unsealed!
+    GraphicsFrameBuilder localBuilder;
+    localBuilder.addImage("local", 4, 4, GraphicsImagePixelFormat::Mono8);
+    auto localBuilt = localBuilder.publish();
+    QVERIFY(localBuilt.hasValue());
+    const GraphicsFrame* batch[2] = {&fixedBuilt.value(), &localBuilt.value()};
+    QVERIFY(peer.publishBatch(batch) != GraphicsPublishResult::Sent);
+
+    // Slot 0 was NOT sealed: dropping fixedBuilt + resetSlot(0U) succeeds and slot 0 publishes cleanly!
+    fixedBuilt = GraphicsFrameError::InvalidInput;
+    QVERIFY(set->resetSlot(0U));
+    auto ctx2Res = set->beginSlot(0U);
+    QVERIFY(ctx2Res.hasValue());
+    auto ctx2 = std::move(ctx2Res).value();
+    GraphicsFrameBuilder builder2(ctx2);
+    std::memset(set->data(0U), 0x66, kSlotBytes);
+    builder2.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+    auto fixedBuilt2 = builder2.publish();
+    QVERIFY(fixedBuilt2.hasValue());
+    QCOMPARE(peer.publish(fixedBuilt2.value()), GraphicsPublishResult::Sent);
+    fixedBuilt2 = GraphicsFrameError::InvalidInput;
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+
+    set->release();
+    set.reset();
+    peer.goodbye();
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3106U);
     QVERIFY(ended.has_value());
     QVERIFY2(ended->reason == GraphicsSessionEndReason::CleanGoodbye, ended->detail.c_str());
     hostSession.close();

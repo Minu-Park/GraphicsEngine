@@ -781,8 +781,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::unordered_map<std::uint64_t, std::shared_ptr<PendingCreateBufferSet>> pendingBufferSetCreates;
     std::unordered_map<PendingReleaseBufferSet*, std::unique_ptr<PendingReleaseBufferSet>> pendingBufferSetReleases;
     std::unordered_map<GraphicsBufferSetId, std::shared_ptr<FixedBufferSetState>> activeBufferSets;
-    /** Set IDs whose ReleaseBufferSet has been committed to outbox; guarded by leaseIndexMutex. */
-    std::unordered_set<GraphicsBufferSetId> releasedBufferSets;
+    /** Released set IDs awaiting HostRetire of their installed allocations; guarded by leaseIndexMutex. */
+    std::unordered_map<GraphicsBufferSetId, std::size_t> releasedBufferSets;
+    std::unordered_map<GraphicsAllocationId, GraphicsBufferSetId> allocToReleasedSet;
     // I/O thread only: slots received ahead of BufferSetCreated in FIFO order.
     std::unordered_map<GraphicsBufferSetId, StagedBufferSet> stagedBufferSets;
 
@@ -1588,9 +1589,14 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         std::lock_guard<std::mutex> pubLock(publishMutex);
         std::size_t leaseCount = wallet->takeSubmittedLeasesBatch(
             frames.data(), frames.size(), publishLeasesScratch.data(), publishScratchCap);
+        std::array<FixedSlotMatch, 16U> fixedMatches{};
+        std::size_t fixedMatchCount = 0U;
         if (leaseCount == 0U) {
-            leaseCount = takeFixedSetSubmittedLeases(
-                frames.data(), frames.size(), publishLeasesScratch.data(), publishScratchCap);
+            // Inspect fixed buffer slots without sealing them: encode and validate the full wire
+            // payload first, and seal only when the outbox commit succeeds.
+            leaseCount = inspectFixedSetLeases(
+                frames.data(), frames.size(), publishLeasesScratch.data(), publishScratchCap,
+                fixedMatches, fixedMatchCount);
         }
         if (leaseCount == 0U) return GraphicsPublishResult::NoGrantedStorage;
 
@@ -1650,7 +1656,63 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         Outbox::CommitStatus commitStatus = Outbox::CommitStatus::Closed;
         const GraphicsLeaseId leaderLeaseId = publishLeasesScratch[0].leaseId;
         const std::uint32_t leaderGeneration = publishLeasesScratch[0].generation;
-        {
+        std::vector<GraphicsAllocationRef> sealedFixedRefs;
+        if (fixedMatchCount > 0U) {
+            std::lock_guard<std::mutex> setLock(bufferSetMutex);
+            bool allStillReady = true;
+            for (std::size_t k = 0U; k < fixedMatchCount; ++k) {
+                const FixedSlotMatch& m = fixedMatches[k];
+                if (activeBufferSets.find(m.state->setId) == activeBufferSets.end()) {
+                    allStillReady = false;
+                    break;
+                }
+                std::lock_guard<std::mutex> slotLock(m.state->slotMutex);
+                const FixedBufferSlot& slot = m.state->slots[m.slotIndex];
+                if (slot.inFlight || !slot.writableAlias || slot.leaseId != m.leaseId
+                    || slot.generation != m.generation) {
+                    allStillReady = false;
+                    break;
+                }
+            }
+            if (allStillReady) {
+                {
+                    std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+                    if (wireBuf.size() > maxPublishWireBytes) {
+                        maxPublishWireBytes = wireBuf.size();
+                    }
+                    const auto it = leaseRecords.find(leaderLeaseId);
+                    if (it != leaseRecords.end()) {
+                        PeerLeaseRecord* const rec = it->second.get();
+                        std::lock_guard<std::mutex> outLock(outbox.mutex());
+                        if (rec->generation == leaderGeneration && !rec->publishUsed && rec->publishLink.isIdle()) {
+                            rec->publishBuffer = std::move(wireBuf);
+                            rec->publishFrameCount = frames.size();
+                            OutboundBatch batch;
+                            batch.push(rec->publishLink);
+                            commitStatus = outbox.commitLocked(batch, &shouldWake);
+                            if (commitStatus == Outbox::CommitStatus::Committed) {
+                                rec->publishUsed = true;
+                            } else {
+                                wireBuf = std::move(rec->publishBuffer);
+                            }
+                        }
+                    }
+                }
+                if (commitStatus == Outbox::CommitStatus::Committed) {
+                    sealedFixedRefs.reserve(fixedMatchCount * 2U);
+                    for (std::size_t k = 0U; k < fixedMatchCount; ++k) {
+                        const FixedSlotMatch& m = fixedMatches[k];
+                        std::lock_guard<std::mutex> slotLock(m.state->slotMutex);
+                        FixedBufferSlot& slot = m.state->slots[m.slotIndex];
+                        slot.inFlight = true;
+                        slot.leaseId = 0U;
+                        slot.generation = 0U;
+                        sealedFixedRefs.push_back(std::move(slot.writableAlias));
+                        sealedFixedRefs.push_back(std::move(slot.writableBacking));
+                    }
+                }
+            }
+        } else {
             std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
             if (wireBuf.size() > maxPublishWireBytes) {
                 maxPublishWireBytes = wireBuf.size();
@@ -1673,6 +1735,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 }
             }
         }
+        sealedFixedRefs.clear();
         if (!wireBuf.empty()) {
             returnBuffer(std::move(wireBuf));
         }
@@ -1685,6 +1748,14 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
         return GraphicsPublishResult::Sent;
     }
+
+    struct FixedSlotMatch final
+    {
+        FixedBufferSetState* state = nullptr;
+        std::size_t slotIndex = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+    };
 
     struct FixedAllocationCollect final
     {
@@ -1712,12 +1783,15 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
     };
 
-    [[nodiscard]] std::size_t takeFixedSetSubmittedLeases(
+    [[nodiscard]] std::size_t inspectFixedSetLeases(
         const GraphicsFrame* const* const frames,
         const std::size_t frameCount,
         GraphicsSubmittedLease* const outLeases,
-        const std::size_t maxLeases) noexcept
+        const std::size_t maxLeases,
+        std::array<FixedSlotMatch, 16U>& outMatches,
+        std::size_t& outMatchCount) noexcept
     {
+        outMatchCount = 0U;
         if (frames == nullptr || frameCount == 0U || outLeases == nullptr || maxLeases == 0U) return 0U;
 
         FixedAllocationCollect collected;
@@ -1729,17 +1803,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
         if (collected.count == 0U || collected.count > maxLeases) return 0U;
 
-        std::vector<GraphicsAllocationRef> releasedRefs;
         std::size_t outCount = 0U;
         {
             std::lock_guard<std::mutex> setLock(bufferSetMutex);
             if (activeBufferSets.empty()) return 0U;
-            struct Match final
-            {
-                FixedBufferSetState* state = nullptr;
-                std::size_t slotIndex = 0;
-            };
-            std::array<Match, 16U> matches{};
             for (std::size_t k = 0; k < collected.count; ++k) {
                 bool found = false;
                 for (const auto& [setId, statePtr] : activeBufferSets) {
@@ -1749,29 +1816,22 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                         const FixedBufferSlot& slot = statePtr->slots[idx];
                         if (!slot.inFlight && slot.writableAlias
                             && slot.writableAlias.get() == collected.items[k]) {
-                            matches[k] = Match{statePtr.get(), idx};
+                            outMatches[outMatchCount++] = FixedSlotMatch{
+                                statePtr.get(), idx, slot.leaseId, slot.generation};
+                            outLeases[outCount++] = GraphicsSubmittedLease{
+                                slot.allocationId, slot.leaseId, slot.generation};
                             found = true;
                             break;
                         }
                     }
                     if (found) break;
                 }
-                if (!found) return 0U;
-            }
-            for (std::size_t k = 0; k < collected.count; ++k) {
-                FixedBufferSetState* const state = matches[k].state;
-                std::lock_guard<std::mutex> slotLock(state->slotMutex);
-                FixedBufferSlot& slot = state->slots[matches[k].slotIndex];
-                if (slot.inFlight || !slot.writableAlias) return 0U;
-                outLeases[outCount++] = GraphicsSubmittedLease{slot.allocationId, slot.leaseId, slot.generation};
-                slot.inFlight = true;
-                slot.leaseId = 0U;
-                slot.generation = 0U;
-                releasedRefs.push_back(std::move(slot.writableAlias));
-                releasedRefs.push_back(std::move(slot.writableBacking));
+                if (!found) {
+                    outMatchCount = 0U;
+                    return 0U;
+                }
             }
         }
-        releasedRefs.clear();
         return outCount;
     }
 
@@ -1838,7 +1898,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
      *  - Any Publish or per-slot Release committed earlier is strictly ahead of ReleaseBufferSet on
      *    the wire; any lease dropped afterwards (or any crossing BufferSetGrant) sends no Release.
      */
-    void commitReleaseBufferSet(const GraphicsBufferSetId setId) noexcept
+    void commitReleaseBufferSet(
+        const GraphicsBufferSetId setId,
+        const std::vector<GraphicsAllocationId>& slotAllocIds) noexcept
     {
         if (setId == 0U) return;
         bool shouldWake = false;
@@ -1847,7 +1909,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             std::lock_guard<std::mutex> setLock(bufferSetMutex);
             std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
             activeBufferSets.erase(setId);
-            releasedBufferSets.insert(setId);
+            std::size_t tracked = 0U;
+            for (const GraphicsAllocationId allocId : slotAllocIds) {
+                if (allocId == 0U) continue;
+                if (allocToReleasedSet.emplace(allocId, setId).second) ++tracked;
+            }
+            if (tracked > 0U) releasedBufferSets[setId] += tracked;
             std::lock_guard<std::mutex> outLock(outbox.mutex());
             for (auto& [leaseId, recPtr] : leaseRecords) {
                 (void)leaseId;
@@ -1887,9 +1954,17 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         droppedCb = {};
 
         const GraphicsBufferSetId setId = state->setId;
+        std::vector<GraphicsAllocationId> slotAllocIds;
+        {
+            std::lock_guard<std::mutex> slotLock(state->slotMutex);
+            slotAllocIds.reserve(state->slots.size());
+            for (const auto& slot : state->slots) {
+                if (slot.allocationId != 0U) slotAllocIds.push_back(slot.allocationId);
+            }
+        }
         // Commit ReleaseBufferSet atomically before dropping slot allocations: any per-slot Release
         // already queued stays ahead of ReleaseBufferSet in FIFO order, and none may follow it.
-        commitReleaseBufferSet(setId);
+        commitReleaseBufferSet(setId, slotAllocIds);
 
         std::vector<GraphicsAllocationRef> droppedAllocations;
         {
@@ -2941,6 +3016,18 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 table.erase(it);
             }
         }
+        if (retire.access == GraphicsBackingAccess::Writable) {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            const auto aIt = allocToReleasedSet.find(retire.allocationId);
+            if (aIt != allocToReleasedSet.end()) {
+                const GraphicsBufferSetId retiredSetId = aIt->second;
+                allocToReleasedSet.erase(aIt);
+                const auto rIt = releasedBufferSets.find(retiredSetId);
+                if (rIt != releasedBufferSets.end() && --rIt->second == 0U) {
+                    releasedBufferSets.erase(rIt);
+                }
+            }
+        }
         if (failedRetired && retire.access == GraphicsBackingAccess::Writable && wallet) {
             std::lock_guard<std::mutex> lock(classStateMutex);
             if (ClassDemandEntry* entry = findDemandEntry(failedClass.first, failedClass.second)) {
@@ -3084,6 +3171,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             if (it == installs.end()) {
                 if (failedWritableInstalls.count(grant.allocationId) != 0U) {
                     if (!activeSet) stagedBufferSets[grant.setId].failed = true;
+                    ++grantsReceivedIoThread;
+                    statGrants.fetch_add(1U, std::memory_order_relaxed);
                     return true;
                 }
                 return protocolFail(GraphicsProtocolError::UnknownBacking,
@@ -3215,7 +3304,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         if (!pending) {
             // Caller gone; commit ReleaseBufferSet atomically before dropping staged slots so no
             // per-slot Release follows ReleaseBufferSet.
-            if (reply.setId != 0U) commitReleaseBufferSet(reply.setId);
+            if (reply.setId != 0U) {
+                std::vector<GraphicsAllocationId> allocIds;
+                allocIds.reserve(staged.slots.size());
+                for (const auto& s : staged.slots) allocIds.push_back(s.allocationId);
+                commitReleaseBufferSet(reply.setId, allocIds);
+            }
             staged.slots.clear();
             return true;
         }
@@ -3254,7 +3348,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
 
         if (!indicesValid) {
-            if (reply.setId != 0U) commitReleaseBufferSet(reply.setId);
+            if (reply.setId != 0U) {
+                std::vector<GraphicsAllocationId> allocIds;
+                allocIds.reserve(staged.slots.size());
+                for (const auto& s : staged.slots) allocIds.push_back(s.allocationId);
+                commitReleaseBufferSet(reply.setId, allocIds);
+            }
             orderedSlots.clear();
             staged.slots.clear();
             {
@@ -3979,6 +4078,12 @@ GraphicsFramePlaneStats GraphicsFramePlanePeerSession::stats() const
         if (pool != nullptr) stats.contentPoolFallbacks += pool->stats().fallbacks;
     }
     return stats;
+}
+
+std::size_t GraphicsFramePlanePeerSession::releasedBufferSetCount() const
+{
+    std::lock_guard<std::mutex> idxLock(m_core->leaseIndexMutex);
+    return m_core->releasedBufferSets.size();
 }
 
 // ---------------------------------------------------------------------------

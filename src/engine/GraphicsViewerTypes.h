@@ -35,6 +35,30 @@ struct GraphicsFrameResourceRequest
     std::optional<std::uint64_t> peerEpoch;
 };
 
+/** How one acquisition source currently receives frames. */
+enum class GraphicsFrameReceptionKind : std::uint8_t
+{
+    Unknown = 0,
+    /** Direct into pre-registered fixed buffers. */
+    Direct = 1,
+    /** One copy into ordinary elastic frame memory. */
+    Copy = 2
+};
+
+/** Per-source reception observation carried by GraphicsFrameResourceSnapshot. */
+struct GraphicsFrameSourceSnapshot
+{
+    std::uint32_t sourceIndex = 0;
+    GraphicsFrameReceptionKind receptionKind = GraphicsFrameReceptionKind::Unknown;
+    std::uint64_t bufferCount = 0;
+    std::uint64_t bufferBytes = 0;
+    std::uint64_t withDevice = 0;
+    std::uint64_t inUseByReaders = 0;
+    std::uint64_t freeBuffers = 0;
+    std::uint64_t deliveredFrames = 0;
+    std::uint64_t copiedOnShortageFrames = 0;
+};
+
 /** A copied frame resource observation supplied by the acquisition binding owner. */
 struct GraphicsFrameResourceSnapshot
 {
@@ -49,6 +73,7 @@ struct GraphicsFrameResourceSnapshot
     std::optional<std::uint64_t> availableBuffers;
     std::optional<std::uint64_t> globalMemoryBudgetBytes;
     std::optional<std::uint64_t> allocatedMemoryBytes;
+    std::vector<GraphicsFrameSourceSnapshot> sources;
 };
 
 /**

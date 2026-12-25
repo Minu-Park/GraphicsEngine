@@ -264,6 +264,9 @@ public:
     /** Copies live observations for every active fixed buffer set belonging to this producer session. */
     [[nodiscard]] std::vector<GraphicsBufferSetSnapshot> bufferSetSnapshots() const;
 
+    /** Copies authoritative global arena budget and managed byte counts, even when no class or set is active. */
+    [[nodiscard]] std::optional<GraphicsEngineStats> globalArenaStats() const;
+
     /** Queues a growth-only batch. True means accepted for processing. Use submitClassControl for outcomes. */
     [[nodiscard]] bool prepareClasses(Span<const GraphicsBackingClass> classes);
 

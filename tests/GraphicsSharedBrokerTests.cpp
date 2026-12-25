@@ -3089,6 +3089,16 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetLifecycleBudgetAndClassIsola
     reader1 = {};
     QCOMPARE(returned->size(), returnedBefore);
     QCOMPARE(broker.backingState(slot1.grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+    // Released buffer set metadata must be pruned once its last backing frees (Finding 8).
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+
+    // Dead-epoch cleanup must also prune buffer set entries immediately.
+    const auto deadSet = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 2U});
+    QVERIFY(deadSet.hasValue());
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{1U});
+    const GraphicsDeadEpochProof deadProof{GraphicsEpochDeathReason::ProcessTerminated, 4243U, 9, true};
+    QVERIFY(broker.declareEpochDead(kWriterPeer, epoch, deadProof).hasValue());
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
 
     heldElasticView = {};
     heldElasticView2 = {};

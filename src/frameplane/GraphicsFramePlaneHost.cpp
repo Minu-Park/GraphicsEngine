@@ -4554,6 +4554,11 @@ std::vector<GraphicsBufferSetSnapshot> GraphicsFramePlaneHostSession::bufferSetS
     return m_impl->bufferSetSnapshots();
 }
 
+std::optional<GraphicsEngineStats> GraphicsFramePlaneHostSession::globalArenaStats() const
+{
+    return m_impl->shared->broker.globalArenaStats();
+}
+
 bool GraphicsFramePlaneHostSession::prepareClasses(const Span<const GraphicsBackingClass> classes)
 {
     return m_impl->queuePositiveTargets(classes, false);

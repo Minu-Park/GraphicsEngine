@@ -21,6 +21,7 @@
 #include "engine/analysis/AnalysisPanelManager.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
+#include "engine/io/GraphicsFixedFrameDetach.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
@@ -9666,6 +9667,7 @@ GraphicsSaveSnapshot GraphicsViewer::captureSave(const bool currentImageOnly)
     }
     GraphicsSaveProfiler::StageTimer stage("snapshot.image");
     if (currentImageOnly || !isThreeDimensionalMode()) snapshot.image = m_imageBackend->saveImageSource();
+    detachFixedBufferSaveSnapshot(snapshot);
     return snapshot;
 }
 

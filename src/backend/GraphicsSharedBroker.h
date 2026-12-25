@@ -629,6 +629,9 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch) const;
 
+    /** Total fixed buffer-set records currently tracked by this broker (released sets prune once all slots free). */
+    [[nodiscard]] std::size_t trackedBufferSetCount() const;
+
     /**
      * Identifies @p allocation as a host-local read-only view this broker created (see createLocalReaderView()) of a
      * backing that is still Published or Shared at the view's generation, so a retained frame's storage is recognized

@@ -298,6 +298,15 @@ private:
     /** Memory for one frame whose samples need @p sampleBytes. */
     [[nodiscard]] virtual GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFrame(std::size_t sampleBytes) noexcept = 0;
     /**
+     * Memory for one frame that cannot stay in a fixed buffer (conversion, misalignment, or
+     * additional resources exceeding the free bytes). Defaults to ordinary local frame memory.
+     */
+    [[nodiscard]] virtual GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginFallbackFrame(
+        std::size_t /*sampleBytes*/) noexcept
+    {
+        return graphics_frame_detail::GraphicsFrameContext::local().withContentPool(contentPool());
+    }
+    /**
      * Pool for the content of a frame that is described before beginFrame() is called. A
      * source that lets more than a few frames exist at once returns its own.
      */
@@ -321,6 +330,11 @@ struct GraphicsFrameContextAccess final
         GraphicsFrameContextSource& source, const std::size_t sampleBytes) noexcept
     {
         return source.beginFrame(sampleBytes);
+    }
+    [[nodiscard]] static GraphicsResult<GraphicsFrameContext> beginFallbackFrame(
+        GraphicsFrameContextSource& source, const std::size_t sampleBytes) noexcept
+    {
+        return source.beginFallbackFrame(sampleBytes);
     }
     [[nodiscard]] static std::shared_ptr<GraphicsFrameContentPool> contentPool(
         const GraphicsFrameContextSource& source) noexcept

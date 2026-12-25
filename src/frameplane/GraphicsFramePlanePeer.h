@@ -386,6 +386,8 @@ public:
 
     [[nodiscard]] bool isClosed() const noexcept;
     [[nodiscard]] GraphicsFramePlaneStats stats() const;
+    /** Number of released fixed buffer sets still awaiting HostRetire cleanup (0 once all retired). */
+    [[nodiscard]] std::size_t releasedBufferSetCount() const;
 
     /**
      * Reader capability: decides whether bytes [@p data, @p data + @p bytes) of @p allocation, a read-only view this peer

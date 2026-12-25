@@ -1757,13 +1757,27 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
         else if (ev.kind == graphics_backend_detail::BrokerArenaEventKind::Freed)
         {
+            const GraphicsBufferSetId freedSetId = backing.bufferSetId;
             releaseCreditAndSlotCountersLocked(backing);
             unlinkLiveBackingLocked(&backing);
             std::unique_ptr<BackingRecord> owned = std::move(it->second);
             backings.erase(it);
             owned->state = GraphicsBackingState::Freed;
             freedBatch.push(owned.release());
+            if (freedSetId != 0U) pruneReleasedBufferSetLocked(freedSetId);
         }
+    }
+
+    void pruneReleasedBufferSetLocked(const GraphicsBufferSetId setId) noexcept
+    {
+        const auto setIt = bufferSets.find(setId);
+        if (setIt == bufferSets.end() || !setIt->second->released) return;
+        for (const GraphicsAllocationId slotAlloc : setIt->second->slots)
+        {
+            const auto bIt = backings.find(slotAlloc);
+            if (bIt != backings.end() && bIt->second->state != GraphicsBackingState::Freed) return;
+        }
+        bufferSets.erase(setIt);
     }
 
     void applyArenaEvents(
@@ -4409,6 +4423,19 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
                 ++it;
             }
         }
+        std::vector<GraphicsBufferSetId> deadSetIds;
+        for (auto& [setId, setPtr] : m_impl->bufferSets)
+        {
+            if (setPtr->peerId == peerId && setPtr->epoch == epoch)
+            {
+                setPtr->released = true;
+                deadSetIds.push_back(setId);
+            }
+        }
+        for (const GraphicsBufferSetId setId : deadSetIds)
+        {
+            m_impl->pruneReleasedBufferSetLocked(setId);
+        }
     }
 
     if (!syncs.empty())
@@ -5065,6 +5092,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseBufferSet(
                 m_impl->preparePinSyncLocked(backing, syncs);
             }
         }
+        m_impl->pruneReleasedBufferSetLocked(setId);
     }
 
     droppedLeases.clear();
@@ -5073,6 +5101,12 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseBufferSet(
         m_impl->syncPinsOutsideLock(lockedArena, syncs);
     }
     return {};
+}
+
+std::size_t GraphicsSharedBroker::trackedBufferSetCount() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->bufferSets.size();
 }
 
 std::vector<GraphicsBufferSetStats> GraphicsSharedBroker::bufferSetStats(

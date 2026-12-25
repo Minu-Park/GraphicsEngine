@@ -866,19 +866,34 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         assert(!badBefore && badBefore.error() == Error::InvalidInput);
         assert(badBefore.reason().find("reach outside the fixed frame buffer") != std::string::npos);
 
+        // Misaligned in-buffer image falls back to ordinary frame memory cleanly (no "not aligned" error)
+        // and leaves the fixed buffer bytes untouched.
+        arena[33U] = 0x12U; arena[34U] = 0x34U; arena[35U] = 0x56U; arena[36U] = 0x78U;
+        arena[37U] = 0x9AU; arena[38U] = 0xBCU; arena[39U] = 0xDEU; arena[40U] = 0xF0U;
         GraphicsFrameBuilder misaligned(sub);
         misaligned.addImage("unaligned", {arena.data() + 33U, 2, 2, Format::Mono16});
-        const auto badAlign = misaligned.publish();
-        assert(!badAlign && badAlign.error() == Error::InvalidInput);
-        assert(badAlign.reason().find("not aligned") != std::string::npos);
+        const GraphicsFrame alignedOut = published(misaligned);
+        const GraphicsImage& alignedImg = alignedOut.firstImage()->payload;
+        assert(alignedImg.data() != arena.data() + 33U);
+        assert(reinterpret_cast<std::uintptr_t>(alignedImg.data()) % alignof(std::uint16_t) == 0U);
+        assert(std::memcmp(alignedImg.data(), arena.data() + 33U, 8U) == 0);
+        assert(arena[33U] == 0x12U && arena[40U] == 0xF0U);
 
+        // Converted in-buffer image falls back to ordinary frame memory cleanly (one copy, no error)
+        // and leaves the fixed buffer bytes untouched.
+        arena[32U] = 0x12U; arena[33U] = 0x34U; arena[34U] = 0x56U; arena[35U] = 0x78U;
+        arena[36U] = 0x9AU; arena[37U] = 0xBCU; arena[38U] = 0xDEU; arena[39U] = 0xF0U;
         GraphicsFrameBuilder converted(sub);
         GraphicsImageSource swapped{arena.data() + 32U, 2, 2, Format::Mono16};
         swapped.conversion = GraphicsImageConversion::SwapByteOrder;
         converted.addImage("swapped", swapped);
-        const auto badConv = converted.publish();
-        assert(!badConv && badConv.error() == Error::InvalidInput);
-        assert(badConv.reason().find("cannot be converted in place") != std::string::npos);
+        const GraphicsFrame convOut = published(converted);
+        const GraphicsImage& convImg = convOut.firstImage()->payload;
+        assert(convImg.data() != arena.data() + 32U);
+        assert(convImg.data()[0] == 0x34U && convImg.data()[1] == 0x12U);
+        assert(convImg.data()[6] == 0xF0U && convImg.data()[7] == 0xDEU);
+        // Device bytes untouched in fixed buffer!
+        assert(arena[32U] == 0x12U && arena[33U] == 0x34U);
 
         // Explicit reserve() on a fixed-buffer builder is refused cleanly.
         GraphicsFrameBuilder doubleReserve(sub);
@@ -955,24 +970,71 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         checkCombined(/*addCloudFirst=*/false);
         checkCombined(/*addCloudFirst=*/true);
 
-        // No room: fails with Capacity naming missing bytes, touches zero device bytes, and buffer is reusable next grab.
+        // Early write access to extra resources BEFORE addImage("direct", deviceBuf) must NEVER
+        // overwrite device bytes at offset 0 (written into scratch, copied into free bytes at publish()).
+        {
+            big.fill(0xABU);
+            for (std::size_t k = 0U; k < 16U; ++k) big.data()[k] = static_cast<std::uint8_t>(0x60U + k);
+            for (std::size_t k = 0U; k < 16U; ++k) big.data()[64U + k] = static_cast<std::uint8_t>(0x70U + k);
+            GraphicsFrameBuilder builder(big);
+            auto pc = builder.addPointCloud("cloud", 2U);
+            assert(pc.addScalarField("intensity"));
+            auto extra = builder.addImage("padded-extra", 3, 2, Format::Mono8, {}, {}, 8);
+            // Write into extra resources BEFORE declaring either in-place device image!
+            float* const xyz = pc.xyz();
+            float* const intensity = pc.scalarValues("intensity");
+            std::uint8_t* const extraData = extra.data();
+            assert(xyz != nullptr && intensity != nullptr && extraData != nullptr);
+            for (std::size_t i = 0U; i < 6U; ++i) xyz[i] = static_cast<float>(i + 1U);
+            intensity[0] = 42.0f;
+            intensity[1] = 84.0f;
+            std::memset(extraData, 0xEF, 16U); // Scribble into row padding too: publish() must zero it.
+            extraData[0] = 1U; extraData[1] = 2U; extraData[2] = 3U;
+            extraData[8] = 4U; extraData[9] = 5U; extraData[10] = 6U;
+            // Now declare both in-place device images AFTER writing extra resources.
+            builder.addImage("cam0", {big.data(), 4, 4, Format::Mono8});
+            builder.addImage("cam1", {big.data() + 64U, 4, 4, Format::Mono8});
+            const GraphicsFrame frame = published(builder);
+            assert(frame.images().size() == 3U);
+            // Device images untouched!
+            for (std::size_t k = 0U; k < 16U; ++k) assert(big.data()[k] == static_cast<std::uint8_t>(0x60U + k));
+            for (std::size_t k = 0U; k < 16U; ++k) assert(big.data()[64U + k] == static_cast<std::uint8_t>(0x70U + k));
+            // Extra image row padding cleared to 0 and samples intact!
+            const GraphicsImage& extraOut = frame.images()[0].payload;
+            assert(extraOut.data()[0] == 1U && extraOut.data()[2] == 3U);
+            assert(extraOut.data()[3] == 0U && extraOut.data()[7] == 0U);
+            assert(extraOut.data()[8] == 4U && extraOut.data()[10] == 6U);
+            assert(extraOut.data()[11] == 0U && extraOut.data()[15] == 0U);
+            assert(frame.pointClouds().front().payload.scalarFields.front().values[1] == 84.0f);
+        }
+
+        // Additional resources that exceed the fixed buffer fall back cleanly into ordinary frame
+        // memory (no Capacity error), leave device bytes untouched, and keep the buffer reusable.
         FixedSource tight(64U);
         tight.fill(0x77U);
         for (std::size_t k = 0U; k < 48U; ++k) tight.data()[k] = static_cast<std::uint8_t>(0x20U + k);
         {
             GraphicsFrameBuilder tooBig(tight);
             auto pc = tooBig.addPointCloud("cloud", 4U); // 48 bytes
-            assert(pc.addScalarField("intensity"));      // 16 bytes (64 bytes needed, only 16 free -> 48 missing)
+            assert(pc.addScalarField("intensity"));      // 16 bytes (64 bytes needed, only 16 free)
+            assert(pc.xyz() != nullptr);                 // Written to scratch, never touches device bytes!
+            pc.xyz()[0] = 123.0f;
+            float* const intensity = pc.scalarValues("intensity");
+            assert(intensity != nullptr);
+            intensity[3] = 456.0f;
             tooBig.addImage("direct", {tight.data(), 4, 12, Format::Mono8});
-            assert(pc.xyz() == nullptr);
-            assert(pc.scalarValues("intensity") == nullptr);
-            const auto failed = tooBig.publish();
-            assert(!failed && failed.error() == Error::Capacity);
-            assert(failed.reason().find("48") != std::string::npos);
-            // Device bytes untouched on failure.
-            for (std::size_t k = 0U; k < 48U; ++k) assert(tight.data()[k] == static_cast<std::uint8_t>(0x20U + k));
+            const GraphicsFrame overflowFrame = published(tooBig);
+            // Fell back to ordinary frame memory (not fixed buffer), with all samples intact.
+            assert(overflowFrame.firstImage()->payload.data() != tight.data());
+            for (std::size_t k = 0U; k < 48U; ++k)
+            {
+                assert(overflowFrame.firstImage()->payload.data()[k] == static_cast<std::uint8_t>(0x20U + k));
+                assert(tight.data()[k] == static_cast<std::uint8_t>(0x20U + k));
+            }
+            assert(overflowFrame.pointClouds().front().payload.xyz[0] == 123.0f);
+            assert(overflowFrame.pointClouds().front().payload.scalarFields.front().values[3] == 456.0f);
         }
-        // Buffer is immediately usable for the next grab after Capacity failure.
+        // Buffer is immediately usable for the next direct grab after fallback.
         {
             GraphicsFrameBuilder nextGrab(tight);
             nextGrab.addImage("direct", {tight.data(), 4, 12, Format::Mono8});

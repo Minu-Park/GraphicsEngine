@@ -1,5 +1,7 @@
 #include "engine/io/GraphicsSaveCoordinator.h"
+#include "engine/io/GraphicsFixedFrameDetach.h"
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include "engine/io/GraphicsSceneFileIO.h"
@@ -181,6 +183,7 @@ private slots:
     void shutdownDrainsActiveJobAndRejectsNewWork();
     void managedSnapshotExecutesAndReleasesAfterEngineTeardown();
     void retainedExportSurvivesTeardownAndRefusalsKeepFiles();
+    void fixedBufferSaveSnapshotDetachesBeforeWriteAndKeepsElasticShared();
 };
 
 void GraphicsSaveCoordinatorTests::acceptsOneJobAndRejectsConcurrentSubmission()
@@ -558,6 +561,113 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
     QFile keptAfter(keptPath);
     QVERIFY(keptAfter.open(QIODevice::ReadOnly));
     QCOMPARE(keptAfter.readAll(), QByteArray("KEEP"));
+}
+
+void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAndKeepsElasticShared()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 8U});
+    auto producer = engine.registerProducer({"save-detach", 0U, kSlotBytes * 8U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsPeerId peer = 77U;
+    const GraphicsConnectionEpoch epoch = 88U;
+    QVERIFY(broker.registerPeer(peer, epoch, producer, {{kSlotBytes, 64U, 2U}}).hasValue());
+
+    auto returned = std::make_shared<std::vector<GraphicsBufferSetReturnedSlot>>();
+    auto reg = broker.setFixedSlotReturnedCallback({
+        returned,
+        [](void* ctx, const GraphicsBufferSetReturnedSlot info) noexcept {
+            static_cast<std::vector<GraphicsBufferSetReturnedSlot>*>(ctx)->push_back(info);
+        }});
+    QVERIFY(reg.hasValue());
+
+    const auto setRes = broker.createBufferSet(peer, epoch, {kSlotBytes, 4096U, 2U});
+    QVERIFY(setRes.hasValue());
+    const auto& slot0 = setRes.value().grants[0].grant;
+    {
+        auto w = broker.writableView(slot0.leaseId, slot0.generation, peer, epoch).value();
+        std::memset(w.data, 0x5A, 16U);
+    }
+    QVERIFY(broker.publish(slot0.leaseId, slot0.generation, peer, epoch).hasValue());
+    auto reader0 = broker.createLocalReaderView(slot0.allocationId, slot0.generation).value();
+    QVERIFY(broker.releaseLease(slot0.leaseId, slot0.generation, peer, epoch).hasValue());
+
+    // Build a frame referencing the fixed-buffer backing and populate all save-snapshot fields.
+    GraphicsSaveSnapshot fixedSnapshot;
+    {
+        GraphicsFrameAssembler assembler;
+        GraphicsImage img;
+        img.width = 4;
+        img.height = 4;
+        img.stride = 4;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        img.pixels = GraphicsSpan<std::uint8_t>(
+            reader0, reinterpret_cast<const std::uint8_t*>(reader0->base()), 16U);
+        assembler.addImage("image", img, "Image");
+        const auto frame = std::make_shared<const GraphicsFrame>(std::move(assembler).publish().value());
+        fixedSnapshot.frame = frame;
+        fixedSnapshot.sceneSources.push_back({GraphicsSourceDescriptor{0U, "cam", "Cam"}, frame});
+        fixedSnapshot.selected.imageId = "image";
+        fixedSnapshot.selected.image = std::shared_ptr<const GraphicsImage>(
+            frame, &frame->firstImage()->payload);
+        fixedSnapshot.image.kind = GraphicsSaveImageKind::NativeImage;
+        fixedSnapshot.image.nativeImage = frame->firstImage()->payload;
+    }
+    reader0 = {};
+    QCOMPARE(returned->size(), std::size_t{0U});
+
+    // Detach before save dialog / async write: fixed slot returns immediately, data copied once intact.
+    detachFixedBufferSaveSnapshot(fixedSnapshot);
+    QCOMPARE(returned->size(), std::size_t{1U});
+    QCOMPARE((*returned)[0].slotIndex, std::uint32_t{0U});
+    QCOMPARE(fixedSnapshot.frame->firstImage()->payload.pixels.allocation()->origin(),
+             GraphicsAllocationOrigin::LocalHeap);
+    QCOMPARE(fixedSnapshot.frame->firstImage()->payload.data()[0], std::uint8_t{0x5A});
+    QCOMPARE(fixedSnapshot.image.nativeImage.pixels.allocation()->origin(),
+             GraphicsAllocationOrigin::LocalHeap);
+    QCOMPARE(fixedSnapshot.image.nativeImage.data()[15], std::uint8_t{0x5A});
+    QCOMPARE(fixedSnapshot.sceneSources.front().frame->firstImage()->payload.pixels.allocation()->origin(),
+             GraphicsAllocationOrigin::LocalHeap);
+    QCOMPARE(fixedSnapshot.selected.image->pixels.allocation()->origin(),
+             GraphicsAllocationOrigin::LocalHeap);
+
+    // Elastic shared frame must stay shared without copying.
+    const GraphicsWriterGrant elastic = broker.grantWriter(peer, epoch, kSlotBytes, 64U).value();
+    {
+        auto w = broker.writableView(elastic.leaseId, elastic.generation, peer, epoch).value();
+        std::memset(w.data, 0x77, 16U);
+    }
+    QVERIFY(broker.publish(elastic.leaseId, elastic.generation, peer, epoch).hasValue());
+    auto elasticReader = broker.createLocalReaderView(elastic.allocationId, elastic.generation).value();
+    QVERIFY(broker.releaseLease(elastic.leaseId, elastic.generation, peer, epoch).hasValue());
+
+    const std::uint8_t* elasticPtr = nullptr;
+    GraphicsSaveSnapshot elasticSnapshot;
+    {
+        GraphicsFrameAssembler assembler;
+        GraphicsImage img;
+        img.width = 4;
+        img.height = 4;
+        img.stride = 4;
+        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        img.pixels = GraphicsSpan<std::uint8_t>(
+            elasticReader, reinterpret_cast<const std::uint8_t*>(elasticReader->base()), 16U);
+        assembler.addImage("image", img, "Image");
+        const auto frame = std::make_shared<const GraphicsFrame>(std::move(assembler).publish().value());
+        elasticPtr = frame->firstImage()->payload.data();
+        elasticSnapshot.frame = frame;
+        elasticSnapshot.image.kind = GraphicsSaveImageKind::NativeImage;
+        elasticSnapshot.image.nativeImage = frame->firstImage()->payload;
+    }
+    elasticReader = {};
+    detachFixedBufferSaveSnapshot(elasticSnapshot);
+    QCOMPARE(elasticSnapshot.frame->firstImage()->payload.data(), elasticPtr);
+    QCOMPARE(elasticSnapshot.image.nativeImage.data(), elasticPtr);
+
+    QVERIFY(broker.releaseLease(setRes.value().grants[1].grant.leaseId,
+                                setRes.value().grants[1].grant.generation, peer, epoch).hasValue());
+    QVERIFY(broker.releaseBufferSet(setRes.value().setId, peer, epoch).hasValue());
+    reg.value().unregister();
 }
 
 QTEST_GUILESS_MAIN(GraphicsSaveCoordinatorTests)
