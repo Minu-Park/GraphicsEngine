@@ -95,7 +95,7 @@ protected:
                 {
                     continue;
                 }
-                widths[i] = std::max(
+                widths[i] = (std::max)(
                     kMinVisibleSegmentWidth,
                     innerWidth * (static_cast<qreal>(parts[i].count) / static_cast<qreal>(total)));
                 sumWidths += widths[i];

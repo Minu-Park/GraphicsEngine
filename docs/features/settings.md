@@ -25,7 +25,10 @@ The Frame resources section is available after a consumer installs an acquisitio
 `frameResourceRequestApplied(GraphicsFrameResourceRequest)` only for a changed positive decimal uint32.
 The default is 16. The request is a replenishment target for the binding's acquisition classes, not a reserve, guarantee or cap: usable buffers follow budget admission and outstanding leases. The request carries its binding generation, optional peer epoch and request revision.
 `setFrameResourceSnapshot()` accepts observations for that binding and current request on the GUI thread.
-It accepts only increasing observation revisions within a request. For each active source of the viewer,
+It accepts only increasing observation revisions within a request. When the binding owner refuses a capacity
+request (`requestRefused`) or applies fewer buffers than requested (`appliedFrameCapacity`), one status line
+appears directly under Frame capacity (`Not accepted by the device` in the error role, or `Applied X of Y`
+in the caption role); it stays hidden when the request applied completely. For each active source of the viewer,
 readback shows Reception (`Direct, no copy`, `One copy`, or a muted `—` when unknown — reflecting what actually happened to delivered frames), Buffers (`count × size`), a thin buffer occupancy bar (`Camera` / `In use` / `Free`, omitting any part that is not known, such as `Camera` for ordinary elastic frame memory) with a text legend, and Copied frames (`x of y` shortage copies out of delivered frames; hidden for `One copy` reception). Multiple sources render one compact named group per source using `GraphicsFrameSourceSnapshot::sourceName`; a single source omits its name. Global memory appears as one line (`used of budget`). Missing values display as a muted `—` without shifting layout geometry across refreshes. Readback leaves the editable request intact, and persistence is consumer-owned.
 
 Invalid manual image-scalar bounds remain an editor draft. The shared

@@ -731,6 +731,18 @@ void setReadbackText(QLabel* label, const QString& text, const bool muted,
         repolish(label);
     }
 }
+void setStatusLine(QLabel* label, const QString& text, const QString& role)
+{
+    if (label->text() != text)
+    {
+        label->setText(text);
+    }
+    if (label->property("textRole").toString() != role)
+    {
+        label->setProperty("textRole", role);
+        repolish(label);
+    }
+}
 } // namespace
 
 GraphicsSettingsPanel::SourceResourceGroup GraphicsSettingsPanel::createSourceResourceGroup(QWidget* parent)
@@ -800,7 +812,7 @@ void GraphicsSettingsPanel::syncFrameResourceColumnWidths()
                                 tr("Copied frames"), tr("Memory"),
                                 tr("Minimum (mm)"), tr("Maximum (mm)")})
     {
-        labelWidth = std::max(labelWidth, metrics.horizontalAdvance(text) + 2);
+        labelWidth = (std::max)(labelWidth, metrics.horizontalAdvance(text) + 2);
     }
     const int rowHeight = metrics.height();
 
@@ -835,8 +847,33 @@ void GraphicsSettingsPanel::refreshFrameResourceReadback()
     m_frameResourceNotApplicable->setVisible(!m_frameResourcesApplicable);
     m_frameResourceReadback->setVisible(m_frameResourcesApplicable);
 
+    if (!m_frameResourcesApplicable)
+    {
+        m_frameResourceRequestStatus->hide();
+    }
+    else if (snapshot.requestRefused)
+    {
+        setStatusLine(m_frameResourceRequestStatus, tr("Not accepted by the device"),
+                      QStringLiteral("error"));
+        m_frameResourceRequestStatus->show();
+    }
+    else if (snapshot.appliedFrameCapacity.has_value()
+             && *snapshot.appliedFrameCapacity < m_frameResourceRequest.requestedFrameCapacity)
+    {
+        setStatusLine(m_frameResourceRequestStatus,
+                      tr("Applied %1 of %2")
+                          .arg(*snapshot.appliedFrameCapacity)
+                          .arg(m_frameResourceRequest.requestedFrameCapacity),
+                      QStringLiteral("caption"));
+        m_frameResourceRequestStatus->show();
+    }
+    else
+    {
+        m_frameResourceRequestStatus->hide();
+    }
+
     const std::size_t sourceCount = snapshot.sources.size();
-    const std::size_t groupCount = std::max<std::size_t>(1U, sourceCount);
+    const std::size_t groupCount = (std::max<std::size_t>)(1U, sourceCount);
     const bool showSourceNames = sourceCount > 1U;
 
     while (m_frameResourceSources.size() > groupCount)
@@ -1039,6 +1076,14 @@ QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
     m_frameResourceValidation->hide();
     m_frameResourceCapacityGrid->addWidget(m_frameResourceValidation, 1, 1);
     connect(m_requestedFrameCapacity, &QLineEdit::textEdited, m_frameResourceValidation, &QWidget::hide);
+
+    m_frameResourceRequestStatus = new QLabel(section);
+    m_frameResourceRequestStatus->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceRequestStatus"));
+    m_frameResourceRequestStatus->setProperty("textRole", "caption");
+    m_frameResourceRequestStatus->setTextFormat(Qt::PlainText);
+    m_frameResourceRequestStatus->setWordWrap(true);
+    m_frameResourceRequestStatus->hide();
+    m_frameResourceCapacityGrid->addWidget(m_frameResourceRequestStatus, 2, 1);
 
     m_frameResourceNotApplicable = new QLabel(tr("Not applicable"), section);
     m_frameResourceNotApplicable->setObjectName(QStringLiteral("GraphicsSettingsFrameResourceNotApplicable"));
@@ -1670,6 +1715,10 @@ void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
         const bool valid = decimal && converted && capacity > 0U
             && capacity <= kMaximumFrameCapacity;
         m_frameResourceValidation->setVisible(!valid);
+        if (!valid)
+        {
+            m_frameResourceRequestStatus->hide();
+        }
         if (!valid || capacity == m_frameResourceRequest.requestedFrameCapacity
             || m_frameResourceRequest.requestRevision == (std::numeric_limits<std::uint64_t>::max)())
         {

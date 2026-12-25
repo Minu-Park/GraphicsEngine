@@ -71,6 +71,10 @@ struct GraphicsFrameResourceSnapshot
     std::uint64_t bindingGeneration = 0;
     std::optional<std::uint64_t> peerEpoch;
     std::uint64_t observationRevision = 0;
+    /** True when the binding owner refused the frame-capacity request. */
+    bool requestRefused = false;
+    /** Frame capacity actually applied by the binding owner; absent when not yet reported. */
+    std::optional<std::uint64_t> appliedFrameCapacity;
     std::optional<std::uint64_t> globalMemoryBudgetBytes;
     std::optional<std::uint64_t> allocatedMemoryBytes;
     std::vector<GraphicsFrameSourceSnapshot> sources;

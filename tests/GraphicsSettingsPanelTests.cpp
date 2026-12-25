@@ -519,6 +519,94 @@ private slots:
         QCOMPARE(afterStopReceptions[0]->text(), QStringLiteral("—"));
     }
 
+    void frameResourceRequestRefusedAndPartialFeedback()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(440, 720);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        panel.setFrameResourceBinding(true, 1U, std::nullopt, 16U);
+
+        auto* section = panel.findChild<QGroupBox*>("GraphicsSettingsFrameResources");
+        auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
+        auto* apply = panel.findChild<QPushButton*>("GraphicsSettingsApplyFrameResources");
+        auto* status = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceRequestStatus");
+        auto* reception = panel.findChild<QLabel*>("GraphicsSettingsSourceReception");
+        QVERIFY(section && requested && apply && status && reception);
+
+        const auto settle = [] {
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                QCoreApplication::sendPostedEvents();
+                QCoreApplication::processEvents();
+            }
+        };
+
+        // Initially hidden with no extra gap above Reception.
+        settle();
+        QVERIFY(status->isHidden());
+        const int baselineGap = reception->mapTo(section, QPoint(0, 0)).y()
+            - requested->mapTo(section, QPoint(0, requested->height())).y();
+
+        // Complete application (applied == requested): stays hidden, gap unchanged.
+        GraphicsFrameResourceSnapshot full{0U, 1U, std::nullopt, 1U};
+        full.appliedFrameCapacity = 16U;
+        QVERIFY(panel.setFrameResourceSnapshot(full));
+        settle();
+        QVERIFY(status->isHidden());
+        const int fullGap = reception->mapTo(section, QPoint(0, 0)).y()
+            - requested->mapTo(section, QPoint(0, requested->height())).y();
+        QCOMPARE(fullGap, baselineGap);
+
+        // Partial application (applied < requested): caption line shown directly under Frame capacity.
+        GraphicsFrameResourceSnapshot partial{0U, 1U, std::nullopt, 2U};
+        partial.appliedFrameCapacity = 8U;
+        QVERIFY(panel.setFrameResourceSnapshot(partial));
+        settle();
+        QVERIFY(!status->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Applied 8 of 16"));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("caption"));
+        QVERIFY(status->mapTo(section, QPoint(0, 0)).y()
+                >= requested->mapTo(section, QPoint(0, requested->height())).y());
+        QVERIFY(status->mapTo(section, QPoint(0, status->height())).y()
+                <= reception->mapTo(section, QPoint(0, 0)).y());
+
+        // Refused request: error line shown directly under Frame capacity (no reason codes).
+        GraphicsFrameResourceSnapshot refused{0U, 1U, std::nullopt, 3U};
+        refused.requestRefused = true;
+        QVERIFY(panel.setFrameResourceSnapshot(refused));
+        settle();
+        QVERIFY(!status->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Not accepted by the device"));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("error"));
+
+        // Returning to a complete application hides the line and restores the exact baseline gap.
+        GraphicsFrameResourceSnapshot recovered{0U, 1U, std::nullopt, 4U};
+        recovered.appliedFrameCapacity = 16U;
+        QVERIFY(panel.setFrameResourceSnapshot(recovered));
+        settle();
+        QVERIFY(status->isHidden());
+        const int recoveredGap = reception->mapTo(section, QPoint(0, 0)).y()
+            - requested->mapTo(section, QPoint(0, requested->height())).y();
+        QCOMPARE(recoveredGap, baselineGap);
+
+        // Apply clears status until the next snapshot answers; new requested capacity appears in partial text.
+        QVERIFY(panel.setFrameResourceSnapshot(GraphicsFrameResourceSnapshot{0U, 1U, std::nullopt, 5U, true}));
+        QVERIFY(!status->isHidden());
+        requested->setText(QStringLiteral("32"));
+        apply->click();
+        QVERIFY(status->isHidden());
+        GraphicsFrameResourceSnapshot partial32{1U, 1U, std::nullopt, 6U};
+        partial32.appliedFrameCapacity = 12U;
+        QVERIFY(panel.setFrameResourceSnapshot(partial32));
+        QVERIFY(!status->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Applied 12 of 32"));
+
+        // Not applicable hides the status line.
+        panel.setFrameResourceBinding(false, 2U, std::nullopt);
+        QVERIFY(status->isHidden());
+    }
+
     void settingsEditorsExposeSupportedContractBounds()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});

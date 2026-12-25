@@ -147,6 +147,7 @@ private:
     QLineEdit* m_requestedFrameCapacity = nullptr;
     QPushButton* m_applyFrameResources = nullptr;
     QLabel* m_frameResourceValidation = nullptr;
+    QLabel* m_frameResourceRequestStatus = nullptr;
     QLabel* m_frameResourceNotApplicable = nullptr;
     QWidget* m_frameResourceReadback = nullptr;
     QWidget* m_frameResourceSourcesContainer = nullptr;
