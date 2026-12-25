@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/settings/GraphicsFrameBufferBar.h"
@@ -406,7 +407,7 @@ private slots:
         GraphicsSettingsPanel panel({}, {}, {}, {});
         panel.resize(440, 720);
         panel.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        QVERIFY(QTest::qWaitForWindowExposed(&panel, graphics_test::hangLimitMs));
         panel.setFrameResourceBinding(true, 1U, std::nullopt);
 
         // Two named sources render two compact groups with their names.
@@ -524,7 +525,7 @@ private slots:
         GraphicsSettingsPanel panel({}, {}, {}, {});
         panel.resize(440, 720);
         panel.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        QVERIFY(QTest::qWaitForWindowExposed(&panel, graphics_test::hangLimitMs));
         panel.setFrameResourceBinding(true, 1U, std::nullopt, 16U);
 
         auto* section = panel.findChild<QGroupBox*>("GraphicsSettingsFrameResources");
@@ -669,7 +670,7 @@ private slots:
         GraphicsSettingsPanel panel({}, {}, {}, {});
         panel.resize(420, 1100);
         panel.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        QVERIFY(QTest::qWaitForWindowExposed(&panel, graphics_test::hangLimitMs));
         auto* tabs = panel.findChild<QTabWidget*>("GraphicsSettingsPanelTabs");
         QVERIFY(tabs);
         QImage overview(2100, 1100, QImage::Format_ARGB32_Premultiplied);
@@ -1391,13 +1392,13 @@ private slots:
         viewer.setDisplayOptions(options);
         viewer.resize(800, 600);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
 
         triggerSettings(viewer);
         QDialog* dialog = viewer.settingsDialog();
         QVERIFY(dialog != nullptr);
         QTRY_VERIFY(dialog->isVisible());
-        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QVERIFY(QTest::qWaitForWindowExposed(dialog, graphics_test::hangLimitMs));
         QVERIFY(!dialog->isModal());
         QCOMPARE(dialog->windowModality(), Qt::NonModal);
         QCOMPARE(dialog->parentWidget(), static_cast<QWidget*>(&viewer));
@@ -1425,7 +1426,7 @@ private slots:
         left.setWindowTitle(QStringLiteral("Camera Left"));
         left.resize(640, 480);
         left.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&left));
+        QVERIFY(QTest::qWaitForWindowExposed(&left, graphics_test::hangLimitMs));
         triggerSettings(left);
         QDialog* first = left.settingsDialog();
         QVERIFY(first != nullptr);
@@ -1451,7 +1452,7 @@ private slots:
         left.activateWindow();
         if (QGuiApplication::platformName() != QLatin1String("offscreen"))
         {
-            QVERIFY(QTest::qWaitForWindowActive(&left));
+            QVERIFY(QTest::qWaitForWindowActive(&left, graphics_test::hangLimitMs));
         }
 
         triggerSettings(left);
@@ -1459,7 +1460,7 @@ private slots:
         QCOMPARE(tabs->currentIndex(), 1);
         if (QGuiApplication::platformName() != QLatin1String("offscreen"))
         {
-            QVERIFY(QTest::qWaitForWindowActive(first));
+            QVERIFY(QTest::qWaitForWindowActive(first, graphics_test::hangLimitMs));
         }
         dialogCount = 0;
         for (QWidget* top : QApplication::topLevelWidgets())
@@ -1482,7 +1483,7 @@ private slots:
         right.setWindowTitle(QStringLiteral("Camera Right"));
         right.resize(640, 480);
         right.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&right));
+        QVERIFY(QTest::qWaitForWindowExposed(&right, graphics_test::hangLimitMs));
         triggerSettings(right);
         QDialog* second = right.settingsDialog();
         QVERIFY(second != nullptr && second != first);
@@ -1504,7 +1505,7 @@ private slots:
         origin.setDisplayOptions(options);
         origin.resize(800, 600);
         origin.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        QVERIFY(QTest::qWaitForWindowExposed(&origin, graphics_test::hangLimitMs));
         QVERIFY(origin.setFrame(makeRangeImageFrame()).admitted());
         const auto visibleDetachButtons = [&origin]() {
             QList<QToolButton*> buttons;
@@ -1537,7 +1538,7 @@ private slots:
         QVERIFY(!placementTitle.isEmpty());
         detachedView->resize(640, 480);
         detachedView->show();
-        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs));
 
         origin.openSettingsDialog();
         detachedView->openSettingsDialog();
@@ -1565,7 +1566,7 @@ private slots:
         GraphicsViewer viewer(GraphicsFrameContext::local());
         viewer.resize(800, 600);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         QVERIFY(viewer.findChild<QSplitter*>(QStringLiteral("GraphicsEngineContentSplitter")) == nullptr);
         auto* backendHost = viewer.findChild<QWidget*>(QStringLiteral("GraphicsEngineBackendHost"));
         QVERIFY(backendHost != nullptr);
@@ -1575,7 +1576,7 @@ private slots:
         viewer.openSettingsDialog();
         QDialog* dialog = viewer.settingsDialog();
         QVERIFY(dialog != nullptr);
-        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QVERIFY(QTest::qWaitForWindowExposed(dialog, graphics_test::hangLimitMs));
         QCoreApplication::processEvents();
         QCOMPARE(viewer.size(), viewerSize);
         QCOMPARE(backendHost->size(), backendSize);
@@ -1599,7 +1600,7 @@ private slots:
         auto viewer = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         viewer->resize(640, 480);
         viewer->show();
-        QVERIFY(QTest::qWaitForWindowExposed(viewer.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(viewer.get(), graphics_test::hangLimitMs));
         viewer->openSettingsDialog();
         QDialog* dialog = viewer->settingsDialog();
         QVERIFY(dialog != nullptr);
@@ -1625,13 +1626,13 @@ private slots:
         mainWindow.setWindowTitle(QStringLiteral("Main Viewer Window"));
         mainWindow.resize(640, 480);
         mainWindow.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&mainWindow));
+        QVERIFY(QTest::qWaitForWindowExposed(&mainWindow, graphics_test::hangLimitMs));
 
         viewer->openSettingsDialog();
         QDialog* dialog = viewer->settingsDialog();
         QVERIFY(dialog != nullptr);
         QTRY_VERIFY(dialog->isVisible());
-        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QVERIFY(QTest::qWaitForWindowExposed(dialog, graphics_test::hangLimitMs));
 
         QSignalSpy lastWindowClosed(qApp, &QGuiApplication::lastWindowClosed);
         bool timedOut = false;
@@ -1672,12 +1673,12 @@ private slots:
         // GraphicsViewer applies a forced light-surface palette (white/black) to itself.
         QCOMPARE(viewer->palette().color(QPalette::Window), QColor(Qt::white));
         hostA.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&hostA));
+        QVERIFY(QTest::qWaitForWindowExposed(&hostA, graphics_test::hangLimitMs));
 
         viewer->openSettingsDialog();
         QDialog* dialog = viewer->settingsDialog();
         QVERIFY(dialog != nullptr);
-        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QVERIFY(QTest::qWaitForWindowExposed(dialog, graphics_test::hangLimitMs));
         QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host A")));
         // The dialog must use the application palette rather than the viewer's forced white/black palette.
         QCOMPARE(dialog->palette().color(QPalette::Window), appWindowColor);
@@ -1690,7 +1691,7 @@ private slots:
         hostA.takeCentralWidget();
         hostB.setCentralWidget(viewer);
         hostB.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&hostB));
+        QVERIFY(QTest::qWaitForWindowExposed(&hostB, graphics_test::hangLimitMs));
         QVERIFY(dialog->isVisible());
         QCOMPARE(viewer->settingsDialog(), dialog);
         // The open dialog follows the new host at once, without being opened again.
@@ -1781,13 +1782,13 @@ private slots:
             viewer.setWindowTitle(QStringLiteral("Factory Camera"));
             viewer.resize(800, 600);
             viewer.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+            QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
             viewer.openSettingsDialog();
             QDialog* dialog = viewer.settingsDialog();
             QVERIFY(dialog != nullptr);
             QVERIFY(factoryCalled);
             QVERIFY(factoryTitle.contains(QStringLiteral("Factory Camera")));
-            QVERIFY(QTest::qWaitForWindowExposed(dialog));
+            QVERIFY(QTest::qWaitForWindowExposed(dialog, graphics_test::hangLimitMs));
             QCOMPARE(dialog->objectName(), QStringLiteral("GraphicsSettingsDialog"));
             QVERIFY(dialog->layout() != nullptr);
             QCOMPARE(dialog->layout()->objectName(), QStringLiteral("CustomShellLayout"));
@@ -1864,11 +1865,11 @@ private slots:
             GraphicsViewer viewer(GraphicsFrameContext::local());
             viewer.resize(640, 480);
             viewer.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+            QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
             viewer.openSettingsDialog();
             QDialog* dialog = viewer.settingsDialog();
             QVERIFY(dialog != nullptr);
-            QVERIFY(QTest::qWaitForWindowExposed(dialog));
+            QVERIFY(QTest::qWaitForWindowExposed(dialog, graphics_test::hangLimitMs));
             QCOMPARE(dialog->objectName(), QStringLiteral("GraphicsSettingsDialog"));
             QVERIFY(dialog->layout() != nullptr);
             QCOMPARE(dialog->layout()->objectName(), QStringLiteral("GraphicsSettingsDialogLayout"));

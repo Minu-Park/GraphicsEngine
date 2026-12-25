@@ -61,6 +61,7 @@
 //       then requests a writable mapping of it through the operating system and through SharedRegion. Prints one
 //       key=value line per attempt and DONE, then waits for stdin to close.
 
+#include "TestHangLimit.h"
 #include "FramePlaneProcessResources.h"
 #include "FramePlaneTestSupport.h"
 #include "backend/GraphicsSharedAllocation.h"
@@ -157,16 +158,16 @@ int runDualFault(const std::string& token)
     auto connected = GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::ReadWrite, std::move(options));
     if (!connected) return 3;
     GraphicsFramePlanePeerSession& session = *connected.session;
-    if (!waitFor([&] { return session.availableCredits() > 0U; }, 20000)) return 4;
+    if (!waitFor([&] { return session.availableCredits() > 0U; }, graphics_test::hangLimitMs)) return 4;
     printResources("connected");
 
     GraphicsFrame own = FramePlaneTest::makeFilledImageFrame(*session.context(), 0x5AU);
     if (!own.isValid() || session.publish(own) != GraphicsPublishResult::Sent) return 5;
-    if (!waitFor([&] { return session.stats().frames >= 1U; }, 20000)) return 6;
+    if (!waitFor([&] { return session.stats().frames >= 1U; }, graphics_test::hangLimitMs)) return 6;
     std::puts("PUBLISHED");
     std::fflush(stdout);
 
-    if (!waitFor([&] { std::lock_guard<std::mutex> lock(mutex); return gotOffer; }, 30000)) return 8;
+    if (!waitFor([&] { std::lock_guard<std::mutex> lock(mutex); return gotOffer; }, graphics_test::hangLimitMs)) return 8;
     GraphicsFrame readFrame;
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -224,7 +225,7 @@ int runWorker(const std::string& readToken, const std::string* const produceToke
         if (!second) return 3;
         writer = second.session.get();
     }
-    if (!waitFor([&] { return writer->availableCredits() > 0U; }, 20000)) return 4;
+    if (!waitFor([&] { return writer->availableCredits() > 0U; }, graphics_test::hangLimitMs)) return 4;
     producing.store(writer, std::memory_order_release);
     std::puts("READY");
     std::fflush(stdout);
@@ -260,7 +261,7 @@ int connectRawReader(const std::string& token, std::unique_ptr<Ipc::native::IpcC
     hello.osProcessId = selfProcessId();
     if (!channel->send(encodeHello(hello), &error)) return 12;
     Ipc::native::IpcChannel::Message reply;
-    if (channel->receive(&reply, 10000, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message) return 13;
+    if (channel->receive(&reply, graphics_test::hangLimitMs, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message) return 13;
     WelcomeMessage welcome;
     if (!decodeWelcome(reply.payload, &welcome) || !welcome.classes.empty()) return 14;
     *channelOut = std::move(channel);
@@ -274,7 +275,7 @@ int runOfferProbe(const std::string& token)
     std::atomic<GraphicsFramePlanePeerSession*> sessionPtr{nullptr};
     GraphicsPeerOptions options;
     options.onFrame = [&](GraphicsFrameBatchView batch) {
-        waitFor([&] { return sessionPtr.load() != nullptr; }, 20000);
+        waitFor([&] { return sessionPtr.load() != nullptr; }, graphics_test::hangLimitMs);
         GraphicsFramePlanePeerSession* const session = sessionPtr.load();
         if (session == nullptr) return;
         const auto route = batch.routeBytes();
@@ -397,14 +398,14 @@ int runTxnWorker(const std::string& token)
             (void)publishOne("PASS", frame, static_cast<std::uint8_t>(value));
         } else if (std::sscanf(line, "MIX %u %u", &index, &value) == 2) {
             GraphicsFrame frame;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
             while (!(frame = mixFrame(index, static_cast<int>(value))).isValid() && std::chrono::steady_clock::now() < deadline) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             (void)publishOne("MIX", frame, static_cast<std::uint8_t>(value));
         } else if (std::sscanf(line, "PUBLISH %u", &value) == 1) {
             GraphicsFrame frame;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
             while (!(frame = FramePlaneTest::makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(value))).isValid()
                    && std::chrono::steady_clock::now() < deadline) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -424,7 +425,7 @@ int runTxnWorker(const std::string& token)
             unsigned failed = 0;
             for (unsigned i = 0; i < count; ++i) {
                 GraphicsFrame frame;
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
                 while (!(frame = mixFrame(index, static_cast<int>(i & 0xFFU))).isValid()
                        && std::chrono::steady_clock::now() < deadline) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -465,7 +466,7 @@ int runRawReaderWriteMap(const std::string& token)
     std::optional<InstallMessage> install;
     std::optional<FrameMessage> frame;
     Ipc::RegionDescriptor descriptor;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
     while ((!install || !frame) && std::chrono::steady_clock::now() < deadline) {
         Ipc::native::IpcChannel::Message message;
         std::string error;
@@ -563,7 +564,7 @@ int main(int argc, char** argv)
         hello.osProcessId = selfProcessId() + 1U;
         if (!channel->send(encodeHello(hello), &error)) return 12;
         Ipc::native::IpcChannel::Message reply;
-        if (channel->receive(&reply, 10000, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message) return 13;
+        if (channel->receive(&reply, graphics_test::hangLimitMs, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message) return 13;
         RejectMessage rejected;
         if (!decodeReject(reply.payload, &rejected) || rejected.reason != GraphicsPeerRejectReason::ProcessIdMismatch) return 14;
         return 0;
@@ -636,7 +637,7 @@ int main(int argc, char** argv)
         for (int i = 1; i <= count; ++i) {
             // A frame is dropped at the end of its iteration, which returns the writer's credit to the host.
             GraphicsFrame frame;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
             for (;;) {
                 frame = FramePlaneTest::makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(i));
                 if (frame.isValid()) break;
@@ -671,7 +672,7 @@ int main(int argc, char** argv)
     }
 
     if (std::strcmp(mode, "producer-step") == 0) {
-        const auto initDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        const auto initDeadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
         while (session.availableCredits() == 0U) {
             if (std::chrono::steady_clock::now() > initDeadline) return 4;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -690,7 +691,7 @@ int main(int argc, char** argv)
                 const int fill = std::atoi(line + 8);
                 if (fill < 0 || fill > 255) return 2;
                 GraphicsFrame frame;
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
                 for (;;) {
                     frame = FramePlaneTest::makeFilledImageFrame(*session.context(), static_cast<std::uint8_t>(fill));
                     if (frame.isValid()) break;
@@ -714,7 +715,7 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
     while (session.availableCredits() == 0U) {
         if (std::chrono::steady_clock::now() > deadline) return 4;
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -742,7 +743,7 @@ int main(int argc, char** argv)
         frame = {};
         session.goodbye();
         std::unique_lock<std::mutex> lock(eventMutex);
-        if (!eventCv.wait_for(lock, std::chrono::seconds(10), [&] { return ended; })) {
+        if (!eventCv.wait_for(lock, graphics_test::hangLimit, [&] { return ended; })) {
             return 7;
         }
         return 0;

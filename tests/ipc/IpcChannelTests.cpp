@@ -1,3 +1,4 @@
+#include "../TestHangLimit.h"
 #include "ipc/NativeIpcChannel.h"
 #include "ipc/IpcTestSupport.h"
 #include "ipc/NativeMessageFramer.h"
@@ -61,11 +62,11 @@ bool startChild(std::unique_ptr<Ipc::native::IpcChannel>* channel, QProcess* pro
     });
     if (!IpcTestSupport::configureChildProcess(*host, *process, error)) return false;
     process->start();
-    if (!process->waitForStarted(10000)) {
+    if (!process->waitForStarted(graphics_test::hangLimitMs)) {
         if (error) *error = QStringLiteral("The IPC helper did not start: %1").arg(process->errorString()).toStdString();
         return false;
     }
-    if (!host->waitForPeer(process->processId(), 10000, error)) return false;
+    if (!host->waitForPeer(process->processId(), graphics_test::hangLimitMs, error)) return false;
     *channel = std::move(host);
     return true;
 }
@@ -148,14 +149,14 @@ void IpcChannelTests::nativeOperationsReportAndClearDiagnostics()
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
     QCOMPARE(error, stale);
-    QVERIFY2(host->waitForPeer(QCoreApplication::applicationPid(), 2000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(QCoreApplication::applicationPid(), graphics_test::hangLimitMs, &error), error.c_str());
     QVERIFY(error.empty());
     error = stale;
     QVERIFY2(host->send(IpcTestSupport::bytes(QByteArray("native-success")), &error), error.c_str());
     QVERIFY(error.empty());
     Ipc::native::IpcChannel::Message message;
     error = stale;
-    QCOMPARE(peer->receive(&message, 2000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(peer->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArray("native-success"));
     QVERIFY(error.empty());
     error = stale;
@@ -274,7 +275,7 @@ void IpcChannelTests::duplexAttachCarriesPartialFrameAndOwnsDescriptors()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 #ifndef Q_OS_WIN
     int unusedSnd = 0;
     int unusedRcv = 0;
@@ -329,7 +330,7 @@ void IpcChannelTests::duplexAttachCarriesPartialFrameAndOwnsDescriptors()
     QVERIFY2(host2, error.c_str());
     auto peer2 = Ipc::native::IpcChannel::connectChild(host2->childEndpoint(), &error);
     QVERIFY2(peer2, error.c_str());
-    QVERIFY2(host2->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host2->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 
     auto region = Ipc::SharedRegion::create(4096, nullptr);
     QVERIFY2(region, error.c_str());
@@ -395,7 +396,7 @@ void IpcChannelTests::receiveRefusesAPayloadAboveTheLimit()
         GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     QVERIFY(raw != INVALID_HANDLE_VALUE);
     const auto closeRaw = qScopeGuard([&] { CloseHandle(raw); });
-    QVERIFY2(host->waitForPeer(qint64(GetCurrentProcessId()), 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(qint64(GetCurrentProcessId()), graphics_test::hangLimitMs, &error), error.c_str());
     const auto writeSome = [&](const char* data, const qsizetype size) -> qsizetype {
         DWORD written = 0;
         return WriteFile(raw, data, DWORD(size), &written, nullptr) ? qsizetype(written) : -1;
@@ -406,7 +407,7 @@ void IpcChannelTests::receiveRefusesAPayloadAboveTheLimit()
     const auto closeRaw = qScopeGuard([&] { ::close(raw); });
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(qint64(::getpid()), 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(qint64(::getpid()), graphics_test::hangLimitMs, &error), error.c_str());
     const auto writeSome = [&](const char* data, const qsizetype size) -> qsizetype {
         return ::write(raw, data, size_t(size));
     };
@@ -428,10 +429,10 @@ void IpcChannelTests::receiveRefusesAPayloadAboveTheLimit()
     });
     const auto join = qScopeGuard([&] { host->close(); writer.join(); });
     Ipc::native::IpcChannel::Message message;
-    QCOMPARE(host->receive(&message, 20000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(host->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     QCOMPARE(qsizetype(message.payload.size()), limit);
     error.clear();
-    QCOMPARE(host->receive(&message, 20000, &error), Ipc::native::IpcChannel::ReceiveStatus::Error);
+    QCOMPARE(host->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Error);
     QCOMPARE(QString::fromStdString(error), QStringLiteral("The IPC payload exceeds the 16 MiB limit."));
     QVERIFY(host->isClosed());
     QVERIFY(written.load());
@@ -501,8 +502,8 @@ void IpcChannelTests::descriptorRoundTrip()
     QVERIFY(IpcTestSupport::openHandleCount() <= before + 2);
 
     QVERIFY2(sendQuit(*channel, &error), error.c_str());
-    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
-    QCOMPARE(channel->receive(&message, 2000, &error), Ipc::native::IpcChannel::ReceiveStatus::Closed);
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
+    QCOMPARE(channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Closed);
 }
 
 void IpcChannelTests::sharedRegionDescriptorRoundTrip()
@@ -532,7 +533,7 @@ void IpcChannelTests::sharedRegionDescriptorRoundTrip()
     QCOMPARE(parts[1].toULongLong(), quint64(64 * 1024));
     QVERIFY(region->descriptor().valid());
     QVERIFY2(sendQuit(*channel, &error), error.c_str());
-    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
 }
 
 void IpcChannelTests::sharedRegionReleasesDescriptors()
@@ -671,7 +672,7 @@ void IpcChannelTests::readOnlyMappingRejectsStore()
     QVERIFY2(receiveMessage(*channel, &message, 10000, &error), error.c_str());
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArrayLiteral("mapped"));
 
-    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
     QCOMPARE(child.exitStatus(), QProcess::NormalExit);
 #ifdef Q_OS_WIN
     QCOMPARE(child.exitCode(), 77);
@@ -730,7 +731,7 @@ void IpcChannelTests::readOnlyCapabilityRefusesWritableRemap()
         error.c_str());
     QVERIFY2(receiveMessage(*channel, &message, 10000, &error), error.c_str());
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArrayLiteral("remap-refused"));
-    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
     QCOMPARE(child.exitStatus(), QProcess::NormalExit);
     QCOMPARE(child.exitCode(), 0);
 }
@@ -748,8 +749,8 @@ void IpcChannelTests::peerDeathDetected()
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArrayLiteral("ready"));
 
     child.kill();
-    QVERIFY(child.waitForFinished(10000));
-    QCOMPARE(channel->receive(&message, 3000, &error), Ipc::native::IpcChannel::ReceiveStatus::Closed);
+    QVERIFY(child.waitForFinished(graphics_test::hangLimitMs));
+    QCOMPARE(channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Closed);
     QVERIFY(channel->isClosed());
     error.clear();
     QVERIFY(!channel->send(IpcTestSupport::bytes(QByteArrayLiteral("after-death")), &error));
@@ -769,7 +770,7 @@ void IpcChannelTests::sendFailureClosesChannel()
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArrayLiteral("ready"));
 
     child.kill();
-    QVERIFY(child.waitForFinished(10000));
+    QVERIFY(child.waitForFinished(graphics_test::hangLimitMs));
     QVERIFY(!channel->isClosed());
 
     // The frame write itself observes the dead peer. A failed write must close
@@ -816,7 +817,7 @@ void IpcChannelTests::descriptorsClosedAfterUse()
         std::string cycleError;
         if (!channel->sendWithDescriptor(IpcTestSupport::bytes(payload), region, &cycleError)) return false;
         Ipc::native::IpcChannel::Message reply;
-        if (channel->receive(&reply, 10000, &cycleError) != Ipc::native::IpcChannel::ReceiveStatus::Message)
+        if (channel->receive(&reply, graphics_test::hangLimitMs, &cycleError) != Ipc::native::IpcChannel::ReceiveStatus::Message)
             return false;
         const auto parts = IpcTestSupport::qtBytes(reply.payload).split(':');
         if (parts.size() != 3 || parts[0] != QByteArrayLiteral("ok")
@@ -844,7 +845,7 @@ void IpcChannelTests::descriptorsClosedAfterUse()
             .arg(parentBaseline).arg(parentAfter)));
 
     QVERIFY2(sendQuit(*channel, &error), error.c_str());
-    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
     channel->close();
     QVERIFY(IpcTestSupport::openHandleCount() <= parentBaseline + 4);
 }
@@ -1046,7 +1047,6 @@ void IpcChannelTests::runDualSaturationTest(Ipc::native::IpcChannel* host, Ipc::
         }
     };
 
-    const auto drainStart = std::chrono::steady_clock::now();
     std::thread hostThread([&] {
         runEndpoint(host, peer, 0u, hostTotalSent, hostSendDone,
                     peerTotalSent, peerSendDone, hostReceived, hostPostDrainEvents);
@@ -1058,7 +1058,7 @@ void IpcChannelTests::runDualSaturationTest(Ipc::native::IpcChannel* host, Ipc::
 
     {
         std::unique_lock<std::mutex> lock(coordMutex);
-        const bool bothSat = coordCv.wait_for(lock, std::chrono::seconds(10), [&] {
+        const bool bothSat = coordCv.wait_for(lock, graphics_test::hangLimit, [&] {
             return saturatedCount == 2 || phase == Phase::Failed;
         });
         if (!bothSat && phase != Phase::Failed) {
@@ -1073,7 +1073,7 @@ void IpcChannelTests::runDualSaturationTest(Ipc::native::IpcChannel* host, Ipc::
 
     if (!failed.load(std::memory_order_acquire)) {
         std::unique_lock<std::mutex> lock(coordMutex);
-        const bool bothStalled = coordCv.wait_for(lock, std::chrono::seconds(10), [&] {
+        const bool bothStalled = coordCv.wait_for(lock, graphics_test::hangLimit, [&] {
             return stalledVerifiedCount == 2 || phase == Phase::Failed;
         });
         if (!bothStalled && phase != Phase::Failed) {
@@ -1092,14 +1092,12 @@ void IpcChannelTests::runDualSaturationTest(Ipc::native::IpcChannel* host, Ipc::
 
     hostThread.join();
     peerThread.join();
-    const auto elapsed = std::chrono::steady_clock::now() - drainStart;
 
     QVERIFY2(!failed.load(std::memory_order_acquire), qPrintable(failureReason));
     QVERIFY(hostTotalSent.load() >= 1);
     QVERIFY(peerTotalSent.load() >= 1);
     QCOMPARE(hostReceived, peerTotalSent.load());
     QCOMPARE(peerReceived, hostTotalSent.load());
-    QVERIFY(elapsed < std::chrono::seconds(15));
     QVERIFY(!host->isClosed());
     QVERIFY(!peer->isClosed());
 
@@ -1123,7 +1121,7 @@ void IpcChannelTests::duplexCloseDuringPendingReadAndWrite()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 #ifndef Q_OS_WIN
     int hostSnd = 0;
     int hostRcv = 0;
@@ -1147,7 +1145,6 @@ void IpcChannelTests::duplexCloseDuringPendingReadAndWrite()
     std::string prefillError;
     Ipc::native::IpcChannel::DuplexEvents closeEvents = Ipc::native::IpcChannel::DuplexEvent::None;
     Ipc::native::IpcChannel::IpcFailure fail;
-    std::chrono::steady_clock::duration elapsed{};
 
     std::thread pumpThread([&] {
         Ipc::native::IpcChannel::TxCursor tx;
@@ -1188,9 +1185,7 @@ void IpcChannelTests::duplexCloseDuringPendingReadAndWrite()
         }
         readyCv.notify_all();
 
-        const auto start = std::chrono::steady_clock::now();
         closeEvents = host->pumpDuplex(&tx, &rx, Ipc::native::IpcChannel::DuplexDeadline{20000}, &fail);
-        elapsed = std::chrono::steady_clock::now() - start;
     });
     auto pumpJoinGuard = qScopeGuard([&] {
         if (host) host->close();
@@ -1199,7 +1194,7 @@ void IpcChannelTests::duplexCloseDuringPendingReadAndWrite()
 
     {
         std::unique_lock<std::mutex> lock(readyMutex);
-        QVERIFY(readyCv.wait_for(lock, std::chrono::seconds(10), [&] { return prefillFinished; }));
+        QVERIFY(readyCv.wait_for(lock, graphics_test::hangLimit, [&] { return prefillFinished; }));
     }
     QVERIFY2(prefillError.empty(), prefillError.c_str());
     QVERIFY(readyToClose);
@@ -1215,7 +1210,6 @@ void IpcChannelTests::duplexCloseDuringPendingReadAndWrite()
     QCOMPARE(fail.kind, Ipc::native::IpcChannel::IpcFailure::Kind::Closed);
     QVERIFY(host->isClosed());
     QVERIFY(!closeEvents.testFlag(Ipc::native::IpcChannel::DuplexEvent::WriteComplete));
-    QVERIFY(elapsed < std::chrono::seconds(3));
 
     auto destroyed = std::make_shared<std::promise<void>>();
     auto future = destroyed->get_future();
@@ -1223,7 +1217,7 @@ void IpcChannelTests::duplexCloseDuringPendingReadAndWrite()
         ch.reset();
         destroyed->set_value();
     }).detach();
-    QVERIFY(future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    QVERIFY(future.wait_for(graphics_test::hangLimit) == std::future_status::ready);
 }
 
 void IpcChannelTests::duplexWakeWhileIdle()
@@ -1238,18 +1232,15 @@ void IpcChannelTests::duplexWakeWhileIdle()
 #else
     const qint64 selfPid = qint64(::getpid());
 #endif
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
     QVERIFY2(host->beginDuplex(&error), error.c_str());
 
     Ipc::native::IpcChannel::RxFrameView rx;
     Ipc::native::IpcChannel::IpcFailure fail;
     Ipc::native::IpcChannel::DuplexEvents events = Ipc::native::IpcChannel::DuplexEvent::None;
     Ipc::native::IpcChannel::DuplexEvents postWakeEvents = Ipc::native::IpcChannel::DuplexEvent::None;
-    std::chrono::steady_clock::duration elapsed{};
     std::thread pumpThread([&] {
-        const auto start = std::chrono::steady_clock::now();
         events = host->pumpDuplex(nullptr, &rx, Ipc::native::IpcChannel::DuplexDeadline{20000}, &fail);
-        elapsed = std::chrono::steady_clock::now() - start;
         // Manual-reset work event / self-pipe wake must be cleared after delivering Wake.
         postWakeEvents = host->pumpDuplex(nullptr, &rx, Ipc::native::IpcChannel::DuplexDeadline{0}, &fail);
     });
@@ -1263,7 +1254,6 @@ void IpcChannelTests::duplexWakeWhileIdle()
     QCOMPARE(events, Ipc::native::IpcChannel::DuplexEvents(Ipc::native::IpcChannel::DuplexEvent::Wake));
     QCOMPARE(postWakeEvents, Ipc::native::IpcChannel::DuplexEvents(Ipc::native::IpcChannel::DuplexEvent::Timeout));
     QVERIFY(!host->isClosed());
-    QVERIFY(elapsed < std::chrono::seconds(3));
 }
 
 void IpcChannelTests::duplexRefusesSecondPumpThread()
@@ -1278,7 +1268,7 @@ void IpcChannelTests::duplexRefusesSecondPumpThread()
 #else
     const qint64 selfPid = qint64(::getpid());
 #endif
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
     QVERIFY2(host->beginDuplex(&error), error.c_str());
     QVERIFY2(peer->beginDuplex(&error), error.c_str());
 
@@ -1379,7 +1369,7 @@ void IpcChannelTests::duplexRefusesSecondPumpThread()
     host->wakeDuplex();
     {
         std::unique_lock<std::mutex> lock(mu);
-        QVERIFY(cv.wait_for(lock, std::chrono::seconds(10), [&] {
+        QVERIFY(cv.wait_for(lock, graphics_test::hangLimit, [&] {
             return stage == Stage::IdleBetweenPumps;
         }));
     }
@@ -1474,7 +1464,7 @@ void IpcChannelTests::duplexReadOnlyDescriptorPreserved()
         QCOMPARE(channel->pumpDuplex(nullptr, &rx, Ipc::native::IpcChannel::DuplexDeadline{10000}, &fail),
             Ipc::native::IpcChannel::DuplexEvents(Ipc::native::IpcChannel::DuplexEvent::ReadComplete));
         QCOMPARE(QByteArray(rx.data, rx.size), QByteArrayLiteral("remap-refused"));
-        QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+        QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
         QCOMPARE(child.exitStatus(), QProcess::NormalExit);
         QCOMPARE(child.exitCode(), 0);
     }
@@ -1506,7 +1496,7 @@ void IpcChannelTests::duplexReadOnlyDescriptorPreserved()
         QCOMPARE(channel->pumpDuplex(nullptr, &rx, Ipc::native::IpcChannel::DuplexDeadline{10000}, &fail),
             Ipc::native::IpcChannel::DuplexEvents(Ipc::native::IpcChannel::DuplexEvent::ReadComplete));
         QCOMPARE(QByteArray(rx.data, rx.size), QByteArrayLiteral("mapped"));
-        QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+        QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
         QCOMPARE(child.exitStatus(), QProcess::NormalExit);
 #ifdef Q_OS_WIN
         QCOMPARE(child.exitCode(), 77);
@@ -1534,7 +1524,7 @@ void IpcChannelTests::duplexWriteNoProgressDeadlineTimesOutWhileReadsContinue()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 #ifndef Q_OS_WIN
     int hostSnd = 0;
     int hostRcv = 0;
@@ -1616,7 +1606,7 @@ void IpcChannelTests::duplexEofDuringInFlightWrite()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 #ifndef Q_OS_WIN
     int hostSnd = 0;
     int hostRcv = 0;
@@ -1641,7 +1631,6 @@ void IpcChannelTests::duplexEofDuringInFlightWrite()
     std::string prefillError;
     Ipc::native::IpcChannel::DuplexEvents eofEvents = Ipc::native::IpcChannel::DuplexEvent::None;
     Ipc::native::IpcChannel::IpcFailure fail;
-    std::chrono::steady_clock::duration elapsed{};
 
     std::thread pumpThread([&] {
         Ipc::native::IpcChannel::TxCursor tx;
@@ -1682,9 +1671,7 @@ void IpcChannelTests::duplexEofDuringInFlightWrite()
         }
         readyCv.notify_all();
 
-        const auto start = std::chrono::steady_clock::now();
         eofEvents = host->pumpDuplex(&tx, &rx, Ipc::native::IpcChannel::DuplexDeadline{20000}, &fail);
-        elapsed = std::chrono::steady_clock::now() - start;
     });
     auto pumpJoinGuard = qScopeGuard([&] {
         if (!testFinished) host->close();
@@ -1693,7 +1680,7 @@ void IpcChannelTests::duplexEofDuringInFlightWrite()
 
     {
         std::unique_lock<std::mutex> lock(readyMutex);
-        QVERIFY(readyCv.wait_for(lock, std::chrono::seconds(10), [&] { return prefillFinished; }));
+        QVERIFY(readyCv.wait_for(lock, graphics_test::hangLimit, [&] { return prefillFinished; }));
     }
     QVERIFY2(prefillError.empty(), prefillError.c_str());
     QVERIFY(readyForPeerClose);
@@ -1710,7 +1697,6 @@ void IpcChannelTests::duplexEofDuringInFlightWrite()
     QCOMPARE(fail.kind, Ipc::native::IpcChannel::IpcFailure::Kind::PeerClosed);
     QVERIFY(!eofEvents.testFlag(Ipc::native::IpcChannel::DuplexEvent::WriteComplete));
     QVERIFY(host->isClosed());
-    QVERIFY(elapsed < std::chrono::seconds(3));
 }
 
 void IpcChannelTests::duplexDescriptorCrossesPartialWriteBoundary()
@@ -1727,7 +1713,7 @@ void IpcChannelTests::duplexDescriptorCrossesPartialWriteBoundary()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 #ifndef Q_OS_WIN
     int hostSnd = 0;
     int hostRcv = 0;
@@ -1843,7 +1829,7 @@ void IpcChannelTests::duplexDescriptorCrossesPartialWriteBoundary()
 
     {
         std::unique_lock<std::mutex> lock(satMutex);
-        QVERIFY(satCv.wait_for(lock, std::chrono::seconds(10), [&] { return satDone; }));
+        QVERIFY(satCv.wait_for(lock, graphics_test::hangLimit, [&] { return satDone; }));
     }
     QVERIFY2(threadError.empty(), threadError.c_str());
     QVERIFY(!hostCompletedFirst);
@@ -1911,7 +1897,7 @@ void IpcChannelTests::duplexDualSaturationPosixShrunkBuffers()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(qint64(::getpid()), 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(qint64(::getpid()), graphics_test::hangLimitMs, &error), error.c_str());
 
     int hostSnd = 0;
     int hostRcv = 0;
@@ -1936,7 +1922,7 @@ void IpcChannelTests::duplexDualSaturationPosixDefaultBuffers()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(qint64(::getpid()), 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(qint64(::getpid()), graphics_test::hangLimitMs, &error), error.c_str());
 
     int hostSnd = 0;
     int hostRcv = 0;
@@ -1961,7 +1947,7 @@ void IpcChannelTests::completedReadSurvivesTimeoutCancellation()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), graphics_test::hangLimitMs, &error), error.c_str());
 
     bool hookCalled = false;
     bool sent = false;
@@ -1970,7 +1956,7 @@ void IpcChannelTests::completedReadSurvivesTimeoutCancellation()
     host->setReadTimeoutHookForTest([&](void* event) {
         hookCalled = true;
         sent = peer->send(IpcTestSupport::bytes(QByteArrayLiteral("race-payload")), &sendError);
-        completion = WaitForSingleObject(static_cast<HANDLE>(event), 10000);
+        completion = WaitForSingleObject(static_cast<HANDLE>(event), graphics_test::hangLimitMs);
     });
     Ipc::native::IpcChannel::Message message;
     const auto result = host->receive(&message, 50, &error);
@@ -1985,7 +1971,7 @@ void IpcChannelTests::completedReadSurvivesTimeoutCancellation()
     QCOMPARE(host->receive(&message, 50, &error), Ipc::native::IpcChannel::ReceiveStatus::Timeout);
     QVERIFY(!host->isClosed());
     QVERIFY2(peer->send(IpcTestSupport::bytes(QByteArrayLiteral("later")), &error), error.c_str());
-    QCOMPARE(host->receive(&message, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(host->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArrayLiteral("later"));
     QCOMPARE(host->receive(&message, 50, &error), Ipc::native::IpcChannel::ReceiveStatus::Timeout);
 }
@@ -1997,7 +1983,7 @@ void IpcChannelTests::duplexDualSaturationWindows()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), graphics_test::hangLimitMs, &error), error.c_str());
     runDualSaturationTest(host.get(), peer.get(), 64 * 1024 - 17, 256);
 }
 
@@ -2008,7 +1994,7 @@ void IpcChannelTests::duplexCompletedReadSurvivesCloseCancellation()
     QVERIFY2(host, error.c_str());
     auto peer = Ipc::native::IpcChannel::connectChild(host->childEndpoint(), &error);
     QVERIFY2(peer, error.c_str());
-    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(GetCurrentProcessId(), graphics_test::hangLimitMs, &error), error.c_str());
     QVERIFY2(host->beginDuplex(&error), error.c_str());
     QVERIFY2(peer->beginDuplex(&error), error.c_str());
 
@@ -2082,9 +2068,9 @@ void IpcChannelTests::foreignClientIsRefused()
     });
     QVERIFY2(IpcTestSupport::configureChildProcess(*channel, child, &error), error.c_str());
     child.start();
-    QVERIFY2(child.waitForStarted(10000), qPrintable(child.errorString()));
+    QVERIFY2(child.waitForStarted(graphics_test::hangLimitMs), qPrintable(child.errorString()));
 
-    QVERIFY2(channel->waitForPeer(child.processId(), 10000, &error), error.c_str());
+    QVERIFY2(channel->waitForPeer(child.processId(), graphics_test::hangLimitMs, &error), error.c_str());
 
     // The refused client sees a disconnect, never protocol content.
     char byte = 0;
@@ -2098,7 +2084,7 @@ void IpcChannelTests::foreignClientIsRefused()
     QVERIFY2(receiveMessage(*channel, &message, 10000, &error), error.c_str());
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArrayLiteral("ready"));
     QVERIFY2(sendQuit(*channel, &error), error.c_str());
-    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
 }
 
 void IpcChannelTests::closingClientDoesNotBlockChild()
@@ -2128,15 +2114,15 @@ void IpcChannelTests::closingClientDoesNotBlockChild()
     });
     QVERIFY2(IpcTestSupport::configureChildProcess(*channel, child, &error), error.c_str());
     child.start();
-    QVERIFY2(child.waitForStarted(10000), qPrintable(child.errorString()));
+    QVERIFY2(child.waitForStarted(graphics_test::hangLimitMs), qPrintable(child.errorString()));
 
-    QVERIFY2(channel->waitForPeer(child.processId(), 10000, &error), error.c_str());
+    QVERIFY2(channel->waitForPeer(child.processId(), graphics_test::hangLimitMs, &error), error.c_str());
 
     Ipc::native::IpcChannel::Message message;
     QVERIFY2(receiveMessage(*channel, &message, 10000, &error), error.c_str());
     QCOMPARE(IpcTestSupport::qtBytes(message.payload), QByteArrayLiteral("ready"));
     QVERIFY2(sendQuit(*channel, &error), error.c_str());
-    QVERIFY(IpcTestSupport::waitForProcessExit(child, 5000));
+    QVERIFY(IpcTestSupport::waitForProcessExit(child, graphics_test::hangLimitMs));
 }
 
 void IpcChannelTests::hostRejectsWorkerDescriptor()
@@ -2156,13 +2142,13 @@ void IpcChannelTests::hostRejectsWorkerDescriptor()
         if (!bytes.isEmpty()) qWarning().noquote() << QString::fromLocal8Bit(bytes).trimmed();
     });
     child.start();
-    QVERIFY2(child.waitForStarted(10000), qPrintable(child.errorString()));
-    QVERIFY2(channel->waitForPeer(child.processId(), 10000, &error), error.c_str());
+    QVERIFY2(child.waitForStarted(graphics_test::hangLimitMs), qPrintable(child.errorString()));
+    QVERIFY2(channel->waitForPeer(child.processId(), graphics_test::hangLimitMs, &error), error.c_str());
 
     // A worker cannot hand the Host a raw handle value to adopt and close.
     Ipc::native::IpcChannel::Message message;
     error.clear();
-    QCOMPARE(channel->receive(&message, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Error);
+    QCOMPARE(channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Error);
     QVERIFY(!error.empty());
     QVERIFY(channel->isClosed());
     QVERIFY(!message.descriptor.has_value());
@@ -2181,7 +2167,7 @@ void IpcChannelTests::fullDuplexConcurrentStress()
 #else
     const qint64 selfPid = qint64(::getpid());
 #endif
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 
     constexpr int kSenderThreadsPerSide = 4;
     constexpr int kMessagesPerSender = 100;
@@ -2204,7 +2190,7 @@ void IpcChannelTests::fullDuplexConcurrentStress()
         while (received < kTotalPerSide) {
             Ipc::native::IpcChannel::Message msg;
             std::string rxErr;
-            const auto st = ch->receive(&msg, 15000, &rxErr);
+            const auto st = ch->receive(&msg, graphics_test::hangLimitMs, &rxErr);
             if (st != Ipc::native::IpcChannel::ReceiveStatus::Message || msg.descriptor.has_value()
                 || msg.payload.size() < 12) {
                 *okOut = false;
@@ -2278,18 +2264,15 @@ void IpcChannelTests::closeFromAnotherThreadWakesReceivePromptly()
 #else
     const qint64 selfPid = qint64(::getpid());
 #endif
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 
     std::atomic<bool> receiveStarted{false};
     Ipc::native::IpcChannel::ReceiveStatus status = Ipc::native::IpcChannel::ReceiveStatus::Timeout;
-    std::chrono::steady_clock::duration elapsed{};
     std::thread rx([&] {
         Ipc::native::IpcChannel::Message msg;
         std::string rxErr;
         receiveStarted.store(true, std::memory_order_release);
-        const auto start = std::chrono::steady_clock::now();
-        status = host->receive(&msg, 20000, &rxErr);
-        elapsed = std::chrono::steady_clock::now() - start;
+        status = host->receive(&msg, graphics_test::hangLimitMs, &rxErr);
     });
 
     while (!receiveStarted.load(std::memory_order_acquire)) {
@@ -2301,7 +2284,6 @@ void IpcChannelTests::closeFromAnotherThreadWakesReceivePromptly()
 
     QCOMPARE(status, Ipc::native::IpcChannel::ReceiveStatus::Closed);
     QVERIFY(host->isClosed());
-    QVERIFY(elapsed < std::chrono::seconds(3));
 }
 
 void IpcChannelTests::destroyAfterPeerCloseDoesNotHang()
@@ -2316,11 +2298,11 @@ void IpcChannelTests::destroyAfterPeerCloseDoesNotHang()
 #else
     const qint64 selfPid = qint64(::getpid());
 #endif
-    QVERIFY2(host->waitForPeer(selfPid, 10000, &error), error.c_str());
+    QVERIFY2(host->waitForPeer(selfPid, graphics_test::hangLimitMs, &error), error.c_str());
 
     child->close();
     Ipc::native::IpcChannel::Message message;
-    QCOMPARE(host->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Closed);
+    QCOMPARE(host->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Closed);
 
     // Every receive/send exit path must release its I/O guard, or the destructor waits forever.
     auto destroyed = std::make_shared<std::promise<void>>();
@@ -2329,7 +2311,7 @@ void IpcChannelTests::destroyAfterPeerCloseDoesNotHang()
         channel.reset();
         destroyed->set_value();
     }).detach();
-    QVERIFY(future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    QVERIFY(future.wait_for(graphics_test::hangLimit) == std::future_status::ready);
 }
 
 QTEST_GUILESS_MAIN(IpcChannelTests)

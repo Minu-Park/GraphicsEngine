@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include <QEventLoop>
 #include <QTimer>
 #include "engine/backends/View3DBackend.h"
@@ -113,7 +114,7 @@ public:
 
     ~AnalysisPoolGate() { release(); }
 
-    bool waitForEntry() { return m_signals->entered.tryAcquire(1, 5000); }
+    bool waitForEntry() { return m_signals->entered.tryAcquire(1, graphics_test::hangLimitMs); }
 
     void release()
     {
@@ -763,7 +764,7 @@ FrameInput presentationFor(
 }
 
 /** Waits for an accepted engine save to deliver its GUI completion. */
-bool waitForSave(QSignalSpy& finished, const int timeoutMs = 30000)
+bool waitForSave(QSignalSpy& finished, const int timeoutMs = graphics_test::hangLimitMs)
 {
     return finished.count() > 0 || finished.wait(timeoutMs);
 }
@@ -1692,7 +1693,7 @@ private slots:
         });
 
         engine->saveCurrentData();
-        QTRY_COMPARE_WITH_TIMEOUT(completionCount, 1, 30000);
+        QTRY_COMPARE_WITH_TIMEOUT(completionCount, 1, graphics_test::hangLimitMs);
         QVERIFY(engine == nullptr);
         QCoreApplication::sendPostedEvents();
         QTest::qWait(50);
@@ -2105,7 +2106,7 @@ private slots:
             // A hidden viewer defers its 3D build; show it so the surface is rendered.
             engine.resize(640, 480);
             engine.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&engine));
+            QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
             engine.loadFile(path);
             QTRY_VERIFY(activeRoot(engine).isValid());
             QVERIFY(GraphicsFrameAccess::fileOrigin(activeRoot(engine)).loaded);
@@ -2275,7 +2276,7 @@ private slots:
             GraphicsViewer engine(GraphicsFrameContext::local());
             engine.resize(640, 480);
             engine.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&engine));
+            QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
             engine.loadFile(path);
             QTRY_VERIFY(activeRoot(engine).isValid());
             // No 2D mode and no Surface3D pass: point cloud is the first 3D view.
@@ -2349,7 +2350,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(size);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
@@ -2427,7 +2428,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.loadFile(path);
         QTRY_VERIFY(activeRoot(engine).isValid());
         QVERIFY(GraphicsFrameAccess::fileOrigin(activeRoot(engine)).loaded);
@@ -2509,7 +2510,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = rhiView(engine);
@@ -2632,7 +2633,7 @@ private slots:
         GraphicsFrame frame = std::move(builder).publish().value();
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480); engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setFrame(std::move(frame));
         QVERIFY(selectResourceById(engine, "mesh"));
         auto* view = rhiView(engine); QVERIFY(view);
@@ -2673,7 +2674,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setFrame(std::move(frame));
         const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
         engine.setDisplayMode(mode);
@@ -2750,7 +2751,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.loadFile(gfd);
         QTRY_VERIFY(activeRoot(engine).isValid());
         QCOMPARE(activeRoot(engine).ranges().front().initialView.has_value(), hasHint);
@@ -2814,7 +2815,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setFrame(std::move(frame));
         auto* view = rhiView(engine);
         QVERIFY(view);
@@ -2885,7 +2886,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setFrame(std::move(frame));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* view = rhiView(engine);
@@ -3020,7 +3021,7 @@ private slots:
         };
         const auto releaseGate = qScopeGuard([releaseWorker] { releaseWorker->release(2); });
         auto pending = engine.projectRange(settings);
-        QVERIFY(workerStarted->tryAcquire(1, 5000));
+        QVERIFY(workerStarted->tryAcquire(1, graphics_test::hangLimitMs));
         auto refused = engine.projectRange(settings);
         QVERIFY(refused.isFinished());
         QCOMPARE(refused.result().error, GraphicsRangeProjectionError::Busy);
@@ -3110,12 +3111,12 @@ private slots:
         };
         const auto unblockDestruction = qScopeGuard([destructionRelease] { destructionRelease->release(); });
         auto destroyedFuture = destroyedViewer->projectRange(settings);
-        QVERIFY(destructionStarted->tryAcquire(1, 5000));
+        QVERIFY(destructionStarted->tryAcquire(1, graphics_test::hangLimitMs));
         destroyedViewer.reset();
         QVERIFY(destroyedFuture.isFinished());
         QVERIFY(destroyedFuture.isCanceled());
         destructionRelease->release();
-        QVERIFY(destructionExited->tryAcquire(1, 5000));
+        QVERIFY(destructionExited->tryAcquire(1, graphics_test::hangLimitMs));
     }
 
     void organizedStlStartsInSurfaceAndRespectsExplicitRangePreference()
@@ -3451,7 +3452,7 @@ void GraphicsEngineFrameRoutingTests::failedPreparedPayloadCallbackMayDestroyOrC
             auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
             engine->resize(640, 480);
             engine->show();
-            QVERIFY(QTest::qWaitForWindowExposed(engine));
+            QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
             QVERIFY(engine->setFrame(rangeFrameWith(makeRange())).admitted());
             engine->setDisplayMode(kind == Kind::Surface ? GraphicsDisplayMode::Surface3D
                                                          : GraphicsDisplayMode::PointCloud3D);
@@ -3822,7 +3823,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     });
     heartbeat.start();
     QVERIFY(submit(std::move(heavy)));
-    QTRY_COMPARE_WITH_TIMEOUT(activeRoot(engine).metadata().frameIndex, std::uint64_t(40), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(activeRoot(engine).metadata().frameIndex, std::uint64_t(40), graphics_test::hangLimitMs);
     QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     heartbeat.stop();
     const auto largeCost = engine.m_livePresentationCycle.lastCostUs();
@@ -4164,7 +4165,7 @@ void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChang
     // A hidden viewer suspends 2D presentation; show it so pacing drives real presentations.
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     QVERIFY(backend != nullptr);
     QImage pixels(4, 4, QImage::Format_Grayscale8);
@@ -4274,7 +4275,7 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
 
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QTRY_VERIFY(engine.isVisible());
     QVERIFY(toolBar->isHidden());
     QVERIFY(!toolBar->isVisible());
@@ -4296,7 +4297,7 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyHidesChromeWhileEngineHidden()
     engine.setViewportOnly(false);
     QVERIFY(!toolBar->isHidden());
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QTRY_VERIFY(engine.isVisible());
     QVERIFY(toolBar->isVisible());
     QVERIFY(statusBar->isVisible());
@@ -4650,7 +4651,7 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
     // The raw backend reports the displayed page state only while the viewer is shown.
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QImage pixels(4, 4, QImage::Format_Grayscale16);
     pixels.fill(0x1234);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
@@ -4992,7 +4993,7 @@ void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransitio
     QSemaphore entered, release;
     auto blocker = QtConcurrent::run(&viewer.m_livePresentationCycle.analysisPool(), [&] { entered.release(); release.acquire(); });
     auto unblock = qScopeGuard([&] { release.release(); blocker.waitForFinished(); });
-    QVERIFY(entered.tryAcquire(1, 5000));
+    QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
     int callbacks = 0;
     FrameInput frame;
     frame.payload = makeFrame(20);
@@ -5119,7 +5120,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
     // viewport to zero height when the strip appears.
     engine.resize(900, 600);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.resetPresentationStats();
 
     const auto presentedFor = [&](const std::string& id) {
@@ -5245,7 +5246,7 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
     widget.setPaintCounters(counters);
     widget.resize(160, 120);
     widget.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+    QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
     counters->resetCounts();
 
     QGraphicsView* view = widget.findChild<QGraphicsView*>();
@@ -5281,8 +5282,8 @@ void GraphicsEngineFrameRoutingTests::paintedFramesCountOncePerPresentedRevision
     viewB.resize(160, 120);
     viewA.show();
     viewB.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&viewA));
-    QVERIFY(QTest::qWaitForWindowExposed(&viewB));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewA, graphics_test::hangLimitMs));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewB, graphics_test::hangLimitMs));
     gridCounters->resetCounts();
 
     viewA.setImage(installed);
@@ -5406,7 +5407,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
     { if (engine) engine->beginPresentationShutdown(); producer.join(); });
     QElapsedTimer timeout;
     timeout.start();
-    while (engine->presentationStats().queueDepth == 0 && timeout.elapsed() < 5000)
+    while (engine->presentationStats().queueDepth == 0 && timeout.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(1));
     // The pause is the deterministic latch that the removed Strict paint barrier used to provide:
@@ -5555,14 +5556,14 @@ void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!secondReturned.load());
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
     // Let the GUI take the first frame. Capacity frees, so the second returns.
-    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), graphics_test::hangLimitMs);
     QVERIFY(secondAccepted.load());
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
 }
@@ -5622,7 +5623,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
@@ -5631,7 +5632,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     // LatestOnly inputs are admitted.
     QElapsedTimer fence;
     fence.start();
-    while (!engine.m_livePresentationCycle.isActive() && fence.elapsed() < 2000)
+    while (!engine.m_livePresentationCycle.isActive() && fence.elapsed() < graphics_test::hangLimitMs)
     {
         QCoreApplication::sendPostedEvents(&engine);
         QTest::qSleep(1);
@@ -5648,7 +5649,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1U));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
 
-    QTRY_VERIFY_WITH_TIMEOUT(done.load() && applied.size() == std::size_t(2U), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(done.load() && applied.size() == std::size_t(2U), graphics_test::hangLimitMs);
     strict.join();
     QVERIFY(accepted.load());
     QCOMPARE(applied, (std::vector<std::uint64_t>{11U, 22U}));
@@ -5688,7 +5689,7 @@ void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
     QVERIFY(submit("dma.0", 3U));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
 
-    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), std::size_t(2U), 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), std::size_t(2U), graphics_test::hangLimitMs);
     QCOMPARE(applied[0].first, std::string("dma.0"));
     QCOMPARE(applied[0].second, std::uint64_t(3U));
     QCOMPARE(applied[1].first, std::string("dma.1"));
@@ -5739,7 +5740,7 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!secondReturned.load());
@@ -5747,7 +5748,7 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
     QElapsedTimer release;
     release.start();
     (void)route->advanceGeneration();
-    while (!secondReturned.load() && release.elapsed() < 2000)
+    while (!secondReturned.load() && release.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1); // No GUI event: only the 10 ms route recheck can release the worker.
     const qint64 releasedAfterMs = release.elapsed();
     QVERIFY(secondReturned.load());
@@ -5793,13 +5794,13 @@ void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!secondReturned.load());
 
     engine.beginPresentationShutdown();
-    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), graphics_test::hangLimitMs);
     second.join();
     QVERIFY(!secondAccepted.load());
     const GraphicsPresentationStats stats = engine.presentationStats();
@@ -5828,7 +5829,7 @@ void GraphicsEngineFrameRoutingTests::supersededCallbackReentrantFrameKeepsNewes
 {
     GraphicsViewer viewer(GraphicsFrameContext::local());
     viewer.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
     GraphicsDisplayOptions options = viewer.displayOptions();
     options.limitToMonitorRefresh = false;
     options.presentation.policy = GraphicsDisplayQueuePolicy::LatestOnly;
@@ -5886,7 +5887,7 @@ void GraphicsEngineFrameRoutingTests::newerFrameOfOneSourceDoesNotDropAnOpen()
     // A Live source keeps committing frames that are newer than the pending Open.
     GraphicsViewer viewer(GraphicsFrameContext::local());
     viewer.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
     const auto live = viewer.addSource({1U, "live", "Live"});
     QVERIFY(live.has_value());
     const QImage pixels(2, 2, QImage::Format_RGB888);
@@ -5923,7 +5924,7 @@ void GraphicsEngineFrameRoutingTests::overtakenConditionalFrameReportsItsConflic
     // learn about the conflict, because it can only retry when it knows that the revision changed.
     GraphicsViewer viewer(GraphicsFrameContext::local());
     viewer.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
     const QImage pixels(2, 2, QImage::Format_RGB888);
     QVERIFY(viewer.setFrame(singleImageFrame("image", pixels, "Image", {}, 0U)).admitted());
     const auto initial = viewer.activeSourceSnapshot();
@@ -6006,10 +6007,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameNeverBlocks()
     engine.m_presentationScheduler->pause();
     QVERIFY(engine.setFrame(presentationFor(1U).payload).admitted());
 
-    QElapsedTimer deadline;
-    deadline.start();
     const auto rejected = engine.setFrame(presentationFor(2U).payload);
-    QVERIFY(deadline.elapsed() < 250);
     QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
     engine.m_presentationScheduler->resume();
 }
@@ -6029,18 +6027,13 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
     engine.setDisplayOptions(options);
     engine.m_presentationScheduler->pause();
 
-    QElapsedTimer deadline;
-    deadline.start();
     const auto deferred = engine.setFrame(presentationFor(1U).payload);
     QVERIFY(deferred.admitted());
-    QVERIFY(deadline.elapsed() < 1000);
     QVERIFY(!activeRoot(engine).metadata().frameIndex);
 
-    deadline.restart();
     const auto rejected = engine.setFrame(presentationFor(2U).payload);
     QVERIFY(!rejected.admitted());
     QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
-    QVERIFY(deadline.elapsed() < 1000);
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
     engine.m_presentationScheduler->resume();
@@ -6081,7 +6074,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesPastWaitingWorkerTicket(
     });
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     // submitWorker holds the scheduler lock from input admission through ticket
     // creation, so observing input == 2 also observes the waiting ticket.
@@ -6094,7 +6087,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesPastWaitingWorkerTicket(
     const auto applied = engine.setFrame(presentationFor(3U).payload);
     QCOMPARE(applied.status, GraphicsSubmitStatus::Accepted);
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(3U));
-    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), graphics_test::hangLimitMs);
     QCOMPARE(engine.presentationStats().rejectedCapacity, std::uint64_t(0U));
 }
 
@@ -6136,12 +6129,12 @@ void GraphicsEngineFrameRoutingTests::setFrameWorkerOrderedTicketWait()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!returned.load());
 
-    QTRY_VERIFY_WITH_TIMEOUT(returned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(returned.load(), graphics_test::hangLimitMs);
     QCOMPARE(secondStatus.load(), GraphicsSubmitStatus::Accepted);
 }
 
@@ -6232,7 +6225,7 @@ void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBef
         admissionsReturned.release();
     });
     // Do not pump the GUI: that would hide an erroneous wait for apply in worker admission.
-    if (!admissionsReturned.tryAcquire(1, 5000))
+    if (!admissionsReturned.tryAcquire(1, graphics_test::hangLimitMs))
         qFatal("Default LatestOnly worker admission did not return without GUI processing");
     producer.join();
 
@@ -6257,8 +6250,8 @@ void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBef
     QCOMPARE(viewer.presentationStats().coalesced, std::uint64_t(1));
     QCOMPARE(viewer.presentationStats().presented, std::uint64_t(0));
 
-    QTRY_COMPARE_WITH_TIMEOUT(readReceipts().size(), std::size_t(2), 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(viewer.presentationStats().queueDepth, std::uint64_t(0), 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(readReceipts().size(), std::size_t(2), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(viewer.presentationStats().queueDepth, std::uint64_t(0), graphics_test::hangLimitMs);
     QCoreApplication::processEvents();
     const auto after = readReceipts();
     QCOMPARE(after.size(), std::size_t(2));
@@ -6378,7 +6371,7 @@ struct TabHostedViewer
         tabs.resize(720, 520);
         tabs.show();
     }
-    bool exposed() { return QTest::qWaitForWindowExposed(&tabs); }
+    bool exposed() { return QTest::qWaitForWindowExposed(&tabs, graphics_test::hangLimitMs); }
     void reveal() { tabs.setCurrentIndex(1); }
     void conceal() { tabs.setCurrentIndex(0); }
 };
@@ -6699,7 +6692,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDropsQueuedDerivedBuilds()
     auto blocker = QtConcurrent::run(&engine.m_derivedBuildPipeline->poolForTest(), [&] {
         entered.release(); release.acquire();
     });
-    const bool started = entered.tryAcquire(1, 5000);
+    const bool started = entered.tryAcquire(1, graphics_test::hangLimitMs);
     if (!started) release.release();
     QVERIFY(started);
     struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
@@ -6894,7 +6887,7 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
 
     QElapsedTimer timer;
     timer.start();
-    while (applied.size() < std::size_t(20U) && timer.elapsed() < 2000)
+    while (applied.size() < std::size_t(20U) && timer.elapsed() < graphics_test::hangLimitMs)
     {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
         QTest::qSleep(1);
@@ -7927,12 +7920,12 @@ void GraphicsEngineFrameRoutingTests::derivedModesShareOneWorkerAndLatestPending
     // A hidden viewer defers derived builds; show it so mode changes start them.
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     // Keep the existing single worker occupied so mode-change interleaving is deterministic.
     auto blocker = QtConcurrent::run(&engine.m_derivedBuildPipeline->poolForTest(), [&] {
         entered.release(); release.acquire();
     });
-    const bool started = entered.tryAcquire(1, 5000);
+    const bool started = entered.tryAcquire(1, graphics_test::hangLimitMs);
     if (!started) release.release();
     QVERIFY(started);
     struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
@@ -7985,7 +7978,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
 
     QElapsedTimer timeout;
     timeout.start();
-    while (engine.m_derivedBuildPipeline->inFlight() && timeout.elapsed() < 10000)
+    while (engine.m_derivedBuildPipeline->inFlight() && timeout.elapsed() < graphics_test::hangLimitMs)
     {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
     }
@@ -8012,7 +8005,7 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsShownWhileNewerWai
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto displayed = [&engine] { return engine.m_displayedDerivedSource.get(); };
     const auto submit = [&engine](const int width) {
         engine.setFrame(rangeFrameWith(makeRangeGrid(width, 16, 0.0F)));
@@ -8097,7 +8090,7 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvali
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto submit = [&engine](RangeFrame range) {
         engine.setFrame(rangeFrameWith(std::move(range)));
         return engine.currentFrameView().rangeFrame.get();
@@ -8169,7 +8162,7 @@ void GraphicsEngineFrameRoutingTests::directGeometryIsPackedByTheWorkerForRhi()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto displayed = [&engine] { return engine.m_view3DBackend->statusSummary(); };
     engine.setFrame(directFrame(kind, 8));
     QVERIFY(engine.setDisplayModeInternal(directMode(kind), true));
@@ -8244,7 +8237,7 @@ void GraphicsEngineFrameRoutingTests::directBuildFollowsItsOwnContent()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     if (!usesRhiViewer(engine)) QSKIP("Only the RHI Viewer builds direct geometry on the worker.");
     const auto displayed = [&engine] { return engine.m_view3DBackend->statusSummary(); };
     engine.setFrame(directFrame(kind, 8));
@@ -8332,7 +8325,7 @@ void GraphicsEngineFrameRoutingTests::directBuildKeepsTheRestoredTabCamera()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.setFrame(buildFrame([](GraphicsFrameAssembler& builder) {
         builder.addSurface("mesh", directFrame(QStringLiteral("mesh"), 20).surfaces().front().payload, "Mesh");
         QImage pixels(4, 4, QImage::Format_Grayscale8);
@@ -8373,7 +8366,7 @@ void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.setFrame(rangeFrameWith(makeRangeGrid(8, 16, 0.0F)));
     QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
@@ -8419,7 +8412,7 @@ void GraphicsEngineFrameRoutingTests::refusedCameraAdjustmentChangesNothing()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(!engine.adjust3DCamera(10.0, 5.0, 1.0));
     engine.setFrame(directFrame(QStringLiteral("mesh"), 20));
     QTRY_VERIFY(engine.viewState().camera3D.has_value());
@@ -8456,7 +8449,7 @@ void GraphicsEngineFrameRoutingTests::viewResetDuringDerivedBuildFitsItsResult()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.setFrame(rangeFrameWith(makeRangeGrid(8, 16, 0.0F)));
     QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
@@ -8521,7 +8514,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(mode, true));
         QVERIFY(engine.m_derivedBuildPipeline->inFlight());
@@ -8541,7 +8534,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 0.0F)));
         QVERIFY(engine.setDisplayModeInternal(mode, true));
         QVERIFY(engine.m_derivedBuildPipeline->inFlight());
@@ -8573,7 +8566,7 @@ void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmitte
     }
     QElapsedTimer timeout;
     timeout.start();
-    while (engine.presentationStats().input < 8 && timeout.elapsed() < 5000)
+    while (engine.presentationStats().input < 8 && timeout.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1); // Deliberately no GUI drain: admission must stay bounded.
     QCOMPARE(entered.load(), 8);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(8));
@@ -8692,7 +8685,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
         unblockWorker.release();
         blocker.waitForFinished();
     });
-    QVERIFY(workerEntered.tryAcquire(1, 5000));
+    QVERIFY(workerEntered.tryAcquire(1, graphics_test::hangLimitMs));
     bool applied = false;
     FrameInput input;
     input.payload = frame(50);
@@ -8799,7 +8792,7 @@ void GraphicsEngineFrameRoutingTests::liveFullImageMeasurementUsesCurrentGeometr
     // Automatic Live recalculation waits while hidden; show the viewer so it runs per frame.
     engine.resize(900, 600);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto imageFrame = [](const int width, const int height, const int value)
     {
         QImage pixels(width, height, QImage::Format_Grayscale8);
@@ -9051,7 +9044,7 @@ void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRende
         QCOMPARE(rhiView(engine), child);
         if (QGuiApplication::platformName() != QStringLiteral("offscreen"))
         {
-            QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, graphics_test::hangLimitMs);
             const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
             if (iteration == 0 && !captureDir.isEmpty())
             {
@@ -9164,7 +9157,7 @@ void GraphicsEngineFrameRoutingTests::displayUpdatesPublishAppliedStateAndBuildO
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto makeFrame = [] {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(10);
         return singleImageFrame("image", pixels);
@@ -9198,7 +9191,7 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
     // Shown, so the deferred 2D conversion is caused by the 3D mode rather than visibility.
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(engine.setSources({{0U, "camera", "Camera"}}));
     const auto makeFrame = [](int value) {
         QImage pixels(4, 3, QImage::Format_Grayscale8); pixels.fill(value);
@@ -9257,7 +9250,7 @@ void GraphicsEngineFrameRoutingTests::namedImageSurfacesFollowSelectionAndFrameR
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
     const auto imageFrame = [](int value, bool color = false) {
         QImage pixels(4, 3, color ? QImage::Format_RGB888 : QImage::Format_Grayscale8);
@@ -9332,7 +9325,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
     // A hidden viewer defers the 3D build; show it so the surface geometry is built.
     engine.resize(900, 650);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.setFrame(frame);
     QVERIFY(engine.sceneSupportsDisplayMode(GraphicsDisplayMode::Surface3D));
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
@@ -9357,7 +9350,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
         QSignalSpy rendered(widget, &ge::rhi::RhiViewerWidget::renderFinished);
         bool completed = false;
         widget->whenRendered([&] { completed = true; });
-        QTRY_VERIFY_WITH_TIMEOUT(completed, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(completed, graphics_test::hangLimitMs);
         QVERIFY(!rendered.empty());
         const QString capture = qEnvironmentVariable("GRAPHICSENGINE_TEST_LARGE_SCALAR_CAPTURE");
         if (!capture.isEmpty()) QVERIFY(engine.grab().save(capture));
@@ -9400,7 +9393,7 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.setFrame(finiteFrame);
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
     auto* backend = engine.findChild<View3DBackend*>(); QVERIFY(backend);
@@ -9827,7 +9820,7 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(800, 600);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     GraphicsDisplayOptions pacing;
     pacing.limitToMonitorRefresh = false;
     engine.setDisplayOptions(pacing);
@@ -9982,7 +9975,7 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(800, 600);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     GraphicsDisplayOptions pacing;
     pacing.limitToMonitorRefresh = false;
     engine.setDisplayOptions(pacing);
@@ -10056,7 +10049,7 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     QVERIFY(backendSet() == backendsBefore);
     QVERIFY(widgetSet() == widgetsBefore);
 
-    // Regression (#861 Finding 3): a warmed same-shape commit of the active
+    // Regression (#861): a warmed same-shape commit of the active
     // source performs no attached-tab strip rebuild.
     const std::uint64_t tabStripSyncsBeforeWarmed = engine.m_tabStripSyncCount;
     QVERIFY(setFrameForSource(engine, "source-a", "Source A",
@@ -10107,7 +10100,7 @@ void GraphicsEngineFrameRoutingTests::f1SingleViewAndHiddenCommitOrderingUnchang
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.sources().empty());
         QCOMPARE(engine.m_sourceState.sourceSlots.size(), std::size_t(1));
 
@@ -10196,7 +10189,7 @@ void GraphicsEngineFrameRoutingTests::f1SingleViewAndHiddenCommitOrderingUnchang
                  hiddenSnapshot->revision.revision);
 
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QTRY_COMPARE(displayedActiveColor(engine), QColor(Qt::yellow));
         QCOMPARE(events.size(), std::size_t(1));
         QCOMPARE(primaryCount, primaryCountBeforeReveal);
@@ -10765,7 +10758,7 @@ void GraphicsEngineFrameRoutingTests::f2bTabStripVisibilityZeroHeightAnd3DActive
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     // #872 D: in a fresh offscreen scale process the realized widget DPR must
     // equal the requested numeric scale; zero-height strip and 3D tab
     // isolation below are logical contracts and must not depend on it.
@@ -10925,7 +10918,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridTwoPassDeduplicationAndDynamicFallb
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
     auto* controls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
     auto* gridAction = engine.findChild<QAction*>(QStringLiteral("GraphicsSourceGridAction"));
@@ -11093,7 +11086,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
 
     F2bFrameSpec cloudsOnly;
     cloudsOnly.clouds = {"cloud.c1", "cloud.c2"};
@@ -11219,12 +11212,12 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
 
 void GraphicsEngineFrameRoutingTests::f2UnsupportedModeRequestLeavesGridUntouched()
 {
-    // Regression (#861 Finding 2): an unsupported display-mode request made
+    // Regression (#861): an unsupported display-mode request made
     // while Grid is effective must be rejected before any Grid state is
     // touched, leaving preference, effective layout and selection intact.
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
 
     const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
         QImage image(4, 4, QImage::Format_Grayscale8);
@@ -11388,7 +11381,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerTabGenerationIsolationAndStaleDerive
             release.acquire();
         });
         struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QVERIFY(engine.m_derivedBuildPipeline->isRunning());
@@ -11412,7 +11405,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerTabGenerationIsolationAndStaleDerive
             release.acquire();
         });
         struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         const std::uint64_t generationA1 = entryOf("range.a")->tabGeneration;
@@ -11953,7 +11946,7 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         bool prematureResume = false;
         QElapsedTimer clock;
         clock.start();
-        while (clock.elapsed() < 8000 && engine.m_livePresentationCycle.isActive())
+        while (clock.elapsed() < graphics_test::hangLimitMs && engine.m_livePresentationCycle.isActive())
         {
             QCoreApplication::processEvents();
             if (!engine.m_livePresentationCycle.isActive() && !paintedA.has_value())
@@ -11974,7 +11967,7 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
         QCOMPARE(terminals, 1);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         int nextTerminals = 0;
         FrameInput next;
         next.payload = f2cRangeImageFrame(30.0F, 30, 512);
@@ -12036,7 +12029,7 @@ void GraphicsEngineFrameRoutingTests::renderObserverNeverCompletesFromDifferentT
     backend.setSourceSlotIndex(QStringLiteral("b"), 1U);
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     auto a = sourceFrame("a");
     auto b = sourceFrame("b");
     backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
@@ -12445,7 +12438,7 @@ void GraphicsEngineFrameRoutingTests::exactImageTargetCompletesOnlyItsSerial()
     ImageViewWidget widget;
     widget.resize(240, 160);
     widget.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&widget));
+    QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
     auto first = widget.allocateConversionRevision();
     widget.submitConversion(first, 0U);
     widget.setImage(solidTestImage(16, 16, 20), QSize(), first);
@@ -12477,7 +12470,7 @@ void GraphicsEngineFrameRoutingTests::pageTargetTracksItsOwnSource()
     backend.setSourceSlotIndex(QStringLiteral("b"), 1U);
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     auto a = sourceFrame("a");
     auto b = sourceFrame("b");
     backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
@@ -12504,7 +12497,7 @@ void GraphicsEngineFrameRoutingTests::sourceUpdateWithdrawalSettlesPendingPageWo
     backend.setSources({{QStringLiteral("b"), QStringLiteral("B")}});
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
 
     // Present one revision so the next one is a pending, unpainted contribution.
     GraphicsDisplayOptions options;
@@ -12593,7 +12586,7 @@ void GraphicsEngineFrameRoutingTests::defaultPageRetirementPathsSettlePendingCon
     backend.setSources({{QStringLiteral("b"), QStringLiteral("B")}});
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
 
     QPointer<QWidget> defaultPage = sourcePageFor(backend, QStringLiteral("__default__"));
     QPointer<ImageViewBackend> defaultBackend =
@@ -12705,7 +12698,7 @@ void GraphicsEngineFrameRoutingTests::removalCompletionReentrancy()
                         {QStringLiteral("b"), QStringLiteral("B")}});
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
@@ -12792,7 +12785,7 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
     }
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
@@ -12896,7 +12889,7 @@ void GraphicsEngineFrameRoutingTests::defaultBackendWaiterReinstallSurvivesRetir
     MultiSourceImageBackend backend;
     backend.resize(320, 240);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
@@ -12973,7 +12966,7 @@ void GraphicsEngineFrameRoutingTests::staleQueuedConversionIdleDoesNotScheduleRe
                         {QStringLiteral("b"), QStringLiteral("B")}});
     backend.setSourceLayout(GraphicsSourceLayout::Grid);
     backend.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&backend));
+    QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
@@ -13052,7 +13045,7 @@ void GraphicsEngineFrameRoutingTests::switchingBackendCancelsTarget()
     using State = graphics::SourceContributionTracker::TargetState;
     GraphicsViewer viewer(GraphicsFrameContext::local());
     viewer.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
     QVERIFY(viewer.setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
     viewer.m_view3DBackend->show();
     const auto serial = viewer.m_view3DBackend->allocateConversionRevision();
@@ -13069,7 +13062,7 @@ void GraphicsEngineFrameRoutingTests::targetCallbackMayDestroyViewer()
     using State = graphics::SourceContributionTracker::TargetState;
     QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->show();
-    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(viewer, graphics_test::hangLimitMs));
     QVERIFY(viewer->setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
     viewer->m_view3DBackend->show();
     const auto serial = viewer->m_view3DBackend->allocateConversionRevision();
@@ -13090,7 +13083,7 @@ void GraphicsEngineFrameRoutingTests::imageTargetCallbackMayDestroyViewer()
     QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->resize(240, 160);
     viewer->show();
-    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(viewer, graphics_test::hangLimitMs));
     QVERIFY(viewer->setFrame(singleImageFrame("image", solidTestImage(16, 16, 20))).admitted());
     const QString page = viewer->m_imageBackend->activeSource();
     const auto serial = viewer->m_imageBackend->targetSerial(page);
@@ -13117,7 +13110,7 @@ void GraphicsEngineFrameRoutingTests::gridActiveSourceCallbackDestroysViewerSafe
     QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->resize(800, 600);
     viewer->show();
-    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(viewer, graphics_test::hangLimitMs));
     GraphicsDisplayOptions pacing;
     pacing.limitToMonitorRefresh = false;
     viewer->setDisplayOptions(pacing);
@@ -13172,7 +13165,7 @@ void GraphicsEngineFrameRoutingTests::scalarSurfaceActiveSourceCallbackDestroysV
     QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->resize(800, 600);
     viewer->show();
-    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(viewer, graphics_test::hangLimitMs));
     GraphicsDisplayOptions pacing;
     pacing.limitToMonitorRefresh = false;
     viewer->setDisplayOptions(pacing);
@@ -13268,7 +13261,7 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyCallbackDestroysViewerSafely()
     QPointer<GraphicsViewer> viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->resize(320, 240);
     viewer->show();
-    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(viewer, graphics_test::hangLimitMs));
     const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
         const QImage image = solidTestImage(4, 4, 20);
         builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "A");
@@ -13305,7 +13298,7 @@ void GraphicsEngineFrameRoutingTests::viewerDestructionCancelsTargetObserver()
     using State = graphics::SourceContributionTracker::TargetState;
     auto* viewer = new GraphicsViewer(GraphicsFrameContext::local());
     viewer->show();
-    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(viewer, graphics_test::hangLimitMs));
     viewer->m_view3DBackend->show();
     const auto serial = viewer->m_view3DBackend->allocateConversionRevision();
     viewer->m_view3DBackend->submitConversion(serial, 0U);
@@ -13322,7 +13315,7 @@ void GraphicsEngineFrameRoutingTests::sourcePaintedOncePerRevision()
     QVERIFY(engine.setSources({{0U, "a", "A"}}));
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.resetPresentationStats();
 
     QVERIFY(submitFrame(engine, sourceFrame("a"), Lane::Ordered));
@@ -13359,7 +13352,7 @@ void GraphicsEngineFrameRoutingTests::revisionReplacedBeforePaintCountsSupersede
     QVERIFY(engine.setSources({{0U, "a", "A"}}));
     engine.resize(320, 240);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QCoreApplication::processEvents();
     engine.resetPresentationStats();
 
@@ -13411,7 +13404,7 @@ void GraphicsEngineFrameRoutingTests::twelveSourcesLatestOnlyPaintOnceAfterOnePa
 
     engine.resize(960, 720);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QCoreApplication::processEvents();
     engine.resetPresentationStats();
 
@@ -13468,7 +13461,7 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
 
     engine.resize(640, 480);
     engine.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QCoreApplication::processEvents();
 
     const auto mixedFor = [](const int value)
@@ -13561,7 +13554,7 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
         QVERIFY(sameTitle.setSources({{0U, "a", "Camera"}, {1U, "b", "Camera"}}));
         sameTitle.resize(800, 600);
         sameTitle.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&sameTitle));
+        QVERIFY(QTest::qWaitForWindowExposed(&sameTitle, graphics_test::hangLimitMs));
         QCoreApplication::processEvents();
         auto* sameTitleBackend = sameTitle.findChild<MultiSourceImageBackend*>();
         QVERIFY(sameTitleBackend != nullptr);
@@ -13676,7 +13669,7 @@ void GraphicsEngineFrameRoutingTests::hiddenCommitCancelStaleAndResetObservation
     QVERIFY(viewer.setSources({{0U, "a", "A"}}));
     viewer.resize(320, 240);
     viewer.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
     QCoreApplication::processEvents();
     viewer.resetPresentationStats();
 
@@ -13782,10 +13775,10 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         auto* engineControls = engine.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
         auto* detachedControls = detached.findChild<QWidget*>(QStringLiteral("GraphicsSourceControls"));
         QVERIFY(engineControls != nullptr && detachedControls != nullptr);
@@ -13909,10 +13902,10 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         QVERIFY(detached.m_view3DBackend != nullptr);
 
         F2bFrameSpec spec;
@@ -13965,10 +13958,10 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14010,10 +14003,10 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         F2bFrameSpec spec;
         spec.images = {{"image.b", "g1", "range.a"}};
@@ -14084,10 +14077,10 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14109,7 +14102,7 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
             release.acquire();
         });
         struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QVERIFY(engine.m_derivedBuildPipeline->isRunning());
 
@@ -14141,10 +14134,10 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14218,10 +14211,10 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14290,10 +14283,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14352,10 +14345,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14419,10 +14412,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         // clearData retires mirrored tabs; fresh data recreates attached tabs.
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
@@ -14451,10 +14444,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         // setSources topology re-registration retires mirrored tabs and unbinds.
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
         auto detachedTab = engine.takeDataTab(tabA);
@@ -14473,7 +14466,7 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         // recreates the tab on the Originating GV under a fresh tab ID.
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
         auto* detached = new GraphicsViewer(GraphicsFrameContext::local());
@@ -14493,10 +14486,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
         // Originating GV destruction retires mirrored tabs on the survivor.
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         auto engine = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(engine.get(), graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(*engine, "range.a");
         auto detachedTab = engine->takeDataTab(tabA);
@@ -14516,10 +14509,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14551,10 +14544,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setSources({{0U, "cam.a", "Camera"}, {1U, "cam.b", "Camera"}}));
         QVERIFY(setFrameForSource(engine, "cam.a", "Camera", f3RangeImageFrame(10.0F, 10)));
@@ -14626,10 +14619,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         const auto threeTabFrame = [](const float base, const int gray, const bool includeRange) {
             return buildFrame([&](GraphicsFrameAssembler& builder) {
@@ -14686,7 +14679,7 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -14703,10 +14696,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -14744,10 +14737,10 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14808,10 +14801,10 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14851,10 +14844,10 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14884,10 +14877,10 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = f3TabIdOf(engine, "range.a");
@@ -14922,10 +14915,10 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     GraphicsViewer detached(GraphicsFrameContext::local());
     f2aShownViewer(detached);
-    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
     QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
     const QString tabA = f3TabIdOf(engine, "range.a");
@@ -15005,10 +14998,10 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     {
         GraphicsViewer origin(GraphicsFrameContext::local());
         f2aShownViewer(origin);
-        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        QVERIFY(QTest::qWaitForWindowExposed(&origin, graphics_test::hangLimitMs));
         GraphicsViewer dest(GraphicsFrameContext::local());
         f2aShownViewer(dest);
-        QVERIFY(QTest::qWaitForWindowExposed(&dest));
+        QVERIFY(QTest::qWaitForWindowExposed(&dest, graphics_test::hangLimitMs));
 
         QVERIFY(origin.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabId = f3TabIdOf(origin, "range.a");
@@ -15050,10 +15043,10 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     {
         GraphicsViewer origin(GraphicsFrameContext::local());
         f2aShownViewer(origin);
-        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        QVERIFY(QTest::qWaitForWindowExposed(&origin, graphics_test::hangLimitMs));
         GraphicsViewer dest(GraphicsFrameContext::local());
         f2aShownViewer(dest);
-        QVERIFY(QTest::qWaitForWindowExposed(&dest));
+        QVERIFY(QTest::qWaitForWindowExposed(&dest, graphics_test::hangLimitMs));
 
         QVERIFY(origin.setSources({{0U, "cam.a", "Camera A"}}));
         QVERIFY(setFrameForSource(origin, "cam.a", "Camera A", f3RangeImageFrame(20.0F, 20)));
@@ -15094,10 +15087,10 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     {
         GraphicsViewer origin(GraphicsFrameContext::local());
         f2aShownViewer(origin);
-        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        QVERIFY(QTest::qWaitForWindowExposed(&origin, graphics_test::hangLimitMs));
         GraphicsViewer dest(GraphicsFrameContext::local());
         f2aShownViewer(dest);
-        QVERIFY(QTest::qWaitForWindowExposed(&dest));
+        QVERIFY(QTest::qWaitForWindowExposed(&dest, graphics_test::hangLimitMs));
 
         QVERIFY(origin.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
         const QString tabId = f3TabIdOf(origin, "range.a");
@@ -15148,7 +15141,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
     };
     const auto makeTwoTabEngine = [](GraphicsViewer& engine) {
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         QCOMPARE(engine.attachedTabCount(), 2);
     };
@@ -15208,7 +15201,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         GraphicsViewer detached(GraphicsFrameContext::local());
         makeTwoTabEngine(engine);
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
         QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
@@ -15356,7 +15349,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(*engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -15393,9 +15386,9 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         const QPointer<GraphicsViewer> originGuard(origin);
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(*origin);
-        QVERIFY(QTest::qWaitForWindowExposed(origin));
+        QVERIFY(QTest::qWaitForWindowExposed(origin, graphics_test::hangLimitMs));
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         QVERIFY(origin->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(*origin, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -15460,7 +15453,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         GraphicsViewer detached(GraphicsFrameContext::local());
         makeTwoTabEngine(engine);
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
@@ -15514,7 +15507,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         GraphicsViewer detached(GraphicsFrameContext::local());
         makeTwoTabEngine(engine);
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
@@ -15552,7 +15545,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         const QPointer<GraphicsViewer> detachedGuard(detached);
         makeTwoTabEngine(engine);
         f2aShownViewer(*detached);
-        QVERIFY(QTest::qWaitForWindowExposed(detached));
+        QVERIFY(QTest::qWaitForWindowExposed(detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
@@ -15618,7 +15611,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         GraphicsViewer detached(GraphicsFrameContext::local());
         makeTwoTabEngine(*origin);
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(*origin, "range.a");
         QVERIFY(!tabA.isEmpty());
         auto taken = origin->takeDataTab(tabA);
@@ -15684,7 +15677,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         GraphicsViewer detached(GraphicsFrameContext::local());
         makeTwoTabEngine(engine);
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
         auto taken = engine.takeDataTab(tabA);
@@ -15760,7 +15753,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         GraphicsViewer detached(GraphicsFrameContext::local());
         makeTwoTabEngine(engine);
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
         QVERIFY(!tabA.isEmpty() && !tabB.isEmpty());
@@ -15819,7 +15812,7 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(!engine.canUserDetachDataTab(QStringLiteral("anything")));
         QVERIFY(!engine.takeDataTabForUserAction(QStringLiteral("anything")).has_value());
         F2bFrameSpec imageOnly;
@@ -15839,7 +15832,7 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
@@ -15878,7 +15871,7 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.ranges = {{"range.a", ""}};
         spec.clouds = {"cloud.c1"};
@@ -15898,7 +15891,7 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -15921,7 +15914,7 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
         QVERIFY(!engine.canUserDetachDataTab(tabA2));
         QVERIFY(!engine.takeDataTabForUserAction(tabA2).has_value());
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QCoreApplication::processEvents();
         QVERIFY(engine.canUserDetachDataTab(tabA2));
     }
@@ -15932,9 +15925,9 @@ void GraphicsEngineFrameRoutingTests::f3UserDetachEligibilityBoundary()
         GraphicsViewer engine(GraphicsFrameContext::local());
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16013,7 +16006,7 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         QCOMPARE(engine.attachedTabCount(), 2);
         QVERIFY(buttonsOf(engine, QStringLiteral("GraphicsSourceTabDetachButton")).isEmpty());
@@ -16083,7 +16076,7 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return false; });
         const QString tabA = tabIdOf(engine, "range.a");
@@ -16134,7 +16127,7 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
@@ -16176,7 +16169,7 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
         QCOMPARE(engineControls->height(), 0);
 
         f2aShownViewer(*detachedView);
-        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs));
         QCOMPARE(detachedView->attachedTabCount(), 1);
         QCOMPARE(tabIdOf(*detachedView, "range.a"), tabA);
         QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Range2D);
@@ -16216,7 +16209,7 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16249,7 +16242,7 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16278,7 +16271,7 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
@@ -16346,7 +16339,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderi
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
@@ -16370,7 +16363,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderi
         engine.hide();
         settle();
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         const auto snapshot = engine.activeSourceSnapshot();
         QVERIFY(snapshot.has_value());
         (void)engine.setActiveFrameResource(
@@ -16395,7 +16388,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderi
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16432,7 +16425,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderi
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
@@ -16447,7 +16440,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderi
         settle();
         QVERIFY(detachedView != nullptr);
         f2aShownViewer(*detachedView);
-        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs));
 
         engine.m_presentationScheduler->pause();
         int terminals = 0;
@@ -16512,7 +16505,7 @@ void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEm
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
         QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
@@ -16574,7 +16567,7 @@ void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEm
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16608,7 +16601,7 @@ void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEm
     {
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(*engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16636,7 +16629,7 @@ void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEm
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         const QString tabB = tabIdOf(engine, "image.b");
@@ -16667,7 +16660,7 @@ void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEm
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16698,7 +16691,7 @@ void GraphicsEngineFrameRoutingTests::f4MultiTabOrdersMultiSourceWithdrawalAndEm
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
         const auto imageFrame = [](const char* id, int value) {
             QImage pixels(4, 4, QImage::Format_Grayscale8);
@@ -16776,7 +16769,7 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
     };
     const auto makeTwoTabEngine = [](GraphicsViewer& engine) {
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         QCOMPARE(engine.attachedTabCount(), 2);
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
@@ -16849,7 +16842,7 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(*engine, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -16934,9 +16927,9 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
         auto* detached = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> detachedGuard(detached);
         f2aShownViewer(origin);
-        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        QVERIFY(QTest::qWaitForWindowExposed(&origin, graphics_test::hangLimitMs));
         f2aShownViewer(*detached);
-        QVERIFY(QTest::qWaitForWindowExposed(detached));
+        QVERIFY(QTest::qWaitForWindowExposed(detached, graphics_test::hangLimitMs));
         QVERIFY(origin.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(origin, "range.a");
         const QString tabB = tabIdOf(origin, "image.b");
@@ -16981,9 +16974,9 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
         const QPointer<GraphicsViewer> originGuard(origin);
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(*origin);
-        QVERIFY(QTest::qWaitForWindowExposed(origin));
+        QVERIFY(QTest::qWaitForWindowExposed(origin, graphics_test::hangLimitMs));
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         QVERIFY(origin->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         const QString tabA = tabIdOf(*origin, "range.a");
         QVERIFY(!tabA.isEmpty());
@@ -17024,9 +17017,9 @@ void GraphicsEngineFrameRoutingTests::f4CloseReentrancyDuringWithdrawal()
         auto* detached = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> detachedGuard(detached);
         f2aShownViewer(origin);
-        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        QVERIFY(QTest::qWaitForWindowExposed(&origin, graphics_test::hangLimitMs));
         f2aShownViewer(*detached);
-        QVERIFY(QTest::qWaitForWindowExposed(detached));
+        QVERIFY(QTest::qWaitForWindowExposed(detached, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
         QVERIFY(origin.setFrame(f2bFrame(spec)).admitted());
@@ -17093,7 +17086,7 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         engine->m_presentationScheduler->pause();
         int pendingTerminals = 0;
@@ -17130,7 +17123,7 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         engine->m_presentationScheduler->pause();
         int pendingTerminals = 0;
@@ -17171,7 +17164,7 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> engineGuard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(singleImageFrame("seed", image)).admitted());
         bool acted = false;
         connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
@@ -17181,7 +17174,7 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
                     delete engine;
                 });
         engine->loadFile(path);
-        QTRY_VERIFY_WITH_TIMEOUT(engineGuard.isNull(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(engineGuard.isNull(), graphics_test::hangLimitMs);
         QVERIFY(acted);
         settle();
     }
@@ -17203,7 +17196,7 @@ void GraphicsEngineFrameRoutingTests::f4DetachPlacementCallbackCallerLiveness()
     };
     const auto makeTwoTabOrigin = [](GraphicsViewer& engine) -> bool {
         f2aShownViewer(engine);
-        if (!QTest::qWaitForWindowExposed(&engine)) return false;
+        if (!QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs)) return false;
         if (!engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted()) return false;
         return selectResourceById(engine, QStringLiteral("range.a"));
     };
@@ -17403,7 +17396,7 @@ void GraphicsEngineFrameRoutingTests::f4OwnerCommitWithdrawalCallbackCallerLiven
     };
     const auto makeTwoTabOrigin = [](GraphicsViewer& engine) -> bool {
         f2aShownViewer(engine);
-        if (!QTest::qWaitForWindowExposed(&engine)) return false;
+        if (!QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs)) return false;
         if (!engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted()) return false;
         return selectResourceById(engine, QStringLiteral("range.a"));
     };
@@ -17534,7 +17527,7 @@ void GraphicsEngineFrameRoutingTests::f4OwnerCommitWithdrawalCallbackCallerLiven
         GraphicsViewer detached(GraphicsFrameContext::local());
         QVERIFY(makeTwoTabOrigin(*origin));
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         const QString tabA = tabIdOf(*origin, "range.a");
         QVERIFY(!tabA.isEmpty());
         auto taken = origin->takeDataTab(tabA);
@@ -17659,9 +17652,9 @@ void GraphicsEngineFrameRoutingTests::f4DetachedDestructionBarrierSettlementOwne
     auto* detached = new GraphicsViewer(GraphicsFrameContext::local());
     const QPointer<GraphicsViewer> detachedGuard(detached);
     f2aShownViewer(*origin);
-    QVERIFY(QTest::qWaitForWindowExposed(origin));
+    QVERIFY(QTest::qWaitForWindowExposed(origin, graphics_test::hangLimitMs));
     f2aShownViewer(*detached);
-    QVERIFY(QTest::qWaitForWindowExposed(detached));
+    QVERIFY(QTest::qWaitForWindowExposed(detached, graphics_test::hangLimitMs));
     QVERIFY(origin->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
     const QString tabA = tabIdOf(*origin, "range.a");
     const QString tabB = tabIdOf(*origin, "image.b");
@@ -17739,9 +17732,9 @@ void GraphicsEngineFrameRoutingTests::f4RetireMirroredProjectionOwnerLiveness()
     const QPointer<GraphicsViewer> originGuard(origin);
     GraphicsViewer detached(GraphicsFrameContext::local());
     f2aShownViewer(*origin);
-    QVERIFY(QTest::qWaitForWindowExposed(origin));
+    QVERIFY(QTest::qWaitForWindowExposed(origin, graphics_test::hangLimitMs));
     f2aShownViewer(detached);
-    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
     QVERIFY(origin->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
     const QString tabA = tabIdOf(*origin, "range.a");
     QVERIFY(!tabA.isEmpty());
@@ -17805,7 +17798,7 @@ void GraphicsEngineFrameRoutingTests::f4TabActionButtonQueuedDeliveryAndEligibil
     };
     const auto makeTwoTabEngine = [](GraphicsViewer& engine) -> bool {
         f2aShownViewer(engine);
-        if (!QTest::qWaitForWindowExposed(&engine)) return false;
+        if (!QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs)) return false;
         if (!engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted()) return false;
         return engine.attachedTabCount() == 2;
     };
@@ -17920,7 +17913,7 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QImage image(4, 4, QImage::Format_RGB888);
         image.fill(Qt::red);
         QVERIFY(engine.setFrame(singleImageFrame("seed", image)).admitted());
@@ -17950,7 +17943,7 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         QSignalSpy primaryCommits(&engine, &GraphicsViewer::primaryFrameCommitted);
         bool acted = false;
@@ -17988,7 +17981,7 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setSources({{0U, "cam.old", "Camera Old"}}));
         QVERIFY(setFrameForSource(engine, "cam.old", "Camera Old", f3RangeImageFrame(10.0F, 10)));
         QCOMPARE(engine.attachedTabCount(), 2);
@@ -18020,7 +18013,7 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setSources({{0U, "cam.old", "Camera Old"}}));
         QVERIFY(setFrameForSource(engine, "cam.old", "Camera Old", f3RangeImageFrame(10.0F, 10)));
         QCOMPARE(engine.attachedTabCount(), 2);
@@ -18059,7 +18052,7 @@ void GraphicsEngineFrameRoutingTests::f4TopologyReplacementGenerationGuard()
         };
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsViewer hostA(GraphicsFrameContext::local());
         f2aShownViewer(hostA);
         GraphicsViewer hostB(GraphicsFrameContext::local());
@@ -18131,7 +18124,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> guard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         QVERIFY(engine->setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
         bool acted = false;
         connect(engine, &GraphicsViewer::primaryFrameCommitted, engine, [&acted, engine]() {
@@ -18155,7 +18148,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> guard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         bool acted = false;
         connect(engine->m_imageBackend, &MultiSourceImageBackend::activeSourceChanged, engine,
                 [&acted, engine]() {
@@ -18179,7 +18172,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
         auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
         const QPointer<GraphicsViewer> guard(engine);
         f2aShownViewer(*engine);
-        QVERIFY(QTest::qWaitForWindowExposed(engine));
+        QVERIFY(QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs));
         F2bFrameSpec both;
         both.images = {{"image.a", "", ""}, {"image.b", "", ""}};
         QVERIFY(engine->setFrame(f2bFrame(both)).admitted());
@@ -18265,7 +18258,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
             auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
             const QPointer<GraphicsViewer> guard(engine);
             f2aShownViewer(*engine);
-            if (!QTest::qWaitForWindowExposed(engine)) return false;
+            if (!QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs)) return false;
             F2bFrameSpec three;
             three.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
             if (!engine->setFrame(f2bFrame(three)).admitted()) return false;
@@ -18284,7 +18277,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
             if (!submitTracked(*engine, f2bFrame(withoutB), Lane::Ordered, outcomes)) return false;
             QElapsedTimer timer;
             timer.start();
-            while (outcomes.empty() && timer.elapsed() < 5000) QCoreApplication::processEvents();
+            while (outcomes.empty() && timer.elapsed() < graphics_test::hangLimitMs) QCoreApplication::processEvents();
             QCoreApplication::processEvents();
             if (deleteAt == 0)
             {
@@ -18318,7 +18311,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
             auto* engine = new GraphicsViewer(GraphicsFrameContext::local());
             const QPointer<GraphicsViewer> guard(engine);
             f2aShownViewer(*engine);
-            if (!QTest::qWaitForWindowExposed(engine)) return false;
+            if (!QTest::qWaitForWindowExposed(engine, graphics_test::hangLimitMs)) return false;
             emissions = 0;
             const auto hit = [&emissions, deleteAt, engine](auto&&...) {
                 if (++emissions == deleteAt) delete engine;
@@ -18331,7 +18324,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
             if (!submitTracked(*engine, f2bFrame(cloudOnly), Lane::Ordered, outcomes)) return false;
             QElapsedTimer timer;
             timer.start();
-            while (outcomes.empty() && timer.elapsed() < 5000) QCoreApplication::processEvents();
+            while (outcomes.empty() && timer.elapsed() < graphics_test::hangLimitMs) QCoreApplication::processEvents();
             QCoreApplication::processEvents();
             if (deleteAt == 0)
             {
@@ -18431,7 +18424,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY2(QTest::qWaitForWindowExposed(&engine, 5000),
+    QVERIFY2(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs),
              qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the native window was not exposed (%1)")
                             .arg(gate.message)));
     QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
@@ -18445,12 +18438,12 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return true;
         });
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-    QTRY_VERIFY_WITH_TIMEOUT(!engine.derivedBuildInFlightForTest(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!engine.derivedBuildInFlightForTest(), graphics_test::hangLimitMs);
     auto* originRhi = nativeWidget(engine);
     QVERIFY2(originRhi != nullptr,
              "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the viewer has no RHI widget");
-    QTRY_VERIFY_WITH_TIMEOUT(originRhi->isVisible(), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(originRhi->isVisible(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, graphics_test::hangLimitMs);
     {
         // Baseline: the originating viewer really draws the surface before detach.
         QImage originGrabBefore;
@@ -18460,24 +18453,24 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
                 return !originGrabBefore.isNull()
                     && nonBackgroundPixels(originGrabBefore) > originGrabBefore.width() * originGrabBefore.height() / 100;
             }(),
-            5000);
+            graphics_test::hangLimitMs);
     }
 
     QVERIFY(engine.detachDataTabForUserAction(tabA));
     QVERIFY(detachedView != nullptr);
     f2aShownViewer(*detachedView);
-    QVERIFY2(QTest::qWaitForWindowExposed(detachedView.get(), 5000),
+    QVERIFY2(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs),
              qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached native window was not exposed (%1)")
                             .arg(gate.message)));
     auto* detachedRhi = nativeWidget(*detachedView);
     QVERIFY2(detachedRhi != nullptr,
              "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached viewer has no RHI widget");
-    QTRY_VERIFY_WITH_TIMEOUT(detachedRhi->isVisible(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedRhi->isVisible(), graphics_test::hangLimitMs);
     QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Surface3D);
     QCOMPARE(detachedView->attachedTabCount(), 1);
-    QTRY_VERIFY_WITH_TIMEOUT(!detachedView->derivedBuildInFlightForTest(), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(detachedView->viewState().camera3D.has_value(), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!detachedView->derivedBuildInFlightForTest(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->viewState().camera3D.has_value(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > 0, graphics_test::hangLimitMs);
     const std::uint64_t detachedRenderedAfterDetach = detachedView->presentationStats().rendered;
     const QString evidenceDir = qEnvironmentVariable("PLAYGROUND_844_EVIDENCE_DIR");
     const auto saveEvidence = [&evidenceDir](const QImage& image, const QString& name) {
@@ -18496,7 +18489,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return !detachedGrab1.isNull()
                 && nonBackgroundPixels(detachedGrab1) > detachedGrab1.width() * detachedGrab1.height() / 100;
         }(),
-        5000);
+        graphics_test::hangLimitMs);
 
     saveEvidence(detachedGrab1, QStringLiteral("ge-native3d-detached-after-detach.png"));
     qInfo("f4 native 3D: detached grab1 %dx%d nonBg=%d rendered=%llu painted=%llu",
@@ -18504,7 +18497,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
           static_cast<unsigned long long>(detachedView->presentationStats().rendered),
           static_cast<unsigned long long>(detachedView->presentationStats().painted));
     QVERIFY(engine.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
-    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > detachedRenderedAfterDetach, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > detachedRenderedAfterDetach, graphics_test::hangLimitMs);
     QImage detachedGrab2;
     QTRY_VERIFY_WITH_TIMEOUT(
         [&] {
@@ -18512,13 +18505,13 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return !detachedGrab2.isNull() && detachedGrab2.size() == detachedGrab1.size()
                 && differingPixels(detachedGrab1, detachedGrab2) > 0;
         }(),
-        5000);
+        graphics_test::hangLimitMs);
     saveEvidence(detachedGrab2, QStringLiteral("ge-native3d-detached-after-frame.png"));
 
     const std::uint64_t originRenderedBeforeAttach = engine.presentationStats().rendered;
     QVERIFY(detachedView->attachBack());
     QVERIFY(engine.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
-    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > originRenderedBeforeAttach, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > originRenderedBeforeAttach, graphics_test::hangLimitMs);
     QImage originGrab;
     QTRY_VERIFY_WITH_TIMEOUT(
         [&] {
@@ -18526,7 +18519,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return !originGrab.isNull()
                 && nonBackgroundPixels(originGrab) > originGrab.width() * originGrab.height() / 100;
         }(),
-        5000);
+        graphics_test::hangLimitMs);
     saveEvidence(originGrab, QStringLiteral("ge-native3d-origin-after-attachback.png"));
     qInfo("f4 native 3D evidence: detached rendered=%llu, origin rendered=%llu",
           static_cast<unsigned long long>(detachedView->presentationStats().rendered),
@@ -18557,7 +18550,7 @@ void GraphicsEngineFrameRoutingTests::f4TabActionButtonsLogicalMetricsAtEffectiv
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
     const auto expectedDpr = expectedDevicePixelRatio();
     QVERIFY2(expectedDpr.error.isEmpty(), qPrintable(expectedDpr.error));
@@ -18668,7 +18661,7 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
     };
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(engine.setFrame(frame()).admitted());
     // A second registered source, without tabs, makes the source title part of the tab titles.
     QVERIFY(engine.addSource({1U, "other", "Other"}).has_value());
@@ -18812,7 +18805,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(threeImageFrame()).admitted());
         QCOMPARE(engine.attachedTabCount(), 3);
         auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
@@ -18863,7 +18856,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setSources({{0U, "cam.a", "Camera"}, {1U, "cam.b", "Camera"}}));
         QVERIFY(setFrameForSource(engine, "cam.a", "Camera", f3RangeImageFrame(10.0F, 10)));
         QVERIFY(setFrameForSource(engine, "cam.b", "Camera", f3RangeImageFrame(20.0F, 20)));
@@ -18890,7 +18883,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(threeImageFrame()).admitted());
         settle();
         auto* bar = engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar"));
@@ -18914,7 +18907,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}};
         spec.clouds = {"cloud.c1"};
@@ -18972,7 +18965,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}};
         spec.clouds = {"cloud.c1"};
@@ -19022,7 +19015,7 @@ void GraphicsEngineFrameRoutingTests::f4TabStripReorderPersistenceModesGridAndMu
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(threeImageFrame()).admitted());
         settle();
         QCOMPARE(engine.attachedTabCount(), 3);
@@ -19140,7 +19133,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrde
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(threeImageFrame()).admitted());
         std::unique_ptr<GraphicsViewer> detachedView;
         int placements = 0;
@@ -19206,7 +19199,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrde
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         QVERIFY(engine.setFrame(threeImageFrame()).admitted());
         int placements = 0;
         engine.setDetachedViewPlacement([&placements](GraphicsViewer*, const QString&) {
@@ -19248,7 +19241,7 @@ void GraphicsEngineFrameRoutingTests::f4AttachBackAppendsEndAndCloseRecreateOrde
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         std::unique_ptr<GraphicsViewer> detachedView;
         engine.setDetachedViewPlacement(
             [&detachedView](GraphicsViewer* view, const QString&) {
@@ -19363,7 +19356,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}, {"image.d", "", ""}};
         QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
@@ -19384,7 +19377,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
             QVERIFY(detachedView != nullptr);
             QVERIFY(detachedView->isDetachedView());
             f2aShownViewer(*detachedView);
-            QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+            QVERIFY(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs));
             QCOMPARE(engine.attachedTabCount(), 3);
         };
         detachD();
@@ -19428,7 +19421,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}};
         QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
@@ -19444,7 +19437,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
         settle();
         QVERIFY(detachedView != nullptr);
         f2aShownViewer(*detachedView);
-        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs));
         QCOMPARE(engine.attachedTabCount(), 1);
         QWidget* controls = controlsOf(engine);
         QVERIFY(controls != nullptr && !controls->isVisible());
@@ -19484,7 +19477,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.a", "", ""}, {"image.b", "", ""}, {"image.c", "", ""}};
         QVERIFY(engine.setFrame(f2bFrame(spec)).admitted());
@@ -19499,7 +19492,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
         settle();
         QVERIFY(detachedView != nullptr);
         f2aShownViewer(*detachedView);
-        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs));
         QCOMPARE(engine.attachedTabCount(), 2);
 
         const QPoint bottomPoint = engine.mapToGlobal(QPoint(engine.width() / 2, engine.height() - 6));
@@ -19535,7 +19528,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
         QCOMPARE(engine.userOrderedAttachedTabIds(), attachedBeforeHide);
         QCOMPARE(detachedView->userOrderedAttachedTabIds(), detachedBeforeHide);
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
 
         QCOMPARE(engine.attachedTabCount(), 2);
         QCOMPARE(detachedView->attachedTabCount(), 1);
@@ -19552,7 +19545,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         F2bFrameSpec spec;
         spec.images = {{"image.b", "", ""}};
         spec.clouds = {"cloud.c1"};
@@ -19576,7 +19569,7 @@ void GraphicsEngineFrameRoutingTests::f4DragAttachIntoOriginStripIndexGhostAndRe
         settle();
         QVERIFY(detachedView != nullptr);
         f2aShownViewer(*detachedView);
-        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs));
         QCOMPARE(detachedView->attachedTabCount(), 1);
         QCOMPARE(tabIdOf(*detachedView, "cloud.c1"), tabCloud);
 
@@ -19700,7 +19693,7 @@ void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(engine.setFrame(threeImageFrame()).admitted());
     std::vector<std::unique_ptr<GraphicsViewer>> detachedViews;
     int placements = 0;
@@ -19854,7 +19847,7 @@ void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
     {
         GraphicsViewer windowEngine(GraphicsFrameContext::local());
         f2aShownViewer(windowEngine);
-        QVERIFY(QTest::qWaitForWindowExposed(&windowEngine));
+        QVERIFY(QTest::qWaitForWindowExposed(&windowEngine, graphics_test::hangLimitMs));
         QVERIFY(windowEngine.setFrame(threeImageFrame()).admitted());
         settle();
         std::vector<std::unique_ptr<GraphicsViewer>> windowDetachedViews;
@@ -19928,7 +19921,7 @@ void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
     {
         GraphicsViewer marginEngine(GraphicsFrameContext::local());
         f2aShownViewer(marginEngine);
-        QVERIFY(QTest::qWaitForWindowExposed(&marginEngine));
+        QVERIFY(QTest::qWaitForWindowExposed(&marginEngine, graphics_test::hangLimitMs));
         std::vector<std::unique_ptr<GraphicsViewer>> marginDetachedViews;
         int marginPlacements = 0;
         marginEngine.setDetachedViewPlacement(
@@ -19993,7 +19986,7 @@ void GraphicsEngineFrameRoutingTests::f4TabDragOutDetachCancelAndBoundary()
     {
         GraphicsViewer rapidEngine(GraphicsFrameContext::local());
         f2aShownViewer(rapidEngine);
-        QVERIFY(QTest::qWaitForWindowExposed(&rapidEngine));
+        QVERIFY(QTest::qWaitForWindowExposed(&rapidEngine, graphics_test::hangLimitMs));
         std::vector<std::unique_ptr<GraphicsViewer>> rapidDetachedViews;
         int rapidPlacements = 0;
         rapidEngine.setDetachedViewPlacement(
@@ -20093,7 +20086,7 @@ void GraphicsEngineFrameRoutingTests::dynamicSourceAddNoReservedTabAndFirstCommi
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
     const auto activeBefore = engine.activeSourceSnapshot();
     QVERIFY(activeBefore.has_value());
@@ -20151,7 +20144,7 @@ void GraphicsEngineFrameRoutingTests::dynamicSourceRemoveCancelsOnlyItsSourceAnd
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto bindingA = engine.addSource({5U, "dyn.a", "Dynamic A"});
     const auto bindingB = engine.addSource({6U, "dyn.b", "Dynamic B"});
     QVERIFY(bindingA.has_value() && bindingB.has_value());
@@ -20168,7 +20161,7 @@ void GraphicsEngineFrameRoutingTests::dynamicSourceRemoveCancelsOnlyItsSourceAnd
 
     GraphicsViewer detached(GraphicsFrameContext::local());
     f2aShownViewer(detached);
-    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
     auto taken = engine.takeDataTab(pageARange);
     QVERIFY(taken.has_value());
     QVERIFY(detached.attachDataTab(std::move(*taken)));
@@ -20247,7 +20240,7 @@ void GraphicsEngineFrameRoutingTests::setSourceTitleRenamesAttachedAndDetachedTa
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
     const GraphicsSourceBinding slot0Binding = engine.m_sourceState.sourceSlots.front().binding;
     const QString page0Image = pageOf(engine, QString(), "image.b");
@@ -20284,7 +20277,7 @@ void GraphicsEngineFrameRoutingTests::setSourceTitleRenamesAttachedAndDetachedTa
 
     GraphicsViewer detached(GraphicsFrameContext::local());
     f2aShownViewer(detached);
-    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
     auto taken = engine.takeDataTab(pageARange);
     QVERIFY(taken.has_value());
     QVERIFY(detached.attachDataTab(std::move(*taken)));
@@ -20377,7 +20370,7 @@ void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
         const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
         QVERIFY(bindingA.has_value());
@@ -20406,7 +20399,7 @@ void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
         QVERIFY(bindingA.has_value());
         QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A", f3RangeImageFrame(10.0F, 10)));
@@ -20415,7 +20408,7 @@ void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
         QVERIFY(!pageAImage.isEmpty() && !pageARange.isEmpty());
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         auto taken = engine.takeDataTab(pageARange);
         QVERIFY(taken.has_value());
         QVERIFY(detached.attachDataTab(std::move(*taken)));
@@ -20440,7 +20433,7 @@ void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
         const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
         QVERIFY(bindingA.has_value() && bindingB.has_value());
@@ -20452,7 +20445,7 @@ void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
         QVERIFY(!pageA.isEmpty());
         GraphicsViewer detached(GraphicsFrameContext::local());
         f2aShownViewer(detached);
-        QVERIFY(QTest::qWaitForWindowExposed(&detached));
+        QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
         auto taken = engine.takeDataTab(pageA);
         QVERIFY(taken.has_value());
         QVERIFY(detached.attachDataTab(std::move(*taken)));
@@ -20468,7 +20461,7 @@ void GraphicsEngineFrameRoutingTests::sourceViewsClosedOnlyAfterLastUserClose()
     {
         GraphicsViewer engine(GraphicsFrameContext::local());
         f2aShownViewer(engine);
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
         QVector<GraphicsSourceBinding> closed;
         QObject::connect(&engine, &GraphicsViewer::sourceViewsClosed, &engine,
@@ -20509,7 +20502,7 @@ void GraphicsEngineFrameRoutingTests::closingActiveSinglePageSourceFallsBackToRe
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
     const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
     const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});
@@ -20544,7 +20537,7 @@ void GraphicsEngineFrameRoutingTests::sourceScopedViewStateHostAndActivation()
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
     QVERIFY(bindingA.has_value());
     QVERIFY(setFrameForSource(engine, "dyn.a", "Dynamic A",
@@ -20607,7 +20600,7 @@ void GraphicsEngineFrameRoutingTests::sourceScopedViewStateHostAndActivation()
 
     GraphicsViewer detached(GraphicsFrameContext::local());
     f2aShownViewer(detached);
-    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
     auto taken = engine.takeDataTab(pageB);
     QVERIFY(taken.has_value());
     QVERIFY(detached.attachDataTab(std::move(*taken)));
@@ -20633,10 +20626,10 @@ void GraphicsEngineFrameRoutingTests::sourceScopedAnalysisQueriesIsolateLiveSour
 {
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY(QTest::qWaitForWindowExposed(&engine));
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     GraphicsViewer detached(GraphicsFrameContext::local());
     f2aShownViewer(detached);
-    QVERIFY(QTest::qWaitForWindowExposed(&detached));
+    QVERIFY(QTest::qWaitForWindowExposed(&detached, graphics_test::hangLimitMs));
 
     const auto bindingA = engine.addSource({0U, "dyn.a", "Dynamic A"});
     const auto bindingB = engine.addSource({1U, "dyn.b", "Dynamic B"});

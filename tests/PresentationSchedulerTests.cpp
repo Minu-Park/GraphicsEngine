@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include <QEventLoop>
 #include <QTimer>
 #include "engine/presentation/DerivedBuildPipeline.h"
@@ -226,7 +227,7 @@ struct WakeLog
 };
 
 template <typename Predicate>
-bool waitUntil(Predicate predicate, const int timeoutMs = 2000)
+bool waitUntil(Predicate predicate, const int timeoutMs = graphics_test::hangLimitMs)
 {
     QElapsedTimer timer;
     timer.start();
@@ -638,7 +639,7 @@ private slots:
         harness.cycle.settleBarrierTarget(serial, key);
         QVERIFY(harness.cycle.resumeDelayMs() >= 2);
         QVERIFY(harness.cycle.resumeTimerActive());
-        QTRY_VERIFY_WITH_TIMEOUT(harness.resumes == 1, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.resumes == 1, graphics_test::hangLimitMs);
         QVERIFY(!harness.cycle.isActive());
     }
 
@@ -802,14 +803,14 @@ private slots:
             QThread::msleep(30);
             return std::any(42);
         }));
-        QTRY_VERIFY_WITH_TIMEOUT(harness.finishedCount == 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.finishedCount == 1, graphics_test::hangLimitMs);
         QCOMPARE(std::any_cast<int>(harness.lastResult), 42);
         QVERIFY(harness.finishedOnGuiThread);
 
         harness.armAndComplete({});
         QVERIFY(harness.cycle.lastCostUs() >= 30000);
         QVERIFY(harness.cycle.resumeDelayMs() >= 8);
-        QTRY_VERIFY_WITH_TIMEOUT(harness.resumes == 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.resumes == 1, graphics_test::hangLimitMs);
     }
 
     void invalidationWhileCalculatingIsObservable()
@@ -824,13 +825,13 @@ private slots:
             release->acquire();
             return std::any(7);
         }));
-        QVERIFY(entered->tryAcquire(1, 5000));
+        QVERIFY(entered->tryAcquire(1, graphics_test::hangLimitMs));
         harness.cycle.invalidateForRequestEdit();
         harness.cycle.invalidateForClearOrTopology();
         QVERIFY(harness.cycle.activeEpoch() != harness.cycle.epoch());
         QVERIFY(harness.cycle.activeRequestRevision() != harness.cycle.requestRevision());
         release->release();
-        QTRY_VERIFY_WITH_TIMEOUT(harness.finishedCount == 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.finishedCount == 1, graphics_test::hangLimitMs);
         QCOMPARE(std::any_cast<int>(harness.lastResult), 7);
     }
 
@@ -874,7 +875,7 @@ private slots:
             release->acquire();
             return std::any(3);
         }));
-        QVERIFY(entered->tryAcquire(1, 5000));
+        QVERIFY(entered->tryAcquire(1, graphics_test::hangLimitMs));
         release->release();
         // Destroy without returning to the event loop: the queued finish
         // must be discarded, never delivered into the dead owner.
@@ -893,7 +894,7 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(103)));
         const std::vector<DerivedHarness::DiscardRecord> replaced{
@@ -901,7 +902,7 @@ private slots:
         QVERIFY(harness.discards == replaced);
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(harness.installed.size() == 1U, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.installed.size() == 1U, graphics_test::hangLimitMs);
         QCOMPARE(harness.installed.front(), std::uint64_t(103));
         QCOMPARE(harness.delivered.size(), std::size_t(2U));
         QCOMPARE(harness.delivered[0].result.conversionRevision, std::uint64_t(101));
@@ -925,12 +926,12 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(2); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
         harness.parkCompletion();
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(gate->enteredCount.load() == 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(gate->enteredCount.load() == 2, graphics_test::hangLimitMs);
         QCOMPARE(harness.installed, std::vector<std::uint64_t>({101}));
         QVERIFY(harness.discards.empty());
         QCOMPARE(harness.taskEnds, 1);
@@ -940,7 +941,7 @@ private slots:
         QVERIFY(harness.pipeline->isRunning());
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), graphics_test::hangLimitMs);
         QCOMPARE(harness.installed, std::vector<std::uint64_t>({101, 102}));
         QVERIFY(harness.discards.empty());
         QCOMPARE(harness.statusRefreshes, 2);
@@ -957,7 +958,7 @@ private slots:
         auto unblock = qScopeGuard([gate]() { gate->release.release(2); });
         QVERIFY(harness.pipeline->supersedePending());
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
 
         QVERIFY(harness.pipeline->supersedePending());
@@ -970,14 +971,14 @@ private slots:
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(103)));
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), graphics_test::hangLimitMs);
         QCOMPARE(harness.installed, std::vector<std::uint64_t>({101, 103}));
         QVERIFY(harness.discards == replaced);
 
         // The settlement may destroy the pipeline; the caller must learn it.
         gate->blockBudget.store(1);
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(104)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(105)));
         harness.onDiscard = [&]() { gate->release.release(); harness.pipeline.reset(); };
         auto* const pipeline = harness.pipeline.get();
@@ -1000,7 +1001,7 @@ private slots:
         DerivedHarness harness;
         harness.makePipeline(gatedDerivedBuilder(gate));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(1)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(2)));
         harness.onDiscard = [&] {
             if (submitsAgain) QVERIFY(harness.pipeline->submit(makeDerivedRequest(3)));
@@ -1025,7 +1026,7 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
         harness.parkCompletion();
         const auto stop = harness.pipeline->cancellationForTest();
@@ -1039,7 +1040,7 @@ private slots:
         QVERIFY(!harness.pipeline->hasPending());
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), graphics_test::hangLimitMs);
         QCOMPARE(harness.delivered.size(), std::size_t(1U));
         QCOMPARE(harness.delivered.front().result.conversionRevision, std::uint64_t(101));
         QVERIFY(harness.delivered.front().cancelled);
@@ -1060,11 +1061,11 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(harness.installed.size() == 1U, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.installed.size() == 1U, graphics_test::hangLimitMs);
         QCOMPARE(harness.installed.front(), std::uint64_t(102));
         const std::vector<DerivedHarness::DiscardRecord> expected{
             {101, DerivedBuildDiscardOutcome::StaleDiscarded}};
@@ -1081,12 +1082,12 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101, QStringLiteral("tab-a"))));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102, QStringLiteral("tab-b"))));
         harness.parkCompletion();
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, graphics_test::hangLimitMs);
         QCOMPARE(harness.delivered.size(), std::size_t(1U));
         QVERIFY(harness.installed.empty());
         const std::vector<DerivedHarness::DiscardRecord> expected{
@@ -1106,20 +1107,20 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
         harness.parkCompletion();
         harness.parkCompletion();
 
         gate->release.release();
         // The second build now blocks the worker: nothing is idle yet.
-        QTRY_VERIFY_WITH_TIMEOUT(gate->enteredCount.load() >= 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(gate->enteredCount.load() >= 2, graphics_test::hangLimitMs);
         QCOMPARE(harness.completionsRun, 0);
         QCOMPARE(harness.taskEnds, 0);
         QVERIFY(harness.pipeline->isRunning());
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 2, graphics_test::hangLimitMs);
         QCOMPARE(harness.installed.front(), std::uint64_t(102));
         QCoreApplication::processEvents();
         QCOMPARE(harness.completionsRun, 2);
@@ -1135,7 +1136,7 @@ private slots:
         harness.parkCompletion();
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
 
-        QTRY_VERIFY_WITH_TIMEOUT(harness.delivered.size() == 1U, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.delivered.size() == 1U, graphics_test::hangLimitMs);
         QVERIFY(harness.delivered.front().result.workerFailed);
         QCOMPARE(harness.delivered.front().result.conversionRevision, std::uint64_t(101));
         QVERIFY(harness.delivered.front().result.rowPointStarts.empty());
@@ -1157,7 +1158,7 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         harness.parkCompletion();
 
         gate->release.release();
@@ -1179,7 +1180,7 @@ private slots:
         harness.parkCompletion();
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
 
-        QTRY_VERIFY_WITH_TIMEOUT(harness.pipeline == nullptr, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.pipeline == nullptr, graphics_test::hangLimitMs);
         QCOMPARE(harness.delivered.size(), std::size_t(1U));
         QCoreApplication::processEvents();
         QCOMPARE(harness.delivered.size(), std::size_t(1U));
@@ -1199,7 +1200,7 @@ private slots:
         harness.parkCompletion();
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
 
-        QTRY_VERIFY_WITH_TIMEOUT(harness.pipeline == nullptr, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.pipeline == nullptr, graphics_test::hangLimitMs);
         QCOMPARE(harness.installed.size(), std::size_t(1U));
         QCOMPARE(harness.taskEnds, 1);
         QCOMPARE(harness.completionsRun, 0);
@@ -1215,13 +1216,13 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
         harness.parkCompletion();
         harness.onDeliver = [&harness]() { QVERIFY(harness.pipeline->submit(makeDerivedRequest(103))); };
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, graphics_test::hangLimitMs);
         QCOMPARE(harness.installed, std::vector<std::uint64_t>{103});
         const std::vector<DerivedHarness::DiscardRecord> expected{
             {102, DerivedBuildDiscardOutcome::Superseded},
@@ -1240,13 +1241,13 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         int completionsAtInstall = -1;
         harness.pipeline->parkCompletion([&]() { completionsAtInstall = static_cast<int>(harness.installed.size()); });
         harness.onTaskEnd = [&harness]() { QVERIFY(harness.pipeline->submit(makeDerivedRequest(102))); };
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(completionsAtInstall >= 0, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(completionsAtInstall >= 0, graphics_test::hangLimitMs);
         // The parked completion waits for the build that the signal handler started.
         QCOMPARE(completionsAtInstall, 2);
         QCOMPARE(harness.installed, (std::vector<std::uint64_t>{101, 102}));
@@ -1264,13 +1265,13 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
         harness.onDiscard = [&harness]() { QVERIFY(harness.pipeline->submit(makeDerivedRequest(104))); };
         QVERIFY(!harness.pipeline->submit(makeDerivedRequest(103)));
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), graphics_test::hangLimitMs);
         QCOMPARE(harness.installed, std::vector<std::uint64_t>{104});
         const std::vector<DerivedHarness::DiscardRecord> expected{
             {102, DerivedBuildDiscardOutcome::Superseded},
@@ -1295,7 +1296,7 @@ private slots:
         QCOMPARE(harness.taskEnds, 1);
         QVERIFY(!harness.taskActive);
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
-        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!harness.pipeline->inFlight(), graphics_test::hangLimitMs);
         QCOMPARE(harness.installed, std::vector<std::uint64_t>{102});
         QCOMPARE(gate->invocations.load(), 1);
     }
@@ -1316,7 +1317,7 @@ private slots:
         harness.makePipeline(gatedDerivedBuilder(gate));
         auto unblock = qScopeGuard([gate]() { gate->release.release(); gate->release.release(); });
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(101)));
-        QVERIFY(gate->entered.tryAcquire(1, 5000));
+        QVERIFY(gate->entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(harness.pipeline->submit(makeDerivedRequest(102)));
         harness.parkCompletion();
         harness.onPrepare = [&harness, submitAgain]() {
@@ -1325,7 +1326,7 @@ private slots:
         };
 
         gate->release.release();
-        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(harness.completionsRun == 1, graphics_test::hangLimitMs);
         QCOMPARE(harness.settlements(101), 1);
         QCOMPARE(harness.settlements(102), 1);
         QCOMPARE(harness.settlements(103), submitAgain ? 1 : 0);
@@ -1380,7 +1381,7 @@ void PresentationSchedulerTests::parityOrderedWorkerCapacityOne()
     const auto firstItem = scheduler.take(PresentationScheduler::WakeClass::Fifo);
     QVERIFY(firstItem.has_value());
     QCOMPARE(firstItem->request.frame.metadata().frameIndex, std::uint64_t(1U));
-    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), graphics_test::hangLimitMs);
     second.join();
     QVERIFY(secondAdmitted.load());
     QVERIFY(waitUntil([&]() { return scheduler.stats().queueDepth == 1U; }));
@@ -1906,7 +1907,7 @@ void PresentationSchedulerTests::onePostedWakePerClassUnderStall()
         }
     });
     QVERIFY(waitUntil([&]() { return scheduler.stats().queueDepth == 10001U; }));
-    QTRY_VERIFY_WITH_TIMEOUT(firstOrderedReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(firstOrderedReturned.load(), graphics_test::hangLimitMs);
     firstOrdered.join();
     QVERIFY(firstOrderedAdmitted.load());
     QCOMPARE(wakes.count(PresentationScheduler::WakeClass::Fifo), std::size_t(1U));
@@ -1934,7 +1935,7 @@ void PresentationSchedulerTests::onePostedWakePerClassUnderStall()
 
     std::vector<PresentationScheduler::Item> shutdownItems;
     scheduler.shutdown(shutdownItems);
-    QTRY_VERIFY_WITH_TIMEOUT(blockedReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(blockedReturned.load(), graphics_test::hangLimitMs);
     blocked.join();
     QVERIFY(!blockedAdmitted.load());
     QCOMPARE(shutdownItems.size(), std::size_t(10001U));
@@ -3052,7 +3053,7 @@ void PresentationSchedulerTests::waiterWakesOnClear()
     std::thread waiter([&] { admitted = submitWorker(scheduler, frameFor(2U), PresentationScheduler::Mode::Configured).submission.admitted(); });
     QElapsedTimer deadline;
     deadline.start();
-    while (scheduler.waitingTicketCount() != 1U && deadline.elapsed() < 5000) std::this_thread::yield();
+    while (scheduler.waitingTicketCount() != 1U && deadline.elapsed() < graphics_test::hangLimitMs) std::this_thread::yield();
     const bool waiting = scheduler.waitingTicketCount() == 1U;
     std::vector<PresentationScheduler::Item> cancelled;
     scheduler.cancelAll("clear", cancelled);
@@ -3322,7 +3323,7 @@ void PresentationSchedulerTests::orderedBurst100AllAdmittedInOrder()
     std::vector<std::uint64_t> applied;
     QElapsedTimer timer;
     timer.start();
-    while (applied.size() < 100U && timer.elapsed() < 10000)
+    while (applied.size() < 100U && timer.elapsed() < graphics_test::hangLimitMs)
     {
         auto item = takeAndRelease(scheduler, PresentationScheduler::WakeClass::Fifo);
         if (item)

@@ -3,6 +3,7 @@
 #undef NDEBUG
 #endif
 
+#include "TestHangLimit.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
@@ -431,7 +432,7 @@ void adaptiveSamplerObservesInFlightFactory()
     });
     {
         std::unique_lock<std::mutex> lock(state.mutex);
-        assert(state.cv.wait_for(lock, std::chrono::seconds(5), [&] { return state.entered; }));
+        assert(state.cv.wait_for(lock, graphics_test::hangLimit, [&] { return state.entered; }));
     }
     assert(engine->stats().writableBytes == kMiB);
     SharedArenaAccess::sampleForTesting(*engine, smallBudget(2U * kMiB), BudgetClock::now());
@@ -989,7 +990,7 @@ void adaptiveNativeSamplerSmoke()
     if (!std::getenv("GRAPHICSENGINE_TEST_NATIVE_BUDGET")) return;
     GraphicsEngine engine(GraphicsEngine::Config::adaptive(4096U));
     auto producer = engine.registerProducer({"native sampler"}).value();
-    const auto deadline = BudgetClock::now() + std::chrono::seconds(5);
+    const auto deadline = BudgetClock::now() + graphics_test::hangLimit;
     auto ceiling = SharedArenaAccess::nativeBudgetForTesting(engine);
     while (!ceiling && BudgetClock::now() < deadline)
     {

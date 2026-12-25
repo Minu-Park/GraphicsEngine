@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include "GraphicsCaptureFixture.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/VtkPolyDataGeometry.h"

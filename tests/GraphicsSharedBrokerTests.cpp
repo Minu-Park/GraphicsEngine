@@ -1,3 +1,4 @@
+#include "TestHangLimit.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsOpenAddressedTable.h"
@@ -973,7 +974,7 @@ void GraphicsEngineSharedBrokerTests::evictionDuringGrantUnderBudgetPressureDoes
         return true;
     });
 
-    QCOMPARE(future.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    QCOMPARE(future.wait_for(graphics_test::hangLimit), std::future_status::ready);
     QVERIFY(future.get());
 }
 
@@ -3144,7 +3145,7 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetLifecycleBudgetAndClassIsola
     reader1 = {};
     QCOMPARE(returned->size(), returnedBefore);
     QCOMPARE(broker.backingState(slot1.grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
-    // Released buffer set metadata must be pruned once its last backing frees (Finding 8).
+    // Released buffer set metadata must be pruned once its last backing frees.
     QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
 
     // Dead-epoch cleanup must also prune buffer set entries immediately.

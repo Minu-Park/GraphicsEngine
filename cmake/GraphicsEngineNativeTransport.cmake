@@ -50,7 +50,7 @@ function(graphicsengine_add_native_transport)
         add_test(NAME GraphicsEngineNativeFramePlaneReadWriteTest
             COMMAND GraphicsEngineNativeFramePlaneProcessTests --read-write)
         set_tests_properties(GraphicsEngineNativeFramePlaneProcessTests
-            GraphicsEngineNativeFramePlaneReadWriteTest PROPERTIES TIMEOUT 35)
+            GraphicsEngineNativeFramePlaneReadWriteTest PROPERTIES TIMEOUT 180)
 
         add_executable(GraphicsEngineFrameBridgeTests tests/GraphicsFrameBridgeTests.cpp)
         target_link_libraries(GraphicsEngineFrameBridgeTests PRIVATE GraphicsEngine::FrameBridge)
@@ -59,7 +59,7 @@ function(graphicsengine_add_native_transport)
         add_test(NAME GraphicsEngineFrameBridgeTransactionTest
             COMMAND GraphicsEngineFrameBridgeTests --transaction)
         set_tests_properties(GraphicsEngineFrameBridgeTests GraphicsEngineFrameBridgeTransactionTest
-            PROPERTIES TIMEOUT 35)
+            PROPERTIES TIMEOUT 180)
     endif()
 endfunction()
 

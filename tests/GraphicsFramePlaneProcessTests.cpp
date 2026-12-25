@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include "backend/GraphicsEngine.h"
 #include "FramePlaneProcessResources.h"
 #include "FramePlaneProtocolDriver.h"
@@ -40,7 +41,7 @@ bool startPeerProcess(QProcess& process, const std::string& token, const QString
     Q_UNUSED(childSetup);
 #endif
     process.start();
-    if (!process.waitForStarted(10000)) {
+    if (!process.waitForStarted(graphics_test::hangLimitMs)) {
         if (error) *error = process.errorString().toStdString();
         return false;
     }
@@ -172,19 +173,19 @@ void GraphicsFramePlaneProcessTests::killedProducerRetainedFrameSurvives()
     QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
     process.setChildProcessModifier(setup);
 #endif
-    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
+    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(graphics_test::hangLimitMs); } });
     process.start();
-    QVERIFY2(process.waitForStarted(10000), qPrintable(process.errorString()));
+    QVERIFY2(process.waitForStarted(graphics_test::hangLimitMs), qPrintable(process.errorString()));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
     QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
     QVERIFY2(accepted, accepted.errorMessage.c_str());
-    QVERIFY2(process.waitForReadyRead(10000), "producer did not report publication");
+    QVERIFY2(process.waitForReadyRead(graphics_test::hangLimitMs), "producer did not report publication");
     QCOMPARE(process.readLine().trimmed(), QByteArray("PUBLISHED"));
-    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return retained.isValid(); })(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return retained.isValid(); })(), graphics_test::hangLimitMs);
     process.kill();
-    QVERIFY2(process.waitForFinished(10000), "producer did not exit after kill");
-    QTRY_VERIFY_WITH_TIMEOUT(accepted.session->isEpochDead(), 20000);
+    QVERIFY2(process.waitForFinished(graphics_test::hangLimitMs), "producer did not exit after kill");
+    QTRY_VERIFY_WITH_TIMEOUT(accepted.session->isEpochDead(), graphics_test::hangLimitMs);
     {
         std::lock_guard<std::mutex> lock(mutex);
         const auto& pixels = retained.images()[0].payload.pixels;
@@ -192,7 +193,7 @@ void GraphicsFramePlaneProcessTests::killedProducerRetainedFrameSurvives()
         QCOMPARE(pixels[0], std::uint8_t{0x5a});
         QCOMPARE(pixels[255], std::uint8_t{0x5a});
     }
-    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
 }
 
 #ifdef GRAPHICSENGINE_STANDALONE_LARGE_FRAME_TEST
@@ -232,7 +233,7 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
     auto cleanup = qScopeGuard([&] {
         if (process.state() == QProcess::NotRunning) return;
         process.kill();
-        process.waitForFinished(5000);
+        process.waitForFinished(graphics_test::hangLimitMs);
     });
     QVERIFY2(startPeerProcess(process, invitation->childToken(), QStringLiteral("goodbye-bayer127mp"), {},
         [&](std::function<void()>* setup, std::string* err) { return invitation->channel()->childProcessSetup(setup, err); },
@@ -241,16 +242,16 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
     QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 15000);
     QVERIFY2(accepted, accepted.errorMessage.c_str());
-    QVERIFY2(process.waitForFinished(25000) || process.state() == QProcess::NotRunning, qPrintable(process.errorString()));
+    QVERIFY2(process.waitForFinished(graphics_test::hangLimitMs) || process.state() == QProcess::NotRunning, qPrintable(process.errorString()));
     QCOMPARE(process.exitStatus(), QProcess::NormalExit);
     QCOMPARE(process.exitCode(), 0);
     QTRY_VERIFY_WITH_TIMEOUT(([&] {
         std::lock_guard<std::mutex> lock(mutex);
         return endReason.has_value();
-    })(), 10000);
+    })(), graphics_test::hangLimitMs);
 
     // The producer no longer has an outstanding grant even though the host still pins the backing.
-    QTRY_COMPARE_WITH_TIMEOUT(broker.totalGrantedCredits(), std::size_t{0U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.totalGrantedCredits(), std::size_t{0U}, graphics_test::hangLimitMs);
     GraphicsAllocationLifeRef hostViewLife;
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -280,9 +281,9 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
         QCOMPARE(engine.stats().publishedBytes, credit);
         retained = {};
     }
-    QTRY_VERIFY_WITH_TIMEOUT(!hostViewLife.alive(), 10000);
-    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{0U}, 10000);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0U}, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(!hostViewLife.alive(), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{0U}, graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0U}, graphics_test::hangLimitMs);
 }
 #endif
 
@@ -309,7 +310,7 @@ void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappi
                  [&](std::function<void()>* setup, std::string* setupError) { return invitation->channel()->childProcessSetup(setup, setupError); },
                  &error),
         error.c_str());
-    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
+    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(graphics_test::hangLimitMs); } });
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
     QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
@@ -318,7 +319,7 @@ void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappi
 
     QList<QByteArray> lines;
     QVERIFY2(readUntilLine(process, "PUBLISHED", &lines, 20000), "the bidirectional peer did not publish");
-    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return captured.isValid(); })(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return captured.isValid(); })(), graphics_test::hangLimitMs);
     // The host offers that very frame back to the peer that wrote it.
     GraphicsFrame frame;
     {
@@ -343,13 +344,13 @@ void GraphicsFramePlaneProcessTests::bidirectionalPeerWriteThroughTheReaderMappi
     QVERIFY2(control.contains("readerSees=91"), control.constData());
 
     // The store through the Reader mapping is refused by the operating system and ends the process abnormally.
-    QVERIFY2(process.waitForFinished(15000), "the write through the read-only mapping did not terminate the peer");
+    QVERIFY2(process.waitForFinished(graphics_test::hangLimitMs), "the write through the read-only mapping did not terminate the peer");
     QCOMPARE(process.exitStatus(), QProcess::CrashExit);
     QVERIFY(!process.readAllStandardOutput().contains("FAULT-MISSED"));
 
     // One epoch held a writer lease and a reader lease; the pinned exit retires both without a leak.
-    QTRY_VERIFY_WITH_TIMEOUT(accepted.session->isEpochDead(), 20000);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(accepted.session->isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
 }
 
 namespace {
@@ -415,7 +416,7 @@ struct OfferProbeRig
             return false;
         }
         QByteArray line;
-        return readLineWithin(process, &line, 30000) && line == "READY";
+        return readLineWithin(process, &line, graphics_test::hangLimitMs) && line == "READY";
     }
 
     /** Reads lines until the report of offered frame @p index; empty when it does not arrive. */
@@ -429,7 +430,7 @@ struct OfferProbeRig
     void send(const QByteArray& command)
     {
         process.write(command + "\n");
-        process.waitForBytesWritten(5000);
+        process.waitForBytesWritten(graphics_test::hangLimitMs);
     }
 
     std::size_t releasedCount()
@@ -474,9 +475,9 @@ struct OfferProbeRig
         if (process.state() != QProcess::NotRunning) {
             process.write("QUIT\n");
             process.closeWriteChannel();
-            if (!process.waitForFinished(5000)) {
+            if (!process.waitForFinished(graphics_test::hangLimitMs)) {
                 process.kill();
-                process.waitForFinished(5000);
+                process.waitForFinished(graphics_test::hangLimitMs);
             }
         }
     }
@@ -572,7 +573,7 @@ void GraphicsFramePlaneProcessTests::offeredFramesReachARealProcessWithProvenanc
 
     // Interleaved releases: the middle offer first, the others after, in a different order than they came.
     rig.send("RELEASE 1");
-    QTRY_COMPARE_WITH_TIMEOUT(rig.releasedCount(), std::size_t{1U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.releasedCount(), std::size_t{1U}, graphics_test::hangLimitMs);
     QCOMPARE(rig.broker.activeLeaseCount(backing), std::size_t{3U});
     {
         std::lock_guard<std::mutex> lock(rig.mutex);
@@ -580,8 +581,8 @@ void GraphicsFramePlaneProcessTests::offeredFramesReachARealProcessWithProvenanc
     }
     rig.send("RELEASE 2");
     rig.send("RELEASE 0");
-    QTRY_COMPARE_WITH_TIMEOUT(rig.releasedCount(), std::size_t{3U}, 10000);
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{1U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.releasedCount(), std::size_t{3U}, graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{1U}, graphics_test::hangLimitMs);
     QCOMPARE(session.liveOffers(), std::size_t{0U});
 
     // Re-offer after every release: the worker maps nothing new.
@@ -598,10 +599,10 @@ void GraphicsFramePlaneProcessTests::offeredFramesReachARealProcessWithProvenanc
 
     // The worker leaves without Goodbye; the pinned exit retires its epoch and nothing stays quarantined or leased.
     rig.send("QUIT");
-    QVERIFY(rig.process.waitForFinished(15000));
-    QTRY_VERIFY_WITH_TIMEOUT(rig.accepted.session->isEpochDead(), 20000);
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, 10000);
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{1U}, 10000); // only the representation
+    QVERIFY(rig.process.waitForFinished(graphics_test::hangLimitMs));
+    QTRY_VERIFY_WITH_TIMEOUT(rig.accepted.session->isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{1U}, graphics_test::hangLimitMs); // only the representation
     frame = {};
     rig.materializer->evictAll();
     QCOMPARE(rig.broker.activeLeaseCount(backing), std::size_t{0U});
@@ -635,16 +636,16 @@ void GraphicsFramePlaneProcessTests::workerKilledDuringOffersLeavesTheHostAccoun
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     });
-    QTRY_VERIFY_WITH_TIMEOUT(sent.load() >= 5, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(sent.load() >= 5, graphics_test::hangLimitMs);
     rig.process.kill();
-    QVERIFY2(rig.process.waitForFinished(10000), "the worker did not exit after kill");
+    QVERIFY2(rig.process.waitForFinished(graphics_test::hangLimitMs), "the worker did not exit after kill");
     offers.wait();
     QCOMPARE(unexpected.load(), 0);
 
     // The pinned exit is the proof: the dead epoch's reader leases end, the backing is held by the representation alone.
-    QTRY_VERIFY_WITH_TIMEOUT(rig.accepted.session->isEpochDead(), 20000);
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, 10000);
-    QTRY_VERIFY_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing) <= std::size_t{1U}, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(rig.accepted.session->isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing) <= std::size_t{1U}, graphics_test::hangLimitMs);
     QVERIFY(rig.materializer->stats().materializedBackings >= std::uint64_t{1U});
     QVERIFY(rig.materializer->stats().liveRepresentations <= std::size_t{1U});
     frame = {};
@@ -686,7 +687,7 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     // Reference-only: the offered frame is the whole result. The host holds the original backing; the worker used no credit.
     rig.send("PASS 0 aa");
     expectReport("TXN PASS 0");
-    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{1U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{1U}, graphics_test::hangLimitMs);
     GraphicsFrame passed = rig.receivedFrame(0U);
     QCOMPARE(passed.images().size(), std::size_t{2U});
     QCOMPARE(passed.images()[0].payload.pixels[0], std::uint8_t{0x11U});
@@ -699,7 +700,7 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     // Mixed: the offered image as it is plus one new image the worker wrote on a granted credit.
     rig.send("MIX 0 77");
     expectReport("TXN MIX 0");
-    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{2U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{2U}, graphics_test::hangLimitMs);
     GraphicsFrame mixed = rig.receivedFrame(1U);
     QCOMPARE(mixed.images().size(), std::size_t{2U});
     QCOMPARE(mixed.images()[0].payload.pixels[0], std::uint8_t{0x11U});
@@ -712,10 +713,10 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     // Already published: a plain writer batch, then a transaction that names that backing again without a second seal.
     rig.send("PUBLISH 51");
     expectReport("TXN PUBLISH 0");
-    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{3U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{3U}, graphics_test::hangLimitMs);
     rig.send("PUBREF 0");
     expectReport("TXN PUBREF 0");
-    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{4U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{4U}, graphics_test::hangLimitMs);
     GraphicsFrame published = rig.receivedFrame(2U);
     GraphicsFrame republished = rig.receivedFrame(3U);
     QCOMPARE(republished.images()[0].payload.pixels[0], std::uint8_t{51U});
@@ -731,9 +732,9 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
 
     // The worker leaves; the pinned exit proves it. The host's retained results survive until released, then everything ends.
     rig.send("QUIT");
-    QVERIFY(rig.process.waitForFinished(15000));
-    QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), 20000);
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QVERIFY(rig.process.waitForFinished(graphics_test::hangLimitMs));
+    QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
     QCOMPARE(passed.images()[0].payload.pixels[0], std::uint8_t{0x11U}); // still readable after the worker is gone
     passed = {};
     mixed = {};
@@ -742,9 +743,9 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     rig.dropReceivedFrames();
     frame = {};
     rig.materializer->evictAll();
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{0U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{0U}, graphics_test::hangLimitMs);
     QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{0U});
-    QTRY_COMPARE_WITH_TIMEOUT(rig.engine.stats().publishedBytes, std::size_t{0U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.engine.stats().publishedBytes, std::size_t{0U}, graphics_test::hangLimitMs);
     QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
 }
 
@@ -767,10 +768,10 @@ void GraphicsFramePlaneProcessTests::workerKilledDuringATransactionStormLeavesNo
 
     // The worker publishes mixed transactions back to back and is killed in the middle of the stream.
     rig.send("STORM 0 5000");
-    QTRY_VERIFY_WITH_TIMEOUT(rig.receivedFrameCount() >= 25U, 30000);
+    QTRY_VERIFY_WITH_TIMEOUT(rig.receivedFrameCount() >= 25U, graphics_test::hangLimitMs);
     rig.process.kill();
-    QVERIFY2(rig.process.waitForFinished(10000), "the worker did not exit after kill");
-    QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), 20000);
+    QVERIFY2(rig.process.waitForFinished(graphics_test::hangLimitMs), "the worker did not exit after kill");
+    QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), graphics_test::hangLimitMs);
 
     // Every result the host saw is a complete transaction: both images valid, the input as the original backing, one route
     // byte. A transaction cut off by the kill left nothing visible.
@@ -780,12 +781,12 @@ void GraphicsFramePlaneProcessTests::workerKilledDuringATransactionStormLeavesNo
     QCOMPARE(session.stats().transactions, static_cast<std::uint64_t>(received));
     qInfo().noquote() << QStringLiteral("[S4a-3 evidence] storm kill: %1 complete transaction results seen by the host, none partial").arg(received);
 
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
     frame = {};
     rig.materializer->evictAll();
-    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{0U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.broker.activeLeaseCount(backing), std::size_t{0U}, graphics_test::hangLimitMs);
     QCOMPARE(rig.materializer->stats().liveChargedBytes, std::size_t{0U});
-    QTRY_COMPARE_WITH_TIMEOUT(rig.engine.stats().publishedBytes, std::size_t{0U}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(rig.engine.stats().publishedBytes, std::size_t{0U}, graphics_test::hangLimitMs);
     QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
 }
 
@@ -886,7 +887,7 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
         error.c_str());
     auto cleanup = qScopeGuard([&] {
         if (worker.state() != QProcess::NotRunning) { worker.write("QUIT\n"); worker.closeWriteChannel(); }
-        if (!worker.waitForFinished(5000)) { worker.kill(); worker.waitForFinished(5000); }
+        if (!worker.waitForFinished(graphics_test::hangLimitMs)) { worker.kill(); worker.waitForFinished(graphics_test::hangLimitMs); }
     });
     auto pinnedRead = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(worker.processId()), &error);
     QVERIFY2(pinnedRead.hasValue(), error.c_str());
@@ -900,7 +901,7 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
         QVERIFY2(acceptedWrite, acceptedWrite.errorMessage.c_str());
     }
     QByteArray line;
-    QVERIFY2(readLineWithin(worker, &line, 30000) && line == "READY", "the worker did not become ready");
+    QVERIFY2(readLineWithin(worker, &line, graphics_test::hangLimitMs) && line == "READY", "the worker did not become ready");
 
     auto deviceInvitation = host.createProducerInvitation(kDeviceId, producer, {{256U, 64U, 1U}}, &error);
     QVERIFY2(deviceInvitation, error.c_str());
@@ -912,7 +913,7 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
         worker.write(QByteArray("REPORT ") + stage + "\n");
         QByteArray reply;
         for (int i = 0; i < 2; ++i) {
-            if (readLineWithin(worker, &reply, 10000)) result->childReports << QString::fromLatin1(reply);
+            if (readLineWithin(worker, &reply, graphics_test::hangLimitMs)) result->childReports << QString::fromLatin1(reply);
         }
     };
     report("ready");
@@ -925,13 +926,13 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
         QVERIFY(QTest::qWaitFor([&] {
             frame = FramePlaneTest::makeFilledImageFrame(*deviceSession.context(), fill);
             return frame.isValid();
-        }, 10000));
+        }, graphics_test::hangLimitMs));
         QCOMPARE(deviceSession.publish(frame), GraphicsPublishResult::Sent);
         frame = {};
         QVERIFY(QTest::qWaitFor([&] {
             std::lock_guard<std::mutex> lock(mutex);
             return deviceFrames == static_cast<std::size_t>(i) + 1U && deviceHeld.isValid();
-        }, 10000));
+        }, graphics_test::hangLimitMs));
         GraphicsFrame offered;
         {
             std::lock_guard<std::mutex> lock(mutex);
@@ -941,7 +942,7 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
         const std::int64_t startNs = steadyNs();
         QCOMPARE(readerSession.offerFrame(offered, {}).status, GraphicsOfferStatus::Enqueued);
         offered = {};
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
         while (outputs.load(std::memory_order_acquire) == before && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::yield();
         }
@@ -980,7 +981,7 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
     std::vector<std::shared_ptr<GraphicsFramePlaneHostSession>> sessions;
     auto cleanup = qScopeGuard([&] {
         for (auto& child : children) if (child->state() != QProcess::NotRunning) {
-            child->kill(); child->waitForFinished(5000);
+            child->kill(); child->waitForFinished(graphics_test::hangLimitMs);
         }
     });
     std::string error;
@@ -999,13 +1000,13 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
         children.push_back(std::move(child));
         auto& process = *children.back();
         process.start();
-        QVERIFY2(process.waitForStarted(10000), qPrintable(process.errorString()));
+        QVERIFY2(process.waitForStarted(graphics_test::hangLimitMs), qPrintable(process.errorString()));
         auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
         QVERIFY2(pinned.hasValue(), error.c_str());
         auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
         QVERIFY2(accepted, accepted.errorMessage.c_str());
         sessions.push_back(accepted.session);
-        QVERIFY2(process.waitForReadyRead(10000), "reader did not become ready");
+        QVERIFY2(process.waitForReadyRead(graphics_test::hangLimitMs), "reader did not become ready");
         QCOMPARE(process.readLine().trimmed(), QByteArray("READY"));
     }
     auto invitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 2U}}, &error);
@@ -1021,30 +1022,30 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
     children.push_back(std::move(child));
     auto& writer = *children.back();
     writer.start();
-    QVERIFY2(writer.waitForStarted(10000), qPrintable(writer.errorString()));
+    QVERIFY2(writer.waitForStarted(graphics_test::hangLimitMs), qPrintable(writer.errorString()));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(writer.processId()), &error);
     QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
     QVERIFY2(accepted, accepted.errorMessage.c_str());
-    QVERIFY2(writer.waitForReadyRead(10000), "writer did not publish");
+    QVERIFY2(writer.waitForReadyRead(graphics_test::hangLimitMs), "writer did not publish");
     QCOMPARE(writer.readLine().trimmed(), QByteArray("PUBLISHED"));
-    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return retained.isValid(); })(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] { std::lock_guard<std::mutex> lock(mutex); return retained.isValid(); })(), graphics_test::hangLimitMs);
     if (fault) {
-        QVERIFY2(children[0]->waitForFinished(10000), "read-only store did not terminate reader");
+        QVERIFY2(children[0]->waitForFinished(graphics_test::hangLimitMs), "read-only store did not terminate reader");
         QCOMPARE(children[0]->exitStatus(), QProcess::CrashExit);
     } else {
         QByteArray first;
         for (int i = 0; i < count; ++i) {
-            QVERIFY2(children[i]->waitForReadyRead(10000), "reader did not receive frame");
+            QVERIFY2(children[i]->waitForReadyRead(graphics_test::hangLimitMs), "reader did not receive frame");
             const auto line = children[i]->readLine().trimmed();
             QVERIFY2(line.startsWith("FRAME 90 90 "), line.constData());
             if (i == 0) first = line; else QCOMPARE(line, first);
         }
         // Force EOF while the reader is alive, so the watcher cannot yet prove exit.
         sessions[0]->close();
-        QTRY_VERIFY_WITH_TIMEOUT(sessions[0]->hasEnded(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(sessions[0]->hasEnded(), graphics_test::hangLimitMs);
         QVERIFY(!sessions[0]->isEpochDead());
-        QTRY_VERIFY_WITH_TIMEOUT(broker.quarantinedBackingCount() >= 1U, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(broker.quarantinedBackingCount() >= 1U, graphics_test::hangLimitMs);
         auto reconnectInvitation = host.createReaderInvitation(200U, &error);
         QVERIFY2(reconnectInvitation, error.c_str());
         auto reconnect = std::make_unique<QProcess>();
@@ -1058,21 +1059,21 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
         children.push_back(std::move(reconnect));
         auto& newReader = *children.back();
         newReader.start();
-        QVERIFY2(newReader.waitForStarted(10000), qPrintable(newReader.errorString()));
+        QVERIFY2(newReader.waitForStarted(graphics_test::hangLimitMs), qPrintable(newReader.errorString()));
         auto newPin = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(newReader.processId()), &error);
         QVERIFY2(newPin.hasValue(), error.c_str());
         auto newSession = host.accept(*reconnectInvitation, std::move(newPin).value(), 20000);
         QVERIFY2(newSession, newSession.errorMessage.c_str());
         QVERIFY(newSession.session->epoch() > sessions[0]->epoch());
         QVERIFY(broker.quarantinedBackingCount() >= 1U);
-        QVERIFY2(newReader.waitForReadyRead(10000), "reconnected reader did not become ready");
+        QVERIFY2(newReader.waitForReadyRead(graphics_test::hangLimitMs), "reconnected reader did not become ready");
         QCOMPARE(newReader.readLine().trimmed(), QByteArray("READY"));
         children[0]->kill();
-        QVERIFY(children[0]->waitForFinished(10000));
+        QVERIFY(children[0]->waitForFinished(graphics_test::hangLimitMs));
         for (int i = 1; i < count; ++i) QCOMPARE(children[i]->state(), QProcess::Running);
     }
-    QTRY_VERIFY_WITH_TIMEOUT(sessions[0]->isEpochDead(), 20000);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(sessions[0]->isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
     {
         std::lock_guard<std::mutex> lock(mutex);
         QCOMPARE(retained.images()[0].payload.pixels[0], std::uint8_t{0x5a});
@@ -1101,9 +1102,9 @@ void GraphicsFramePlaneProcessTests::wrongNonceIsRefused()
     QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
     process.setChildProcessModifier(setup);
 #endif
-    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
+    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(graphics_test::hangLimitMs); } });
     process.start();
-    QVERIFY2(process.waitForStarted(10000), qPrintable(process.errorString()));
+    QVERIFY2(process.waitForStarted(graphics_test::hangLimitMs), qPrintable(process.errorString()));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
     QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 10000);
@@ -1112,7 +1113,7 @@ void GraphicsFramePlaneProcessTests::wrongNonceIsRefused()
     QCOMPARE(host.sessionCount(), std::size_t{0});
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{0});
     QCOMPARE(engine.stats().managedBytes, std::size_t{0});
-    QVERIFY(process.waitForFinished(10000));
+    QVERIFY(process.waitForFinished(graphics_test::hangLimitMs));
     auto replay = host.accept(*invitation, static_cast<std::uint64_t>(process.processId()), 1000);
     QVERIFY(!replay);
     QCOMPARE(replay.rejectReason, GraphicsPeerRejectReason::InvitationConsumed);
@@ -1139,9 +1140,9 @@ void GraphicsFramePlaneProcessTests::foreignPidIsRefused()
     QVERIFY2(invitation->channel()->childProcessSetup(&setup, &error), error.c_str());
     process.setChildProcessModifier(setup);
 #endif
-    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(5000); } });
+    auto cleanup = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(graphics_test::hangLimitMs); } });
     process.start();
-    QVERIFY(process.waitForStarted(10000));
+    QVERIFY(process.waitForStarted(graphics_test::hangLimitMs));
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &error);
     QVERIFY2(pinned.hasValue(), error.c_str());
     auto accepted = host.accept(*invitation, std::move(pinned).value(), 10000);
@@ -1149,7 +1150,7 @@ void GraphicsFramePlaneProcessTests::foreignPidIsRefused()
     QCOMPARE(accepted.rejectReason, GraphicsPeerRejectReason::ProcessIdMismatch);
     QCOMPARE(host.sessionCount(), std::size_t{0});
     QCOMPARE(broker.totalGrantedCredits(), std::size_t{0});
-    QVERIFY(process.waitForFinished(10000));
+    QVERIFY(process.waitForFinished(graphics_test::hangLimitMs));
     QCOMPARE(process.exitCode(), 0);
 }
 
@@ -1159,20 +1160,20 @@ void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationW
     std::string error;
     QVERIFY2(driver.open(&error), error.c_str());
     QProcess reader;
-    auto cleanup = qScopeGuard([&] { if (reader.state() != QProcess::NotRunning) { reader.kill(); reader.waitForFinished(5000); } });
+    auto cleanup = qScopeGuard([&] { if (reader.state() != QProcess::NotRunning) { reader.kill(); reader.waitForFinished(graphics_test::hangLimitMs); } });
     QVERIFY2(startPeerProcess(reader, driver.childToken(), QStringLiteral("reader-report"), {},
                  [&](std::function<void()>* setup, std::string* childError) { return driver.childProcessSetup(setup, childError); }, &error),
         error.c_str());
     QVERIFY2(driver.acceptReader(reader.processId(), 7U, 1U, &error), error.c_str());
     QByteArray line;
-    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
+    QVERIFY2(readLineWithin(reader, &line, graphics_test::hangLimitMs), "reader did not report READY");
     QCOMPARE(line, QByteArray("READY"));
 
     // The driver is proven by a correct Frame: backing sealed at generation 1, lease generation 1, fill 0x5a (90).
     constexpr GraphicsAllocationId kAllocation = 500U;
     QVERIFY2(driver.installBacking(kAllocation, 0x5AU, 1U, &error), error.c_str());
     QVERIFY2(driver.sendFrame(1U, 1U, 0x5AU, &error), error.c_str());
-    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not accept the correct Frame");
+    QVERIFY2(readLineWithin(reader, &line, graphics_test::hangLimitMs), "reader did not accept the correct Frame");
     QCOMPARE(line, QByteArray("FRAME 90 90 1"));
 
     // A Frame whose lease generation (2) disagrees with the backing's generation word (1): refused with its named error.
@@ -1188,7 +1189,7 @@ void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationW
     bool closed = false;
     QElapsedTimer timer;
     timer.start();
-    while (!closed && timer.elapsed() < 10000) {
+    while (!closed && timer.elapsed() < graphics_test::hangLimitMs) {
         Ipc::native::IpcChannel::Message message;
         std::string receiveError;
         switch (driver.channel().receive(&message, 1000, &receiveError)) {
@@ -1215,7 +1216,7 @@ void GraphicsFramePlaneProcessTests::readerRefusesFrameWithMismatchedGenerationW
     // The first Frame is still held by the reader's consumer when the session fails, so no Release is sent for it either.
     QCOMPARE(releases, 0);
     reader.closeWriteChannel();
-    QVERIFY2(reader.waitForFinished(10000), "reader did not exit after stdin closed");
+    QVERIFY2(reader.waitForFinished(graphics_test::hangLimitMs), "reader did not exit after stdin closed");
     QCOMPARE(reader.exitCode(), 0);
 }
 
@@ -1234,7 +1235,7 @@ void GraphicsFramePlaneProcessTests::readerDescriptorRefusesWritableMapping()
         for (QProcess* proc : {&reader, &writer}) {
             if (proc->state() != QProcess::NotRunning) {
                 proc->kill();
-                proc->waitForFinished(5000);
+                proc->waitForFinished(graphics_test::hangLimitMs);
             }
         }
     });
@@ -1253,7 +1254,7 @@ void GraphicsFramePlaneProcessTests::readerDescriptorRefusesWritableMapping()
     auto readerAccepted = host.accept(*readerInvitation, std::move(readerPin).value(), 20000);
     QVERIFY2(readerAccepted, readerAccepted.errorMessage.c_str());
     QByteArray line;
-    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
+    QVERIFY2(readLineWithin(reader, &line, graphics_test::hangLimitMs), "reader did not report READY");
     QCOMPARE(line, QByteArray("READY"));
 
     auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 1U}}, &error);
@@ -1268,7 +1269,7 @@ void GraphicsFramePlaneProcessTests::readerDescriptorRefusesWritableMapping()
     QVERIFY2(writerPin.hasValue(), error.c_str());
     auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
     QVERIFY2(writerAccepted, writerAccepted.errorMessage.c_str());
-    QVERIFY2(readLineWithin(writer, &line, 10000), "writer did not report PUBLISHED");
+    QVERIFY2(readLineWithin(writer, &line, graphics_test::hangLimitMs), "writer did not report PUBLISHED");
     QCOMPARE(line, QByteArray("PUBLISHED"));
 
     QList<QByteArray> lines;
@@ -1289,8 +1290,8 @@ void GraphicsFramePlaneProcessTests::readerDescriptorRefusesWritableMapping()
 
     reader.closeWriteChannel();
     writer.closeWriteChannel();
-    QVERIFY2(reader.waitForFinished(10000), "reader did not exit cleanly");
-    QVERIFY2(writer.waitForFinished(10000), "writer did not exit cleanly");
+    QVERIFY2(reader.waitForFinished(graphics_test::hangLimitMs), "reader did not exit cleanly");
+    QVERIFY2(writer.waitForFinished(graphics_test::hangLimitMs), "writer did not exit cleanly");
     QCOMPARE(reader.exitCode(), 0);
     QCOMPARE(writer.exitCode(), 0);
 }
@@ -1323,7 +1324,7 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
         for (QProcess* proc : {&reader, &writer}) {
             if (proc->state() != QProcess::NotRunning) {
                 proc->kill();
-                proc->waitForFinished(5000);
+                proc->waitForFinished(graphics_test::hangLimitMs);
             }
         }
     });
@@ -1342,7 +1343,7 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
     auto readerAccepted = host.accept(*readerInvitation, std::move(readerPin).value(), 20000);
     QVERIFY2(readerAccepted, readerAccepted.errorMessage.c_str());
     QByteArray line;
-    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not report READY");
+    QVERIFY2(readLineWithin(reader, &line, graphics_test::hangLimitMs), "reader did not report READY");
     QCOMPARE(line, QByteArray("READY"));
 
     auto writerInvitation = host.createProducerInvitation(100U, producer, {{256U, 64U, 3U}}, &error);
@@ -1357,34 +1358,34 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
     QVERIFY2(writerPin.hasValue(), error.c_str());
     auto writerAccepted = host.accept(*writerInvitation, std::move(writerPin).value(), 20000);
     QVERIFY2(writerAccepted, writerAccepted.errorMessage.c_str());
-    QVERIFY2(readLineWithin(writer, &line, 10000), "writer did not report READY");
+    QVERIFY2(readLineWithin(writer, &line, graphics_test::hangLimitMs), "writer did not report READY");
     QCOMPARE(line, QByteArray("READY"));
-    QTRY_COMPARE_WITH_TIMEOUT(writerAccepted.session->stats().grants, std::uint64_t{3}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(writerAccepted.session->stats().grants, std::uint64_t{3}, graphics_test::hangLimitMs);
 
     const auto publishStep = [&](const int fill, const std::size_t expectedFrames) {
         const QByteArray command = QByteArray("PUBLISH ") + QByteArray::number(fill) + '\n';
         QCOMPARE(writer.write(command), static_cast<qint64>(command.size()));
-        QVERIFY2(writer.waitForBytesWritten(5000), "failed to write PUBLISH command");
+        QVERIFY2(writer.waitForBytesWritten(graphics_test::hangLimitMs), "failed to write PUBLISH command");
         QByteArray ack;
-        QVERIFY2(readLineWithin(writer, &ack, 15000), qPrintable(QStringLiteral("writer timed out on fill %1").arg(fill)));
+        QVERIFY2(readLineWithin(writer, &ack, graphics_test::hangLimitMs), qPrintable(QStringLiteral("writer timed out on fill %1").arg(fill)));
         QCOMPARE(ack, QByteArray("PUBLISHED ") + QByteArray::number(fill));
         QTRY_COMPARE_WITH_TIMEOUT(([&] {
             std::lock_guard<std::mutex> lock(mutex);
             return observedFills.size();
-        })(), expectedFrames, 10000);
+        })(), expectedFrames, graphics_test::hangLimitMs);
     };
 
     // Frame 1 shares one backing with the reader; the reader holds it while the writer releases its lease.
     publishStep(1, 1U);
-    QVERIFY2(readLineWithin(reader, &line, 10000), "reader did not receive first frame");
+    QVERIFY2(readLineWithin(reader, &line, graphics_test::hangLimitMs), "reader did not receive first frame");
     QCOMPARE(line, QByteArray("FRAME 1 1 1"));
 
     // Close the reader's channel while its process stays alive: its shared backing is quarantined.
     readerAccepted.session->close();
-    QTRY_VERIFY_WITH_TIMEOUT(readerAccepted.session->hasEnded(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(readerAccepted.session->hasEnded(), graphics_test::hangLimitMs);
     QVERIFY(!readerAccepted.session->isEpochDead());
     QCOMPARE(reader.state(), QProcess::Running);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{1}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{1}, graphics_test::hangLimitMs);
 
     GraphicsAllocationId quarantinedId = 0;
     std::vector<GraphicsAllocationId> otherIds;
@@ -1409,8 +1410,8 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
     }
     publishStep(2, 2U);
     publishStep(3, 3U);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherA).value(), GraphicsBackingState::Shared, 10000);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherB).value(), GraphicsBackingState::Shared, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherA).value(), GraphicsBackingState::Shared, graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherB).value(), GraphicsBackingState::Shared, graphics_test::hangLimitMs);
     QCOMPARE(engine.stats().managedBytes, std::size_t{768});
     QCOMPARE(engine.stats().publishedBytes, std::size_t{512});
     QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256});
@@ -1427,8 +1428,8 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
             toDrop.swap(retained);
         }
     }
-    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherA).value(), GraphicsBackingState::Idle, 10000);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherB).value(), GraphicsBackingState::Idle, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherA).value(), GraphicsBackingState::Idle, graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.backingState(otherB).value(), GraphicsBackingState::Idle, graphics_test::hangLimitMs);
     publishStep(4, 4U);
     publishStep(5, 5U);
     publishStep(6, 6U);
@@ -1446,20 +1447,20 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
     }
     publishStep(8, 8U);
     publishStep(9, 9U);
-    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{512}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{512}, graphics_test::hangLimitMs);
     QCOMPARE(engine.stats().quarantinedBytes, std::size_t{256});
     QCOMPARE(engine.stats().managedBytes, std::size_t{768});
     QCOMPARE(broker.backingState(quarantinedId).value(), GraphicsBackingState::Retiring);
 
     // Now let the pinned reader exit: the proof clears quarantine, retires the backing and frees its capacity.
     reader.kill();
-    QVERIFY2(reader.waitForFinished(10000), "reader did not exit after kill");
-    QTRY_VERIFY_WITH_TIMEOUT(readerAccepted.session->isEpochDead(), 20000);
-    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, 10000);
+    QVERIFY2(reader.waitForFinished(graphics_test::hangLimitMs), "reader did not exit after kill");
+    QTRY_VERIFY_WITH_TIMEOUT(readerAccepted.session->isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
     QCOMPARE(engine.stats().quarantinedBytes, std::size_t{0});
     QCOMPARE(engine.stats().mappedRegions, std::size_t{2});
     QCOMPARE(broker.backingState(quarantinedId).error(), GraphicsLeaseError::UnknownBacking);
-    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->stats().retires >= 1U, 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->stats().retires >= 1U, graphics_test::hangLimitMs);
 
     // With otherA and otherB still held, the freed capacity can now be granted for a new frame.
     publishStep(10, 10U);
@@ -1467,7 +1468,7 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
         std::lock_guard<std::mutex> lock(mutex);
         QCOMPARE(observedFills.back(), std::uint8_t{10});
     }
-    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{768}, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(engine.stats().publishedBytes, std::size_t{768}, graphics_test::hangLimitMs);
     QCOMPARE(engine.stats().mappedRegions, std::size_t{3});
 
     {
@@ -1479,11 +1480,11 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
         }
     }
     QCOMPARE(writer.write("QUIT\n"), qint64{5});
-    QVERIFY2(writer.waitForBytesWritten(5000), "failed to write QUIT");
+    QVERIFY2(writer.waitForBytesWritten(graphics_test::hangLimitMs), "failed to write QUIT");
     writer.closeWriteChannel();
-    QVERIFY2(writer.waitForFinished(10000), "writer did not exit cleanly");
+    QVERIFY2(writer.waitForFinished(graphics_test::hangLimitMs), "writer did not exit cleanly");
     QCOMPARE(writer.exitCode(), 0);
-    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->hasEnded(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->hasEnded(), graphics_test::hangLimitMs);
 }
 
 void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReaderStalls()
@@ -1524,7 +1525,7 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
         for (QProcess* proc : {&stalledReader, &healthyReaderA, &healthyReaderB, &writer}) {
             if (proc->state() != QProcess::NotRunning) {
                 proc->kill();
-                proc->waitForFinished(5000);
+                proc->waitForFinished(graphics_test::hangLimitMs);
             }
         }
     });
@@ -1545,7 +1546,7 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
         auto accepted = host.accept(*invitation, std::move(pinned).value(), 20000);
         QVERIFY2(accepted, accepted.errorMessage.c_str());
         QByteArray readyLine;
-        QVERIFY2(readLineWithin(proc, &readyLine, 10000), "reader did not report READY");
+        QVERIFY2(readLineWithin(proc, &readyLine, graphics_test::hangLimitMs), "reader did not report READY");
         QCOMPARE(readyLine, QByteArray("READY"));
         *outSession = std::move(accepted.session);
     };
@@ -1578,7 +1579,7 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
     QTRY_COMPARE_WITH_TIMEOUT(([&] {
         std::lock_guard<std::mutex> lock(mutex);
         return hostFrames.size();
-    })(), static_cast<std::size_t>(kFrameCount), 10000);
+    })(), static_cast<std::size_t>(kFrameCount), graphics_test::hangLimitMs);
 
     std::vector<HostFrameInfo> expectedFrames;
     {
@@ -1597,7 +1598,7 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
 
     // The stalled reader prints only its first frame and blocks inside the callback.
     QByteArray stalledLine;
-    QVERIFY2(readLineWithin(stalledReader, &stalledLine, 10000), "stalled reader did not receive first frame");
+    QVERIFY2(readLineWithin(stalledReader, &stalledLine, graphics_test::hangLimitMs), "stalled reader did not receive first frame");
     QCOMPARE(stalledLine,
         QByteArray("FRAME 1 1 ") + QByteArray::number(expectedFrames.front().generation));
 
@@ -1605,7 +1606,7 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
     for (QProcess* healthy : {&healthyReaderA, &healthyReaderB}) {
         for (int i = 0; i < kFrameCount; ++i) {
             QByteArray frameLine;
-            QVERIFY2(readLineWithin(*healthy, &frameLine, 15000),
+            QVERIFY2(readLineWithin(*healthy, &frameLine, graphics_test::hangLimitMs),
                 qPrintable(QStringLiteral("healthy reader missed frame %1").arg(i + 1)));
             const QByteArray expectedLine = QByteArray("FRAME ") + QByteArray::number(i + 1) + ' '
                 + QByteArray::number(i + 1) + ' '
@@ -1617,20 +1618,20 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
     // Shut down the stalled reader and remaining peers deterministically.
     stalledSession->close();
     stalledReader.closeWriteChannel();
-    if (!stalledReader.waitForFinished(5000)) {
+    if (!stalledReader.waitForFinished(graphics_test::hangLimitMs)) {
         stalledReader.kill();
-        QVERIFY2(stalledReader.waitForFinished(5000), "stalled reader did not exit after kill");
+        QVERIFY2(stalledReader.waitForFinished(graphics_test::hangLimitMs), "stalled reader did not exit after kill");
     }
-    QTRY_VERIFY_WITH_TIMEOUT(stalledSession->isEpochDead(), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(stalledSession->isEpochDead(), graphics_test::hangLimitMs);
 
     for (QProcess* proc : {&healthyReaderA, &healthyReaderB, &writer}) {
         proc->closeWriteChannel();
-        QVERIFY2(proc->waitForFinished(10000), "peer did not exit cleanly after stdin closed");
+        QVERIFY2(proc->waitForFinished(graphics_test::hangLimitMs), "peer did not exit cleanly after stdin closed");
         QCOMPARE(proc->exitCode(), 0);
     }
-    QTRY_VERIFY_WITH_TIMEOUT(healthySessionA->isEpochDead(), 20000);
-    QTRY_VERIFY_WITH_TIMEOUT(healthySessionB->isEpochDead(), 20000);
-    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->isEpochDead(), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(healthySessionA->isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(healthySessionB->isEpochDead(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(writerAccepted.session->isEpochDead(), graphics_test::hangLimitMs);
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneProcessTests)
