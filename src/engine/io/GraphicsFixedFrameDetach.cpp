@@ -1,6 +1,5 @@
 #include "engine/io/GraphicsFixedFrameDetach.h"
 
-#include "backend/GraphicsSharedAllocation.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 
@@ -15,8 +14,7 @@ namespace
 
 [[nodiscard]] bool isFixedBufferAllocation(const graphics_frame_detail::GraphicsAllocation* const alloc) noexcept
 {
-    const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(alloc);
-    return shared != nullptr && shared->isFixedBufferSet();
+    return alloc != nullptr && alloc->isFixedBufferSet();
 }
 
 struct FixedSpanProbe final

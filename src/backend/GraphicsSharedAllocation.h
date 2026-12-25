@@ -347,7 +347,7 @@ public:
 
     [[nodiscard]] bool isReadOnlyView() const noexcept { return m_readOnlyView; }
     /** True when this read-only view references a buffer owned by a fixed buffer set. */
-    [[nodiscard]] bool isFixedBufferSet() const noexcept { return m_provenance.fixedBufferSet; }
+    [[nodiscard]] bool isFixedBufferSet() const noexcept override { return m_provenance.fixedBufferSet; }
     /**
      * The writer lease a peer-side writable allocation, or a writable alias of one, was granted under. False for a
      * read-only view and for any block that carries no peer lease. Identity only: it confers no authority.
