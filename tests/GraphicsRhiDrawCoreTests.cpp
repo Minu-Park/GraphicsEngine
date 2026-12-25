@@ -775,6 +775,82 @@ private slots:
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
     }
 
+    void pointCloudPickUsesSubmittedColorField()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence) {
+            GraphicsFrameAssembler builder;
+            PointCloudData cloud;
+            cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+            cloud.xyz = own<float>(builder, {-20,-20,-5, 20,20,0, 3,-2,1, -15,0,0});
+            cloud.rgb = own<std::uint8_t>(builder, {1,2,3, 4,5,6, 12,34,220, 7,8,9});
+            cloud.scalarFields.push_back({"Intensity", own<float>(builder, {4+offset,5+offset,6+offset,7+offset}), {}});
+            if (confidence)
+                cloud.scalarFields.push_back({"Confidence", own<float>(builder, {.25f,.5f,.75f,1.f}), {}});
+            return ge::rhi::makeDrawPayload(cloud, revision);
+        };
+        ge::rhi::DrawCore core;
+        auto options = pointOptions(7);
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {6.,7.};
+        options.rainbowRanges.at(RainbowRangeKey::Confidence) = {.5,.75};
+        core.setPointCloudOptions(options);
+        QVERIFY(core.setCamera(makeCamera()));
+        auto first = payloadFor(42, 0.f, true);
+        QVERIFY(first);
+        core.setPayload(std::move(*first));
+        bool ok = false;
+        const auto click = QPointF(130,120);
+        const auto sample = [&] { return core.inspect(click,logicalSize); };
+        const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name) {
+            const auto pick = sample();
+            QVERIFY(pick);
+            const auto* vertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
+            QVERIFY(vertex);
+            QCOMPARE(vertex->revision, revision);
+            QCOMPARE(vertex->vertex, std::size_t{2});
+            QCOMPARE(vertex->position, (std::array<double,3>{3.,-2.,1.}));
+            QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{12,34,220}}));
+            QCOMPARE(vertex->scalar, expected);
+            QCOMPARE(vertex->scalarName,name);
+        };
+        auto image = fixture.render(core,logicalSize,true,ok);
+        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
+        check(42, 6.f, QStringLiteral("Intensity"));
+        // Recoloring the same geometry changes the point's quantitative field
+        // only when its new draw is actually submitted.
+        options.scalarSource = ScalarFieldSource::Confidence;
+        core.setPointCloudOptions(options);
+        check(42, 6.f, QStringLiteral("Intensity"));
+        image = fixture.render(core,logicalSize,false,ok);
+        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
+        check(42, 6.f, QStringLiteral("Intensity"));
+        core.didSubmit();
+        check(42, .75f, QStringLiteral("Confidence"));
+
+        // An encoded but not submitted new revision is also not the source of a pick.
+        options.scalarSource = ScalarFieldSource::Intensity;
+        core.setPointCloudOptions(options);
+        auto second = payloadFor(43, 10.f, false);
+        QVERIFY(second);
+        core.setPayload(std::move(*second));
+        static_cast<void>(fixture.render(core,logicalSize,false,ok));
+        QVERIFY(ok);
+        check(42, .75f, QStringLiteral("Confidence"));
+        core.didSubmit();
+        check(43, 16.f, QStringLiteral("Intensity"));
+        options.scalarSource = ScalarFieldSource::Confidence;
+        core.setPointCloudOptions(options);
+        check(43, 16.f, QStringLiteral("Intensity"));
+        image = fixture.render(core,logicalSize,true,ok);
+        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
+        check(43, std::nullopt, {});
+    }
+
     void calibratedRangeSurfacePickReturnsOriginalSample()
     {
         OffscreenTarget fixture;
