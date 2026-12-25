@@ -901,9 +901,8 @@ void GraphicsViewer::ensureSettingsDialog()
     m_settingsPanel->setParent(shell.contentParent ? shell.contentParent : shell.dialog);
     shell.contentLayout->addWidget(m_settingsPanel);
     m_settingsPanel->show();
-    m_settingsDialog->setModal(false);
-    m_settingsDialog->setWindowModality(Qt::NonModal);
     m_settingsDialog->resize(m_settingsDialog->sizeHint());
+    watchSettingsTitleSources();
 }
 
 void GraphicsViewer::closeSettingsDialog()
@@ -971,9 +970,50 @@ void GraphicsViewer::openSettingsDialog()
 void GraphicsViewer::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
-    if (event->type() == QEvent::WindowTitleChange)
+    if (event->type() == QEvent::ParentChange)
+    {
+        watchSettingsTitleSources();
+        syncSettingsDialogTitle();
+    }
+    else if (event->type() == QEvent::WindowTitleChange)
     {
         syncSettingsDialogTitle();
+    }
+}
+
+bool GraphicsViewer::eventFilter(QObject* watched, QEvent* event)
+{
+    // Qt reports these changes only to the ancestor itself. Each ancestor is watched, so
+    // one that moves to another host brings that host's title along.
+    if (event->type() == QEvent::ParentChange || event->type() == QEvent::WindowTitleChange)
+    {
+        if (event->type() == QEvent::ParentChange)
+        {
+            watchSettingsTitleSources();
+        }
+        syncSettingsDialogTitle();
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void GraphicsViewer::watchSettingsTitleSources()
+{
+    for (const QPointer<QWidget>& source : std::as_const(m_settingsTitleSources))
+    {
+        if (source != nullptr)
+        {
+            source->removeEventFilter(this);
+        }
+    }
+    m_settingsTitleSources.clear();
+    if (m_settingsDialog == nullptr)
+    {
+        return;
+    }
+    for (QWidget* source = parentWidget(); source != nullptr; source = source->parentWidget())
+    {
+        source->installEventFilter(this);
+        m_settingsTitleSources.append(source);
     }
 }
 

@@ -10,6 +10,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QPainter>
+#include <QPointer>
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -1414,16 +1415,72 @@ private slots:
         hostB.show();
         QVERIFY(QTest::qWaitForWindowExposed(&hostB));
         QVERIFY(dialog->isVisible());
-        viewer->openSettingsDialog();
         QCOMPARE(viewer->settingsDialog(), dialog);
+        // The open dialog follows the new host at once, without being opened again.
         QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host B")));
 
         hostB.takeCentralWidget();
         hostA.setCentralWidget(viewer);
         QVERIFY(dialog->isVisible());
-        viewer->openSettingsDialog();
         QCOMPARE(viewer->settingsDialog(), dialog);
         QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host A")));
+    }
+
+    void openDialogFollowsRenamedAndReplacedAncestors()
+    {
+        QWidget hostA;
+        hostA.setWindowTitle(QStringLiteral("Host A"));
+        QWidget hostB;
+        hostB.setWindowTitle(QStringLiteral("Host B"));
+        auto* pane = new QWidget(&hostA);
+        auto* viewer = new GraphicsViewer(GraphicsFrameContext::local(), pane);
+        viewer->openSettingsDialog();
+        QDialog* dialog = viewer->settingsDialog();
+        QVERIFY(dialog != nullptr);
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host A")));
+
+        hostA.setWindowTitle(QStringLiteral("Renamed A"));
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Renamed A")));
+
+        // The pane moves, not the viewer.
+        pane->setParent(&hostB);
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host B")));
+        hostA.setWindowTitle(QStringLiteral("No longer a host"));
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host B")));
+        hostB.setWindowTitle(QStringLiteral("Renamed B"));
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Renamed B")));
+    }
+
+    void hostShellBelongsToTheViewerAndSurvivesClosing()
+    {
+        auto previous = GraphicsEngineSettingsDialog::setShellFactory(
+            [](QWidget*, const QString&) {
+                // A host shell that ignores its parent and deletes itself on close.
+                auto* dialog = new QDialog;
+                dialog->setAttribute(Qt::WA_DeleteOnClose);
+                return GraphicsEngineSettingsDialog::Shell{dialog, nullptr, new QVBoxLayout(dialog)};
+            });
+        auto restore = qScopeGuard([previous]() mutable {
+            GraphicsEngineSettingsDialog::setShellFactory(previous);
+        });
+        QPointer<QDialog> dialog;
+        {
+            GraphicsViewer viewer(GraphicsFrameContext::local());
+            viewer.openSettingsDialog();
+            dialog = viewer.settingsDialog();
+            QVERIFY(dialog != nullptr);
+            QCOMPARE(dialog->parentWidget(), static_cast<QWidget*>(&viewer));
+            QVERIFY(dialog->isWindow());
+
+            dialog->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QVERIFY(dialog != nullptr);
+            QVERIFY(!dialog->isVisible());
+            viewer.openSettingsDialog();
+            QCOMPARE(viewer.settingsDialog(), dialog.data());
+            QVERIFY(dialog->isVisible());
+        }
+        QVERIFY(dialog == nullptr);
     }
 
     void escapeAndCloseButtonCloseAndKeyboardFocusOrderIsSensible()

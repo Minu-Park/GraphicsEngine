@@ -11,6 +11,21 @@ GraphicsEngineSettingsDialog::ShellFactory& shellFactoryStorage()
     static GraphicsEngineSettingsDialog::ShellFactory factory;
     return factory;
 }
+
+/** The rules every settings dialog follows, whoever built its shell. */
+void applyDialogContract(QDialog& dialog, QWidget* parent)
+{
+    dialog.setObjectName(QStringLiteral("GraphicsSettingsDialog"));
+    if (dialog.parentWidget() != parent)
+    {
+        dialog.setParent(parent, dialog.windowFlags());
+    }
+    dialog.setModal(false);
+    dialog.setWindowModality(Qt::NonModal);
+    dialog.setAttribute(Qt::WA_QuitOnClose, false);
+    // The viewer reopens the same dialog, so closing it only hides it.
+    dialog.setAttribute(Qt::WA_DeleteOnClose, false);
+}
 }
 
 namespace GraphicsEngineSettingsDialog
@@ -33,10 +48,7 @@ Shell createShell(QWidget* parent, const QString& title)
             {
                 shell.contentParent = shell.dialog;
             }
-            shell.dialog->setObjectName(QStringLiteral("GraphicsSettingsDialog"));
-            shell.dialog->setModal(false);
-            shell.dialog->setWindowModality(Qt::NonModal);
-            shell.dialog->setAttribute(Qt::WA_QuitOnClose, false);
+            applyDialogContract(*shell.dialog, parent);
             if (shell.dialog->windowTitle().isEmpty())
             {
                 shell.dialog->setWindowTitle(title);
@@ -50,11 +62,8 @@ Shell createShell(QWidget* parent, const QString& title)
     }
 
     auto* dialog = new QDialog(parent);
-    dialog->setObjectName(QStringLiteral("GraphicsSettingsDialog"));
+    applyDialogContract(*dialog, parent);
     dialog->setWindowTitle(title);
-    dialog->setModal(false);
-    dialog->setWindowModality(Qt::NonModal);
-    dialog->setAttribute(Qt::WA_QuitOnClose, false);
     auto* layout = new QVBoxLayout(dialog);
     layout->setObjectName(QStringLiteral("GraphicsSettingsDialogLayout"));
     layout->setProperty("layoutRole", "flush");

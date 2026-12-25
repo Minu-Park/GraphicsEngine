@@ -43,6 +43,7 @@ struct GraphicsSaveSnapshot;
 #include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QHash>
+#include <QList>
 #include <QPointer>
 #include <QSet>
 #include <QThreadPool>
@@ -709,6 +710,7 @@ protected:
     /** Stops render work and releases render-paced scheduling; committed data is kept. */
     void hideEvent(QHideEvent* event) override;
     void changeEvent(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     friend class GraphicsEngineFrameRoutingTests;
@@ -1162,6 +1164,8 @@ private:
     void closeSettingsDialog();
     [[nodiscard]] QString settingsDialogTitle() const;
     void syncSettingsDialogTitle();
+    /** Follows the widgets whose window title can name this viewer: all of its ancestors. */
+    void watchSettingsTitleSources();
 
     /** @brief Publishes the active backend state to the shared status bar. */
     void refreshStatusBar();
@@ -1490,6 +1494,7 @@ private:
     quint64 m_analysisPresentationSequence = 0;
     GraphicsSettingsPanel* m_settingsPanel = nullptr;
     QDialog* m_settingsDialog = nullptr;
+    QList<QPointer<QWidget>> m_settingsTitleSources;
     QString m_pointerStatusText;
     // Shared Authoritative Source Owner subsystems (presentation scheduler, paint
     // counters, analysis store and the single Live-analysis transaction above/below)
