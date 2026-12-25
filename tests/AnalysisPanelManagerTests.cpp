@@ -1230,7 +1230,7 @@ private slots:
 
         host.resize(400, 300);
         host.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
         QTRY_VERIFY(host.isVisible());
         QVERIFY(manager.widget()->isHidden());
         QVERIFY(!manager.widget()->isVisible());
@@ -1270,7 +1270,7 @@ private slots:
         StatisticsTableWidget widget;
         widget.resize(900, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
 
         auto* const table = widget.findChild<QTableWidget*>(QStringLiteral("AnalysisStatisticsTable"));
         QVERIFY(table != nullptr);

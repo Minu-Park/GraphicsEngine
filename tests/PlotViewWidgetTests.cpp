@@ -1,4 +1,5 @@
 #include "graphics/plot/PlotViewWidget.h"
+#include "TestHangLimit.h"
 
 #include <QApplication>
 #include <QWheelEvent>
@@ -2325,7 +2326,7 @@ private slots:
         data.series.push_back(series);
         widget.setAnalysisDataset(data);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
 
         const PlotViewWidget::AxisRange fitted = widget.axisRange();
         const QRectF plot = widget.plotRect();

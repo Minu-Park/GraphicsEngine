@@ -438,7 +438,7 @@ private slots:
         ImageViewBackend backend;
         backend.resize(1440, 900);
         backend.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&backend));
+        QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
         if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, graphics_test::hangLimitMs))
@@ -465,7 +465,7 @@ private slots:
         ImageViewBackend backend;
         backend.resize(1440, 900);
         backend.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&backend));
+        QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
         if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, graphics_test::hangLimitMs))
@@ -4258,7 +4258,7 @@ private slots:
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(800, 600);
         engine.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&engine));
+        QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
         GraphicsDisplayOptions pacing = engine.displayOptions();
         pacing.limitToMonitorRefresh = false;
         engine.setDisplayOptions(pacing);
@@ -4424,8 +4424,8 @@ private slots:
         hostB.resize(800, 600);
         hostA.show();
         hostB.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&hostA));
-        QVERIFY(QTest::qWaitForWindowExposed(&hostB));
+        QVERIFY(QTest::qWaitForWindowExposed(&hostA, graphics_test::hangLimitMs));
+        QVERIFY(QTest::qWaitForWindowExposed(&hostB, graphics_test::hangLimitMs));
         GraphicsDisplayOptions pacing;
         pacing.limitToMonitorRefresh = false;
         hostA.setDisplayOptions(pacing);
@@ -4595,7 +4595,7 @@ private slots:
             pacing.limitToMonitorRefresh = false;
             host->setDisplayOptions(pacing);
             host->show();
-            Q_ASSERT(QTest::qWaitForWindowExposed(host));
+            Q_ASSERT(QTest::qWaitForWindowExposed(host, graphics_test::hangLimitMs));
             host->setImage(makeSolidRgba32(64, 64, 200, 40, 80), QStringLiteral("page.1.1"), QStringLiteral("Range A"));
             host->setImage(makeSolidRgba32(64, 64, 40, 200, 80), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
             bool presented = false;
@@ -4749,7 +4749,7 @@ private slots:
             const QPointer<MultiSourceImageBackend> destGuard(dest);
             dest->resize(800, 600);
             dest->show();
-            QVERIFY(QTest::qWaitForWindowExposed(dest));
+            QVERIFY(QTest::qWaitForWindowExposed(dest, graphics_test::hangLimitMs));
             auto detached = src->takeSourcePage(QStringLiteral("page.1.1"));
             QVERIFY(detached.has_value());
             const QPointer<QWidget> pageGuard(detached->page.data());
@@ -5034,7 +5034,7 @@ private slots:
         MultiSourceImageBackend host;
         host.resize(640, 240);
         host.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
         GraphicsDisplayOptions options;
         options.limitToMonitorRefresh = false;
         host.setDisplayOptions(options);
@@ -5119,7 +5119,7 @@ private slots:
         MultiSourceImageBackend host;
         host.resize(640, 240);
         host.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
         GraphicsDisplayOptions options;
         options.limitToMonitorRefresh = false;
         host.setDisplayOptions(options);
@@ -5212,7 +5212,7 @@ private slots:
             auto* host = new MultiSourceImageBackend();
             host->resize(640, 240);
             host->show();
-            QVERIFY(QTest::qWaitForWindowExposed(host));
+            QVERIFY(QTest::qWaitForWindowExposed(host, graphics_test::hangLimitMs));
             const QPointer<MultiSourceImageBackend> hostGuard(host);
             MultiSourceImageBackend* const rawHost = host;
             host->setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
@@ -5237,7 +5237,7 @@ private slots:
             MultiSourceImageBackend host;
             host.resize(640, 240);
             host.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&host));
+            QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
             host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
             ImageViewBackend* backendA = backendFor(host, QStringLiteral("a"));
             QVERIFY(backendA != nullptr);
@@ -5286,7 +5286,7 @@ private slots:
         auto* host = new MultiSourceImageBackend();
         host->resize(640, 240);
         host->show();
-        QVERIFY(QTest::qWaitForWindowExposed(host));
+        QVERIFY(QTest::qWaitForWindowExposed(host, graphics_test::hangLimitMs));
         const QPointer<MultiSourceImageBackend> hostGuard(host);
         MultiSourceImageBackend* const rawHost = host;
         GraphicsDisplayOptions options;
@@ -5344,7 +5344,7 @@ private slots:
         MultiSourceImageBackend host;
         host.resize(640, 240);
         host.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
         GraphicsDisplayOptions options;
         options.limitToMonitorRefresh = true;
         host.setDisplayOptions(options);
@@ -5427,7 +5427,7 @@ private slots:
         MultiSourceImageBackend host;
         host.resize(640, 240);
         host.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
         GraphicsDisplayOptions options;
         options.limitToMonitorRefresh = false;
         host.setDisplayOptions(options);
@@ -5489,7 +5489,7 @@ private slots:
             MultiSourceImageBackend gridHost;
             gridHost.resize(640, 240);
             gridHost.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&gridHost));
+            QVERIFY(QTest::qWaitForWindowExposed(&gridHost, graphics_test::hangLimitMs));
             GraphicsDisplayOptions gridOpts;
             gridOpts.limitToMonitorRefresh = false;
             gridHost.setDisplayOptions(gridOpts);
@@ -5620,7 +5620,7 @@ private slots:
         MultiSourceImageBackend host;
         host.resize(640, 240);
         host.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
         GraphicsDisplayOptions options;
         options.limitToMonitorRefresh = true;
         host.setDisplayOptions(options);

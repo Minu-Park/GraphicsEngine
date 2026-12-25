@@ -498,7 +498,7 @@ private slots:
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         const auto samples = [&widget]() {
             return widget.diagnosticRenderTiming().value(QStringLiteral("samples")).toString().toULongLong();
         };
@@ -1155,7 +1155,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(narrow ? QSize(350,660) : QSize(740,520));
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
         QVERIFY(canvas);
@@ -1242,7 +1242,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         QCOMPARE(viewer.setFrame(rangeFrame(350.f,101,11.f)).status,GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
@@ -1290,7 +1290,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         const std::array<std::uint8_t, 4> samples{15,50,91,134};
         GraphicsImageWriterSource input;
         input.data = samples.data();
@@ -1470,7 +1470,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
 
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* backend = viewer3DBackend(viewer);
@@ -1552,7 +1552,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* backend = viewer3DBackend(viewer);
@@ -1645,7 +1645,7 @@ private slots:
             viewer.setAttribute(Qt::WA_ShowWithoutActivating);
             viewer.resize(740,520);
             viewer.show();
-            return QTest::qWaitForWindowExposed(&viewer);
+            return QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs);
         };
 
         GraphicsViewer origin(GraphicsFrameContext::local());
@@ -1733,7 +1733,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
         QVERIFY(canvas);
@@ -1848,7 +1848,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         QVERIFY(native && readout);
@@ -1941,7 +1941,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* backend = viewer3DBackend(viewer);
@@ -2030,7 +2030,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
         QCOMPARE(viewer.setFrame(rangeFrame(350,101,11)).status, GraphicsSubmitStatus::Accepted);
@@ -2071,7 +2071,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* backend = viewer3DBackend(viewer);
         auto* width = viewer.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsPointCloudPointSize"));
@@ -2177,7 +2177,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
         QCOMPARE(viewer.setFrame(rangeFrame(350,101,11)).status, GraphicsSubmitStatus::Accepted);
@@ -2270,7 +2270,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         QVERIFY(native);
@@ -2348,7 +2348,7 @@ private slots:
         options.pointSize = 16;
         widget.setPointCloudRenderOptions(options);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         widget.setPointCloud(std::move(cloud), 0);
         GraphicsCameraState camera;
         camera.parallelProjection = false;
@@ -2423,7 +2423,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
@@ -2501,7 +2501,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
@@ -2589,7 +2589,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
@@ -2654,7 +2654,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
         QCOMPARE(viewer.setFrame(std::move(frame).value()).status, GraphicsSubmitStatus::Accepted);
@@ -2710,7 +2710,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* backend = viewer3DBackend(viewer);
         QVERIFY(native && backend);
@@ -2788,7 +2788,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* canvas = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* backend = viewer3DBackend(viewer);
         QVERIFY(canvas && backend);
@@ -2851,7 +2851,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* canvas=viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* backend=viewer3DBackend(viewer);
         QVERIFY(canvas && backend);
@@ -2941,7 +2941,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(canvas->property("submittedInspectionRevision").toULongLong(),0U,graphics_test::hangLimitMs);
         newWindow.show();
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&newWindow));
+        QVERIFY(QTest::qWaitForWindowExposed(&newWindow, graphics_test::hangLimitMs));
         QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),graphics_test::hangLimitMs);
         QTRY_COMPARE_WITH_TIMEOUT(canvas->property("submittedInspectionRevision").toULongLong(),revision,graphics_test::hangLimitMs);
         QTRY_VERIFY_WITH_TIMEOUT(moved(),graphics_test::hangLimitMs);
@@ -3001,7 +3001,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native=viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout=viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* backend=viewer3DBackend(viewer);
@@ -3157,7 +3157,7 @@ private slots:
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
 
         // Every vertex sits at (2,2,2); a rescan in present() would centre the
         // camera there, while the carried bounds centre it at (2,4,10).
@@ -3214,7 +3214,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native=viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout=viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* backend=viewer3DBackend(viewer);
@@ -3343,7 +3343,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QWidget* canvas = native;
         auto* sidebar = viewer.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsSurfaceOpacity"));
@@ -3437,7 +3437,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
         // Height grows to the right, intensity to the left.
@@ -3517,7 +3517,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         auto* backend = viewer3DBackend(viewer);
@@ -3677,7 +3677,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* backend = viewer3DBackend(viewer);
         auto* opacity = viewer.findChild<QDoubleSpinBox*>(QStringLiteral("GraphicsSettingsPointCloudOpacity"));
@@ -3793,7 +3793,7 @@ private slots:
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
 
@@ -3835,7 +3835,7 @@ private slots:
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         const auto present = [&](PointCloudData cloud) {
             const auto revision = widget.allocateConversionRevision();
             widget.submitConversion(revision, slot);
@@ -3908,7 +3908,7 @@ private slots:
         // draw fails (Cancelled) or a fallback camera renders it (Rendered3D).
         widget.setInitialViewHint(InitialView3D{{0, 1, 0}, {0, 1, 0}, 1., true});
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
 
@@ -3976,7 +3976,7 @@ private slots:
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
@@ -4063,7 +4063,7 @@ private slots:
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
@@ -4097,7 +4097,7 @@ private slots:
 
         const auto staged = widget.stagedInspectionRevision();
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         QTRY_COMPARE_WITH_TIMEOUT(widget.submittedInspectionRevision(), staged, graphics_test::hangLimitMs);
         QTRY_VERIFY_WITH_TIMEOUT(counters->renderedFrames() == 2, graphics_test::hangLimitMs);
     }
@@ -4130,7 +4130,7 @@ private slots:
         widget.setAttribute(Qt::WA_ShowWithoutActivating);
         widget.resize(320, 240);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         const auto presentCloud = [&](float half) {
             const auto rev = widget.allocateConversionRevision();
             widget.submitConversion(rev, slot);
@@ -4156,7 +4156,7 @@ private slots:
             QCOMPARE(*firstState, State::Cancelled);
             if (path == 4 || path == 6) {
                 widget.show();
-                QVERIFY(QTest::qWaitForWindowExposed(&widget));
+                QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
                 QTest::qWait(200);
             }
             QCOMPARE(source().cancelled, std::uint64_t{1});
@@ -4197,7 +4197,7 @@ private slots:
         QVERIFY(finished.isValid());
         if (state != 0) {
             widget.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&widget));
+            QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
             widget.setPointCloud(directPointCloud(10.f), widget.allocateConversionRevision());
             QTRY_VERIFY_WITH_TIMEOUT(finished.size() > 0, graphics_test::hangLimitMs);
             if (state == 1) widget.hide();
@@ -4234,7 +4234,7 @@ private slots:
             widget->setAttribute(Qt::WA_ShowWithoutActivating);
             widget->resize(320, 240);
             widget->show();
-            QVERIFY(QTest::qWaitForWindowExposed(widget));
+            QVERIFY(QTest::qWaitForWindowExposed(widget, graphics_test::hangLimitMs));
             const auto first = widget->allocateConversionRevision();
             widget->submitConversion(first, slot);
             widget->setPointCloud(directPointCloud(10.f), first);
@@ -4273,7 +4273,7 @@ private slots:
             widget->resize(320, 240);
             useUnusableBackend(*widget);
             widget->show();
-            QVERIFY(QTest::qWaitForWindowExposed(widget));
+            QVERIFY(QTest::qWaitForWindowExposed(widget, graphics_test::hangLimitMs));
             bool destroyed = false;
             bool waiterRan = false;
             RenderFinishedRelay relay([&widget, &destroyed] {
@@ -4302,7 +4302,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740, 520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
 
@@ -4422,7 +4422,7 @@ private slots:
         layout->addWidget(widget);
         top.setGeometry(300, 300, 300, 300);
         top.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&top));
+        QVERIFY(QTest::qWaitForWindowExposed(&top, graphics_test::hangLimitMs));
         QVERIFY(widget->windowHandle() == nullptr);
         qInfo() << "Embedded widget: windowHandle null" << (widget->windowHandle() == nullptr)
                 << "visible" << widget->isVisible()
@@ -4515,7 +4515,7 @@ private slots:
         layout->addWidget(widget);
         top.setGeometry(300, 300, 300, 300);
         top.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&top));
+        QVERIFY(QTest::qWaitForWindowExposed(&top, graphics_test::hangLimitMs));
         QVERIFY(widget->windowHandle() == nullptr);
         QSignalSpy finished(widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
@@ -4638,7 +4638,7 @@ private slots:
         layout1->addWidget(ancestor);
         top1.resize(400, 300);
         top1.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&top1));
+        QVERIFY(QTest::qWaitForWindowExposed(&top1, graphics_test::hangLimitMs));
         QSignalSpy finished(widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
         const auto presentCloud = [&](float half) {
@@ -4662,7 +4662,7 @@ private slots:
         layout2->addWidget(ancestor);
         top2.resize(400, 300);
         top2.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&top2));
+        QVERIFY(QTest::qWaitForWindowExposed(&top2, graphics_test::hangLimitMs));
         QTRY_VERIFY_WITH_TIMEOUT(widget->isVisible(), graphics_test::hangLimitMs);
 
         const auto second = presentCloud(9.f);
@@ -4714,7 +4714,7 @@ private slots:
         widget.resize(320, 240);
         useUnusableBackend(widget);
         widget.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        QVERIFY(QTest::qWaitForWindowExposed(&widget, graphics_test::hangLimitMs));
         QSignalSpy finished(&widget, SIGNAL(renderFinished()));
         QVERIFY(finished.isValid());
 
@@ -4752,7 +4752,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740, 520);
         viewer.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
 
