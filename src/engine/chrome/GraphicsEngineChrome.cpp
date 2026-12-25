@@ -755,12 +755,6 @@ void GraphicsEngineChrome::setAnalysisPanelAvailable(const bool available)
     }
 }
 
-void GraphicsEngineChrome::setSettingsPanelVisible(const bool visible)
-{
-    const QSignalBlocker blocker(m_actionSettings);
-    m_actionSettings->setChecked(visible);
-}
-
 void GraphicsEngineChrome::buildActions()
 {
     m_modeMenu->setObjectName(QStringLiteral("EngineModeMenu"));
@@ -791,7 +785,6 @@ void GraphicsEngineChrome::buildActions()
     m_actionModePointCloud3D->setCheckable(true);
     m_actionAnalysisPanel->setCheckable(true);
     m_actionAnalysisPanel->setEnabled(false);
-    m_actionSettings->setCheckable(true);
 
     modeActionGroup->addAction(m_actionModeImage2D);
     modeActionGroup->addAction(m_actionModeRange2D);
@@ -800,10 +793,7 @@ void GraphicsEngineChrome::buildActions()
 
     connect(m_actionOpenFile, &QAction::triggered, this, &GraphicsEngineChrome::openFileRequested);
     connect(m_actionSaveImage, &QAction::triggered, this, &GraphicsEngineChrome::saveImageRequested);
-    connect(m_actionSettings,
-            &QAction::toggled,
-            this,
-            &GraphicsEngineChrome::settingsPanelVisibilityRequested);
+    connect(m_actionSettings, &QAction::triggered, this, &GraphicsEngineChrome::settingsRequested);
     connect(m_actionAnalysisPanel,
             &QAction::toggled,
             this,

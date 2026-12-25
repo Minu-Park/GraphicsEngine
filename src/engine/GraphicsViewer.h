@@ -69,6 +69,7 @@ struct GraphicsSaveSnapshot;
 #include <unordered_map>
 
 class QAction;
+class QDialog;
 class QEvent;
 class QStackedLayout;
 class QSplitter;
@@ -212,6 +213,11 @@ public:
      */
     void setViewportOnly(bool enabled);
     [[nodiscard]] bool isViewportOnly() const noexcept;
+
+    /** Opens (or raises) this viewer's single modeless graphics settings dialog. GUI thread only. */
+    void openSettingsDialog();
+    /** Returns this viewer's settings dialog, or null before it is first opened. GUI thread only. */
+    [[nodiscard]] QDialog* settingsDialog() const noexcept;
 
     /**
      * @brief Host placement callback for a GE-created detached view (#844).
@@ -702,6 +708,7 @@ protected:
     void showEvent(QShowEvent* event) override;
     /** Stops render work and releases render-paced scheduling; committed data is kept. */
     void hideEvent(QHideEvent* event) override;
+    void changeEvent(QEvent* event) override;
 
 private:
     friend class GraphicsEngineFrameRoutingTests;
@@ -1151,8 +1158,10 @@ private:
      *       accepted, before deferred presentation finishes.
      */
     void updateModeActions();
-    void setSettingsPanelVisible(bool visible);
-    void applySettingsPanelVisibility();
+    void ensureSettingsDialog();
+    void closeSettingsDialog();
+    [[nodiscard]] QString settingsDialogTitle() const;
+    void syncSettingsDialogTitle();
 
     /** @brief Publishes the active backend state to the shared status bar. */
     void refreshStatusBar();
@@ -1471,7 +1480,6 @@ private:
     QStackedLayout* m_stackedLayout = nullptr;
     QWidget* m_backendHost = nullptr;
     GraphicsViewportOverlay* m_viewportOverlay = nullptr;
-    QSplitter* m_contentSplitter = nullptr;
     QSplitter* m_viewSplitter = nullptr;
     GraphicsEngineChrome* m_chrome = nullptr;
     MultiSourceImageBackend* m_imageBackend = nullptr;
@@ -1480,7 +1488,8 @@ private:
     AnalysisResultStore m_analysisResultStore;
     QHash<QUuid, quint64> m_pendingAnalysisPresentations;
     quint64 m_analysisPresentationSequence = 0;
-    GraphicsSettingsPanel* m_settingsPanel = nullptr;
+    QPointer<GraphicsSettingsPanel> m_settingsPanel;
+    QPointer<QDialog> m_settingsDialog;
     QString m_pointerStatusText;
     // Shared Authoritative Source Owner subsystems (presentation scheduler, paint
     // counters, analysis store and the single Live-analysis transaction above/below)
@@ -1559,7 +1568,6 @@ private:
     QHash<QString, qint64> m_viewRateStartedMs;
     QTimer* m_statusRefreshTimer = nullptr;
     bool m_viewportOnly = false;
-    bool m_settingsPanelRequested = false;
     bool m_analysisPanelSizeInitialized = false;
     QString m_cachedFpsText;
     qint64 m_lastFpsRefreshMs = -1;
