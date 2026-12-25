@@ -811,6 +811,8 @@ private slots:
     void frameSourceContextEnforcesBorrowAuthorityAndRejectsExternalAdmission();
     void fixedBufferSetRoundTripPressureAndRelease();
     void fixedBufferSetOverBudgetRefusedAllOrNothing();
+    void fixedBufferSetReleaseOrderingWithPendingPublishAndRegrant();
+    void fixedBufferSetReleaseFromCallbackDoesNotDeadlock();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
 };
@@ -10540,6 +10542,147 @@ void GraphicsFramePlaneTests::fixedBufferSetOverBudgetRefusedAllOrNothing()
     accepted.value()->release();
     observer.dropRetainedFrames();
     peer.close();
+    hostSession.close();
+}
+
+void GraphicsFramePlaneTests::fixedBufferSetReleaseOrderingWithPendingPublishAndRegrant()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 8U});
+    auto producer = engine.registerProducer({"fp-fixed-order", 0U, kSlotBytes * 8U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3103U, producer, {{kSlotBytes, 64U, 2U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    GraphicsFramePlanePeerSession& peer = *connected.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *connected.acc.session;
+
+    // 1. Publish one elastic frame and verify isFixedBufferSet() is false on the host reader view.
+    QVERIFY(publishWhenCredited(peer, 0x33U, kSlotBytes));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    {
+        const auto* alloc = dynamic_cast<const GraphicsSharedAllocation*>(
+            observer.retainedFrame(0).firstImage()->payload.pixels.allocation().get());
+        QVERIFY(alloc != nullptr);
+        QVERIFY(!alloc->isFixedBufferSet());
+    }
+
+    // 2. Create fixed buffer set, publish slot 0 AND KEEP the peer's local GraphicsFrame alive across release().
+    //    Also publish slot 1 and drop it on the peer & host to trigger a regrant right as release() commits.
+    auto created = peer.createBufferSet(kSlotBytes, 4096U, 3U, [](std::size_t) {});
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+
+    auto publishSlot = [&](const std::size_t idx, const std::uint8_t byte) -> GraphicsFrame {
+        auto ctxRes = set->beginSlot(idx);
+        if (!ctxRes) return {};
+        auto ctx = std::move(ctxRes).value();
+        GraphicsFrameBuilder builder(ctx);
+        std::memset(set->data(idx), byte, kSlotBytes);
+        builder.addImage("image", {set->data(idx), 64, 64, GraphicsImagePixelFormat::Mono8});
+        auto built = builder.publish();
+        if (!built) return {};
+        if (peer.publish(built.value()) != GraphicsPublishResult::Sent) return {};
+        return std::move(built).value();
+    };
+
+    // Keep localFrame0 alive on the peer across set->release() so its FinalReleaseAction runs AFTER release()!
+    GraphicsFrame localFrame0 = publishSlot(0U, 0x44U);
+    QVERIFY(localFrame0.isValid());
+    {
+        GraphicsFrame localFrame1 = publishSlot(1U, 0x55U);
+        QVERIFY(localFrame1.isValid());
+    }
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 3U; }));
+    {
+        const auto* alloc = dynamic_cast<const GraphicsSharedAllocation*>(
+            observer.retainedFrame(1).firstImage()->payload.pixels.allocation().get());
+        QVERIFY(alloc != nullptr);
+        QVERIFY(alloc->isFixedBufferSet());
+    }
+
+    // Release set BEFORE dropping localFrame0 on the peer (and while host still holds frames 1 and 2).
+    set->release();
+    set.reset();
+    // Dropping localFrame0 AFTER ReleaseBufferSet must NEVER send a late per-slot Release or fault the session.
+    localFrame0 = {};
+
+    // Session must stay healthy: publish another elastic frame and verify clean Goodbye with no UnknownLease!
+    QVERIFY(publishWhenCredited(peer, 0x77U, kSlotBytes));
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 4U; }));
+    QCOMPARE(observer.retainedFrame(1).firstImage()->payload.data()[0], std::uint8_t{0x44U});
+    QCOMPARE(observer.retainedFrame(3).firstImage()->payload.data()[0], std::uint8_t{0x77U});
+
+    observer.dropRetainedFrames();
+    peer.goodbye();
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3103U);
+    QVERIFY(ended.has_value());
+    QVERIFY2(ended->reason == GraphicsSessionEndReason::CleanGoodbye, ended->detail.c_str());
+    hostSession.close();
+}
+
+void GraphicsFramePlaneTests::fixedBufferSetReleaseFromCallbackDoesNotDeadlock()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 6U});
+    auto producer = engine.registerProducer({"fp-fixed-self-release", 0U, kSlotBytes * 6U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = false; // Drop host frames immediately so slots return to peer callback.
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, observer.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3104U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    GraphicsFramePlanePeerSession& peer = *connected.conn.session;
+    GraphicsFramePlaneHostSession& hostSession = *connected.acc.session;
+
+    std::atomic<int> callbacks{0};
+    std::unique_ptr<GraphicsFixedBufferSet> set;
+    auto created = peer.createBufferSet(kSlotBytes, 4096U, 3U, [&](const std::size_t) {
+        const int n = callbacks.fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (n == 1 && set) {
+            // Releasing from inside the return callback thread must not deadlock and must block later callbacks.
+            set->release();
+        }
+    });
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    set = std::move(created).value();
+
+    // Publish two slots: the first return triggers set->release() on the callback thread; the second must not fire.
+    for (std::size_t idx = 0U; idx < 2U; ++idx) {
+        auto ctxRes = set->beginSlot(idx);
+        QVERIFY(ctxRes.hasValue());
+        auto ctx = std::move(ctxRes).value();
+        GraphicsFrameBuilder builder(ctx);
+        std::memset(set->data(idx), static_cast<int>(0x80 + idx), kSlotBytes);
+        builder.addImage("image", {set->data(idx), 64, 64, GraphicsImagePixelFormat::Mono8});
+        auto built = builder.publish();
+        QVERIFY(built.hasValue());
+        QCOMPARE(peer.publish(built.value()), GraphicsPublishResult::Sent);
+    }
+
+    QVERIFY(waitUntil([&] { return callbacks.load(std::memory_order_acquire) == 1; }));
+    QVERIFY(waitUntil([&] { return hostSession.bufferSetSnapshots().empty(); }));
+    QCOMPARE(callbacks.load(std::memory_order_acquire), 1);
+
+    set.reset();
+    peer.goodbye();
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3104U);
+    QVERIFY(ended.has_value());
+    QVERIFY2(ended->reason == GraphicsSessionEndReason::CleanGoodbye, ended->detail.c_str());
     hostSession.close();
 }
 

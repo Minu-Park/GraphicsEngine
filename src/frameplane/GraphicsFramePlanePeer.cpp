@@ -18,6 +18,7 @@
 #include <new>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -598,6 +599,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         GraphicsAllocationId readAllocationId = 0;
         // A writer lease: the backing it was granted on (the wire names a backing, a lease alone does not).
         GraphicsAllocationId writeAllocationId = 0;
+        /** Non-zero when this writer lease belongs to a fixed buffer set; guarded by leaseIndexMutex. */
+        GraphicsBufferSetId bufferSetId = 0;
         std::vector<Extent> extents;
     };
     using LeaseRecordMap = std::unordered_map<GraphicsLeaseId, std::unique_ptr<PeerLeaseRecord>>;
@@ -778,7 +781,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::unordered_map<std::uint64_t, std::shared_ptr<PendingCreateBufferSet>> pendingBufferSetCreates;
     std::unordered_map<PendingReleaseBufferSet*, std::unique_ptr<PendingReleaseBufferSet>> pendingBufferSetReleases;
     std::unordered_map<GraphicsBufferSetId, std::shared_ptr<FixedBufferSetState>> activeBufferSets;
-    std::vector<GraphicsBufferSetId> releasedBufferSetIds;
+    /** Set IDs whose ReleaseBufferSet has been committed to outbox; guarded by leaseIndexMutex. */
+    std::unordered_set<GraphicsBufferSetId> releasedBufferSets;
     // I/O thread only: slots received ahead of BufferSetCreated in FIFO order.
     std::unordered_map<GraphicsBufferSetId, StagedBufferSet> stagedBufferSets;
 
@@ -1030,6 +1034,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         raw->readLease = false;
         raw->readAllocationId = 0;
         raw->writeAllocationId = 0;
+        raw->bufferSetId = 0;
         raw->extents.clear();
 
         std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
@@ -1528,7 +1533,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             if (it == leaseRecords.end()) return;
             PeerLeaseRecord* const rec = it->second.get();
             std::lock_guard<std::mutex> outLock(outbox.mutex());
-            if (rec->generation != generation || rec->releaseQueuedOrDone || outbox.isClosedLocked()) {
+            if (rec->generation != generation || outbox.isClosedLocked()) {
+                return;
+            }
+            if (rec->releaseQueuedOrDone) {
+                // Suppressed by an already-committed ReleaseBufferSet: recycle local record if idle.
+                if (rec->releaseLink.isIdle()) recycleLeaseRecordLocked(leaseId);
                 return;
             }
             OutboundBatch batch;
@@ -1819,22 +1829,43 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return std::move(pending->result);
     }
 
-    void queueReleaseBufferSetMessage(const GraphicsBufferSetId setId) noexcept
+    /**
+     * Atomically retires @p setId against Publish and per-slot Release:
+     *  - Under publishMutex -> bufferSetMutex -> leaseIndexMutex -> outbox.mutex(), erases the set
+     *    from activeBufferSets, records @p setId in releasedBufferSets, marks every lease of @p setId
+     *    as already released (suppressing any later per-slot Release after ReleaseBufferSet), and
+     *    commits ReleaseBufferSet(@p setId) to the FIFO outbox in the same critical section.
+     *  - Any Publish or per-slot Release committed earlier is strictly ahead of ReleaseBufferSet on
+     *    the wire; any lease dropped afterwards (or any crossing BufferSetGrant) sends no Release.
+     */
+    void commitReleaseBufferSet(const GraphicsBufferSetId setId) noexcept
     {
-        if (setId == 0U || closed.load(std::memory_order_acquire)) return;
+        if (setId == 0U) return;
         bool shouldWake = false;
         {
-            std::lock_guard<std::mutex> lock(bufferSetMutex);
-            auto rec = std::make_unique<PendingReleaseBufferSet>();
-            rec->setId = setId;
-            PendingReleaseBufferSet* const raw = rec.get();
-            rec->link.bind(&outbox, raw, OutboundKind::PeerReleaseBufferSet);
-            auto inserted = pendingBufferSetReleases.emplace(raw, std::move(rec));
+            std::lock_guard<std::mutex> pubLock(publishMutex);
+            std::lock_guard<std::mutex> setLock(bufferSetMutex);
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            activeBufferSets.erase(setId);
+            releasedBufferSets.insert(setId);
             std::lock_guard<std::mutex> outLock(outbox.mutex());
-            OutboundBatch batch;
-            batch.push(inserted.first->second->link);
-            if (outbox.commitLocked(batch, &shouldWake) != Outbox::CommitStatus::Committed) {
-                pendingBufferSetReleases.erase(inserted.first);
+            for (auto& [leaseId, recPtr] : leaseRecords) {
+                (void)leaseId;
+                if (recPtr && recPtr->bufferSetId == setId) {
+                    recPtr->releaseQueuedOrDone = true;
+                }
+            }
+            if (!closed.load(std::memory_order_acquire) && !outbox.isClosedLocked()) {
+                auto rec = std::make_unique<PendingReleaseBufferSet>();
+                rec->setId = setId;
+                PendingReleaseBufferSet* const raw = rec.get();
+                rec->link.bind(&outbox, raw, OutboundKind::PeerReleaseBufferSet);
+                auto inserted = pendingBufferSetReleases.emplace(raw, std::move(rec));
+                OutboundBatch batch;
+                batch.push(inserted.first->second->link);
+                if (outbox.commitLocked(batch, &shouldWake) != Outbox::CommitStatus::Committed) {
+                    pendingBufferSetReleases.erase(inserted.first);
+                }
             }
         }
         outbox.wakeOutsideLock(shouldWake);
@@ -1856,11 +1887,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         droppedCb = {};
 
         const GraphicsBufferSetId setId = state->setId;
-        {
-            std::lock_guard<std::mutex> lock(bufferSetMutex);
-            activeBufferSets.erase(setId);
-            if (setId != 0U) releasedBufferSetIds.push_back(setId);
-        }
+        // Commit ReleaseBufferSet atomically before dropping slot allocations: any per-slot Release
+        // already queued stays ahead of ReleaseBufferSet in FIFO order, and none may follow it.
+        commitReleaseBufferSet(setId);
 
         std::vector<GraphicsAllocationRef> droppedAllocations;
         {
@@ -1874,9 +1903,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                 if (slot.writableBacking) droppedAllocations.push_back(std::move(slot.writableBacking));
             }
         }
-        // Drop unused slot allocations first so their Release messages commit ahead of ReleaseBufferSet.
         droppedAllocations.clear();
-        queueReleaseBufferSetMessage(setId);
     }
 
     [[nodiscard]] GraphicsResult<GraphicsFrameContext> beginFixedSlot(
@@ -3034,23 +3061,19 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             const auto it = activeBufferSets.find(grant.setId);
             if (it != activeBufferSets.end()) {
                 activeSet = it->second;
-            } else {
-                alreadyReleased = std::find(releasedBufferSetIds.begin(), releasedBufferSetIds.end(), grant.setId)
-                    != releasedBufferSetIds.end();
             }
+        }
+        if (!activeSet) {
+            std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
+            alreadyReleased = releasedBufferSets.count(grant.setId) != 0U;
         }
 
         if (alreadyReleased) {
-            // Regrant raced with release(): accept the grant count for Goodbye and return the lease at once.
+            // A BufferSetGrant that crossed ReleaseBufferSet on the wire: count it for Goodbye
+            // accounting only; the Host releases every lease of this set atomically on ReleaseBufferSet,
+            // so sending a per-slot Release after ReleaseBufferSet would be a protocol violation.
             ++grantsReceivedIoThread;
             statGrants.fetch_add(1U, std::memory_order_relaxed);
-            if (PeerLeaseRecord* const leaseRec = prepareAndInsertLeaseRecord(grant.leaseId, grant.generation)) {
-                {
-                    std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
-                    leaseRec->writeAllocationId = grant.allocationId;
-                }
-                enqueueRelease(grant.leaseId, grant.generation);
-            }
             return true;
         }
 
@@ -3080,6 +3103,15 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         {
             std::lock_guard<std::mutex> idxLock(leaseIndexMutex);
             leaseRec->writeAllocationId = grant.allocationId;
+            leaseRec->bufferSetId = grant.setId;
+            if (releasedBufferSets.count(grant.setId) != 0U) {
+                // release() raced between the initial check and inserting this lease record.
+                leaseRec->releaseQueuedOrDone = true;
+                recycleLeaseRecordLocked(grant.leaseId);
+                ++grantsReceivedIoThread;
+                statGrants.fetch_add(1U, std::memory_order_relaxed);
+                return true;
+            }
         }
 
         auto bound = allocPool.bindWritable(
@@ -3181,15 +3213,10 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             }
         }
         if (!pending) {
-            // Caller gone; release any staged slots and tell the host to drop the set.
+            // Caller gone; commit ReleaseBufferSet atomically before dropping staged slots so no
+            // per-slot Release follows ReleaseBufferSet.
+            if (reply.setId != 0U) commitReleaseBufferSet(reply.setId);
             staged.slots.clear();
-            if (reply.setId != 0U) {
-                {
-                    std::lock_guard<std::mutex> lock(bufferSetMutex);
-                    releasedBufferSetIds.push_back(reply.setId);
-                }
-                queueReleaseBufferSetMessage(reply.setId);
-            }
             return true;
         }
 
@@ -3227,17 +3254,16 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         }
 
         if (!indicesValid) {
+            if (reply.setId != 0U) commitReleaseBufferSet(reply.setId);
             orderedSlots.clear();
             staged.slots.clear();
             {
                 std::lock_guard<std::mutex> lock(bufferSetMutex);
-                releasedBufferSetIds.push_back(reply.setId);
                 pending->result = GraphicsResult<std::unique_ptr<GraphicsFixedBufferSet>>(
                     GraphicsFrameError::Allocation, "One or more fixed buffers could not be mapped in the worker.");
                 pending->completed = true;
                 if (pending->linkDone) pendingBufferSetCreates.erase(reply.requestId);
             }
-            queueReleaseBufferSetMessage(reply.setId);
             bufferSetCv.notify_all();
             return true;
         }

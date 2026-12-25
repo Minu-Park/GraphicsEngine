@@ -4225,7 +4225,8 @@ struct GraphicsFramePlaneHostSession::Impl
         if (canWrite && canRead) {
             std::lock_guard<std::mutex> instLock(installedMutex);
             std::lock_guard<std::mutex> outLock(outbox.mutex());
-            writerLease = findActiveGrant(release.leaseId) != nullptr;
+            writerLease = findActiveGrant(release.leaseId) != nullptr
+                || findActiveFixedSlotGrant(release.leaseId) != nullptr;
         }
         if (writerLease) {
             FRAMEPLANE_TEST_PROBE(HostRelease);

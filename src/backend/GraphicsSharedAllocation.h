@@ -252,6 +252,7 @@ struct GraphicsSharedProvenance final
     std::uint64_t allocationId = 0;
     std::uint64_t leaseId = 0;
     std::uint32_t generation = 0;
+    bool fixedBufferSet = false;
 };
 
 class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public graphics_backend_detail::ManagedArenaBlock
@@ -345,6 +346,8 @@ public:
     using GraphicsAllocation::hasSoleReference;
 
     [[nodiscard]] bool isReadOnlyView() const noexcept { return m_readOnlyView; }
+    /** True when this read-only view references a buffer owned by a fixed buffer set. */
+    [[nodiscard]] bool isFixedBufferSet() const noexcept { return m_provenance.fixedBufferSet; }
     /**
      * The writer lease a peer-side writable allocation, or a writable alias of one, was granted under. False for a
      * read-only view and for any block that carries no peer lease. Identity only: it confers no authority.

@@ -3619,6 +3619,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
     std::size_t payloadOffset = 0;
     std::size_t payloadCapacity = 0;
     std::size_t alignment = 0;
+    bool isFixedBuffer = false;
 
     auto commitViewLocked = [&](Impl::BackingRecord& backing) -> GraphicsBrokerResult<void> {
         const auto* shared = static_cast<const GraphicsSharedAllocation*>(backing.blockRef.get());
@@ -3643,6 +3644,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
         payloadOffset = backing.payloadOffset;
         payloadCapacity = backing.classBytes;
         alignment = backing.payloadAlignment;
+        isFixedBuffer = (backing.bufferSetId != 0U);
 
         ++backing.localViewPins;
         if (backing.state == GraphicsBackingState::Published)
@@ -3763,6 +3765,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
     provenance.issuerId = m_impl->brokerId;
     provenance.allocationId = allocationId;
     provenance.generation = expectedGeneration;
+    provenance.fixedBufferSet = isFixedBuffer;
     auto viewRes = m_impl->localViewPool.bindReadOnly(
         readOnlyMap,
         GraphicsSharedAllocation::SharedLayout{mappedBytes, payloadOffset, payloadCapacity, alignment},
@@ -5025,20 +5028,26 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseBufferSet(
             Impl::BackingRecord& backing = *bIt->second;
             if (backing.state == GraphicsBackingState::Freed) continue;
 
-            // Release any active (unpublished) writer lease so free buffers retire immediately.
-            if (backing.activeWriterLeaseId != 0U)
-            {
-                const auto lIt = m_impl->leases.find(backing.activeWriterLeaseId);
+            // Release any active (unpublished) or retained (published, awaiting peer Release) writer lease
+            // atomically so ReleaseBufferSet leaves no orphan leases and free buffers retire immediately.
+            const auto recycleLease = [&](GraphicsLeaseId& leaseSlot) {
+                if (leaseSlot == 0U) return;
+                const auto lIt = m_impl->leases.find(leaseSlot);
                 if (lIt != m_impl->leases.end())
                 {
                     Impl::LeaseMap::node_type overflow;
                     m_impl->recycleLeaseNodeLocked(lIt, overflow);
                     if (!overflow.empty()) droppedLeases.push_back(std::move(overflow));
                 }
-                backing.activeWriterLeaseId = 0U;
+                leaseSlot = 0U;
+            };
+            if (backing.activeWriterLeaseId != 0U)
+            {
+                recycleLease(backing.activeWriterLeaseId);
                 backing.activeWriterPeerId = 0U;
                 backing.activeWriterEpoch = 0U;
             }
+            recycleLease(backing.retainedWriterLeaseId);
 
             if (backing.state == GraphicsBackingState::Idle)
             {
