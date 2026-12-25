@@ -32,9 +32,7 @@ struct UnpackImageOptions
  * A renderer that assumes full-range 16-bit color can display the raw
  * result as dark or black.
  *
- * Packed 10/12/14-bit codes use the existing least-significant-first bit
- * stream. A declared LSB/MSB word layout uses LE words when the original
- * full row fits them, otherwise the existing packed fallback applies.
+ * Codes of 10, 12 and 14 bits are read as `packing` of the source says.
  * Unpacked Mono16 preserves the complete word regardless of narrower source
  * metadata. Valid high-bit Mono source declarations (1 to 16 bits) are
  * retained as metadata only. Unknown layouts and non-addressable inputs are refused.

@@ -265,7 +265,7 @@ GraphicsImage makeNativeImage(
     const int stride,
     const std::vector<std::uint8_t>& bytes,
     const std::uint8_t declaredBits = 0U,
-    const GraphicsImageBitAlignment alignment = GraphicsImageBitAlignment::Packed)
+    const GraphicsImagePacking alignment = GraphicsImagePacking::Packed)
 {
     GraphicsImage image;
     image.pixels = makeSpan(bytes);
@@ -275,7 +275,7 @@ GraphicsImage makeNativeImage(
     image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
     image.declaredMonoSourceBits = declaredBits;
     image.pixelFormat = format;
-    image.bitAlignment = alignment;
+    image.packing = alignment;
     return image;
 }
 
@@ -1950,13 +1950,13 @@ private slots:
         appendLittleEndian16(bytes, 0x0123U);
         appendLittleEndian16(bytes, 0x0ABCU);
         const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::Mono12Packed,
+            GraphicsImagePixelFormat::Mono12,
             2,
             1,
             4,
             bytes,
             12U,
-            GraphicsImageBitAlignment::LeastSignificant);
+            GraphicsImagePacking::LowBits);
         QVERIFY(image.isValid());
 
         AnalysisRequest request;
@@ -2123,7 +2123,7 @@ private slots:
         std::vector<std::uint8_t> bytes;
         appendLittleEndian32(bytes, packed);
         const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::RGB10Packed,
+            GraphicsImagePixelFormat::RGB10,
             1,
             1,
             4,

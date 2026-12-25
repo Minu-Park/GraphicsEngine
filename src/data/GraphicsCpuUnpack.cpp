@@ -27,15 +27,12 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
     GraphicsFrameContext& context, const GraphicsImage& source, const UnpackImageOptions options)
 {
     using Family = GraphicsImagePixelFamily;
-    using Alignment = GraphicsImageBitAlignment;
     using Format = GraphicsImagePixelFormat;
     const auto& info = graphicsImagePixelFormatInfo(source.pixelFormat);
     const bool color = info.family == Family::Rgb;
     const bool monochrome = info.family == Family::Binary
         || (info.family == Family::Mono && info.componentBits <= 16U);
-    if ((!color && !monochrome) || !source.isValid()
-        || (source.bitAlignment != Alignment::Packed && source.bitAlignment != Alignment::LeastSignificant
-            && source.bitAlignment != Alignment::MostSignificant))
+    if ((!color && !monochrome) || !source.isValid())
         return GraphicsFrameError::InvalidInput;
 
     const auto area = options.region.value_or(ImageRect{0, 0, source.width, source.height});
@@ -63,7 +60,6 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
         if (!reservation)
             return reservation.error();
         auto output = std::move(reservation).value();
-        const bool words = detail::usesWordAlignedComponents(source, info.componentBits, info.componentCount);
         for (int y = 0; y < height; ++y)
         {
             const int sourceY = area.y + detail::nearestSourceCoordinate(y, height, area.height);
@@ -76,7 +72,7 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
                 if (color)
                 {
                     const auto codes = detail::readRgbCodes(input, static_cast<std::size_t>(sourceX),
-                        info.componentBits, info.componentCount, info.bgr, info.alpha, source.bitAlignment, words);
+                        info.componentBits, info.componentCount, info.bgr, info.alpha, source.packing);
                     writeCode(pixel, codes.red);
                     writeCode(pixel + 2, codes.green);
                     writeCode(pixel + 4, codes.blue);
@@ -84,7 +80,7 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
                         writeCode(pixel + 6, codes.alpha);
                 }
                 else
-                    writeCode(pixel, detail::readMonoCode(input, sourceX, info.componentBits, source.bitAlignment, words));
+                    writeCode(pixel, detail::readMonoCode(input, sourceX, info.componentBits, source.packing));
             }
         }
 

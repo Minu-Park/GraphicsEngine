@@ -532,7 +532,8 @@ RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t
 
 GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, const int height, const std::uint64_t seed)
 {
-    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
+    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(
+        format, GraphicsImagePacking::Packed, width));
     const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const std::uint8_t bpp = GraphicsImageValidation::packedBitsPerPixel(format);
     const std::size_t alignment = bpp >= 32U ? alignof(std::uint32_t) : (bpp >= 16U ? alignof(std::uint16_t) : 1U);
@@ -1019,7 +1020,7 @@ struct FormatCase
 
 constexpr FormatCase kFormats[] = {
     {"mono8", GraphicsImagePixelFormat::Mono8},
-    {"mono12packed", GraphicsImagePixelFormat::Mono12Packed},
+    {"mono12packed", GraphicsImagePixelFormat::Mono12},
     {"rgb24", GraphicsImagePixelFormat::RGB24},
     {"ycbcr422", GraphicsImagePixelFormat::YCbCr422_8},
     {"bayerrg12", GraphicsImagePixelFormat::BayerRG12},

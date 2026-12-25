@@ -49,6 +49,8 @@ struct GraphicsImageSource
     GraphicsImageConversion conversion = GraphicsImageConversion::Copy;
     /** Significant bits of a wider sample, for example 12 for Mono12 in 16 bits; zero means unknown. ShiftMono16 needs it. */
     std::uint8_t significantBits = 0;
+    /** How samples of 10, 12 and 14 bits lie in memory. The image keeps it. */
+    GraphicsImagePacking packing = GraphicsImagePacking::Packed;
 
     /** @brief Reports why these samples cannot become an image, or None. */
     [[nodiscard]] GraphicsImageFailure failure() const noexcept;
@@ -67,10 +69,13 @@ struct ImagePlan
     std::size_t sourceRowBytes = 0;
 };
 
-[[nodiscard]] constexpr std::size_t componentAlignment(const GraphicsImagePixelFormat format) noexcept
+/** Bytes of the word that holds one sample; one for samples that share bytes. */
+[[nodiscard]] constexpr std::size_t componentAlignment(const GraphicsImagePixelFormat format,
+                                                       const GraphicsImagePacking packing) noexcept
 {
     const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
-    return bits >= 32U ? 4U : bits >= 16U ? 2U : 1U;
+    const bool words = packing == GraphicsImagePacking::LowBits || packing == GraphicsImagePacking::HighBits;
+    return bits >= 32U ? 4U : bits >= 16U || words ? 2U : 1U;
 }
 
 /** Does not look at the samples, so it also plans an image that the producer fills. */
@@ -84,7 +89,9 @@ struct ImagePlan
 
     plan = {};
     plan.format = source.format;
-    plan.alignment = componentAlignment(source.format);
+    plan.alignment = componentAlignment(source.format, source.packing);
+    if (!GraphicsImageValidation::supportsPacking(source.format, source.packing))
+        return GraphicsImageFailure::UnsupportedPacking;
     if (source.format == GraphicsImagePixelFormat::Jpeg)
     {
         if (!copies) return GraphicsImageFailure::UnsupportedConversion;
@@ -104,7 +111,7 @@ struct ImagePlan
     {
         if (GraphicsImageValidation::packedBitsPerPixel(source.format) == 0)
             return GraphicsImageFailure::UnsupportedFormat;
-        plan.sourceRowBytes = GraphicsImageValidation::minimumRowBytes(source.format, source.width);
+        plan.sourceRowBytes = GraphicsImageValidation::minimumRowBytes(source.format, source.packing, source.width);
         if (plan.sourceRowBytes == 0U) return GraphicsImageFailure::ExtentOverflow;
     }
     plan.sourceStride = source.stride > 0 ? static_cast<std::size_t>(source.stride) : plan.sourceRowBytes;
@@ -137,7 +144,7 @@ struct ImagePlan
     if (plan.stride > maximumStride) return GraphicsImageFailure::InvalidStride;
     plan.bytes = plan.stride * height;
     return GraphicsImageValidation::layoutFailure(
-        plan.format, source.width, source.height, static_cast<int>(plan.stride), plan.bytes);
+        plan.format, source.packing, source.width, source.height, static_cast<int>(plan.stride), plan.bytes);
 }
 
 /**
@@ -208,7 +215,7 @@ inline void writeImage(const GraphicsImageSource& source, const ImagePlan& plan,
     const auto height = static_cast<std::size_t>(source.height);
     const std::size_t needed = plan.sourceStride * (height - 1U) + plan.sourceRowBytes;
     const std::size_t available = source.bytes == 0U ? needed : (std::min)(needed, source.bytes);
-    const std::size_t sampleBytes = componentAlignment(source.format);
+    const std::size_t sampleBytes = componentAlignment(source.format, source.packing);
     const bool copies = source.conversion == GraphicsImageConversion::Copy;
     if (copies && plan.sourceStride == plan.stride && available == plan.bytes)
     {

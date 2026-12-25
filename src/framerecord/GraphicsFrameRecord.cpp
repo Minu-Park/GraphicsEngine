@@ -192,7 +192,7 @@ void describeImage(Io& io, Image& image)
     io.value(17U, image.height);
     io.value(18U, image.stride);
     io.value(19U, image.pixelFormat);
-    io.value(20U, image.bitAlignment);
+    io.value(20U, image.packing);
     io.value(21U, image.bitsPerPixel);
     io.value(22U, image.declaredMonoSourceBits);
     io.value(23U, image.sourceFormat);

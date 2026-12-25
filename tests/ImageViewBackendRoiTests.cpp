@@ -227,11 +227,10 @@ GraphicsImage buildNativeImage(
     const int height,
     const int stride,
     Writer&& writer,
-    const GraphicsImageBitAlignment alignment = GraphicsImageBitAlignment::Packed)
+    const GraphicsImagePacking alignment = GraphicsImagePacking::Packed)
 {
     const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
-    const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
-    const std::size_t align = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
+    const std::size_t align = graphics_image_detail::componentAlignment(format, alignment);
     GraphicsFrameAssembler builder;
     auto region = builder.reserve<std::uint8_t>(size, align).value();
     std::memset(region.data(), 0, size);
@@ -242,17 +241,18 @@ GraphicsImage buildNativeImage(
     image.height = height;
     image.stride = stride;
     image.pixelFormat = format;
-    image.bitAlignment = alignment;
+    image.packing = alignment;
     return image;
 }
 
 GraphicsImage makeNativeImage(
     const GraphicsImagePixelFormat format,
     const int width,
-    const int height)
+    const int height,
+    const GraphicsImagePacking packing = GraphicsImagePacking::Packed)
 {
-    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
-    return buildNativeImage(format, width, height, stride, [](std::uint8_t*) {});
+    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, packing, width));
+    return buildNativeImage(format, width, height, stride, [](std::uint8_t*) {}, packing);
 }
 
 GraphicsImage makeBayerImage(const int width, const int height)
@@ -456,7 +456,7 @@ private slots:
     {
         QTest::addColumn<GraphicsImagePixelFormat>("format");
         QTest::newRow("bayer") << GraphicsImagePixelFormat::BayerRG8;
-        QTest::newRow("mono") << GraphicsImagePixelFormat::Mono12Packed;
+        QTest::newRow("mono") << GraphicsImagePixelFormat::Mono12;
     }
 
     void adaptiveRenderingPreservesNativeSamples()
@@ -591,7 +591,7 @@ private slots:
         ImageViewBackend backend;
         backend.resize(320, 240);
         backend.widget()->setFitMode(true);
-        const auto source = buildNativeImage(GraphicsImagePixelFormat::Mono12Packed, 2, 1, 3,
+        const auto source = buildNativeImage(GraphicsImagePixelFormat::Mono12, 2, 1, 3,
             [](std::uint8_t* row) {
                 // Mono codes 0x52B and 0x720. The initial window drops the upper bits.
                 row[0] = 0x2B;
@@ -1248,7 +1248,7 @@ private slots:
         QTest::addColumn<int>("format");
         QTest::newRow("mono8") << int(GraphicsImagePixelFormat::Mono8);
         QTest::newRow("rgb24") << int(GraphicsImagePixelFormat::RGB24);
-        QTest::newRow("mono12-packed") << int(GraphicsImagePixelFormat::Mono12Packed);
+        QTest::newRow("mono12-packed") << int(GraphicsImagePixelFormat::Mono12);
         QTest::newRow("rgb48") << int(GraphicsImagePixelFormat::RGB48);
         QTest::newRow("bayer-rg8") << int(GraphicsImagePixelFormat::BayerRG8);
         QTest::newRow("ycbcr422-ycbycr") << int(GraphicsImagePixelFormat::YCbCr422_8);
@@ -1408,8 +1408,9 @@ private slots:
         const std::array<int, 5> depths = {8, 10, 12, 14, 16};
         for (int pattern = 0; pattern < 4; ++pattern)
             for (int depth = 0; depth < 5; ++depth)
-                for (const auto alignment : {GraphicsImageBitAlignment::Packed,
-                        GraphicsImageBitAlignment::LeastSignificant, GraphicsImageBitAlignment::MostSignificant}) {
+                for (const auto alignment : {GraphicsImagePacking::Packed,
+                        GraphicsImagePacking::LowBits, GraphicsImagePacking::HighBits}) {
+                    if (!GraphicsImageValidation::supportsPacking(formats[pattern][depth], alignment)) continue;
                     const auto name = QString("%1-%2-%3").arg(phases[pattern]).arg(depths[depth]).arg(int(alignment));
                     QTest::newRow(qPrintable(name)) << int(formats[pattern][depth]) << depths[depth]
                         << int(alignment) << phases[pattern];
@@ -1425,7 +1426,7 @@ private slots:
         const auto expectedCode = [bits](int x, int y) {
             return ((1U << bits) - 1U - 19U * x - 23U * y) & ((1U << bits) - 1U);
         };
-        const bool words = bits > 8 && alignment != int(GraphicsImageBitAlignment::Packed);
+        const bool words = bits > 8 && alignment != int(GraphicsImagePacking::Packed);
         const int stride = (words ? 7 * 2 : (7 * bits + 7) / 8) + 7;
         auto source = buildNativeImage(
             GraphicsImagePixelFormat(format), 7, 5, stride,
@@ -1434,14 +1435,14 @@ private slots:
                     auto* row = data + y * stride;
                     for (int x = 0; x < 7; ++x) {
                         unsigned code = expectedCode(x, y);
-                        if (words && alignment == int(GraphicsImageBitAlignment::MostSignificant)) code <<= 16 - bits;
+                        if (words && alignment == int(GraphicsImagePacking::HighBits)) code <<= 16 - bits;
                         const int storedBits = words ? 16 : bits;
                         for (int bit = 0; bit < storedBits; ++bit)
                             if (code & (1U << bit)) row[(x * storedBits + bit) / 8] |= 1U << ((x * storedBits + bit) % 8);
                     }
                 }
             },
-            GraphicsImageBitAlignment(alignment));
+            GraphicsImagePacking(alignment));
         QVERIFY(source.isValid());
         const auto expected = [&](QPoint p) {
             return QString("Raw %1 %2").arg(phase[(p.y() % 2) * 2 + p.x() % 2]).arg(expectedCode(p.x(), p.y()));
@@ -1878,39 +1879,46 @@ private slots:
         QTest::addColumn<int>("format");
         QTest::addColumn<int>("declaredBits");
         QTest::addColumn<QString>("expected");
+        QTest::addColumn<GraphicsImagePacking>("packing");
 
         QTest::newRow("mono8")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono8) << 0 << QStringLiteral("Mono 8");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono8) << 0 << QStringLiteral("Mono 8") << GraphicsImagePacking::Packed;
         QTest::newRow("mono10-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono10Packed) << 0 << QStringLiteral("Mono 10 Packed");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono10) << 0 << QStringLiteral("Mono 10 Packed") << GraphicsImagePacking::Packed;
         QTest::newRow("mono12-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono12Packed) << 0 << QStringLiteral("Mono 12 Packed");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12 Packed") << GraphicsImagePacking::Packed;
         QTest::newRow("mono14-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono14Packed) << 0 << QStringLiteral("Mono 14 Packed");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono14) << 0 << QStringLiteral("Mono 14 Packed") << GraphicsImagePacking::Packed;
+        QTest::newRow("mono12-low-bits")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12") << GraphicsImagePacking::LowBits;
+        QTest::newRow("mono12-high-bits")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12") << GraphicsImagePacking::HighBits;
+        QTest::newRow("mono12-packed-pairs")
+            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12 Packed Pairs") << GraphicsImagePacking::PackedPairs;
         QTest::newRow("mono16")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 0 << QStringLiteral("Mono 16");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 0 << QStringLiteral("Mono 16") << GraphicsImagePacking::Packed;
         QTest::newRow("mono12-in-16")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 12 << QStringLiteral("Mono 12");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 12 << QStringLiteral("Mono 12") << GraphicsImagePacking::Packed;
         QTest::newRow("mono32")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 0 << QStringLiteral("Mono 32");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 0 << QStringLiteral("Mono 32") << GraphicsImagePacking::Packed;
         QTest::newRow("mono24-in-32")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 24 << QStringLiteral("Mono 24");
+            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 24 << QStringLiteral("Mono 24") << GraphicsImagePacking::Packed;
         QTest::newRow("binary")
-            << static_cast<int>(GraphicsImagePixelFormat::Binary) << 0 << QStringLiteral("Binary");
+            << static_cast<int>(GraphicsImagePixelFormat::Binary) << 0 << QStringLiteral("Binary") << GraphicsImagePacking::Packed;
         QTest::newRow("ycbcr422")
-            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8) << 0 << QStringLiteral("YCbCr 422 8");
+            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8) << 0 << QStringLiteral("YCbCr 422 8") << GraphicsImagePacking::Packed;
         QTest::newRow("ycbcr422-cbycry")
-            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8_CbYCrY) << 0 << QStringLiteral("YCbCr 422 CbYCrY 8");
+            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8_CbYCrY) << 0 << QStringLiteral("YCbCr 422 CbYCrY 8") << GraphicsImagePacking::Packed;
         QTest::newRow("bayer-rg8")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG8) << 0 << QStringLiteral("Bayer RG 8");
-        QTest::newRow("bayer-rg10")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG10) << 0 << QStringLiteral("Bayer RG 10");
-        QTest::newRow("bayer-rg12")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG12) << 0 << QStringLiteral("Bayer RG 12");
-        QTest::newRow("bayer-rg14")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG14) << 0 << QStringLiteral("Bayer RG 14");
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG8) << 0 << QStringLiteral("Bayer RG 8") << GraphicsImagePacking::Packed;
+        QTest::newRow("bayer-rg10-packed")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG10) << 0 << QStringLiteral("Bayer RG 10 Packed") << GraphicsImagePacking::Packed;
+        QTest::newRow("bayer-rg12-packed")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG12) << 0 << QStringLiteral("Bayer RG 12 Packed") << GraphicsImagePacking::Packed;
+        QTest::newRow("bayer-rg14-packed")
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG14) << 0 << QStringLiteral("Bayer RG 14 Packed") << GraphicsImagePacking::Packed;
         QTest::newRow("bayer-rg16")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG16) << 0 << QStringLiteral("Bayer RG 16");
+            << static_cast<int>(GraphicsImagePixelFormat::BayerRG16) << 0 << QStringLiteral("Bayer RG 16") << GraphicsImagePacking::Packed;
     }
 
     void nativeFormatTextUsesSourceFormat()
@@ -1918,6 +1926,7 @@ private slots:
         QFETCH(int, format);
         QFETCH(int, declaredBits);
         QFETCH(QString, expected);
+        QFETCH(GraphicsImagePacking, packing);
 
         for (const bool fit : {true, false})
         {
@@ -1926,7 +1935,7 @@ private slots:
             backend.show();
             backend.widget()->setFitMode(fit);
             GraphicsImage image = makeNativeImage(
-                static_cast<GraphicsImagePixelFormat>(format), 640, 480);
+                static_cast<GraphicsImagePixelFormat>(format), 640, 480, packing);
             image.declaredMonoSourceBits = static_cast<std::uint8_t>(declaredBits);
             backend.setImage(image);
 
@@ -1975,9 +1984,9 @@ private slots:
         QTest::addColumn<int>("format");
         QTest::addColumn<int>("expectedBits");
         QTest::newRow("mono8") << static_cast<int>(GraphicsImagePixelFormat::Mono8) << 0;
-        QTest::newRow("mono10p") << static_cast<int>(GraphicsImagePixelFormat::Mono10Packed) << 10;
-        QTest::newRow("mono12p") << static_cast<int>(GraphicsImagePixelFormat::Mono12Packed) << 12;
-        QTest::newRow("mono14p") << static_cast<int>(GraphicsImagePixelFormat::Mono14Packed) << 14;
+        QTest::newRow("mono10p") << static_cast<int>(GraphicsImagePixelFormat::Mono10) << 10;
+        QTest::newRow("mono12p") << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 12;
+        QTest::newRow("mono14p") << static_cast<int>(GraphicsImagePixelFormat::Mono14) << 14;
         QTest::newRow("mono16") << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 16;
         QTest::newRow("mono32") << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 0;
         QTest::newRow("binary") << static_cast<int>(GraphicsImagePixelFormat::Binary) << 0;
@@ -2783,7 +2792,7 @@ private slots:
         QCOMPARE(tile.left() % 2, 0);
         QCOMPARE(tile.width() % 2, 0);
 
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB10Packed, 800, 600));
+        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB10, 800, 600));
         // Same-size live frames keep the previous tile visible until the new
         // crop is accepted. Both formats may align to the same source rect;
         // completion, rather than a geometry change, identifies the new tile.
@@ -2923,30 +2932,30 @@ private slots:
     void nativeIntegerConversionPreservesSeparateDisplayAndCodePrecision()
     {
         using Format = GraphicsImagePixelFormat;
-        using Alignment = GraphicsImageBitAlignment;
+        using Alignment = GraphicsImagePacking;
         struct Fixture { Format format; int bits, count; bool bgr, alpha; };
         const Fixture cases[]{
-            {Format::Mono10Packed, 10, 1, false, false},
-            {Format::Mono12Packed, 12, 1, false, false},
-            {Format::Mono14Packed, 14, 1, false, false},
-            {Format::BGRA12Packed, 12, 4, true, true},
-            {Format::RGBX10Packed, 10, 4, false, false},
+            {Format::Mono10, 10, 1, false, false},
+            {Format::Mono12, 12, 1, false, false},
+            {Format::Mono14, 14, 1, false, false},
+            {Format::BGRA12, 12, 4, true, true},
+            {Format::RGBX10, 10, 4, false, false},
             {Format::BGR48, 16, 3, true, false},
         };
         constexpr int width = 5, height = 3;
         for (const auto& entry : cases)
-            for (const auto alignment : {Alignment::Packed, Alignment::LeastSignificant, Alignment::MostSignificant})
-                for (const bool word : {false, true})
+            for (const auto alignment : {Alignment::Packed, Alignment::LowBits, Alignment::HighBits})
                 {
-                    if (word && (alignment == Alignment::Packed || entry.bits == 16))
+                    if (!GraphicsImageValidation::supportsPacking(entry.format, alignment))
                         continue;
+                    const bool word = alignment != Alignment::Packed;
                     const unsigned mask = (1U << entry.bits) - 1U;
                     const auto code = [&](int x, int y, int c) {
                         return (0xce7U + 619U * x + 131U * y + 97U * c) & mask;
                     };
                     const int storageBits = word ? 16 : entry.bits;
                     const int rowBytes = (width * entry.count * storageBits + 7) / 8;
-                    const int stride = rowBytes + (alignment == Alignment::Packed || word ? 3 : 0);
+                    const int stride = rowBytes + 3;
                     const auto source = buildNativeImage(entry.format, width, height, stride,
                         [&](std::uint8_t* bytes) {
                             for (int y = 0; y < height; ++y)
@@ -2957,7 +2966,7 @@ private slots:
                                     {
                                         auto value = code(x, y, c);
                                         if (word)
-                                            value = alignment == Alignment::MostSignificant
+                                            value = alignment == Alignment::HighBits
                                                 ? (value << (16 - entry.bits)) | ((1U << (16 - entry.bits)) - 1U)
                                                 : value | (0xFFFFU ^ mask);
                                         for (int bit = 0; bit < storageBits; ++bit)
@@ -3005,7 +3014,7 @@ private slots:
         struct Fixture { Format format; QColor first; };
         const Fixture cases[]{
             {Format::Binary, QColor(255, 255, 255)},
-            {Format::BGR10Packed, QColor(150, 90, 105)},
+            {Format::BGR10, QColor(150, 90, 105)},
             {Format::BGRA64, QColor(165, 165, 165, 165)},
             {Format::BayerRG8, QColor(165, 165, 165)},
             {Format::BayerRG12, QColor(90, 128, 165)},
@@ -3016,7 +3025,8 @@ private slots:
         constexpr int width = 1025, height = 1025;
         for (const auto& entry : cases)
         {
-            const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(entry.format, width)) + 3;
+            const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(
+                entry.format, GraphicsImagePacking::Packed, width)) + 3;
             const auto source = buildNativeImage(entry.format, width, height, stride,
                 [&](std::uint8_t* bytes) { std::memset(bytes, 0xa5, static_cast<std::size_t>(stride) * height); });
             QImage scratch;
@@ -3061,10 +3071,10 @@ private slots:
         QCOMPARE(half.pixelColor(1, 0), QColor(1, 1, 16));
         QCOMPARE(half.pixelColor(0, 1), QColor(1, 2, 24));
         QCOMPARE(half.pixelColor(1, 1), QColor(3, 3, 24));
-        // This valid short declared-word row keeps its packed interpretation.
-        auto legacy = source;
-        legacy.bitAlignment = GraphicsImageBitAlignment::MostSignificant;
-        QCOMPARE(NativeImageConversion::convertGraphicsImageToQImage(legacy, buffer, QSize(2, 2), 1), half);
+        // Rows that are too short for 16-bit words are refused, not read as packed ones.
+        auto tooShort = source;
+        tooShort.packing = GraphicsImagePacking::HighBits;
+        QVERIFY(NativeImageConversion::convertGraphicsImageToQImage(tooShort, buffer, QSize(2, 2), 1).isNull());
         const auto preview = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(1, 2), 1);
         QCOMPARE(preview.size(), QSize(1, 2));
         QCOMPARE(preview.pixelColor(0, 0), QColor(0, 0, 16));
@@ -3090,27 +3100,28 @@ private slots:
     void biColorAndYcbcrKeepFixedPixels()
     {
         using Format = GraphicsImagePixelFormat;
-        const auto bicolor = buildNativeImage(Format::BiColorRGBG8, 4, 3, 5, [](std::uint8_t* bytes) {
-            constexpr std::uint8_t rows[]{10,21,52,83,255,91,103,112,125,255,130,146,171,194,255};
+        const auto bicolor = buildNativeImage(Format::BiColorRGBG8, 4, 3, 9, [](std::uint8_t* bytes) {
+            constexpr std::uint8_t rows[]{10,21,52,83,31,42,63,74,255, 91,103,112,125,130,141,152,163,255,
+                                          170,181,192,203,214,225,236,247,255};
             std::copy_n(rows, sizeof rows, bytes);
         });
         QImage buffer;
         const auto full = NativeImageConversion::convertGraphicsImageToQImage(bicolor, buffer, QSize(), 1);
         QCOMPARE(full.size(), QSize(4, 3));
-        QCOMPARE(full.pixelColor(1, 0), QColor(31, 21, 101));
-        QCOMPARE(full.pixelColor(2, 1), QColor(111, 112, 112));
+        QCOMPARE(full.pixelColor(1, 0), QColor(20, 83, 52));
+        QCOMPARE(full.pixelColor(2, 1), QColor(130, 141, 132));
         const auto masked = NativeImageConversion::convertGraphicsImageToQImage(
             bicolor, buffer, QSize(2, 3), 1, 0x05);
-        QCOMPARE(masked.pixelColor(1, 0), QColor(52, 0, 112));
-        QCOMPARE(masked.pixelColor(1, 1), QColor(111, 0, 112));
+        QCOMPARE(masked.pixelColor(1, 0), QColor(31, 0, 57));
+        QCOMPARE(masked.pixelColor(1, 1), QColor(130, 0, 132));
 
         // Exactly the expensive-path OpenMP threshold, with no row padding.
         constexpr int extent = 512;
-        const auto large = buildNativeImage(Format::BiColorRGBG8, extent, extent, extent,
+        const auto large = buildNativeImage(Format::BiColorRGBG8, extent, extent, extent * 2,
             [](std::uint8_t* bytes) {
                 for (int y = 0; y < extent; ++y)
-                    for (int x = 0; x < extent; ++x)
-                        bytes[y * extent + x] = (x & 1) ? 73 : (y & 1) ? 181 : 19;
+                    for (int sample = 0; sample < extent * 2; ++sample)
+                        bytes[y * extent * 2 + sample] = (sample & 1) ? 73 : (sample & 2) ? 181 : 19;
             });
         const auto serial = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 1);
         const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 2);

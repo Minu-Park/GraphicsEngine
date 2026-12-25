@@ -19,7 +19,7 @@ enum class Decoder : std::uint8_t
 };
 enum class Stage : std::uint8_t { None, MonoWindow, RgbMask, ColorLayer };
 /** Row storage used to read high-bit Mono codes before windowing. */
-enum class MonoRows : std::uint8_t { None, Packed, WordLsb, WordMsb, LittleEndian16, HostEndian16 };
+enum class MonoRows : std::uint8_t { None, Packed, LowBits, HighBits, PackedPairs, LittleEndian16, HostEndian16 };
 enum class Hover : std::uint8_t
 {
     None, BayerRaw, Scalar, WideScalar, PackedRgb8, Rgb16, ConvertedSample, YCbCr, JpegRaster, Range
@@ -32,7 +32,8 @@ struct NativeTileLayout
     int componentCount = 0;
     bool phaseSensitive = false;
     bool ycbcr422 = false;
-    bool wordAligned = false;
+    /** Bits from one pixel to the next in the source rows. */
+    int storedBitsPerPixel = 0;
 };
 
 /** Cheap value copied with a tile request. The profile has static lifetime. */

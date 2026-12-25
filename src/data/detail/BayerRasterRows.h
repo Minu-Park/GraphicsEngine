@@ -1,6 +1,7 @@
 #pragma once
 
 #include "data/detail/Bayer8RowDemosaic.h"
+#include "data/detail/GraphicsImageCodeReaders.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
@@ -11,14 +12,6 @@ namespace graphics::detail
 {
 namespace
 {
-
-// The declared alignment selects words only when the complete row fits them.
-// Valid shorter 10/12/14-bit rows retain the existing packed interpretation.
-[[nodiscard]] inline bool usesBayerWords(const GraphicsImage& image, const int bits) noexcept
-{
-    return bits > 8 && bits < 16 && image.bitAlignment != GraphicsImageBitAlignment::Packed
-        && image.width > 0 && image.stride > 0 && image.width <= image.stride / 2;
-}
 
 struct BayerRaster
 {
@@ -33,9 +26,9 @@ class BayerRasterRows
 {
 public:
     BayerRasterRows(const GraphicsImage& image, const GraphicsImageCfaPattern phase,
-                    const int bits, const bool wordAligned, const BayerRaster raster) noexcept
+                    const int bits, const BayerRaster raster) noexcept
         : image_(image), phase_(phase), cell_(bayer8Cell(phase)), bits_(bits),
-          wordAligned_(wordAligned), raster_(raster),
+          raster_(raster),
           interpolate_(std::int64_t{2} * raster.outputWidth >= raster.width
                        && std::int64_t{2} * raster.outputHeight >= raster.height)
     {
@@ -43,13 +36,23 @@ public:
 
     void write(const int y, std::uint8_t* const out) const noexcept
     {
+        GraphicsCpu::detail::withComponentReader(bits_, image_.packing,
+                                                 [&](const auto read) { writeRow(y, out, read); });
+    }
+
+private:
+    template<class Read>
+    void writeRow(const int y, std::uint8_t* const out, const Read readCode) const noexcept
+    {
+        const auto read = [readCode](const std::uint8_t* const bytes, const int x)
+        { return readCode(bytes, static_cast<std::size_t>(x)); };
         const auto sourceY = raster_.y + static_cast<int>(
             static_cast<std::int64_t>(y) * raster_.height / raster_.outputHeight);
         if (!interpolate_)
         {
             const int cellY = std::min(sourceY & ~1, std::max(0, image_.height - 2) & ~1);
             for (int x = 0; x < raster_.outputWidth; ++x)
-                writePreviewPixel(sourceX(x), cellY, out + static_cast<std::size_t>(x) * 3U);
+                writePreviewPixel(sourceX(x), cellY, out + static_cast<std::size_t>(x) * 3U, read);
             return;
         }
 
@@ -68,7 +71,7 @@ public:
                 {
                     const auto wanted = static_cast<Bayer8Channel>(ch);
                     pixel[ch] = (raster_.mask & (1U << ch)) == 0 ? std::uint8_t{0}
-                        : byte(own == wanted ? read(center, sx) : neighbors(sx, sourceY, wanted));
+                        : byte(own == wanted ? read(center, sx) : neighbors(sx, sourceY, wanted, read));
                 }
                 continue;
             }
@@ -95,7 +98,6 @@ public:
         }
     }
 
-private:
     [[nodiscard]] int sourceX(const int x) const noexcept
     {
         return raster_.x + static_cast<int>(
@@ -117,30 +119,9 @@ private:
         return static_cast<std::uint8_t>(value >> (bits_ - 8));
     }
 
-    [[nodiscard]] std::uint32_t read(const std::uint8_t* const bytes, const int x) const noexcept
-    {
-        if (bits_ == 8) return bytes[x];
-        if (bits_ == 16 || wordAligned_)
-        {
-            const auto* const word = bytes + static_cast<std::size_t>(x) * 2U;
-            const auto value = std::uint32_t{word[0]} | (std::uint32_t{word[1]} << 8U);
-            if (bits_ == 16) return value;
-            if (image_.bitAlignment == GraphicsImageBitAlignment::LeastSignificant)
-                return value & ((1U << bits_) - 1U);
-            return value >> (16 - bits_);
-        }
-
-        const auto offset = static_cast<std::size_t>(x) * static_cast<unsigned>(bits_);
-        const auto shift = static_cast<unsigned>(offset % 8U);
-        const auto* const first = bytes + offset / 8U;
-        std::uint32_t packed = 0;
-        for (unsigned i = 0; i < (shift + static_cast<unsigned>(bits_) + 7U) / 8U; ++i)
-            packed |= std::uint32_t{first[i]} << (8U * i);
-        return (packed >> shift) & ((1U << bits_) - 1U);
-    }
-
-    [[nodiscard]] std::uint32_t neighbors(const int x, const int y,
-                                           const Bayer8Channel wanted) const noexcept
+    template<class Read>
+    [[nodiscard]] std::uint32_t neighbors(const int x, const int y, const Bayer8Channel wanted,
+                                          const Read& read) const noexcept
     {
         std::uint32_t total = 0, count = 0;
         for (int dy = -1; dy <= 1; ++dy)
@@ -167,7 +148,8 @@ private:
         pixel[2] = (raster_.mask & 0x04U) ? blue : 0;
     }
 
-    void writePreviewPixel(const int x, const int cellY, std::uint8_t* const pixel) const noexcept
+    template<class Read>
+    void writePreviewPixel(const int x, const int cellY, std::uint8_t* const pixel, const Read& read) const noexcept
     {
         using Phase = GraphicsImageCfaPattern;
         const int cellX = std::min(x & ~1, std::max(0, image_.width - 2) & ~1);
@@ -194,7 +176,6 @@ private:
     GraphicsImageCfaPattern phase_;
     Bayer8Cell cell_;
     int bits_;
-    bool wordAligned_;
     BayerRaster raster_;
     bool interpolate_;
 };

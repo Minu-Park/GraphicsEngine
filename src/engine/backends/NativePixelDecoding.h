@@ -29,7 +29,6 @@ namespace NativePixelDecoding
 using GraphicsCpu::detail::readLittleEndian16;
 using GraphicsCpu::detail::readPackedBits;
 using GraphicsCpu::detail::readComponent;
-using GraphicsCpu::detail::usesWordAlignedComponents;
 
 enum class BayerPattern
 {

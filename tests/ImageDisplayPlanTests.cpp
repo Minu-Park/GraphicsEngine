@@ -24,9 +24,9 @@ using namespace ImageDisplayPlan;
 constexpr const char* kNativeRasterHashes[] = {
     "2734ed064043f7385dd5ca8c353615da2e4f17e23415bbf82184a2acde8e0b05", // Unknown
     "3f62e975973a7031e7dd9cafcb08c9eeccc311d5a977fb126eedfbf521c04369", // Mono 8
-    "cae11b8b1c23eb8f360d9e075abc2c75adaa4f6c66671511fde1a50376a7e596", // Mono 10 Packed
-    "1cb64297ca8e765c64a12820d6c549744bd57379c6eb71dab8386f7ab83cd130", // Mono 12 Packed
-    "3a10279ff8785490bb379f7bedd51936ecd93b7bc130e87471e950f096feadbf", // Mono 14 Packed
+    "cae11b8b1c23eb8f360d9e075abc2c75adaa4f6c66671511fde1a50376a7e596", // Mono 10
+    "1cb64297ca8e765c64a12820d6c549744bd57379c6eb71dab8386f7ab83cd130", // Mono 12
+    "3a10279ff8785490bb379f7bedd51936ecd93b7bc130e87471e950f096feadbf", // Mono 14
     "de3d9b7acd105fb74e35f05bfe4693b4f6e736362647410ef585728aa941190a", // Mono 16
     "dc667673b890de413df6569d6b173ad59a856574dcabb1cdb3d482993be00bee", // Mono 32
     "76986cf2f78bbb7d7fb9c2e82fa477de12d94ecea5b93e6d90559decdfd1e96e", // Binary
@@ -35,28 +35,27 @@ constexpr const char* kNativeRasterHashes[] = {
     "5252dbff7c004044c747f8a09b31787c0a5b78454e069cbd70475558a6d98741", // YCbCr 422 8
     "de633a06d2e6695d485854cdcc6fded3978d209da3fdf82270f956b409791df0", // YCbCr 422 CbYCrY 8
     "b95b1863cea97fc717c0138699b6c03359e04ce59267d9e1810a0e88b7d74a93", // RGBA 32
-    "40a4ed22e55c2014404edec629bfdbb5c5284dab8d5fc80d277cea4459e6019b", // RGB 30
     "834c8b970a5fd8b221c1a3f36084741635be8694d3dad91fb496c61582f26ce0", // RGB 48
     "02827e5d35ade12b73dde6da5f83a2d9ae6bbc68ed7214dc49306666d691893c", // BGR 48
-    "40a4ed22e55c2014404edec629bfdbb5c5284dab8d5fc80d277cea4459e6019b", // RGB 10 Packed
-    "5704a7e9aa9db962f5025f771dbd6541bca96e7dcd3d777844bbf7db9686d7f4", // RGB 12 Packed
-    "88bcadcabf64ae6facb4d451db7e074146947cf405205f46c8c3c94e6f20ba29", // RGB 14 Packed
-    "57982848621d5f68fd5ab298a9c1ac2eee434a8d517fbb2be8331efc94163d14", // BGR 10 Packed
-    "cb7027077bde951f45d9589111d83a59f38de6b1d406b6eb2c1570ceb72c3c1e", // BGR 12 Packed
-    "1c0287bde977af2f3540716e1d5494808a1dbb56a8841873a29fe3c2fdc51971", // BGR 14 Packed
-    "6eac90770f8981a1c0f7cd5bc9c1350c56058d259db209e02525932ec324d137", // RGBA 10 Packed
-    "032576053bdbd59cc1374a271565141f854a917644208516c4f567216256a81d", // RGBA 12 Packed
-    "21fdb2e5340b6201e1afd9b656ced8a935d457999e412263a0b86ccb6455009f", // RGBA 14 Packed
+    "40a4ed22e55c2014404edec629bfdbb5c5284dab8d5fc80d277cea4459e6019b", // RGB 10
+    "5704a7e9aa9db962f5025f771dbd6541bca96e7dcd3d777844bbf7db9686d7f4", // RGB 12
+    "88bcadcabf64ae6facb4d451db7e074146947cf405205f46c8c3c94e6f20ba29", // RGB 14
+    "57982848621d5f68fd5ab298a9c1ac2eee434a8d517fbb2be8331efc94163d14", // BGR 10
+    "cb7027077bde951f45d9589111d83a59f38de6b1d406b6eb2c1570ceb72c3c1e", // BGR 12
+    "1c0287bde977af2f3540716e1d5494808a1dbb56a8841873a29fe3c2fdc51971", // BGR 14
+    "6eac90770f8981a1c0f7cd5bc9c1350c56058d259db209e02525932ec324d137", // RGBA 10
+    "032576053bdbd59cc1374a271565141f854a917644208516c4f567216256a81d", // RGBA 12
+    "21fdb2e5340b6201e1afd9b656ced8a935d457999e412263a0b86ccb6455009f", // RGBA 14
     "b985f2ab88003003f118df956dc3e122865e2d270b025302c1e6b69e0e8e2030", // RGBA 64
     "73b6952b2f94d2b2aa53a56d896c01a94e54a117a1418dc777f869425c8cb76a", // BGRA 32
-    "15202a895383665c8726a066aca2dc33587aa938ee02fb6cd80d637ba3a44d8b", // BGRA 10 Packed
-    "bad1f88c3885773d53261ce8fb4182f20f3cf84631af809e827580bcb87a6df4", // BGRA 12 Packed
-    "e75d0855faa3993fba12ddbd9ed42fb86d5d35095b10d379edb39b83c3968e4a", // BGRA 14 Packed
+    "15202a895383665c8726a066aca2dc33587aa938ee02fb6cd80d637ba3a44d8b", // BGRA 10
+    "bad1f88c3885773d53261ce8fb4182f20f3cf84631af809e827580bcb87a6df4", // BGRA 12
+    "e75d0855faa3993fba12ddbd9ed42fb86d5d35095b10d379edb39b83c3968e4a", // BGRA 14
     "517c621b87cb45f7b64d5e9c185f6f1a9abdfd0d80bfb01ed632cf973e4f2159", // BGRA 64
     "8e96b4e406551911a2987eea7ab782c9052999fa50dcfe2920bf9a459ef37fb7", // RGBX 32
-    "1a11c99d48d88ae5bd9e84768cd10848aa062865b5c2c5852aa10b334466994d", // RGBX 10 Packed
-    "512d70aa8d2c511c36823e3bd1814cda8c58e3b3a0e00ed28ce34bb814d27758", // RGBX 12 Packed
-    "e71fb2aaa7932f1252809951a9e5f67a580dd057727422624b359cc33035b4aa", // RGBX 14 Packed
+    "1a11c99d48d88ae5bd9e84768cd10848aa062865b5c2c5852aa10b334466994d", // RGBX 10
+    "512d70aa8d2c511c36823e3bd1814cda8c58e3b3a0e00ed28ce34bb814d27758", // RGBX 12
+    "e71fb2aaa7932f1252809951a9e5f67a580dd057727422624b359cc33035b4aa", // RGBX 14
     "2efc982ce64a6caa6701bf76b230c443c71e66dc06ed1e112ef64ca83b0e081a", // RGBX 64
     "17df488e8544dc4e0aed4b9ff2a7d0006f28bd877be47d04fa85eeb3b90f64b4", // Bayer GR 8
     "4fa356b0df027c886d85a57ba5a137b92c9a6e9e1875e9676707ba5b4f95ee19", // Bayer GR 10
@@ -78,18 +77,18 @@ constexpr const char* kNativeRasterHashes[] = {
     "72fed6c35505dac92a0d5fcc4d06492a62f1438bb6bff269f1cb56ab7312427b", // Bayer BG 12
     "bad93adcc20826e005ffc4fc28250f2ff630a1dd2729e571173c8d777b444ce8", // Bayer BG 14
     "2b79b59b2ac85509598c20a86c06f7cfead2df7408c5d24fea90ae505b70d5e8", // Bayer BG 16
-    "140d1a0c936d7b4444796eb3ab48be3e1bcdf6317410363f60d986bbc62c0dac", // BiColor RGBG 8
-    "3b9138c9c7425bbe83377ce8a97789d0ff3b4c64101ca1c556edd4e211941454", // BiColor RGBG 10
-    "48bbfdee5d9c2c4b82aacb7756552e9348b5a09a7959dc8b0d59171239d60820", // BiColor RGBG 12
-    "3df601a0d94aa515f6ca51b2eddc37a0fc290e959078b6cddd242132768f1898", // BiColor GRGB 8
-    "f0c86ea9212f63ee0268509286718cc3d808d3b18e025b44e1ed8a661da1609a", // BiColor GRGB 10
-    "62f208ea9b63cad6c8c0a7ded5a5d4c21b1c9789465326f2bedf8a03ec1648d1", // BiColor GRGB 12
-    "dfc547a1d7b42aa30f4c3365b260099be1bc5967174c473f7a94f4a79a314925", // BiColor BGRG 8
-    "f8638e1577efa55013cbc24cff847fc769984c0fb14155c260f39e6bd64c72bd", // BiColor BGRG 10
-    "ea905272ff2ac7e701ac72eada16bc079fc5f815635197cdc5830030a4e11921", // BiColor BGRG 12
-    "8c345cafa731899ea18bee6891c9487cce73cbdb90c8c3aab907bb23a8fc1067", // BiColor GBGR 8
-    "3274654bcd27fb28e1ea5de5925ccd8dc878a05479e9c6b6859e090d939f8d62", // BiColor GBGR 10
-    "5fb25c5700e2f7d08a0db6c5e70f5385894ff55b252c3c3dba8394fa3867ba77", // BiColor GBGR 12
+    "8861cd4926d01687c9dccc1e132de78607950a32f8f2aa64e5cb4b60b1d86c7c", // BiColor RGBG 8
+    "cc59902d207e0e31fe4ea08b10d9f424eb3ca13f5e3a98f27999d8d1404f1233", // BiColor RGBG 10
+    "e96cbc8d4baaea38a252898157534a96c49a5bd0d4158677e6d0d534c550c941", // BiColor RGBG 12
+    "48967526055b634a5f891d0a09a13a518e32e3252ff0fdd85eb0281a54f68efd", // BiColor GRGB 8
+    "0ae774c8b11839cdbfda5764dc68701732f591441cb854f163668e900a16c2d9", // BiColor GRGB 10
+    "3189b5e317e5dc867bd6ca77fc464e8132587d84aa2447933e43043305eb679b", // BiColor GRGB 12
+    "ea206733f68feba9637b2e6c57a3da8406427792c3415eb110585983f8e2bade", // BiColor BGRG 8
+    "776ca9779a04e1442029110cb9f25b6acc2ffdd716def2aae0fab5edaa54db72", // BiColor BGRG 10
+    "d1374046802be3f3edaf5b5d376c2d8fbb7bed7a3b76aeced13eaef4a07000d9", // BiColor BGRG 12
+    "30e1f17a44ed1ec338caea47debcd9dc32c330f4e72f117ee1401773ef127c21", // BiColor GBGR 8
+    "0ebdaba8a407e886eb32046db19d9f288d7f1ce06819655a781109566eeb9c37", // BiColor GBGR 10
+    "1992b66c453b20d020c423ac3660cdf1423ec71f5df07ef9c87b3266f3921437", // BiColor GBGR 12
     "2734ed064043f7385dd5ca8c353615da2e4f17e23415bbf82184a2acde8e0b05", // Raw
     "984f7b5601a986050f69e4ce98e3059c4a7a071b3848fad53966484d34d3347a", // JPEG
     "bb4829fa607462dbaff61a25c7ae57ca3eb0e1026a1f06b087be77c49d069c84", // Mono 32 Signed
@@ -112,9 +111,9 @@ struct NativeExpectation
 constexpr NativeExpectation kNativePlans[] = {
     {D::None, QImage::Format_Invalid, H::None, 1}, // Unknown
     {D::SourceView, QImage::Format_Grayscale8, H::Scalar, 1, 8}, // Mono 8
-    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 4, 10}, // Mono 10 Packed
-    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 2, 12}, // Mono 12 Packed
-    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 4, 14}, // Mono 14 Packed
+    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 4, 10}, // Mono 10
+    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 2, 12}, // Mono 12
+    {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 4, 14}, // Mono 14
     {D::SourceView, QImage::Format_Grayscale16, H::Scalar, 1, 16}, // Mono 16
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32
     {D::Binary, QImage::Format_Grayscale8, H::ConvertedSample, 8, 8}, // Binary
@@ -123,28 +122,27 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 8
     {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 CbYCrY 8
     {D::Rgba32View, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // RGBA 32
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 30
     {D::InterleavedRgb, QImage::Format_RGB888, H::Rgb16, 1}, // RGB 48
     {D::InterleavedRgb, QImage::Format_RGB888, H::Rgb16, 1}, // BGR 48
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 10 Packed
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // RGB 12 Packed
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 14 Packed
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 10 Packed
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // BGR 12 Packed
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 14 Packed
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 10 Packed
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 12 Packed
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 14 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 10
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // RGB 12
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 14
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 10
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // BGR 12
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 14
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 10
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 12
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 14
     {D::InterleavedRgb, QImage::Format_RGBA8888, H::Rgb16, 1}, // RGBA 64
     {D::InterleavedRgb, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // BGRA 32
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 10 Packed
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 12 Packed
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 14 Packed
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 10
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 12
+    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 14
     {D::InterleavedRgb, QImage::Format_RGBA8888, H::Rgb16, 1}, // BGRA 64
     {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 32
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 10 Packed
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 12 Packed
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 14 Packed
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 10
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 12
+    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 14
     {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 64
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2, 0, &ImageRenderingPolicy::kBayer8}, // Bayer GR 8
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer GR 10
@@ -167,16 +165,16 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer BG 14
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer BG 16
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor RGBG 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 12
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor GRGB 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 12
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor BGRG 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 12
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor GBGR 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 12
     {D::None, QImage::Format_Invalid, H::None, 1}, // Raw
     {D::Jpeg, QImage::Format_Invalid, H::JpegRaster, 1}, // JPEG
@@ -299,29 +297,27 @@ private slots:
     void monoWindowRasterIdentity_data()
     {
         QTest::addColumn<Format>("format");
-        QTest::addColumn<GraphicsImageBitAlignment>("alignment");
+        QTest::addColumn<GraphicsImagePacking>("alignment");
         QTest::addColumn<int>("padding");
         QTest::addColumn<int>("declaredBits");
         QTest::addColumn<QByteArray>("expectedHash");
-        using A = GraphicsImageBitAlignment;
+        using A = GraphicsImagePacking;
         // Captured on 15880cf, including raster format and size in each hash.
-        QTest::newRow("packed10") << Format::Mono10Packed << A::Packed << 0 << 0
+        QTest::newRow("packed10") << Format::Mono10 << A::Packed << 0 << 0
             << QByteArray("3d7560e5b275939c496e44d658f2b7477e44a272a16874019ef1c75ad5d9fdd7");
-        QTest::newRow("packed12") << Format::Mono12Packed << A::Packed << 0 << 0
+        QTest::newRow("packed12") << Format::Mono12 << A::Packed << 0 << 0
             << QByteArray("0d1dfe5609e51d06bcdf6addf39779e4b966f00e9b7bc526aefac504217fa15e");
-        QTest::newRow("packed14") << Format::Mono14Packed << A::Packed << 0 << 0
+        QTest::newRow("packed14") << Format::Mono14 << A::Packed << 0 << 0
             << QByteArray("532c7bffdcc655457f0a0b1973e0a576c0719ef073987087a01f817a113d2bbf");
-        QTest::newRow("10-lsb") << Format::Mono10Packed << A::LeastSignificant << 16 << 0
+        QTest::newRow("10-lsb") << Format::Mono10 << A::LowBits << 16 << 0
             << QByteArray("438a44d9d3bf9ccb86f8233fde009858f1b1b13a2b6d192501571e4e0e21218d");
-        QTest::newRow("10-msb") << Format::Mono10Packed << A::MostSignificant << 16 << 0
+        QTest::newRow("10-msb") << Format::Mono10 << A::HighBits << 16 << 0
             << QByteArray("76ce117181c75c356b0c3eb2a81b45dd03d665e90eb0fbdeb0d721d1ecfd9531");
-        QTest::newRow("12-lsb") << Format::Mono12Packed << A::LeastSignificant << 16 << 0
+        QTest::newRow("12-lsb") << Format::Mono12 << A::LowBits << 16 << 0
             << QByteArray("459414edd3414c0348bb595b09c37869c167c99d4521dd1643da1f7a76d0e3f3");
-        QTest::newRow("12-msb") << Format::Mono12Packed << A::MostSignificant << 16 << 0
+        QTest::newRow("12-msb") << Format::Mono12 << A::HighBits << 16 << 0
             << QByteArray("aaec2f53117af296111b0cf8d86e8ea5e473b69e2c94534f060c51db083e5f22");
-        // A packed stride with an LSB/MSB flag is covered by
-        // packedStrideEdgeTilesReadLikeFullFrameAndHover().
-        QTest::newRow("12-packed-declared-10") << Format::Mono12Packed << A::Packed << 0 << 10
+        QTest::newRow("12-packed-declared-10") << Format::Mono12 << A::Packed << 0 << 10
             << QByteArray("fa2efd66d17bf01fb3e21744d03202e5448df74331f138235b1772a8911677d1");
         QTest::newRow("16-container-declared-12") << Format::Mono16 << A::Packed << 0 << 12
             << QByteArray("9d792737044a7fae2f77fb40f542363dee73869e837aedfecf3ddf4222c6e9b2");
@@ -330,13 +326,13 @@ private slots:
     void monoWindowRasterIdentity()
     {
         QFETCH(Format, format);
-        QFETCH(GraphicsImageBitAlignment, alignment);
+        QFETCH(GraphicsImagePacking, alignment);
         QFETCH(int, padding);
         QFETCH(int, declaredBits);
         QFETCH(QByteArray, expectedHash);
         auto source = makeSource(format, padding);
         --source.width;
-        source.bitAlignment = alignment;
+        source.packing = alignment;
         source.declaredMonoSourceBits = static_cast<quint8>(declaredBits);
         QVERIFY(source.isValid());
 
@@ -375,34 +371,34 @@ private slots:
     void packedStrideEdgeTilesReadLikeFullFrameAndHover_data()
     {
         QTest::addColumn<Format>("format");
-        QTest::addColumn<GraphicsImageBitAlignment>("alignment");
+        QTest::addColumn<GraphicsImagePacking>("alignment");
         QTest::addColumn<int>("width");
-        using A = GraphicsImageBitAlignment;
+        using A = GraphicsImagePacking;
         // Widths whose narrow right-edge tiles span exactly 2 bytes per pixel,
         // which a byte-extent rule would mistake for 16-bit words.
-        for (const A alignment : {A::Packed, A::LeastSignificant, A::MostSignificant})
+        for (const A alignment : {A::Packed, A::LowBits, A::HighBits, A::PackedPairs})
         {
             const char* name = alignment == A::Packed ? "packed"
-                : alignment == A::LeastSignificant ? "lsb" : "msb";
-            QTest::newRow(qPrintable(QStringLiteral("10-%1-w13").arg(name))) << Format::Mono10Packed << alignment << 13;
-            QTest::newRow(qPrintable(QStringLiteral("12-%1-w15").arg(name))) << Format::Mono12Packed << alignment << 15;
-            QTest::newRow(qPrintable(QStringLiteral("14-%1-w7").arg(name))) << Format::Mono14Packed << alignment << 7;
+                : alignment == A::LowBits ? "lsb" : alignment == A::HighBits ? "msb" : "pairs";
+            QTest::newRow(qPrintable(QStringLiteral("10-%1-w13").arg(name))) << Format::Mono10 << alignment << 13;
+            QTest::newRow(qPrintable(QStringLiteral("12-%1-w15").arg(name))) << Format::Mono12 << alignment << 15;
+            if (alignment != A::PackedPairs)
+                QTest::newRow(qPrintable(QStringLiteral("14-%1-w7").arg(name))) << Format::Mono14 << alignment << 7;
         }
     }
 
     void packedStrideEdgeTilesReadLikeFullFrameAndHover()
     {
         QFETCH(Format, format);
-        QFETCH(GraphicsImageBitAlignment, alignment);
+        QFETCH(GraphicsImagePacking, alignment);
         QFETCH(int, width);
         const int bits = graphicsImagePixelFormatInfo(format).componentBits;
         GraphicsImage source;
         source.width = width;
         source.height = 4;
         source.pixelFormat = format;
-        source.bitAlignment = alignment;
-        // Minimal packed stride: a word-aligned reading is never possible.
-        source.stride = (width * bits + 7) / 8;
+        source.packing = alignment;
+        source.stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, alignment, width));
         GraphicsFrameAssembler builder;
         auto region = builder.reserve<std::uint8_t>(
             source.stride * source.height, alignof(std::uint32_t)).value();
@@ -416,7 +412,7 @@ private slots:
         {
             const Plan plan = resolve(source, view);
             QCOMPARE(plan.stage, Stage::MonoWindow);
-            QVERIFY(!plan.tile.wordAligned);
+            QCOMPARE(plan.tile.storedBitsPerPixel, GraphicsImageValidation::storedBitsPerPixel(format, alignment));
             QImage buffer;
             ImageDisplayTransform transform;
             transform.setNativeSourceImage(source, plan, buffer, {}, 1);
@@ -436,7 +432,7 @@ private slots:
                     for (int x = rect.left(); x <= rect.right(); ++x)
                     {
                         const unsigned code = NativePixelDecoding::readComponent(
-                            line, x, bits, GraphicsImageBitAlignment::Packed, false);
+                            line, x, bits, alignment);
                         const auto expected = static_cast<int>((code >> shift) & mask);
                         QCOMPARE(int(full.constScanLine(y)[x]), expected);
                         QCOMPARE(int(tile.constScanLine(y - rect.top())[x - rect.left()]), expected);
@@ -505,7 +501,7 @@ private slots:
         source.declaredMonoSourceBits = declaredBits;
         QImage buffer;
         ImageDisplayTransform transform;
-        for (const auto format : {Format::Mono16, Format::Mono12Packed})
+        for (const auto format : {Format::Mono16, Format::Mono12})
         {
             source.pixelFormat = format;
             source.stride = format == Format::Mono16 ? 4 : 3;
@@ -514,7 +510,7 @@ private slots:
             QCOMPARE(plan.stage, Stage::MonoWindow);
             transform.setNativeSourceImage(source, plan, buffer, {}, 1);
             check(transform.displayImage(), transform.view());
-            if (format == Format::Mono12Packed)
+            if (format == Format::Mono12)
                 check(convertNativeTile(source, plan, QRect(0, 0, 2, 1), {}, narrowWindow, 1), plan.view);
         }
 
@@ -555,7 +551,7 @@ private slots:
         QCOMPARE(plan.tile.phaseSensitive, expected.decoder == Decoder::Bayer || expected.decoder == Decoder::BiColor);
         QCOMPARE(plan.tile.ycbcr422, expected.decoder == Decoder::YCbCr422);
         QCOMPARE(plan.tileAlignment, expected.alignment);
-        QVERIFY(!plan.tile.wordAligned);
+        QCOMPARE(plan.tile.storedBitsPerPixel, tileSupported ? info.packedBitsPerPixel() : 0);
     }
 
     void rgba32AndRgbMasks()
@@ -611,23 +607,23 @@ private slots:
     void nativeMonoAndProfile()
     {
         ImageColorView window{ColorLayerModel::Mono, 0U, 12U, 8U, 4U};
-        auto packed = makeSource(Format::Mono12Packed);
+        auto packed = makeSource(Format::Mono12);
         compareProfile(resolve(packed, window).profile, &ImageRenderingPolicy::kMono12Packed);
         window.monoWindowBits = 7;
         QVERIFY(resolve(packed, window).profile == nullptr);
         window.monoWindowBits = 8;
         packed.declaredMonoSourceBits = 10;
         QCOMPARE(resolve(packed, window).monoSourceBits, 10U);
-        packed = makeSource(Format::Mono12Packed, 8);
-        packed.bitAlignment = GraphicsImageBitAlignment::LeastSignificant;
+        packed = makeSource(Format::Mono12, 8);
+        packed.packing = GraphicsImagePacking::LowBits;
         const Plan wordMono = resolve(packed, window);
-        QVERIFY(wordMono.tile.wordAligned);
+        QCOMPARE(wordMono.tile.storedBitsPerPixel, 16);
         QCOMPARE(wordMono.tileAlignment, 1);
         QVERIFY(wordMono.profile == nullptr);
         auto bayer = makeSource(Format::BayerRG10, 12);
-        bayer.bitAlignment = GraphicsImageBitAlignment::MostSignificant;
+        bayer.packing = GraphicsImagePacking::HighBits;
         const Plan wordBayer = resolve(bayer, {});
-        QVERIFY(wordBayer.tile.wordAligned);
+        QCOMPARE(wordBayer.tile.storedBitsPerPixel, 16);
         QCOMPARE(wordBayer.tileAlignment, 2);
         QVERIFY(wordBayer.tile.phaseSensitive);
 

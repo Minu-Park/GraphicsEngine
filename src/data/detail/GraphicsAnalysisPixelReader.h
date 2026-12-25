@@ -21,12 +21,9 @@ public:
     AnalysisPixelReader() = default;
     AnalysisPixelReader(const GraphicsImage& image, AnalysisPixelChannel channel) noexcept
     {
-        using Alignment = GraphicsImageBitAlignment;
         using Channel = AnalysisPixelChannel;
         using Family = GraphicsImagePixelFamily;
-        if (!image.isValid()
-            || (image.bitAlignment != Alignment::Packed && image.bitAlignment != Alignment::LeastSignificant
-                && image.bitAlignment != Alignment::MostSignificant))
+        if (!image.isValid())
             return;
 
         data_ = image.data();
@@ -63,14 +60,25 @@ public:
             return;
         }
 
+        if (info.family == Family::BiColor) {
+            if (channel != Channel::Green && channel != Channel::RedOrBlue) return;
+            const bool greenFirst = info.cfa == GraphicsImageCfaPattern::GRGB
+                || info.cfa == GraphicsImageCfaPattern::GBGR;
+            component_ = (channel == Channel::Green) == greenFirst ? 0U : 1U;
+            bits_ = info.componentBits;
+            components_ = info.componentCount;
+            packing_ = image.packing;
+            sample_ = bits_ == 8 ? componentCode<8> : componentCode<0>;
+            return;
+        }
+
         const bool raw = info.family == Family::Mono || info.family == Family::Binary
-            || info.family == Family::Bayer || info.family == Family::BiColor;
+            || info.family == Family::Bayer;
         if ((!raw && info.family != Family::Rgb) || (raw != (channel == Channel::Raw)))
             return;
         bits_ = info.componentBits;
         components_ = info.componentCount;
-        alignment_ = image.bitAlignment;
-        words_ = usesWordAlignedComponents(image, bits_, info.componentCount);
+        packing_ = image.packing;
         switch (channel) {
         case Channel::Raw: break;
         case Channel::Red: component_ = info.bgr ? 2U : 0U; break;
@@ -123,7 +131,7 @@ private:
                                                std::size_t x) noexcept
     {
         return readComponent(row, x * reader.components_ + reader.component_, Bits ? Bits : reader.bits_,
-                             reader.alignment_, reader.words_);
+                             reader.packing_);
     }
 
     template<int Bits>
@@ -131,7 +139,7 @@ private:
                                        std::size_t x) noexcept
     {
         const auto rgb = readRgbCodes(row, x, Bits ? Bits : reader.bits_, reader.components_,
-                                      reader.component_ != 0, false, reader.alignment_, reader.words_);
+                                      reader.component_ != 0, false, reader.packing_);
         return bt601Luma(rgb.red, rgb.green, rgb.blue);
     }
 
@@ -142,8 +150,7 @@ private:
     std::size_t component_ = 0;
     int bits_ = 0;
     int components_ = 0;
-    GraphicsImageBitAlignment alignment_ = GraphicsImageBitAlignment::Packed;
-    bool words_ = false;
+    GraphicsImagePacking packing_ = GraphicsImagePacking::Packed;
 };
 
 } // namespace

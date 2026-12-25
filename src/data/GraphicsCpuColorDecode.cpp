@@ -71,15 +71,10 @@ GraphicsResult<GraphicsImage> decodeBiColor(GraphicsFrameContext& context,
     const auto& format = graphicsImagePixelFormatInfo(source.pixelFormat);
     if (format.family != GraphicsImagePixelFamily::BiColor)
         return GraphicsFrameError::InvalidInput;
-    using Alignment = GraphicsImageBitAlignment;
-    if (source.bitAlignment != Alignment::Packed && source.bitAlignment != Alignment::LeastSignificant
-        && source.bitAlignment != Alignment::MostSignificant)
-        return GraphicsFrameError::InvalidInput;
     const auto raster = describe(source, options);
     if (!raster) return GraphicsFrameError::InvalidInput;
     return render(context, source, *raster, 3, GraphicsImagePixelFormat::RGB24,
-        graphics::detail::BiColorRows(source, format.cfa, format.componentBits,
-            detail::usesWordAlignedComponents(source, format.componentBits, 1), *raster));
+        graphics::detail::BiColorRows(source, format.cfa, format.componentBits, *raster));
 }
 
 GraphicsResult<GraphicsImage> decodeYcbcr422(GraphicsFrameContext& context,

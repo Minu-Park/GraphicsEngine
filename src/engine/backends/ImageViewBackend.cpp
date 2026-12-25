@@ -842,7 +842,7 @@ QString ImageViewBackend::colorViewText() const
 QString ImageViewBackend::nativeImageFormatText() const
 {
     return m_nativeSourceImage.has_value()
-        ? graphicsImageFormatName(m_nativeSourceImage->pixelFormat)
+        ? graphicsImageFormatName(*m_nativeSourceImage)
         : QString();
 }
 

@@ -42,7 +42,8 @@ struct SampleChannel
         Raw,
         Luma,
         ChromaBlue,
-        ChromaRed
+        ChromaRed,
+        RedOrBlue
     } kind = Kind::Component;
     MeasurementFieldDescriptor field;
 };
@@ -375,15 +376,22 @@ struct NativeImageFormatInfo
                  nativeImageField("image.gray", displayName.toStdString(), bits)}};
     }
 
-    if (info.bayer || info.biColor)
+    if (info.bayer)
     {
-        const QString displayName = info.bayer
-            ? QStringLiteral("Bayer value")
-            : QStringLiteral("BiColor value");
-        const std::string id = info.bayer ? "image.bayer" : "image.bicolor";
         return {{QStringLiteral("Raw"), QColor(40, 40, 40), 0,
                  SampleChannel::Kind::Raw,
-                 nativeImageField(id, displayName.toStdString(), bits)}};
+                 nativeImageField("image.bayer", "Bayer value", bits)}};
+    }
+
+    if (info.biColor)
+    {
+        // Each pixel stores green, and red or blue in turn along the row.
+        return {{QStringLiteral("G"), QColor(55, 150, 80), 1,
+                 SampleChannel::Kind::Component,
+                 nativeImageField("image.g", "Green value", bits)},
+                {QStringLiteral("R/B"), QColor(150, 60, 150), 0,
+                 SampleChannel::Kind::RedOrBlue,
+                 nativeImageField("image.rb", "Red or blue value", bits)}};
     }
 
     if (view.model == ColorLayerModel::Mono
@@ -684,6 +692,7 @@ using GraphicsCpu::detail::bt601Luma;
     case SampleChannel::Kind::Luma: return Pixel::Luma;
     case SampleChannel::Kind::ChromaBlue: return Pixel::ChromaBlue;
     case SampleChannel::Kind::ChromaRed: return Pixel::ChromaRed;
+    case SampleChannel::Kind::RedOrBlue: return Pixel::RedOrBlue;
     case SampleChannel::Kind::Component:
         switch (channel.index) {
         case 0: return Pixel::Red;

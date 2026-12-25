@@ -132,7 +132,7 @@ void interpolatePrivateBayerRowsWithOddBorders()
 
 GraphicsImage encodedImage(GraphicsImagePixelFormat format, int width, int height, int stride,
                            const std::vector<std::uint8_t>& bytes,
-                           GraphicsImageBitAlignment alignment = GraphicsImageBitAlignment::Packed)
+                           GraphicsImagePacking alignment = GraphicsImagePacking::Packed)
 {
     GraphicsFrameAssembler builder;
     GraphicsImageWriterSource source;
@@ -142,7 +142,7 @@ GraphicsImage encodedImage(GraphicsImagePixelFormat format, int width, int heigh
     source.height = height;
     source.stride = stride;
     source.pixelFormat = format;
-    source.bitAlignment = alignment;
+    source.packing = alignment;
     return writeGraphicsImage(builder, source);
 }
 
@@ -150,11 +150,11 @@ void readsNativeAnalysisCodesWithoutDisplayScaling()
 {
     using Channel = GraphicsCpu::AnalysisPixelChannel;
     using Format = GraphicsImagePixelFormat;
-    using Align = GraphicsImageBitAlignment;
+    using Align = GraphicsImagePacking;
     using GraphicsCpu::sampleAnalysisPixel;
 
     // Three packed 12-bit pixels per row, with two bytes of stride padding.
-    const auto packed = encodedImage(Format::Mono12Packed, 3, 2, 7,
+    const auto packed = encodedImage(Format::Mono12, 3, 2, 7,
         {0x09, 0xb0, 0x3a, 0xfb, 0x01, 0xfe, 0xfd,
          0x80, 0x12, 0x00, 0xfe, 0x0f, 0xfc, 0xfb});
     assert(sampleAnalysisPixel(packed, 0, 0, Channel::Raw) == 9);
@@ -167,14 +167,14 @@ void readsNativeAnalysisCodesWithoutDisplayScaling()
     assert(!sampleAnalysisPixel(packed, 3, 1, Channel::Raw));
     assert(!sampleAnalysisPixel(packed, 0, 2, Channel::Raw));
 
-    const auto shortDeclaredWords = encodedImage(Format::Mono12Packed, 3, 1, 5,
-        {0x09, 0xb0, 0x3a, 0xfb, 0x01}, Align::MostSignificant);
-    const auto words = encodedImage(Format::Mono12Packed, 3, 1, 6,
-        {0x90, 0x00, 0xb0, 0x3a, 0xb0, 0x1f}, Align::MostSignificant);
-    assert(sampleAnalysisPixel(shortDeclaredWords, 1, 0, Channel::Raw) == 939);
+    const auto shortDeclaredWords = encodedImage(Format::Mono12, 3, 1, 5,
+        {0x09, 0xb0, 0x3a, 0xfb, 0x01}, Align::HighBits);
+    const auto words = encodedImage(Format::Mono12, 3, 1, 6,
+        {0x90, 0x00, 0xb0, 0x3a, 0xb0, 0x1f}, Align::HighBits);
+    assert(!shortDeclaredWords.isValid() && !sampleAnalysisPixel(shortDeclaredWords, 1, 0, Channel::Raw));
     assert(sampleAnalysisPixel(words, 1, 0, Channel::Raw) == 939);
     auto malformedAlignment = words;
-    malformedAlignment.bitAlignment = static_cast<Align>(127);
+    malformedAlignment.packing = static_cast<Align>(127);
     assert(!malformedAlignment.isValid());
     assert(!sampleAnalysisPixel(malformedAlignment, 1, 0, Channel::Raw));
 
@@ -457,6 +457,7 @@ void measureLargeOffsetTinyRangeAndTightRectangle()
 
 void testUnpackImageCodes();
 void testDemosaicBayer();
+void testDemosaicBayerPackings();
 
 int main()
 {
@@ -473,4 +474,5 @@ int main()
     measureLargeOffsetTinyRangeAndTightRectangle();
     testUnpackImageCodes();
     testDemosaicBayer();
+    testDemosaicBayerPackings();
 }

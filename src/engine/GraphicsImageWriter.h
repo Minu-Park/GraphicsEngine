@@ -36,8 +36,8 @@ struct GraphicsImageWriterSource
     int bitsPerPixel = 0;
     /** Output metadata: producer-defined source format code. */
     int sourceFormat = 0;
-    /** Output metadata: source bit alignment. */
-    GraphicsImageBitAlignment bitAlignment = GraphicsImageBitAlignment::Packed;
+    /** How samples of 10, 12 and 14 bits lie in memory. The image keeps it. */
+    GraphicsImagePacking packing = GraphicsImagePacking::Packed;
     /** Output metadata; also selects the ShiftMono16 amount. */
     std::uint8_t declaredMonoSourceBits = 0;
     /** Output metadata: producer frame counter. */
@@ -105,9 +105,13 @@ struct GraphicsImageWriteLayout
     {
         return reject(GraphicsImageFailure::UnsupportedFormat);
     }
+    if (!GraphicsImageValidation::supportsPacking(source.pixelFormat, source.packing))
+    {
+        return reject(GraphicsImageFailure::UnsupportedPacking);
+    }
 
     const std::size_t minimumRowBytes =
-        GraphicsImageValidation::minimumRowBytes(outputFormat, source.width);
+        GraphicsImageValidation::minimumRowBytes(outputFormat, source.packing, source.width);
     if (minimumRowBytes == 0U)
     {
         return reject(GraphicsImageFailure::ExtentOverflow);
@@ -147,8 +151,7 @@ struct GraphicsImageWriteLayout
     else
     {
         if (source.operation == GraphicsImageWriterOperation::SwapByteOrder
-            && formatInfo.componentBits != 16U
-            && formatInfo.componentBits != 32U)
+            && graphics_image_detail::componentAlignment(source.pixelFormat, source.packing) == 1U)
         {
             return reject(GraphicsImageFailure::UnsupportedConversion);
         }
@@ -186,7 +189,7 @@ struct GraphicsImageWriteLayout
     {
         return reject(GraphicsImageFailure::InvalidStride);
     }
-    const auto layoutFailure = GraphicsImageValidation::layoutFailure(outputFormat, source.width,
+    const auto layoutFailure = GraphicsImageValidation::layoutFailure(outputFormat, source.packing, source.width,
         source.height, static_cast<int>(destinationStride), destinationSize);
     if (layoutFailure != GraphicsImageFailure::None)
     {
@@ -194,8 +197,7 @@ struct GraphicsImageWriteLayout
     }
 
     if (failure) *failure = GraphicsImageFailure::None;
-    const auto& outputInfo = graphicsImagePixelFormatInfo(outputFormat);
-    const std::size_t alignment = outputInfo.componentBits >= 32U ? 4U : outputInfo.componentBits >= 16U ? 2U : 1U;
+    const std::size_t alignment = graphics_image_detail::componentAlignment(outputFormat, source.packing);
     return GraphicsImageWriteLayout{outputFormat, source.width, source.height,
         static_cast<int>(destinationStride), destinationSize, alignment, sourceStride};
 }
@@ -234,7 +236,7 @@ struct GraphicsImageWriteLayout
     else
     {
         // Rows are converted apart, because a stride need not be a multiple of the sample size.
-        const std::size_t sampleBytes = graphics_image_detail::componentAlignment(source.pixelFormat);
+        const std::size_t sampleBytes = graphics_image_detail::componentAlignment(source.pixelFormat, source.packing);
         const std::size_t rowStride = narrows ? sourceStride : destinationStride;
         const std::size_t rowBytes = narrows ? width * 2U : destinationStride;
         for (std::size_t row = 0U; row < height; ++row)
@@ -262,7 +264,7 @@ struct GraphicsImageWriteLayout
     image.declaredMonoSourceBits = source.declaredMonoSourceBits;
     image.sourceFormat = source.sourceFormat;
     image.pixelFormat = outputFormat;
-    image.bitAlignment = source.bitAlignment;
+    image.packing = source.packing;
     image.frameSequence = source.frameSequence;
     if (failure)
     {

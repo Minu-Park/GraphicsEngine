@@ -63,8 +63,8 @@ struct FormatScenario
 
 constexpr FormatScenario kFormatScenarios[] = {
     {"Mono8 (direct)", GraphicsImagePixelFormat::Mono8},
-    {"Mono10 packed", GraphicsImagePixelFormat::Mono10Packed},
-    {"Mono12 packed", GraphicsImagePixelFormat::Mono12Packed},
+    {"Mono10 packed", GraphicsImagePixelFormat::Mono10},
+    {"Mono12 packed", GraphicsImagePixelFormat::Mono12},
     {"Mono16 (direct)", GraphicsImagePixelFormat::Mono16},
     {"Mono32", GraphicsImagePixelFormat::Mono32},
     // GE-28: an 8-bit display container must ignore a wider declared code
@@ -74,7 +74,7 @@ constexpr FormatScenario kFormatScenarios[] = {
     {"Mono16 + declared 12 bit", GraphicsImagePixelFormat::Mono16, 12U},
     {"RGB24 (direct)", GraphicsImagePixelFormat::RGB24},
     {"RGBA32", GraphicsImagePixelFormat::RGBA32},
-    {"RGB10 packed", GraphicsImagePixelFormat::RGB10Packed},
+    {"RGB10 packed", GraphicsImagePixelFormat::RGB10},
     {"RGB48", GraphicsImagePixelFormat::RGB48},
     {"BGRA64", GraphicsImagePixelFormat::BGRA64},
     {"YCbCr 4:2:2", GraphicsImagePixelFormat::YCbCr422_8},
@@ -256,7 +256,8 @@ GraphicsImage buildImage(GraphicsFrameAssembler& builder,
                          Writer&& writer,
                          const std::uint8_t declaredMonoBits = 0U)
 {
-    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, width));
+    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(
+        format, GraphicsImagePacking::Packed, width));
     const auto size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
     const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
     const std::size_t align = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
