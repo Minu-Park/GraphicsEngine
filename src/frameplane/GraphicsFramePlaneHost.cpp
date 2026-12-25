@@ -107,6 +107,8 @@ struct HostShared
 
     static void onBudgetEventThunk(void* ctx, const graphics_backend_detail::BrokerBudgetEvent& event) noexcept;
     void onBudgetEvent(const graphics_backend_detail::BrokerBudgetEvent& event) noexcept;
+    static void onFixedSlotReturnedThunk(void* ctx, GraphicsBufferSetReturnedSlot returned) noexcept;
+    void onFixedSlotReturned(const GraphicsBufferSetReturnedSlot& returned) const noexcept;
     /**
      * Clears pressure when the arena excess has settled to zero against a positive reclaim
      * target, waking every session to refill up to that target. Returns the resulting
@@ -924,6 +926,38 @@ struct GraphicsFramePlaneHostSession::Impl
         GrantRecord* nextFree = nullptr;
     };
 
+    struct FixedSlotGrant final
+    {
+        GraphicsBufferSetId setId = 0;
+        std::uint32_t slotIndex = 0;
+        GraphicsAllocationId allocationId = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+        std::uint64_t mappedBytes = 0;
+        std::uint64_t payloadOffset = 0;
+        std::uint64_t payloadCapacity = 0;
+        std::uint64_t alignment = 0;
+        std::uint64_t grantSequence = 0;
+        bool active = false;
+        bool published = false;
+        OutboundLink grantLink;
+    };
+
+    struct HostBufferSetRecord final
+    {
+        GraphicsBufferSetId setId = 0;
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        bool released = false;
+        std::vector<std::unique_ptr<FixedSlotGrant>> slots;
+    };
+
+    struct MatchedWriter final
+    {
+        GrantRecord* cls = nullptr;
+        FixedSlotGrant* fixed = nullptr;
+    };
+
     struct PendingGrant final
     {
         GrantRecord* grantRec = nullptr;
@@ -1037,12 +1071,22 @@ struct GraphicsFramePlaneHostSession::Impl
     std::atomic<bool> hasAnyStarved{false};
     std::atomic<bool> hasUnusedGrants{false};
 
+    // Producer I/O thread fixed buffer sets (separate from classStates and allGrantRecords).
+    std::unordered_map<GraphicsBufferSetId, std::unique_ptr<HostBufferSetRecord>> bufferSets;
+    std::vector<std::unique_ptr<HostBufferSetRecord>> drainingBufferSets;
+    std::unordered_map<GraphicsLeaseId, FixedSlotGrant*> fixedGrantsByLease;
+    std::mutex fixedRegrantMutex;
+    std::vector<std::pair<GraphicsBufferSetId, std::uint32_t>> pendingFixedRegrants;
+    std::atomic<bool> fixedRegrantPending{false};
+    /** The arena gave memory back, whoever used it; the I/O thread reports it once for all until then. */
+    std::atomic<bool> memoryFreedPending{false};
+
     // Producer I/O thread publish scratch (grown only at setup or prepareClasses).
     std::size_t publishScratchCap = 0;
     std::vector<PublishStorageRef> publishLeasesScratch;
     std::vector<OfferExtent> publishReaderExtentsScratch;
     std::vector<GraphicsAllocationRef> publishViewsScratch;
-    std::vector<GrantRecord*> publishMatchedGrantsScratch;
+    std::vector<MatchedWriter> publishMatchedGrantsScratch;
     std::vector<FrameBodySlice> publishFrameSlicesScratch;
     std::vector<GraphicsFrame> publishFramesScratch;
     std::vector<GraphicsLeaseId> publishSeenKeys;
@@ -1200,6 +1244,16 @@ struct GraphicsFramePlaneHostSession::Impl
             tx.sliceCount = 1U;
             break;
         }
+        case OutboundKind::HostBufferSetGrant: {
+            auto* const slot = static_cast<FixedSlotGrant*>(link.record);
+            const std::size_t wireBytes = encodeBufferSetGrantInline(
+                controlTxBuffer.data(), slot->setId, slot->slotIndex, slot->allocationId,
+                slot->leaseId, slot->generation, slot->mappedBytes, slot->payloadOffset,
+                slot->payloadCapacity, slot->alignment);
+            tx.slices[0] = PlaneChannel::TxSlice{controlTxBuffer.data(), wireBytes};
+            tx.sliceCount = 1U;
+            break;
+        }
         case OutboundKind::HostFrame: {
             auto* const offer = static_cast<OfferRecord*>(link.record);
             tx.slices[0] = PlaneChannel::TxSlice{
@@ -1226,7 +1280,8 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         case OutboundKind::HostClassUpdate:
         case OutboundKind::HostClassRefused:
-        case OutboundKind::HostClassDemandResult: {
+        case OutboundKind::HostClassDemandResult:
+        case OutboundKind::HostBufferSetCreated: {
             const auto* const msg = static_cast<const PendingControlMessage*>(link.record);
             tx.slices[0] = PlaneChannel::TxSlice{
                 reinterpret_cast<const char*>(msg->payload.data()),
@@ -1262,6 +1317,12 @@ struct GraphicsFramePlaneHostSession::Impl
             outbox.complete(link);
             statGrants.fetch_add(1U, std::memory_order_relaxed);
             break;
+        case OutboundKind::HostBufferSetGrant: {
+            outbox.complete(link);
+            statGrants.fetch_add(1U, std::memory_order_relaxed);
+            pruneDrainingBufferSets();
+            break;
+        }
         case OutboundKind::HostFrame: {
             auto* const offer = static_cast<OfferRecord*>(link.record);
             std::vector<std::uint8_t> recycled;
@@ -1309,7 +1370,8 @@ struct GraphicsFramePlaneHostSession::Impl
             break;
         case OutboundKind::HostClassUpdate:
         case OutboundKind::HostClassRefused:
-        case OutboundKind::HostClassDemandResult: {
+        case OutboundKind::HostClassDemandResult:
+        case OutboundKind::HostBufferSetCreated: {
             auto* const msg = static_cast<PendingControlMessage*>(link.record);
             std::unique_ptr<PendingControlMessage> droppedMsg;
             {
@@ -1355,6 +1417,11 @@ struct GraphicsFramePlaneHostSession::Impl
         while (running) {
             deliverPendingResourceObservations();
             if (canWrite) {
+                if (memoryFreedPending.exchange(false, std::memory_order_acq_rel)) notifyMemoryChanged();
+                if (fixedRegrantPending.exchange(false, std::memory_order_acq_rel)) {
+                    running = processPendingFixedRegrants();
+                    if (!running) break;
+                }
                 const bool runTopUp = topUpPending.exchange(false, std::memory_order_acq_rel);
                 if (classUpdatePending.exchange(false, std::memory_order_acq_rel)) {
                     running = processPendingClassUpdates();
@@ -1444,7 +1511,9 @@ struct GraphicsFramePlaneHostSession::Impl
                     receiveSlice = std::min(receiveSlice, static_cast<int>(ms + 1));
                 }
             }
-            if (topUpPending.load(std::memory_order_acquire)) receiveSlice = 0;
+            if (topUpPending.load(std::memory_order_acquire)
+                || fixedRegrantPending.load(std::memory_order_acquire)
+                || memoryFreedPending.load(std::memory_order_acquire)) receiveSlice = 0;
             PlaneChannel::RxFrameView rx{};
             PlaneChannel::IpcFailure failure{};
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
@@ -1564,6 +1633,8 @@ struct GraphicsFramePlaneHostSession::Impl
             if (type == MessageType::CreditRequest) return handleCreditRequest(payload);
             if (type == MessageType::Publish) return handlePublish(payload);
             if (type == MessageType::ClassDemand) return handleClassDemand(payload);
+            if (type == MessageType::CreateBufferSet) return handleCreateBufferSet(payload);
+            if (type == MessageType::ReleaseBufferSet) return handleReleaseBufferSet(payload);
         }
         return protocolFail(GraphicsProtocolError::UnexpectedMessage,
             detail::formatText("Message type %1 is not valid here.", static_cast<int>(type)));
@@ -1680,6 +1751,364 @@ struct GraphicsFramePlaneHostSession::Impl
             }
         }
         return nullptr;
+    }
+
+    [[nodiscard]] FixedSlotGrant* findActiveFixedSlotGrant(const GraphicsLeaseId leaseId) const noexcept
+    {
+        const auto it = fixedGrantsByLease.find(leaseId);
+        return (it != fixedGrantsByLease.end() && it->second != nullptr && it->second->active)
+            ? it->second : nullptr;
+    }
+
+    void pruneDrainingBufferSets() noexcept
+    {
+        if (drainingBufferSets.empty()) return;
+        for (auto it = drainingBufferSets.begin(); it != drainingBufferSets.end();) {
+            bool anyBusy = false;
+            for (const auto& slot : (*it)->slots) {
+                if (!slot->grantLink.isIdle()) {
+                    anyBusy = true;
+                    break;
+                }
+            }
+            if (!anyBusy) it = drainingBufferSets.erase(it);
+            else ++it;
+        }
+    }
+
+    [[nodiscard]] static GraphicsFrameError frameErrorOfLease(const GraphicsLeaseError err) noexcept
+    {
+        switch (err) {
+        case GraphicsLeaseError::InvalidInput: return GraphicsFrameError::InvalidInput;
+        case GraphicsLeaseError::Capacity:
+        case GraphicsLeaseError::BackingStoreCapacity: return GraphicsFrameError::Capacity;
+        case GraphicsLeaseError::Disconnected:
+        case GraphicsLeaseError::WrongEpoch:
+        case GraphicsLeaseError::WrongPeer: return GraphicsFrameError::Disconnected;
+        default: return GraphicsFrameError::Allocation;
+        }
+    }
+
+    bool sendBufferSetCreatedMessage(const BufferSetCreatedMessage& reply)
+    {
+        const PlaneBytes wire = encodeBufferSetCreated(reply);
+        auto msg = std::make_unique<PendingControlMessage>();
+        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(detail::byteData(wire)),
+            reinterpret_cast<const std::uint8_t*>(detail::byteData(wire)) + wire.size());
+        PendingControlMessage* const ptr = msg.get();
+        bool wake = false;
+        bool committed = false;
+        {
+            std::lock_guard<std::mutex> lock(controlMessagesMutex);
+            auto inserted = pendingControlMessages.emplace(ptr, std::move(msg));
+            inserted.first->second->link.bind(&outbox, ptr, OutboundKind::HostBufferSetCreated);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            OutboundBatch batch;
+            batch.push(inserted.first->second->link);
+            committed = outbox.commitLocked(batch, &wake) == Outbox::CommitStatus::Committed;
+            if (!committed) pendingControlMessages.erase(inserted.first);
+        }
+        outbox.wakeOutsideLock(wake);
+        return committed;
+    }
+
+    bool handleCreateBufferSet(PlaneBytesView payload)
+    {
+        CreateBufferSetMessage req;
+        if (!decodeCreateBufferSet(payload, &req) || !fitsSize(req.bytes) || !fitsSize(req.alignment)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed CreateBufferSet."));
+        }
+        const auto bytes = static_cast<std::size_t>(req.bytes);
+        const auto alignment = static_cast<std::size_t>(req.alignment);
+        const auto bufferCount = static_cast<std::size_t>(req.bufferCount);
+
+        GraphicsResourceEvidence evidence;
+        auto createdRes = shared->broker.createBufferSet(
+            peerId, epoch, GraphicsBufferSetSpec{bytes, alignment, bufferCount}, &evidence);
+        if (!createdRes) {
+            const auto err = frameErrorOfLease(createdRes.error());
+            const std::string reason = createdRes.error() == GraphicsLeaseError::Capacity
+                || createdRes.error() == GraphicsLeaseError::BackingStoreCapacity
+                ? "The global frame memory budget does not allow this fixed buffer set."
+                : "Fixed buffer set allocation failed.";
+            return sendBufferSetCreatedMessage(
+                BufferSetCreatedMessage{req.requestId, 0U, static_cast<std::uint32_t>(err), reason});
+        }
+
+        const GraphicsCreatedBufferSet created = std::move(createdRes).value();
+        auto hostSet = std::make_unique<HostBufferSetRecord>();
+        hostSet->setId = created.setId;
+        hostSet->bytes = created.bytes;
+        hostSet->alignment = created.alignment;
+        hostSet->slots.reserve(created.grants.size());
+
+        std::vector<std::unique_ptr<InstalledBacking>> newBackings;
+        newBackings.reserve(created.grants.size());
+        bool exportOk = true;
+        for (const auto& entry : created.grants) {
+            auto desc = shared->broker.exportWritableDescriptor(
+                entry.grant.leaseId, entry.grant.generation, peerId, epoch);
+            if (!desc) {
+                exportOk = false;
+                break;
+            }
+            auto backing = std::make_unique<InstalledBacking>();
+            backing->allocationId = entry.grant.allocationId;
+            backing->access = GraphicsBackingAccess::Writable;
+            backing->phase = InstallPhase::ColdPrepared;
+            backing->descriptor = std::move(desc).value();
+            backing->readOnlyDescriptor = false;
+            backing->mappedBytes = entry.grant.mappedBytes;
+            backing->payloadOffset = entry.grant.payloadOffset;
+            backing->payloadCapacity = entry.grant.classBytes;
+            backing->alignment = entry.grant.alignment;
+            backing->installLink.bind(&outbox, backing.get(), OutboundKind::HostInstall);
+            backing->retireLink.bind(&outbox, backing.get(), OutboundKind::HostRetire);
+            newBackings.push_back(std::move(backing));
+
+            auto slot = std::make_unique<FixedSlotGrant>();
+            slot->setId = created.setId;
+            slot->slotIndex = entry.slotIndex;
+            slot->allocationId = entry.grant.allocationId;
+            slot->leaseId = entry.grant.leaseId;
+            slot->generation = entry.grant.generation;
+            slot->mappedBytes = entry.grant.mappedBytes;
+            slot->payloadOffset = entry.grant.payloadOffset;
+            slot->payloadCapacity = entry.grant.classBytes;
+            slot->alignment = entry.grant.alignment;
+            slot->active = true;
+            slot->published = false;
+            slot->grantLink.bind(&outbox, slot.get(), OutboundKind::HostBufferSetGrant);
+            hostSet->slots.push_back(std::move(slot));
+        }
+
+        if (!exportOk) {
+            newBackings.clear();
+            (void)shared->broker.releaseBufferSet(created.setId, peerId, epoch);
+            return sendBufferSetCreatedMessage(BufferSetCreatedMessage{
+                req.requestId, 0U, static_cast<std::uint32_t>(GraphicsFrameError::Allocation),
+                "Could not export descriptors for fixed buffer set."});
+        }
+
+        const PlaneBytes createdWire = encodeBufferSetCreated(
+            BufferSetCreatedMessage{req.requestId, created.setId, 0U, {}});
+        auto replyMsg = std::make_unique<PendingControlMessage>();
+        replyMsg->payload.assign(reinterpret_cast<const std::uint8_t*>(detail::byteData(createdWire)),
+            reinterpret_cast<const std::uint8_t*>(detail::byteData(createdWire)) + createdWire.size());
+        PendingControlMessage* const replyPtr = replyMsg.get();
+
+        std::size_t totalFixedSlots = created.grants.size();
+        for (const auto& [existingId, existingSet] : bufferSets) {
+            (void)existingId;
+            totalFixedSlots += existingSet->slots.size();
+        }
+        ensurePublishScratchForSlots(std::max(grantPoolSize, totalFixedSlots));
+
+        bool shouldWake = false;
+        bool committed = false;
+        {
+            std::lock_guard<std::mutex> instLock(installedMutex);
+            std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
+            auto insertedMsg = pendingControlMessages.emplace(replyPtr, std::move(replyMsg));
+            insertedMsg.first->second->link.bind(&outbox, replyPtr, OutboundKind::HostBufferSetCreated);
+
+            OutboundBatch batch;
+            std::vector<GraphicsAllocationId> insertedAllocs;
+            insertedAllocs.reserve(newBackings.size());
+            for (std::size_t i = 0; i < newBackings.size(); ++i) {
+                const GraphicsAllocationId allocId = newBackings[i]->allocationId;
+                InstalledBacking* const raw = newBackings[i].get();
+                installed.emplace(allocId, std::move(newBackings[i]));
+                insertedAllocs.push_back(allocId);
+                ++raw->activeDependents;
+                batch.push(raw->installLink);
+                batch.push(hostSet->slots[i]->grantLink);
+            }
+            batch.push(insertedMsg.first->second->link);
+
+            Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
+            {
+                std::lock_guard<std::mutex> outLock(outbox.mutex());
+                status = outbox.commitLocked(batch, &shouldWake);
+            }
+            if (status == Outbox::CommitStatus::Committed) {
+                committed = true;
+                for (auto& slot : hostSet->slots) {
+                    slot->grantSequence = ++grantsIssued;
+                    fixedGrantsByLease.emplace(slot->leaseId, slot.get());
+                }
+                bufferSets.emplace(created.setId, std::move(hostSet));
+            } else {
+                pendingControlMessages.erase(insertedMsg.first);
+                for (const GraphicsAllocationId allocId : insertedAllocs) {
+                    const auto bIt = installed.find(allocId);
+                    if (bIt != installed.end()) {
+                        newBackings.push_back(std::move(bIt->second));
+                        installed.erase(bIt);
+                    }
+                }
+            }
+        }
+        newBackings.clear();
+        outbox.wakeOutsideLock(shouldWake);
+        if (!committed) {
+            (void)shared->broker.releaseBufferSet(created.setId, peerId, epoch);
+            return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
+                GE_PLANE_TEXT("Outbox closed while committing fixed buffer set."));
+        }
+        notifyMemoryChanged();
+        return true;
+    }
+
+    bool handleReleaseBufferSet(PlaneBytesView payload)
+    {
+        ReleaseBufferSetMessage msg;
+        if (!decodeReleaseBufferSet(payload, &msg)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed ReleaseBufferSet."));
+        }
+        auto it = bufferSets.find(msg.setId);
+        if (it == bufferSets.end()) {
+            return true;
+        }
+        std::unique_ptr<HostBufferSetRecord> releasedSet = std::move(it->second);
+        bufferSets.erase(it);
+        releasedSet->released = true;
+
+        bool anyStarted = false;
+        {
+            std::lock_guard<std::mutex> instLock(installedMutex);
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            for (const auto& slot : releasedSet->slots) {
+                if (slot->grantLink.state == OutboundState::Linked) {
+                    (void)outbox.removeLinkedLocked(slot->grantLink);
+                } else if (slot->grantLink.state == OutboundState::Started) {
+                    anyStarted = true;
+                }
+                if (slot->active) {
+                    const auto bIt = installed.find(slot->allocationId);
+                    if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
+                        --bIt->second->activeDependents;
+                    }
+                    fixedGrantsByLease.erase(slot->leaseId);
+                    slot->active = false;
+                    slot->published = false;
+                    slot->leaseId = 0U;
+                }
+            }
+        }
+        if (anyStarted) {
+            drainingBufferSets.push_back(std::move(releasedSet));
+        } else {
+            releasedSet.reset();
+        }
+        (void)shared->broker.releaseBufferSet(msg.setId, peerId, epoch);
+        notifyMemoryChanged();
+        return true;
+    }
+
+    void notifyMemoryChanged()
+    {
+        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onMemoryChanged) {
+            shared->callbacks.onMemoryChanged(peerId, epoch);
+        }
+    }
+
+    bool processPendingFixedRegrants()
+    {
+        std::vector<std::pair<GraphicsBufferSetId, std::uint32_t>> items;
+        {
+            std::lock_guard<std::mutex> lock(fixedRegrantMutex);
+            items.swap(pendingFixedRegrants);
+        }
+        for (const auto& [setId, slotIndex] : items) {
+            const auto setIt = bufferSets.find(setId);
+            if (setIt == bufferSets.end() || setIt->second->released
+                || slotIndex >= setIt->second->slots.size()) {
+                continue;
+            }
+            FixedSlotGrant& slot = *setIt->second->slots[slotIndex];
+            if (slot.active || !slot.grantLink.isIdle()) {
+                continue;
+            }
+            auto regrant = shared->broker.regrantBufferSetSlot(setId, slotIndex, peerId, epoch);
+            if (!regrant) {
+                continue;
+            }
+            const GraphicsWriterGrant grant = regrant.value();
+            bool shouldWake = false;
+            Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
+            {
+                std::lock_guard<std::mutex> instLock(installedMutex);
+                const auto bIt = installed.find(grant.allocationId);
+                if (bIt != installed.end()) {
+                    slot.allocationId = grant.allocationId;
+                    slot.leaseId = grant.leaseId;
+                    slot.generation = grant.generation;
+                    slot.mappedBytes = grant.mappedBytes;
+                    slot.payloadOffset = grant.payloadOffset;
+                    slot.payloadCapacity = grant.classBytes;
+                    slot.alignment = grant.alignment;
+                    slot.active = true;
+                    slot.published = false;
+
+                    std::lock_guard<std::mutex> outLock(outbox.mutex());
+                    OutboundBatch batch;
+                    batch.push(slot.grantLink);
+                    status = outbox.commitLocked(batch, &shouldWake);
+                    if (status == Outbox::CommitStatus::Committed) {
+                        ++bIt->second->activeDependents;
+                        slot.grantSequence = ++grantsIssued;
+                        fixedGrantsByLease.emplace(slot.leaseId, &slot);
+                    } else {
+                        slot.active = false;
+                        slot.leaseId = 0U;
+                    }
+                }
+            }
+            outbox.wakeOutsideLock(shouldWake);
+            if (status != Outbox::CommitStatus::Committed) {
+                (void)shared->broker.releaseLease(grant.leaseId, grant.generation, peerId, epoch);
+                if (status == Outbox::CommitStatus::StateViolation) {
+                    return protocolFail(GraphicsProtocolError::OutboundStateViolation,
+                        GE_PLANE_TEXT("Outbound link state violation on fixed buffer regrant."));
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::vector<GraphicsBufferSetSnapshot> bufferSetSnapshots() const
+    {
+        auto stats = shared->broker.bufferSetStats(peerId, epoch);
+        std::vector<GraphicsBufferSetSnapshot> result;
+        if (stats.empty()) return result;
+        const auto arenaStats = shared->broker.globalArenaStats();
+        std::uint64_t rev = 0U;
+        {
+            std::lock_guard<std::mutex> lock(classSnapshotMutex);
+            rev = ++observationRevision;
+        }
+        result.reserve(stats.size());
+        for (const auto& s : stats) {
+            GraphicsBufferSetSnapshot snap;
+            snap.peerId = peerId;
+            snap.epoch = epoch;
+            snap.setId = s.setId;
+            snap.bytes = s.bytes;
+            snap.alignment = s.alignment;
+            snap.bufferCount = s.bufferCount;
+            snap.allocatedBackings = s.allocatedBackings;
+            snap.withProducer = s.withProducer;
+            snap.withReaders = s.withReaders;
+            snap.observationRevision = rev;
+            if (arenaStats) {
+                if (arenaStats->globalBudgetBytes != 0U) snap.globalMemoryBudgetBytes = arenaStats->globalBudgetBytes;
+                snap.globalManagedBytes = arenaStats->managedBytes;
+            }
+            result.push_back(snap);
+        }
+        return result;
     }
 
     [[nodiscard]] GrantRecord* acquireGrantRecord() noexcept
@@ -3146,36 +3575,40 @@ struct GraphicsFramePlaneHostSession::Impl
                     return protocolFail(GraphicsProtocolError::ReaderReferenceRejected,
                         detail::formatText("Reader lease %1 is not a live offer of this session.", lease.leaseId));
                 }
-                publishMatchedGrantsScratch.push_back(nullptr);
+                publishMatchedGrantsScratch.push_back(MatchedWriter{});
                 publishReaderExtentsScratch.push_back(extent);
                 continue;
             }
             GrantRecord* const rec = findActiveGrant(lease.leaseId);
+            FixedSlotGrant* const fixedRec = rec == nullptr ? findActiveFixedSlotGrant(lease.leaseId) : nullptr;
+            const bool foundWriter = rec != nullptr || fixedRec != nullptr;
+            const GraphicsAllocationId matchedAlloc = rec ? rec->allocationId : (fixedRec ? fixedRec->allocationId : 0U);
+            const std::uint32_t matchedGen = rec ? rec->generation : (fixedRec ? fixedRec->generation : 0U);
+            const bool matchedPublished = rec ? rec->published : (fixedRec ? fixedRec->published : false);
             if (lease.role == StorageRole::Published) {
                 transaction = true;
                 ++publishedRefs;
-                if (rec == nullptr || rec->allocationId != lease.allocationId || rec->generation != lease.generation) {
+                if (!foundWriter || matchedAlloc != lease.allocationId || matchedGen != lease.generation) {
                     return protocolFail(GraphicsProtocolError::PublishedReferenceRejected,
                         detail::formatText("Lease %1 is not a writer lease this session holds.", lease.leaseId));
                 }
-                if (!rec->published) {
+                if (!matchedPublished) {
                     return protocolFail(GraphicsProtocolError::StorageRoleMismatch,
                         detail::formatText("Lease %1 is not published yet.", lease.leaseId));
                 }
-                publishMatchedGrantsScratch.push_back(rec);
+                publishMatchedGrantsScratch.push_back(MatchedWriter{rec, fixedRec});
                 publishReaderExtentsScratch.push_back(OfferExtent{});
                 continue;
             }
-            if (rec == nullptr) {
+            if (!foundWriter) {
                 return protocolFail(GraphicsProtocolError::UnknownLease,
                     detail::formatText("Lease %1 was not granted to this session.", lease.leaseId));
             }
-            if (rec->published || rec->allocationId != lease.allocationId
-                || rec->generation != lease.generation) {
+            if (matchedPublished || matchedAlloc != lease.allocationId || matchedGen != lease.generation) {
                 return protocolFail(GraphicsProtocolError::LeaseMismatch,
                     detail::formatText("Lease %1 does not match its grant.", lease.leaseId));
             }
-            publishMatchedGrantsScratch.push_back(rec);
+            publishMatchedGrantsScratch.push_back(MatchedWriter{rec, fixedRec});
             publishReaderExtentsScratch.push_back(OfferExtent{});
         }
         }
@@ -3198,7 +3631,12 @@ struct GraphicsFramePlaneHostSession::Impl
                 return protocolFail(GraphicsProtocolError::PublishRejected, leaseErrorText(result.error()));
             }
             statWritersSealed.fetch_add(1U, std::memory_order_relaxed);
-            GrantRecord* const rec = publishMatchedGrantsScratch[i];
+            const MatchedWriter matched = publishMatchedGrantsScratch[i];
+            if (matched.fixed != nullptr) {
+                matched.fixed->published = true;
+                continue;
+            }
+            GrantRecord* const rec = matched.cls;
             rec->published = true;
             if (rec->classState != nullptr) {
                 ClassGrantState& cls = *rec->classState;
@@ -3317,9 +3755,14 @@ struct GraphicsFramePlaneHostSession::Impl
                     entry.reader = true;
                     entry.extent = publishReaderExtentsScratch[i];
                 } else {
-                    const GrantRecord* const rec = publishMatchedGrantsScratch[i];
-                    capacity = rec->classBytes;
-                    alignment = rec->alignment;
+                    const MatchedWriter matched = publishMatchedGrantsScratch[i];
+                    if (matched.fixed != nullptr) {
+                        capacity = matched.fixed->payloadCapacity;
+                        alignment = matched.fixed->alignment;
+                    } else {
+                        capacity = matched.cls->classBytes;
+                        alignment = matched.cls->alignment;
+                    }
                 }
                 if (capacity == 0U || alignment == 0U || (alignment & (alignment - 1U)) != 0U
                     || capacity > static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)() / 2U)) {
@@ -3789,7 +4232,8 @@ struct GraphicsFramePlaneHostSession::Impl
         if (canWrite && canRead) {
             std::lock_guard<std::mutex> instLock(installedMutex);
             std::lock_guard<std::mutex> outLock(outbox.mutex());
-            writerLease = findActiveGrant(release.leaseId) != nullptr;
+            writerLease = findActiveGrant(release.leaseId) != nullptr
+                || findActiveFixedSlotGrant(release.leaseId) != nullptr;
         }
         if (writerLease) {
             FRAMEPLANE_TEST_PROBE(HostRelease);
@@ -3799,9 +4243,27 @@ struct GraphicsFramePlaneHostSession::Impl
                 std::lock_guard<std::mutex> instLock(installedMutex);
                 std::lock_guard<std::mutex> outLock(outbox.mutex());
                 GrantRecord* const rec = findActiveGrant(release.leaseId);
-                if (rec == nullptr) {
+                FixedSlotGrant* const fixedRec = rec == nullptr ? findActiveFixedSlotGrant(release.leaseId) : nullptr;
+                if (rec == nullptr && fixedRec == nullptr) {
                     err = GraphicsProtocolError::UnknownLease;
                     errDetail = detail::formatText("Lease %1 is not held.", release.leaseId);
+                } else if (fixedRec != nullptr) {
+                    if (fixedRec->generation != release.generation) {
+                        err = GraphicsProtocolError::LeaseMismatch;
+                        errDetail = detail::formatText("Lease %1 has another generation.", release.leaseId);
+                    } else if (!fixedRec->grantLink.isIdle()) {
+                        err = GraphicsProtocolError::ReleaseRejected;
+                        errDetail = detail::formatText("Lease %1 was released before its Grant completed.", release.leaseId);
+                    } else {
+                        const auto bIt = installed.find(fixedRec->allocationId);
+                        if (bIt != installed.end() && bIt->second->activeDependents > 0U) {
+                            --bIt->second->activeDependents;
+                        }
+                        fixedGrantsByLease.erase(fixedRec->leaseId);
+                        fixedRec->active = false;
+                        fixedRec->published = false;
+                        fixedRec->leaseId = 0U;
+                    }
                 } else if (rec->generation != release.generation) {
                     err = GraphicsProtocolError::LeaseMismatch;
                     errDetail = detail::formatText("Lease %1 has another generation.", release.leaseId);
@@ -3972,7 +4434,26 @@ struct GraphicsFramePlaneHostSession::Impl
                     releaseGrantRecord(rec);
                 }
             }
+            for (auto& [setId, setRec] : bufferSets) {
+                (void)setId;
+                for (auto& slot : setRec->slots) {
+                    if (slot->active && !slot->published && slot->grantSequence > peerGrantsReceived) {
+                        (void)shared->broker.releaseLease(slot->leaseId, slot->generation, peerId, epoch);
+                        fixedGrantsByLease.erase(slot->leaseId);
+                        slot->active = false;
+                        slot->leaseId = 0U;
+                    }
+                }
+            }
         }
+
+        for (auto& [setId, setRec] : bufferSets) {
+            (void)setRec;
+            (void)shared->broker.releaseBufferSet(setId, peerId, epoch);
+        }
+        bufferSets.clear();
+        drainingBufferSets.clear();
+        fixedGrantsByLease.clear();
 
         for (GrantRecord* const rec : allGrantRecords) {
             if (rec->active) {
@@ -4075,6 +4556,16 @@ std::optional<GraphicsClassControlSnapshot> GraphicsFramePlaneHostSession::class
     return m_impl->classSnapshot(bytes, alignment);
 }
 
+std::vector<GraphicsBufferSetSnapshot> GraphicsFramePlaneHostSession::bufferSetSnapshots() const
+{
+    return m_impl->bufferSetSnapshots();
+}
+
+std::optional<GraphicsEngineStats> GraphicsFramePlaneHostSession::globalArenaStats() const
+{
+    return m_impl->shared->broker.globalArenaStats();
+}
+
 bool GraphicsFramePlaneHostSession::prepareClasses(const Span<const GraphicsBackingClass> classes)
 {
     return m_impl->queuePositiveTargets(classes, false);
@@ -4150,11 +4641,16 @@ void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcep
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     GraphicsFramePlaneTestProbe::waitFreedObserverGate(freed.peerId);
 #endif
-    if (stopping.load(std::memory_order_acquire) || freed.peerId == 0U || freed.epoch == 0U) return;
+    if (stopping.load(std::memory_order_acquire)) return;
+    // A backing that no peer has installed names no peer; its memory counts all the same.
     for (const auto& session : roster()) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
-        if (impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
+        if (freed.peerId != 0U && freed.epoch != 0U && impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
             impl.enqueueRetire(freed.allocationId);
+        }
+        if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
+            && !impl.memoryFreedPending.exchange(true, std::memory_order_acq_rel)) {
+            impl.channel->wakeDuplex();
         }
     }
 }
@@ -4269,6 +4765,32 @@ void HostShared::onReclaimNeededThunk(void* const ctx, const GraphicsReclaimRequ
     static_cast<HostShared*>(ctx)->onReclaimNeeded(request);
 }
 
+void HostShared::onFixedSlotReturnedThunk(void* const ctx, const GraphicsBufferSetReturnedSlot returned) noexcept
+{
+    static_cast<HostShared*>(ctx)->onFixedSlotReturned(returned);
+}
+
+void HostShared::onFixedSlotReturned(const GraphicsBufferSetReturnedSlot& returned) const noexcept
+{
+    if (stopping.load(std::memory_order_acquire) || returned.peerId == 0U || returned.epoch == 0U
+        || returned.setId == 0U) {
+        return;
+    }
+    for (const auto& session : roster()) {
+        GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
+        if (impl.peerId == returned.peerId && impl.epoch == returned.epoch
+            && impl.canWrite && !impl.ended.load(std::memory_order_acquire)) {
+            {
+                std::lock_guard<std::mutex> lock(impl.fixedRegrantMutex);
+                impl.pendingFixedRegrants.emplace_back(returned.setId, returned.slotIndex);
+            }
+            impl.fixedRegrantPending.store(true, std::memory_order_release);
+            impl.channel->wakeDuplex();
+            break;
+        }
+    }
+}
+
 void HostShared::onReclaimNeeded(const GraphicsReclaimRequest& request) const noexcept
 {
     if (stopping.load(std::memory_order_acquire) || request.peerId == 0U || request.epoch == 0U) return;
@@ -4339,13 +4861,20 @@ GraphicsBrokerResult<std::unique_ptr<GraphicsFramePlaneHost>> GraphicsFramePlane
         if (error) *error = detail::formatText("Broker rejected budget callback registration (%1).", static_cast<int>(budgetRegistered.error()));
         return budgetRegistered.error();
     }
+    auto fixedReturnedRegistered = broker.setFixedSlotReturnedCallback(GraphicsSharedBroker::FixedSlotReturnedCallback{
+        shared, &HostShared::onFixedSlotReturnedThunk});
+    if (!fixedReturnedRegistered) {
+        if (error) *error = detail::formatText("Broker rejected fixed-slot callback registration (%1).", static_cast<int>(fixedReturnedRegistered.error()));
+        return fixedReturnedRegistered.error();
+    }
     return std::unique_ptr<GraphicsFramePlaneHost>(new GraphicsFramePlaneHost(
         broker,
         std::move(shared),
         std::move(registered).value(),
         std::move(capRegistered).value(),
         std::move(reclaimRegistered).value(),
-        std::move(budgetRegistered).value()));
+        std::move(budgetRegistered).value(),
+        std::move(fixedReturnedRegistered).value()));
 }
 
 GraphicsFramePlaneHost::GraphicsFramePlaneHost(
@@ -4354,13 +4883,15 @@ GraphicsFramePlaneHost::GraphicsFramePlaneHost(
     GraphicsSharedBroker::BackingFreedRegistration freedRegistration,
     GraphicsSharedBroker::CapacityAvailableRegistration capacityRegistration,
     GraphicsSharedBroker::ReclaimNeededRegistration reclaimRegistration,
-    GraphicsSharedBroker::CallbackRegistration budgetRegistration) noexcept
+    GraphicsSharedBroker::CallbackRegistration budgetRegistration,
+    GraphicsSharedBroker::CallbackRegistration fixedSlotReturnedRegistration) noexcept
     : m_broker(broker)
     , m_shared(std::move(shared))
     , m_freedRegistration(std::move(freedRegistration))
     , m_capacityRegistration(std::move(capacityRegistration))
     , m_reclaimRegistration(std::move(reclaimRegistration))
     , m_budgetRegistration(std::move(budgetRegistration))
+    , m_fixedSlotReturnedRegistration(std::move(fixedSlotReturnedRegistration))
 {
 }
 
@@ -4387,6 +4918,7 @@ void GraphicsFramePlaneHost::shutdown() noexcept
     m_capacityRegistration.unregister();
     m_reclaimRegistration.unregister();
     m_budgetRegistration.unregister();
+    m_fixedSlotReturnedRegistration.unregister();
     for (const auto& session : *sessions) {
         session->m_impl->requestStop();
     }

@@ -40,6 +40,16 @@ include for the frame types. The rules that a producer sees are in [the API desi
   `GraphicsFrameContextSource::contentPool()`. The default is the pool of the Local
   context; a source that lets more frames exist at once returns its own, as the frame plane
   producer session does.
+- A source whose private `fixedBufferBytes()` is not zero already owns the buffer of this
+  frame. The builder binds it at construction. An image inside the buffer that needs no
+  conversion stays where it is; only its row padding and the unused tail are cleared.
+  Further resources are written to zeroed scratch memory and placed into free parts of the
+  buffer at `publish()`. A conversion, a misaligned image or a resource that does not fit
+  moves the whole frame to `beginFallbackFrame()` with one copy, and an image that lies
+  partly outside the buffer is an error.
+- A frame in a fixed buffer keeps a device buffer busy. Whatever keeps a frame without a
+  bound, such as a viewer snapshot or Save, first copies it with `detachFixedBufferFrame()`;
+  display and frames in ordinary or elastic shared memory are not copied.
 - `GraphicsImageSource` rows that are copied or converted are stored without padding,
   except for a packed format of unknown layout, which keeps its stride. Samples in the memory of `reserve(bytes)` that need no conversion are used in place and
   keep the source stride. `writeGraphicsImage()` always keeps the source stride. Both use

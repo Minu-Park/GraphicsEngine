@@ -151,6 +151,9 @@ private slots:
     void localViewIdentityIsRecognizedOnlyByTheBrokerThatCreatedIt();
     void readerOnlyDeathRestoresShareableStateWhenLiveHoldersRemain();
     void localReaderViewCarriesEngineDomainAndImportsWithoutCopy();
+    void fixedBufferSetLifecycleBudgetAndClassIsolation();
+    void endedEpochGivesBackItsOpenBufferSet_data();
+    void endedEpochGivesBackItsOpenBufferSet();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -2971,6 +2974,190 @@ void GraphicsEngineSharedBrokerTests::localReaderViewCarriesEngineDomainAndImpor
     }
     QCOMPARE(broker.backingState(grant.allocationId).value(), GraphicsBackingState::Idle);
     QCOMPARE(foreignFrame.images()[0].payload.pixels.data()[0], std::uint8_t{0x3C});
+}
+
+void GraphicsEngineSharedBrokerTests::endedEpochGivesBackItsOpenBufferSet_data()
+{
+    QTest::addColumn<bool>("clean");
+    QTest::newRow("clean close") << true;
+    QTest::newRow("dead epoch") << false;
+}
+
+void GraphicsEngineSharedBrokerTests::endedEpochGivesBackItsOpenBufferSet()
+{
+    QFETCH(bool, clean);
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 4U});
+    auto producer = engine.registerProducer({"broker-open-set", 0U, kSlotBytes * 4U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsConnectionEpoch epoch = 9902U;
+    QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+    const auto managed = [&] { return broker.globalArenaStats()->managedBytes; };
+    const std::size_t before = managed();
+
+    // Every buffer has gone round once: published, given up by the writer and, but for one, by its reader.
+    const auto created = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 3U});
+    QVERIFY(created.hasValue());
+    std::vector<GraphicsAllocationRef> readers;
+    for (const GraphicsBufferSetSlotGrant& slot : created.value().grants)
+    {
+        const auto view = broker.writableView(slot.grant.leaseId, slot.grant.generation, kWriterPeer, epoch);
+        QVERIFY(view.hasValue());
+        std::memset(view.value().data, 0x66, view.value().size);
+        QVERIFY(broker.publish(slot.grant.leaseId, slot.grant.generation, kWriterPeer, epoch).hasValue());
+        readers.push_back(broker.createLocalReaderView(slot.grant.allocationId, slot.grant.generation).value());
+        QVERIFY(broker.releaseLease(slot.grant.leaseId, slot.grant.generation, kWriterPeer, epoch).hasValue());
+    }
+    readers.resize(1U);
+    QVERIFY(managed() > before);
+    const std::size_t oneSlot = (managed() - before) / 3U;
+
+    // The producer ends without releasing the set. No lease is left that could keep the epoch open.
+    if (clean)
+    {
+        QVERIFY(broker.closeEpoch(kWriterPeer, epoch).hasValue());
+    }
+    else
+    {
+        const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessTerminated, 4244U, 10, true};
+        QVERIFY(broker.declareEpochDead(kWriterPeer, epoch, proof).hasValue());
+    }
+    QCOMPARE(managed(), before + oneSlot);
+    QCOMPARE(readers.front()->base()[0], std::byte{0x66});
+    readers.clear();
+    QCOMPARE(managed(), before);
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::fixedBufferSetLifecycleBudgetAndClassIsolation()
+{
+    // Global budget holds 5 x 4096 = 20480 bytes.
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 5U});
+    auto producer = engine.registerProducer({"broker-fixed-set", 0U, kSlotBytes * 5U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsConnectionEpoch epoch = 9901U;
+    QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {{kSlotBytes, 64U, 2U}}).hasValue());
+
+    auto returned = std::make_shared<std::vector<GraphicsBufferSetReturnedSlot>>();
+    auto reg = broker.setFixedSlotReturnedCallback({
+        returned,
+        [](void* ctx, const GraphicsBufferSetReturnedSlot info) noexcept {
+            static_cast<std::vector<GraphicsBufferSetReturnedSlot>*>(ctx)->push_back(info);
+        }});
+    QVERIFY(reg.hasValue());
+
+    // Hold one elastic frame (4096 bytes) so only 4 x 4096 remain in budget.
+    const GraphicsWriterGrant elastic = broker.grantWriter(kWriterPeer, epoch, kSlotBytes, 64U).value();
+    {
+        auto w = broker.writableView(elastic.leaseId, elastic.generation, kWriterPeer, epoch).value();
+        std::memset(w.data, 0x5A, w.size);
+    }
+    QVERIFY(broker.publish(elastic.leaseId, elastic.generation, kWriterPeer, epoch).hasValue());
+    auto heldElasticView = broker.createLocalReaderView(elastic.allocationId, elastic.generation).value();
+    QVERIFY(broker.releaseLease(elastic.leaseId, elastic.generation, kWriterPeer, epoch).hasValue());
+
+    // All-or-nothing refusal: requesting 5 x 4096 exceeds remaining 4 x 4096 and must NOT evict heldElasticView.
+    const auto tooBig = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 5U});
+    QVERIFY(!tooBig.hasValue());
+    QCOMPARE(tooBig.error(), GraphicsLeaseError::Capacity);
+    QCOMPARE(heldElasticView->base()[0], std::byte{0x5A});
+    QCOMPARE(broker.classBackingCount(kWriterPeer, epoch, kSlotBytes, 64U), std::size_t{1U});
+
+    // Creating a 3-slot fixed set fits (1 elastic + 3 fixed = 4 x 4096 <= 5 x 4096).
+    const auto createdRes = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 3U});
+    QVERIFY(createdRes.hasValue());
+    const GraphicsCreatedBufferSet& created = createdRes.value();
+    QCOMPARE(created.grants.size(), std::size_t{3U});
+    QCOMPARE(created.bytes, kSlotBytes);
+    QCOMPARE(created.alignment, std::size_t{4096U});
+
+    // Elastic class path must not see fixed-set backings.
+    QCOMPARE(broker.classBackingCount(kWriterPeer, epoch, kSlotBytes, 64U), std::size_t{1U});
+    QCOMPARE(broker.classBackingCount(kWriterPeer, epoch, kSlotBytes, 4096U), std::size_t{0U});
+    const auto retired = broker.retireExcessBackings(kWriterPeer, epoch, true);
+    QVERIFY(retired.hasValue());
+    QCOMPARE(retired.value().retiredBackings, std::size_t{0U});
+
+    const auto stats0 = broker.bufferSetStats(kWriterPeer, epoch);
+    QCOMPARE(stats0.size(), std::size_t{1U});
+    QCOMPARE(stats0[0].setId, created.setId);
+    QCOMPARE(stats0[0].withProducer, std::size_t{3U});
+    QCOMPARE(stats0[0].withReaders, std::size_t{0U});
+    QCOMPARE(stats0[0].allocatedBackings, std::size_t{3U});
+
+    // Publish slot 0, take local reader view, fill remaining budget (5th slot) with another elastic grant
+    // so the arena is at 100% capacity when slot 0 returns.
+    const auto& slot0 = created.grants[0];
+    {
+        auto w = broker.writableView(slot0.grant.leaseId, slot0.grant.generation, kWriterPeer, epoch).value();
+        std::memset(w.data, 0x77, w.size);
+    }
+    QVERIFY(broker.publish(slot0.grant.leaseId, slot0.grant.generation, kWriterPeer, epoch).hasValue());
+    auto reader0 = broker.createLocalReaderView(slot0.grant.allocationId, slot0.grant.generation).value();
+    QVERIFY(broker.releaseLease(slot0.grant.leaseId, slot0.grant.generation, kWriterPeer, epoch).hasValue());
+
+    const auto statsHeld = broker.bufferSetStats(kWriterPeer, epoch);
+    QCOMPARE(statsHeld.size(), std::size_t{1U});
+    QCOMPARE(statsHeld[0].withProducer, std::size_t{2U});
+    QCOMPARE(statsHeld[0].withReaders, std::size_t{1U});
+
+    // Exhaust remaining 1 slot of global budget with a second elastic frame.
+    const GraphicsWriterGrant elastic2 = broker.grantWriter(kWriterPeer, epoch, kSlotBytes, 64U).value();
+    QVERIFY(broker.publish(elastic2.leaseId, elastic2.generation, kWriterPeer, epoch).hasValue());
+    auto heldElasticView2 = broker.createLocalReaderView(elastic2.allocationId, elastic2.generation).value();
+    QVERIFY(broker.releaseLease(elastic2.leaseId, elastic2.generation, kWriterPeer, epoch).hasValue());
+    QCOMPARE(broker.grantWriter(kWriterPeer, epoch, kSlotBytes, 64U).error(), GraphicsLeaseError::Capacity);
+
+    // Drop reader0 -> FixedReturned fires AND regrantBufferSetSlot succeeds even at 100% budget utilization!
+    reader0 = {};
+    QCOMPARE(returned->size(), std::size_t{1U});
+    QCOMPARE((*returned)[0].setId, created.setId);
+    QCOMPARE((*returned)[0].slotIndex, std::uint32_t{0U});
+    QCOMPARE((*returned)[0].allocationId, slot0.grant.allocationId);
+
+    const auto regranted = broker.regrantBufferSetSlot(created.setId, 0U, kWriterPeer, epoch);
+    QVERIFY(regranted.hasValue());
+    QCOMPARE(regranted.value().allocationId, slot0.grant.allocationId);
+    QCOMPARE(regranted.value().generation, slot0.grant.generation + 1U);
+    QCOMPARE(regranted.value().needsInstall, false);
+
+    // Publish slot 1 and hold reader1, then releaseBufferSet: slots 0 & 2 free immediately,
+    // reader1 stays readable and frees when dropped without emitting FixedReturned.
+    const auto& slot1 = created.grants[1];
+    {
+        auto w = broker.writableView(slot1.grant.leaseId, slot1.grant.generation, kWriterPeer, epoch).value();
+        std::memset(w.data, 0x99, w.size);
+    }
+    QVERIFY(broker.publish(slot1.grant.leaseId, slot1.grant.generation, kWriterPeer, epoch).hasValue());
+    auto reader1 = broker.createLocalReaderView(slot1.grant.allocationId, slot1.grant.generation).value();
+    QVERIFY(broker.releaseLease(slot1.grant.leaseId, slot1.grant.generation, kWriterPeer, epoch).hasValue());
+
+    // Release writer leases for unused slots 0 (regranted) and 2, then release the set.
+    QVERIFY(broker.releaseLease(regranted.value().leaseId, regranted.value().generation, kWriterPeer, epoch).hasValue());
+    QVERIFY(broker.releaseLease(created.grants[2].grant.leaseId, created.grants[2].grant.generation, kWriterPeer, epoch).hasValue());
+    QVERIFY(broker.releaseBufferSet(created.setId, kWriterPeer, epoch).hasValue());
+
+    // Reader1 still readable, and dropping it does NOT emit FixedReturned.
+    QCOMPARE(reader1->base()[0], std::byte{0x99});
+    const std::size_t returnedBefore = returned->size();
+    reader1 = {};
+    QCOMPARE(returned->size(), returnedBefore);
+    QCOMPARE(broker.backingState(slot1.grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
+    // Released buffer set metadata must be pruned once its last backing frees (Finding 8).
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+
+    // Dead-epoch cleanup must also prune buffer set entries immediately.
+    const auto deadSet = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 2U});
+    QVERIFY(deadSet.hasValue());
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{1U});
+    const GraphicsDeadEpochProof deadProof{GraphicsEpochDeathReason::ProcessTerminated, 4243U, 9, true};
+    QVERIFY(broker.declareEpochDead(kWriterPeer, epoch, deadProof).hasValue());
+    QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+
+    heldElasticView = {};
+    heldElasticView2 = {};
+    reg.value().unregister();
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

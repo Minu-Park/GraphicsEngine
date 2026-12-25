@@ -10,10 +10,15 @@
 
 #include <QWidget>
 
+#include <vector>
+
+class GraphicsFrameBufferBar;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QFormLayout;
+class QFrame;
+class QGridLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -22,6 +27,7 @@ class QEvent;
 class QShowEvent;
 class QTabWidget;
 class QTableWidget;
+class QVBoxLayout;
 
 class GRAPHICSENGINEPRESENTATION_EXPORT GraphicsSettingsPanel final : public QWidget
 {
@@ -101,7 +107,24 @@ private:
     void updateMappingControls(const MappingControls& controls) const;
     void populateRainbowRangeControls();
     void updateRainbowRangeEnabled() const;
+    struct SourceResourceGroup
+    {
+        QFrame* divider = nullptr;
+        QWidget* container = nullptr;
+        QLabel* nameLabel = nullptr;
+        QGridLayout* grid = nullptr;
+        QLabel* receptionLabel = nullptr;
+        QLabel* receptionValue = nullptr;
+        QLabel* buffersLabel = nullptr;
+        QLabel* buffersValue = nullptr;
+        GraphicsFrameBufferBar* bufferBar = nullptr;
+        QLabel* copiedLabel = nullptr;
+        QLabel* copiedValue = nullptr;
+    };
+
     QWidget* createFrameResourcesSection(QWidget* parent);
+    SourceResourceGroup createSourceResourceGroup(QWidget* parent);
+    void syncFrameResourceColumnWidths();
     void refreshFrameResourceReadback();
     void applySettings(bool applyFrameResources = false);
     /** Loads the presentation controls from the stored display options without applying. */
@@ -119,23 +142,21 @@ private:
     GraphicsFrameResourceRequest m_frameResourceRequest;
     std::optional<GraphicsFrameResourceSnapshot> m_frameResourceSnapshot;
     bool m_frameResourcesApplicable = false;
+    QGridLayout* m_frameResourceCapacityGrid = nullptr;
+    QLabel* m_frameResourceCapacityLabel = nullptr;
     QLineEdit* m_requestedFrameCapacity = nullptr;
     QPushButton* m_applyFrameResources = nullptr;
     QLabel* m_frameResourceValidation = nullptr;
+    QLabel* m_frameResourceRequestStatus = nullptr;
     QLabel* m_frameResourceNotApplicable = nullptr;
-    QLabel* m_frameResourceUnavailable = nullptr;
-    QLabel* m_frameResourceScopeLabel = nullptr;
-    QLabel* m_effectiveFrameCapacityLabel = nullptr;
-    QLabel* m_allocatedFrameBuffersLabel = nullptr;
-    QLabel* m_availableFrameBuffersLabel = nullptr;
-    QLabel* m_globalFrameBudgetLabel = nullptr;
-    QLabel* m_globalFrameChargeLabel = nullptr;
-    QLabel* m_frameResourceScope = nullptr;
-    QLabel* m_effectiveFrameCapacity = nullptr;
-    QLabel* m_allocatedFrameBuffers = nullptr;
-    QLabel* m_availableFrameBuffers = nullptr;
-    QLabel* m_globalFrameBudget = nullptr;
-    QLabel* m_globalFrameCharge = nullptr;
+    QWidget* m_frameResourceReadback = nullptr;
+    QWidget* m_frameResourceSourcesContainer = nullptr;
+    QVBoxLayout* m_frameResourceSourcesLayout = nullptr;
+    std::vector<SourceResourceGroup> m_frameResourceSources;
+    QFrame* m_frameResourceMemoryDivider = nullptr;
+    QGridLayout* m_frameResourceMemoryGrid = nullptr;
+    QLabel* m_globalMemoryLabel = nullptr;
+    QLabel* m_globalMemoryValue = nullptr;
 
     QComboBox* m_lengthDisplayUnit = nullptr;
     QCheckBox* m_limitToMonitorRefresh = nullptr;

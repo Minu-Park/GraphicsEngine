@@ -34,7 +34,11 @@ enum class OutboundKind : std::uint8_t
     HostClassRefused = 11,
     PeerClassDemand = 12,
     PeerTransaction = 13,
-    HostClassDemandResult = 14
+    HostClassDemandResult = 14,
+    PeerCreateBufferSet = 15,
+    HostBufferSetCreated = 16,
+    HostBufferSetGrant = 17,
+    PeerReleaseBufferSet = 18
 };
 
 class Outbox;
@@ -427,8 +431,10 @@ private:
         case OutboundKind::PeerPublish:
         case OutboundKind::PeerTransaction:
         case OutboundKind::PeerClassDemand:
+        case OutboundKind::PeerCreateBufferSet:
             return m_publishRequestClosed || m_releaseClosed;
         case OutboundKind::PeerRelease:
+        case OutboundKind::PeerReleaseBufferSet:
         case OutboundKind::PeerGoodbye:
             return m_releaseClosed;
         default:
@@ -480,7 +486,7 @@ inline void putHeaderLE(char* const out, const std::uint16_t typeValue) noexcept
 
 } // namespace detail
 
-inline constexpr std::size_t kMaxControlWireBytes = 64U;
+inline constexpr std::size_t kMaxControlWireBytes = 80U;
 
 [[nodiscard]] inline std::size_t encodeInstallInline(
     char* const out,
@@ -582,6 +588,58 @@ inline constexpr std::size_t kMaxControlWireBytes = 64U;
     detail::putU64LE(out, 12U, alignment);
     detail::putU64LE(out, 20U, sequence);
     return 28U;
+}
+
+[[nodiscard]] inline std::size_t encodeCreateBufferSetInline(
+    char* const out,
+    const std::uint64_t requestId,
+    const std::uint64_t bytes,
+    const std::uint64_t alignment,
+    const std::uint32_t bufferCount) noexcept
+{
+    detail::putHeaderLE(out, 17U);
+    detail::putU64LE(out, 4U, requestId);
+    detail::putU64LE(out, 12U, bytes);
+    detail::putU64LE(out, 20U, alignment);
+    detail::putU32LE(out, 28U, bufferCount);
+    detail::putU32LE(out, 32U, 0U);
+    return 36U;
+}
+
+[[nodiscard]] inline std::size_t encodeBufferSetGrantInline(
+    char* const out,
+    const std::uint64_t setId,
+    const std::uint32_t slotIndex,
+    const std::uint64_t allocationId,
+    const std::uint64_t leaseId,
+    const std::uint32_t generation,
+    const std::uint64_t mappedBytes,
+    const std::uint64_t payloadOffset,
+    const std::uint64_t payloadCapacity,
+    const std::uint64_t alignment) noexcept
+{
+    detail::putHeaderLE(out, 19U);
+    detail::putU64LE(out, 4U, setId);
+    detail::putU32LE(out, 12U, slotIndex);
+    detail::putU32LE(out, 16U, 0U);
+    detail::putU64LE(out, 20U, allocationId);
+    detail::putU64LE(out, 28U, leaseId);
+    detail::putU32LE(out, 36U, generation);
+    detail::putU32LE(out, 40U, 0U);
+    detail::putU64LE(out, 44U, mappedBytes);
+    detail::putU64LE(out, 52U, payloadOffset);
+    detail::putU64LE(out, 60U, payloadCapacity);
+    detail::putU64LE(out, 68U, alignment);
+    return 76U;
+}
+
+[[nodiscard]] inline std::size_t encodeReleaseBufferSetInline(
+    char* const out,
+    const std::uint64_t setId) noexcept
+{
+    detail::putHeaderLE(out, 20U);
+    detail::putU64LE(out, 4U, setId);
+    return 12U;
 }
 
 } // namespace GraphicsFramePlane

@@ -224,6 +224,8 @@ public:
      * spans of the same owner are separate allocations, and the rest of the owner's buffer is invisible.
      */
     [[nodiscard]] virtual bool attributesWholeBlock() const noexcept { return true; }
+    /** True when this allocation belongs to a fixed capture buffer set that unbounded readers should detach. */
+    [[nodiscard]] virtual bool isFixedBufferSet() const noexcept { return false; }
     /**
      * A handle that reports when this allocation object has been destroyed, without keeping it alive. Created on first use
      * (one small heap allocation, so not for a per-frame path). Call it only while holding a reference to the allocation.

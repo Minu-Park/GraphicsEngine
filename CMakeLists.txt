@@ -685,6 +685,8 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/io/GraphicsSaveCoordinator.h
     src/engine/io/GraphicsSaveSnapshot.cpp
     src/engine/io/GraphicsSaveSnapshot.h
+    src/engine/io/GraphicsFixedFrameDetach.cpp
+    src/engine/io/GraphicsFixedFrameDetach.h
     src/engine/io/GraphicsLoadFormatPlan.cpp
     src/engine/io/GraphicsLoadFormatPlan.h
     src/engine/io/GraphicsImageFileWriter.cpp

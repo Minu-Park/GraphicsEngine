@@ -51,6 +51,13 @@ struct BrokerAllocateResult final
     BrokerArenaEventBatch events;
 };
 
+struct BrokerAllocateBatchResult final
+{
+    std::vector<GraphicsAllocationRef> allocations;
+    std::vector<std::uint64_t> arenaSeqs;
+    BrokerArenaEventBatch events;
+};
+
 /** Whether a failed idle regrant may proceed to normal fresh allocation admission. */
 enum class BrokerRegrantOutcome : std::uint8_t
 {
@@ -121,6 +128,25 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
         std::weak_ptr<BrokerArenaObserver> observer,
         Ipc::SharedRegion::CreateFailure* commitmentFailure = nullptr,
         GraphicsResourceEvidence* evidence = nullptr);
+
+    [[nodiscard]] static GraphicsResult<BrokerAllocateBatchResult> brokerAllocateFixedBatch(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t producerId,
+        std::size_t bytes,
+        std::size_t alignment,
+        const std::uint64_t* allocationIds,
+        std::size_t count,
+        std::uint64_t pinEpoch,
+        std::weak_ptr<BrokerArenaObserver> observer,
+        Ipc::SharedRegion::CreateFailure* commitmentFailure = nullptr,
+        GraphicsResourceEvidence* evidence = nullptr);
+
+    [[nodiscard]] static BrokerRegrantResult brokerRegrantFixed(
+        const std::shared_ptr<ManagedArena>& arena,
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch) noexcept;
 
     [[nodiscard]] static BrokerRegrantResult brokerRegrantIdle(
         const std::shared_ptr<ManagedArena>& arena,
@@ -226,6 +252,7 @@ struct GraphicsSharedProvenance final
     std::uint64_t allocationId = 0;
     std::uint64_t leaseId = 0;
     std::uint32_t generation = 0;
+    bool fixedBufferSet = false;
 };
 
 class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public graphics_backend_detail::ManagedArenaBlock
@@ -319,6 +346,8 @@ public:
     using GraphicsAllocation::hasSoleReference;
 
     [[nodiscard]] bool isReadOnlyView() const noexcept { return m_readOnlyView; }
+    /** True when this read-only view references a buffer owned by a fixed buffer set. */
+    [[nodiscard]] bool isFixedBufferSet() const noexcept override { return m_provenance.fixedBufferSet; }
     /**
      * The writer lease a peer-side writable allocation, or a writable alias of one, was granted under. False for a
      * read-only view and for any block that carries no peer lease. Identity only: it confers no authority.

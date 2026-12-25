@@ -715,6 +715,341 @@ void aSourceWithoutAPoolStillWorks()
     second.addRange("range", 1, 1).z()[0] = 1.0F;
     assert(published(second).hasRangeFrame() && local.contentPoolStats().acquisitions == 1U);
 }
+
+void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
+{
+    class FixedSource final : public GraphicsFrameContextSource
+    {
+    public:
+        explicit FixedSource(std::size_t capacity)
+            : m_capacity(capacity)
+            , m_storage(capacity, std::uint8_t{0xABU})
+            , m_allocator(std::make_shared<FixedAllocator>(m_storage.data(), capacity))
+        {
+        }
+        std::uint8_t* data() noexcept { return m_storage.data(); }
+        std::size_t size() const noexcept { return m_capacity; }
+        void fill(const std::uint8_t pattern) noexcept { std::memset(m_storage.data(), pattern, m_capacity); }
+
+    private:
+        class FixedAllocation final : public GraphicsAllocation
+        {
+        public:
+            FixedAllocation(std::byte* const memory, const std::size_t bytes) noexcept
+                : GraphicsAllocation(memory, bytes, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
+            {
+            }
+            void destroy() noexcept override { delete this; }
+        };
+        class FixedAllocator final : public GraphicsFrameAllocator
+        {
+        public:
+            FixedAllocator(std::uint8_t* const base, const std::size_t capacity) noexcept
+                : m_base(base)
+                , m_capacity(capacity)
+            {
+            }
+            GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, std::size_t) noexcept override
+            {
+                if (bytes > m_capacity) return GraphicsFrameError::Capacity;
+                auto* alloc = new FixedAllocation(reinterpret_cast<std::byte*>(m_base), m_capacity);
+                return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
+            }
+            std::uint8_t* m_base = nullptr;
+            std::size_t m_capacity = 0;
+        };
+
+        GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t bytes) noexcept override
+        {
+            if (bytes > m_capacity) return GraphicsFrameError::Capacity;
+            return GraphicsFrameContext(m_allocator, m_pool);
+        }
+        std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
+        std::size_t fixedBufferBytes() const noexcept override { return m_capacity; }
+
+        std::size_t m_capacity = 0;
+        std::vector<std::uint8_t> m_storage;
+        std::shared_ptr<FixedAllocator> m_allocator;
+        std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
+    };
+
+    // Works without reserve(): zero-copy placement, row padding cleared, short payload tail cleared.
+    FixedSource source(64U);
+    source.fill(0xABU);
+    // Write 3x2 Mono8 image with stride 8 at offset 0 (row padding bytes [3..7] and [11..15] have 0xAB).
+    for (int row = 0; row < 2; ++row)
+        for (int col = 0; col < 3; ++col)
+            source.data()[row * 8 + col] = static_cast<std::uint8_t>(10 + row * 3 + col);
+    {
+        GraphicsFrameBuilder builder(source);
+        builder.addImage("padded", {source.data(), 3, 2, Format::Mono8, 8});
+        const GraphicsFrame frame = published(builder);
+        const GraphicsImage& img = frame.firstImage()->payload;
+        assert(img.data() == source.data());
+        assert(img.stride == 8);
+        assert(img.data()[0] == 10U && img.data()[2] == 12U);
+        assert(img.data()[3] == 0U && img.data()[7] == 0U);
+        assert(img.data()[8] == 13U && img.data()[10] == 15U);
+        assert(img.data()[11] == 0U && img.data()[15] == 0U);
+    }
+
+    // Short payload: bytes past source.bytes are zeroed even when pre-filled with 0xCD.
+    source.fill(0xCDU);
+    {
+        GraphicsFrameBuilder builder(source);
+        builder.addImage("short", {source.data(), 4, 2, Format::Mono8, 0, 5U});
+        const GraphicsFrame frame = published(builder);
+        const GraphicsImage& img = frame.firstImage()->payload;
+        assert(img.data() == source.data());
+        assert(img.data()[0] == 0xCDU && img.data()[4] == 0xCDU);
+        assert(img.data()[5] == 0U && img.data()[7] == 0U);
+    }
+
+    // Past-end overlap is refused with a clear message and never copied onto itself.
+    {
+        GraphicsFrameBuilder builder(source);
+        builder.addImage("past-end", {source.data() + 56, 4, 4, Format::Mono8});
+        const auto result = builder.publish();
+        assert(!result && result.error() == Error::InvalidInput);
+        assert(result.reason().find("reach outside the fixed frame buffer") != std::string::npos);
+    }
+
+    // Partial overlap starting before the buffer is refused with a clear message.
+    {
+        class SubFixedSource final : public GraphicsFrameContextSource
+        {
+        public:
+            SubFixedSource(std::uint8_t* const ptr, const std::size_t len)
+                : m_len(len)
+                , m_allocator(std::make_shared<Alloc>(ptr, len))
+            {
+            }
+        private:
+            class Ref final : public GraphicsAllocation
+            {
+            public:
+                Ref(std::byte* const p, const std::size_t n) noexcept
+                    : GraphicsAllocation(p, n, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
+                {
+                }
+                void destroy() noexcept override { delete this; }
+            };
+            class Alloc final : public GraphicsFrameAllocator
+            {
+            public:
+                Alloc(std::uint8_t* const p, const std::size_t n) noexcept : m_p(p), m_n(n) {}
+                GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t b, std::size_t) noexcept override
+                {
+                    if (b > m_n) return GraphicsFrameError::Capacity;
+                    return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(new Ref(reinterpret_cast<std::byte*>(m_p), m_n)), 0U, b};
+                }
+                std::uint8_t* m_p;
+                std::size_t m_n;
+            };
+            GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t b) noexcept override
+            {
+                return b <= m_len ? GraphicsResult<GraphicsFrameContext>(GraphicsFrameContext(m_allocator, m_pool))
+                                  : GraphicsResult<GraphicsFrameContext>(GraphicsFrameError::Capacity);
+            }
+            std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
+            std::size_t fixedBufferBytes() const noexcept override { return m_len; }
+            std::size_t m_len;
+            std::shared_ptr<Alloc> m_allocator;
+            std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
+        };
+
+        std::vector<std::uint8_t> arena(96U, 0x11U);
+        SubFixedSource sub(arena.data() + 32U, 32U);
+        GraphicsFrameBuilder beforeStart(sub);
+        beforeStart.addImage("before-start", {arena.data() + 28U, 4, 4, Format::Mono8});
+        const auto badBefore = beforeStart.publish();
+        assert(!badBefore && badBefore.error() == Error::InvalidInput);
+        assert(badBefore.reason().find("reach outside the fixed frame buffer") != std::string::npos);
+
+        // Misaligned in-buffer image falls back to ordinary frame memory cleanly (no "not aligned" error)
+        // and leaves the fixed buffer bytes untouched.
+        arena[33U] = 0x12U; arena[34U] = 0x34U; arena[35U] = 0x56U; arena[36U] = 0x78U;
+        arena[37U] = 0x9AU; arena[38U] = 0xBCU; arena[39U] = 0xDEU; arena[40U] = 0xF0U;
+        GraphicsFrameBuilder misaligned(sub);
+        misaligned.addImage("unaligned", {arena.data() + 33U, 2, 2, Format::Mono16});
+        const GraphicsFrame alignedOut = published(misaligned);
+        const GraphicsImage& alignedImg = alignedOut.firstImage()->payload;
+        assert(alignedImg.data() != arena.data() + 33U);
+        assert(reinterpret_cast<std::uintptr_t>(alignedImg.data()) % alignof(std::uint16_t) == 0U);
+        assert(std::memcmp(alignedImg.data(), arena.data() + 33U, 8U) == 0);
+        assert(arena[33U] == 0x12U && arena[40U] == 0xF0U);
+
+        // Converted in-buffer image falls back to ordinary frame memory cleanly (one copy, no error)
+        // and leaves the fixed buffer bytes untouched.
+        arena[32U] = 0x12U; arena[33U] = 0x34U; arena[34U] = 0x56U; arena[35U] = 0x78U;
+        arena[36U] = 0x9AU; arena[37U] = 0xBCU; arena[38U] = 0xDEU; arena[39U] = 0xF0U;
+        GraphicsFrameBuilder converted(sub);
+        GraphicsImageSource swapped{arena.data() + 32U, 2, 2, Format::Mono16};
+        swapped.conversion = GraphicsImageConversion::SwapByteOrder;
+        converted.addImage("swapped", swapped);
+        const GraphicsFrame convOut = published(converted);
+        const GraphicsImage& convImg = convOut.firstImage()->payload;
+        assert(convImg.data() != arena.data() + 32U);
+        assert(convImg.data()[0] == 0x34U && convImg.data()[1] == 0x12U);
+        assert(convImg.data()[6] == 0xF0U && convImg.data()[7] == 0xDEU);
+        // Device bytes untouched in fixed buffer!
+        assert(arena[32U] == 0x12U && arena[33U] == 0x34U);
+
+        // Explicit reserve() on a fixed-buffer builder is refused cleanly.
+        GraphicsFrameBuilder doubleReserve(sub);
+        assert(doubleReserve.reserve(16U) == nullptr);
+        assert(doubleReserve.publish().error() == Error::InvalidInput);
+    }
+
+    // Additional resources (point cloud + named scalar field, foreign/converted images) are placed in
+    // free bytes of the fixed buffer without overwriting device bytes, regardless of add*() order.
+    {
+        FixedSource big(256U);
+        const auto checkCombined = [&](const bool addCloudFirst) {
+            big.fill(0x55U);
+            // Device writes a 4x4 Mono8 image at offset 32..48 with pattern 0xA0..0xAF.
+            for (std::size_t k = 0U; k < 16U; ++k) big.data()[32U + k] = static_cast<std::uint8_t>(0xA0U + k);
+            std::array<std::uint8_t, 16> foreignPixels{};
+            for (std::size_t k = 0U; k < 16U; ++k) foreignPixels[k] = static_cast<std::uint8_t>(0x10U + k);
+
+            GraphicsFrameBuilder builder(big);
+            std::optional<GraphicsFrameBuilder::PointCloud> cloud;
+            if (addCloudFirst)
+            {
+                cloud.emplace(builder.addPointCloud("cloud", 4U));
+                assert(cloud->addScalarField("intensity"));
+                builder.addImage("foreign", {foreignPixels.data(), 4, 4, Format::Mono8});
+                builder.addImage("direct", {big.data() + 32U, 4, 4, Format::Mono8});
+            }
+            else
+            {
+                builder.addImage("direct", {big.data() + 32U, 4, 4, Format::Mono8});
+                cloud.emplace(builder.addPointCloud("cloud", 4U));
+                assert(cloud->addScalarField("intensity"));
+                builder.addImage("foreign", {foreignPixels.data(), 4, 4, Format::Mono8});
+            }
+            float* const xyz = cloud->xyz();
+            float* const intensity = cloud->scalarValues("intensity");
+            assert(xyz != nullptr && intensity != nullptr);
+            for (std::size_t p = 0U; p < 4U; ++p)
+            {
+                xyz[p * 3U + 0U] = static_cast<float>(p);
+                xyz[p * 3U + 1U] = static_cast<float>(p + 1U);
+                xyz[p * 3U + 2U] = static_cast<float>(p + 2U);
+                intensity[p] = static_cast<float>(100U + p);
+            }
+            const GraphicsFrame frame = published(builder);
+            assert(frame.images().size() == 2U);
+            assert(frame.pointClouds().size() == 1U);
+            const GraphicsImage* directImg = nullptr;
+            const GraphicsImage* foreignImg = nullptr;
+            for (const auto& entry : frame.images())
+            {
+                if (entry.descriptor.id == "direct") directImg = &entry.payload;
+                if (entry.descriptor.id == "foreign") foreignImg = &entry.payload;
+            }
+            assert(directImg != nullptr && foreignImg != nullptr);
+            assert(directImg->data() == big.data() + 32U);
+            // Device bytes at offset 32..48 must remain completely untouched in both orders.
+            for (std::size_t k = 0U; k < 16U; ++k) assert(directImg->data()[k] == static_cast<std::uint8_t>(0xA0U + k));
+            for (std::size_t k = 0U; k < 16U; ++k) assert(foreignImg->data()[k] == static_cast<std::uint8_t>(0x10U + k));
+            // Foreign image and cloud live in the same fixed buffer and do not overlap [32, 48).
+            const auto base = reinterpret_cast<std::uintptr_t>(big.data());
+            const auto checkDisjoint = [&](const void* ptr, const std::size_t len) {
+                const auto off = static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(ptr) - base);
+                assert(off + len <= 256U);
+                assert(off + len <= 32U || off >= 48U);
+            };
+            checkDisjoint(foreignImg->data(), 16U);
+            const PointCloudData& pc = frame.pointClouds().front().payload;
+            checkDisjoint(pc.xyz.data(), pc.xyz.sizeBytes());
+            assert(pc.scalarFields.size() == 1U && pc.scalarFields.front().name == "intensity");
+            checkDisjoint(pc.scalarFields.front().values.data(), pc.scalarFields.front().values.sizeBytes());
+            for (std::size_t p = 0U; p < 4U; ++p) assert(pc.scalarFields.front().values[p] == static_cast<float>(100U + p));
+        };
+        checkCombined(/*addCloudFirst=*/false);
+        checkCombined(/*addCloudFirst=*/true);
+
+        // Early write access to extra resources BEFORE addImage("direct", deviceBuf) must NEVER
+        // overwrite device bytes at offset 0 (written into scratch, copied into free bytes at publish()).
+        {
+            big.fill(0xABU);
+            for (std::size_t k = 0U; k < 16U; ++k) big.data()[k] = static_cast<std::uint8_t>(0x60U + k);
+            for (std::size_t k = 0U; k < 16U; ++k) big.data()[64U + k] = static_cast<std::uint8_t>(0x70U + k);
+            GraphicsFrameBuilder builder(big);
+            auto pc = builder.addPointCloud("cloud", 2U);
+            assert(pc.addScalarField("intensity"));
+            auto extra = builder.addImage("padded-extra", 3, 2, Format::Mono8, {}, {}, 8);
+            // Write into extra resources BEFORE declaring either in-place device image!
+            float* const xyz = pc.xyz();
+            float* const intensity = pc.scalarValues("intensity");
+            std::uint8_t* const extraData = extra.data();
+            assert(xyz != nullptr && intensity != nullptr && extraData != nullptr);
+            for (std::size_t i = 0U; i < 6U; ++i) xyz[i] = static_cast<float>(i + 1U);
+            intensity[0] = 42.0f;
+            intensity[1] = 84.0f;
+            std::memset(extraData, 0xEF, 16U); // Scribble into row padding too: publish() must zero it.
+            extraData[0] = 1U; extraData[1] = 2U; extraData[2] = 3U;
+            extraData[8] = 4U; extraData[9] = 5U; extraData[10] = 6U;
+            // Now declare both in-place device images AFTER writing extra resources.
+            builder.addImage("cam0", {big.data(), 4, 4, Format::Mono8});
+            builder.addImage("cam1", {big.data() + 64U, 4, 4, Format::Mono8});
+            const GraphicsFrame frame = published(builder);
+            assert(frame.images().size() == 3U);
+            // Device images untouched!
+            for (std::size_t k = 0U; k < 16U; ++k) assert(big.data()[k] == static_cast<std::uint8_t>(0x60U + k));
+            for (std::size_t k = 0U; k < 16U; ++k) assert(big.data()[64U + k] == static_cast<std::uint8_t>(0x70U + k));
+            // Extra image row padding cleared to 0 and samples intact!
+            const GraphicsImage& extraOut = frame.images()[0].payload;
+            assert(extraOut.data()[0] == 1U && extraOut.data()[2] == 3U);
+            assert(extraOut.data()[3] == 0U && extraOut.data()[7] == 0U);
+            assert(extraOut.data()[8] == 4U && extraOut.data()[10] == 6U);
+            assert(extraOut.data()[11] == 0U && extraOut.data()[15] == 0U);
+            assert(frame.pointClouds().front().payload.scalarFields.front().values[1] == 84.0f);
+        }
+
+        // Additional resources that exceed the fixed buffer fall back cleanly into ordinary frame
+        // memory (no Capacity error), leave device bytes untouched, and keep the buffer reusable.
+        FixedSource tight(64U);
+        tight.fill(0x77U);
+        for (std::size_t k = 0U; k < 48U; ++k) tight.data()[k] = static_cast<std::uint8_t>(0x20U + k);
+        {
+            GraphicsFrameBuilder tooBig(tight);
+            auto pc = tooBig.addPointCloud("cloud", 4U); // 48 bytes
+            assert(pc.addScalarField("intensity"));      // 16 bytes (64 bytes needed, only 16 free)
+            assert(pc.xyz() != nullptr);                 // Written to scratch, never touches device bytes!
+            pc.xyz()[0] = 123.0f;
+            float* const intensity = pc.scalarValues("intensity");
+            assert(intensity != nullptr);
+            intensity[3] = 456.0f;
+            tooBig.addImage("direct", {tight.data(), 4, 12, Format::Mono8});
+            const GraphicsFrame overflowFrame = published(tooBig);
+            // Fell back to ordinary frame memory (not fixed buffer), with all samples intact.
+            assert(overflowFrame.firstImage()->payload.data() != tight.data());
+            for (std::size_t k = 0U; k < 48U; ++k)
+            {
+                assert(overflowFrame.firstImage()->payload.data()[k] == static_cast<std::uint8_t>(0x20U + k));
+                assert(tight.data()[k] == static_cast<std::uint8_t>(0x20U + k));
+            }
+            assert(overflowFrame.pointClouds().front().payload.xyz[0] == 123.0f);
+            assert(overflowFrame.pointClouds().front().payload.scalarFields.front().values[3] == 456.0f);
+        }
+        // Buffer is immediately usable for the next direct grab after fallback.
+        {
+            GraphicsFrameBuilder nextGrab(tight);
+            nextGrab.addImage("direct", {tight.data(), 4, 12, Format::Mono8});
+            auto pc = nextGrab.addPointCloud("tiny", 1U); // 12 bytes fits in the 16 free bytes
+            assert(pc.xyz() != nullptr);
+            pc.xyz()[0] = 7.0f;
+            pc.xyz()[1] = 8.0f;
+            pc.xyz()[2] = 9.0f;
+            const GraphicsFrame recovered = published(nextGrab);
+            assert(recovered.firstImage()->payload.data() == tight.data());
+            assert(recovered.firstImage()->payload.data()[0] == 0x20U);
+            assert(recovered.pointClouds().front().payload.xyz[0] == 7.0f);
+        }
+    }
+}
 } // namespace
 
 int main()
@@ -737,5 +1072,6 @@ int main()
     aWarmStreamAllocatesNoBookkeeping();
     metadataIsFilledInSteps();
     aSourceWithoutAPoolStillWorks();
+    fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap();
     return 0;
 }

@@ -1330,6 +1330,9 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         bool countsAsGrantedCredit = false;
         // Granted by grantWriterExact(): outside every class, never regranted to a class grant.
         bool exactGrant = false;
+        // Fixed buffer-set ownership (0 for elastic class and exact grants).
+        GraphicsBufferSetId bufferSetId = 0;
+        std::uint32_t bufferSetSlot = 0;
         GraphicsPeerId slotOwnerPeerId = 0;
         GraphicsConnectionEpoch slotOwnerEpoch = 0;
 
@@ -1350,11 +1353,24 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         BackingRecord* nextFreed = nullptr;
     };
 
+    struct BufferSetRecord
+    {
+        GraphicsBufferSetId setId = 0;
+        GraphicsPeerId peerId = 0;
+        GraphicsConnectionEpoch epoch = 0;
+        std::uint64_t producerId = 0;
+        std::size_t bytes = 0;
+        std::size_t alignment = 0;
+        bool released = false;
+        std::vector<GraphicsAllocationId> slots;
+    };
+
     struct FreedBatch final
     {
         BackingRecord* head = nullptr;
         BackingRecord* tail = nullptr;
         bool capacityAvailable = false;
+        std::vector<GraphicsBufferSetReturnedSlot> returnedFixedSlots;
 
         FreedBatch() noexcept = default;
         FreedBatch(const FreedBatch&) = delete;
@@ -1404,6 +1420,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 delete rec;
             }
             capacityAvailable = false;
+            returnedFixedSlots.clear();
         }
     };
 
@@ -1412,7 +1429,8 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         BackingFreed = 0,
         CapacityAvailable = 1,
         ReclaimNeeded = 2,
-        BudgetReclaim = 3
+        BudgetReclaim = 3,
+        FixedSlotReturned = 4
     };
 
     struct CallbackRecord final
@@ -1423,6 +1441,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         void (*capacityNotify)(void* context) noexcept = nullptr;
         void (*budgetReclaimNotify)(void*, const graphics_backend_detail::BrokerBudgetEvent&) noexcept = nullptr;
         void (*reclaimNotify)(void* context, GraphicsReclaimRequest request) noexcept = nullptr;
+        void (*fixedSlotReturnedNotify)(void* context, GraphicsBufferSetReturnedSlot returned) noexcept = nullptr;
     };
 
     struct CallbackSlot final
@@ -1692,7 +1711,34 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         if (ev.arenaSeq <= backing.lastArenaSeq) return;
         backing.lastArenaSeq = ev.arenaSeq;
 
-        if (ev.kind == graphics_backend_detail::BrokerArenaEventKind::BecameIdle)
+        if (ev.kind == graphics_backend_detail::BrokerArenaEventKind::FixedReturned)
+        {
+            if (!backing.quarantineEpochs.empty() || backing.bufferSetId == 0U) return;
+            backing.blockRef = {};
+            backing.arenaPinned = false;
+            backing.arenaQuarantined = false;
+            backing.arenaRetired = false;
+            backing.writerQuarantined = false;
+            backing.regrantPending = false;
+            backing.state = GraphicsBackingState::Idle;
+            backing.activeWriterLeaseId = 0;
+            backing.activeWriterPeerId = 0;
+            backing.activeWriterEpoch = 0;
+            const auto setIt = bufferSets.find(backing.bufferSetId);
+            if (setIt != bufferSets.end() && !setIt->second->released)
+            {
+                try
+                {
+                    freedBatch.returnedFixedSlots.push_back(GraphicsBufferSetReturnedSlot{
+                        setIt->second->peerId, setIt->second->epoch,
+                        backing.bufferSetId, backing.bufferSetSlot, backing.allocationId});
+                }
+                catch (const std::bad_alloc&)
+                {
+                }
+            }
+        }
+        else if (ev.kind == graphics_backend_detail::BrokerArenaEventKind::BecameIdle)
         {
             // A quarantine that started while this event was on its way already took the block out of the idle list.
             if (!backing.quarantineEpochs.empty()) return;
@@ -1711,13 +1757,27 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
         else if (ev.kind == graphics_backend_detail::BrokerArenaEventKind::Freed)
         {
+            const GraphicsBufferSetId freedSetId = backing.bufferSetId;
             releaseCreditAndSlotCountersLocked(backing);
             unlinkLiveBackingLocked(&backing);
             std::unique_ptr<BackingRecord> owned = std::move(it->second);
             backings.erase(it);
             owned->state = GraphicsBackingState::Freed;
             freedBatch.push(owned.release());
+            if (freedSetId != 0U) pruneReleasedBufferSetLocked(freedSetId);
         }
+    }
+
+    void pruneReleasedBufferSetLocked(const GraphicsBufferSetId setId) noexcept
+    {
+        const auto setIt = bufferSets.find(setId);
+        if (setIt == bufferSets.end() || !setIt->second->released) return;
+        for (const GraphicsAllocationId slotAlloc : setIt->second->slots)
+        {
+            const auto bIt = backings.find(slotAlloc);
+            if (bIt != backings.end() && bIt->second->state != GraphicsBackingState::Freed) return;
+        }
+        bufferSets.erase(setIt);
     }
 
     void applyArenaEvents(
@@ -1745,6 +1805,21 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
                 if (reg->capacityNotify)
                 {
                     reg->capacityNotify(reg->context.get());
+                }
+            }
+        }
+        if (!freedBatch.returnedFixedSlots.empty())
+        {
+            auto returned = std::move(freedBatch.returnedFixedSlots);
+            freedBatch.returnedFixedSlots.clear();
+            if (auto reg = callbackSlots[static_cast<std::size_t>(CallbackSlotKind::FixedSlotReturned)].acquire())
+            {
+                if (reg->fixedSlotReturnedNotify)
+                {
+                    for (const auto& item : returned)
+                    {
+                        reg->fixedSlotReturnedNotify(reg->context.get(), item);
+                    }
                 }
             }
         }
@@ -2107,6 +2182,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         {
             const BackingRecord& backing = *backingPtr;
             if (backing.producerId == session.producerId
+                && backing.bufferSetId == 0U
                 && backing.exactGrant == exact
                 && backing.classBytes == cls.bytes
                 && backing.classAlignment == cls.alignment
@@ -2121,6 +2197,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         {
             const BackingRecord& backing = *backingPtr;
             if (backing.producerId == session.producerId
+                && backing.bufferSetId == 0U
                 && backing.exactGrant == exact
                 && backing.classBytes == cls.bytes
                 && backing.classAlignment == cls.alignment
@@ -2153,6 +2230,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     GraphicsAllocationId nextAllocationId = 1;
     GraphicsLeaseId nextLeaseId = 1;
     GraphicsConnectionEpoch nextEpoch = 1;
+    GraphicsBufferSetId nextBufferSetId = 1;
 
     using LeaseMap = std::unordered_map<GraphicsLeaseId, LeaseRecord>;
     static constexpr std::size_t kMaxFreeLeaseNodes = 8192U;
@@ -2212,8 +2290,64 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
     }
 
+    /**
+     * Ends the producer's use of @p set: buffers without a holder are freed when @p syncs run, the others when their
+     * last reader lets go. The record of an empty set is erased. @p syncs has room for every slot of the set.
+     */
+    void releaseBufferSetLocked(BufferSetRecord& set, PinSyncBatch& syncs, std::vector<LeaseMap::node_type>& droppedLeases)
+    {
+        set.released = true;
+
+        for (const GraphicsAllocationId allocId : set.slots)
+        {
+            const auto bIt = backings.find(allocId);
+            if (bIt == backings.end()) continue;
+            BackingRecord& backing = *bIt->second;
+            if (backing.state == GraphicsBackingState::Freed) continue;
+
+            // Release any active (unpublished) or retained (published, awaiting peer Release) writer lease
+            // atomically so ReleaseBufferSet leaves no orphan leases and free buffers retire immediately.
+            const auto recycleLease = [&](GraphicsLeaseId& leaseSlot) {
+                if (leaseSlot == 0U) return;
+                const auto lIt = leases.find(leaseSlot);
+                if (lIt != leases.end())
+                {
+                    LeaseMap::node_type overflow;
+                    recycleLeaseNodeLocked(lIt, overflow);
+                    if (!overflow.empty()) droppedLeases.push_back(std::move(overflow));
+                }
+                leaseSlot = 0U;
+            };
+            if (backing.activeWriterLeaseId != 0U)
+            {
+                recycleLease(backing.activeWriterLeaseId);
+                backing.activeWriterPeerId = 0U;
+                backing.activeWriterEpoch = 0U;
+            }
+            recycleLease(backing.retainedWriterLeaseId);
+
+            if (backing.state == GraphicsBackingState::Idle)
+            {
+                // Fixed-held in arena with 0 refs: force brokerUpdatePin(retired=true) to free immediately.
+                backing.state = GraphicsBackingState::Retiring;
+                backing.arenaPinned = false;
+                backing.arenaRetired = true;
+                syncs.push(PendingPinSync{
+                    allocId, ++backing.pinEpoch, false,
+                    !backing.quarantineEpochs.empty(), true, {}});
+            }
+            else
+            {
+                backing.state = GraphicsBackingState::Retiring;
+                preparePinSyncLocked(backing, syncs);
+            }
+        }
+        pruneReleasedBufferSetLocked(set.setId);
+    }
+
     std::unordered_set<GraphicsConnectionEpoch> usedEpochs;
     std::unordered_map<GraphicsConnectionEpoch, PeerEpochSession> epochs;
+    std::unordered_map<GraphicsBufferSetId, std::unique_ptr<BufferSetRecord>> bufferSets;
     std::unordered_map<GraphicsAllocationId, std::unique_ptr<BackingRecord>> backings;
     BackingRecord* backingListHead = nullptr;
     LeaseMap leases;
@@ -2222,7 +2356,7 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
     std::uint64_t budgetRevision = 0;
     /** Positive reclaim target from the latest budget event; bounds Fixed-mode pressure reclaim (see below). */
     std::optional<std::size_t> budgetReclaimTarget;
-    std::array<CallbackSlot, 4> callbackSlots{};
+    std::array<CallbackSlot, 5> callbackSlots{};
 };
 
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
@@ -2474,7 +2608,8 @@ std::size_t GraphicsSharedBroker::classBackingCount(
     for (const auto& [id, backing] : m_impl->backings)
     {
         (void)id;
-        if (!backing->exactGrant && backing->slotOwnerPeerId == peerId && backing->slotOwnerEpoch == epoch
+        if (!backing->exactGrant && backing->bufferSetId == 0U
+            && backing->slotOwnerPeerId == peerId && backing->slotOwnerEpoch == epoch
             && backing->classBytes == bytes && backing->classAlignment == alignment
             && backing->state != GraphicsBackingState::Freed)
         {
@@ -3553,6 +3688,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
     std::size_t payloadOffset = 0;
     std::size_t payloadCapacity = 0;
     std::size_t alignment = 0;
+    bool isFixedBuffer = false;
 
     auto commitViewLocked = [&](Impl::BackingRecord& backing) -> GraphicsBrokerResult<void> {
         const auto* shared = static_cast<const GraphicsSharedAllocation*>(backing.blockRef.get());
@@ -3577,6 +3713,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
         payloadOffset = backing.payloadOffset;
         payloadCapacity = backing.classBytes;
         alignment = backing.payloadAlignment;
+        isFixedBuffer = (backing.bufferSetId != 0U);
 
         ++backing.localViewPins;
         if (backing.state == GraphicsBackingState::Published)
@@ -3697,6 +3834,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
     provenance.issuerId = m_impl->brokerId;
     provenance.allocationId = allocationId;
     provenance.generation = expectedGeneration;
+    provenance.fixedBufferSet = isFixedBuffer;
     auto viewRes = m_impl->localViewPool.bindReadOnly(
         readOnlyMap,
         GraphicsSharedAllocation::SharedLayout{mappedBytes, payloadOffset, payloadCapacity, alignment},
@@ -3916,6 +4054,8 @@ GraphicsBrokerResult<GraphicsClassRetireResult> GraphicsSharedBroker::retireExce
 
         const auto matchesClass = [&](const Impl::BackingRecord& backing, const Impl::ClassSlotState& cls) noexcept {
             return backing.producerId == session.producerId
+                && backing.bufferSetId == 0U
+                && !backing.exactGrant
                 && (cls.spec.slotCount != 0U || backing.slotOwnerEpoch == epoch)
                 && backing.classBytes == cls.spec.bytes
                 && backing.classAlignment == cls.spec.alignment
@@ -4036,7 +4176,10 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::closeEpoch(
 {
     if (peerId == 0U || epoch == 0U) return GraphicsLeaseError::InvalidInput;
 
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto lockedArena = m_impl->arena.lock();
+    Impl::PinSyncBatch syncs;
+    std::vector<Impl::LeaseMap::node_type> droppedLeases;
+    std::unique_lock<std::mutex> lock(m_impl->mutex);
     if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
 
     const auto epIt = m_impl->epochs.find(epoch);
@@ -4055,7 +4198,20 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::closeEpoch(
         }
     }
 
+    // A set whose buffers all came back has no lease and still holds its memory. Its producer is gone, so it is released.
+    std::vector<Impl::BufferSetRecord*> openSets;
+    std::size_t openSlots = 0U;
+    for (const auto& [setId, set] : m_impl->bufferSets)
+    {
+        (void)setId;
+        if (set->peerId != peerId || set->epoch != epoch || set->released) continue;
+        openSets.push_back(set.get());
+        openSlots += set->slots.size();
+    }
+    if (!syncs.reserve(openSlots)) return GraphicsLeaseError::Allocation;
+
     epIt->second.status = Impl::EpochStatus::Dead;
+    for (Impl::BufferSetRecord* const set : openSets) m_impl->releaseBufferSetLocked(*set, syncs, droppedLeases);
     const PeerEpochKey key{peerId, epoch};
     for (auto& [allocId, backingPtr] : m_impl->backings)
     {
@@ -4064,6 +4220,9 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::closeEpoch(
         erasePeerKey(backing.installedWriterPeers, key);
         erasePeerKey(backing.installedReaderPeers, key);
     }
+    lock.unlock();
+    droppedLeases.clear();
+    if (lockedArena && !syncs.empty()) m_impl->syncPinsOutsideLock(lockedArena, syncs);
     return {};
 }
 
@@ -4087,6 +4246,11 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::markEpochDisconnectedUncertain(
         if (!syncs.reserve(m_impl->backings.size()))
         {
             return GraphicsLeaseError::Allocation;
+        }
+        for (auto& [setId, setPtr] : m_impl->bufferSets)
+        {
+            (void)setId;
+            if (setPtr->peerId == peerId && setPtr->epoch == epoch) setPtr->released = true;
         }
         const PeerEpochKey key{peerId, epoch};
         for (auto& [allocId, backingPtr] : m_impl->backings)
@@ -4328,6 +4492,19 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::declareEpochDead(
                 ++it;
             }
         }
+        std::vector<GraphicsBufferSetId> deadSetIds;
+        for (auto& [setId, setPtr] : m_impl->bufferSets)
+        {
+            if (setPtr->peerId == peerId && setPtr->epoch == epoch)
+            {
+                setPtr->released = true;
+                deadSetIds.push_back(setId);
+            }
+        }
+        for (const GraphicsBufferSetId setId : deadSetIds)
+        {
+            m_impl->pruneReleasedBufferSetLocked(setId);
+        }
     }
 
     if (!syncs.empty())
@@ -4566,6 +4743,433 @@ GraphicsSharedBroker::setBudgetReclaimCallback(BudgetReclaimCallback callback)
     return CallbackRegistration(m_impl, slotIndex, id.value());
 }
 
+GraphicsBrokerResult<GraphicsSharedBroker::CallbackRegistration>
+GraphicsSharedBroker::setFixedSlotReturnedCallback(FixedSlotReturnedCallback callback)
+{
+    if (!callback) return GraphicsLeaseError::InvalidInput;
+    const auto slotIndex = static_cast<std::uint8_t>(Impl::CallbackSlotKind::FixedSlotReturned);
+    Impl::CallbackRecord record;
+    record.context = std::move(callback.context);
+    record.fixedSlotReturnedNotify = callback.notify;
+    auto id = m_impl->callbackSlots[slotIndex].registerRecord(std::move(record));
+    if (!id) return id.error();
+    return CallbackRegistration(m_impl, slotIndex, id.value());
+}
+
+GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBufferSet(
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const GraphicsBufferSetSpec& spec,
+    GraphicsResourceEvidence* const evidence)
+{
+    if (evidence) *evidence = {GraphicsResourceComponent::Broker};
+    if (peerId == 0U || epoch == 0U || spec.bytes == 0U || !isPowerOfTwo(spec.alignment)
+        || spec.bufferCount == 0U
+        || !GraphicsSharedAllocation::canAllocateSize(spec.bytes, spec.alignment))
+    {
+        return GraphicsLeaseError::InvalidInput;
+    }
+
+    auto lockedArena = m_impl->arena.lock();
+    if (!lockedArena) return GraphicsLeaseError::Disconnected;
+
+    std::uint64_t producerId = 0U;
+    GraphicsBufferSetId setId = 0U;
+    std::vector<GraphicsAllocationId> allocIds;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
+        const auto epIt = m_impl->epochs.find(epoch);
+        if (epIt == m_impl->epochs.end()) return GraphicsLeaseError::WrongEpoch;
+        const Impl::PeerEpochSession& session = epIt->second;
+        if (session.peerId != peerId) return GraphicsLeaseError::WrongPeer;
+        if (!session.isWriter) return GraphicsLeaseError::InvalidInput;
+        if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
+        producerId = session.producerId;
+        setId = m_impl->nextBufferSetId++;
+        try
+        {
+            allocIds.resize(spec.bufferCount);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return GraphicsLeaseError::Allocation;
+        }
+        for (std::size_t i = 0; i < spec.bufferCount; ++i)
+        {
+            allocIds[i] = m_impl->nextAllocationId++;
+        }
+    }
+
+    using CreateFailure = Ipc::SharedRegion::CreateFailure;
+    auto commitmentFailure = CreateFailure::Platform;
+    auto allocRes = graphics_backend_detail::SharedArenaAccess::brokerAllocateFixedBatch(
+        lockedArena, m_impl->brokerId, producerId, spec.bytes, spec.alignment,
+        allocIds.data(), allocIds.size(), 1U, m_impl, &commitmentFailure, evidence);
+    if (!allocRes)
+    {
+        if (allocRes.error() == GraphicsFrameError::Capacity
+            && commitmentFailure == CreateFailure::BackingStoreCapacity)
+        {
+            return GraphicsLeaseError::BackingStoreCapacity;
+        }
+        return mapArenaError(allocRes.error());
+    }
+
+    auto batch = std::move(allocRes).value();
+    Impl::FreedBatch freedBatch;
+    Impl::PinSyncBatch cleanupSyncs;
+    GraphicsCreatedBufferSet created;
+    created.setId = setId;
+    created.bytes = spec.bytes;
+    created.alignment = spec.alignment;
+    GraphicsLeaseError failError = GraphicsLeaseError::None;
+
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        batch.events.forEach([&](const graphics_backend_detail::BrokerArenaEvent& ev) noexcept {
+            m_impl->applyArenaEventLocked(ev, freedBatch);
+        });
+        batch.events.clear();
+
+        const auto epIt = m_impl->epochs.find(epoch);
+        const bool sessionActive = !m_impl->shuttingDown
+            && epIt != m_impl->epochs.end()
+            && epIt->second.peerId == peerId
+            && epIt->second.isWriter
+            && epIt->second.status == Impl::EpochStatus::Active;
+
+        if (!sessionActive)
+        {
+            failError = GraphicsLeaseError::Disconnected;
+        }
+        else
+        {
+            try
+            {
+                auto setRecord = std::make_unique<Impl::BufferSetRecord>();
+                setRecord->setId = setId;
+                setRecord->peerId = peerId;
+                setRecord->epoch = epoch;
+                setRecord->producerId = producerId;
+                setRecord->bytes = spec.bytes;
+                setRecord->alignment = spec.alignment;
+                setRecord->slots = allocIds;
+
+                std::vector<std::unique_ptr<Impl::BackingRecord>> newBackings;
+                newBackings.reserve(spec.bufferCount);
+                created.grants.reserve(spec.bufferCount);
+                m_impl->backings.reserve(m_impl->backings.size() + spec.bufferCount);
+                m_impl->leases.reserve(m_impl->leases.size() + spec.bufferCount);
+                m_impl->bufferSets.reserve(m_impl->bufferSets.size() + 1U);
+
+                const PeerEpochKey peerKey{peerId, epoch};
+                for (std::size_t i = 0; i < spec.bufferCount; ++i)
+                {
+                    auto rec = std::make_unique<Impl::BackingRecord>();
+                    const auto* shared = static_cast<const GraphicsSharedAllocation*>(batch.allocations[i].get());
+                    rec->allocationId = allocIds[i];
+                    rec->producerId = producerId;
+                    rec->creditCell = epIt->second.creditCell;
+                    rec->classBytes = spec.bytes;
+                    rec->classAlignment = spec.alignment;
+                    rec->mappedBytes = shared->mappedBytes();
+                    rec->payloadOffset = shared->payloadOffset();
+                    rec->payloadAlignment = shared->payloadAlignment();
+                    rec->blockRef = batch.allocations[i];
+                    rec->state = GraphicsBackingState::Granted;
+                    rec->generation = shared->generation();
+                    rec->lastArenaSeq = batch.arenaSeqs[i];
+                    rec->pinEpoch = 1U;
+                    rec->arenaPinned = true;
+                    rec->bufferSetId = setId;
+                    rec->bufferSetSlot = static_cast<std::uint32_t>(i);
+                    rec->slotOwnerPeerId = peerId;
+                    rec->slotOwnerEpoch = epoch;
+                    rec->installedWriterPeers.push_back(peerKey);
+                    newBackings.push_back(std::move(rec));
+                }
+
+                for (std::size_t i = 0; i < spec.bufferCount; ++i)
+                {
+                    const GraphicsLeaseId leaseId = m_impl->nextLeaseId++;
+                    Impl::BackingRecord* raw = newBackings[i].get();
+                    raw->activeWriterLeaseId = leaseId;
+                    raw->activeWriterPeerId = peerId;
+                    raw->activeWriterEpoch = epoch;
+                    m_impl->linkLiveBackingLocked(raw);
+                    m_impl->backings.emplace(allocIds[i], std::move(newBackings[i]));
+                    m_impl->leases.emplace(leaseId, Impl::LeaseRecord{
+                        leaseId, allocIds[i], raw->generation, peerId, epoch,
+                        GraphicsLeaseRole::Writer, Impl::LeaseStatus::Active});
+
+                    GraphicsWriterGrant grant;
+                    grant.allocationId = allocIds[i];
+                    grant.leaseId = leaseId;
+                    grant.generation = raw->generation;
+                    grant.peerId = peerId;
+                    grant.epoch = epoch;
+                    grant.classBytes = spec.bytes;
+                    grant.alignment = spec.alignment;
+                    grant.mappedBytes = raw->mappedBytes;
+                    grant.payloadOffset = raw->payloadOffset;
+                    grant.needsInstall = true;
+                    grant.newBacking = true;
+                    created.grants.push_back(GraphicsBufferSetSlotGrant{static_cast<std::uint32_t>(i), grant});
+                }
+                m_impl->bufferSets.emplace(setId, std::move(setRecord));
+            }
+            catch (const std::bad_alloc&)
+            {
+                failError = GraphicsLeaseError::Allocation;
+            }
+        }
+
+        if (failError != GraphicsLeaseError::None)
+        {
+            if (cleanupSyncs.reserve(batch.allocations.size()))
+            {
+                for (std::size_t i = 0; i < batch.allocations.size(); ++i)
+                {
+                    cleanupSyncs.push(Impl::PendingPinSync{
+                        allocIds[i], 2U, false, false, true, std::move(batch.allocations[i])});
+                }
+            }
+        }
+    }
+
+    batch.allocations.clear();
+    if (!cleanupSyncs.empty())
+    {
+        m_impl->syncPinsOutsideLock(lockedArena, cleanupSyncs);
+    }
+    m_impl->flushCreditAdjustments(lockedArena, freedBatch);
+    if (failError != GraphicsLeaseError::None) return failError;
+    return created;
+}
+
+GraphicsBrokerResult<GraphicsWriterGrant> GraphicsSharedBroker::regrantBufferSetSlot(
+    const GraphicsBufferSetId setId,
+    const std::uint32_t slotIndex,
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch)
+{
+    if (setId == 0U || peerId == 0U || epoch == 0U) return GraphicsLeaseError::InvalidInput;
+    auto lockedArena = m_impl->arena.lock();
+    if (!lockedArena) return GraphicsLeaseError::Disconnected;
+
+    GraphicsAllocationId allocId = 0U;
+    std::uint64_t regrantPinEpoch = 0U;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
+        const auto epIt = m_impl->epochs.find(epoch);
+        if (epIt == m_impl->epochs.end() || epIt->second.peerId != peerId
+            || !epIt->second.isWriter || epIt->second.status != Impl::EpochStatus::Active)
+        {
+            return GraphicsLeaseError::WrongEpoch;
+        }
+        const auto setIt = m_impl->bufferSets.find(setId);
+        if (setIt == m_impl->bufferSets.end() || setIt->second->peerId != peerId
+            || setIt->second->epoch != epoch || setIt->second->released)
+        {
+            return GraphicsLeaseError::InvalidState;
+        }
+        if (slotIndex >= setIt->second->slots.size()) return GraphicsLeaseError::InvalidInput;
+        allocId = setIt->second->slots[slotIndex];
+        const auto bIt = m_impl->backings.find(allocId);
+        if (bIt == m_impl->backings.end()) return GraphicsLeaseError::UnknownBacking;
+        Impl::BackingRecord& backing = *bIt->second;
+        if (backing.state != GraphicsBackingState::Idle || backing.regrantPending
+            || !backing.quarantineEpochs.empty())
+        {
+            return GraphicsLeaseError::InvalidState;
+        }
+        backing.regrantPending = true;
+        regrantPinEpoch = ++backing.pinEpoch;
+    }
+
+    auto regrant = graphics_backend_detail::SharedArenaAccess::brokerRegrantFixed(
+        lockedArena, m_impl->brokerId, allocId, regrantPinEpoch);
+    if (regrant.outcome != graphics_backend_detail::BrokerRegrantOutcome::Granted)
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        const auto bIt = m_impl->backings.find(allocId);
+        if (bIt != m_impl->backings.end()) bIt->second->regrantPending = false;
+        return regrant.outcome == graphics_backend_detail::BrokerRegrantOutcome::Disconnected
+            ? GraphicsLeaseError::Disconnected : GraphicsLeaseError::InvalidState;
+    }
+
+    GraphicsWriterGrant grant;
+    GraphicsLeaseError failError = GraphicsLeaseError::None;
+    Impl::PendingPinSync cleanupSync;
+    bool hasCleanupSync = false;
+    GraphicsAllocationRef extraRef;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        const auto bIt = m_impl->backings.find(allocId);
+        if (bIt != m_impl->backings.end()) bIt->second->regrantPending = false;
+
+        const auto epIt = m_impl->epochs.find(epoch);
+        const auto setIt = m_impl->bufferSets.find(setId);
+        const bool active = !m_impl->shuttingDown
+            && epIt != m_impl->epochs.end() && epIt->second.peerId == peerId
+            && epIt->second.status == Impl::EpochStatus::Active
+            && setIt != m_impl->bufferSets.end() && !setIt->second->released
+            && bIt != m_impl->backings.end()
+            && bIt->second->state == GraphicsBackingState::Idle
+            && bIt->second->quarantineEpochs.empty();
+
+        if (!active)
+        {
+            failError = GraphicsLeaseError::InvalidState;
+            if (bIt != m_impl->backings.end())
+            {
+                Impl::BackingRecord& backing = *bIt->second;
+                backing.blockRef = std::move(regrant.grant.allocationRef);
+                backing.arenaPinned = true;
+                backing.lastArenaSeq = regrant.grant.arenaSeq;
+                m_impl->preparePinSyncLocked(backing, cleanupSync, hasCleanupSync);
+            }
+            else
+            {
+                extraRef = std::move(regrant.grant.allocationRef);
+            }
+        }
+        else
+        {
+            try
+            {
+                m_impl->reserveLeaseInsertLocked();
+            }
+            catch (const std::bad_alloc&)
+            {
+                failError = GraphicsLeaseError::Allocation;
+                Impl::BackingRecord& backing = *bIt->second;
+                backing.blockRef = std::move(regrant.grant.allocationRef);
+                backing.arenaPinned = true;
+                backing.lastArenaSeq = regrant.grant.arenaSeq;
+                m_impl->preparePinSyncLocked(backing, cleanupSync, hasCleanupSync);
+            }
+            if (failError == GraphicsLeaseError::None)
+            {
+                Impl::BackingRecord& backing = *bIt->second;
+                const auto* shared = static_cast<const GraphicsSharedAllocation*>(regrant.grant.allocationRef.get());
+                const GraphicsLeaseId leaseId = m_impl->nextLeaseId++;
+                backing.blockRef = std::move(regrant.grant.allocationRef);
+                backing.lastArenaSeq = regrant.grant.arenaSeq;
+                backing.arenaPinned = true;
+                backing.arenaRetired = false;
+                backing.state = GraphicsBackingState::Granted;
+                backing.generation = shared->generation();
+                backing.activeWriterLeaseId = leaseId;
+                backing.activeWriterPeerId = peerId;
+                backing.activeWriterEpoch = epoch;
+
+                m_impl->insertLeaseLocked(leaseId, Impl::LeaseRecord{
+                    leaseId, allocId, backing.generation, peerId, epoch,
+                    GraphicsLeaseRole::Writer, Impl::LeaseStatus::Active});
+
+                grant.allocationId = allocId;
+                grant.leaseId = leaseId;
+                grant.generation = backing.generation;
+                grant.peerId = peerId;
+                grant.epoch = epoch;
+                grant.classBytes = backing.classBytes;
+                grant.alignment = backing.classAlignment;
+                grant.mappedBytes = backing.mappedBytes;
+                grant.payloadOffset = backing.payloadOffset;
+                grant.needsInstall = false;
+                grant.newBacking = false;
+            }
+        }
+    }
+
+    extraRef = {};
+    if (hasCleanupSync)
+    {
+        m_impl->syncSinglePinOutsideLock(lockedArena, cleanupSync);
+    }
+    if (failError != GraphicsLeaseError::None) return failError;
+    return grant;
+}
+
+GraphicsBrokerResult<void> GraphicsSharedBroker::releaseBufferSet(
+    const GraphicsBufferSetId setId,
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch)
+{
+    if (setId == 0U || peerId == 0U || epoch == 0U) return GraphicsLeaseError::InvalidInput;
+    auto lockedArena = m_impl->arena.lock();
+    if (!lockedArena) return GraphicsLeaseError::Disconnected;
+
+    Impl::PinSyncBatch syncs;
+    std::vector<Impl::LeaseMap::node_type> droppedLeases;
+    {
+        std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
+        const auto setIt = m_impl->bufferSets.find(setId);
+        if (setIt == m_impl->bufferSets.end()) return GraphicsLeaseError::InvalidState;
+        Impl::BufferSetRecord& set = *setIt->second;
+        if (set.peerId != peerId || set.epoch != epoch) return GraphicsLeaseError::WrongPeer;
+        if (set.released) return {};
+
+        if (!syncs.reserve(set.slots.size())) return GraphicsLeaseError::Allocation;
+        m_impl->releaseBufferSetLocked(set, syncs, droppedLeases);
+    }
+
+    droppedLeases.clear();
+    if (!syncs.empty())
+    {
+        m_impl->syncPinsOutsideLock(lockedArena, syncs);
+    }
+    return {};
+}
+
+std::size_t GraphicsSharedBroker::trackedBufferSetCount() const
+{
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    return m_impl->bufferSets.size();
+}
+
+std::vector<GraphicsBufferSetStats> GraphicsSharedBroker::bufferSetStats(
+    const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch) const
+{
+    std::vector<GraphicsBufferSetStats> out;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return out;
+    for (const auto& [setId, setPtr] : m_impl->bufferSets)
+    {
+        const Impl::BufferSetRecord& set = *setPtr;
+        if (set.peerId != peerId || set.epoch != epoch || set.released) continue;
+        GraphicsBufferSetStats stats;
+        stats.setId = setId;
+        stats.bytes = set.bytes;
+        stats.alignment = set.alignment;
+        stats.bufferCount = set.slots.size();
+        stats.released = set.released;
+        for (const GraphicsAllocationId allocId : set.slots)
+        {
+            const auto bIt = m_impl->backings.find(allocId);
+            if (bIt == m_impl->backings.end()) continue;
+            const Impl::BackingRecord& backing = *bIt->second;
+            if (backing.state == GraphicsBackingState::Freed) continue;
+            ++stats.allocatedBackings;
+            if (backing.state == GraphicsBackingState::Granted)
+            {
+                ++stats.withProducer;
+            }
+            else if (backing.state == GraphicsBackingState::Published
+                || backing.state == GraphicsBackingState::Shared)
+            {
+                ++stats.withReaders;
+            }
+        }
+        out.push_back(stats);
+    }
+    return out;
+}
+
 void GraphicsSharedBroker::shutdown() noexcept
 {
     if (!m_impl) return;
@@ -4595,6 +5199,7 @@ void GraphicsSharedBroker::shutdown() noexcept
             (void)backingPtr.release();
         }
         m_impl->backings.clear();
+        m_impl->bufferSets.clear();
         m_impl->leases.clear();
         m_impl->freeLeaseNodes.clear();
         m_impl->epochs.clear();

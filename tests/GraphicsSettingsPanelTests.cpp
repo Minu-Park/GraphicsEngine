@@ -1,5 +1,6 @@
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsImageQtAdapter.h"
+#include "engine/settings/GraphicsFrameBufferBar.h"
 #include "engine/settings/GraphicsSettingsDialog.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 
@@ -136,14 +137,11 @@ private slots:
         auto& panel = *panelWidget;
         auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
         auto* apply = panel.findChild<QPushButton*>("GraphicsSettingsApplyFrameResources");
-        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity");
-        auto* available = panel.findChild<QLabel*>("GraphicsSettingsAvailableFrameBuffers");
-        auto* budget = panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameBudget");
         auto* invalid = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceValidation");
         auto* notApplicable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceNotApplicable");
-        auto* unavailable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceUnavailable");
+        auto* readback = panel.findChild<QWidget*>("GraphicsSettingsFrameResourceReadback");
         auto* monitor = panel.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
-        QVERIFY(requested && apply && effective && available && budget && invalid && notApplicable && unavailable && monitor);
+        QVERIFY(requested && apply && invalid && notApplicable && readback && monitor);
 
         std::vector<GraphicsFrameResourceRequest> requests;
         connect(&viewer, &GraphicsViewer::frameResourceRequestApplied, &panel,
@@ -151,16 +149,25 @@ private slots:
         QCOMPARE(requested->text(), QStringLiteral("16"));
         QVERIFY(!requested->isEnabled() && !apply->isEnabled());
         QVERIFY(!notApplicable->isHidden());
-        QVERIFY(unavailable->isHidden() && effective->isHidden());
+        QVERIFY(readback->isHidden());
         apply->click();
         QVERIFY(requests.empty());
 
         viewer.setFrameResourceBinding(true, 7U, 3U);
         panel.showGeneralPage();
         QVERIFY(requested->isEnabled() && apply->isEnabled());
-        // Applicable with no snapshot: one caption replaces every readback row.
-        QVERIFY(!unavailable->isHidden());
-        QVERIFY(notApplicable->isHidden() && effective->isHidden());
+        QVERIFY(notApplicable->isHidden());
+        QVERIFY(!readback->isHidden());
+        auto* reception = panel.findChild<QLabel*>("GraphicsSettingsSourceReception");
+        auto* buffers = panel.findChild<QLabel*>("GraphicsSettingsSourceBuffers");
+        auto* copied = panel.findChild<QLabel*>("GraphicsSettingsSourceCopiedFrames");
+        auto* memory = panel.findChild<QLabel*>("GraphicsSettingsGlobalMemory");
+        QVERIFY(reception && buffers && copied && memory);
+        QCOMPARE(reception->text(), QStringLiteral("—"));
+        QCOMPARE(buffers->text(), QStringLiteral("—"));
+        QCOMPARE(copied->text(), QStringLiteral("—"));
+        QCOMPARE(memory->text(), QStringLiteral("—"));
+
         for (const auto* value : {"0", "4294967296", "12.5", "-8", " 2", "not a number"})
         {
             requested->setText(QString::fromLatin1(value));
@@ -181,35 +188,45 @@ private slots:
         QCOMPARE(requests.size(), std::size_t{1});
 
         GraphicsFrameResourceSnapshot snapshot{1U, 7U, 3U, 2U};
-        snapshot.scopeLabel = "Capture";
-        snapshot.effectiveFrameCapacity = 20U;
-        snapshot.allocatedBuffers = 12U;
+        GraphicsFrameSourceSnapshot src;
+        src.receptionKind = GraphicsFrameReceptionKind::Direct;
+        src.bufferCount = 12U;
+        src.bufferBytes = 1363148U;
+        src.withDevice = 8U;
+        src.inUseByReaders = 2U;
+        src.freeBuffers = 2U;
+        src.deliveredFrames = 100U;
+        src.copiedOnShortageFrames = 0U;
+        snapshot.sources = {src};
         QVERIFY(viewer.setFrameResourceSnapshot(snapshot));
         QCOMPARE(requested->text(), QStringLiteral("24"));
-        QCOMPARE(effective->text(), QStringLiteral("20"));
-        // Partial snapshot: rows stay aligned; missing values show a muted dash.
-        QVERIFY(!effective->isHidden() && unavailable->isHidden());
-        QCOMPARE(available->text(), QStringLiteral("—"));
-        QCOMPARE(budget->text(), QStringLiteral("—"));
+        QCOMPARE(reception->text(), QStringLiteral("Direct, no copy"));
+        QCOMPARE(buffers->text(), QStringLiteral("12 \u00d7 1.3 MiB"));
+        QCOMPARE(copied->text(), QStringLiteral("0 of 100"));
+        QCOMPARE(memory->text(), QStringLiteral("—"));
 
         auto older = snapshot;
         older.observationRevision = 1U;
-        older.effectiveFrameCapacity = 99U;
+        older.sources[0].bufferCount = 99U;
         QVERIFY(!viewer.setFrameResourceSnapshot(older));
-        QCOMPARE(effective->text(), QStringLiteral("20"));
+        QCOMPARE(buffers->text(), QStringLiteral("12 \u00d7 1.3 MiB"));
+
         requested->setText(QStringLiteral("8"));
         apply->click();
         QCOMPARE(requests.size(), std::size_t{2});
         QCOMPARE(requests.back().requestRevision, std::uint64_t{2});
         QCOMPARE(requests.back().requestedFrameCapacity, std::uint32_t{8});
-        // Applying resets the snapshot, so the single caption returns.
-        QVERIFY(!unavailable->isHidden() && effective->isHidden());
+        // Applying resets the snapshot back to muted dashes until the new answer arrives.
+        QCOMPARE(reception->text(), QStringLiteral("—"));
+        QCOMPARE(buffers->text(), QStringLiteral("—"));
         QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
+
         snapshot.requestRevision = 2U;
         snapshot.observationRevision = 3U;
-        snapshot.effectiveFrameCapacity = 4U;
+        snapshot.sources[0].bufferCount = 8U;
         QVERIFY(viewer.setFrameResourceSnapshot(snapshot));
-        QCOMPARE(effective->text(), QStringLiteral("4"));
+        QCOMPARE(buffers->text(), QStringLiteral("8 \u00d7 1.3 MiB"));
+
         snapshot.observationRevision++;
         snapshot.bindingGeneration++;
         QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
@@ -226,83 +243,19 @@ private slots:
         apply->click();
         QCOMPARE(requests.size(), std::size_t{3});
         QVERIFY(!requested->isEnabled() && !apply->isEnabled());
-        QVERIFY(!notApplicable->isHidden() && unavailable->isHidden() && effective->isHidden());
+        QVERIFY(!notApplicable->isHidden() && readback->isHidden());
         QVERIFY(!viewer.setFrameResourceSnapshot(snapshot));
     }
 
-    void frameResourceReadbackCollapsePartialAndMemory()
+    void frameResourceReceptionModesAndBarStates()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});
         auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
         auto* apply = panel.findChild<QPushButton*>("GraphicsSettingsApplyFrameResources");
-        auto* notApplicable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceNotApplicable");
-        auto* unavailable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceUnavailable");
-        auto* scope = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceScope");
-        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity");
-        auto* allocated = panel.findChild<QLabel*>("GraphicsSettingsAllocatedFrameBuffers");
-        auto* budget = panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameBudget");
-        auto* charge = panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameCharge");
-        QVERIFY(requested && apply && notApplicable && unavailable && scope && effective && allocated && budget && charge);
-
-        // Not applicable: input/Apply disabled, caption shown, rows hidden.
-        QVERIFY(!requested->isEnabled() && !apply->isEnabled());
-        QVERIFY(!notApplicable->isHidden() && unavailable->isHidden() && effective->isHidden());
-
-        panel.setFrameResourceBinding(true, 1U, std::nullopt);
-        QVERIFY(requested->isEnabled() && apply->isEnabled());
-        // No snapshot at all: every value missing, so the single caption shows.
-        QVERIFY(!unavailable->isHidden() && effective->isHidden());
-        QCOMPARE(unavailable->text(), QStringLiteral("Values unavailable until the class binding is ready."));
-
-        // A scope-only snapshot is still all-values-missing: caption carries the scope.
-        GraphicsFrameResourceSnapshot scoped;
-        scoped.bindingGeneration = 1U;
-        scoped.observationRevision = 1U;
-        scoped.scopeLabel = "Class binding deferred";
-        QVERIFY(panel.setFrameResourceSnapshot(scoped));
-        QVERIFY(!unavailable->isHidden() && effective->isHidden());
-        QVERIFY(unavailable->text().contains(QStringLiteral("Class binding deferred")));
-
-        // Partial snapshot: rows return, missing values are a muted dash with a tooltip.
-        auto partial = scoped;
-        partial.observationRevision = 2U;
-        partial.effectiveFrameCapacity = 20U;
-        QVERIFY(panel.setFrameResourceSnapshot(partial));
-        QVERIFY(unavailable->isHidden() && !effective->isHidden());
-        QCOMPARE(effective->text(), QStringLiteral("20"));
-        QVERIFY(effective->toolTip().contains(QStringLiteral("may actually hold")));
-        QCOMPARE(allocated->text(), QStringLiteral("—"));
-        QCOMPARE(allocated->toolTip(), QStringLiteral("Not yet reported by the bound class."));
-        QCOMPARE(budget->text(), QStringLiteral("—"));
-
-        // Full snapshot: memory abbreviates in place, exact bytes stay in the tooltip.
-        auto full = partial;
-        full.observationRevision = 3U;
-        full.allocatedBuffers = 12U;
-        full.globalMemoryBudgetBytes = 4294967296ULL;
-        full.allocatedMemoryBytes = 111U;
-        QVERIFY(panel.setFrameResourceSnapshot(full));
-        QCOMPARE(scope->text(), QStringLiteral("Class binding deferred"));
-        QCOMPARE(allocated->text(), QStringLiteral("12"));
-        QCOMPARE(budget->text(), QStringLiteral("4.0 GiB"));
-        QVERIFY(budget->toolTip().contains(QStringLiteral("bytes")));
-        QCOMPARE(charge->text(), QStringLiteral("111 bytes"));
-
-        panel.setFrameResourceBinding(false, 2U, std::nullopt);
-        QVERIFY(!requested->isEnabled() && !apply->isEnabled());
-        QVERIFY(!notApplicable->isHidden() && unavailable->isHidden() && effective->isHidden());
-    }
-
-    void frameResourceScopeTooltipAndCapacityBounds()
-    {
-        GraphicsSettingsPanel panel({}, {}, {}, {});
-        panel.resize(420, 640);
-        panel.show();
-        QApplication::processEvents();
-        auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
         auto* validation = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceValidation");
-        auto* scope = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceScope");
-        QVERIFY(requested && validation && scope);
+        auto* notApplicable = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceNotApplicable");
+        auto* readback = panel.findChild<QWidget*>("GraphicsSettingsFrameResourceReadback");
+        QVERIFY(requested && apply && validation && notApplicable && readback);
 
         // Tooltip and validation derive from the same maximum constant.
         const auto maximum = (std::numeric_limits<std::uint32_t>::max)();
@@ -311,36 +264,347 @@ private slots:
         QCOMPARE(validation->text(),
                  QStringLiteral("Enter a whole number from 1 to %1.").arg(maximum));
 
-        // A long partial-application scope stays single-line at 420px; the full
-        // text is carried verbatim by value and label tooltips.
-        const QString longScope = QStringLiteral(
-            "2 backing classes (alignment 8388608): applied 4096 of 5000 requested (metadata limit)");
+        // 1. Not applicable: input/Apply disabled, caption shown, readback hidden.
+        QVERIFY(!requested->isEnabled() && !apply->isEnabled());
+        QVERIFY(!notApplicable->isHidden() && readback->isHidden());
+
+        // 2. Applicable, unknown / nothing capturing: muted dashes, bar hidden, no source name.
         panel.setFrameResourceBinding(true, 1U, std::nullopt);
-        GraphicsFrameResourceSnapshot snapshot;
-        snapshot.bindingGeneration = 1U;
-        snapshot.observationRevision = 1U;
-        snapshot.scopeLabel = longScope.toStdString();
-        snapshot.effectiveFrameCapacity = 4100U;
-        QVERIFY(panel.setFrameResourceSnapshot(snapshot));
-        QApplication::processEvents();
-        QCOMPARE(scope->text(), longScope);
-        QVERIFY(!scope->wordWrap());
-        // Single-line oracle independent of style/font metrics: the long
-        // scope value must be exactly as tall as the short sibling value.
-        auto* effective = panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity");
-        QVERIFY(effective != nullptr);
-        QCOMPARE(scope->height(), effective->height());
-        QCOMPARE(scope->sizeHint().height(), effective->sizeHint().height());
-        QVERIFY2(scope->toolTip().contains(longScope), qPrintable(scope->toolTip()));
-        QVERIFY(scope->toolTip().startsWith(QStringLiteral("Which binding the readback belongs to.")));
-        QLabel* scopeFieldLabel = nullptr;
-        for (QLabel* label : panel.findChildren<QLabel*>())
+        QVERIFY(requested->isEnabled() && apply->isEnabled());
+        QVERIFY(notApplicable->isHidden() && !readback->isHidden());
+
+        auto* sourceName = panel.findChild<QLabel*>("GraphicsSettingsSourceName");
+        auto* reception = panel.findChild<QLabel*>("GraphicsSettingsSourceReception");
+        auto* buffers = panel.findChild<QLabel*>("GraphicsSettingsSourceBuffers");
+        auto* copied = panel.findChild<QLabel*>("GraphicsSettingsSourceCopiedFrames");
+        auto* bar = panel.findChild<GraphicsFrameBufferBar*>("GraphicsSettingsBufferBar");
+        auto* memory = panel.findChild<QLabel*>("GraphicsSettingsGlobalMemory");
+        QVERIFY(sourceName && reception && buffers && copied && bar && memory);
+
+        QVERIFY(sourceName->isHidden());
+        QCOMPARE(reception->text(), QStringLiteral("—"));
+        QCOMPARE(reception->property("textRole").toString(), QStringLiteral("caption"));
+        QCOMPARE(buffers->text(), QStringLiteral("—"));
+        QCOMPARE(buffers->property("textRole").toString(), QStringLiteral("caption"));
+        QVERIFY(bar->isHidden());
+        QVERIFY(!copied->isHidden());
+        QCOMPARE(copied->text(), QStringLiteral("—"));
+        QCOMPARE(memory->text(), QStringLiteral("—"));
+        QCOMPARE(memory->property("textRole").toString(), QStringLiteral("caption"));
+
+        // 3. Direct with shortage copies: three-part bar, count x size, x of y, global memory one line.
+        GraphicsFrameResourceSnapshot direct;
+        direct.bindingGeneration = 1U;
+        direct.observationRevision = 1U;
+        direct.globalMemoryBudgetBytes = 4294967296ULL;
+        direct.allocatedMemoryBytes = 1395864371ULL;
+        GraphicsFrameSourceSnapshot directSrc;
+        directSrc.sourceIndex = 0U;
+        directSrc.sourceName = "Camera 1";
+        directSrc.receptionKind = GraphicsFrameReceptionKind::Direct;
+        directSrc.bufferCount = 12U;
+        directSrc.bufferBytes = 1363148U;
+        directSrc.withDevice = 8U;
+        directSrc.inUseByReaders = 2U;
+        directSrc.freeBuffers = 2U;
+        directSrc.deliveredFrames = 1240U;
+        directSrc.copiedOnShortageFrames = 3U;
+        direct.sources = {directSrc};
+        QVERIFY(panel.setFrameResourceSnapshot(direct));
+
+        // Single source: no source name shown.
+        QVERIFY(sourceName->isHidden());
+        QCOMPARE(reception->text(), QStringLiteral("Direct, no copy"));
+        QCOMPARE(reception->property("textRole").toString(), QStringLiteral("body"));
+        QCOMPARE(buffers->text(), QStringLiteral("12 \u00d7 1.3 MiB"));
+        QVERIFY(buffers->toolTip().contains(QStringLiteral("1,363,148"))
+                || buffers->toolTip().contains(QStringLiteral("1363148")));
+        QVERIFY(!bar->isHidden());
+        auto* legendCamera = bar->findChild<QLabel*>("GraphicsSettingsBufferLegendCamera");
+        auto* legendInUse = bar->findChild<QLabel*>("GraphicsSettingsBufferLegendInUse");
+        auto* legendFree = bar->findChild<QLabel*>("GraphicsSettingsBufferLegendFree");
+        QVERIFY(legendCamera && legendInUse && legendFree);
+        QVERIFY(!legendCamera->parentWidget()->isHidden());
+        QVERIFY(!legendInUse->parentWidget()->isHidden());
+        QVERIFY(!legendFree->parentWidget()->isHidden());
+        QCOMPARE(legendCamera->text(), QStringLiteral("Camera 8"));
+        QCOMPARE(legendInUse->text(), QStringLiteral("In use 2"));
+        QCOMPARE(legendFree->text(), QStringLiteral("Free 2"));
+        QVERIFY(!copied->isHidden());
+        QCOMPARE(copied->text(), QStringLiteral("3 of 1240"));
+        QCOMPARE(memory->text(), QStringLiteral("1.3 GiB of 4.0 GiB"));
+        QVERIFY(memory->toolTip().contains(QStringLiteral("bytes")));
+
+        // 4. One copy (ordinary elastic memory): Camera omitted from bar, Copied frames hidden (never "0 of y").
+        GraphicsFrameResourceSnapshot copy;
+        copy.bindingGeneration = 1U;
+        copy.observationRevision = 2U;
+        copy.globalMemoryBudgetBytes = 4294967296ULL;
+        copy.allocatedMemoryBytes = 268435456ULL;
+        GraphicsFrameSourceSnapshot copySrc;
+        copySrc.sourceIndex = 0U;
+        copySrc.receptionKind = GraphicsFrameReceptionKind::Copy;
+        copySrc.bufferCount = 16U;
+        copySrc.bufferBytes = 1363148U;
+        copySrc.withDevice = std::nullopt;
+        copySrc.inUseByReaders = 13U;
+        copySrc.freeBuffers = 3U;
+        copySrc.deliveredFrames = 850U;
+        copySrc.copiedOnShortageFrames = 0U;
+        copy.sources = {copySrc};
+        QVERIFY(panel.setFrameResourceSnapshot(copy));
+
+        QVERIFY(sourceName->isHidden());
+        QCOMPARE(reception->text(), QStringLiteral("One copy"));
+        QCOMPARE(buffers->text(), QStringLiteral("16 \u00d7 1.3 MiB"));
+        QVERIFY(!bar->isHidden());
+        QVERIFY(legendCamera->parentWidget()->isHidden());
+        QVERIFY(!legendInUse->parentWidget()->isHidden());
+        QVERIFY(!legendFree->parentWidget()->isHidden());
+        QCOMPARE(legendInUse->text(), QStringLiteral("In use 13"));
+        QCOMPARE(legendFree->text(), QStringLiteral("Free 3"));
+        QVERIFY(copied->isHidden());
+        QVERIFY(!copied->text().contains(QStringLiteral("0 of 850")));
+        QCOMPARE(memory->text(), QStringLiteral("256.0 MiB of 4.0 GiB"));
+
+        // 5. Stop -> values cleared (empty sources, global memory idle).
+        GraphicsFrameResourceSnapshot stopped;
+        stopped.bindingGeneration = 1U;
+        stopped.observationRevision = 3U;
+        stopped.globalMemoryBudgetBytes = 4294967296ULL;
+        stopped.allocatedMemoryBytes = 0ULL;
+        QVERIFY(panel.setFrameResourceSnapshot(stopped));
+
+        QCOMPARE(reception->text(), QStringLiteral("—"));
+        QCOMPARE(reception->property("textRole").toString(), QStringLiteral("caption"));
+        QCOMPARE(buffers->text(), QStringLiteral("—"));
+        QVERIFY(bar->isHidden());
+        QVERIFY(!copied->isHidden());
+        QCOMPARE(copied->text(), QStringLiteral("—"));
+        QCOMPARE(memory->text(), QStringLiteral("0 bytes of 4.0 GiB"));
+
+        // 6. No duplicate number rows: legacy Scope/Effective/Allocated/Available/separate budget+charge are gone.
+        QVERIFY(panel.findChild<QLabel*>("GraphicsSettingsFrameResourceScope") == nullptr);
+        QVERIFY(panel.findChild<QLabel*>("GraphicsSettingsEffectiveFrameCapacity") == nullptr);
+        QVERIFY(panel.findChild<QLabel*>("GraphicsSettingsAllocatedFrameBuffers") == nullptr);
+        QVERIFY(panel.findChild<QLabel*>("GraphicsSettingsAvailableFrameBuffers") == nullptr);
+        QVERIFY(panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameBudget") == nullptr);
+        QVERIFY(panel.findChild<QLabel*>("GraphicsSettingsGlobalFrameCharge") == nullptr);
+        for (const QLabel* label : panel.findChild<QGroupBox*>("GraphicsSettingsFrameResources")->findChildren<QLabel*>())
         {
-            if (label->text() == QStringLiteral("Scope"))
-                scopeFieldLabel = label;
+            QVERIFY(label->text() != QStringLiteral("Scope"));
+            QVERIFY(label->text() != QStringLiteral("Effective capacity"));
+            QVERIFY(label->text() != QStringLiteral("Allocated buffers"));
+            QVERIFY(label->text() != QStringLiteral("Available buffers"));
+            QVERIFY(label->text() != QStringLiteral("Memory budget"));
+            QVERIFY(label->text() != QStringLiteral("Memory allocated"));
         }
-        QVERIFY(scopeFieldLabel != nullptr);
-        QVERIFY2(scopeFieldLabel->toolTip().contains(longScope), qPrintable(scopeFieldLabel->toolTip()));
+    }
+
+    void frameResourceMultipleSourcesAndNoSizeChangeOnRefresh()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(440, 720);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        panel.setFrameResourceBinding(true, 1U, std::nullopt);
+
+        // Two named sources render two compact groups with their names.
+        GraphicsFrameResourceSnapshot two;
+        two.bindingGeneration = 1U;
+        two.observationRevision = 1U;
+        two.globalMemoryBudgetBytes = 4294967296ULL;
+        two.allocatedMemoryBytes = 104857600ULL;
+
+        GraphicsFrameSourceSnapshot left;
+        left.sourceIndex = 0U;
+        left.sourceName = "Camera Left";
+        left.receptionKind = GraphicsFrameReceptionKind::Direct;
+        left.bufferCount = 12U;
+        left.bufferBytes = 1363148U;
+        left.withDevice = 8U;
+        left.inUseByReaders = 2U;
+        left.freeBuffers = 2U;
+        left.deliveredFrames = 9U;
+        left.copiedOnShortageFrames = 0U;
+
+        GraphicsFrameSourceSnapshot right;
+        right.sourceIndex = 1U;
+        right.sourceName = "Camera Right";
+        right.receptionKind = GraphicsFrameReceptionKind::Direct;
+        right.bufferCount = 12U;
+        right.bufferBytes = 1363148U;
+        right.withDevice = 9U;
+        right.inUseByReaders = 1U;
+        right.freeBuffers = 2U;
+        right.deliveredFrames = 12U;
+        right.copiedOnShortageFrames = 1U;
+
+        two.sources = {left, right};
+        QVERIFY(panel.setFrameResourceSnapshot(two));
+        // Let the scroll area settle after growing from 1 to 2 source groups.
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents();
+        }
+
+        auto* section = panel.findChild<QGroupBox*>("GraphicsSettingsFrameResources");
+        QVERIFY(section != nullptr);
+        const auto names = section->findChildren<QLabel*>("GraphicsSettingsSourceName");
+        QCOMPARE(names.size(), 2);
+        QVERIFY(!names[0]->isHidden() && !names[1]->isHidden());
+        QCOMPARE(names[0]->text(), QStringLiteral("Camera Left"));
+        QCOMPARE(names[1]->text(), QStringLiteral("Camera Right"));
+
+        const auto bars = section->findChildren<GraphicsFrameBufferBar*>("GraphicsSettingsBufferBar");
+        QCOMPARE(bars.size(), 2);
+        auto* leftCamLegend = bars[0]->findChild<QLabel*>("GraphicsSettingsBufferLegendCamera");
+        auto* leftInUseLegend = bars[0]->findChild<QLabel*>("GraphicsSettingsBufferLegendInUse");
+        auto* leftFreeLegend = bars[0]->findChild<QLabel*>("GraphicsSettingsBufferLegendFree");
+        QVERIFY(leftCamLegend && leftInUseLegend && leftFreeLegend);
+
+        // Snapshot geometries before refreshing values to larger multi-digit numbers.
+        const QSize panelSizeBefore = panel.size();
+        const QSize sectionSizeBefore = section->size();
+        const QRect camSlotBefore = leftCamLegend->parentWidget()->geometry();
+        const QRect inUseSlotBefore = leftInUseLegend->parentWidget()->geometry();
+        const QRect freeSlotBefore = leftFreeLegend->parentWidget()->geometry();
+
+        const auto copiedLabels = section->findChildren<QLabel*>("GraphicsSettingsSourceCopiedFrames");
+        QCOMPARE(copiedLabels.size(), 2);
+        const QRect copiedRectBefore = copiedLabels[0]->geometry();
+
+        // Refresh with much wider numbers: layout geometry must not shift by even 1 px.
+        auto refreshed = two;
+        refreshed.observationRevision = 2U;
+        refreshed.allocatedMemoryBytes = 2684354560ULL;
+        refreshed.sources[0].bufferCount = 128U;
+        refreshed.sources[0].withDevice = 100U;
+        refreshed.sources[0].inUseByReaders = 16U;
+        refreshed.sources[0].freeBuffers = 12U;
+        refreshed.sources[0].deliveredFrames = 987654U;
+        refreshed.sources[0].copiedOnShortageFrames = 4321U;
+        refreshed.sources[1].withDevice = 6U;
+        refreshed.sources[1].inUseByReaders = 4U;
+        refreshed.sources[1].freeBuffers = 2U;
+        refreshed.sources[1].deliveredFrames = 987654U;
+        refreshed.sources[1].copiedOnShortageFrames = 123U;
+        QVERIFY(panel.setFrameResourceSnapshot(refreshed));
+        for (int pass = 0; pass < 3; ++pass)
+        {
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents();
+        }
+
+        QCOMPARE(panel.size(), panelSizeBefore);
+        QCOMPARE(section->size(), sectionSizeBefore);
+        QCOMPARE(leftCamLegend->parentWidget()->geometry(), camSlotBefore);
+        QCOMPARE(leftInUseLegend->parentWidget()->geometry(), inUseSlotBefore);
+        QCOMPARE(leftFreeLegend->parentWidget()->geometry(), freeSlotBefore);
+        QCOMPARE(copiedLabels[0]->geometry(), copiedRectBefore);
+        QCOMPARE(copiedLabels[0]->text(), QStringLiteral("4321 of 987654"));
+
+        // Stopping clears both groups back to one unnamed cleared group.
+        GraphicsFrameResourceSnapshot stopped;
+        stopped.bindingGeneration = 1U;
+        stopped.observationRevision = 3U;
+        QVERIFY(panel.setFrameResourceSnapshot(stopped));
+        QCoreApplication::processEvents();
+        const auto afterStopNames = section->findChildren<QLabel*>("GraphicsSettingsSourceName");
+        QCOMPARE(afterStopNames.size(), 1);
+        QVERIFY(afterStopNames[0]->isHidden());
+        const auto afterStopReceptions = section->findChildren<QLabel*>("GraphicsSettingsSourceReception");
+        QCOMPARE(afterStopReceptions.size(), 1);
+        QCOMPARE(afterStopReceptions[0]->text(), QStringLiteral("—"));
+    }
+
+    void frameResourceRequestRefusedAndPartialFeedback()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        panel.resize(440, 720);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        panel.setFrameResourceBinding(true, 1U, std::nullopt, 16U);
+
+        auto* section = panel.findChild<QGroupBox*>("GraphicsSettingsFrameResources");
+        auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
+        auto* apply = panel.findChild<QPushButton*>("GraphicsSettingsApplyFrameResources");
+        auto* status = panel.findChild<QLabel*>("GraphicsSettingsFrameResourceRequestStatus");
+        auto* reception = panel.findChild<QLabel*>("GraphicsSettingsSourceReception");
+        QVERIFY(section && requested && apply && status && reception);
+
+        const auto settle = [] {
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                QCoreApplication::sendPostedEvents();
+                QCoreApplication::processEvents();
+            }
+        };
+
+        // Initially hidden with no extra gap above Reception.
+        settle();
+        QVERIFY(status->isHidden());
+        const int baselineGap = reception->mapTo(section, QPoint(0, 0)).y()
+            - requested->mapTo(section, QPoint(0, requested->height())).y();
+
+        // Complete application (applied == requested): stays hidden, gap unchanged.
+        GraphicsFrameResourceSnapshot full{0U, 1U, std::nullopt, 1U};
+        full.appliedFrameCapacity = 16U;
+        QVERIFY(panel.setFrameResourceSnapshot(full));
+        settle();
+        QVERIFY(status->isHidden());
+        const int fullGap = reception->mapTo(section, QPoint(0, 0)).y()
+            - requested->mapTo(section, QPoint(0, requested->height())).y();
+        QCOMPARE(fullGap, baselineGap);
+
+        // Partial application (applied < requested): caption line shown directly under Frame capacity.
+        GraphicsFrameResourceSnapshot partial{0U, 1U, std::nullopt, 2U};
+        partial.appliedFrameCapacity = 8U;
+        QVERIFY(panel.setFrameResourceSnapshot(partial));
+        settle();
+        QVERIFY(!status->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Applied 8 of 16"));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("caption"));
+        QVERIFY(status->mapTo(section, QPoint(0, 0)).y()
+                >= requested->mapTo(section, QPoint(0, requested->height())).y());
+        QVERIFY(status->mapTo(section, QPoint(0, status->height())).y()
+                <= reception->mapTo(section, QPoint(0, 0)).y());
+
+        // Refused request: error line shown directly under Frame capacity (no reason codes).
+        GraphicsFrameResourceSnapshot refused{0U, 1U, std::nullopt, 3U};
+        refused.requestRefused = true;
+        QVERIFY(panel.setFrameResourceSnapshot(refused));
+        settle();
+        QVERIFY(!status->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Not accepted by the device"));
+        QCOMPARE(status->property("textRole").toString(), QStringLiteral("error"));
+
+        // Returning to a complete application hides the line and restores the exact baseline gap.
+        GraphicsFrameResourceSnapshot recovered{0U, 1U, std::nullopt, 4U};
+        recovered.appliedFrameCapacity = 16U;
+        QVERIFY(panel.setFrameResourceSnapshot(recovered));
+        settle();
+        QVERIFY(status->isHidden());
+        const int recoveredGap = reception->mapTo(section, QPoint(0, 0)).y()
+            - requested->mapTo(section, QPoint(0, requested->height())).y();
+        QCOMPARE(recoveredGap, baselineGap);
+
+        // Apply clears status until the next snapshot answers; new requested capacity appears in partial text.
+        QVERIFY(panel.setFrameResourceSnapshot(GraphicsFrameResourceSnapshot{0U, 1U, std::nullopt, 5U, true}));
+        QVERIFY(!status->isHidden());
+        requested->setText(QStringLiteral("32"));
+        apply->click();
+        QVERIFY(status->isHidden());
+        GraphicsFrameResourceSnapshot partial32{1U, 1U, std::nullopt, 6U};
+        partial32.appliedFrameCapacity = 12U;
+        QVERIFY(panel.setFrameResourceSnapshot(partial32));
+        QVERIFY(!status->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Applied 12 of 32"));
+
+        // Not applicable hides the status line.
+        panel.setFrameResourceBinding(false, 2U, std::nullopt);
+        QVERIFY(status->isHidden());
     }
 
     void settingsEditorsExposeSupportedContractBounds()
@@ -448,7 +712,20 @@ private slots:
         QCoreApplication::processEvents();
         if (!captureDir.isEmpty()) QVERIFY(panel.grab().save(captureDir + "/color-manual.png"));
         panel.setFrameResourceBinding(true, 1U, std::nullopt);
-        QVERIFY(panel.setFrameResourceSnapshot({0U, 1U, std::nullopt, 1U, "Acquisition", 20U, 12U}));
+        GraphicsFrameResourceSnapshot layoutSnapshot{0U, 1U, std::nullopt, 1U};
+        layoutSnapshot.globalMemoryBudgetBytes = 4294967296ULL;
+        layoutSnapshot.allocatedMemoryBytes = 1395864371ULL;
+        GraphicsFrameSourceSnapshot layoutSource;
+        layoutSource.receptionKind = GraphicsFrameReceptionKind::Direct;
+        layoutSource.bufferCount = 12U;
+        layoutSource.bufferBytes = 1363148U;
+        layoutSource.withDevice = 8U;
+        layoutSource.inUseByReaders = 2U;
+        layoutSource.freeBuffers = 2U;
+        layoutSource.deliveredFrames = 1240U;
+        layoutSource.copiedOnShortageFrames = 3U;
+        layoutSnapshot.sources = {layoutSource};
+        QVERIFY(panel.setFrameResourceSnapshot(layoutSnapshot));
         for (int width : {420, 480}) {
             panel.resize(width, 640);
             QTRY_COMPARE(panel.width(), width);

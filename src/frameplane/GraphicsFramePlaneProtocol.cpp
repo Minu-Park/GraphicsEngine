@@ -207,7 +207,7 @@ MessageHeaderStatus peekMessageHeader(PlaneBytesView payload, MessageType* typeO
     if (r.u16(flags) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
     if (flags != 0U) return MessageHeaderStatus::BadFlags;
     if (typeCode < static_cast<std::uint16_t>(MessageType::Hello)
-        || typeCode > static_cast<std::uint16_t>(MessageType::ClassDemandResult)) {
+        || typeCode > static_cast<std::uint16_t>(MessageType::ReleaseBufferSet)) {
         return MessageHeaderStatus::UnknownType;
     }
     *typeOut = static_cast<MessageType>(typeCode);
@@ -1069,7 +1069,138 @@ bool decodeClassRefused(PlaneBytesView payload, ClassRefusedMessage* out)
     if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
     if (r.string(out->reason) != GraphicsFrameWire::WireError::None) return false;
-    return r.remaining() == 0U && out->bytes != 0U && isPowerOfTwo64(out->alignment);
+    if (r.remaining() != 0U || out->bytes == 0U || !isPowerOfTwo64(out->alignment)) return false;
+    return true;
+}
+
+PlaneBytes encodeCreateBufferSet(const CreateBufferSetMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(36U);
+    writeHeader(w, MessageType::CreateBufferSet);
+    w.u64(msg.requestId);
+    w.u64(msg.bytes);
+    w.u64(msg.alignment);
+    w.u32(msg.bufferCount);
+    w.u32(0U);
+    return toPlaneBytes(buf);
+}
+
+bool decodeCreateBufferSet(PlaneBytesView payload, CreateBufferSetMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::CreateBufferSet)) return false;
+    std::uint32_t reserved = 0;
+    if (r.u64(out->requestId) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u32(out->bufferCount) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u32(reserved) != GraphicsFrameWire::WireError::None) return false;
+    return r.remaining() == 0U && reserved == 0U && out->requestId != 0U
+        && out->bytes != 0U && isPowerOfTwo64(out->alignment) && out->bufferCount != 0U;
+}
+
+PlaneBytes encodeBufferSetCreated(const BufferSetCreatedMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(28U + msg.reason.size());
+    writeHeader(w, MessageType::BufferSetCreated);
+    w.u64(msg.requestId);
+    w.u64(msg.setId);
+    w.u32(msg.error);
+    if (w.string(msg.reason) != GraphicsFrameWire::WireError::None) {
+        std::vector<std::uint8_t> fallback;
+        GraphicsFrameWire::WireWriter wf(fallback);
+        writeHeader(wf, MessageType::BufferSetCreated);
+        wf.u64(msg.requestId);
+        wf.u64(msg.setId);
+        wf.u32(msg.error);
+        (void)wf.string("Buffer set creation refused.");
+        return toPlaneBytes(fallback);
+    }
+    return toPlaneBytes(buf);
+}
+
+bool decodeBufferSetCreated(PlaneBytesView payload, BufferSetCreatedMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::BufferSetCreated)) return false;
+    if (r.u64(out->requestId) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->setId) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u32(out->error) != GraphicsFrameWire::WireError::None) return false;
+    if (r.string(out->reason) != GraphicsFrameWire::WireError::None) return false;
+    if (r.remaining() != 0U || out->requestId == 0U) return false;
+    if (out->setId != 0U && out->error != 0U) return false;
+    if (out->setId == 0U && out->error == 0U) return false;
+    return true;
+}
+
+PlaneBytes encodeBufferSetGrant(const BufferSetGrantMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(76U);
+    writeHeader(w, MessageType::BufferSetGrant);
+    w.u64(msg.setId);
+    w.u32(msg.slotIndex);
+    w.u32(0U);
+    w.u64(msg.allocationId);
+    w.u64(msg.leaseId);
+    w.u32(msg.generation);
+    w.u32(0U);
+    w.u64(msg.mappedBytes);
+    w.u64(msg.payloadOffset);
+    w.u64(msg.payloadCapacity);
+    w.u64(msg.alignment);
+    return toPlaneBytes(buf);
+}
+
+bool decodeBufferSetGrant(PlaneBytesView payload, BufferSetGrantMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::BufferSetGrant)) return false;
+    std::uint32_t r0 = 0;
+    std::uint32_t r1 = 0;
+    if (r.u64(out->setId) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u32(out->slotIndex) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u32(r0) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->allocationId) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->leaseId) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u32(out->generation) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u32(r1) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->mappedBytes) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->payloadOffset) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->payloadCapacity) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    if (r.remaining() != 0U || r0 != 0U || r1 != 0U) return false;
+    return out->setId != 0U && out->allocationId != 0U && out->leaseId != 0U && out->generation != 0U
+        && out->mappedBytes != 0U && out->payloadCapacity != 0U && isPowerOfTwo64(out->alignment)
+        && out->payloadOffset <= out->mappedBytes
+        && out->payloadCapacity <= out->mappedBytes - out->payloadOffset;
+}
+
+PlaneBytes encodeReleaseBufferSet(const ReleaseBufferSetMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(12U);
+    writeHeader(w, MessageType::ReleaseBufferSet);
+    w.u64(msg.setId);
+    return toPlaneBytes(buf);
+}
+
+bool decodeReleaseBufferSet(PlaneBytesView payload, ReleaseBufferSetMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::ReleaseBufferSet)) return false;
+    if (r.u64(out->setId) != GraphicsFrameWire::WireError::None) return false;
+    return r.remaining() == 0U && out->setId != 0U;
 }
 
 } // namespace GraphicsFramePlane

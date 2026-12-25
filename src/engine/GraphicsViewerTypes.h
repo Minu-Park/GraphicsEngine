@@ -35,6 +35,35 @@ struct GraphicsFrameResourceRequest
     std::optional<std::uint64_t> peerEpoch;
 };
 
+/** How one acquisition source currently receives frames. */
+enum class GraphicsFrameReceptionKind : std::uint8_t
+{
+    Unknown = 0,
+    /** Direct into pre-registered fixed buffers. */
+    Direct = 1,
+    /** One copy into ordinary elastic frame memory. */
+    Copy = 2
+};
+
+/** Per-source reception observation carried by GraphicsFrameResourceSnapshot. */
+struct GraphicsFrameSourceSnapshot
+{
+    std::uint32_t sourceIndex = 0;
+    /** UTF-8 display name of the source; empty when unnamed. */
+    std::string sourceName;
+    GraphicsFrameReceptionKind receptionKind = GraphicsFrameReceptionKind::Unknown;
+    std::uint64_t bufferCount = 0;
+    std::uint64_t bufferBytes = 0;
+    /** Buffers currently held by the camera/producer; absent when not known. */
+    std::optional<std::uint64_t> withDevice;
+    /** Buffers currently held by readers; absent when not known. */
+    std::optional<std::uint64_t> inUseByReaders;
+    /** Free/available buffers; absent when not known. */
+    std::optional<std::uint64_t> freeBuffers;
+    std::uint64_t deliveredFrames = 0;
+    std::uint64_t copiedOnShortageFrames = 0;
+};
+
 /** A copied frame resource observation supplied by the acquisition binding owner. */
 struct GraphicsFrameResourceSnapshot
 {
@@ -42,13 +71,13 @@ struct GraphicsFrameResourceSnapshot
     std::uint64_t bindingGeneration = 0;
     std::optional<std::uint64_t> peerEpoch;
     std::uint64_t observationRevision = 0;
-    /** UTF-8 label for the scope of the frame capacity and buffer counts. */
-    std::string scopeLabel;
-    std::optional<std::uint64_t> effectiveFrameCapacity;
-    std::optional<std::uint64_t> allocatedBuffers;
-    std::optional<std::uint64_t> availableBuffers;
+    /** True when the binding owner refused the frame-capacity request. */
+    bool requestRefused = false;
+    /** Frame capacity actually applied by the binding owner; absent when not yet reported. */
+    std::optional<std::uint64_t> appliedFrameCapacity;
     std::optional<std::uint64_t> globalMemoryBudgetBytes;
     std::optional<std::uint64_t> allocatedMemoryBytes;
+    std::vector<GraphicsFrameSourceSnapshot> sources;
 };
 
 /**

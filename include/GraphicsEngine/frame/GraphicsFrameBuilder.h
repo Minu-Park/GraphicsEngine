@@ -217,6 +217,18 @@ public:
         , m_sourceContext(std::in_place, nullptr, Access::contentPool(source))
         , m_assembler(*m_sourceContext)
     {
+        if (const std::size_t fixed = Access::fixedBufferBytes(source); fixed != 0U)
+        {
+            m_fixedBuffer = true;
+            try
+            {
+                (void)commit(fixed);
+            }
+            catch (...)
+            {
+                fail(GraphicsFrameError::Allocation);
+            }
+        }
     }
     GraphicsFrameBuilder(const GraphicsFrameBuilder&) = delete;
     GraphicsFrameBuilder& operator=(const GraphicsFrameBuilder&) = delete;
@@ -341,7 +353,18 @@ public:
      */
     [[nodiscard]] GraphicsResult<GraphicsFrame> publish()
     {
-        if (!commit()) return {m_error, m_errorReason};
+        if (m_assembler.isPublished())
+            fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
+        if (m_error != GraphicsFrameError::None) return {m_error, m_errorReason};
+        if (m_fixedBuffer)
+        {
+            if (!finalizeFixedBufferFrame()) return {m_error, m_errorReason};
+        }
+        else if (!commit())
+        {
+            return {m_error, m_errorReason};
+        }
+        m_fixedScratch.reset();
         m_reservedMemory = {};
         return m_assembler.publish();
     }
@@ -405,8 +428,10 @@ private:
         image.pixelFormat = plan.format;
         image.declaredMonoSourceBits = source.significantBits;
         const bool valid = failure == GraphicsImageFailure::None;
-        const bool placed = valid && useReservedMemory(source, plan, image);
-        if (valid && !placed) image.stride = static_cast<int>(plan.stride);
+        const char* reservedError = nullptr;
+        const ReservedPlacement placement =
+            valid ? placeInReservedMemory(source, plan, image, reservedError) : ReservedPlacement::Outside;
+        if (valid && placement == ReservedPlacement::Outside) image.stride = static_cast<int>(plan.stride);
 
         Pending pending;
         pending.kind = Component::Image;
@@ -418,8 +443,14 @@ private:
             failResource("image", id, graphics_image_detail::failureText(failure),
                          failure == GraphicsImageFailure::ExtentOverflow ? GraphicsFrameError::Capacity
                                                                          : GraphicsFrameError::InvalidInput);
-        else if (!placed)
+        else if (placement == ReservedPlacement::Invalid)
+            failResource("image", id, reservedError ? reservedError : "image samples do not fit in the reserved buffer",
+                         GraphicsFrameError::InvalidInput);
+        else if (placement == ReservedPlacement::Outside)
+        {
+            if (m_fixedBuffer && source.conversion != GraphicsImageConversion::Copy) m_fixedNeedsFallback = true;
             declare(pending, index);
+        }
         return Image(*this, index);
     }
 
@@ -533,27 +564,395 @@ private:
         fail(error, std::string(kind) + " resource=" + std::string(id) + ": " + problem);
     }
 
-    /** Points @p image at its samples in the memory of reserve(); false when they have to be copied. */
-    [[nodiscard]] bool useReservedMemory(const GraphicsImageSource& source, const graphics_image_detail::ImagePlan& plan,
-                                         GraphicsImage& image) const noexcept
+    struct FixedRange
     {
-        const auto address = reinterpret_cast<std::uintptr_t>(source.data);
+        std::size_t begin = 0;
+        std::size_t end = 0;
+    };
+
+    void recordFixedOccupied(const std::size_t begin, const std::size_t end)
+    {
+        if (begin >= end) return;
+        const FixedRange range{begin, end};
+        if (m_fixedOccupiedInlineCount < m_fixedOccupiedInline.size())
+            m_fixedOccupiedInline[m_fixedOccupiedInlineCount++] = range;
+        else
+            m_fixedOccupiedOverflow.push_back(range);
+    }
+
+    enum class ReservedPlacement : std::uint8_t { Outside, Placed, Invalid };
+
+    /**
+     * Points @p image at its samples in the memory of reserve() or of a fixed buffer. Rejects any
+     * range that overlaps the reserved memory without fitting inside it cleanly, so an image inside
+     * the buffer is never copied onto itself and a partial overlap becomes a clear error.
+     */
+    [[nodiscard]] ReservedPlacement placeInReservedMemory(const GraphicsImageSource& source,
+                                                          const graphics_image_detail::ImagePlan& plan,
+                                                          GraphicsImage& image,
+                                                          const char*& errorReason) noexcept
+    {
+        if (m_assembler.isPublished() || source.data == nullptr || m_reservedMemory.empty())
+            return ReservedPlacement::Outside;
         const auto first = reinterpret_cast<std::uintptr_t>(m_reservedMemory.data());
-        if (m_assembler.isPublished() || source.data == nullptr || first == 0U || address < first
-            || address - first >= m_reservedMemory.size() || address % plan.alignment != 0U
-            || source.conversion != GraphicsImageConversion::Copy)
-            return false;
-        const auto offset = static_cast<std::size_t>(address - first);
+        if (first == 0U) return ReservedPlacement::Outside;
+        const auto reservedSize = m_reservedMemory.size();
+        const auto last = first + reservedSize;
+        const auto address = reinterpret_cast<std::uintptr_t>(source.data);
         const bool isJpeg = source.format == GraphicsImagePixelFormat::Jpeg;
         const std::size_t stride = isJpeg ? plan.stride : plan.sourceStride;
-        const std::size_t bytes = isJpeg ? plan.bytes : stride * static_cast<std::size_t>(source.height);
-        if (stride > static_cast<std::size_t>((std::numeric_limits<int>::max)())
-            || bytes > m_reservedMemory.size() - offset)
-            return false;
+        const auto height = static_cast<std::size_t>(source.height);
+        if (!isJpeg && stride > 0U && height > (std::numeric_limits<std::size_t>::max)() / stride)
+        {
+            errorReason = "image extent overflows address space";
+            return ReservedPlacement::Invalid;
+        }
+        const std::size_t bytes = isJpeg ? plan.bytes : stride * height;
+        if (bytes == 0U) return ReservedPlacement::Outside;
+
+        // Overlap check without pointer/integer wraparound: [address, address + bytes) vs [first, last).
+        const bool startsBeforeEnd = address < last;
+        const bool endsAfterStart = address >= first || (first - address) < bytes;
+        if (!(startsBeforeEnd && endsAfterStart)) return ReservedPlacement::Outside;
+
+        if (address < first || bytes > last - address)
+        {
+            if (!m_fixedBuffer) return ReservedPlacement::Outside;
+            errorReason = "image samples reach outside the fixed frame buffer";
+            return ReservedPlacement::Invalid;
+        }
+        if (address % plan.alignment != 0U
+            || source.conversion != GraphicsImageConversion::Copy
+            || stride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        {
+            if (m_fixedBuffer) m_fixedNeedsFallback = true;
+            return ReservedPlacement::Outside;
+        }
+        const auto offset = static_cast<std::size_t>(address - first);
+        if (m_fixedBuffer)
+        {
+            try
+            {
+                recordFixedOccupied(offset, offset + bytes);
+            }
+            catch (...)
+            {
+                errorReason = "could not record fixed buffer placement";
+                return ReservedPlacement::Invalid;
+            }
+        }
         image.stride = static_cast<int>(stride);
         image.pixels = m_reservedMemory.subspan(offset, bytes);
+        auto* const writable = const_cast<std::uint8_t*>(image.pixels.data());
         if (source.bytes != 0U && source.bytes < bytes)
-            std::memset(const_cast<std::uint8_t*>(image.pixels.data()) + source.bytes, 0, bytes - source.bytes);
+            std::memset(writable + source.bytes, 0, bytes - source.bytes);
+        if (m_fixedBuffer && !isJpeg && stride > plan.sourceRowBytes)
+        {
+            const std::size_t pad = stride - plan.sourceRowBytes;
+            for (std::size_t row = 0U; row < height; ++row)
+                std::memset(writable + row * stride + plan.sourceRowBytes, 0, pad);
+        }
+        return ReservedPlacement::Placed;
+    }
+
+    /** Allocates zero-initialized scratch memory for extra resources added to a fixed-buffer frame. */
+    [[nodiscard]] bool commitFixedScratch()
+    {
+        std::size_t total = 0U;
+        std::size_t alignment = 1U;
+        forEachPending([&](Pending& pending) {
+            if (pending.pointFieldIndex)
+            {
+                const auto& cloud = m_assembler.content().pointClouds[pending.index];
+                if (*pending.pointFieldIndex >= cloud.payload.scalarFields.size())
+                    return failResource("point-cloud", cloud.descriptor.id, "a declared scalar field was removed");
+            }
+            if (!graphics_frame_detail::appendGraphicsAligned(total, pending.bytes, pending.alignment))
+                return fail(GraphicsFrameError::Capacity);
+            pending.offset = total - pending.bytes;
+            alignment = (std::max)(alignment, pending.alignment);
+        });
+        if (m_error != GraphicsFrameError::None || total == 0U) return m_error == GraphicsFrameError::None;
+
+        if (!m_fixedScratch) m_fixedScratch.emplace(FrameContext::local());
+        auto reserved = m_fixedScratch->reserve<std::uint8_t>(total, alignment);
+        if (!reserved)
+        {
+            fail(reserved.error());
+            return false;
+        }
+        std::uint8_t* const memory = reserved.value().data();
+        // Zero-fill scratch so unwritten bytes and image row padding never carry stale data.
+        std::memset(memory, 0, total);
+        const GraphicsSpan<std::uint8_t> block = m_fixedScratch->seal(std::move(reserved).value());
+        forEachPending([&](const Pending& pending) { place(pending, block, memory + pending.offset); });
+        clearPending();
+        return true;
+    }
+
+    [[nodiscard]] static bool alignFixedOffset(
+        const std::uintptr_t baseAddr, const std::size_t value, const std::size_t align, std::size_t& out) noexcept
+    {
+        const std::size_t a = align > 1U ? align : 1U;
+        const std::size_t rem = static_cast<std::size_t>((baseAddr + value) % a);
+        if (rem == 0U) { out = value; return true; }
+        const std::size_t add = a - rem;
+        if (add > (std::numeric_limits<std::size_t>::max)() - value) return false;
+        out = value + add;
+        return true;
+    }
+
+    struct FixedScratchPlanner final
+    {
+        const graphics_frame_detail::GraphicsAllocation* fixedAlloc;
+        std::uintptr_t fixedBaseAddr;
+        std::vector<FixedRange>& gaps;
+        std::vector<std::size_t> offsets;
+        bool failedFit = false;
+
+        [[nodiscard]] bool tryReserve(const std::size_t bytes, const std::size_t spanAlignment, std::size_t& outOffset)
+        {
+            if (failedFit) return false;
+            for (FixedRange& gap : gaps)
+            {
+                std::size_t aligned = 0U;
+                if (alignFixedOffset(fixedBaseAddr, gap.begin, spanAlignment, aligned)
+                    && aligned <= gap.end && bytes <= gap.end - aligned)
+                {
+                    outOffset = aligned;
+                    gap.begin = aligned + bytes;
+                    return true;
+                }
+            }
+            failedFit = true;
+            return false;
+        }
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, const std::size_t spanAlignment, std::size_t)
+        {
+            if (span.empty() || span.allocation().get() == fixedAlloc) return;
+            std::size_t aligned = 0U;
+            if (tryReserve(span.sizeBytes(), spanAlignment, aligned)) offsets.push_back(aligned);
+        }
+    };
+
+    struct FixedScratchCopier final
+    {
+        const graphics_frame_detail::GraphicsAllocation* fixedAlloc;
+        const GraphicsSpan<std::uint8_t>& fixedSpan;
+        std::uint8_t* fixedBase;
+        const std::vector<std::size_t>& offsets;
+        std::size_t index = 0U;
+        bool ok = true;
+
+        template <typename T>
+        void operator()(GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (!ok || span.empty() || span.allocation().get() == fixedAlloc) return;
+            if (index >= offsets.size()) { ok = false; return; }
+            const std::size_t offset = offsets[index++];
+            std::memcpy(fixedBase + offset, span.data(), span.sizeBytes());
+            auto moved = Assembler::slice<T>(fixedSpan, offset, span.size());
+            if (!moved) { ok = false; return; }
+            span = std::move(moved).value();
+        }
+    };
+
+    struct FallbackSizePlanner final
+    {
+        std::size_t total = 0U;
+        std::size_t alignment = 1U;
+        std::vector<std::size_t> offsets;
+        bool valid = true;
+
+        template <typename T>
+        void operator()(const GraphicsSpan<T>& span, const std::size_t spanAlignment, std::size_t)
+        {
+            if (span.empty() || !valid) return;
+            const std::size_t bytes = span.sizeBytes();
+            valid = graphics_frame_detail::appendGraphicsAligned(total, bytes, spanAlignment);
+            if (!valid) return;
+            offsets.push_back(total - bytes);
+            alignment = (std::max)(alignment, spanAlignment);
+        }
+    };
+
+    struct FallbackSpanCopier final
+    {
+        const GraphicsSpan<std::uint8_t>& block;
+        std::uint8_t* memory;
+        const std::vector<std::size_t>& offsets;
+        std::size_t index = 0U;
+        bool ok = true;
+
+        template <typename T>
+        void operator()(GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
+        {
+            if (!ok || span.empty()) return;
+            if (index >= offsets.size()) { ok = false; return; }
+            const std::size_t offset = offsets[index++];
+            std::memcpy(memory + offset, span.data(), span.sizeBytes());
+            auto moved = Assembler::slice<T>(block, offset, span.size());
+            if (!moved) { ok = false; return; }
+            span = std::move(moved).value();
+        }
+    };
+
+    /**
+     * Completes a frame built on a fixed buffer. In-place device images stay in place; additional
+     * resources that fit into free bytes are packed without touching device bytes. Conversions,
+     * misaligned in-buffer images, frames with no in-place image, or additional resources that do
+     * not fit fall back cleanly into ordinary frame memory with one copy.
+     */
+    [[nodiscard]] bool finalizeFixedBufferFrame()
+    {
+        if (!m_fixedNeedsFallback && !m_fixedScratch && m_pendingInlineCount == 0U) return true;
+
+        forEachPending([&](Pending& pending) {
+            if (pending.pointFieldIndex)
+            {
+                const auto& cloud = m_assembler.content().pointClouds[pending.index];
+                if (*pending.pointFieldIndex >= cloud.payload.scalarFields.size())
+                    failResource("point-cloud", cloud.descriptor.id, "a declared scalar field was removed");
+            }
+        });
+        if (m_error != GraphicsFrameError::None) return false;
+
+        const auto* const fixedAlloc = m_reservedMemory.allocation().get();
+        // Clear any row padding the caller might have touched on scratch images before packing or copying.
+        for (auto& entry : m_assembler.content().images)
+        {
+            GraphicsImage& img = entry.payload;
+            if (img.pixels.empty() || img.pixels.allocation().get() == fixedAlloc) continue;
+            if (img.pixelFormat == GraphicsImagePixelFormat::Jpeg || img.stride <= 0 || img.height <= 0) continue;
+            const std::size_t minRow = GraphicsImageValidation::minimumRowBytes(img.pixelFormat, img.width);
+            const auto stride = static_cast<std::size_t>(img.stride);
+            if (minRow == 0U || stride <= minRow) continue;
+            auto* const writable = const_cast<std::uint8_t*>(img.pixels.data());
+            const std::size_t pad = stride - minRow;
+            const auto rows = static_cast<std::size_t>(img.height);
+            for (std::size_t row = 0U; row < rows; ++row)
+            {
+                if (row * stride + stride <= img.pixels.sizeBytes())
+                    std::memset(writable + row * stride + minRow, 0, pad);
+            }
+        }
+
+        const bool hasInPlace = m_fixedOccupiedInlineCount != 0U || !m_fixedOccupiedOverflow.empty();
+        if (!m_fixedNeedsFallback && hasInPlace && fixedAlloc)
+        {
+            const std::size_t cap = m_reservedMemory.size();
+            std::vector<FixedRange> occupied;
+            occupied.reserve(m_fixedOccupiedInlineCount + m_fixedOccupiedOverflow.size());
+            for (std::size_t i = 0U; i < m_fixedOccupiedInlineCount; ++i) occupied.push_back(m_fixedOccupiedInline[i]);
+            occupied.insert(occupied.end(), m_fixedOccupiedOverflow.begin(), m_fixedOccupiedOverflow.end());
+            std::sort(occupied.begin(), occupied.end(), [](const FixedRange& a, const FixedRange& b) {
+                return a.begin < b.begin || (a.begin == b.begin && a.end < b.end);
+            });
+
+            std::vector<FixedRange> gaps;
+            std::size_t cursor = 0U;
+            for (const FixedRange& occ : occupied)
+            {
+                const std::size_t begin = (std::min)(occ.begin, cap);
+                const std::size_t end = (std::min)(occ.end, cap);
+                if (begin > cursor) gaps.push_back({cursor, begin});
+                if (end > cursor) cursor = end;
+            }
+            if (cursor < cap) gaps.push_back({cursor, cap});
+
+            auto* const fixedBase = const_cast<std::uint8_t*>(m_reservedMemory.data());
+            FixedScratchPlanner planner{fixedAlloc, reinterpret_cast<std::uintptr_t>(fixedBase), gaps};
+            graphics_frame_detail::forEachSpan(m_assembler.content(), planner);
+
+            std::vector<std::size_t> pendingOffsets;
+            pendingOffsets.reserve(m_pendingInlineCount + m_pendingOverflow.size());
+            forEachPending([&](const Pending& pending) {
+                std::size_t aligned = 0U;
+                if (planner.tryReserve(pending.bytes, pending.alignment, aligned)) pendingOffsets.push_back(aligned);
+            });
+
+            if (!planner.failedFit)
+            {
+                FixedScratchCopier copier{fixedAlloc, m_reservedMemory, fixedBase, planner.offsets};
+                graphics_frame_detail::forEachSpanMutable(m_assembler.content(), copier);
+                if (copier.ok)
+                {
+                    std::size_t pendingIndex = 0U;
+                    forEachPending([&](Pending& pending) {
+                        const std::size_t offset = pendingOffsets[pendingIndex++];
+                        pending.offset = offset;
+                        if (!(pending.kind == Component::Image && pending.image.data != nullptr) && pending.bytes != 0U)
+                            std::memset(fixedBase + offset, 0, pending.bytes);
+                        place(pending, m_reservedMemory, fixedBase + offset);
+                    });
+                    clearPending();
+                    return true;
+                }
+            }
+        }
+
+        return fallbackFixedToOrdinaryMemory();
+    }
+
+    /** Moves all spans and pending resources of a fixed-buffer frame into ordinary frame memory in one block. */
+    [[nodiscard]] bool fallbackFixedToOrdinaryMemory()
+    {
+        FallbackSizePlanner planner;
+        graphics_frame_detail::forEachSpan(m_assembler.content(), planner);
+        if (!planner.valid)
+        {
+            fail(GraphicsFrameError::Capacity);
+            return false;
+        }
+        forEachPending([&](Pending& pending) {
+            if (!graphics_frame_detail::appendGraphicsAligned(planner.total, pending.bytes, pending.alignment))
+            {
+                fail(GraphicsFrameError::Capacity);
+                return;
+            }
+            pending.offset = planner.total - pending.bytes;
+            planner.alignment = (std::max)(planner.alignment, pending.alignment);
+        });
+        if (m_error != GraphicsFrameError::None) return false;
+        if (planner.total == 0U)
+        {
+            clearPending();
+            return true;
+        }
+
+        auto fallback = m_source ? Access::beginFallbackFrame(*m_source, planner.total)
+                                 : GraphicsResult<FrameContext>(FrameContext::local());
+        if (!fallback)
+        {
+            fail(fallback.error(), fallback.reason());
+            return false;
+        }
+        *m_sourceContext = std::move(fallback).value();
+
+        auto reserved = m_assembler.reserve<std::uint8_t>(planner.total, planner.alignment);
+        if (!reserved)
+        {
+            fail(reserved.error());
+            return false;
+        }
+        std::uint8_t* const memory = reserved.value().data();
+        const GraphicsSpan<std::uint8_t> block = m_assembler.seal(std::move(reserved).value());
+
+        FallbackSpanCopier copier{block, memory, planner.offsets};
+        graphics_frame_detail::forEachSpanMutable(m_assembler.content(), copier);
+        if (!copier.ok)
+        {
+            fail(GraphicsFrameError::Allocation, "Could not copy frame samples into fallback memory.");
+            return false;
+        }
+        forEachPending([&](const Pending& pending) {
+            if (!(pending.kind == Component::Image && pending.image.data != nullptr) && pending.bytes != 0U)
+                std::memset(memory + pending.offset, 0, pending.bytes);
+            place(pending, block, memory + pending.offset);
+        });
+        clearPending();
         return true;
     }
 
@@ -564,6 +963,15 @@ private:
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
         if (m_error != GraphicsFrameError::None) return false;
         if (reservedBytes == 0U && m_pendingInlineCount == 0U) return true;
+        if (m_fixedBuffer && m_sourceOpened)
+        {
+            if (reservedBytes != 0U)
+            {
+                fail(GraphicsFrameError::InvalidInput, "reserve() cannot be used with a fixed frame buffer.");
+                return false;
+            }
+            return commitFixedScratch();
+        }
 
         std::size_t total = reservedBytes;
         std::size_t alignment = reservedBytes != 0U ? kReservedMemoryAlignment : 1U;
@@ -692,6 +1100,12 @@ private:
     /** Only a frame that adds more resources at once than fit inline allocates this. */
     std::vector<Pending> m_pendingOverflow;
     bool m_sourceOpened = false;
+    bool m_fixedBuffer = false;
+    bool m_fixedNeedsFallback = false;
+    std::optional<Assembler> m_fixedScratch;
+    std::array<FixedRange, 4U> m_fixedOccupiedInline{};
+    std::size_t m_fixedOccupiedInlineCount = 0;
+    std::vector<FixedRange> m_fixedOccupiedOverflow;
     /** The first error, which publish() returns. */
     GraphicsFrameError m_error = GraphicsFrameError::None;
     /** Empty when the text of the error says enough, so a refusal of memory allocates nothing. */

@@ -289,6 +289,20 @@ public:
         std::uint64_t pinEpoch,
         std::weak_ptr<BrokerArenaObserver> observer,
         Ipc::SharedRegion::CreateFailure& commitmentFailure, GraphicsResourceEvidence* evidence);
+    [[nodiscard]] GraphicsResult<BrokerAllocateBatchResult> brokerAllocateFixedBatch(
+        std::uint64_t brokerId,
+        std::uint64_t producerId,
+        std::size_t bytes,
+        std::size_t alignment,
+        const std::uint64_t* allocationIds,
+        std::size_t count,
+        std::uint64_t pinEpoch,
+        std::weak_ptr<BrokerArenaObserver> observer,
+        Ipc::SharedRegion::CreateFailure& commitmentFailure, GraphicsResourceEvidence* evidence);
+    [[nodiscard]] BrokerRegrantResult brokerRegrantFixed(
+        std::uint64_t brokerId,
+        std::uint64_t allocationId,
+        std::uint64_t pinEpoch) noexcept;
     [[nodiscard]] BrokerRegrantResult brokerRegrantIdle(
         std::uint64_t brokerId,
         std::uint64_t allocationId,
@@ -414,6 +428,7 @@ private:
     static void dispatchSingleBrokerEvent(const PendingSingleBrokerEvent& pending) noexcept;
     void queueBrokerFreeLocked(ManagedArenaBlock* block) noexcept;
     void releaseQuarantineHeldLocked(ManagedArenaBlock* block) noexcept;
+    void releaseFixedHeldLocked(ManagedArenaBlock* block) noexcept;
 
     [[nodiscard]] ManagedArenaBlock* findReusableIdleLocked(
         ProducerRecord& producer, ManagedBackingKind kind, std::size_t requestedBytes, std::size_t alignment) noexcept;
@@ -1496,6 +1511,29 @@ void ManagedArena::releaseQuarantineHeldLocked(ManagedArenaBlock* const block) n
     if (it != m_producers.end()) eraseRetiredProducerIfEmptyLocked(it);
 }
 
+void ManagedArena::releaseFixedHeldLocked(ManagedArenaBlock* const block) noexcept
+{
+    const std::size_t bytes = block->capacity();
+    const auto it = m_producers.find(block->producerId());
+    block->m_brokerFixedHeld = false;
+    detachBackingLocked(*block);
+    m_globalWritableBytes -= bytes;
+    if (it != m_producers.end()) it->second.writableBytes -= bytes;
+    if (block->isSharedBacking())
+    {
+        const std::size_t mapped = block->mappedBytesForArena();
+        m_globalMappedBytes -= mapped;
+        --m_globalMappedRegions;
+        if (it != m_producers.end())
+        {
+            it->second.mappedBytes -= mapped;
+            --it->second.mappedRegions;
+        }
+    }
+    queueBrokerFreeLocked(block);
+    if (it != m_producers.end()) eraseRetiredProducerIfEmptyLocked(it);
+}
+
 GraphicsResult<std::pair<std::uint64_t, std::string>> ManagedArena::registerProducer(GraphicsProducerConfig config)
 {
     ManagedArenaBlock* toFreeHead = nullptr;
@@ -2290,6 +2328,26 @@ bool ManagedArena::retireOrFree(ManagedArenaBlock* const allocation) noexcept
             }
 
             if (!allocation->m_brokerPinned && !allocation->m_brokerQuarantined && !allocation->m_brokerRetired
+                && allocation->m_brokerFixedSet && !m_shuttingDown
+                && it != m_producers.end() && it->second.active)
+            {
+                // Keep the fixed backing charged inside writableBytes and out of the trimmable idle list
+                // until its set regrants it or releases the set.
+                it->second.writableBytes += bytes;
+                m_globalWritableBytes += bytes;
+                allocation->m_brokerFixedHeld = true;
+                const std::uint64_t seq = ++allocation->m_brokerArenaSeq;
+                pendingEvent = PendingSingleBrokerEvent{
+                    allocation->m_brokerObserver,
+                    allocation->m_brokerId,
+                    allocation->m_brokerAllocationId,
+                    BrokerArenaEventKind::FixedReturned,
+                    seq,
+                    true
+                };
+                keepAlive = true;
+            }
+            else if (!allocation->m_brokerPinned && !allocation->m_brokerQuarantined && !allocation->m_brokerRetired
                 && !m_shuttingDown && canRetainIdleLocked() && it != m_producers.end() && it->second.active)
             {
                 insertIdleSortedLocked(it->second, allocation);
@@ -2541,6 +2599,11 @@ void ManagedArena::shutdown() noexcept
                 releaseQuarantineHeldLocked(brokerCur);
                 pushToFreeChain(toFreeHead, brokerCur);
             }
+            else if (brokerCur->m_brokerFixedHeld)
+            {
+                releaseFixedHeldLocked(brokerCur);
+                pushToFreeChain(toFreeHead, brokerCur);
+            }
             else
             {
                 unlinkBrokerBlockLocked(brokerCur);
@@ -2769,6 +2832,270 @@ GraphicsResult<BrokerAllocateResult> ManagedArena::brokerAllocateShared(
     return BrokerAllocateResult{GraphicsAllocationRef::adoptNew(created), arenaSeq, std::move(events)};
 }
 
+GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch(
+    const std::uint64_t brokerId,
+    const std::uint64_t producerId,
+    const std::size_t bytes,
+    const std::size_t alignment,
+    const std::uint64_t* const allocationIds,
+    const std::size_t count,
+    const std::uint64_t pinEpoch,
+    std::weak_ptr<BrokerArenaObserver> observer,
+    Ipc::SharedRegion::CreateFailure& commitmentFailure,
+    GraphicsResourceEvidence* const evidence)
+{
+    if (brokerId == 0U || allocationIds == nullptr || count == 0U
+        || !GraphicsSharedAllocation::canAllocateSize(bytes, alignment))
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (allocationIds[i] == 0U) return GraphicsFrameError::InvalidInput;
+    }
+
+    const auto footprint = backingFootprint(ManagedBackingKind::Shared, bytes, alignment);
+    if (count > (std::numeric_limits<std::size_t>::max)() / bytes
+        || (footprint != 0U && count > (std::numeric_limits<std::size_t>::max)() / footprint))
+    {
+        return GraphicsFrameError::Capacity;
+    }
+    const std::size_t totalBytes = bytes * count;
+    const std::size_t totalFootprint = footprint * count;
+
+    BrokerArenaEventBatch events;
+    ScopedBrokerEventCollector collector(brokerId, events);
+
+    const std::thread::id callerThread = std::this_thread::get_id();
+    ManagedArenaBlock* toFreeHead = nullptr;
+    InFlightCreate inFlight{callerThread, totalBytes, totalFootprint, ManagedBackingKind::Shared};
+
+    {
+        std::unique_lock<std::mutex> lock(m_mutex);
+        if (m_shuttingDown) return GraphicsFrameError::Disconnected;
+        const auto producerIt = m_producers.find(producerId);
+        if (producerIt == m_producers.end() || !producerIt->second.active)
+            return GraphicsFrameError::Disconnected;
+
+        ProducerRecord& producer = producerIt->second;
+        if (!canCommitLocked(totalFootprint, totalBytes, producer)
+            || !ensureCapacityLocked(producer, totalBytes, toFreeHead, admissionLimitLocked(producer, totalBytes)))
+        {
+            if (evidence) *evidence = resourceEvidenceLocked(capacityCauseLocked(producer, totalBytes, totalFootprint));
+            for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+            {
+                queueBrokerFreeLocked(evicted);
+            }
+            lock.unlock();
+            {
+                const std::uint64_t previousBrokerId = gCollectingBrokerId;
+                BrokerArenaEventBatch* const previousEvents = gCollectedBrokerEvents;
+                gCollectingBrokerId = 0U;
+                gCollectedBrokerEvents = nullptr;
+                dispatchAndDestroyFreeChain(toFreeHead);
+                gCollectingBrokerId = previousBrokerId;
+                gCollectedBrokerEvents = previousEvents;
+            }
+            return GraphicsFrameError::Capacity;
+        }
+        for (ManagedArenaBlock* evicted = toFreeHead; evicted != nullptr; evicted = evicted->m_next)
+        {
+            queueBrokerFreeLocked(evicted);
+        }
+
+        producer.writableBytes += totalBytes;
+        m_globalWritableBytes += totalBytes;
+        accountCommitmentLocked(totalFootprint);
+        linkInFlightLocked(inFlight);
+    }
+
+    dispatchAndDestroyFreeChain(toFreeHead);
+
+    std::vector<GraphicsSharedAllocation*> created;
+    std::vector<BrokerBlockMap::node_type> brokerNodes;
+    bool platformFailure = false;
+    bool createOk = true;
+    try
+    {
+        created.reserve(count);
+        brokerNodes.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            GraphicsSharedAllocation* block = nullptr;
+            if (!shouldForceAllocationFailure())
+            {
+                block = GraphicsSharedAllocation::createForArena(
+                    weak_from_this(), m_domainId, producerId, bytes, alignment, 1U, callerThread,
+                    m_adaptive ? &commitmentFailure : nullptr, &platformFailure);
+                if (block == nullptr && forcedBackingStoreFailure(bytes))
+                    commitmentFailure = Ipc::SharedRegion::CreateFailure::BackingStoreCapacity;
+            }
+            if (block == nullptr || shouldForceAllocationFailure())
+            {
+                if (block != nullptr) block->destroySelf();
+                createOk = false;
+                break;
+            }
+            BrokerBlockMap tmp;
+            tmp.emplace(BrokerBlockKey{brokerId, allocationIds[i]}, block);
+            brokerNodes.push_back(tmp.extract(tmp.begin()));
+            created.push_back(block);
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        createOk = false;
+    }
+
+    bool commitOk = false;
+    GraphicsFrameError error = GraphicsFrameError::Allocation;
+    BrokerAllocateBatchResult batchResult;
+    const InFlightCreate perBlockInFlight{callerThread, bytes, footprint, ManagedBackingKind::Shared};
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        unlinkInFlightLocked(inFlight);
+        if (m_adaptive) ++m_commitmentRevision;
+
+        if (!createOk)
+        {
+            if (evidence) *evidence = resourceEvidenceLocked(platformFailure
+                ? GraphicsResourceCause::PlatformAllocation : GraphicsResourceCause::InternalFailure);
+            rollbackWritableChargeLocked(producerId, totalBytes);
+            if (commitmentFailure != Ipc::SharedRegion::CreateFailure::Platform)
+                error = GraphicsFrameError::Capacity;
+        }
+        else if (m_shuttingDown)
+        {
+            rollbackWritableChargeLocked(producerId, totalBytes);
+            error = GraphicsFrameError::Disconnected;
+        }
+        else
+        {
+            const auto producerIt = m_producers.find(producerId);
+            if (producerIt == m_producers.end() || !producerIt->second.active)
+            {
+                rollbackWritableChargeLocked(producerId, totalBytes);
+                error = GraphicsFrameError::Disconnected;
+            }
+            else
+            {
+                bool reserved = false;
+                try
+                {
+                    m_brokerBlocksByKey.reserve(m_brokerBlocksByKey.size() + count);
+                    batchResult.allocations.reserve(count);
+                    batchResult.arenaSeqs.reserve(count);
+                    reserved = true;
+                }
+                catch (const std::bad_alloc&)
+                {
+                    if (evidence) *evidence = resourceEvidenceLocked(GraphicsResourceCause::InternalFailure);
+                    rollbackWritableChargeLocked(producerId, totalBytes);
+                    error = GraphicsFrameError::Allocation;
+                }
+                if (reserved)
+                {
+                    for (std::size_t i = 0; i < count; ++i)
+                    {
+                        GraphicsSharedAllocation* const block = created[i];
+                        const std::size_t mapped = block->mappedBytesForArena();
+                        producerIt->second.mappedBytes += mapped;
+                        m_globalMappedBytes += mapped;
+                        ++producerIt->second.mappedRegions;
+                        ++m_globalMappedRegions;
+
+                        block->m_brokerManaged = true;
+                        block->m_brokerFixedSet = true;
+                        block->m_brokerFixedHeld = false;
+                        block->m_brokerPinned = true;
+                        block->m_brokerQuarantined = false;
+                        block->m_brokerRetired = false;
+                        block->m_brokerId = brokerId;
+                        block->m_brokerAllocationId = allocationIds[i];
+                        block->m_brokerPinEpoch = pinEpoch;
+                        block->m_brokerArenaSeq = 1U;
+                        block->m_brokerObserver = observer;
+                        linkBrokerBlockLocked(block, std::move(brokerNodes[i]));
+                        commitBackingLocked(*block, perBlockInFlight);
+                        linkWritableLocked(block);
+                        batchResult.allocations.push_back(GraphicsAllocationRef::adoptNew(block));
+                        batchResult.arenaSeqs.push_back(1U);
+                    }
+                    commitOk = true;
+                }
+            }
+        }
+        if (!commitOk)
+        {
+            for (GraphicsSharedAllocation* const block : created)
+            {
+                block->m_commitmentBytes = footprint;
+                detachBackingLocked(*block);
+            }
+        }
+        m_quiesceCv.notify_all();
+    }
+
+    if (!commitOk)
+    {
+        const std::uint64_t previousBrokerId = gCollectingBrokerId;
+        BrokerArenaEventBatch* const previousEvents = gCollectedBrokerEvents;
+        gCollectingBrokerId = 0U;
+        gCollectedBrokerEvents = nullptr;
+        events.notifyAndDestroyFreedBlocks();
+        gCollectingBrokerId = previousBrokerId;
+        gCollectedBrokerEvents = previousEvents;
+        for (GraphicsSharedAllocation* const block : created)
+        {
+            block->destroyAccounted();
+        }
+        const std::size_t uncreatedFootprint = (count - created.size()) * footprint;
+        if (uncreatedFootprint != 0U) releaseCommitment(uncreatedFootprint, 0U);
+        return error;
+    }
+
+    batchResult.events = std::move(events);
+    return batchResult;
+}
+
+BrokerRegrantResult ManagedArena::brokerRegrantFixed(
+    const std::uint64_t brokerId,
+    const std::uint64_t allocationId,
+    const std::uint64_t pinEpoch) noexcept
+{
+    if (brokerId == 0U || allocationId == 0U) return {BrokerRegrantOutcome::CandidateUnavailable};
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_shuttingDown) return {BrokerRegrantOutcome::Disconnected};
+
+    auto* const block = dynamic_cast<GraphicsSharedAllocation*>(findBrokerBlockLocked(brokerId, allocationId));
+    if (block == nullptr || !block->m_brokerManaged || !block->m_brokerFixedSet || !block->m_brokerFixedHeld
+        || block->m_brokerPinned || block->m_brokerQuarantined || block->m_brokerRetired
+        || pinEpoch < block->m_brokerPinEpoch)
+    {
+        return {BrokerRegrantOutcome::CandidateUnavailable};
+    }
+    if (block->generation() >= (std::numeric_limits<std::uint32_t>::max)())
+    {
+        return {BrokerRegrantOutcome::CandidateUnavailable};
+    }
+    const auto producerIt = m_producers.find(block->producerId());
+    if (producerIt == m_producers.end() || !producerIt->second.active)
+    {
+        return {BrokerRegrantOutcome::Disconnected};
+    }
+
+    // Bytes and commitment never left writableBytes while m_brokerFixedHeld was true,
+    // so regranting a fixed-set slot succeeds regardless of current memory pressure.
+    block->m_brokerFixedHeld = false;
+    block->regrant(std::this_thread::get_id());
+    block->m_brokerPinned = true;
+    block->m_brokerPinEpoch = pinEpoch;
+    const std::uint64_t seq = ++block->m_brokerArenaSeq;
+    linkWritableLocked(block);
+
+    return {BrokerRegrantOutcome::Granted, {GraphicsAllocationRef::adoptNew(block), seq, {}}};
+}
+
 BrokerRegrantResult ManagedArena::brokerRegrantIdle(
     const std::uint64_t brokerId,
     const std::uint64_t allocationId,
@@ -2907,6 +3234,18 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
                     }
                     m_quiesceCv.notify_all();
                 }
+                else if (block->m_brokerFixedHeld)
+                {
+                    block->m_brokerFixedHeld = false;
+                    m_globalWritableBytes -= bytes;
+                    m_globalQuarantinedBytes += bytes;
+                    if (it != m_producers.end())
+                    {
+                        it->second.writableBytes -= bytes;
+                        it->second.quarantinedBytes += bytes;
+                    }
+                    block->m_brokerQuarantineHeld = true;
+                }
                 else if (block->m_inIdleList && it != m_producers.end())
                 {
                     const std::size_t mapped = block->mappedBytesForArena();
@@ -2955,6 +3294,14 @@ BrokerPinResult ManagedArena::brokerUpdatePin(
 
             if (releasedHeld)
             {
+                result.arenaSeq = block->m_brokerArenaSeq;
+                result.outcome = BrokerPinOutcome::Freed;
+                idleToFree = block;
+            }
+            else if (!block->m_brokerPinned && block->m_brokerFixedHeld
+                && (block->m_brokerRetired || m_shuttingDown))
+            {
+                releaseFixedHeldLocked(block);
                 result.arenaSeq = block->m_brokerArenaSeq;
                 result.outcome = BrokerPinOutcome::Freed;
                 idleToFree = block;
@@ -3162,6 +3509,36 @@ GraphicsResult<BrokerAllocateResult> SharedArenaAccess::brokerAllocateShared(
     if (!arena) return GraphicsFrameError::Disconnected;
     return arena->brokerAllocateShared(
         brokerId, producerId, bytes, alignment, allocationId, pinEpoch, std::move(observer), failure, evidence);
+}
+
+GraphicsResult<BrokerAllocateBatchResult> SharedArenaAccess::brokerAllocateFixedBatch(
+    const std::shared_ptr<ManagedArena>& arena,
+    const std::uint64_t brokerId,
+    const std::uint64_t producerId,
+    const std::size_t bytes,
+    const std::size_t alignment,
+    const std::uint64_t* const allocationIds,
+    const std::size_t count,
+    const std::uint64_t pinEpoch,
+    std::weak_ptr<BrokerArenaObserver> observer,
+    Ipc::SharedRegion::CreateFailure* const commitmentFailure,
+    GraphicsResourceEvidence* const evidence)
+{
+    if (!arena) return GraphicsFrameError::Disconnected;
+    Ipc::SharedRegion::CreateFailure ignored = Ipc::SharedRegion::CreateFailure::Platform;
+    return arena->brokerAllocateFixedBatch(
+        brokerId, producerId, bytes, alignment, allocationIds, count, pinEpoch, std::move(observer),
+        commitmentFailure ? *commitmentFailure : ignored, evidence);
+}
+
+BrokerRegrantResult SharedArenaAccess::brokerRegrantFixed(
+    const std::shared_ptr<ManagedArena>& arena,
+    const std::uint64_t brokerId,
+    const std::uint64_t allocationId,
+    const std::uint64_t pinEpoch) noexcept
+{
+    if (!arena) return {BrokerRegrantOutcome::Disconnected};
+    return arena->brokerRegrantFixed(brokerId, allocationId, pinEpoch);
 }
 
 BrokerRegrantResult SharedArenaAccess::brokerRegrantIdle(
