@@ -2781,6 +2781,67 @@ private slots:
     }
 
 
+    void selectedPointFieldReadoutFollowsSubmittedColor()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.setAttribute(Qt::WA_ShowWithoutActivating);
+        viewer.resize(740,520);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        auto* canvas = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
+        auto* backend = viewer3DBackend(viewer);
+        QVERIFY(canvas && backend);
+        QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
+        QVERIFY(values.isValid());
+        auto appearance = viewer.pointCloudRenderOptions();
+        appearance.pointSize=15.;
+        appearance.colorMode=ColorMode::Rainbow;
+        appearance.scalarSource=ScalarFieldSource::Intensity;
+        viewer.setPointCloudRenderOptions(appearance);
+        GraphicsFrameAssembler builder;
+        PointCloudData cloud;
+        cloud.coordinateUnit=GraphicsLengthUnit::Millimeter;
+        auto xyz=builder.adopt(std::vector<float>{-5,-5,0, 5,5,0, 0,0,1, -5,5,0});
+        auto rgb=builder.adopt(std::vector<std::uint8_t>{1,2,3, 4,5,6, 12,34,220, 7,8,9});
+        auto intensity=builder.adopt(std::vector<float>{4,5,6,7});
+        auto confidence=builder.adopt(std::vector<float>{.25f,.5f,.75f,1.f});
+        QVERIFY(xyz && rgb && intensity && confidence);
+        cloud.xyz=std::move(xyz).value(); cloud.rgb=std::move(rgb).value();
+        cloud.scalarFields.push_back({"Intensity",std::move(intensity).value(),{}});
+        cloud.scalarFields.push_back({"Confidence",std::move(confidence).value(),{}});
+        builder.addPointCloud("primary",std::move(cloud));
+        auto frame=std::move(builder).publish();
+        QVERIFY(frame);
+        QCOMPARE(viewer.setFrame(std::move(frame).value()).status,GraphicsSubmitStatus::Accepted);
+        viewer.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QTRY_VERIFY_WITH_TIMEOUT(canvas->isVisible() && canvas->property("submittedInspectionRevision").toULongLong(),5000);
+        GraphicsCameraState camera;
+        camera.parallelProjection=true;
+        camera.parallelScale=3;
+        camera.position={0,0,25}; camera.focalPoint={0,0,0}; camera.viewUp={0,1,0};
+        camera.clippingRange={.1,200};
+        QSignalSpy submitted(canvas,&QRhiWidget::frameSubmitted);
+        QVERIFY(viewer.set3DCamera(camera));
+        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),2500);
+        const QPoint center{canvas->width()/2,canvas->height()/2};
+        QTest::mouseClick(canvas,Qt::LeftButton,Qt::NoModifier,center);
+        QTRY_VERIFY_WITH_TIMEOUT(!values.isEmpty() && !values.last().at(0).toString().isEmpty(),2000);
+        const auto picked = [&] { return values.last().at(0).toString(); };
+        QVERIFY2(picked().contains(QStringLiteral("Point 2"))
+            && picked().contains(QStringLiteral("RGB [12, 34, 220]")) && picked().contains(QStringLiteral("Intensity 6")),qPrintable(picked()));
+        const auto oldRevision=canvas->property("submittedInspectionRevision").toULongLong();
+        appearance.scalarSource=ScalarFieldSource::Confidence;
+        viewer.setPointCloudRenderOptions(appearance);
+        QTRY_VERIFY_WITH_TIMEOUT(picked().contains(QStringLiteral("Confidence 0.75")),2500);
+        QVERIFY(!picked().contains(QStringLiteral("Intensity 6")));
+        QVERIFY(picked().contains(QStringLiteral("Point 2")) && picked().contains(QStringLiteral("RGB [12, 34, 220]")));
+        QCOMPARE(canvas->property("submittedInspectionRevision").toULongLong(),oldRevision);
+        appearance.colorMode=ColorMode::Original;
+        viewer.setPointCloudRenderOptions(appearance);
+        QTRY_VERIFY_WITH_TIMEOUT(!picked().contains(QStringLiteral("Confidence")),2500);
+        QVERIFY(picked().contains(QStringLiteral("Point 2")) && picked().contains(QStringLiteral("RGB [12, 34, 220]")));
+    }
+
     void pickedGeometryDrawsOneMarkerAtTheProjectedSource()
     {
         QWidget newWindow;

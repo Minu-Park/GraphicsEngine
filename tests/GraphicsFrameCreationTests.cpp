@@ -233,6 +233,78 @@ void everyResourceSharesOneBlock()
     assert(used == host.requestedBytes);
 }
 
+void pointScalarFieldsUseTheSameHostBlock()
+{
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    const auto cloud = builder.addPointCloud("cloud", 3U, GraphicsPointCloudChannel::Rgb);
+    const auto other = builder.addPointCloud("other", 2U); // Existing calls need no field declarations.
+    const MeasurementFieldDescriptor intensity{"geometry.i", "Intensity", "ADU", MeasurementValueDomain::Native,
+                                               MeasurementSampleKind::Point, 16};
+    const MeasurementFieldDescriptor confidence{"geometry.c", "Confidence", "%", MeasurementValueDomain::Decoded,
+                                                MeasurementSampleKind::Point, 32};
+    assert(cloud.addScalarField("Intensity", intensity));
+    assert(cloud.addScalarField("Confidence", confidence));
+    assert(host.requests == 0);
+
+    auto* const xyz = cloud.xyz();
+    auto* const rgb = cloud.rgb();
+    auto* const i = cloud.scalarValues("Intensity");
+    auto* const c = cloud.scalarValues("Confidence");
+    assert(xyz && rgb && i && c);
+    assert(cloud.scalarValues("not-declared") == nullptr && other.scalarValues("Intensity") == nullptr);
+    for (int n = 0; n < 9; ++n) { xyz[n] = static_cast<float>(n); rgb[n] = static_cast<std::uint8_t>(n + 20); }
+    i[0] = 4.0F; i[1] = 5.0F; i[2] = 6.0F;
+    c[0] = .25F; c[1] = .5F; c[2] = .75F;
+    std::fill_n(other.xyz(), 6U, 3.0F);
+    const auto frame = published(builder);
+    assert(host.requests == 1 && host.allocator->blocks == 1);
+    const auto& point = frame.pointClouds().front().payload;
+    assert(point.xyz.data() == xyz && point.rgb.data() == rgb);
+    assert(point.scalarFields.size() == 2U && frame.pointClouds()[1].payload.scalarFields.empty());
+    auto& first = point.scalarFields[0];
+    auto& second = point.scalarFields[1];
+    assert(first.name == "Intensity" && second.name == "Confidence");
+    assert(first.values.data() == i && second.values.data() == c);
+    assert(first.values[2] == 6.0F && second.values[2] == .75F);
+    assert(first.descriptor.id == intensity.id && first.descriptor.unitSymbol == intensity.unitSymbol);
+    assert(second.descriptor.sampleKind == confidence.sampleKind && second.descriptor.domain == confidence.domain);
+    std::size_t used = 0, segments = 0;
+    auto visit = [&](const auto& span, std::size_t, std::size_t) {
+        if (span.empty()) return; // An optional, undeclared channel has no allocation.
+        ++segments;
+        assert(span.allocation().get() == point.xyz.allocation().get());
+        used = (std::max)(used, span.byteOffset() + span.sizeBytes());
+    };
+    graphics_frame_detail::forEachSpan(frame, visit);
+    assert(segments == 5U && used == host.requestedBytes);
+    assert(cloud.scalarValues("Intensity") == nullptr && cloud.scalarValues("Confidence") == nullptr);
+}
+
+void pointScalarFieldDeclarationErrorsHaveReasons()
+{
+    // Ordinary declaration mistakes, not file decoding or sample-data errors.
+    GraphicsFrameBuilder unnamed;
+    const auto a = unnamed.addPointCloud("cloud", 2U);
+    assert(!a.addScalarField(""));
+    const auto missing = unnamed.publish();
+    assert(!missing && missing.reason() == "point-cloud resource=cloud: a scalar field needs a non-empty name");
+
+    GraphicsFrameBuilder duplicate;
+    const auto b = duplicate.addPointCloud("cloud", 2U);
+    assert(b.addScalarField("Intensity"));
+    assert(!b.addScalarField("Intensity"));
+    const auto repeated = duplicate.publish();
+    assert(!repeated && repeated.reason() == "point-cloud resource=cloud: a scalar field name is already declared");
+
+    GraphicsFrameBuilder late;
+    const auto c = late.addPointCloud("cloud", 2U);
+    assert(c.xyz());
+    assert(!c.addScalarField("Intensity"));
+    const auto delayed = late.publish();
+    assert(!delayed && delayed.reason() == "point-cloud resource=cloud: declare scalar fields before obtaining samples");
+}
+
 void absentChannelsAndPublishedSamplesAreNull()
 {
     GraphicsFrameBuilder builder;
@@ -649,6 +721,8 @@ int main()
 {
     oneCallCreatesAFrame();
     everyResourceSharesOneBlock();
+    pointScalarFieldsUseTheSameHostBlock();
+    pointScalarFieldDeclarationErrorsHaveReasons();
     absentChannelsAndPublishedSamplesAreNull();
     sourcesAreConverted();
     shortSourcesAreZeroFilled();

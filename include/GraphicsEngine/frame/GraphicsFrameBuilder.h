@@ -99,16 +99,24 @@ class GraphicsFrameBuilder final
             return resources[m_index];
         }
 
+        [[nodiscard]] GraphicsFrameBuilder& frameBuilder() const noexcept { return *m_builder; }
+        [[nodiscard]] std::size_t resourceIndex() const noexcept { return m_index; }
+
         template <typename T>
-        [[nodiscard]] T* samples(GraphicsSpan<T> Payload::*const channel) const
+        [[nodiscard]] static T* writableSamples(const GraphicsSpan<T>& span)
         {
-            if (!m_builder->commit()) return nullptr;
-            const GraphicsSpan<T>& span = entry().payload.*channel;
             // Samples of a published frame can be referenced here but never written.
             const auto& allocation = span.allocation();
             const bool writable = allocation
                 && allocation->state() == graphics_frame_detail::GraphicsAllocationState::Writable;
             return writable ? const_cast<T*>(span.data()) : nullptr;
+        }
+
+        template <typename T>
+        [[nodiscard]] T* samples(GraphicsSpan<T> Payload::*const channel) const
+        {
+            if (!m_builder->commit()) return nullptr;
+            return writableSamples(entry().payload.*channel);
         }
 
     private:
@@ -157,6 +165,22 @@ public:
     public:
         [[nodiscard]] float* xyz() const { return samples(&PointCloudData::xyz); }
         [[nodiscard]] std::uint8_t* rgb() const { return samples(&PointCloudData::rgb); }
+
+        /** Declares a named Float32 value per point. Add all fields before obtaining samples. */
+        [[nodiscard]] bool addScalarField(const std::string_view name, MeasurementFieldDescriptor description = {}) const
+        {
+            return frameBuilder().declarePointScalarField(resourceIndex(), name, std::move(description));
+        }
+
+        /** The original writable values of a declared field, or null if absent or unavailable. */
+        [[nodiscard]] float* scalarValues(const std::string_view name) const
+        {
+            if (!frameBuilder().commit()) return nullptr;
+            const auto& fields = entry().payload.scalarFields;
+            const auto field = std::find_if(fields.begin(), fields.end(),
+                [name](const ScalarField& value) { return value.name == name; });
+            return field == fields.end() ? nullptr : writableSamples(field->values);
+        }
         [[nodiscard]] std::optional<InitialView3D>& initialView() const noexcept { return entry().initialView; }
 
     private:
@@ -331,6 +355,8 @@ private:
         bool scalars = false;
         /** Position in the resource list of its kind. */
         std::size_t index = 0;
+        /** A separate value channel of this point cloud, rather than its XYZ/RGB block. */
+        std::optional<std::size_t> pointFieldIndex;
         std::size_t bytes = 0;
         std::size_t alignment = 1;
         std::size_t offset = 0;
@@ -437,6 +463,42 @@ private:
         declare(pending, index);
     }
 
+    bool declarePointScalarField(const std::size_t resourceIndex, const std::string_view name,
+                                 MeasurementFieldDescriptor description)
+    {
+        if (m_assembler.isPublished())
+            fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
+        if (m_error != GraphicsFrameError::None) return false;
+        auto& resource = m_assembler.content().pointClouds[resourceIndex];
+        const auto refuse = [&](const char* reason) {
+            failResource("point-cloud", resource.descriptor.id, reason);
+            return false;
+        };
+        const Pending* geometry = nullptr;
+        forEachPending([&](const Pending& part) {
+            if (part.kind == Component::PointCloud && part.index == resourceIndex && !part.pointFieldIndex)
+                geometry = &part;
+        });
+        if (!geometry) return refuse("declare scalar fields before obtaining samples");
+        if (name.empty()) return refuse("a scalar field needs a non-empty name");
+        auto& fields = resource.payload.scalarFields;
+        if (std::any_of(fields.begin(), fields.end(), [name](const ScalarField& field) { return field.name == name; }))
+            return refuse("a scalar field name is already declared");
+        if (!graphics_frame_detail::isKnown(description))
+            return refuse("a scalar field has an unknown domain or sample kind");
+
+        // Like XYZ/RGB, this is one planned part of the frame's single reservation.
+        // Point count was checked by declareGeometry; commit sums and aligns every part.
+        Pending part;
+        part.kind = Component::PointCloud;
+        part.pointFieldIndex = fields.size();
+        part.bytes = geometry->points * sizeof(float);
+        part.alignment = alignof(float);
+        fields.push_back({std::string(name), {}, std::move(description)});
+        declare(part, resourceIndex);
+        return true;
+    }
+
     void declare(Pending& pending, const std::size_t index)
     {
         pending.index = index;
@@ -506,6 +568,12 @@ private:
         std::size_t total = reservedBytes;
         std::size_t alignment = reservedBytes != 0U ? kReservedMemoryAlignment : 1U;
         forEachPending([&](Pending& pending) {
+            if (pending.pointFieldIndex)
+            {
+                const auto& cloud = m_assembler.content().pointClouds[pending.index];
+                if (*pending.pointFieldIndex >= cloud.payload.scalarFields.size())
+                    return failResource("point-cloud", cloud.descriptor.id, "a declared scalar field was removed");
+            }
             if (!graphics_frame_detail::appendGraphicsAligned(total, pending.bytes, pending.alignment))
                 return fail(GraphicsFrameError::Capacity);
             pending.offset = total - pending.bytes;
@@ -595,8 +663,13 @@ private:
         else if (pending.kind == Component::PointCloud)
         {
             PointCloudData& cloud = m_assembler.content().pointClouds[pending.index].payload;
-            assignNext(cloud.xyz, xyzBytes);
-            assignNext(cloud.rgb, rgbBytes);
+            if (pending.pointFieldIndex)
+                assign(cloud.scalarFields[*pending.pointFieldIndex].values, 0U, pending.bytes);
+            else
+            {
+                assignNext(cloud.xyz, xyzBytes);
+                assignNext(cloud.rgb, rgbBytes);
+            }
         }
         else
         {

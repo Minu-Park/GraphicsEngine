@@ -388,19 +388,26 @@ std::array<double, 3> geometryOrigin(const GraphicsSpan<float>& xyz, GraphicsLen
     return origin;
 }
 
-// The scalar field that `source` names, as in the 2D channels: Intensity and
-// Confidence by name, Scalar as the active field of a mesh or the first one.
-const GraphicsSpan<float>* namedScalars(const GeometryVertexSource& geometry, ScalarFieldSource source)
+// Shared by coloring and direct point inspection, so well-named source fields
+// are resolved in exactly the same way.
+const ScalarField* namedField(const GeometryVertexSource& geometry, ScalarFieldSource source)
 {
     const auto count = geometry.xyz.size() / 3U;
     if (source == ScalarFieldSource::Height) return nullptr;
-    if (source == ScalarFieldSource::Scalar && !geometry.scalar.empty() && geometry.scalar.size() == count)
-        return &geometry.scalar;
     const char* name = source == ScalarFieldSource::Intensity ? "Intensity"
         : source == ScalarFieldSource::Confidence ? "Confidence" : nullptr;
     for (const auto& field : geometry.scalarFields)
-        if ((!name || field.name == name) && field.isValidFor(count)) return &field.values;
+        if ((!name || field.name == name) && field.isValidFor(count)) return &field;
     return nullptr;
+}
+
+// Scalar may also name the active non-field scalar of a mesh.
+const GraphicsSpan<float>* namedScalars(const GeometryVertexSource& geometry, ScalarFieldSource source)
+{
+    if (source == ScalarFieldSource::Scalar && !geometry.scalar.empty() && geometry.scalar.size() == geometry.xyz.size() / 3U)
+        return &geometry.scalar;
+    const auto* field = namedField(geometry, source);
+    return field ? &field->values : nullptr;
 }
 
 // The range channel that `source` shows on organized geometry. An organized
@@ -1178,7 +1185,9 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
     commands.endPass();
     if (payload->source)
         m_encoded = InspectableDraw{payload, cameraProjection, size, pointSize, roundPoints,
-                                  m_surfaceOptions.backfaceCulling, wireframe};
+                                  m_surfaceOptions.backfaceCulling, wireframe,
+                                  color.source == ResolvedColorSource::Scalar && scene.scalars
+                                      ? std::optional<ScalarFieldSource>{scene.scalars->source} : std::nullopt};
     else
         m_encoded.reset();
     if (completes) {
@@ -1276,6 +1285,29 @@ RangePickUpdate DrawCore::followRangePick(const RangePickAnchor& anchor) const
     return {true, rendered ? std::optional<PickedRangeSample>{readRangePick(*source,sample)} : std::nullopt};
 }
 
+bool DrawCore::updatePointScalar(PickedGeometryVertex& pick) const
+{
+    if (!m_submitted || !m_submitted->payload->indices.empty()) return false;
+    const auto* source = std::get_if<GeometryVertexSource>(&*m_submitted->payload->source);
+    if (!source || source->revision != pick.revision || pick.vertex >= source->xyz.size() / 3U) return false;
+
+    QString name;
+    std::optional<float> value;
+    if (m_submitted->scalarSource) {
+        if (const auto* field = namedField(*source, *m_submitted->scalarSource)) {
+            const float original = field->values[pick.vertex];
+            if (!std::isnan(original)) {
+                name = QString::fromStdString(field->name);
+                value = original;
+            }
+        }
+    }
+    if (name == pick.scalarName && value == pick.scalar) return false;
+    pick.scalarName = std::move(name);
+    pick.scalar = value;
+    return true;
+}
+
 std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const QSize logicalSize) const
 {
     if (!m_submitted || logicalSize.isEmpty()
@@ -1306,12 +1338,13 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
                                  : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize, draw.roundPoints);
         if (!vertex) return std::nullopt;
         PickedGeometryVertex result{source->revision, *vertex, {},
-            source->coordinateUnit, std::nullopt, std::nullopt};
+            source->coordinateUnit, std::nullopt, std::nullopt, {}};
         const auto first = 3U * (*vertex);
         for (std::size_t axis = 0; axis < 3U; ++axis)
             result.position[axis] = convertGraphicsLength(source->xyz[first + axis],
                 source->coordinateUnit, GraphicsLengthUnit::Millimeter);
         if (!source->scalar.empty()) result.scalar = source->scalar[*vertex];
+        if (!mesh) updatePointScalar(result);
         if (!source->rgb.empty()) result.rgb = std::array<std::uint8_t, 3>{
             source->rgb[first], source->rgb[first + 1U], source->rgb[first + 2U]};
         return result;
