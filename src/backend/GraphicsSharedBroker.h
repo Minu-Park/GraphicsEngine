@@ -698,7 +698,7 @@ public:
 
     /**
      * Ends a healthy epoch whose peer released everything. Fails with OutstandingHolders, without changing
-     * state, while any writer or reader lease of the epoch is still held.
+     * state, while any writer or reader lease of the epoch is still held. Releases the epoch's open buffer sets.
      */
     [[nodiscard]] GraphicsBrokerResult<void> closeEpoch(
         GraphicsPeerId peerId,

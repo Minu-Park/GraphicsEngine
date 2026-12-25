@@ -2290,6 +2290,61 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         }
     }
 
+    /**
+     * Ends the producer's use of @p set: buffers without a holder are freed when @p syncs run, the others when their
+     * last reader lets go. The record of an empty set is erased. @p syncs has room for every slot of the set.
+     */
+    void releaseBufferSetLocked(BufferSetRecord& set, PinSyncBatch& syncs, std::vector<LeaseMap::node_type>& droppedLeases)
+    {
+        set.released = true;
+
+        for (const GraphicsAllocationId allocId : set.slots)
+        {
+            const auto bIt = backings.find(allocId);
+            if (bIt == backings.end()) continue;
+            BackingRecord& backing = *bIt->second;
+            if (backing.state == GraphicsBackingState::Freed) continue;
+
+            // Release any active (unpublished) or retained (published, awaiting peer Release) writer lease
+            // atomically so ReleaseBufferSet leaves no orphan leases and free buffers retire immediately.
+            const auto recycleLease = [&](GraphicsLeaseId& leaseSlot) {
+                if (leaseSlot == 0U) return;
+                const auto lIt = leases.find(leaseSlot);
+                if (lIt != leases.end())
+                {
+                    LeaseMap::node_type overflow;
+                    recycleLeaseNodeLocked(lIt, overflow);
+                    if (!overflow.empty()) droppedLeases.push_back(std::move(overflow));
+                }
+                leaseSlot = 0U;
+            };
+            if (backing.activeWriterLeaseId != 0U)
+            {
+                recycleLease(backing.activeWriterLeaseId);
+                backing.activeWriterPeerId = 0U;
+                backing.activeWriterEpoch = 0U;
+            }
+            recycleLease(backing.retainedWriterLeaseId);
+
+            if (backing.state == GraphicsBackingState::Idle)
+            {
+                // Fixed-held in arena with 0 refs: force brokerUpdatePin(retired=true) to free immediately.
+                backing.state = GraphicsBackingState::Retiring;
+                backing.arenaPinned = false;
+                backing.arenaRetired = true;
+                syncs.push(PendingPinSync{
+                    allocId, ++backing.pinEpoch, false,
+                    !backing.quarantineEpochs.empty(), true, {}});
+            }
+            else
+            {
+                backing.state = GraphicsBackingState::Retiring;
+                preparePinSyncLocked(backing, syncs);
+            }
+        }
+        pruneReleasedBufferSetLocked(set.setId);
+    }
+
     std::unordered_set<GraphicsConnectionEpoch> usedEpochs;
     std::unordered_map<GraphicsConnectionEpoch, PeerEpochSession> epochs;
     std::unordered_map<GraphicsBufferSetId, std::unique_ptr<BufferSetRecord>> bufferSets;
@@ -4121,7 +4176,10 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::closeEpoch(
 {
     if (peerId == 0U || epoch == 0U) return GraphicsLeaseError::InvalidInput;
 
-    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    const auto lockedArena = m_impl->arena.lock();
+    Impl::PinSyncBatch syncs;
+    std::vector<Impl::LeaseMap::node_type> droppedLeases;
+    std::unique_lock<std::mutex> lock(m_impl->mutex);
     if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
 
     const auto epIt = m_impl->epochs.find(epoch);
@@ -4140,12 +4198,20 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::closeEpoch(
         }
     }
 
-    epIt->second.status = Impl::EpochStatus::Dead;
-    for (auto it = m_impl->bufferSets.begin(); it != m_impl->bufferSets.end();)
+    // A set whose buffers all came back has no lease and still holds its memory. Its producer is gone, so it is released.
+    std::vector<Impl::BufferSetRecord*> openSets;
+    std::size_t openSlots = 0U;
+    for (const auto& [setId, set] : m_impl->bufferSets)
     {
-        if (it->second->peerId == peerId && it->second->epoch == epoch) it = m_impl->bufferSets.erase(it);
-        else ++it;
+        (void)setId;
+        if (set->peerId != peerId || set->epoch != epoch || set->released) continue;
+        openSets.push_back(set.get());
+        openSlots += set->slots.size();
     }
+    if (!syncs.reserve(openSlots)) return GraphicsLeaseError::Allocation;
+
+    epIt->second.status = Impl::EpochStatus::Dead;
+    for (Impl::BufferSetRecord* const set : openSets) m_impl->releaseBufferSetLocked(*set, syncs, droppedLeases);
     const PeerEpochKey key{peerId, epoch};
     for (auto& [allocId, backingPtr] : m_impl->backings)
     {
@@ -4154,6 +4220,9 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::closeEpoch(
         erasePeerKey(backing.installedWriterPeers, key);
         erasePeerKey(backing.installedReaderPeers, key);
     }
+    lock.unlock();
+    droppedLeases.clear();
+    if (lockedArena && !syncs.empty()) m_impl->syncPinsOutsideLock(lockedArena, syncs);
     return {};
 }
 
@@ -5046,53 +5115,7 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::releaseBufferSet(
         if (set.released) return {};
 
         if (!syncs.reserve(set.slots.size())) return GraphicsLeaseError::Allocation;
-        set.released = true;
-
-        for (const GraphicsAllocationId allocId : set.slots)
-        {
-            const auto bIt = m_impl->backings.find(allocId);
-            if (bIt == m_impl->backings.end()) continue;
-            Impl::BackingRecord& backing = *bIt->second;
-            if (backing.state == GraphicsBackingState::Freed) continue;
-
-            // Release any active (unpublished) or retained (published, awaiting peer Release) writer lease
-            // atomically so ReleaseBufferSet leaves no orphan leases and free buffers retire immediately.
-            const auto recycleLease = [&](GraphicsLeaseId& leaseSlot) {
-                if (leaseSlot == 0U) return;
-                const auto lIt = m_impl->leases.find(leaseSlot);
-                if (lIt != m_impl->leases.end())
-                {
-                    Impl::LeaseMap::node_type overflow;
-                    m_impl->recycleLeaseNodeLocked(lIt, overflow);
-                    if (!overflow.empty()) droppedLeases.push_back(std::move(overflow));
-                }
-                leaseSlot = 0U;
-            };
-            if (backing.activeWriterLeaseId != 0U)
-            {
-                recycleLease(backing.activeWriterLeaseId);
-                backing.activeWriterPeerId = 0U;
-                backing.activeWriterEpoch = 0U;
-            }
-            recycleLease(backing.retainedWriterLeaseId);
-
-            if (backing.state == GraphicsBackingState::Idle)
-            {
-                // Fixed-held in arena with 0 refs: force brokerUpdatePin(retired=true) to free immediately.
-                backing.state = GraphicsBackingState::Retiring;
-                backing.arenaPinned = false;
-                backing.arenaRetired = true;
-                syncs.push(Impl::PendingPinSync{
-                    allocId, ++backing.pinEpoch, false,
-                    !backing.quarantineEpochs.empty(), true, {}});
-            }
-            else
-            {
-                backing.state = GraphicsBackingState::Retiring;
-                m_impl->preparePinSyncLocked(backing, syncs);
-            }
-        }
-        m_impl->pruneReleasedBufferSetLocked(setId);
+        m_impl->releaseBufferSetLocked(set, syncs, droppedLeases);
     }
 
     droppedLeases.clear();
