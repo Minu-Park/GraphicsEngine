@@ -3,6 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuColorDecode.h"
+#include "data/GraphicsCpuProcessing.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -41,8 +42,11 @@ GraphicsImage sourceImage(const std::vector<std::uint8_t>& bytes, int width, int
 
 void bicolorCases()
 {
-    constexpr std::array<std::array<unsigned, 4>, 3> sample{{
-        {10, 21, 52, 83}, {91, 103, 112, 125}, {130, 146, 171, 194}}};
+    // Four pixels of two samples in each row.
+    constexpr std::array<std::array<unsigned, 8>, 3> sample{{
+        {10, 21, 52, 83, 31, 42, 63, 74},
+        {91, 103, 112, 125, 130, 141, 152, 163},
+        {170, 181, 192, 203, 214, 225, 236, 247}}};
     constexpr Format formats[][3]{
         {Format::BiColorRGBG8, Format::BiColorRGBG10, Format::BiColorRGBG12},
         {Format::BiColorGRGB8, Format::BiColorGRGB10, Format::BiColorGRGB12},
@@ -50,12 +54,12 @@ void bicolorCases()
         {Format::BiColorGBGR8, Format::BiColorGBGR10, Format::BiColorGBGR12},
     };
     // Fixed full-frame reference pixels, cropped at an odd X and resampled
-    // 3x2 -> 2x3. Clamped corners include repeated samples and exterior halo.
+    // 3x2 -> 2x3. The left column takes a color from the pixel outside of the crop.
     constexpr std::uint8_t expected[][18]{
-        {31,21,101,52,72,112,31,21,101,52,72,112,90,103,101,111,112,112},
-        {21,54,103,52,52,114,21,54,103,52,52,114,83,94,103,111,112,114},
-        {101,21,31,112,72,52,101,21,31,112,72,52,101,103,90,112,112,111},
-        {103,54,21,114,52,52,103,54,21,114,52,52,103,94,83,114,112,111},
+        {20,83,52,31,42,57,20,83,52,31,42,57,110,125,112,130,141,132},
+        {31,52,83,42,31,78,31,52,83,42,31,78,122,112,125,141,130,144},
+        {52,83,20,57,42,31,52,83,20,57,42,31,112,125,110,132,141,130},
+        {83,52,31,78,31,42,83,52,31,78,31,42,125,112,122,144,130,141},
     };
     auto context = GraphicsFrameContext::local();
     for (int phase = 0; phase < 4; ++phase)
@@ -68,14 +72,14 @@ void bicolorCases()
                 {
                     const bool useWords = alignment != Alignment::Packed;
                     if (useWords && depth == 0) continue;
-                    const int row = useWords ? 8 : bits / 2;
-                    const int stride = useWords ? 10 : row + 1;
+                    const int row = useWords ? 16 : bits;
+                    const int stride = row + (useWords ? 2 : 1);
                     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(stride) * 3, 253);
                     for (int y = 0; y < 3; ++y)
                     {
                         auto* buffer = bytes.data() + y * stride;
                         std::fill_n(buffer, row, std::uint8_t{0});
-                        for (int x = 0; x < 4; ++x)
+                        for (int x = 0; x < 8; ++x)
                         {
                             const unsigned tail = static_cast<unsigned>(x + y) & ((1U << (bits - 8)) - 1U);
                             const unsigned raw = (sample[y][x] << (bits - 8)) | tail;
@@ -115,15 +119,30 @@ void bicolorCases()
                             assert(image.data()[i] == ((mask & (1U << (i % 3))) ? expected[phase][i] : 0));
                     }
                     assert(std::equal(bytes.begin(), bytes.end(), source.data()));
+
+                    // Analysis reads both stored codes of a pixel, and no color that the pixel does not have.
+                    using Channel = GraphicsCpu::AnalysisPixelChannel;
+                    const auto code = [&](const int x) {
+                        return static_cast<double>((sample[1][x] << (bits - 8)) | ((x + 1U) & ((1U << (bits - 8)) - 1U)));
+                    };
+                    const bool greenFirst = phase == 1 || phase == 3;
+                    for (int x = 0; x < 4; ++x)
+                    {
+                        assert(GraphicsCpu::sampleAnalysisPixel(source, x, 1, Channel::Green) == code(2 * x + !greenFirst));
+                        assert(GraphicsCpu::sampleAnalysisPixel(source, x, 1, Channel::RedOrBlue)
+                               == code(2 * x + greenFirst));
+                        assert(!GraphicsCpu::sampleAnalysisPixel(source, x, 1, Channel::Raw));
+                        assert(!GraphicsCpu::sampleAnalysisPixel(source, x, 1, Channel::Red));
+                    }
                 }
             }
         }
     }
 
-    const auto tiny = sourceImage({197, 255}, 1, 1, 2, Format::BiColorRGBG8);
+    const auto tiny = sourceImage({197, 90}, 1, 1, 2, Format::BiColorRGBG8);
     const auto decoded = GraphicsCpu::decodeBiColor(context, tiny);
-    assert(decoded && decoded.value().data()[0] == 197 && decoded.value().data()[1] == 197
-        && decoded.value().data()[2] == 197);
+    assert(decoded && decoded.value().data()[0] == 197 && decoded.value().data()[1] == 90
+        && decoded.value().data()[2] == 90);
 }
 
 void ycbcrCases()

@@ -20,10 +20,12 @@
  *          GraphicsImagePacking. RGB24, BGR24, RGBA32, RGBX32, RGB48 and RGBA64 count the bits
  *          of a whole pixel: RGB24 is what GenICam calls RGB8, BGR24 is BGR8, RGBA32 is RGBa8 and
  *          RGB48 is RGB16. RGB10, RGB12 and RGB14 count the bits of one component, as GenICam does.
+ *          A BiColor pixel has two components, and its colors take turns along each row: BiColorRGBG
+ *          stores red and green in even columns, blue and green in odd ones.
  */
 enum class GraphicsImagePixelFormat
 {
-    // Frame records store these values: only append.
+    // Frame records store these values: from release 1.0.0 on, only append.
     Unknown,
     Mono8,
     Mono10,
@@ -106,7 +108,7 @@ enum class GraphicsImagePixelFormat
  */
 enum class GraphicsImagePacking
 {
-    // Frame records store these values: only append.
+    // Frame records store these values: from release 1.0.0 on, only append.
     /** Samples follow each other without gaps, lowest bit first. GenICam names end in "p": Mono12p. */
     Packed,
     /** One sample in the low bits of each 16-bit word. GenICam names have no suffix: Mono12. */
@@ -135,7 +137,7 @@ enum class GraphicsImagePixelFamily : std::uint8_t
     Jpeg
 };
 
-/** @brief Color-filter phase of a Bayer or BiColor format (the top-left 2x2 cell). */
+/** @brief Color-filter phase: the top-left 2x2 cell of Bayer, the first two pixels of a BiColor row. */
 enum class GraphicsImageCfaPattern : std::uint8_t
 {
     None,
@@ -165,7 +167,7 @@ struct GraphicsImagePixelFormatInfo
     GraphicsImagePixelFamily family = GraphicsImagePixelFamily::Unknown;
     /** Bits per stored component; 0 for Unknown, Raw, and Jpeg. */
     std::uint8_t componentBits = 0;
-    /** Stored components per pixel (YCbCr 4:2:2 stores two per pixel). */
+    /** Stored components per pixel (YCbCr 4:2:2 and BiColor store two per pixel). */
     std::uint8_t componentCount = 0;
     /** Blue is stored first. */
     bool bgr = false;
@@ -202,10 +204,13 @@ constexpr Info rgb(const Format format, const char* name, const std::uint8_t bit
 {
     return {format, name, Family::Rgb, bits, count, bgr, alpha, false, Cfa::None};
 }
-constexpr Info cfa(const Format format, const char* name, const Family family,
-                   const std::uint8_t bits, const Cfa pattern) noexcept
+constexpr Info bayer(const Format format, const char* name, const std::uint8_t bits, const Cfa pattern) noexcept
 {
-    return {format, name, family, bits, 1U, false, false, false, pattern};
+    return {format, name, Family::Bayer, bits, 1U, false, false, false, pattern};
+}
+constexpr Info biColor(const Format format, const char* name, const std::uint8_t bits, const Cfa pattern) noexcept
+{
+    return {format, name, Family::BiColor, bits, 2U, false, false, false, pattern};
 }
 
 /** Indexed by the GraphicsImagePixelFormat value. */
@@ -245,38 +250,38 @@ inline constexpr Info kFormats[] = {
     rgb(Format::RGBX12, "RGBX 12", 12U, 4U, false, false),
     rgb(Format::RGBX14, "RGBX 14", 14U, 4U, false, false),
     rgb(Format::RGBX64, "RGBX 64", 16U, 4U, false, false),
-    cfa(Format::BayerGR8, "Bayer GR 8", Family::Bayer, 8U, Cfa::GR),
-    cfa(Format::BayerGR10, "Bayer GR 10", Family::Bayer, 10U, Cfa::GR),
-    cfa(Format::BayerGR12, "Bayer GR 12", Family::Bayer, 12U, Cfa::GR),
-    cfa(Format::BayerGR14, "Bayer GR 14", Family::Bayer, 14U, Cfa::GR),
-    cfa(Format::BayerGR16, "Bayer GR 16", Family::Bayer, 16U, Cfa::GR),
-    cfa(Format::BayerRG8, "Bayer RG 8", Family::Bayer, 8U, Cfa::RG),
-    cfa(Format::BayerRG10, "Bayer RG 10", Family::Bayer, 10U, Cfa::RG),
-    cfa(Format::BayerRG12, "Bayer RG 12", Family::Bayer, 12U, Cfa::RG),
-    cfa(Format::BayerRG14, "Bayer RG 14", Family::Bayer, 14U, Cfa::RG),
-    cfa(Format::BayerRG16, "Bayer RG 16", Family::Bayer, 16U, Cfa::RG),
-    cfa(Format::BayerGB8, "Bayer GB 8", Family::Bayer, 8U, Cfa::GB),
-    cfa(Format::BayerGB10, "Bayer GB 10", Family::Bayer, 10U, Cfa::GB),
-    cfa(Format::BayerGB12, "Bayer GB 12", Family::Bayer, 12U, Cfa::GB),
-    cfa(Format::BayerGB14, "Bayer GB 14", Family::Bayer, 14U, Cfa::GB),
-    cfa(Format::BayerGB16, "Bayer GB 16", Family::Bayer, 16U, Cfa::GB),
-    cfa(Format::BayerBG8, "Bayer BG 8", Family::Bayer, 8U, Cfa::BG),
-    cfa(Format::BayerBG10, "Bayer BG 10", Family::Bayer, 10U, Cfa::BG),
-    cfa(Format::BayerBG12, "Bayer BG 12", Family::Bayer, 12U, Cfa::BG),
-    cfa(Format::BayerBG14, "Bayer BG 14", Family::Bayer, 14U, Cfa::BG),
-    cfa(Format::BayerBG16, "Bayer BG 16", Family::Bayer, 16U, Cfa::BG),
-    cfa(Format::BiColorRGBG8, "BiColor RGBG 8", Family::BiColor, 8U, Cfa::RGBG),
-    cfa(Format::BiColorRGBG10, "BiColor RGBG 10", Family::BiColor, 10U, Cfa::RGBG),
-    cfa(Format::BiColorRGBG12, "BiColor RGBG 12", Family::BiColor, 12U, Cfa::RGBG),
-    cfa(Format::BiColorGRGB8, "BiColor GRGB 8", Family::BiColor, 8U, Cfa::GRGB),
-    cfa(Format::BiColorGRGB10, "BiColor GRGB 10", Family::BiColor, 10U, Cfa::GRGB),
-    cfa(Format::BiColorGRGB12, "BiColor GRGB 12", Family::BiColor, 12U, Cfa::GRGB),
-    cfa(Format::BiColorBGRG8, "BiColor BGRG 8", Family::BiColor, 8U, Cfa::BGRG),
-    cfa(Format::BiColorBGRG10, "BiColor BGRG 10", Family::BiColor, 10U, Cfa::BGRG),
-    cfa(Format::BiColorBGRG12, "BiColor BGRG 12", Family::BiColor, 12U, Cfa::BGRG),
-    cfa(Format::BiColorGBGR8, "BiColor GBGR 8", Family::BiColor, 8U, Cfa::GBGR),
-    cfa(Format::BiColorGBGR10, "BiColor GBGR 10", Family::BiColor, 10U, Cfa::GBGR),
-    cfa(Format::BiColorGBGR12, "BiColor GBGR 12", Family::BiColor, 12U, Cfa::GBGR),
+    bayer(Format::BayerGR8, "Bayer GR 8", 8U, Cfa::GR),
+    bayer(Format::BayerGR10, "Bayer GR 10", 10U, Cfa::GR),
+    bayer(Format::BayerGR12, "Bayer GR 12", 12U, Cfa::GR),
+    bayer(Format::BayerGR14, "Bayer GR 14", 14U, Cfa::GR),
+    bayer(Format::BayerGR16, "Bayer GR 16", 16U, Cfa::GR),
+    bayer(Format::BayerRG8, "Bayer RG 8", 8U, Cfa::RG),
+    bayer(Format::BayerRG10, "Bayer RG 10", 10U, Cfa::RG),
+    bayer(Format::BayerRG12, "Bayer RG 12", 12U, Cfa::RG),
+    bayer(Format::BayerRG14, "Bayer RG 14", 14U, Cfa::RG),
+    bayer(Format::BayerRG16, "Bayer RG 16", 16U, Cfa::RG),
+    bayer(Format::BayerGB8, "Bayer GB 8", 8U, Cfa::GB),
+    bayer(Format::BayerGB10, "Bayer GB 10", 10U, Cfa::GB),
+    bayer(Format::BayerGB12, "Bayer GB 12", 12U, Cfa::GB),
+    bayer(Format::BayerGB14, "Bayer GB 14", 14U, Cfa::GB),
+    bayer(Format::BayerGB16, "Bayer GB 16", 16U, Cfa::GB),
+    bayer(Format::BayerBG8, "Bayer BG 8", 8U, Cfa::BG),
+    bayer(Format::BayerBG10, "Bayer BG 10", 10U, Cfa::BG),
+    bayer(Format::BayerBG12, "Bayer BG 12", 12U, Cfa::BG),
+    bayer(Format::BayerBG14, "Bayer BG 14", 14U, Cfa::BG),
+    bayer(Format::BayerBG16, "Bayer BG 16", 16U, Cfa::BG),
+    biColor(Format::BiColorRGBG8, "BiColor RGBG 8", 8U, Cfa::RGBG),
+    biColor(Format::BiColorRGBG10, "BiColor RGBG 10", 10U, Cfa::RGBG),
+    biColor(Format::BiColorRGBG12, "BiColor RGBG 12", 12U, Cfa::RGBG),
+    biColor(Format::BiColorGRGB8, "BiColor GRGB 8", 8U, Cfa::GRGB),
+    biColor(Format::BiColorGRGB10, "BiColor GRGB 10", 10U, Cfa::GRGB),
+    biColor(Format::BiColorGRGB12, "BiColor GRGB 12", 12U, Cfa::GRGB),
+    biColor(Format::BiColorBGRG8, "BiColor BGRG 8", 8U, Cfa::BGRG),
+    biColor(Format::BiColorBGRG10, "BiColor BGRG 10", 10U, Cfa::BGRG),
+    biColor(Format::BiColorBGRG12, "BiColor BGRG 12", 12U, Cfa::BGRG),
+    biColor(Format::BiColorGBGR8, "BiColor GBGR 8", 8U, Cfa::GBGR),
+    biColor(Format::BiColorGBGR10, "BiColor GBGR 10", 10U, Cfa::GBGR),
+    biColor(Format::BiColorGBGR12, "BiColor GBGR 12", 12U, Cfa::GBGR),
     none(Format::Raw, "Raw", Family::Raw),
     none(Format::Jpeg, "JPEG", Family::Jpeg),
     mono(Format::Mono32Signed, "Mono 32 Signed", 32U),

@@ -13,9 +13,9 @@ namespace GraphicsCpu {
 // Pixel coordinates are relative to the original immutable payload. Raw is
 // the stored mono/CFA code; Luma is encoded Y for YCbCr422 or BT.601 on the
 // native RGB component scale (without display scaling). Alpha is available
-// only on alpha-bearing formats. Invalid layout, coordinate or channel
+// only on alpha-bearing formats. A BiColor pixel has Green and RedOrBlue. Invalid layout, coordinate or channel
 // returns nullopt; an in-bounds raw float can legitimately be NaN or infinite.
-enum class AnalysisPixelChannel { Raw, Red, Green, Blue, Alpha, Luma, ChromaBlue, ChromaRed };
+enum class AnalysisPixelChannel { Raw, Red, Green, Blue, Alpha, Luma, ChromaBlue, ChromaRed, RedOrBlue };
 
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<double> sampleAnalysisPixel(
     const GraphicsImage& image, int x, int y, AnalysisPixelChannel channel) noexcept;

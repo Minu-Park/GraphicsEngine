@@ -27,32 +27,18 @@ struct ColorRaster
     }
 };
 
-enum class BiColorChannel { Red, Green, Blue };
-
-[[nodiscard]] constexpr BiColorChannel biColorChannel(
-    GraphicsImageCfaPattern phase, int x, int y) noexcept
-{
-    using Phase = GraphicsImageCfaPattern;
-    using Channel = BiColorChannel;
-    const bool oddX = (x & 1) != 0;
-    const bool oddY = (y & 1) != 0;
-    switch (phase)
-    {
-    case Phase::RGBG: return oddX ? Channel::Green : (oddY ? Channel::Blue : Channel::Red);
-    case Phase::GRGB: return oddX ? (oddY ? Channel::Blue : Channel::Red) : Channel::Green;
-    case Phase::BGRG: return oddX ? Channel::Green : (oddY ? Channel::Red : Channel::Blue);
-    case Phase::GBGR: return oddX ? (oddY ? Channel::Red : Channel::Blue) : Channel::Green;
-    default: return Channel::Green;
-    }
-}
-
-// Validated borrowed raster, independent output row and caller-owned scheduling.
+/**
+ * Rows of pixels with two components: green and, in turn along the row, red or blue. The color that a pixel
+ * does not have is the mean of its left and right neighbor, or of the only one at the end of a row.
+ */
 class BiColorRows
 {
 public:
     BiColorRows(const GraphicsImage& source, GraphicsImageCfaPattern phase,
                 int bits, ColorRaster raster) noexcept
-        : source_(source), phase_(phase), bits_(bits), raster_(raster) {}
+        : source_(source), raster_(raster), bits_(bits),
+          greenFirst_(phase == GraphicsImageCfaPattern::GRGB || phase == GraphicsImageCfaPattern::GBGR),
+          redFirst_(phase == GraphicsImageCfaPattern::RGBG || phase == GraphicsImageCfaPattern::GRGB) {}
 
     void write(int y, std::uint8_t* out) const noexcept
     {
@@ -64,52 +50,33 @@ private:
     template<class Read>
     void writeRow(int y, std::uint8_t* out, const Read read) const noexcept
     {
-        const int sy = raster_.sourceY(y);
+        const auto* const bytes = source_.data() + static_cast<std::size_t>(raster_.sourceY(y)) * source_.stride;
+        const auto code = [&](const int x, const bool green) {
+            const auto component = 2U * static_cast<std::size_t>(x) + (green == greenFirst_ ? 0U : 1U);
+            return static_cast<unsigned>(read(bytes, component)) >> (bits_ - 8);
+        };
         for (int x = 0; x < raster_.outputWidth; ++x)
         {
             const int sx = raster_.sourceX(x);
-            const auto own = biColorChannel(phase_, sx, sy);
-            const auto here = sample(sx, sy, read);
+            const int left = sx > 0 ? sx - 1 : sx + 1;
+            const int right = sx + 1 < source_.width ? sx + 1 : sx - 1;
+            const unsigned green = code(sx, true);
+            const unsigned own = code(sx, false);
+            // A single column has no neighbor to take the other color from.
+            const unsigned other = source_.width == 1 ? green : (code(left, false) + code(right, false)) / 2U;
+            const bool red = ((sx & 1) == 0) == redFirst_;
+            const unsigned rgb[]{red ? own : other, green, red ? other : own};
             auto* const pixel = out + static_cast<std::size_t>(x) * 3U;
-            for (unsigned ch = 0; ch < 3; ++ch)
-            {
-                const auto wanted = static_cast<BiColorChannel>(ch);
-                pixel[ch] = !(raster_.mask & (1U << ch)) ? 0
-                    : own == wanted ? here : average(sx, sy, wanted, here, read);
-            }
+            for (unsigned channel = 0; channel < 3U; ++channel)
+                pixel[channel] = (raster_.mask & (1U << channel)) != 0U ? static_cast<std::uint8_t>(rgb[channel]) : 0U;
         }
-    }
-
-    template<class Read>
-    [[nodiscard]] std::uint8_t sample(int x, int y, const Read& read) const noexcept
-    {
-        const auto* const bytes = source_.data() + static_cast<std::size_t>(y) * source_.stride;
-        return static_cast<std::uint8_t>(read(bytes, static_cast<std::size_t>(x)) >> (bits_ - 8));
-    }
-
-    template<class Read>
-    [[nodiscard]] std::uint8_t average(int x, int y, BiColorChannel wanted, std::uint8_t here,
-                                       const Read& read) const noexcept
-    {
-        unsigned total = 0, count = 0;
-        for (int dy = -1; dy <= 1; ++dy)
-        {
-            for (int dx = -1; dx <= 1; ++dx)
-            {
-                const int sx = std::clamp(x + dx, 0, source_.width - 1);
-                const int sy = std::clamp(y + dy, 0, source_.height - 1);
-                if (biColorChannel(phase_, sx, sy) != wanted) continue;
-                total += sample(sx, sy, read);
-                ++count;
-            }
-        }
-        return count ? static_cast<std::uint8_t>(total / count) : here;
     }
 
     const GraphicsImage& source_;
-    GraphicsImageCfaPattern phase_;
-    int bits_;
     ColorRaster raster_;
+    int bits_;
+    bool greenFirst_;
+    bool redFirst_;
 };
 
 [[nodiscard]] constexpr int floorDiv256(int value) noexcept

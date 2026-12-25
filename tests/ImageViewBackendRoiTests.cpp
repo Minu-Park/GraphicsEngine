@@ -3100,27 +3100,28 @@ private slots:
     void biColorAndYcbcrKeepFixedPixels()
     {
         using Format = GraphicsImagePixelFormat;
-        const auto bicolor = buildNativeImage(Format::BiColorRGBG8, 4, 3, 5, [](std::uint8_t* bytes) {
-            constexpr std::uint8_t rows[]{10,21,52,83,255,91,103,112,125,255,130,146,171,194,255};
+        const auto bicolor = buildNativeImage(Format::BiColorRGBG8, 4, 3, 9, [](std::uint8_t* bytes) {
+            constexpr std::uint8_t rows[]{10,21,52,83,31,42,63,74,255, 91,103,112,125,130,141,152,163,255,
+                                          170,181,192,203,214,225,236,247,255};
             std::copy_n(rows, sizeof rows, bytes);
         });
         QImage buffer;
         const auto full = NativeImageConversion::convertGraphicsImageToQImage(bicolor, buffer, QSize(), 1);
         QCOMPARE(full.size(), QSize(4, 3));
-        QCOMPARE(full.pixelColor(1, 0), QColor(31, 21, 101));
-        QCOMPARE(full.pixelColor(2, 1), QColor(111, 112, 112));
+        QCOMPARE(full.pixelColor(1, 0), QColor(20, 83, 52));
+        QCOMPARE(full.pixelColor(2, 1), QColor(130, 141, 132));
         const auto masked = NativeImageConversion::convertGraphicsImageToQImage(
             bicolor, buffer, QSize(2, 3), 1, 0x05);
-        QCOMPARE(masked.pixelColor(1, 0), QColor(52, 0, 112));
-        QCOMPARE(masked.pixelColor(1, 1), QColor(111, 0, 112));
+        QCOMPARE(masked.pixelColor(1, 0), QColor(31, 0, 57));
+        QCOMPARE(masked.pixelColor(1, 1), QColor(130, 0, 132));
 
         // Exactly the expensive-path OpenMP threshold, with no row padding.
         constexpr int extent = 512;
-        const auto large = buildNativeImage(Format::BiColorRGBG8, extent, extent, extent,
+        const auto large = buildNativeImage(Format::BiColorRGBG8, extent, extent, extent * 2,
             [](std::uint8_t* bytes) {
                 for (int y = 0; y < extent; ++y)
-                    for (int x = 0; x < extent; ++x)
-                        bytes[y * extent + x] = (x & 1) ? 73 : (y & 1) ? 181 : 19;
+                    for (int sample = 0; sample < extent * 2; ++sample)
+                        bytes[y * extent * 2 + sample] = (sample & 1) ? 73 : (sample & 2) ? 181 : 19;
             });
         const auto serial = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 1);
         const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 2);

@@ -77,18 +77,18 @@ constexpr const char* kNativeRasterHashes[] = {
     "72fed6c35505dac92a0d5fcc4d06492a62f1438bb6bff269f1cb56ab7312427b", // Bayer BG 12
     "bad93adcc20826e005ffc4fc28250f2ff630a1dd2729e571173c8d777b444ce8", // Bayer BG 14
     "2b79b59b2ac85509598c20a86c06f7cfead2df7408c5d24fea90ae505b70d5e8", // Bayer BG 16
-    "140d1a0c936d7b4444796eb3ab48be3e1bcdf6317410363f60d986bbc62c0dac", // BiColor RGBG 8
-    "3b9138c9c7425bbe83377ce8a97789d0ff3b4c64101ca1c556edd4e211941454", // BiColor RGBG 10
-    "48bbfdee5d9c2c4b82aacb7756552e9348b5a09a7959dc8b0d59171239d60820", // BiColor RGBG 12
-    "3df601a0d94aa515f6ca51b2eddc37a0fc290e959078b6cddd242132768f1898", // BiColor GRGB 8
-    "f0c86ea9212f63ee0268509286718cc3d808d3b18e025b44e1ed8a661da1609a", // BiColor GRGB 10
-    "62f208ea9b63cad6c8c0a7ded5a5d4c21b1c9789465326f2bedf8a03ec1648d1", // BiColor GRGB 12
-    "dfc547a1d7b42aa30f4c3365b260099be1bc5967174c473f7a94f4a79a314925", // BiColor BGRG 8
-    "f8638e1577efa55013cbc24cff847fc769984c0fb14155c260f39e6bd64c72bd", // BiColor BGRG 10
-    "ea905272ff2ac7e701ac72eada16bc079fc5f815635197cdc5830030a4e11921", // BiColor BGRG 12
-    "8c345cafa731899ea18bee6891c9487cce73cbdb90c8c3aab907bb23a8fc1067", // BiColor GBGR 8
-    "3274654bcd27fb28e1ea5de5925ccd8dc878a05479e9c6b6859e090d939f8d62", // BiColor GBGR 10
-    "5fb25c5700e2f7d08a0db6c5e70f5385894ff55b252c3c3dba8394fa3867ba77", // BiColor GBGR 12
+    "8861cd4926d01687c9dccc1e132de78607950a32f8f2aa64e5cb4b60b1d86c7c", // BiColor RGBG 8
+    "cc59902d207e0e31fe4ea08b10d9f424eb3ca13f5e3a98f27999d8d1404f1233", // BiColor RGBG 10
+    "e96cbc8d4baaea38a252898157534a96c49a5bd0d4158677e6d0d534c550c941", // BiColor RGBG 12
+    "48967526055b634a5f891d0a09a13a518e32e3252ff0fdd85eb0281a54f68efd", // BiColor GRGB 8
+    "0ae774c8b11839cdbfda5764dc68701732f591441cb854f163668e900a16c2d9", // BiColor GRGB 10
+    "3189b5e317e5dc867bd6ca77fc464e8132587d84aa2447933e43043305eb679b", // BiColor GRGB 12
+    "ea206733f68feba9637b2e6c57a3da8406427792c3415eb110585983f8e2bade", // BiColor BGRG 8
+    "776ca9779a04e1442029110cb9f25b6acc2ffdd716def2aae0fab5edaa54db72", // BiColor BGRG 10
+    "d1374046802be3f3edaf5b5d376c2d8fbb7bed7a3b76aeced13eaef4a07000d9", // BiColor BGRG 12
+    "30e1f17a44ed1ec338caea47debcd9dc32c330f4e72f117ee1401773ef127c21", // BiColor GBGR 8
+    "0ebdaba8a407e886eb32046db19d9f288d7f1ce06819655a781109566eeb9c37", // BiColor GBGR 10
+    "1992b66c453b20d020c423ac3660cdf1423ec71f5df07ef9c87b3266f3921437", // BiColor GBGR 12
     "2734ed064043f7385dd5ca8c353615da2e4f17e23415bbf82184a2acde8e0b05", // Raw
     "984f7b5601a986050f69e4ce98e3059c4a7a071b3848fad53966484d34d3347a", // JPEG
     "bb4829fa607462dbaff61a25c7ae57ca3eb0e1026a1f06b087be77c49d069c84", // Mono 32 Signed
@@ -165,16 +165,16 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer BG 14
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer BG 16
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor RGBG 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 12
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor GRGB 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 12
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor BGRG 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 12
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 4}, // BiColor GBGR 10
+    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 10
     {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 12
     {D::None, QImage::Format_Invalid, H::None, 1}, // Raw
     {D::Jpeg, QImage::Format_Invalid, H::JpegRaster, 1}, // JPEG

@@ -60,8 +60,20 @@ public:
             return;
         }
 
+        if (info.family == Family::BiColor) {
+            if (channel != Channel::Green && channel != Channel::RedOrBlue) return;
+            const bool greenFirst = info.cfa == GraphicsImageCfaPattern::GRGB
+                || info.cfa == GraphicsImageCfaPattern::GBGR;
+            component_ = (channel == Channel::Green) == greenFirst ? 0U : 1U;
+            bits_ = info.componentBits;
+            components_ = info.componentCount;
+            packing_ = image.packing;
+            sample_ = bits_ == 8 ? componentCode<8> : componentCode<0>;
+            return;
+        }
+
         const bool raw = info.family == Family::Mono || info.family == Family::Binary
-            || info.family == Family::Bayer || info.family == Family::BiColor;
+            || info.family == Family::Bayer;
         if ((!raw && info.family != Family::Rgb) || (raw != (channel == Channel::Raw)))
             return;
         bits_ = info.componentBits;

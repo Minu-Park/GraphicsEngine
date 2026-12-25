@@ -158,6 +158,9 @@ private slots:
         QCOMPARE(packed(GraphicsImagePixelFormat::RGB10), 30);
         QCOMPARE(packed(GraphicsImagePixelFormat::RGBX12), 48);
         QCOMPARE(packed(GraphicsImagePixelFormat::BayerBG14), 14);
+        // A BiColor pixel has green, and red or blue (PFNC BiColorRGBG8: 16 bits per pixel).
+        QCOMPARE(packed(GraphicsImagePixelFormat::BiColorRGBG8), 16);
+        QCOMPARE(packed(GraphicsImagePixelFormat::BiColorGBGR10), 20);
         QCOMPARE(packed(GraphicsImagePixelFormat::Jpeg), 0);
         QCOMPARE(QString::fromLatin1(graphicsImagePixelFormatInfo(
                      GraphicsImagePixelFormat::YCbCr422_8_CbYCrY).name),
@@ -173,6 +176,8 @@ private slots:
         QCOMPARE(stored(GraphicsImagePixelFormat::Mono8, P::HighBits), 0);
         QCOMPARE(stored(GraphicsImagePixelFormat::Mono14, P::PackedPairs), 0);
         QCOMPARE(stored(GraphicsImagePixelFormat::RGB10, P::PackedPairs), 0);
+        QCOMPARE(stored(GraphicsImagePixelFormat::BiColorRGBG12, P::LowBits), 32);
+        QCOMPARE(stored(GraphicsImagePixelFormat::BiColorRGBG12, P::PackedPairs), 0);
         QCOMPARE(stored(GraphicsImagePixelFormat::Mono12, static_cast<P>(4)), 0);
         const auto rowBytes = GraphicsImageValidation::minimumRowBytes;
         QCOMPARE(rowBytes(GraphicsImagePixelFormat::Mono12, P::Packed, 5), std::size_t{8});

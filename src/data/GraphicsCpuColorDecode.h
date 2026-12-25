@@ -21,10 +21,10 @@ struct ColorDecodeOptions
 /**
  * Decodes BiColor RGBG, GRGB, BGRG or GBGR (8/10/12-bit) to tight RGB24.
  * Packed fields are LSB-first and complete declared words are little-endian.
- * Short valid packed rows retain their legacy interpretation. Missing colors
- * use the truncated mean of the clamped 3x3 source neighborhood after reducing
- * samples to eight bits, or the center if that color is absent. Cropping does
- * not change the source phase or discard its interpolation neighbors.
+ * A pixel has green and, in turn along the row, red or blue. The missing color
+ * is the truncated mean of its left and right neighbor after reducing samples
+ * to eight bits, or green in an image of one column. Cropping does not change
+ * the source phase or discard its interpolation neighbors.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImage> decodeBiColor(
     GraphicsFrameContext&, const GraphicsImage&, ColorDecodeOptions = {});

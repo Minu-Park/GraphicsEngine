@@ -75,6 +75,8 @@ in memory. Every other depth fills its bytes and is `Packed`.
   without padding, has no stride; its producer writes the rows once to a layout of the table.
 - The frame keeps the packing: the builder uses samples in place or copies them, and never unpacks. Display, analysis
   and `unpackImageCodes()` read every packing and get the same codes.
+- A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and
+  Bayer. Width and row size count pixels.
 - Mono samples of 12 bits in words can also be `Mono16` with 12 `significantBits`. Both keep the codes.
 
 ## Installed frame types

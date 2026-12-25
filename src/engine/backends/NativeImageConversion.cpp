@@ -732,7 +732,7 @@ bool convertBayer8FullInto(
     const int maxWorkerThreads = 0,
     const quint8 rgbMask = kRgbChannelMask)
 {
-    if (std::int64_t{frame.stride} * 8 < std::int64_t{frame.width} * componentBits)
+    if (std::int64_t{frame.stride} * 8 < std::int64_t{frame.width} * componentBits * 2)
     {
         return {};
     }

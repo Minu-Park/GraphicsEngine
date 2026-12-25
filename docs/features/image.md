@@ -26,6 +26,11 @@ its sample reader once (`withComponentReader()`), so 12-bit samples without gaps
 as fast as 16-bit words, and a producer does not need to unpack an image before it
 delivers it.
 
+A BiColor pixel stores two components: green, and red or blue in turn along the row, the
+same in every row (PFNC 2.1, section 3.1.8). The image is as wide as the pixels that the
+camera counts. Display takes the color that a pixel does not have from its left and
+right neighbor. Analysis measures the two stored codes as `G` and `R/B`.
+
 For continuously received source payloads, `MultiSourceImageBackend` finishes the
 selected tile conversion before applying the existing latest-payload slot to the
 backend. New inputs replace only that slot; they do not advance the converting

@@ -873,7 +873,7 @@ void everyPackingKeepsItsSamples()
                 }
                 ++checked;
             }
-    assert(checked == 2 * (8 * 3 + 4 + 1));
+    assert(checked == 2 * (8 * 3 + 4));
 
     // Big-endian words of 12 bits are swapped like the ones of 16 bits.
     const std::uint8_t swapped[]{0x0A, 0xBC, 0x01, 0x23};
