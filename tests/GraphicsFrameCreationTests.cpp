@@ -885,6 +885,108 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         assert(doubleReserve.reserve(16U) == nullptr);
         assert(doubleReserve.publish().error() == Error::InvalidInput);
     }
+
+    // Additional resources (point cloud + named scalar field, foreign/converted images) are placed in
+    // free bytes of the fixed buffer without overwriting device bytes, regardless of add*() order.
+    {
+        FixedSource big(256U);
+        const auto checkCombined = [&](const bool addCloudFirst) {
+            big.fill(0x55U);
+            // Device writes a 4x4 Mono8 image at offset 32..48 with pattern 0xA0..0xAF.
+            for (std::size_t k = 0U; k < 16U; ++k) big.data()[32U + k] = static_cast<std::uint8_t>(0xA0U + k);
+            std::array<std::uint8_t, 16> foreignPixels{};
+            for (std::size_t k = 0U; k < 16U; ++k) foreignPixels[k] = static_cast<std::uint8_t>(0x10U + k);
+
+            GraphicsFrameBuilder builder(big);
+            std::optional<GraphicsFrameBuilder::PointCloud> cloud;
+            if (addCloudFirst)
+            {
+                cloud.emplace(builder.addPointCloud("cloud", 4U));
+                assert(cloud->addScalarField("intensity"));
+                builder.addImage("foreign", {foreignPixels.data(), 4, 4, Format::Mono8});
+                builder.addImage("direct", {big.data() + 32U, 4, 4, Format::Mono8});
+            }
+            else
+            {
+                builder.addImage("direct", {big.data() + 32U, 4, 4, Format::Mono8});
+                cloud.emplace(builder.addPointCloud("cloud", 4U));
+                assert(cloud->addScalarField("intensity"));
+                builder.addImage("foreign", {foreignPixels.data(), 4, 4, Format::Mono8});
+            }
+            float* const xyz = cloud->xyz();
+            float* const intensity = cloud->scalarValues("intensity");
+            assert(xyz != nullptr && intensity != nullptr);
+            for (std::size_t p = 0U; p < 4U; ++p)
+            {
+                xyz[p * 3U + 0U] = static_cast<float>(p);
+                xyz[p * 3U + 1U] = static_cast<float>(p + 1U);
+                xyz[p * 3U + 2U] = static_cast<float>(p + 2U);
+                intensity[p] = static_cast<float>(100U + p);
+            }
+            const GraphicsFrame frame = published(builder);
+            assert(frame.images().size() == 2U);
+            assert(frame.pointClouds().size() == 1U);
+            const GraphicsImage* directImg = nullptr;
+            const GraphicsImage* foreignImg = nullptr;
+            for (const auto& entry : frame.images())
+            {
+                if (entry.descriptor.id == "direct") directImg = &entry.payload;
+                if (entry.descriptor.id == "foreign") foreignImg = &entry.payload;
+            }
+            assert(directImg != nullptr && foreignImg != nullptr);
+            assert(directImg->data() == big.data() + 32U);
+            // Device bytes at offset 32..48 must remain completely untouched in both orders.
+            for (std::size_t k = 0U; k < 16U; ++k) assert(directImg->data()[k] == static_cast<std::uint8_t>(0xA0U + k));
+            for (std::size_t k = 0U; k < 16U; ++k) assert(foreignImg->data()[k] == static_cast<std::uint8_t>(0x10U + k));
+            // Foreign image and cloud live in the same fixed buffer and do not overlap [32, 48).
+            const auto base = reinterpret_cast<std::uintptr_t>(big.data());
+            const auto checkDisjoint = [&](const void* ptr, const std::size_t len) {
+                const auto off = static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(ptr) - base);
+                assert(off + len <= 256U);
+                assert(off + len <= 32U || off >= 48U);
+            };
+            checkDisjoint(foreignImg->data(), 16U);
+            const PointCloudData& pc = frame.pointClouds().front().payload;
+            checkDisjoint(pc.xyz.data(), pc.xyz.sizeBytes());
+            assert(pc.scalarFields.size() == 1U && pc.scalarFields.front().name == "intensity");
+            checkDisjoint(pc.scalarFields.front().values.data(), pc.scalarFields.front().values.sizeBytes());
+            for (std::size_t p = 0U; p < 4U; ++p) assert(pc.scalarFields.front().values[p] == static_cast<float>(100U + p));
+        };
+        checkCombined(/*addCloudFirst=*/false);
+        checkCombined(/*addCloudFirst=*/true);
+
+        // No room: fails with Capacity naming missing bytes, touches zero device bytes, and buffer is reusable next grab.
+        FixedSource tight(64U);
+        tight.fill(0x77U);
+        for (std::size_t k = 0U; k < 48U; ++k) tight.data()[k] = static_cast<std::uint8_t>(0x20U + k);
+        {
+            GraphicsFrameBuilder tooBig(tight);
+            auto pc = tooBig.addPointCloud("cloud", 4U); // 48 bytes
+            assert(pc.addScalarField("intensity"));      // 16 bytes (64 bytes needed, only 16 free -> 48 missing)
+            tooBig.addImage("direct", {tight.data(), 4, 12, Format::Mono8});
+            assert(pc.xyz() == nullptr);
+            assert(pc.scalarValues("intensity") == nullptr);
+            const auto failed = tooBig.publish();
+            assert(!failed && failed.error() == Error::Capacity);
+            assert(failed.reason().find("48") != std::string::npos);
+            // Device bytes untouched on failure.
+            for (std::size_t k = 0U; k < 48U; ++k) assert(tight.data()[k] == static_cast<std::uint8_t>(0x20U + k));
+        }
+        // Buffer is immediately usable for the next grab after Capacity failure.
+        {
+            GraphicsFrameBuilder nextGrab(tight);
+            nextGrab.addImage("direct", {tight.data(), 4, 12, Format::Mono8});
+            auto pc = nextGrab.addPointCloud("tiny", 1U); // 12 bytes fits in the 16 free bytes
+            assert(pc.xyz() != nullptr);
+            pc.xyz()[0] = 7.0f;
+            pc.xyz()[1] = 8.0f;
+            pc.xyz()[2] = 9.0f;
+            const GraphicsFrame recovered = published(nextGrab);
+            assert(recovered.firstImage()->payload.data() == tight.data());
+            assert(recovered.firstImage()->payload.data()[0] == 0x20U);
+            assert(recovered.pointClouds().front().payload.xyz[0] == 7.0f);
+        }
+    }
 }
 } // namespace
 

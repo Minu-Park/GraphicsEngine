@@ -550,6 +550,22 @@ private:
         fail(error, std::string(kind) + " resource=" + std::string(id) + ": " + problem);
     }
 
+    struct FixedRange
+    {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+    };
+
+    void recordFixedOccupied(const std::size_t begin, const std::size_t end)
+    {
+        if (begin >= end) return;
+        const FixedRange range{begin, end};
+        if (m_fixedOccupiedInlineCount < m_fixedOccupiedInline.size())
+            m_fixedOccupiedInline[m_fixedOccupiedInlineCount++] = range;
+        else
+            m_fixedOccupiedOverflow.push_back(range);
+    }
+
     enum class ReservedPlacement : std::uint8_t { Outside, Placed, Invalid };
 
     /**
@@ -560,7 +576,7 @@ private:
     [[nodiscard]] ReservedPlacement placeInReservedMemory(const GraphicsImageSource& source,
                                                           const graphics_image_detail::ImagePlan& plan,
                                                           GraphicsImage& image,
-                                                          const char*& errorReason) const noexcept
+                                                          const char*& errorReason) noexcept
     {
         if (m_assembler.isPublished() || source.data == nullptr || m_reservedMemory.empty())
             return ReservedPlacement::Outside;
@@ -610,6 +626,23 @@ private:
             return ReservedPlacement::Invalid;
         }
         const auto offset = static_cast<std::size_t>(address - first);
+        if (m_fixedBuffer)
+        {
+            if (m_fixedCommitted)
+            {
+                errorReason = "add every resource before obtaining samples";
+                return ReservedPlacement::Invalid;
+            }
+            try
+            {
+                recordFixedOccupied(offset, offset + bytes);
+            }
+            catch (...)
+            {
+                errorReason = "could not record fixed buffer placement";
+                return ReservedPlacement::Invalid;
+            }
+        }
         image.stride = static_cast<int>(stride);
         image.pixels = m_reservedMemory.subspan(offset, bytes);
         auto* const writable = const_cast<std::uint8_t*>(image.pixels.data());
@@ -624,6 +657,105 @@ private:
         return ReservedPlacement::Placed;
     }
 
+    /** Places additional (copied or filled) resources into free gaps of the fixed buffer without overwriting device bytes. */
+    [[nodiscard]] bool commitIntoFixedBuffer()
+    {
+        if (m_fixedCommitted)
+        {
+            fail(GraphicsFrameError::InvalidInput,
+                 "A resource was added after the memory of the frame was obtained. Add every resource before filling one.");
+            return false;
+        }
+        forEachPending([&](const Pending& pending) {
+            if (pending.pointFieldIndex)
+            {
+                const auto& cloud = m_assembler.content().pointClouds[pending.index];
+                if (*pending.pointFieldIndex >= cloud.payload.scalarFields.size())
+                    failResource("point-cloud", cloud.descriptor.id, "a declared scalar field was removed");
+            }
+        });
+        if (m_error != GraphicsFrameError::None) return false;
+
+        const std::size_t cap = m_reservedMemory.size();
+        std::vector<FixedRange> occupied;
+        occupied.reserve(m_fixedOccupiedInlineCount + m_fixedOccupiedOverflow.size());
+        for (std::size_t i = 0U; i < m_fixedOccupiedInlineCount; ++i) occupied.push_back(m_fixedOccupiedInline[i]);
+        occupied.insert(occupied.end(), m_fixedOccupiedOverflow.begin(), m_fixedOccupiedOverflow.end());
+        std::sort(occupied.begin(), occupied.end(), [](const FixedRange& a, const FixedRange& b) {
+            return a.begin < b.begin || (a.begin == b.begin && a.end < b.end);
+        });
+
+        std::vector<FixedRange> gaps;
+        std::size_t cursor = 0U;
+        for (const FixedRange& occ : occupied)
+        {
+            const std::size_t begin = (std::min)(occ.begin, cap);
+            const std::size_t end = (std::min)(occ.end, cap);
+            if (begin > cursor) gaps.push_back({cursor, begin});
+            if (end > cursor) cursor = end;
+        }
+        if (cursor < cap) gaps.push_back({cursor, cap});
+
+        const auto alignUp = [](const std::size_t value, const std::size_t align, std::size_t& out) noexcept -> bool {
+            const std::size_t a = align > 1U ? align : 1U;
+            const std::size_t rem = value % a;
+            if (rem == 0U) { out = value; return true; }
+            const std::size_t add = a - rem;
+            if (add > (std::numeric_limits<std::size_t>::max)() - value) return false;
+            out = value + add;
+            return true;
+        };
+
+        bool failedFit = false;
+        std::size_t firstShortfall = 0U;
+        std::size_t remainingNeeded = 0U;
+        forEachPending([&](Pending& pending) {
+            if (!failedFit)
+            {
+                for (FixedRange& gap : gaps)
+                {
+                    std::size_t aligned = 0U;
+                    if (alignUp(gap.begin, pending.alignment, aligned)
+                        && aligned <= gap.end && pending.bytes <= gap.end - aligned)
+                    {
+                        pending.offset = aligned;
+                        gap.begin = aligned + pending.bytes;
+                        return;
+                    }
+                }
+                failedFit = true;
+                std::size_t bestAligned = 0U;
+                for (const FixedRange& gap : gaps)
+                {
+                    std::size_t aligned = 0U;
+                    if (alignUp(gap.begin, pending.alignment, aligned) && aligned < gap.end)
+                        bestAligned = (std::max)(bestAligned, gap.end - aligned);
+                }
+                firstShortfall = pending.bytes > bestAligned ? pending.bytes - bestAligned : 1U;
+            }
+            remainingNeeded = pending.bytes > (std::numeric_limits<std::size_t>::max)() - remainingNeeded
+                ? (std::numeric_limits<std::size_t>::max)()
+                : remainingNeeded + pending.bytes;
+        });
+
+        if (failedFit)
+        {
+            std::size_t remainingFree = 0U;
+            for (const FixedRange& gap : gaps) remainingFree += gap.end - gap.begin;
+            const std::size_t totalShortfall = remainingNeeded > remainingFree ? remainingNeeded - remainingFree : 0U;
+            const std::size_t missing = (std::max)(firstShortfall, totalShortfall);
+            fail(GraphicsFrameError::Capacity,
+                 "The fixed frame buffer needs " + std::to_string(missing) + " more bytes for additional resources.");
+            return false;
+        }
+
+        m_fixedCommitted = true;
+        auto* const base = const_cast<std::uint8_t*>(m_reservedMemory.data());
+        forEachPending([&](const Pending& pending) { place(pending, m_reservedMemory, base + pending.offset); });
+        clearPending();
+        return true;
+    }
+
     /** Obtains one block for every pending resource and @p reservedBytes; false after an error. */
     [[nodiscard]] bool commit(const std::size_t reservedBytes = 0U)
     {
@@ -631,6 +763,15 @@ private:
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
         if (m_error != GraphicsFrameError::None) return false;
         if (reservedBytes == 0U && m_pendingInlineCount == 0U) return true;
+        if (m_fixedBuffer && m_sourceOpened)
+        {
+            if (reservedBytes != 0U)
+            {
+                fail(GraphicsFrameError::InvalidInput, "reserve() cannot be used with a fixed frame buffer.");
+                return false;
+            }
+            return commitIntoFixedBuffer();
+        }
 
         std::size_t total = reservedBytes;
         std::size_t alignment = reservedBytes != 0U ? kReservedMemoryAlignment : 1U;
@@ -760,6 +901,10 @@ private:
     std::vector<Pending> m_pendingOverflow;
     bool m_sourceOpened = false;
     bool m_fixedBuffer = false;
+    bool m_fixedCommitted = false;
+    std::array<FixedRange, 4U> m_fixedOccupiedInline{};
+    std::size_t m_fixedOccupiedInlineCount = 0;
+    std::vector<FixedRange> m_fixedOccupiedOverflow;
     /** The first error, which publish() returns. */
     GraphicsFrameError m_error = GraphicsFrameError::None;
     /** Empty when the text of the error says enough, so a refusal of memory allocates nothing. */
