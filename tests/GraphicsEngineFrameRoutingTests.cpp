@@ -790,7 +790,7 @@ private slots:
         initial.imageScalarAutoRange = false;
         initial.imageScalarMinimum = 0; initial.imageScalarMaximum = 100;
         engine.setDisplayOptions(initial);
-        auto* panel = engine.m_settingsPanel.data();
+        auto* panel = engine.m_settingsPanel;
         auto* low = panel->findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMinimum");
         auto* high = panel->findChild<QDoubleSpinBox*>("GraphicsSettingsImageScalarMaximum");
         low->setValue(200);
@@ -6321,7 +6321,7 @@ void GraphicsEngineFrameRoutingTests::invalidPresentationConfigKeepsPrevious()
     QVERIFY(engine.presentationConfigState().requested == beforeState.requested);
 
     // A rejected settings-panel apply must not emit displayOptionsApplied.
-    auto* panel = engine.m_settingsPanel.data();
+    auto* panel = engine.m_settingsPanel;
     QVERIFY(panel != nullptr);
     panel->setOptions(invalid, engine.rangeDisplayOptions(), engine.surfaceRenderOptions(),
                       engine.pointCloudRenderOptions());

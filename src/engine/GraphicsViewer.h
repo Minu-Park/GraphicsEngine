@@ -1488,8 +1488,8 @@ private:
     AnalysisResultStore m_analysisResultStore;
     QHash<QUuid, quint64> m_pendingAnalysisPresentations;
     quint64 m_analysisPresentationSequence = 0;
-    QPointer<GraphicsSettingsPanel> m_settingsPanel;
-    QPointer<QDialog> m_settingsDialog;
+    GraphicsSettingsPanel* m_settingsPanel = nullptr;
+    QDialog* m_settingsDialog = nullptr;
     QString m_pointerStatusText;
     // Shared Authoritative Source Owner subsystems (presentation scheduler, paint
     // counters, analysis store and the single Live-analysis transaction above/below)

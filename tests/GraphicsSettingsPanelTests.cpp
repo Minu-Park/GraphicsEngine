@@ -21,6 +21,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMainWindow>
 #include <QSpinBox>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -31,6 +32,7 @@
 #include <QVBoxLayout>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTimer>
 #include <QToolButton>
 #include <QtTest/QtTest>
 
@@ -1120,7 +1122,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(dialog));
         QVERIFY(!dialog->isModal());
         QCOMPARE(dialog->windowModality(), Qt::NonModal);
-        QCOMPARE(dialog->parentWidget(), nullptr);
+        QCOMPARE(dialog->parentWidget(), static_cast<QWidget*>(&viewer));
         QCOMPARE(dialog->objectName(), QStringLiteral("GraphicsSettingsDialog"));
         auto* panel = panelInDialog(dialog);
         QVERIFY(panel != nullptr);
@@ -1329,6 +1331,99 @@ private slots:
         QCoreApplication::processEvents();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY(guard.isNull());
+    }
+
+    void closingLastMainWindowAllowsQuitWhileSettingsDialogIsOpen()
+    {
+        const bool previousQuit = qApp->quitOnLastWindowClosed();
+        qApp->setQuitOnLastWindowClosed(true);
+        const auto restoreQuit = qScopeGuard([previousQuit] {
+            qApp->setQuitOnLastWindowClosed(previousQuit);
+        });
+
+        QMainWindow mainWindow;
+        auto* viewer = new GraphicsViewer(GraphicsFrameContext::local(), &mainWindow);
+        mainWindow.setCentralWidget(viewer);
+        mainWindow.setWindowTitle(QStringLiteral("Main Viewer Window"));
+        mainWindow.resize(640, 480);
+        mainWindow.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&mainWindow));
+
+        viewer->openSettingsDialog();
+        QDialog* dialog = viewer->settingsDialog();
+        QVERIFY(dialog != nullptr);
+        QTRY_VERIFY(dialog->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+
+        QSignalSpy lastWindowClosed(qApp, &QGuiApplication::lastWindowClosed);
+        bool timedOut = false;
+        QTimer failSafe;
+        failSafe.setSingleShot(true);
+        connect(&failSafe, &QTimer::timeout, qApp, [&timedOut] {
+            timedOut = true;
+            qApp->quit();
+        });
+        failSafe.start(3000);
+        QTimer::singleShot(0, &mainWindow, &QWidget::close);
+        QApplication::exec();
+        failSafe.stop();
+        QVERIFY2(!timedOut, "Closing the last main window while settings dialog is open did not allow app quit.");
+        QCOMPARE(lastWindowClosed.count(), 1);
+        QCOMPARE(dialog->parentWidget(), static_cast<QWidget*>(viewer));
+        QVERIFY(!dialog->testAttribute(Qt::WA_QuitOnClose));
+    }
+
+    void viewerReparentAndPaletteDoNotBreakOrLeakIntoDialog()
+    {
+        const QPalette previousAppPalette = QApplication::palette();
+        const auto restoreAppPalette = qScopeGuard([previousAppPalette] {
+            QApplication::setPalette(previousAppPalette);
+        });
+        QPalette appPalette = previousAppPalette;
+        const QColor appWindowColor(0x28, 0x2c, 0x34);
+        const QColor appTextColor(0xe5, 0xe9, 0xf0);
+        appPalette.setColor(QPalette::Window, appWindowColor);
+        appPalette.setColor(QPalette::WindowText, appTextColor);
+        QApplication::setPalette(appPalette);
+
+        QMainWindow hostA;
+        hostA.setWindowTitle(QStringLiteral("Host A"));
+        hostA.resize(640, 480);
+        auto* viewer = new GraphicsViewer(GraphicsFrameContext::local(), &hostA);
+        hostA.setCentralWidget(viewer);
+        // GraphicsViewer applies a forced light-surface palette (white/black) to itself.
+        QCOMPARE(viewer->palette().color(QPalette::Window), QColor(Qt::white));
+        hostA.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&hostA));
+
+        viewer->openSettingsDialog();
+        QDialog* dialog = viewer->settingsDialog();
+        QVERIFY(dialog != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host A")));
+        // The dialog must use the application palette rather than the viewer's forced white/black palette.
+        QCOMPARE(dialog->palette().color(QPalette::Window), appWindowColor);
+        QCOMPARE(dialog->palette().color(QPalette::WindowText), appTextColor);
+
+        // Detach the viewer into a second host and re-attach while its dialog stays open.
+        QMainWindow hostB;
+        hostB.setWindowTitle(QStringLiteral("Host B"));
+        hostB.resize(640, 480);
+        hostA.takeCentralWidget();
+        hostB.setCentralWidget(viewer);
+        hostB.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&hostB));
+        QVERIFY(dialog->isVisible());
+        viewer->openSettingsDialog();
+        QCOMPARE(viewer->settingsDialog(), dialog);
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host B")));
+
+        hostB.takeCentralWidget();
+        hostA.setCentralWidget(viewer);
+        QVERIFY(dialog->isVisible());
+        viewer->openSettingsDialog();
+        QCOMPARE(viewer->settingsDialog(), dialog);
+        QVERIFY(dialog->windowTitle().contains(QStringLiteral("Host A")));
     }
 
     void escapeAndCloseButtonCloseAndKeyboardFocusOrderIsSensible()

@@ -399,7 +399,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                                                  rangeDisplayOptions(),
                                                  surfaceRenderOptions(),
                                                  pointCloudRenderOptions(),
-                                                 nullptr);
+                                                 this);
     m_settingsPanel->setVisible(false);
 
     const GraphicsEngineFrame frame = composeGraphicsEngineFrame(
@@ -439,10 +439,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                 const GraphicsDisplayOptions appliedDisplayOptions = displayOptions;
                 if (applySettings(displayOptions, rangeOptions, surfaceOptions, pointCloudOptions))
                     emit displayOptionsApplied(appliedDisplayOptions);
-                if (m_settingsPanel != nullptr)
-                {
-                    m_settingsPanel->setPresentationConfigState(presentationConfigState());
-                }
+                m_settingsPanel->setPresentationConfigState(presentationConfigState());
             });
 
     connect(m_settingsPanel, &GraphicsSettingsPanel::frameResourceRequestApplied,
@@ -451,10 +448,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     connect(m_settingsPanel, &GraphicsSettingsPanel::presentationStatsResetRequested, this, [this]()
     {
         resetPresentationStats();
-        if (m_settingsPanel != nullptr)
-        {
-            m_settingsPanel->setPresentationStats(presentationStats());
-        }
+        m_settingsPanel->setPresentationStats(presentationStats());
     });
 
     connect(m_imageBackend, &MultiSourceImageBackend::hoverInfoChanged, this, [this](const QString& text)
@@ -742,7 +736,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
         refreshStatusBar();
-        if (m_settingsDialog != nullptr && m_settingsDialog->isVisible() && m_settingsPanel != nullptr)
+        if (m_settingsDialog != nullptr && m_settingsDialog->isVisible())
         {
             // 2 Hz, only while the settings dialog is visible; both reads are short locked copies.
             m_settingsPanel->setPresentationStats(presentationStats());
@@ -762,25 +756,11 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
 
 GraphicsViewer::~GraphicsViewer()
 {
-    if (m_settingsPanel != nullptr)
-    {
-        disconnect(m_settingsPanel.data(), nullptr, this, nullptr);
-    }
+    disconnect(m_settingsPanel, nullptr, this, nullptr);
     if (m_settingsDialog != nullptr)
     {
-        disconnect(m_settingsDialog.data(), nullptr, this, nullptr);
-    }
-    if (m_settingsDialog != nullptr)
-    {
+        disconnect(m_settingsDialog, nullptr, this, nullptr);
         m_settingsDialog->close();
-        delete m_settingsDialog.data();
-        m_settingsDialog = nullptr;
-        m_settingsPanel = nullptr;
-    }
-    else if (m_settingsPanel != nullptr)
-    {
-        delete m_settingsPanel.data();
-        m_settingsPanel = nullptr;
     }
     // #890: a dying detached view must not leave its ghost on the owner.
     if (m_attachDragActive)
@@ -897,24 +877,17 @@ void GraphicsViewer::exitIngressCall(const bool workerCall) const
 void GraphicsViewer::setFrameResourceBinding(const bool applicable, const std::uint64_t bindingGeneration,
     const std::optional<std::uint64_t> peerEpoch, const std::uint32_t initialCapacity)
 {
-    if (m_settingsPanel != nullptr)
-    {
-        m_settingsPanel->setFrameResourceBinding(applicable, bindingGeneration, peerEpoch, initialCapacity);
-    }
+    m_settingsPanel->setFrameResourceBinding(applicable, bindingGeneration, peerEpoch, initialCapacity);
 }
 
 bool GraphicsViewer::setFrameResourceSnapshot(const GraphicsFrameResourceSnapshot& snapshot)
 {
-    if (m_settingsPanel == nullptr)
-    {
-        return false;
-    }
     return m_settingsPanel->setFrameResourceSnapshot(snapshot);
 }
 
 QDialog* GraphicsViewer::settingsDialog() const noexcept
 {
-    return m_settingsDialog.data();
+    return m_settingsDialog;
 }
 
 void GraphicsViewer::ensureSettingsDialog()
@@ -923,17 +896,14 @@ void GraphicsViewer::ensureSettingsDialog()
     {
         return;
     }
-    const auto shell = GraphicsEngineSettingsDialog::createShell(nullptr, settingsDialogTitle());
+    const auto shell = GraphicsEngineSettingsDialog::createShell(this, settingsDialogTitle());
     m_settingsDialog = shell.dialog;
-    if (m_settingsPanel != nullptr)
-    {
-        m_settingsPanel->setParent(shell.contentParent ? shell.contentParent : shell.dialog);
-        shell.contentLayout->addWidget(m_settingsPanel);
-        m_settingsPanel->show();
-    }
+    m_settingsPanel->setParent(shell.contentParent ? shell.contentParent : shell.dialog);
+    shell.contentLayout->addWidget(m_settingsPanel);
+    m_settingsPanel->show();
     m_settingsDialog->setModal(false);
     m_settingsDialog->setWindowModality(Qt::NonModal);
-    m_settingsDialog->resize(m_settingsDialog->sizeHint().expandedTo(QSize(480, 660)));
+    m_settingsDialog->resize(m_settingsDialog->sizeHint());
 }
 
 void GraphicsViewer::closeSettingsDialog()
@@ -984,13 +954,10 @@ void GraphicsViewer::openSettingsDialog()
     syncSettingsDialogTitle();
     if (!m_settingsDialog->isVisible())
     {
-        if (m_settingsPanel != nullptr)
-        {
-            // Every open starts on General; display mode never selects a tab.
-            m_settingsPanel->showGeneralPage();
-            m_settingsPanel->setPresentationStats(presentationStats());
-            m_settingsPanel->setPresentationConfigState(presentationConfigState());
-        }
+        // Every open starts on General; display mode never selects a tab.
+        m_settingsPanel->showGeneralPage();
+        m_settingsPanel->setPresentationStats(presentationStats());
+        m_settingsPanel->setPresentationConfigState(presentationConfigState());
         m_settingsDialog->show();
     }
     else if (m_settingsDialog->isMinimized())
@@ -8685,10 +8652,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
     if (visualDisplayChanged || presentationChanged || !(rangeDisplayOptions() == oldRange)
         || !(surfaceRenderOptions() == oldSurface) || !(pointCloudRenderOptions() == oldCloud))
     {
-        if (m_settingsPanel != nullptr)
-        {
-            m_settingsPanel->setOptions(m_displayOptions, rangeDisplayOptions(), surfaceRenderOptions(), pointCloudRenderOptions());
-        }
+        m_settingsPanel->setOptions(m_displayOptions, rangeDisplayOptions(), surfaceRenderOptions(), pointCloudRenderOptions());
     }
     if (visualDisplayChanged || !(rangeDisplayOptions() == oldRange)
         || !(surfaceRenderOptions() == oldSurface) || !(pointCloudRenderOptions() == oldCloud))
