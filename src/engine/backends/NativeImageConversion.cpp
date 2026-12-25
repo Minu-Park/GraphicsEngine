@@ -24,7 +24,7 @@
 using namespace NativePixelDecoding;
 using GraphicsCpu::detail::packedMono12Pair;
 using GraphicsCpu::detail::packedMonoCode;
-using GraphicsCpu::detail::readPairedBits;
+using GraphicsCpu::detail::withComponentReader;
 using GraphicsCpu::detail::readRgbCodes;
 using ImageDisplayPlan::Decoder;
 using ImageDisplayPlan::MonoRows;
@@ -429,38 +429,17 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     switch (plan.monoRows)
     {
     case MonoRows::Packed:
-        switch (plan.componentBits)
+        if (plan.componentBits == 12)
         {
-        case 10: run(packedMonoCode<10>); break;
-        case 12: writeMonoRows<12>(rows, output, threads, threshold,
-                                  packedMonoCode<12>, mapCode); break;
-        case 14: run(packedMonoCode<14>); break;
+            writeMonoRows<12>(rows, output, threads, threshold, packedMonoCode<12>, mapCode);
+            break;
         }
-        break;
+        [[fallthrough]];
     case MonoRows::LowBits:
-    {
-        const unsigned mask = (1U << plan.componentBits) - 1U;
-        run([mask](const uchar* row, const int x) {
-            return readLittleEndian16(row + static_cast<std::size_t>(x) * 2U) & mask;
-        });
-        break;
-    }
     case MonoRows::HighBits:
-    {
-        const int shift = 16 - plan.componentBits;
-        run([shift](const uchar* row, const int x) {
-            return readLittleEndian16(row + static_cast<std::size_t>(x) * 2U) >> shift;
-        });
-        break;
-    }
     case MonoRows::PackedPairs:
-    {
-        const int bits = plan.componentBits;
-        run([bits](const uchar* row, const int x) {
-            return readPairedBits(row, static_cast<std::size_t>(x), bits);
-        });
+        withComponentReader(plan.componentBits, frame.packing, run);
         break;
-    }
     case MonoRows::LittleEndian16:
         run([](const uchar* row, const int x) {
             return readLittleEndian16(row + static_cast<std::size_t>(x) * 2U);

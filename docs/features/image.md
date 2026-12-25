@@ -21,6 +21,11 @@ window from the retained source when the view changes. Every 16-bit Mono raster
 uses the window stage. A source declaring at most 8 bits uses its complete declared
 width with no shift, so its codes fill the Grayscale8 brightness range.
 
+Bayer and BiColor rows are decoded in place from every packing as well. A row picks
+its sample reader once (`withComponentReader()`), so 12-bit samples without gaps decode
+as fast as 16-bit words, and a producer does not need to unpack an image before it
+delivers it.
+
 For continuously received source payloads, `MultiSourceImageBackend` finishes the
 selected tile conversion before applying the existing latest-payload slot to the
 backend. New inputs replace only that slot; they do not advance the converting

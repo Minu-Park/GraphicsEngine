@@ -56,33 +56,40 @@ public:
 
     void write(int y, std::uint8_t* out) const noexcept
     {
+        GraphicsCpu::detail::withComponentReader(bits_, source_.packing,
+                                                 [&](const auto read) { writeRow(y, out, read); });
+    }
+
+private:
+    template<class Read>
+    void writeRow(int y, std::uint8_t* out, const Read read) const noexcept
+    {
         const int sy = raster_.sourceY(y);
         for (int x = 0; x < raster_.outputWidth; ++x)
         {
             const int sx = raster_.sourceX(x);
             const auto own = biColorChannel(phase_, sx, sy);
-            const auto here = sample(sx, sy);
+            const auto here = sample(sx, sy, read);
             auto* const pixel = out + static_cast<std::size_t>(x) * 3U;
             for (unsigned ch = 0; ch < 3; ++ch)
             {
                 const auto wanted = static_cast<BiColorChannel>(ch);
                 pixel[ch] = !(raster_.mask & (1U << ch)) ? 0
-                    : own == wanted ? here : average(sx, sy, wanted, here);
+                    : own == wanted ? here : average(sx, sy, wanted, here, read);
             }
         }
     }
 
-private:
-    [[nodiscard]] std::uint8_t sample(int x, int y) const noexcept
+    template<class Read>
+    [[nodiscard]] std::uint8_t sample(int x, int y, const Read& read) const noexcept
     {
         const auto* const bytes = source_.data() + static_cast<std::size_t>(y) * source_.stride;
-        const auto code = GraphicsCpu::detail::readComponent(
-            bytes, static_cast<std::size_t>(x), bits_, source_.packing);
-        return static_cast<std::uint8_t>(code >> (bits_ - 8));
+        return static_cast<std::uint8_t>(read(bytes, static_cast<std::size_t>(x)) >> (bits_ - 8));
     }
 
-    [[nodiscard]] std::uint8_t average(int x, int y, BiColorChannel wanted,
-                                       std::uint8_t here) const noexcept
+    template<class Read>
+    [[nodiscard]] std::uint8_t average(int x, int y, BiColorChannel wanted, std::uint8_t here,
+                                       const Read& read) const noexcept
     {
         unsigned total = 0, count = 0;
         for (int dy = -1; dy <= 1; ++dy)
@@ -92,7 +99,7 @@ private:
                 const int sx = std::clamp(x + dx, 0, source_.width - 1);
                 const int sy = std::clamp(y + dy, 0, source_.height - 1);
                 if (biColorChannel(phase_, sx, sy) != wanted) continue;
-                total += sample(sx, sy);
+                total += sample(sx, sy, read);
                 ++count;
             }
         }

@@ -36,13 +36,23 @@ public:
 
     void write(const int y, std::uint8_t* const out) const noexcept
     {
+        GraphicsCpu::detail::withComponentReader(bits_, image_.packing,
+                                                 [&](const auto read) { writeRow(y, out, read); });
+    }
+
+private:
+    template<class Read>
+    void writeRow(const int y, std::uint8_t* const out, const Read readCode) const noexcept
+    {
+        const auto read = [readCode](const std::uint8_t* const bytes, const int x)
+        { return readCode(bytes, static_cast<std::size_t>(x)); };
         const auto sourceY = raster_.y + static_cast<int>(
             static_cast<std::int64_t>(y) * raster_.height / raster_.outputHeight);
         if (!interpolate_)
         {
             const int cellY = std::min(sourceY & ~1, std::max(0, image_.height - 2) & ~1);
             for (int x = 0; x < raster_.outputWidth; ++x)
-                writePreviewPixel(sourceX(x), cellY, out + static_cast<std::size_t>(x) * 3U);
+                writePreviewPixel(sourceX(x), cellY, out + static_cast<std::size_t>(x) * 3U, read);
             return;
         }
 
@@ -61,7 +71,7 @@ public:
                 {
                     const auto wanted = static_cast<Bayer8Channel>(ch);
                     pixel[ch] = (raster_.mask & (1U << ch)) == 0 ? std::uint8_t{0}
-                        : byte(own == wanted ? read(center, sx) : neighbors(sx, sourceY, wanted));
+                        : byte(own == wanted ? read(center, sx) : neighbors(sx, sourceY, wanted, read));
                 }
                 continue;
             }
@@ -88,7 +98,6 @@ public:
         }
     }
 
-private:
     [[nodiscard]] int sourceX(const int x) const noexcept
     {
         return raster_.x + static_cast<int>(
@@ -110,13 +119,9 @@ private:
         return static_cast<std::uint8_t>(value >> (bits_ - 8));
     }
 
-    [[nodiscard]] std::uint32_t read(const std::uint8_t* const bytes, const int x) const noexcept
-    {
-        return GraphicsCpu::detail::readComponent(bytes, static_cast<std::size_t>(x), bits_, image_.packing);
-    }
-
-    [[nodiscard]] std::uint32_t neighbors(const int x, const int y,
-                                           const Bayer8Channel wanted) const noexcept
+    template<class Read>
+    [[nodiscard]] std::uint32_t neighbors(const int x, const int y, const Bayer8Channel wanted,
+                                          const Read& read) const noexcept
     {
         std::uint32_t total = 0, count = 0;
         for (int dy = -1; dy <= 1; ++dy)
@@ -143,7 +148,8 @@ private:
         pixel[2] = (raster_.mask & 0x04U) ? blue : 0;
     }
 
-    void writePreviewPixel(const int x, const int cellY, std::uint8_t* const pixel) const noexcept
+    template<class Read>
+    void writePreviewPixel(const int x, const int cellY, std::uint8_t* const pixel, const Read& read) const noexcept
     {
         using Phase = GraphicsImageCfaPattern;
         const int cellX = std::min(x & ~1, std::max(0, image_.width - 2) & ~1);

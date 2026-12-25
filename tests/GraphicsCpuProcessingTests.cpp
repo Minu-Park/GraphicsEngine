@@ -457,6 +457,7 @@ void measureLargeOffsetTinyRangeAndTightRectangle()
 
 void testUnpackImageCodes();
 void testDemosaicBayer();
+void testDemosaicBayerPackings();
 
 int main()
 {
@@ -473,4 +474,5 @@ int main()
     measureLargeOffsetTinyRangeAndTightRectangle();
     testUnpackImageCodes();
     testDemosaicBayer();
+    testDemosaicBayerPackings();
 }

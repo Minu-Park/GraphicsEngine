@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -28,6 +29,61 @@ void assertUniformRgb(const GraphicsImage& image, int width, int height,
     }
 }
 } // namespace
+
+/** The same samples give the same colors, however they lie in memory. */
+void testDemosaicBayerPackings()
+{
+    using Format = GraphicsImagePixelFormat;
+    using Packing = GraphicsImagePacking;
+    GraphicsEngine engine({1U << 20U});
+    auto producer = engine.registerProducer({"bayer-packings"}).value();
+    constexpr int width = 22, height = 7;
+    for (const auto& [format, bits] : {std::pair{Format::BayerRG10, 10U}, {Format::BayerGB12, 12U}, {Format::BayerBG14, 14U}}) {
+        std::vector<GraphicsImage> images;
+        for (const auto packing : {Packing::LowBits, Packing::HighBits, Packing::Packed, Packing::PackedPairs}) {
+            if (!GraphicsImageValidation::supportsPacking(format, packing)) continue;
+            const auto rowBytes = GraphicsImageValidation::minimumRowBytes(format, packing, width);
+            const auto stride = rowBytes + 3U;
+            std::vector<std::uint8_t> bytes(stride * height);
+            const auto set = [&](const std::size_t row, const std::size_t bit, const unsigned value) {
+                bytes[row * stride + bit / 8U] |= static_cast<std::uint8_t>(value << (bit % 8U));
+            };
+            for (std::size_t y = 0; y < height; ++y)
+                for (std::size_t x = 0; x < width; ++x) {
+                    const auto code = static_cast<unsigned>((y * 7919U + x * 2741U + 13U) % (1U << bits));
+                    for (unsigned bit = 0; bit < bits; ++bit) {
+                        std::size_t position = x * bits + bit;
+                        if (packing == Packing::LowBits) position = x * 16U + bit;
+                        if (packing == Packing::HighBits) position = x * 16U + 16U - bits + bit;
+                        if (packing == Packing::PackedPairs)
+                            position = x / 2U * 24U + (bit + 8U < bits ? 8U + x % 2U * 4U + bit
+                                                                       : x % 2U * 16U + bit + 8U - bits);
+                        set(y, position, (code >> bit) & 1U);
+                    }
+                }
+            GraphicsImageWriterSource spec;
+            spec.data = bytes.data(); spec.size = bytes.size();
+            spec.width = width; spec.height = height; spec.stride = static_cast<int>(stride);
+            spec.pixelFormat = format; spec.packing = packing;
+            GraphicsFrameAssembler builder;
+            images.push_back(writeGraphicsImage(builder, spec));
+            assert(images.back().isValid());
+        }
+        for (const int scale : {1, 3}) { // Interpolated, and one color cell for each pixel.
+            GraphicsCpu::BayerDecodeOptions options;
+            options.outputWidth = width / scale;
+            options.outputHeight = height / scale;
+            const auto words = GraphicsCpu::demosaicBayer(producer.context(), images.front(), options);
+            assert(words);
+            for (const auto& image : images) {
+                const auto colors = GraphicsCpu::demosaicBayer(producer.context(), image, options);
+                assert(colors && colors.value().pixels.size() == words.value().pixels.size());
+                assert(std::equal(colors.value().pixels.begin(), colors.value().pixels.end(),
+                                  words.value().pixels.begin()));
+            }
+        }
+    }
+}
 
 void testDemosaicBayer()
 {
