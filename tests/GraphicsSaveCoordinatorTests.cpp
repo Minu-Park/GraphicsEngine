@@ -1,6 +1,7 @@
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsFixedFrameDetach.h"
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -601,17 +602,20 @@ void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAnd
         img.height = 4;
         img.stride = 4;
         img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        img.pixels = GraphicsSpan<std::uint8_t>(
-            reader0, reinterpret_cast<const std::uint8_t*>(reader0->base()), 16U);
+        img.pixels = GraphicsSharedAllocation::importReadOnlyBytes(reader0, 0U, 16U, 64U).value();
         assembler.addImage("image", img, "Image");
         const auto frame = std::make_shared<const GraphicsFrame>(std::move(assembler).publish().value());
         fixedSnapshot.frame = frame;
-        fixedSnapshot.sceneSources.push_back({GraphicsSourceDescriptor{0U, "cam", "Cam"}, frame});
-        fixedSnapshot.selected.imageId = "image";
-        fixedSnapshot.selected.image = std::shared_ptr<const GraphicsImage>(
-            frame, &frame->firstImage()->payload);
+        GraphicsSourceSnapshot source;
+        source.root = frame;
+        fixedSnapshot.scene.sources.push_back(source);
         fixedSnapshot.image.kind = GraphicsSaveImageKind::NativeImage;
         fixedSnapshot.image.nativeImage = frame->firstImage()->payload;
+        // Another frame of the scene that shows the same samples.
+        GraphicsFrameAssembler derived;
+        derived.addImage("derived", img, "Derived");
+        source.root = std::make_shared<const GraphicsFrame>(std::move(derived).publish().value());
+        fixedSnapshot.scene.sources.push_back(source);
     }
     reader0 = {};
     QCOMPARE(returned->size(), std::size_t{0U});
@@ -623,13 +627,12 @@ void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAnd
     QCOMPARE(fixedSnapshot.frame->firstImage()->payload.pixels.allocation()->origin(),
              GraphicsAllocationOrigin::LocalHeap);
     QCOMPARE(fixedSnapshot.frame->firstImage()->payload.data()[0], std::uint8_t{0x5A});
-    QCOMPARE(fixedSnapshot.image.nativeImage.pixels.allocation()->origin(),
-             GraphicsAllocationOrigin::LocalHeap);
-    QCOMPARE(fixedSnapshot.image.nativeImage.data()[15], std::uint8_t{0x5A});
-    QCOMPARE(fixedSnapshot.sceneSources.front().frame->firstImage()->payload.pixels.allocation()->origin(),
-             GraphicsAllocationOrigin::LocalHeap);
-    QCOMPARE(fixedSnapshot.selected.image->pixels.allocation()->origin(),
-             GraphicsAllocationOrigin::LocalHeap);
+    // The snapshot names the samples four times; they were copied once.
+    const std::uint8_t* const copied = fixedSnapshot.frame->firstImage()->payload.data();
+    QCOMPARE(copied[15], std::uint8_t{0x5A});
+    QCOMPARE(fixedSnapshot.scene.sources[0].root, fixedSnapshot.frame);
+    QCOMPARE(fixedSnapshot.scene.sources[1].root->firstImage()->payload.data(), copied);
+    QCOMPARE(fixedSnapshot.image.nativeImage->data(), copied);
 
     // Elastic shared frame must stay shared without copying.
     const GraphicsWriterGrant elastic = broker.grantWriter(peer, epoch, kSlotBytes, 64U).value();
@@ -650,8 +653,7 @@ void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAnd
         img.height = 4;
         img.stride = 4;
         img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        img.pixels = GraphicsSpan<std::uint8_t>(
-            elasticReader, reinterpret_cast<const std::uint8_t*>(elasticReader->base()), 16U);
+        img.pixels = GraphicsSharedAllocation::importReadOnlyBytes(elasticReader, 0U, 16U, 64U).value();
         assembler.addImage("image", img, "Image");
         const auto frame = std::make_shared<const GraphicsFrame>(std::move(assembler).publish().value());
         elasticPtr = frame->firstImage()->payload.data();
@@ -662,7 +664,7 @@ void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAnd
     elasticReader = {};
     detachFixedBufferSaveSnapshot(elasticSnapshot);
     QCOMPARE(elasticSnapshot.frame->firstImage()->payload.data(), elasticPtr);
-    QCOMPARE(elasticSnapshot.image.nativeImage.data(), elasticPtr);
+    QCOMPARE(elasticSnapshot.image.nativeImage->data(), elasticPtr);
 
     QVERIFY(broker.releaseLease(setRes.value().grants[1].grant.leaseId,
                                 setRes.value().grants[1].grant.generation, peer, epoch).hasValue());
