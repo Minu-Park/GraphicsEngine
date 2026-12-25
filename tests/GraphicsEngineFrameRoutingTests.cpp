@@ -4179,7 +4179,8 @@ void GraphicsEngineFrameRoutingTests::monitorPacingCanFlushAndResumeWithoutChang
     QVERIFY(options.limitToMonitorRefresh);
     options.limitToMonitorRefresh = false;
     engine.setDisplayOptions(options);
-    auto* limiter = engine.findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
+    engine.openSettingsDialog();
+    auto* limiter = engine.settingsDialog()->findChild<QCheckBox*>("GraphicsSettingsLimitToMonitorRefresh");
     QVERIFY(limiter != nullptr && !limiter->isChecked());
     QCOMPARE(applied.size(), 1); // The already pending payload is flushed now.
     pixels.fill(33);
@@ -4199,8 +4200,9 @@ void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSetting
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.resize(900, 700);
     engine.show();
-    engine.setSettingsPanelVisible(true);
-    auto* table = engine.findChild<QTableWidget*>("GraphicsSettingsPresentationStatsTable");
+    engine.openSettingsDialog();
+    QVERIFY(engine.settingsDialog() != nullptr);
+    auto* table = engine.settingsDialog()->findChild<QTableWidget*>("GraphicsSettingsPresentationStatsTable");
     QVERIFY(table != nullptr);
     auto* input = table->item(0, 1);
     auto* applied = table->item(2, 1);
@@ -4226,7 +4228,7 @@ void GraphicsEngineFrameRoutingTests::presentationDiagnosticsRefreshWhileSetting
         QTest::qWait(50);
         QVERIFY(engine.grab().save(captureDir + "/presentation-diagnostics.png"));
     }
-    auto* reset = engine.findChild<QPushButton*>("GraphicsSettingsResetPresentationStats");
+    auto* reset = engine.settingsDialog()->findChild<QPushButton*>("GraphicsSettingsResetPresentationStats");
     QVERIFY(reset != nullptr);
     reset->click();
     QCOMPARE(engine.presentationStats().input, std::uint64_t(0));
@@ -4399,9 +4401,9 @@ void GraphicsEngineFrameRoutingTests::modeChromeReflectsScalarCapabilityAndClear
     checkModes(true, "scalar");
     if (!captureDir.isEmpty())
     {
-        engine.setSettingsPanelVisible(true);
-        QTest::qWait(100);
-        QVERIFY(engine.grab().save(captureDir + "/scalar-image-settings.png"));
+        engine.openSettingsDialog();
+        QCoreApplication::processEvents();
+        QVERIFY(engine.settingsDialog()->grab().save(captureDir + "/scalar-image-settings.png"));
     }
     engine.setFrame(rgbFrame);
     checkModes(false, "rgb-after-scalar");

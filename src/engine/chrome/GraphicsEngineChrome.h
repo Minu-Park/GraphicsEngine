@@ -77,7 +77,6 @@ public:
     void setFitSamplingDisplayed(bool displayed);
     void setAnalysisPanelVisible(bool visible);
     void setAnalysisPanelAvailable(bool available);
-    void setSettingsPanelVisible(bool visible);
 
 signals:
     void openFileRequested();
@@ -85,7 +84,7 @@ signals:
     void displayModeRequested(GraphicsDisplayMode mode);
     void colorViewRequested(ImageColorView view);
     void rangeChannelRequested(RangeFrameChannel channel);
-    void settingsPanelVisibilityRequested(bool visible);
+    void settingsRequested();
     void analysisPanelVisibilityRequested(bool visible);
 
 private:

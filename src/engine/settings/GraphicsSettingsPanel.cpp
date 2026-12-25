@@ -3,17 +3,17 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
-#include <QFile>
+#include <QEvent>
 #include <QFrame>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QPushButton>
 #include <QHBoxLayout>
-#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStyle>
@@ -22,7 +22,6 @@
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QThread>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -32,7 +31,7 @@
 
 namespace
 {
-constexpr int kGraphicsSettingsPanelMinimumWidth = 288;
+constexpr int kGraphicsSettingsDialogMinimumWidth = 380;
 /** Largest accepted requested frame capacity; tooltip and validation derive from it. */
 constexpr std::uint32_t kMaximumFrameCapacity = (std::numeric_limits<std::uint32_t>::max)();
 constexpr std::uint64_t kMiB = 1ull << 20;
@@ -358,7 +357,7 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     , m_pointCloudOptions(pointCloudOptions)
 {
     setObjectName(QStringLiteral("GraphicsSettingsPanel"));
-    setMinimumWidth(kGraphicsSettingsPanelMinimumWidth);
+    setMinimumWidth(kGraphicsSettingsDialogMinimumWidth);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     m_updatingControls = true;
 
@@ -366,44 +365,15 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     rootLayout->setObjectName(QStringLiteral("GraphicsSettingsPanelRootLayout"));
     rootLayout->setProperty("layoutRole", "flush");
 
-    auto* header = new QWidget(this);
-    header->setObjectName(QStringLiteral("GraphicsSettingsPanelHeader"));
-    auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setObjectName(QStringLiteral("GraphicsSettingsPanelHeaderLayout"));
-    headerLayout->setProperty("layoutRole", "header");
-
-    auto* title = new QLabel(tr("Graphics Settings"), header);
-    title->setObjectName(QStringLiteral("GraphicsSettingsPanelTitle"));
-    headerLayout->addWidget(title);
-    headerLayout->addStretch(1);
-
-    auto* closeButton = new QToolButton(header);
-    closeButton->setObjectName(QStringLiteral("GraphicsSettingsPanelCloseButton"));
-    closeButton->setAutoRaise(true);
-    closeButton->setFocusPolicy(Qt::NoFocus);
-    // QIcon is not null for a path that does not exist, so look for the host's artwork itself.
-    const QString closeGlyph = QStringLiteral(":/DesignSystem/icon/close-window-48.png");
-    if (QFile::exists(closeGlyph))
-    {
-        closeButton->setIcon(QIcon(closeGlyph));
-    }
-    else
-    {
-        closeButton->setText(QStringLiteral("×"));
-    }
-    closeButton->setIconSize(QSize(12, 12));
-    closeButton->setToolTip(tr("Close settings"));
-    headerLayout->addWidget(closeButton);
-    connect(closeButton, &QToolButton::clicked, this, &GraphicsSettingsPanel::closeRequested);
-    rootLayout->addWidget(header);
-
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName(QStringLiteral("GraphicsSettingsPanelTabs"));
+    m_tabs->setAccessibleName(tr("Settings categories"));
     m_tabs->setTabPosition(QTabWidget::North);
     const auto addScrollablePage = [this](QWidget* page, const QString& title)
     {
         auto* scrollArea = new QScrollArea(m_tabs);
         scrollArea->setObjectName(QStringLiteral("GraphicsSettingsPageScrollArea"));
+        scrollArea->setFocusPolicy(Qt::NoFocus);
         scrollArea->setFrameShape(QFrame::NoFrame);
         scrollArea->setWidgetResizable(true);
         scrollArea->viewport()->setObjectName(QStringLiteral("GraphicsSettingsPageViewport"));
@@ -419,6 +389,41 @@ GraphicsSettingsPanel::GraphicsSettingsPanel(
     addScrollablePage(createDiagnosticsPage(m_tabs), tr("Diagnostics"));
     rootLayout->addWidget(m_tabs, 1);
     m_updatingControls = false;
+}
+
+QSize GraphicsSettingsPanel::sizeHint() const
+{
+    return QSize(480, 660);
+}
+
+void GraphicsSettingsPanel::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::StyleChange || event->type() == QEvent::FontChange
+        || event->type() == QEvent::Polish)
+    {
+        if (m_statsTable != nullptr)
+        {
+            fitTableHeight(m_statsTable);
+        }
+        if (m_perSourceTable != nullptr && m_perSourceTable->rowCount() > 0)
+        {
+            fitTableHeight(m_perSourceTable);
+        }
+    }
+}
+
+void GraphicsSettingsPanel::showEvent(QShowEvent* event)
+{
+    QWidget::showEvent(event);
+    if (m_statsTable != nullptr)
+    {
+        fitTableHeight(m_statsTable);
+    }
+    if (m_perSourceTable != nullptr && m_perSourceTable->rowCount() > 0)
+    {
+        fitTableHeight(m_perSourceTable);
+    }
 }
 
 void GraphicsSettingsPanel::setOptions(
@@ -744,7 +749,7 @@ QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
     // input + Apply and every read-only value share the value column.
     auto* form = new QGridLayout;
     form->setContentsMargins(0, 0, 0, 0);
-    form->setHorizontalSpacing(8);
+    form->setHorizontalSpacing(12);
     form->setVerticalSpacing(8);
     form->setColumnStretch(1, 1);
     layout->addLayout(form);
@@ -775,10 +780,14 @@ QWidget* GraphicsSettingsPanel::createFrameResourcesSection(QWidget* parent)
     capacityLayout->addWidget(m_requestedFrameCapacity, 1);
     m_applyFrameResources = new QPushButton(tr("Apply"), capacityRow);
     m_applyFrameResources->setObjectName(QStringLiteral("GraphicsSettingsApplyFrameResources"));
+    m_applyFrameResources->setAutoDefault(false);
+    m_applyFrameResources->setDefault(false);
     m_applyFrameResources->setEnabled(false);
     capacityLayout->addWidget(m_applyFrameResources, 0);
     connect(m_applyFrameResources, &QPushButton::clicked, this, [this] { applySettings(true); });
-    form->addWidget(fieldLabel(tr("Frame capacity"), capacityTip), row, 0);
+    auto* capacityLabel = fieldLabel(tr("Frame capacity"), capacityTip);
+    capacityLabel->setBuddy(m_requestedFrameCapacity);
+    form->addWidget(capacityLabel, row, 0);
     form->addWidget(capacityRow, row++, 1);
 
     m_frameResourceValidation = new QLabel(
@@ -1171,6 +1180,8 @@ QWidget* GraphicsSettingsPanel::createDiagnosticsPage(QWidget* parent)
     diagnosticsLayout->addWidget(m_perSourceSection);
     auto* resetCounters = new QPushButton(tr("Reset counters"), diagnosticsSection);
     resetCounters->setObjectName(QStringLiteral("GraphicsSettingsResetPresentationStats"));
+    resetCounters->setAutoDefault(false);
+    resetCounters->setDefault(false);
     resetCounters->setToolTip(tr("Reset delivery counters without clearing frames or analysis results. Pending frames remain queued."));
     diagnosticsLayout->addWidget(resetCounters, 0, Qt::AlignRight);
     connect(resetCounters, &QPushButton::clicked, this, &GraphicsSettingsPanel::presentationStatsResetRequested);
