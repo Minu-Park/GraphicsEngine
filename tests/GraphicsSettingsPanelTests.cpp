@@ -1,4 +1,6 @@
 #include "engine/GraphicsViewer.h"
+#include "engine/GraphicsImageQtAdapter.h"
+#include "engine/settings/GraphicsSettingsDialog.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 
 #ifdef GRAPHICSENGINE_SETTINGS_HAS_DESIGNSYSTEM
@@ -8,8 +10,10 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QPainter>
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -19,14 +23,19 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSizePolicy>
+#include <QSplitter>
+#include <QToolBar>
+#include <QVBoxLayout>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QtTest/QtTest>
 
 #include <limits>
+#include <memory>
 
 namespace {
 /** Saves a review capture when GE_SETTINGS_CAPTURE_DIR is set. */
@@ -35,8 +44,69 @@ void captureForReview(QWidget& widget, const QString& name)
     const QString dir = qEnvironmentVariable("GE_SETTINGS_CAPTURE_DIR");
     if (dir.isEmpty()) return;
     QVERIFY(QDir().mkpath(dir));
-    QTest::qWait(50);
+    QCoreApplication::processEvents();
     QVERIFY(widget.grab().save(dir + "/" + name + ".png"));
+}
+
+GraphicsFrame makeSingleImageFrame(const std::string& id, const int gray)
+{
+    GraphicsFrameAssembler builder;
+    QImage image(4, 4, QImage::Format_Grayscale8);
+    image.fill(static_cast<uchar>(gray));
+    builder.addImage(id, graphicsImageFromQImage(builder, image).value(), "Image", "");
+    return std::move(builder).publish().value();
+}
+
+GraphicsFrame makeRangeImageFrame()
+{
+    GraphicsFrameAssembler builder;
+    QImage image(4, 4, QImage::Format_Grayscale8);
+    image.fill(20);
+    builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+    RangeFrame range;
+    range.width = 4;
+    range.height = 4;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.xScale = 0.1;
+    range.yScale = 0.1;
+    auto z = builder.reserve<float>(16).value();
+    for (std::size_t i = 0; i < 16; ++i)
+    {
+        z.data()[i] = 10.0F + static_cast<float>(i);
+    }
+    range.zValues = builder.seal(std::move(z));
+    auto intensity = builder.reserve<float>(16).value();
+    for (std::size_t i = 0; i < 16; ++i)
+    {
+        intensity.data()[i] = 20.0F + static_cast<float>(i);
+    }
+    range.intensity = builder.seal(std::move(intensity));
+    builder.addRange("range.a", std::move(range), "Range", "");
+    return std::move(builder).publish().value();
+}
+
+QAction* settingsActionOf(GraphicsViewer& viewer)
+{
+    for (QAction* action : viewer.findChildren<QAction*>())
+    {
+        if (action != nullptr && action->text() == QStringLiteral("Settings"))
+        {
+            return action;
+        }
+    }
+    return nullptr;
+}
+
+void triggerSettings(GraphicsViewer& viewer)
+{
+    QAction* action = settingsActionOf(viewer);
+    Q_ASSERT(action != nullptr);
+    action->trigger();
+}
+
+GraphicsSettingsPanel* panelInDialog(QDialog* dialog)
+{
+    return dialog != nullptr ? dialog->findChild<GraphicsSettingsPanel*>() : nullptr;
 }
 } // namespace
 
@@ -56,7 +126,9 @@ private slots:
     {
         auto context = GraphicsFrameContext::local();
         GraphicsViewer viewer(context);
-        auto* panelWidget = viewer.findChild<GraphicsSettingsPanel*>();
+        viewer.openSettingsDialog();
+        QVERIFY(viewer.settingsDialog() != nullptr);
+        auto* panelWidget = viewer.settingsDialog()->findChild<GraphicsSettingsPanel*>();
         QVERIFY(panelWidget);
         auto& panel = *panelWidget;
         auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
@@ -221,7 +293,7 @@ private slots:
     void frameResourceScopeTooltipAndCapacityBounds()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});
-        panel.resize(288, 640);
+        panel.resize(420, 640);
         panel.show();
         QApplication::processEvents();
         auto* requested = panel.findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
@@ -236,7 +308,7 @@ private slots:
         QCOMPARE(validation->text(),
                  QStringLiteral("Enter a whole number from 1 to %1.").arg(maximum));
 
-        // A long partial-application scope stays single-line at 288px; the full
+        // A long partial-application scope stays single-line at 420px; the full
         // text is carried verbatim by value and label tooltips.
         const QString longScope = QStringLiteral(
             "2 backing classes (alignment 8388608): applied 4096 of 5000 requested (metadata limit)");
@@ -328,16 +400,17 @@ private slots:
         const QString captureDir = qEnvironmentVariable("GE_SETTINGS_CAPTURE_DIR");
         if (!captureDir.isEmpty()) QVERIFY(QDir().mkpath(captureDir));
         GraphicsSettingsPanel panel({}, {}, {}, {});
-        panel.resize(360, 1100);
+        panel.resize(420, 1100);
         panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
         auto* tabs = panel.findChild<QTabWidget*>("GraphicsSettingsPanelTabs");
         QVERIFY(tabs);
-        QImage overview(1800, 1100, QImage::Format_ARGB32_Premultiplied);
+        QImage overview(2100, 1100, QImage::Format_ARGB32_Premultiplied);
         overview.fill(Qt::white);
         const QStringList names = {"general", "color", "surface", "point-cloud", "diagnostics"};
         for (int index = 0; index < tabs->count(); ++index) {
             tabs->setCurrentIndex(index);
-            QTest::qWait(100);
+            QCoreApplication::processEvents();
             for (auto* scroll : panel.findChildren<QScrollArea*>()) {
                 if (scroll->isVisible()) QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
             }
@@ -360,7 +433,7 @@ private slots:
                 const auto capture = panel.grab();
                 QVERIFY(capture.save(captureDir + "/" + names[index] + ".png"));
                 QPainter painter(&overview);
-                painter.drawPixmap(QRect(index * 360, 0, 360, 1100), capture);
+                painter.drawPixmap(QRect(index * 420, 0, 420, 1100), capture);
             }
         }
         if (!captureDir.isEmpty()) QVERIFY(overview.save(captureDir + "/overview.png"));
@@ -369,15 +442,16 @@ private slots:
         panel.findChild<QComboBox*>("GraphicsSettingsRainbowRangeMode")->setCurrentIndex(1);
         panel.findChild<QCheckBox*>("GraphicsSettingsImageScalarAuto")->setChecked(false);
         tabs->setCurrentIndex(1);
-        QTest::qWait(100);
+        QCoreApplication::processEvents();
         if (!captureDir.isEmpty()) QVERIFY(panel.grab().save(captureDir + "/color-manual.png"));
         panel.setFrameResourceBinding(true, 1U, std::nullopt);
         QVERIFY(panel.setFrameResourceSnapshot({0U, 1U, std::nullopt, 1U, "Acquisition", 20U, 12U}));
-        for (int width : {288, 480}) {
+        for (int width : {420, 480}) {
             panel.resize(width, 640);
+            QTRY_COMPARE(panel.width(), width);
             for (int index = 0; index < tabs->count(); ++index) {
                 tabs->setCurrentIndex(index);
-                QTest::qWait(50);
+                QCoreApplication::processEvents();
                 for (auto* scroll : panel.findChildren<QScrollArea*>())
                     if (scroll->isVisible()) QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
                 if (!captureDir.isEmpty())
@@ -734,14 +808,10 @@ private slots:
         GraphicsSettingsPanel panel({}, {}, {}, {});
 
         QCOMPARE(panel.objectName(), QStringLiteral("GraphicsSettingsPanel"));
-        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPanelHeader")) != nullptr);
-        QVERIFY(panel.findChild<QLabel*>(QStringLiteral("GraphicsSettingsPanelTitle")) != nullptr);
-        auto* closeButton = panel.findChild<QToolButton*>(QStringLiteral("GraphicsSettingsPanelCloseButton"));
-        QVERIFY(closeButton != nullptr);
-        QCOMPARE(closeButton->iconSize(), QSize(12, 12));
-        const bool hostArtwork = QFile::exists(QStringLiteral(":/DesignSystem/icon/close-window-48.png"));
-        QCOMPARE(closeButton->icon().isNull(), !hostArtwork);
-        QCOMPARE(closeButton->text(), hostArtwork ? QString() : QStringLiteral("×"));
+        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPanelHeader")) == nullptr);
+        QVERIFY(panel.findChild<QLayout*>(QStringLiteral("GraphicsSettingsPanelHeaderLayout")) == nullptr);
+        QVERIFY(panel.findChild<QLabel*>(QStringLiteral("GraphicsSettingsPanelTitle")) == nullptr);
+        QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsPanelCloseButton")) == nullptr);
         QVERIFY(!panel.findChildren<QGroupBox*>().isEmpty());
         QVERIFY(panel.findChildren<QDialogButtonBox*>().isEmpty());
         QVERIFY(panel.findChild<QWidget*>(QStringLiteral("GraphicsSettingsFitOnUpdate")) == nullptr);
@@ -755,6 +825,7 @@ private slots:
 
         auto* tabs = panel.findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
         QVERIFY(tabs != nullptr);
+        QCOMPARE(tabs->accessibleName(), QStringLiteral("Settings categories"));
         QCOMPARE(tabs->count(), 5);
         const QStringList categories = {"General", "Color", "Surface", "Point Cloud", "Diagnostics"};
         const QStringList pages = {"General", "Color", "Surface", "PointCloud", "Diagnostics"};
@@ -820,7 +891,8 @@ private slots:
         QVERIFY(lengthUnit->findText(QStringLiteral("Millimeter (mm)")) >= 0);
         QVERIFY(lengthUnit->findText(QStringLiteral("Micrometer (µm)")) >= 0);
         QVERIFY(lengthUnit->findText(QStringLiteral("Nanometer (nm)")) >= 0);
-        QCOMPARE(panel.minimumWidth(), 288);
+        QVERIFY(panel.minimumWidth() >= 380);
+        QCOMPARE(panel.sizeHint(), QSize(480, 660));
 
         const auto formLayoutNames = {
             QStringLiteral("GraphicsSettingsMeasurementUnitFormLayout"),
@@ -857,9 +929,6 @@ private slots:
             QCOMPARE(spinBox->decimals(), 3);
         }
 
-        QSignalSpy closeSpy(&panel, &GraphicsSettingsPanel::closeRequested);
-        panel.findChild<QToolButton*>(QStringLiteral("GraphicsSettingsPanelCloseButton"))->click();
-        QCOMPARE(closeSpy.count(), 1);
     }
 
     void generalPageIsTheEntryTab()
@@ -1032,6 +1101,359 @@ private slots:
         QCOMPARE(latest.rainbowRangeMode, GraphicsDisplayOptions::RainbowRangeMode::Manual);
         QCOMPARE(latest.rainbowManualRanges.at(RainbowRangeKey::Intensity).minimum, -5.0);
         QCOMPARE(latest.rainbowManualRanges.at(RainbowRangeKey::Intensity).maximum, 25.0);
+    }
+
+    void settingsDialogOpensModelessAndViewerContinues()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = false;
+        viewer.setDisplayOptions(options);
+        viewer.resize(800, 600);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+
+        triggerSettings(viewer);
+        QDialog* dialog = viewer.settingsDialog();
+        QVERIFY(dialog != nullptr);
+        QTRY_VERIFY(dialog->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QVERIFY(!dialog->isModal());
+        QCOMPARE(dialog->windowModality(), Qt::NonModal);
+        QCOMPARE(dialog->parentWidget(), nullptr);
+        QCOMPARE(dialog->objectName(), QStringLiteral("GraphicsSettingsDialog"));
+        auto* panel = panelInDialog(dialog);
+        QVERIFY(panel != nullptr);
+        auto* table = dialog->findChild<QTableWidget*>("GraphicsSettingsPresentationStatsTable");
+        QVERIFY(table != nullptr);
+        QVERIFY(table->item(0, 1) != nullptr && table->item(2, 1) != nullptr);
+
+        QVERIFY(viewer.setFrame(makeSingleImageFrame("image", 17)).admitted());
+        QTRY_COMPARE(table->item(0, 1)->text(), QStringLiteral("1"));
+        QTRY_COMPARE(table->item(2, 1)->text(), QStringLiteral("1"));
+
+        viewer.setDisplayMode(GraphicsDisplayMode::Image2D);
+        QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Image2D);
+        QAction* action = settingsActionOf(viewer);
+        QVERIFY(action != nullptr && action->isEnabled());
+        QVERIFY(dialog->isVisible());
+    }
+
+    void singleDialogPerViewerReraisesAndNamesViewer()
+    {
+        GraphicsViewer left(GraphicsFrameContext::local());
+        left.setWindowTitle(QStringLiteral("Camera Left"));
+        left.resize(640, 480);
+        left.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&left));
+        triggerSettings(left);
+        QDialog* first = left.settingsDialog();
+        QVERIFY(first != nullptr);
+        QTRY_VERIFY(first->isVisible());
+        QVERIFY(first->windowTitle().contains(QStringLiteral("Camera Left")));
+        int dialogCount = 0;
+        for (QWidget* top : QApplication::topLevelWidgets())
+        {
+            if (top->objectName() == QStringLiteral("GraphicsSettingsDialog"))
+            {
+                ++dialogCount;
+            }
+        }
+        QCOMPARE(dialogCount, 1);
+        auto* panel = panelInDialog(first);
+        QVERIFY(panel != nullptr);
+        auto* tabs = panel->findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
+        QVERIFY(tabs != nullptr);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(tabs->currentIndex(), 1);
+
+        left.raise();
+        left.activateWindow();
+        if (QGuiApplication::platformName() != QLatin1String("offscreen"))
+        {
+            QVERIFY(QTest::qWaitForWindowActive(&left));
+        }
+
+        triggerSettings(left);
+        QCOMPARE(left.settingsDialog(), first);
+        QCOMPARE(tabs->currentIndex(), 1);
+        if (QGuiApplication::platformName() != QLatin1String("offscreen"))
+        {
+            QVERIFY(QTest::qWaitForWindowActive(first));
+        }
+        dialogCount = 0;
+        for (QWidget* top : QApplication::topLevelWidgets())
+        {
+            if (top->objectName() == QStringLiteral("GraphicsSettingsDialog"))
+            {
+                ++dialogCount;
+            }
+        }
+        QCOMPARE(dialogCount, 1);
+
+        first->close();
+        QTRY_VERIFY(!first->isVisible());
+        triggerSettings(left);
+        QCOMPARE(left.settingsDialog(), first);
+        QTRY_VERIFY(first->isVisible());
+        QCOMPARE(tabs->currentIndex(), 0);
+
+        GraphicsViewer right(GraphicsFrameContext::local());
+        right.setWindowTitle(QStringLiteral("Camera Right"));
+        right.resize(640, 480);
+        right.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&right));
+        triggerSettings(right);
+        QDialog* second = right.settingsDialog();
+        QVERIFY(second != nullptr && second != first);
+        QTRY_VERIFY(second->isVisible());
+        QVERIFY(second->windowTitle().contains(QStringLiteral("Camera Right")));
+        QVERIFY(first->windowTitle().contains(QStringLiteral("Camera Left")));
+
+        left.setWindowTitle(QStringLiteral("Camera A"));
+        QTRY_VERIFY(first->windowTitle().contains(QStringLiteral("Camera A")));
+        QVERIFY(second->windowTitle().contains(QStringLiteral("Camera Right")));
+    }
+
+    void detachedViewerHasOwnSettingsDialogWithItsTitle()
+    {
+        GraphicsViewer origin(GraphicsFrameContext::local());
+        origin.setWindowTitle(QStringLiteral("Origin Camera"));
+        GraphicsDisplayOptions options;
+        options.limitToMonitorRefresh = false;
+        origin.setDisplayOptions(options);
+        origin.resize(800, 600);
+        origin.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&origin));
+        QVERIFY(origin.setFrame(makeRangeImageFrame()).admitted());
+        const auto visibleDetachButtons = [&origin]() {
+            QList<QToolButton*> buttons;
+            for (QToolButton* button : origin.findChildren<QToolButton*>(QStringLiteral("GraphicsSourceTabDetachButton")))
+            {
+                if (button->isVisible())
+                {
+                    buttons.push_back(button);
+                }
+            }
+            return buttons;
+        };
+
+        std::unique_ptr<GraphicsViewer> detachedView;
+        QString placementTitle;
+        int placements = 0;
+        origin.setDetachedViewPlacement(
+            [&detachedView, &placementTitle, &placements](GraphicsViewer* view, const QString& title) {
+                ++placements;
+                placementTitle = title;
+                detachedView.reset(view);
+                return true;
+            });
+        QTRY_COMPARE(visibleDetachButtons().size(), 2);
+        QToolButton* detachButton = visibleDetachButtons().front();
+        QVERIFY(detachButton != nullptr);
+        QTest::mouseClick(detachButton, Qt::LeftButton, Qt::NoModifier, detachButton->rect().center());
+        QTRY_VERIFY(detachedView != nullptr);
+        QCOMPARE(placements, 1);
+        QVERIFY(!placementTitle.isEmpty());
+        detachedView->resize(640, 480);
+        detachedView->show();
+        QVERIFY(QTest::qWaitForWindowExposed(detachedView.get()));
+
+        origin.openSettingsDialog();
+        detachedView->openSettingsDialog();
+        QDialog* originDialog = origin.settingsDialog();
+        QDialog* detachedDialog = detachedView->settingsDialog();
+        QVERIFY(originDialog != nullptr && detachedDialog != nullptr);
+        QVERIFY(originDialog != detachedDialog);
+        QTRY_VERIFY(originDialog->isVisible());
+        QTRY_VERIFY(detachedDialog->isVisible());
+        QVERIFY(originDialog->windowTitle().contains(QStringLiteral("Origin Camera")));
+        QVERIFY2(detachedDialog->windowTitle().contains(placementTitle), qPrintable(detachedDialog->windowTitle()));
+
+        QPointer<QDialog> detachedGuard(detachedDialog);
+        QPointer<QDialog> originGuard(originDialog);
+        detachedView.reset();
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCoreApplication::processEvents();
+        QVERIFY(detachedGuard.isNull());
+        QVERIFY(originGuard != nullptr && originGuard->isVisible());
+    }
+
+    void dialogDoesNotFollowViewerOrResizeViewerArea()
+    {
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.resize(800, 600);
+        viewer.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+        QVERIFY(viewer.findChild<QSplitter*>(QStringLiteral("GraphicsEngineContentSplitter")) == nullptr);
+        auto* backendHost = viewer.findChild<QWidget*>(QStringLiteral("GraphicsEngineBackendHost"));
+        QVERIFY(backendHost != nullptr);
+        const QSize viewerSize = viewer.size();
+        const QSize backendSize = backendHost->size();
+
+        viewer.openSettingsDialog();
+        QDialog* dialog = viewer.settingsDialog();
+        QVERIFY(dialog != nullptr);
+        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QCoreApplication::processEvents();
+        QCOMPARE(viewer.size(), viewerSize);
+        QCOMPARE(backendHost->size(), backendSize);
+
+        const QPoint dialogPos = dialog->pos();
+        const QPoint targetViewerPos = viewer.pos() + QPoint(120, 80);
+        viewer.move(targetViewerPos);
+        QTRY_COMPARE(viewer.pos(), targetViewerPos);
+        QCoreApplication::processEvents();
+        QCOMPARE(dialog->pos(), dialogPos);
+
+        dialog->close();
+        QTRY_VERIFY(!dialog->isVisible());
+        QCoreApplication::processEvents();
+        QCOMPARE(viewer.size(), viewerSize);
+        QCOMPARE(backendHost->size(), backendSize);
+    }
+
+    void dialogClosesAndDiesWithViewer()
+    {
+        auto viewer = std::make_unique<GraphicsViewer>(GraphicsFrameContext::local());
+        viewer->resize(640, 480);
+        viewer->show();
+        QVERIFY(QTest::qWaitForWindowExposed(viewer.get()));
+        viewer->openSettingsDialog();
+        QDialog* dialog = viewer->settingsDialog();
+        QVERIFY(dialog != nullptr);
+        QPointer<QDialog> guard(dialog);
+        QTRY_VERIFY(guard != nullptr && guard->isVisible());
+        viewer.reset();
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(guard.isNull());
+    }
+
+    void escapeAndCloseButtonCloseAndKeyboardFocusOrderIsSensible()
+    {
+        {
+            bool factoryCalled = false;
+            QString factoryTitle;
+            auto previous = GraphicsEngineSettingsDialog::setShellFactory(
+                [&factoryCalled, &factoryTitle](QWidget* parent, const QString& title) {
+                    factoryCalled = true;
+                    factoryTitle = title;
+                    auto* dialog = new QDialog(parent);
+                    auto* layout = new QVBoxLayout(dialog);
+                    layout->setObjectName(QStringLiteral("CustomShellLayout"));
+                    return GraphicsEngineSettingsDialog::Shell{dialog, nullptr, layout};
+                });
+            auto restore = qScopeGuard([previous]() mutable {
+                GraphicsEngineSettingsDialog::setShellFactory(previous);
+            });
+            GraphicsViewer viewer(GraphicsFrameContext::local());
+            viewer.setWindowTitle(QStringLiteral("Factory Camera"));
+            viewer.resize(800, 600);
+            viewer.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+            viewer.openSettingsDialog();
+            QDialog* dialog = viewer.settingsDialog();
+            QVERIFY(dialog != nullptr);
+            QVERIFY(factoryCalled);
+            QVERIFY(factoryTitle.contains(QStringLiteral("Factory Camera")));
+            QVERIFY(QTest::qWaitForWindowExposed(dialog));
+            QCOMPARE(dialog->objectName(), QStringLiteral("GraphicsSettingsDialog"));
+            QVERIFY(dialog->layout() != nullptr);
+            QCOMPARE(dialog->layout()->objectName(), QStringLiteral("CustomShellLayout"));
+            auto* panel = panelInDialog(dialog);
+            QVERIFY(panel != nullptr);
+            QCOMPARE(panel->parentWidget(), dialog);
+
+            auto* tabs = panel->findChild<QTabWidget*>(QStringLiteral("GraphicsSettingsPanelTabs"));
+            QVERIFY(tabs != nullptr);
+            QCOMPARE(tabs->accessibleName(), QStringLiteral("Settings categories"));
+            for (QScrollArea* scroll : panel->findChildren<QScrollArea*>())
+            {
+                QCOMPARE(scroll->focusPolicy(), Qt::NoFocus);
+            }
+            auto* apply = panel->findChild<QPushButton*>("GraphicsSettingsApplyFrameResources");
+            auto* reset = panel->findChild<QPushButton*>("GraphicsSettingsResetPresentationStats");
+            QVERIFY(apply != nullptr && reset != nullptr);
+            QVERIFY(!apply->autoDefault() && !apply->isDefault());
+            QVERIFY(!reset->autoDefault() && !reset->isDefault());
+            auto* requested = panel->findChild<QLineEdit*>("GraphicsSettingsRequestedFrameCapacity");
+            QVERIFY(requested != nullptr);
+            bool buddyFound = false;
+            for (QLabel* label : panel->findChildren<QLabel*>())
+            {
+                if (label->buddy() == requested)
+                {
+                    buddyFound = true;
+                    QCOMPARE(label->text(), QStringLiteral("Frame capacity"));
+                }
+            }
+            QVERIFY(buddyFound);
+
+            viewer.setFrameResourceBinding(true, 7U, 3U);
+            QSignalSpy frameSpy(&viewer, &GraphicsViewer::frameResourceRequestApplied);
+            QSignalSpy resetSpy(panel, &GraphicsSettingsPanel::presentationStatsResetRequested);
+            requested->setFocus();
+            QTRY_VERIFY(requested->hasFocus());
+            requested->setText(QStringLiteral("24"));
+            QTest::keyClick(requested, Qt::Key_Return);
+            QTest::keyClick(requested, Qt::Key_Enter);
+            QCoreApplication::processEvents();
+            QVERIFY(dialog->isVisible());
+            QCOMPARE(frameSpy.count(), 0);
+            QCOMPARE(resetSpy.count(), 0);
+
+            auto* spin = panel->findChild<QSpinBox*>("GraphicsSettingsMaxPendingMiB");
+            QVERIFY(spin != nullptr);
+            spin->setFocus();
+            QTRY_VERIFY(spin->hasFocus());
+            QTest::keyClick(spin, Qt::Key_Return);
+            QTest::keyClick(spin, Qt::Key_Enter);
+            QCoreApplication::processEvents();
+            QVERIFY(dialog->isVisible());
+            QCOMPARE(frameSpy.count(), 0);
+            QCOMPARE(resetSpy.count(), 0);
+
+            requested->setFocus();
+            QTRY_VERIFY(requested->hasFocus());
+            QTest::keyClick(requested, Qt::Key_Tab);
+            QCoreApplication::processEvents();
+            QWidget* focused = dialog->focusWidget();
+            QVERIFY(focused != nullptr && focused != requested);
+            QVERIFY(panel->isAncestorOf(focused) || focused == panel);
+            for (QScrollArea* scroll : panel->findChildren<QScrollArea*>())
+            {
+                QVERIFY(focused != scroll);
+            }
+
+            QTest::keyClick(dialog, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->isVisible());
+        }
+
+        {
+            GraphicsViewer viewer(GraphicsFrameContext::local());
+            viewer.resize(640, 480);
+            viewer.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+            viewer.openSettingsDialog();
+            QDialog* dialog = viewer.settingsDialog();
+            QVERIFY(dialog != nullptr);
+            QVERIFY(QTest::qWaitForWindowExposed(dialog));
+            QCOMPARE(dialog->objectName(), QStringLiteral("GraphicsSettingsDialog"));
+            QVERIFY(dialog->layout() != nullptr);
+            QCOMPARE(dialog->layout()->objectName(), QStringLiteral("GraphicsSettingsDialogLayout"));
+            QCOMPARE(dialog->layout()->property("layoutRole").toString(), QStringLiteral("flush"));
+            QCOMPARE(dialog->layout()->contentsMargins(), QMargins(0, 0, 0, 0));
+            QCOMPARE(dialog->layout()->spacing(), 0);
+            QTest::keyClick(dialog, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog->isVisible());
+            viewer.openSettingsDialog();
+            QCOMPARE(viewer.settingsDialog(), dialog);
+            QTRY_VERIFY(dialog->isVisible());
+            dialog->close();
+            QTRY_VERIFY(!dialog->isVisible());
+        }
     }
 
 };
