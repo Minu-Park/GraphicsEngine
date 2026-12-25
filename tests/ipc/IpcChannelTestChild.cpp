@@ -1,3 +1,4 @@
+#include "../TestHangLimit.h"
 #include "ipc/NativeIpcChannel.h"
 #include "ipc/IpcTestSupport.h"
 #include "ipc/NativeMessageFramer.h"
@@ -101,7 +102,7 @@ int runReadOnlyStoreFault(Ipc::native::IpcChannel& channel)
     if (!channel.send(IpcTestSupport::bytes(QByteArrayLiteral("ready")), &error))
         return report(3, QStringLiteral("ready send failed: %1").arg(QString::fromStdString(error)));
     Ipc::native::IpcChannel::Message message;
-    if (channel.receive(&message, 30000, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message)
+    if (channel.receive(&message, graphics_test::hangLimitMs, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message)
         return report(3, QStringLiteral("receive failed: %1").arg(QString::fromStdString(error)));
     if (!message.descriptor || message.descriptor->sizeBytes() < quint64(message.payload.size()))
         return report(4, QStringLiteral("missing or undersized descriptor"));
@@ -147,7 +148,7 @@ int runReadOnlyRemapRefused(Ipc::native::IpcChannel& channel)
     if (!channel.send(IpcTestSupport::bytes(QByteArrayLiteral("ready")), &error))
         return report(3, QStringLiteral("ready send failed: %1").arg(QString::fromStdString(error)));
     Ipc::native::IpcChannel::Message message;
-    if (channel.receive(&message, 30000, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message)
+    if (channel.receive(&message, graphics_test::hangLimitMs, &error) != Ipc::native::IpcChannel::ReceiveStatus::Message)
         return report(3, QStringLiteral("receive failed: %1").arg(QString::fromStdString(error)));
     if (!message.descriptor || message.descriptor->sizeBytes() < quint64(message.payload.size()))
         return report(4, QStringLiteral("missing or undersized descriptor"));
@@ -222,7 +223,7 @@ int runVerify(Ipc::native::IpcChannel& channel)
         return report(3, QStringLiteral("ready send failed: %1").arg(QString::fromStdString(error)));
     for (;;) {
         Ipc::native::IpcChannel::Message message;
-        const auto status = channel.receive(&message, 30000, &error);
+        const auto status = channel.receive(&message, graphics_test::hangLimitMs, &error);
         if (status != Ipc::native::IpcChannel::ReceiveStatus::Message)
             return report(3, QStringLiteral("receive failed: %1").arg(QString::fromStdString(error)));
         if (IpcTestSupport::qtBytes(message.payload) == QByteArrayLiteral("quit")) {

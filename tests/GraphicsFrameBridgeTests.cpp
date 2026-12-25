@@ -1,3 +1,4 @@
+#include "TestHangLimit.h"
 #include "framebridge/GraphicsFrameBridge.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -61,7 +62,7 @@ void check(bool ok, const std::string& error)
 template<class Predicate>
 bool await(Predicate isReady)
 {
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
     do {
         if (isReady()) return true;
         std::this_thread::sleep_for(2ms);
@@ -80,7 +81,7 @@ public:
 #ifdef _WIN32
         if (process) {
             TerminateProcess(process, 7);
-            WaitForSingleObject(process, 5000);
+            WaitForSingleObject(process, graphics_test::hangLimitMs);
             CloseHandle(process);
         }
 #else
@@ -124,7 +125,7 @@ public:
     bool waitForSuccess()
     {
 #ifdef _WIN32
-        if (WaitForSingleObject(process, 5000) != WAIT_OBJECT_0) return false;
+        if (WaitForSingleObject(process, graphics_test::hangLimitMs) != WAIT_OBJECT_0) return false;
         DWORD code = 0;
         const bool ok = GetExitCodeProcess(process, &code) && code == 0;
         CloseHandle(process);
@@ -211,7 +212,7 @@ int runChild(const char* token, std::uint8_t pixel)
     std::string error;
     auto peer = bridge::Peer::connect(token, bridge::Role::ReadWrite, std::move(callbacks), &error);
     check(bool(peer), "FrameBridge peer connect failed: " + error);
-    check(peer->waitForCredit(kClass, std::chrono::steady_clock::now() + 5s),
+    check(peer->waitForCredit(kClass, std::chrono::steady_clock::now() + graphics_test::hangLimit),
           "FrameBridge peer did not receive one writer credit");
     auto sent = makeFrame(*peer, pixel);
     check(peer->publish(sent), "FrameBridge publication was not enqueued");
@@ -230,7 +231,7 @@ int runChild(const char* token, std::uint8_t pixel)
         offered = {};
     }
     sent = {};
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
     // Bounded explicit demand keeps this separate from any automatic wake promise.
     while (!peer->waitForCredit(kClass, std::min(deadline, std::chrono::steady_clock::now() + 250ms))) {
         check(std::chrono::steady_clock::now() < deadline && peer->requestCredit(kClass),
@@ -373,7 +374,7 @@ int runTransactionChild(const char* token)
     auto peer = bridge::Peer::connect(token, bridge::Role::ReadWrite, std::move(callbacks), &error);
     check(bool(peer), "transaction child connect failed: " + error);
     const auto reserve = [&](std::uint8_t pixel) {
-        check(peer->waitForCredit(kTransactionClass, std::chrono::steady_clock::now() + 5s),
+        check(peer->waitForCredit(kTransactionClass, std::chrono::steady_clock::now() + graphics_test::hangLimit),
               "transaction child could not reserve credit");
         return makeFrame(*peer, pixel);
     };

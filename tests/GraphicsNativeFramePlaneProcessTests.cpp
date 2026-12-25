@@ -1,3 +1,4 @@
+#include "TestHangLimit.h"
 #include "FramePlaneTestSupport.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsSharedAllocation.h"
@@ -43,7 +44,7 @@ void require(bool value, const std::string& message)
 }
 
 template <typename Predicate>
-bool await(Predicate predicate, std::chrono::milliseconds timeout = 5s)
+bool await(Predicate predicate, std::chrono::milliseconds timeout = graphics_test::hangLimit)
 {
     const auto end = std::chrono::steady_clock::now() + timeout;
     do {
@@ -143,7 +144,7 @@ public:
 #ifdef _WIN32
         if (!_process) return true;
         const bool terminated = TerminateProcess(_process, 7) != FALSE;
-        const bool exited = WaitForSingleObject(_process, 5000) == WAIT_OBJECT_0;
+        const bool exited = WaitForSingleObject(_process, graphics_test::hangLimitMs) == WAIT_OBJECT_0;
         CloseHandle(_process);
         _process = nullptr;
         return terminated && exited;
@@ -162,7 +163,7 @@ public:
     bool waitForSuccess() noexcept
     {
 #ifdef _WIN32
-        if (WaitForSingleObject(_process, 5000) != WAIT_OBJECT_0) return false;
+        if (WaitForSingleObject(_process, graphics_test::hangLimitMs) != WAIT_OBJECT_0) return false;
         DWORD code = 0;
         const bool succeeded = GetExitCodeProcess(_process, &code) && code == 0;
         CloseHandle(_process);
@@ -246,7 +247,7 @@ void host(const std::filesystem::path& executable)
     require(bool(accepted), "host accept failed: " + accepted.errorMessage);
     {
         std::unique_lock<std::mutex> lock(mutex);
-        require(published.wait_for(lock, 5s, [&] { return retained.isValid(); }),
+        require(published.wait_for(lock, graphics_test::hangLimit, [&] { return retained.isValid(); }),
                 "host did not receive the real peer publication");
     }
     require(child.stop(), "the test peer did not die as requested");
@@ -278,7 +279,7 @@ int frameBridgePeer(const std::string& token, std::uint8_t pixel)
     std::string error;
     auto producer = GraphicsFrameBridge::Peer::connect(token, GraphicsFrameBridge::Role::Producer, {}, &error);
     require(bool(producer), "FrameBridge producer connection failed: " + error);
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
     while (!producer->waitForCredit(kBridgeClass, std::min(deadline, std::chrono::steady_clock::now() + 250ms))) {
         // A retired backing from a dead epoch is freed, not made idle. The
         // existing broker need not wake the successor on that transition,
@@ -578,7 +579,7 @@ int readWritePeer(const std::string& token, bool reconnect)
     written = {};
     // tryBeginFrame is nonblocking and does not request a refill. Use the
     // existing cold wait once after both sides of the first frame are released.
-    require(peer->waitForCredit(kBridgeClass, std::chrono::steady_clock::now() + 4s),
+    require(peer->waitForCredit(kBridgeClass, std::chrono::steady_clock::now() + graphics_test::hangLimit),
             "ReadWrite peer did not recover its credit after both leases ended");
     auto next = makeFrame(reconnect ? kReconnectSecondPixel : kSecondPixel);
     require(next.isValid() && peer->publish(next), "recovered writer credit could not publish again");

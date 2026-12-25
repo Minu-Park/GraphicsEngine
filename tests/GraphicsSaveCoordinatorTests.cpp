@@ -1,3 +1,4 @@
+#include "TestHangLimit.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsFixedFrameDetach.h"
 #include "backend/GraphicsEngine.h"
@@ -163,7 +164,7 @@ bool reportHasStage(const GraphicsSaveProfiler::Report& report, const char* name
                        });
 }
 
-bool waitForFinished(QSignalSpy& finished, const int timeoutMs = 30000)
+bool waitForFinished(QSignalSpy& finished, const int timeoutMs = graphics_test::hangLimitMs)
 {
     return finished.count() > 0 || finished.wait(timeoutMs);
 }

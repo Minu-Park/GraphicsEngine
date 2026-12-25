@@ -1,3 +1,4 @@
+#include "TestHangLimit.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -440,7 +441,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&backend));
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
-        if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, 5000))
+        if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, graphics_test::hangLimitMs))
             QSKIP("The screen cannot host a 1440x900 viewport.");
         backend.widget()->setZoomFactor(1.0);
         constexpr int side = 1024;
@@ -467,7 +468,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&backend));
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
-        if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, 5000))
+        if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, graphics_test::hangLimitMs))
             QSKIP("The screen cannot host a 1440x900 viewport.");
         backend.widget()->setZoomFactor(1.0);
         const bool bayer = format == GraphicsImagePixelFormat::BayerRG8;
@@ -1303,7 +1304,7 @@ private slots:
             backend.whenPresented([presented] { *presented = true; });
             QElapsedTimer deadline;
             deadline.start();
-            while (!*presented && deadline.elapsed() < 5000) {
+            while (!*presented && deadline.elapsed() < graphics_test::hangLimitMs) {
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
                 QTest::qWait(1);
             }
@@ -2086,7 +2087,7 @@ private slots:
         bool presented = false;
         backend.whenPresented([&] { presented = true; });
         QVERIFY(!presented);
-        QTRY_VERIFY_WITH_TIMEOUT(presented, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(presented, graphics_test::hangLimitMs);
         QVERIFY(backend.nativeTileDisplayed());
         const auto fit = backend.widget()->image();
         QVERIFY(fit.width() < 2048);
@@ -2094,7 +2095,7 @@ private slots:
         backend.widget()->setZoomFactor(4);
         presented = false;
         backend.whenPresented([&] { presented = true; });
-        QTRY_VERIFY_WITH_TIMEOUT(presented, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(presented, graphics_test::hangLimitMs);
         const auto rect = backend.displayedNativeTileRect();
         QVERIFY(rect.contains(backend.widget()->visibleLogicalRect()));
         QVERIFY(backend.widget()->image().width() <= rect.width());
@@ -2461,7 +2462,7 @@ private slots:
         QSemaphore entered, release;
         scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         backend.setColorView({ColorLayerModel::RGB, 0x01U});
         QVERIFY(backend.conversionBusy());
         backend.setColorView({ColorLayerModel::RGB, 0x07U});
@@ -2850,7 +2851,7 @@ private slots:
         backend.setImage(makeBayerImage(800, 600));
 
         QVERIFY(backend.nativeTileDisplayed());
-        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), graphics_test::hangLimitMs);
         for (const QList<QVariant>& emission : stateSpy)
         {
             QVERIFY(emission.at(0).toBool());
@@ -2867,7 +2868,7 @@ private slots:
             backend.setImage(makeBayerImage(2000, 1500));
         }
 
-        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), graphics_test::hangLimitMs);
         QVERIFY(!backend.widget()->image().isNull());
     }
 
@@ -2887,7 +2888,7 @@ private slots:
         latest.monoShift = 12;
         backend.setColorView(latest);
 
-        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), graphics_test::hangLimitMs);
         QCOMPARE(backend.colorView().monoShift, quint8{12});
     }
 
@@ -3759,7 +3760,7 @@ private slots:
             releaseA.release(); releaseB.release();
             a->m_tileScheduler.m_pool.waitForDone(); b->m_tileScheduler.m_pool.waitForDone();
         });
-        QVERIFY(enteredA.tryAcquire(1, 5000)); QVERIFY(enteredB.tryAcquire(1, 5000));
+        QVERIFY(enteredA.tryAcquire(1, graphics_test::hangLimitMs)); QVERIFY(enteredB.tryAcquire(1, graphics_test::hangLimitMs));
         replace("a", 2); replace("b", 2);
         replace("a", 3); replace("b", 3);
         auto completed = std::make_shared<bool>(false);
@@ -3774,7 +3775,7 @@ private slots:
         QSemaphore enteredAgain, releaseAgain;
         a->m_tileScheduler.m_pool.start([&] { enteredAgain.release(); releaseAgain.acquire(); });
         const auto unblockAgain = qScopeGuard([&] { releaseAgain.release(); a->m_tileScheduler.m_pool.waitForDone(); });
-        QVERIFY(enteredAgain.tryAcquire(1, 5000));
+        QVERIFY(enteredAgain.tryAcquire(1, graphics_test::hangLimitMs));
         replace("a", 4); replace("a", 5);
         releaseB.release();
         QTRY_VERIFY(*completed);
@@ -3867,7 +3868,7 @@ private slots:
             QSemaphore entered, release;
             scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
             const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
-            QVERIFY(entered.tryAcquire(1, 5000));
+            QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
             // Exercise the same request path as pan/zoom, both before and
             // after new source admission. Repeated force requests keep one
             // old-source viewport job pending unless source selection wins.
@@ -3956,7 +3957,7 @@ private slots:
         QSemaphore entered, release;
         scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVector<std::uint64_t> accepted;
         const auto accept = scheduler.m_accept;
         scheduler.m_accept = [&](const QImage& image, const QRect& rect, NativeTileScheduler::PixelValues labels) {
@@ -4036,7 +4037,7 @@ private slots:
         QSemaphore entered, release;
         scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         NativeTileScheduler::Request request;
         request.source = makeBayerImage(8, 8);
         request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
@@ -5069,7 +5070,7 @@ private slots:
             releaseD.release();
             backendD->m_tileScheduler.m_pool.waitForDone();
         });
-        QVERIFY(enteredD.tryAcquire(1, 5000));
+        QVERIFY(enteredD.tryAcquire(1, graphics_test::hangLimitMs));
         // Manual zoom forces the tile-conversion path the parked pool blocks.
         backendD->widget()->setFitMode(false);
 
@@ -5140,7 +5141,7 @@ private slots:
             releaseD.release();
             backendD->m_tileScheduler.m_pool.waitForDone();
         });
-        QVERIFY(enteredD.tryAcquire(1, 5000));
+        QVERIFY(enteredD.tryAcquire(1, graphics_test::hangLimitMs));
         backendD->widget()->setFitMode(false);
 
         host.setImage(makeImage(11));
@@ -5447,7 +5448,7 @@ private slots:
             }
         };
         const auto unblock = qScopeGuard([&] { releasePool(); });
-        QVERIFY(enteredA.tryAcquire(1, 5000));
+        QVERIFY(enteredA.tryAcquire(1, graphics_test::hangLimitMs));
         backendA->widget()->setFitMode(false);
 
         // Start a conversion on backendA, then queue a second frame so entry "a"
@@ -5517,7 +5518,7 @@ private slots:
                 }
             };
             const auto guardB = qScopeGuard([&] { finishB(); });
-            QVERIFY(enteredB.tryAcquire(1, 5000));
+            QVERIFY(enteredB.tryAcquire(1, graphics_test::hangLimitMs));
             gridB->widget()->setFitMode(false);
 
             // Park "b" as busy, keep entry "b" dirty with a second frame, then

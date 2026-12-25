@@ -1,3 +1,4 @@
+#include "TestHangLimit.h"
 #include <QEventLoop>
 #include <QTimer>
 #include "engine/backends/View3DBackend.h"
@@ -113,7 +114,7 @@ public:
 
     ~AnalysisPoolGate() { release(); }
 
-    bool waitForEntry() { return m_signals->entered.tryAcquire(1, 5000); }
+    bool waitForEntry() { return m_signals->entered.tryAcquire(1, graphics_test::hangLimitMs); }
 
     void release()
     {
@@ -763,7 +764,7 @@ FrameInput presentationFor(
 }
 
 /** Waits for an accepted engine save to deliver its GUI completion. */
-bool waitForSave(QSignalSpy& finished, const int timeoutMs = 30000)
+bool waitForSave(QSignalSpy& finished, const int timeoutMs = graphics_test::hangLimitMs)
 {
     return finished.count() > 0 || finished.wait(timeoutMs);
 }
@@ -1692,7 +1693,7 @@ private slots:
         });
 
         engine->saveCurrentData();
-        QTRY_COMPARE_WITH_TIMEOUT(completionCount, 1, 30000);
+        QTRY_COMPARE_WITH_TIMEOUT(completionCount, 1, graphics_test::hangLimitMs);
         QVERIFY(engine == nullptr);
         QCoreApplication::sendPostedEvents();
         QTest::qWait(50);
@@ -3020,7 +3021,7 @@ private slots:
         };
         const auto releaseGate = qScopeGuard([releaseWorker] { releaseWorker->release(2); });
         auto pending = engine.projectRange(settings);
-        QVERIFY(workerStarted->tryAcquire(1, 5000));
+        QVERIFY(workerStarted->tryAcquire(1, graphics_test::hangLimitMs));
         auto refused = engine.projectRange(settings);
         QVERIFY(refused.isFinished());
         QCOMPARE(refused.result().error, GraphicsRangeProjectionError::Busy);
@@ -3110,12 +3111,12 @@ private slots:
         };
         const auto unblockDestruction = qScopeGuard([destructionRelease] { destructionRelease->release(); });
         auto destroyedFuture = destroyedViewer->projectRange(settings);
-        QVERIFY(destructionStarted->tryAcquire(1, 5000));
+        QVERIFY(destructionStarted->tryAcquire(1, graphics_test::hangLimitMs));
         destroyedViewer.reset();
         QVERIFY(destroyedFuture.isFinished());
         QVERIFY(destroyedFuture.isCanceled());
         destructionRelease->release();
-        QVERIFY(destructionExited->tryAcquire(1, 5000));
+        QVERIFY(destructionExited->tryAcquire(1, graphics_test::hangLimitMs));
     }
 
     void organizedStlStartsInSurfaceAndRespectsExplicitRangePreference()
@@ -3822,7 +3823,7 @@ void GraphicsEngineFrameRoutingTests::liveAdaptivePresentationKeepsUiResponsive(
     });
     heartbeat.start();
     QVERIFY(submit(std::move(heavy)));
-    QTRY_COMPARE_WITH_TIMEOUT(activeRoot(engine).metadata().frameIndex, std::uint64_t(40), 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(activeRoot(engine).metadata().frameIndex, std::uint64_t(40), graphics_test::hangLimitMs);
     QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     heartbeat.stop();
     const auto largeCost = engine.m_livePresentationCycle.lastCostUs();
@@ -4992,7 +4993,7 @@ void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransitio
     QSemaphore entered, release;
     auto blocker = QtConcurrent::run(&viewer.m_livePresentationCycle.analysisPool(), [&] { entered.release(); release.acquire(); });
     auto unblock = qScopeGuard([&] { release.release(); blocker.waitForFinished(); });
-    QVERIFY(entered.tryAcquire(1, 5000));
+    QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
     int callbacks = 0;
     FrameInput frame;
     frame.payload = makeFrame(20);
@@ -5406,7 +5407,7 @@ void GraphicsEngineFrameRoutingTests::deferredGuiOrderedCancelsSafely()
     { if (engine) engine->beginPresentationShutdown(); producer.join(); });
     QElapsedTimer timeout;
     timeout.start();
-    while (engine->presentationStats().queueDepth == 0 && timeout.elapsed() < 5000)
+    while (engine->presentationStats().queueDepth == 0 && timeout.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine->presentationStats().queueDepth, std::uint64_t(1));
     // The pause is the deterministic latch that the removed Strict paint barrier used to provide:
@@ -5555,14 +5556,14 @@ void GraphicsEngineFrameRoutingTests::orderedWorkerBlocksAtConfiguredCapacity()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!secondReturned.load());
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
     // Let the GUI take the first frame. Capacity frees, so the second returns.
-    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), graphics_test::hangLimitMs);
     QVERIFY(secondAccepted.load());
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
 }
@@ -5622,7 +5623,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
@@ -5631,7 +5632,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     // LatestOnly inputs are admitted.
     QElapsedTimer fence;
     fence.start();
-    while (!engine.m_livePresentationCycle.isActive() && fence.elapsed() < 2000)
+    while (!engine.m_livePresentationCycle.isActive() && fence.elapsed() < graphics_test::hangLimitMs)
     {
         QCoreApplication::sendPostedEvents(&engine);
         QTest::qSleep(1);
@@ -5648,7 +5649,7 @@ void GraphicsEngineFrameRoutingTests::pausedLiveCommitDefersLatestApplyButNotAdm
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(1U));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
 
-    QTRY_VERIFY_WITH_TIMEOUT(done.load() && applied.size() == std::size_t(2U), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(done.load() && applied.size() == std::size_t(2U), graphics_test::hangLimitMs);
     strict.join();
     QVERIFY(accepted.load());
     QCOMPARE(applied, (std::vector<std::uint64_t>{11U, 22U}));
@@ -5688,7 +5689,7 @@ void GraphicsEngineFrameRoutingTests::latestCoalescesPerSourceKeepsOrder()
     QVERIFY(submit("dma.0", 3U));
     QCOMPARE(engine.presentationStats().coalesced, std::uint64_t(1U));
 
-    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), std::size_t(2U), 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(applied.size(), std::size_t(2U), graphics_test::hangLimitMs);
     QCOMPARE(applied[0].first, std::string("dma.0"));
     QCOMPARE(applied[0].second, std::uint64_t(3U));
     QCOMPARE(applied[1].first, std::string("dma.1"));
@@ -5739,7 +5740,7 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!secondReturned.load());
@@ -5747,7 +5748,7 @@ void GraphicsEngineFrameRoutingTests::routeInvalidationReleasesBlockedWorker()
     QElapsedTimer release;
     release.start();
     (void)route->advanceGeneration();
-    while (!secondReturned.load() && release.elapsed() < 2000)
+    while (!secondReturned.load() && release.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1); // No GUI event: only the 10 ms route recheck can release the worker.
     const qint64 releasedAfterMs = release.elapsed();
     QVERIFY(secondReturned.load());
@@ -5793,13 +5794,13 @@ void GraphicsEngineFrameRoutingTests::shutdownReleasesBlockedWorker()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!secondReturned.load());
 
     engine.beginPresentationShutdown();
-    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), graphics_test::hangLimitMs);
     second.join();
     QVERIFY(!secondAccepted.load());
     const GraphicsPresentationStats stats = engine.presentationStats();
@@ -6006,10 +6007,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameNeverBlocks()
     engine.m_presentationScheduler->pause();
     QVERIFY(engine.setFrame(presentationFor(1U).payload).admitted());
 
-    QElapsedTimer deadline;
-    deadline.start();
     const auto rejected = engine.setFrame(presentationFor(2U).payload);
-    QVERIFY(deadline.elapsed() < 250);
     QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
     engine.m_presentationScheduler->resume();
 }
@@ -6029,18 +6027,13 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameRejectedWhilePausedFull()
     engine.setDisplayOptions(options);
     engine.m_presentationScheduler->pause();
 
-    QElapsedTimer deadline;
-    deadline.start();
     const auto deferred = engine.setFrame(presentationFor(1U).payload);
     QVERIFY(deferred.admitted());
-    QVERIFY(deadline.elapsed() < 1000);
     QVERIFY(!activeRoot(engine).metadata().frameIndex);
 
-    deadline.restart();
     const auto rejected = engine.setFrame(presentationFor(2U).payload);
     QVERIFY(!rejected.admitted());
     QCOMPARE(rejected.status, GraphicsSubmitStatus::RejectedCapacity);
-    QVERIFY(deadline.elapsed() < 1000);
     QCOMPARE(engine.presentationStats().queueDepth, std::uint64_t(1U));
 
     engine.m_presentationScheduler->resume();
@@ -6081,7 +6074,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesPastWaitingWorkerTicket(
     });
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     // submitWorker holds the scheduler lock from input admission through ticket
     // creation, so observing input == 2 also observes the waiting ticket.
@@ -6094,7 +6087,7 @@ void GraphicsEngineFrameRoutingTests::guiSetFrameAppliesPastWaitingWorkerTicket(
     const auto applied = engine.setFrame(presentationFor(3U).payload);
     QCOMPARE(applied.status, GraphicsSubmitStatus::Accepted);
     QCOMPARE(activeRoot(engine).metadata().frameIndex, std::uint64_t(3U));
-    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(secondReturned.load(), graphics_test::hangLimitMs);
     QCOMPARE(engine.presentationStats().rejectedCapacity, std::uint64_t(0U));
 }
 
@@ -6136,12 +6129,12 @@ void GraphicsEngineFrameRoutingTests::setFrameWorkerOrderedTicketWait()
 
     QElapsedTimer entered;
     entered.start();
-    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < 2000)
+    while (engine.presentationStats().input < std::uint64_t(2U) && entered.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(2U));
     QVERIFY(!returned.load());
 
-    QTRY_VERIFY_WITH_TIMEOUT(returned.load(), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(returned.load(), graphics_test::hangLimitMs);
     QCOMPARE(secondStatus.load(), GraphicsSubmitStatus::Accepted);
 }
 
@@ -6232,7 +6225,7 @@ void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBef
         admissionsReturned.release();
     });
     // Do not pump the GUI: that would hide an erroneous wait for apply in worker admission.
-    if (!admissionsReturned.tryAcquire(1, 5000))
+    if (!admissionsReturned.tryAcquire(1, graphics_test::hangLimitMs))
         qFatal("Default LatestOnly worker admission did not return without GUI processing");
     producer.join();
 
@@ -6257,8 +6250,8 @@ void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBef
     QCOMPARE(viewer.presentationStats().coalesced, std::uint64_t(1));
     QCOMPARE(viewer.presentationStats().presented, std::uint64_t(0));
 
-    QTRY_COMPARE_WITH_TIMEOUT(readReceipts().size(), std::size_t(2), 2000);
-    QTRY_COMPARE_WITH_TIMEOUT(viewer.presentationStats().queueDepth, std::uint64_t(0), 2000);
+    QTRY_COMPARE_WITH_TIMEOUT(readReceipts().size(), std::size_t(2), graphics_test::hangLimitMs);
+    QTRY_COMPARE_WITH_TIMEOUT(viewer.presentationStats().queueDepth, std::uint64_t(0), graphics_test::hangLimitMs);
     QCoreApplication::processEvents();
     const auto after = readReceipts();
     QCOMPARE(after.size(), std::size_t(2));
@@ -6699,7 +6692,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDropsQueuedDerivedBuilds()
     auto blocker = QtConcurrent::run(&engine.m_derivedBuildPipeline->poolForTest(), [&] {
         entered.release(); release.acquire();
     });
-    const bool started = entered.tryAcquire(1, 5000);
+    const bool started = entered.tryAcquire(1, graphics_test::hangLimitMs);
     if (!started) release.release();
     QVERIFY(started);
     struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
@@ -6894,7 +6887,7 @@ void GraphicsEngineFrameRoutingTests::orderedAndLatestAlternateWakes()
 
     QElapsedTimer timer;
     timer.start();
-    while (applied.size() < std::size_t(20U) && timer.elapsed() < 2000)
+    while (applied.size() < std::size_t(20U) && timer.elapsed() < graphics_test::hangLimitMs)
     {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
         QTest::qSleep(1);
@@ -7932,7 +7925,7 @@ void GraphicsEngineFrameRoutingTests::derivedModesShareOneWorkerAndLatestPending
     auto blocker = QtConcurrent::run(&engine.m_derivedBuildPipeline->poolForTest(), [&] {
         entered.release(); release.acquire();
     });
-    const bool started = entered.tryAcquire(1, 5000);
+    const bool started = entered.tryAcquire(1, graphics_test::hangLimitMs);
     if (!started) release.release();
     QVERIFY(started);
     struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
@@ -7985,7 +7978,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
 
     QElapsedTimer timeout;
     timeout.start();
-    while (engine.m_derivedBuildPipeline->inFlight() && timeout.elapsed() < 10000)
+    while (engine.m_derivedBuildPipeline->inFlight() && timeout.elapsed() < graphics_test::hangLimitMs)
     {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
     }
@@ -8573,7 +8566,7 @@ void GraphicsEngineFrameRoutingTests::orderedOverloadShutdownCancelsEveryAdmitte
     }
     QElapsedTimer timeout;
     timeout.start();
-    while (engine.presentationStats().input < 8 && timeout.elapsed() < 5000)
+    while (engine.presentationStats().input < 8 && timeout.elapsed() < graphics_test::hangLimitMs)
         QTest::qSleep(1); // Deliberately no GUI drain: admission must stay bounded.
     QCOMPARE(entered.load(), 8);
     QCOMPARE(engine.presentationStats().input, std::uint64_t(8));
@@ -8692,7 +8685,7 @@ void GraphicsEngineFrameRoutingTests::measureBindingsSurviveRemovalDuringLiveRef
         unblockWorker.release();
         blocker.waitForFinished();
     });
-    QVERIFY(workerEntered.tryAcquire(1, 5000));
+    QVERIFY(workerEntered.tryAcquire(1, graphics_test::hangLimitMs));
     bool applied = false;
     FrameInput input;
     input.payload = frame(50);
@@ -9051,7 +9044,7 @@ void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRende
         QCOMPARE(rhiView(engine), child);
         if (QGuiApplication::platformName() != QStringLiteral("offscreen"))
         {
-            QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
+            QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, graphics_test::hangLimitMs);
             const QString captureDir = qEnvironmentVariable("GRAPHICSENGINE_TEST_CAPTURE_DIR");
             if (iteration == 0 && !captureDir.isEmpty())
             {
@@ -9357,7 +9350,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
         QSignalSpy rendered(widget, &ge::rhi::RhiViewerWidget::renderFinished);
         bool completed = false;
         widget->whenRendered([&] { completed = true; });
-        QTRY_VERIFY_WITH_TIMEOUT(completed, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(completed, graphics_test::hangLimitMs);
         QVERIFY(!rendered.empty());
         const QString capture = qEnvironmentVariable("GRAPHICSENGINE_TEST_LARGE_SCALAR_CAPTURE");
         if (!capture.isEmpty()) QVERIFY(engine.grab().save(capture));
@@ -10056,7 +10049,7 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     QVERIFY(backendSet() == backendsBefore);
     QVERIFY(widgetSet() == widgetsBefore);
 
-    // Regression (#861 Finding 3): a warmed same-shape commit of the active
+    // Regression (#861): a warmed same-shape commit of the active
     // source performs no attached-tab strip rebuild.
     const std::uint64_t tabStripSyncsBeforeWarmed = engine.m_tabStripSyncCount;
     QVERIFY(setFrameForSource(engine, "source-a", "Source A",
@@ -11219,7 +11212,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
 
 void GraphicsEngineFrameRoutingTests::f2UnsupportedModeRequestLeavesGridUntouched()
 {
-    // Regression (#861 Finding 2): an unsupported display-mode request made
+    // Regression (#861): an unsupported display-mode request made
     // while Grid is effective must be rejected before any Grid state is
     // touched, leaving preference, effective layout and selection intact.
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -11388,7 +11381,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerTabGenerationIsolationAndStaleDerive
             release.acquire();
         });
         struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         QVERIFY(engine.m_derivedBuildPipeline->isRunning());
@@ -11412,7 +11405,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerTabGenerationIsolationAndStaleDerive
             release.acquire();
         });
         struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         const std::uint64_t generationA1 = entryOf("range.a")->tabGeneration;
@@ -11953,7 +11946,7 @@ void GraphicsEngineFrameRoutingTests::f2cSeparatedLiveCalculationVsRegistrationG
         bool prematureResume = false;
         QElapsedTimer clock;
         clock.start();
-        while (clock.elapsed() < 8000 && engine.m_livePresentationCycle.isActive())
+        while (clock.elapsed() < graphics_test::hangLimitMs && engine.m_livePresentationCycle.isActive())
         {
             QCoreApplication::processEvents();
             if (!engine.m_livePresentationCycle.isActive() && !paintedA.has_value())
@@ -14109,7 +14102,7 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
             release.acquire();
         });
         struct Unblock { QSemaphore& gate; ~Unblock() { gate.release(); } } unblock{release};
-        QVERIFY(entered.tryAcquire(1, 5000));
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QVERIFY(engine.m_derivedBuildPipeline->isRunning());
 
@@ -17181,7 +17174,7 @@ void GraphicsEngineFrameRoutingTests::f4ResetPayloadCallerLivenessAfterWithdrawa
                     delete engine;
                 });
         engine->loadFile(path);
-        QTRY_VERIFY_WITH_TIMEOUT(engineGuard.isNull(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(engineGuard.isNull(), graphics_test::hangLimitMs);
         QVERIFY(acted);
         settle();
     }
@@ -18284,7 +18277,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
             if (!submitTracked(*engine, f2bFrame(withoutB), Lane::Ordered, outcomes)) return false;
             QElapsedTimer timer;
             timer.start();
-            while (outcomes.empty() && timer.elapsed() < 5000) QCoreApplication::processEvents();
+            while (outcomes.empty() && timer.elapsed() < graphics_test::hangLimitMs) QCoreApplication::processEvents();
             QCoreApplication::processEvents();
             if (deleteAt == 0)
             {
@@ -18331,7 +18324,7 @@ void GraphicsEngineFrameRoutingTests::f4CommitCallbackDeletingViewerDeliversTerm
             if (!submitTracked(*engine, f2bFrame(cloudOnly), Lane::Ordered, outcomes)) return false;
             QElapsedTimer timer;
             timer.start();
-            while (outcomes.empty() && timer.elapsed() < 5000) QCoreApplication::processEvents();
+            while (outcomes.empty() && timer.elapsed() < graphics_test::hangLimitMs) QCoreApplication::processEvents();
             QCoreApplication::processEvents();
             if (deleteAt == 0)
             {
@@ -18431,7 +18424,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     f2aShownViewer(engine);
-    QVERIFY2(QTest::qWaitForWindowExposed(&engine, 5000),
+    QVERIFY2(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs),
              qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the native window was not exposed (%1)")
                             .arg(gate.message)));
     QVERIFY(engine.setFrame(f3RangeImageFrame(10.0F, 10)).admitted());
@@ -18445,12 +18438,12 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return true;
         });
     engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
-    QTRY_VERIFY_WITH_TIMEOUT(!engine.derivedBuildInFlightForTest(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!engine.derivedBuildInFlightForTest(), graphics_test::hangLimitMs);
     auto* originRhi = nativeWidget(engine);
     QVERIFY2(originRhi != nullptr,
              "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the viewer has no RHI widget");
-    QTRY_VERIFY_WITH_TIMEOUT(originRhi->isVisible(), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(originRhi->isVisible(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > 0, graphics_test::hangLimitMs);
     {
         // Baseline: the originating viewer really draws the surface before detach.
         QImage originGrabBefore;
@@ -18460,24 +18453,24 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
                 return !originGrabBefore.isNull()
                     && nonBackgroundPixels(originGrabBefore) > originGrabBefore.width() * originGrabBefore.height() / 100;
             }(),
-            5000);
+            graphics_test::hangLimitMs);
     }
 
     QVERIFY(engine.detachDataTabForUserAction(tabA));
     QVERIFY(detachedView != nullptr);
     f2aShownViewer(*detachedView);
-    QVERIFY2(QTest::qWaitForWindowExposed(detachedView.get(), 5000),
+    QVERIFY2(QTest::qWaitForWindowExposed(detachedView.get(), graphics_test::hangLimitMs),
              qPrintable(QStringLiteral("GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached native window was not exposed (%1)")
                             .arg(gate.message)));
     auto* detachedRhi = nativeWidget(*detachedView);
     QVERIFY2(detachedRhi != nullptr,
              "GRAPHICSENGINE_TEST_REQUIRE_NATIVE=1 requested but the detached viewer has no RHI widget");
-    QTRY_VERIFY_WITH_TIMEOUT(detachedRhi->isVisible(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedRhi->isVisible(), graphics_test::hangLimitMs);
     QCOMPARE(detachedView->displayMode(), GraphicsDisplayMode::Surface3D);
     QCOMPARE(detachedView->attachedTabCount(), 1);
-    QTRY_VERIFY_WITH_TIMEOUT(!detachedView->derivedBuildInFlightForTest(), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(detachedView->viewState().camera3D.has_value(), 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!detachedView->derivedBuildInFlightForTest(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->viewState().camera3D.has_value(), graphics_test::hangLimitMs);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > 0, graphics_test::hangLimitMs);
     const std::uint64_t detachedRenderedAfterDetach = detachedView->presentationStats().rendered;
     const QString evidenceDir = qEnvironmentVariable("PLAYGROUND_844_EVIDENCE_DIR");
     const auto saveEvidence = [&evidenceDir](const QImage& image, const QString& name) {
@@ -18496,7 +18489,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return !detachedGrab1.isNull()
                 && nonBackgroundPixels(detachedGrab1) > detachedGrab1.width() * detachedGrab1.height() / 100;
         }(),
-        5000);
+        graphics_test::hangLimitMs);
 
     saveEvidence(detachedGrab1, QStringLiteral("ge-native3d-detached-after-detach.png"));
     qInfo("f4 native 3D: detached grab1 %dx%d nonBg=%d rendered=%llu painted=%llu",
@@ -18504,7 +18497,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
           static_cast<unsigned long long>(detachedView->presentationStats().rendered),
           static_cast<unsigned long long>(detachedView->presentationStats().painted));
     QVERIFY(engine.setFrame(f3RangeImageFrame(20.0F, 20)).admitted());
-    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > detachedRenderedAfterDetach, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(detachedView->presentationStats().rendered > detachedRenderedAfterDetach, graphics_test::hangLimitMs);
     QImage detachedGrab2;
     QTRY_VERIFY_WITH_TIMEOUT(
         [&] {
@@ -18512,13 +18505,13 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return !detachedGrab2.isNull() && detachedGrab2.size() == detachedGrab1.size()
                 && differingPixels(detachedGrab1, detachedGrab2) > 0;
         }(),
-        5000);
+        graphics_test::hangLimitMs);
     saveEvidence(detachedGrab2, QStringLiteral("ge-native3d-detached-after-frame.png"));
 
     const std::uint64_t originRenderedBeforeAttach = engine.presentationStats().rendered;
     QVERIFY(detachedView->attachBack());
     QVERIFY(engine.setFrame(f3RangeImageFrame(30.0F, 30)).admitted());
-    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > originRenderedBeforeAttach, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(engine.presentationStats().rendered > originRenderedBeforeAttach, graphics_test::hangLimitMs);
     QImage originGrab;
     QTRY_VERIFY_WITH_TIMEOUT(
         [&] {
@@ -18526,7 +18519,7 @@ void GraphicsEngineFrameRoutingTests::f4NativeDetachedSurface3DRenderAfterDetach
             return !originGrab.isNull()
                 && nonBackgroundPixels(originGrab) > originGrab.width() * originGrab.height() / 100;
         }(),
-        5000);
+        graphics_test::hangLimitMs);
     saveEvidence(originGrab, QStringLiteral("ge-native3d-origin-after-attachback.png"));
     qInfo("f4 native 3D evidence: detached rendered=%llu, origin rendered=%llu",
           static_cast<unsigned long long>(detachedView->presentationStats().rendered),

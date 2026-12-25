@@ -10,6 +10,7 @@
  * backing's generation word). It adds nothing to the production targets: it uses only public contracts.
  */
 
+#include "TestHangLimit.h"
 #include "FramePlaneTestSupport.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "frameplane/GraphicsFramePlaneProtocol.h"
@@ -75,9 +76,9 @@ public:
     bool acceptReader(const std::int64_t childProcessId, const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, std::string* error)
     {
         using namespace GraphicsFramePlane;
-        if (!m_channel->waitForPeer(childProcessId, 10000, error)) return false;
+        if (!m_channel->waitForPeer(childProcessId, graphics_test::hangLimitMs, error)) return false;
         Ipc::native::IpcChannel::Message message;
-        if (m_channel->receive(&message, 10000, error) != Ipc::native::IpcChannel::ReceiveStatus::Message) {
+        if (m_channel->receive(&message, graphics_test::hangLimitMs, error) != Ipc::native::IpcChannel::ReceiveStatus::Message) {
             if (error) *error = "No Hello arrived from the child.";
             return false;
         }

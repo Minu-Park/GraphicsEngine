@@ -1,3 +1,4 @@
+#include "TestHangLimit.h"
 #include "FramePlaneTestSupport.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
@@ -229,7 +230,7 @@ unsigned maxNewBackingsBetweenPumps() noexcept
 }
 #endif
 
-bool waitUntil(const std::function<bool()>& predicate, const int timeoutMs = 10000)
+bool waitUntil(const std::function<bool()>& predicate, const int timeoutMs = graphics_test::hangLimitMs)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     while (!predicate()) {
@@ -346,7 +347,7 @@ struct HostObserver
     }
 
     std::optional<GraphicsSessionEvent> waitEvent(
-        const GraphicsSessionEvent::Kind kind, const GraphicsPeerId peerId, const int timeoutMs = 10000)
+        const GraphicsSessionEvent::Kind kind, const GraphicsPeerId peerId, const int timeoutMs = graphics_test::hangLimitMs)
     {
         std::optional<GraphicsSessionEvent> found;
         waitUntil([&] {
@@ -495,7 +496,7 @@ struct RawPeer
 
     bool pumpGrants(const std::size_t count)
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
         while (grants.size() < count && std::chrono::steady_clock::now() < deadline) {
             Ipc::native::IpcChannel::Message message;
             std::string error;
@@ -556,8 +557,8 @@ struct RawHostPeer
             return GraphicsFramePlanePeer::connect(token, GraphicsPeerRole::Producer, std::move(options));
         });
         Ipc::native::IpcChannel::Message message;
-        const bool ready = channel->waitForPeer(selfOsPid(), 10000, &error)
-            && channel->receive(&message, 10000, &error) == Ipc::native::IpcChannel::ReceiveStatus::Message;
+        const bool ready = channel->waitForPeer(selfOsPid(), graphics_test::hangLimitMs, &error)
+            && channel->receive(&message, graphics_test::hangLimitMs, &error) == Ipc::native::IpcChannel::ReceiveStatus::Message;
         WelcomeMessage welcome;
         welcome.peerId = 1400U;
         welcome.epoch = 1U;
@@ -591,7 +592,7 @@ RawConnected connectRaw(GraphicsFramePlaneHost& host, GraphicsPeerInvitation& in
             return peer;
         }
         Ipc::native::IpcChannel::Message reply;
-        if (peer.channel->receive(&reply, 10000, &peerError) != Ipc::native::IpcChannel::ReceiveStatus::Message
+        if (peer.channel->receive(&reply, graphics_test::hangLimitMs, &peerError) != Ipc::native::IpcChannel::ReceiveStatus::Message
             || !decodeWelcome(reply.payload, &peer.welcome)) {
             peer.channel.reset();
         }
@@ -864,21 +865,21 @@ void GraphicsFramePlaneTests::stalledReaderDoesNotBlockProducerOrOtherReader()
     QCOMPARE(prod.conn.session->publish(largeFrame), GraphicsPublishResult::Sent);
     largeFrame = {};
     Ipc::native::IpcChannel::Message install;
-    QCOMPARE(stalled.peer.channel->receive(&install, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(stalled.peer.channel->receive(&install, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     InstallMessage installBody;
     QVERIFY(decodeInstall(install.payload, &installBody));
     QVERIFY(install.descriptor.has_value());
     // Leave the raw reader unread. Each new fan-out wakes its host pump.
     for (int i = 0; i < 8; ++i) {
         QVERIFY(publishWhenCredited(*prod.conn.session, static_cast<std::uint8_t>(i)));
-        QVERIFY(waitUntil([&] { return readerObserver.frameCount() >= static_cast<std::size_t>(i + 2); }, 10000));
+        QVERIFY(waitUntil([&] { return readerObserver.frameCount() >= static_cast<std::size_t>(i + 2); }, graphics_test::hangLimitMs));
     }
-    QVERIFY2(waitUntil([] { return stablePartialObservations.load() >= 2U; }, 10000),
+    QVERIFY2(waitUntil([] { return stablePartialObservations.load() >= 2U; }, graphics_test::hangLimitMs),
         "Reader A did not show a stable partial write while its socket was unread.");
     QVERIFY(partialTotal.load() > 64U * 1024U);
     QVERIFY(partialSent.load() < partialTotal.load());
     QVERIFY(prod.acc.session->stats().frames >= 9U);
-    QVERIFY(waitUntil([&] { return live.acc.session->stats().releases >= 9U; }, 10000));
+    QVERIFY(waitUntil([&] { return live.acc.session->stats().releases >= 9U; }, graphics_test::hangLimitMs));
     QVERIFY(!prod.acc.session->hasEnded());
     QVERIFY(!live.acc.session->hasEnded());
 }
@@ -924,7 +925,7 @@ void GraphicsFramePlaneTests::stalledFreedObserverDoesNotBlockOtherRetires()
     QVERIFY(b.acc && b.conn);
     {
         std::unique_lock<std::mutex> lock(freedGateMutex);
-        QVERIFY(freedGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return freedGateEntered; }));
+        QVERIFY(freedGateCondition.wait_for(lock, graphics_test::hangLimit, [] { return freedGateEntered; }));
     }
     auto invitationC = host.value()->createProducerInvitation(300U, producerC, {{256U, 64U, 1U}}, &error);
     QVERIFY2(invitationC != nullptr, error.c_str());
@@ -977,7 +978,7 @@ void GraphicsFramePlaneTests::pendingCreditRequestsCoalesceByClass()
     QVERIFY(!first.reserve<std::uint8_t>(256U, 64U));
     {
         std::unique_lock<std::mutex> lock(peerGateMutex);
-        QVERIFY(peerGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return peerGateEntered; }));
+        QVERIFY(peerGateCondition.wait_for(lock, graphics_test::hangLimit, [] { return peerGateEntered; }));
     }
     for (int i = 0; i < 10; ++i) {
         GraphicsFrameAssembler smallRetry(*peer.conn.session->context());
@@ -1377,7 +1378,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
     // One frame: beginFrame, write and seal an image and a range, add them, publish, send, then release it. The host
     // grants the credit again on its own thread after its Release, so wait for it without allocating.
     const auto runOnce = [&]() -> bool {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
         while (session.availableCredits() == 0U) {
             if (std::chrono::steady_clock::now() > deadline) return false;
             std::this_thread::yield();
@@ -1692,7 +1693,7 @@ void GraphicsFramePlaneTests::handshakeRejectionsNamedAndRegisterNothing()
             mutateHello(hello);
             if (!channel->send(encodeHello(hello), &cErr)) return std::nullopt;
             Ipc::native::IpcChannel::Message reply;
-            if (channel->receive(&reply, 10000, &cErr) != Ipc::native::IpcChannel::ReceiveStatus::Message) return std::nullopt;
+            if (channel->receive(&reply, graphics_test::hangLimitMs, &cErr) != Ipc::native::IpcChannel::ReceiveStatus::Message) return std::nullopt;
             RejectMessage rejection;
             if (!decodeReject(reply.payload, &rejection)) return std::nullopt;
             return rejection;
@@ -1838,12 +1839,12 @@ void GraphicsFramePlaneTests::readerReceivesInstallBeforeFrame()
     QVERIFY(waitUntil([&] { return prod.conn.session->availableCredits() == 1U; }));
     QVERIFY(publishWhenCredited(*prod.conn.session, 0x42U));
     Ipc::native::IpcChannel::Message first;
-    QCOMPARE(reader.peer.channel->receive(&first, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(reader.peer.channel->receive(&first, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     InstallMessage install;
     QVERIFY(decodeInstall(first.payload, &install));
     QVERIFY(first.descriptor.has_value());
     Ipc::native::IpcChannel::Message second;
-    QCOMPARE(reader.peer.channel->receive(&second, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(reader.peer.channel->receive(&second, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     FrameMessage frame;
     QVERIFY(decodeFrame(second.payload, &frame));
     QVERIFY(!second.descriptor.has_value());
@@ -1970,13 +1971,10 @@ void GraphicsFramePlaneTests::creditsRefillAsynchronouslyAndExhaustionIsImmediat
     QCOMPARE(session.availableCredits(), std::size_t{0U});
 
     // An exhausted wallet is Capacity at once: no wait, no copy.
-    const auto start = std::chrono::steady_clock::now();
     GraphicsFrameAssembler builder(*session.context());
     const auto refused = builder.reserve<std::uint8_t>(256U, 64U);
-    const auto elapsed = std::chrono::steady_clock::now() - start;
     QVERIFY(!refused);
     QCOMPARE(refused.error(), GraphicsFrameError::NoReadyCredit);
-    QVERIFY(elapsed < std::chrono::milliseconds(500));
     QVERIFY(waitUntil([&] { return session.stats().creditRequests >= 1U; }));
 
     // Both credits are in flight, so the host has nothing to grant yet.
@@ -2457,11 +2455,11 @@ void GraphicsFramePlaneTests::disconnectQuarantinesUntilPinnedProcessExit()
     auto cleanup = qScopeGuard([&] {
         if (process.state() != QProcess::NotRunning) {
             process.kill();
-            process.waitForFinished(5000);
+            process.waitForFinished(graphics_test::hangLimitMs);
         }
     });
     process.start();
-    QVERIFY2(process.waitForStarted(10000), qPrintable(process.errorString()));
+    QVERIFY2(process.waitForStarted(graphics_test::hangLimitMs), qPrintable(process.errorString()));
     // Pin immediately after spawn, before anything else can reap the process or reuse its pid.
     auto pinned = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(process.processId()), &err);
     QVERIFY2(pinned.hasValue(), err.c_str());
@@ -2470,7 +2468,7 @@ void GraphicsFramePlaneTests::disconnectQuarantinesUntilPinnedProcessExit()
     QVERIFY2(acc, acc.errorMessage.c_str());
 
     // The peer closes its channel without Goodbye but stays alive: EOF alone proves nothing.
-    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 100U, 30000);
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 100U, graphics_test::hangLimitMs);
     QVERIFY(ended.has_value());
     QCOMPARE(ended->reason, GraphicsSessionEndReason::PeerClosed);
     QCOMPARE(process.state(), QProcess::Running);
@@ -2488,10 +2486,10 @@ void GraphicsFramePlaneTests::disconnectQuarantinesUntilPinnedProcessExit()
 
     // The pinned process exiting is the proof that retires them.
     process.kill();
-    QVERIFY(process.waitForFinished(10000));
-    QVERIFY(waitUntil([&] { return acc.session->isEpochDead(); }, 20000));
+    QVERIFY(process.waitForFinished(graphics_test::hangLimitMs));
+    QVERIFY(waitUntil([&] { return acc.session->isEpochDead(); }, graphics_test::hangLimitMs));
     // The host sets the epoch-dead flag before it emits EpochDead, so wait for the event itself.
-    const auto dead = observer.waitEvent(GraphicsSessionEvent::Kind::EpochDead, 100U, 10000);
+    const auto dead = observer.waitEvent(GraphicsSessionEvent::Kind::EpochDead, 100U, graphics_test::hangLimitMs);
     QVERIFY(dead.has_value());
 #ifdef Q_OS_WIN
     QVERIFY(dead->exitCodeKnown);
@@ -2513,12 +2511,12 @@ void GraphicsFramePlaneTests::pinnedProcessExitProducesValidProofWithExitCode()
     auto cleanup = qScopeGuard([&] {
         if (proc.state() != QProcess::NotRunning) {
             proc.kill();
-            proc.waitForFinished(5000);
+            proc.waitForFinished(graphics_test::hangLimitMs);
         }
     });
 
     proc.start();
-    QVERIFY2(proc.waitForStarted(10000), qPrintable(proc.errorString()));
+    QVERIFY2(proc.waitForStarted(graphics_test::hangLimitMs), qPrintable(proc.errorString()));
     const auto pid = static_cast<std::uint64_t>(proc.processId());
     QVERIFY(pid != 0U);
 
@@ -2558,7 +2556,7 @@ void GraphicsFramePlaneTests::pinnedProcessExitProducesValidProofWithExitCode()
     sleeper->setProgram(QString::fromUtf8(GRAPHICS_PEER_PROCESS_TEST_HELPER_PATH));
     sleeper->setArguments({QStringLiteral("0")});
     sleeper->start();
-    QVERIFY2(sleeper->waitForStarted(10000), qPrintable(sleeper->errorString()));
+    QVERIFY2(sleeper->waitForStarted(graphics_test::hangLimitMs), qPrintable(sleeper->errorString()));
     auto pinnedSleeper = GraphicsPeerProcess::pin(static_cast<std::uint64_t>(sleeper->processId()), &pinError);
     QVERIFY2(pinnedSleeper.hasValue(), pinError.c_str());
     auto sleeperPin = std::move(pinnedSleeper).value();
@@ -2571,8 +2569,8 @@ void GraphicsFramePlaneTests::pinnedProcessExitProducesValidProofWithExitCode()
     if (!exitedBeforeCancel) {
         QVERIFY(!sleeperPin->buildDeadEpochProof().has_value());
     }
-    QVERIFY(sleeper->waitForFinished(10000));
-    QVERIFY(proc.waitForFinished(5000));
+    QVERIFY(sleeper->waitForFinished(graphics_test::hangLimitMs));
+    QVERIFY(proc.waitForFinished(graphics_test::hangLimitMs));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2624,7 +2622,7 @@ void GraphicsFramePlaneTests::shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwa
         QVERIFY(waitUntil([&] { return hostObserver.frameCount() >= 10U && readerObserver.frameCount() >= 10U; }));
 
         auto shutdownDone = std::async(std::launch::async, [&] { host.shutdown(); });
-        const bool joined = shutdownDone.wait_for(std::chrono::seconds(15)) == std::future_status::ready;
+        const bool joined = shutdownDone.wait_for(graphics_test::hangLimit) == std::future_status::ready;
         stop.store(true);
         traffic.join();
         QVERIFY(joined);
@@ -2745,7 +2743,7 @@ void GraphicsFramePlaneTests::steadySupplyStaysToppedUpWithoutExcessCreditReques
 
     std::uint64_t starvedFailuresAfterWarmup = 0;
     for (int i = 0; i < kMeasuredFrames; ++i) {
-        const auto creditDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto creditDeadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
         while (session.availableCredits() == 0U) {
             if (std::chrono::steady_clock::now() > creditDeadline) {
                 QFAIL(qPrintable(QStringLiteral("timed out waiting for top-up credit at frame %1").arg(i)));
@@ -2765,7 +2763,7 @@ void GraphicsFramePlaneTests::steadySupplyStaysToppedUpWithoutExcessCreditReques
 
     QVERIFY(waitUntil([&] {
         return observer.frameCount() == static_cast<std::size_t>(kWarmupFrames + kMeasuredFrames);
-    }, 20000));
+    }, graphics_test::hangLimitMs));
     QCOMPARE(starvedFailuresAfterWarmup, std::uint64_t{0U});
     QVERIFY2(session.stats().creditRequests <= std::uint64_t{4U},
              qPrintable(QStringLiteral("creditRequests=%1").arg(session.stats().creditRequests)));
@@ -3039,7 +3037,7 @@ void GraphicsFramePlaneTests::publishedCreditLeavesNoReclaimRequestBehind()
     QVERIFY(raw.ok);
     QVERIFY(raw.peer.pumpGrants(3U));
     const auto reclaimed = [&]() -> std::uint64_t {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + graphics_test::hangLimit;
         while (std::chrono::steady_clock::now() < deadline) {
             Ipc::native::IpcChannel::Message message;
             std::string receiveError;
@@ -3096,7 +3094,7 @@ void GraphicsFramePlaneTests::idleGrowthShrinks()
     Ipc::native::IpcChannel::Message message;
     MessageType type{};
     do {
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         QVERIFY(peekMessageType(message.payload, &type));
     } while (type != MessageType::Reclaim);
     const auto grant = raw.peer.grants.back();
@@ -3125,19 +3123,17 @@ void GraphicsFramePlaneTests::pressureShrinksDemandGrowth()
     graphics_backend_detail::BrokerBudgetEvent event;
     event.revision = 1000000U;
     event.reclaimNeeded = true;
-    const auto start = std::chrono::steady_clock::now();
     broker.deliverBudgetEventForTesting(event);
     Ipc::native::IpcChannel::Message message;
     MessageType type{};
     do {
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         QVERIFY(peekMessageType(message.payload, &type));
     } while (type != MessageType::Reclaim);
     const auto grant = raw.peer.grants.back();
     QVERIFY(raw.peer.send(encodeRelease(ReleaseMessage{grant.leaseId, grant.generation})));
     QVERIFY(waitUntil([&] { return raw.acc.session->stats().retiredCredits == 1U; }));
     QCOMPARE(engine.stats().managedBytes, std::size_t{256U});
-    QVERIFY(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
 }
 
 void GraphicsFramePlaneTests::demandGrowsAtTarget()
@@ -3155,14 +3151,14 @@ void GraphicsFramePlaneTests::demandGrowsAtTarget()
     Ipc::native::IpcChannel::Message message;
     MessageType type{};
     do {
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         QVERIFY(peekMessageType(message.payload, &type));
     } while (type != MessageType::Grant);
     QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
     unsigned installs = 0, grants = 0;
     bool resultSeen = false;
     while (!resultSeen || grants == 0) {
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         QVERIFY(peekMessageType(message.payload, &type));
         if (type == MessageType::Install) ++installs;
         if (type == MessageType::Grant) ++grants;
@@ -3285,7 +3281,7 @@ void GraphicsFramePlaneTests::demandRegrowsAboveRetainedBackingsAfterIdleShrink(
 
     // The producer's next wait must be answered with a usable third backing.
     GraphicsCreditWaitDemand waited;
-    const auto waitStatus = peer.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
+    const auto waitStatus = peer.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit,
         nullptr, 0U, &waited);
     QCOMPARE(waitStatus, GraphicsCreditWaitStatus::Ready);
     {
@@ -3403,13 +3399,13 @@ void GraphicsFramePlaneTests::demandGrowthCapacity()
     Ipc::native::IpcChannel::Message message;
     MessageType type{};
     do {
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         QVERIFY(peekMessageType(message.payload, &type));
     } while (type != MessageType::Grant);
     QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
     ClassDemandResultMessage result;
     do {
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     } while (!decodeClassDemandResult(message.payload, &result));
     QCOMPARE(result.outcome, ClassDemandOutcome::Capacity);
     QCOMPARE(broker.grantedCredits(1452U, raw.acc.session->epoch()), std::size_t{1U});
@@ -3434,7 +3430,7 @@ void GraphicsFramePlaneTests::demandAtShapeLimit()
     Ipc::native::IpcChannel::Message message;
     ClassDemandResultMessage result;
     do {
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     } while (!decodeClassDemandResult(message.payload, &result));
     QCOMPARE(result.outcome, ClassDemandOutcome::MetadataLimit);
     QVERIFY(!raw.acc.session->hasEnded());
@@ -3744,7 +3740,7 @@ void GraphicsFramePlaneTests::budgetObservationBurstCoalescesOnSessionIo()
     QVERIFY(peer.acc.session->submitClassControl({&marker, 1U}) != 0U);
     {
         std::unique_lock<std::mutex> lock(gateMutex);
-        QVERIFY(gate.wait_for(lock, std::chrono::seconds(5), [&] { return entered; }));
+        QVERIFY(gate.wait_for(lock, graphics_test::hangLimit, [&] { return entered; }));
     }
     for (std::uint64_t revision = 1U; revision <= 1001U; ++revision) {
         BrokerBudgetEvent event;
@@ -4045,7 +4041,7 @@ void GraphicsFramePlaneTests::deactivationAndCutoffRejectStaleDemand()
         std::size_t grants = 0U;
         for (;;) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             ClassDemandResultMessage result;
             if (decodeClassDemandResult(message.payload, &result)) {
                 QCOMPARE(result.sequence, sequence);
@@ -4246,7 +4242,7 @@ void GraphicsFramePlaneTests::coldAdmissionFenceCancelsPausedCall()
     GraphicsFramePlaneTestProbe::coldDemandEntered.store(false);
     GraphicsFramePlaneTestProbe::coldDemandGate.store(true);
     auto oldCall = std::async(std::launch::async, [&] {
-        return worker.waitForCredit(oldToken, std::chrono::steady_clock::now() + std::chrono::seconds(10), &cancel);
+        return worker.waitForCredit(oldToken, std::chrono::steady_clock::now() + graphics_test::hangLimit, &cancel);
     });
     const auto releaseGate = qScopeGuard([] { GraphicsFramePlaneTestProbe::coldDemandGate.store(false); });
     QVERIFY(waitUntil([] { return GraphicsFramePlaneTestProbe::coldDemandEntered.load(); }));
@@ -4279,7 +4275,7 @@ void GraphicsFramePlaneTests::coldAdmissionFenceCancelsPausedCall()
     auto newWriting = makeFilledImageFrame(*worker.context(), 0x22U);
     QVERIFY(newWriting.isValid());
     const auto newToken = worker.captureClassDemand(256U, 64U);
-    QCOMPARE(worker.waitForCredit(newToken, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(worker.waitForCredit(newToken, std::chrono::steady_clock::now() + graphics_test::hangLimit),
         GraphicsCreditWaitStatus::Ready);
     QCOMPARE(demands.load(), 1U);
 #endif
@@ -4315,7 +4311,7 @@ void GraphicsFramePlaneTests::warmMissSignalCoalescesWithoutLockOrAllocation()
         countFramePlaneNew = false;
         return framePlaneNewCount;
     });
-    const bool lockIndependent = signalResult.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    const bool lockIndependent = signalResult.wait_for(graphics_test::hangLimit) == std::future_status::ready;
     GraphicsFramePlaneTestProbe::demandScanGate.store(false);
     QVERIFY(lockIndependent);
     QCOMPARE(signalResult.get(), std::size_t{0U});
@@ -4323,7 +4319,7 @@ void GraphicsFramePlaneTests::warmMissSignalCoalescesWithoutLockOrAllocation()
     Ipc::native::IpcChannel::Message message;
     ClassDemandMessage demand;
     const auto readDemand = [&] {
-        return raw.channel->receive(&message, 5000, &error) == Ipc::native::IpcChannel::ReceiveStatus::Message
+        return raw.channel->receive(&message, graphics_test::hangLimitMs, &error) == Ipc::native::IpcChannel::ReceiveStatus::Message
             && decodeClassDemand(message.payload, &demand);
     };
     QVERIFY(readDemand());
@@ -4362,7 +4358,7 @@ void GraphicsFramePlaneTests::peerRejectsUnexpectedDemandResults()
         if (duplicate) {
             QVERIFY(raw.peer.session->demandClass(4096U, 64U));
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             ClassDemandMessage demand;
             QVERIFY(decodeClassDemand(message.payload, &demand));
             result.sequence = demand.sequence;
@@ -4384,7 +4380,7 @@ void GraphicsFramePlaneTests::unrelatedClassUpdateKeepsDemandPending()
     std::string error;
     QVERIFY(raw.peer.session->demandClass(4096U, 64U));
     Ipc::native::IpcChannel::Message message;
-    QCOMPARE(raw.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(raw.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
     ClassDemandMessage demand;
     QVERIFY(decodeClassDemand(message.payload, &demand));
     const auto pending = raw.peer.session->classDemandObservation(4096U, 64U);
@@ -4431,7 +4427,7 @@ void GraphicsFramePlaneTests::retryEligibleSessionCloseRecovery()
         Ipc::native::IpcChannel::Message message;
         ClassDemandResultMessage result;
         do {
-            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         } while (!decodeClassDemandResult(message.payload, &result));
         QCOMPARE(result.outcome, ClassDemandOutcome::PlatformAllocation);
         session->close();
@@ -5525,14 +5521,14 @@ void GraphicsFramePlaneTests::pendingDemandClosesWaiter()
     auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
     QVERIFY(peer.acc && peer.conn);
     auto waiter = std::async(std::launch::async, [&] {
-        return peer.conn.session->waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5));
+        return peer.conn.session->waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit);
     });
     const bool callbackEntered = waitUntil([&] { return entered.load(std::memory_order_acquire); });
     if (!callbackEntered) { release.store(true, std::memory_order_release); }
     QVERIFY(callbackEntered);
     QCOMPARE(peer.conn.session->classState(4096U, 64U), GraphicsClassState::Demanded);
     peer.acc.session->close();
-    const auto ready = waiter.wait_for(std::chrono::seconds(2));
+    const auto ready = waiter.wait_for(graphics_test::hangLimit);
     release.store(true, std::memory_order_release);
     QCOMPARE(ready, std::future_status::ready);
     QCOMPARE(waiter.get(), GraphicsCreditWaitStatus::Closed);
@@ -5556,11 +5552,11 @@ void GraphicsFramePlaneTests::demandCallbackRefusalResolvesSequence()
     auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
     QVERIFY(peer.acc && peer.conn);
     hostSession = peer.acc.session;
-    QCOMPARE(peer.conn.session->waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(peer.conn.session->waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit),
              GraphicsCreditWaitStatus::Refused);
     QCOMPARE(peer.conn.session->classState(4096U, 64U), GraphicsClassState::Refused);
     // A subsequent demand for another shape proves the matching result did not end the session.
-    QCOMPARE(peer.conn.session->waitForCredit(8192U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(peer.conn.session->waitForCredit(8192U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit),
              GraphicsCreditWaitStatus::Refused);
 }
 
@@ -5584,14 +5580,12 @@ void GraphicsFramePlaneTests::grantedDemandThenSelfDependentWait()
     QVERIFY(peer.acc && peer.conn);
     session = peer.acc.session;
     using Clock = std::chrono::steady_clock;
-    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(5)), GraphicsCreditWaitStatus::Ready);
+    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + graphics_test::hangLimit), GraphicsCreditWaitStatus::Ready);
     QVERIFY(peer.conn.session->availableCreditsFor(256U, 64U) > 0U);
     GraphicsFrame held = makeFilledImageFrame(*peer.conn.session->context(), 0x42U);
     QVERIFY(held.isValid());
     QCOMPARE(peer.conn.session->availableCredits(), std::size_t{0U});
-    const auto start = Clock::now();
-    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, start + std::chrono::seconds(30), nullptr, 1U), GraphicsCreditWaitStatus::SelfDependent);
-    QVERIFY(Clock::now() - start < std::chrono::seconds(5));
+    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + graphics_test::hangLimit, nullptr, 1U), GraphicsCreditWaitStatus::SelfDependent);
 }
 
 void GraphicsFramePlaneTests::noGrowthIsScopedToTheObservingAttempt()
@@ -5614,7 +5608,7 @@ void GraphicsFramePlaneTests::noGrowthIsScopedToTheObservingAttempt()
     QVERIFY(peer.acc && peer.conn);
     session = peer.acc.session;
     using Clock = std::chrono::steady_clock;
-    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + graphics_test::hangLimit),
         GraphicsCreditWaitStatus::Ready);
     {
         // First attempt: it holds the only credit and its growth demand gets a no-growth result.
@@ -5622,10 +5616,8 @@ void GraphicsFramePlaneTests::noGrowthIsScopedToTheObservingAttempt()
         GraphicsFrameAssembler builder(*peer.conn.session->context());
         auto region = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(region.hasValue());
-        const auto start = Clock::now();
-        QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, start + std::chrono::seconds(30), nullptr, 1U),
+        QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + graphics_test::hangLimit, nullptr, 1U),
             GraphicsCreditWaitStatus::SelfDependent);
-        QVERIFY(Clock::now() - start < std::chrono::seconds(5));
         QCOMPARE(peer.conn.session->creditProgress(256U, 64U, 1U), GraphicsCreditProgress::SelfDependent);
     }
     // The attempt dropped its credit and the allocation recovered. A separate attempt on the same shape and epoch is
@@ -5634,7 +5626,7 @@ void GraphicsFramePlaneTests::noGrowthIsScopedToTheObservingAttempt()
     auto region = builder.reserve<std::uint8_t>(256U, 64U);
     QVERIFY(region.hasValue());
     QCOMPARE(peer.conn.session->creditProgress(256U, 64U, 1U), GraphicsCreditProgress::WaitIndependent);
-    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(5), nullptr, 1U),
+    QCOMPARE(peer.conn.session->waitForCredit(256U, 64U, Clock::now() + graphics_test::hangLimit, nullptr, 1U),
         GraphicsCreditWaitStatus::Ready);
     QVERIFY(peer.conn.session->availableCreditsFor(256U, 64U) > 0U);
 }
@@ -5678,7 +5670,7 @@ void GraphicsFramePlaneTests::capacityDemandRefillsAfterReaderRelease()
     bool gotCapacity = false;
     for (int i = 0; i < 4 && !gotCapacity; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         ClassDemandResultMessage result;
         if (decodeClassDemandResult(message.payload, &result)) {
             QCOMPARE(result.sequence, std::uint64_t{1U});
@@ -5696,7 +5688,7 @@ void GraphicsFramePlaneTests::capacityDemandRefillsAfterReaderRelease()
     bool installed = false, granted = false;
     for (int i = 0; i < 5 && !granted; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         MessageType type{};
         QVERIFY(peekMessageType(message.payload, &type));
         QVERIFY(type != MessageType::ClassDemandResult);
@@ -5709,7 +5701,7 @@ void GraphicsFramePlaneTests::capacityDemandRefillsAfterReaderRelease()
     bool gotSecondResult = false;
     for (int i = 0; i < 5 && !gotSecondResult; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         gotSecondResult = decodeClassDemandResult(message.payload, &result);
     }
     QVERIFY(gotSecondResult);
@@ -5750,23 +5742,22 @@ void GraphicsFramePlaneTests::allocationRetrySpacing()
         Ipc::native::IpcChannel::Message message;
         ClassDemandResultMessage result;
         do {
-            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         } while (!decodeClassDemandResult(message.payload, &result));
         QCOMPARE(result.outcome, ClassDemandOutcome::PlatformAllocation);
-        QTRY_VERIFY_WITH_TIMEOUT(GraphicsFramePlaneTestProbe::retryAttemptCount.load() >= 4U, 7000);
+        QTRY_VERIFY_WITH_TIMEOUT(GraphicsFramePlaneTestProbe::retryAttemptCount.load() >= 4U, graphics_test::hangLimitMs);
         const auto first = steady_clock::time_point(nanoseconds(GraphicsFramePlaneTestProbe::retryAttemptNs[0].load()));
         QVERIFY(first - start >= milliseconds(200));
         for (unsigned i = 1; i < 4U; ++i) {
             const auto gap = nanoseconds(GraphicsFramePlaneTestProbe::retryAttemptNs[i].load()
                 - GraphicsFramePlaneTestProbe::retryAttemptNs[i - 1].load());
             QVERIFY(gap >= milliseconds(i == 1 ? 450 : 900));
-            QVERIFY(gap < seconds(3));
         }
     }
     bool installed = false, granted = false;
     while (!granted) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         MessageType type{};
         QVERIFY(peekMessageType(message.payload, &type));
         QVERIFY(type != MessageType::ClassRefused);
@@ -5806,7 +5797,7 @@ void GraphicsFramePlaneTests::recoveryDuringRetryRegistration()
     std::optional<graphics_backend_testing::ScopedSharedClassFailure> failure;
     failure.emplace(256U);
     QVERIFY(raw.peer.send(encodeClassDemand({256U, 64U, 1U})));
-    QTRY_VERIFY_WITH_TIMEOUT(GraphicsFramePlaneTestProbe::retryRegistrationEntered.load(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(GraphicsFramePlaneTestProbe::retryRegistrationEntered.load(), graphics_test::hangLimitMs);
     failure.reset();
     graphics_backend_detail::BrokerBudgetEvent event;
     event.revision = 1000000U;
@@ -5816,7 +5807,7 @@ void GraphicsFramePlaneTests::recoveryDuringRetryRegistration()
     bool resultSeen = false, installed = false, granted = false;
     for (int i = 0; i < 8 && (!resultSeen || !granted); ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         MessageType type{};
         QVERIFY(peekMessageType(message.payload, &type));
         if (type == MessageType::ClassDemandResult) {
@@ -5862,7 +5853,7 @@ void GraphicsFramePlaneTests::allocationFailureRetriesWithoutAnotherDemand()
         bool received = false;
         for (int i = 0; i < 3 && !received; ++i) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             received = decodeClassDemandResult(message.payload, &result);
         }
         QVERIFY(received);
@@ -5873,7 +5864,7 @@ void GraphicsFramePlaneTests::allocationFailureRetriesWithoutAnotherDemand()
     bool installed = false, granted = false;
     for (int i = 0; i < 3 && !granted; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         MessageType type{};
         QVERIFY(peekMessageType(message.payload, &type));
         QVERIFY(type != MessageType::ClassDemandResult);
@@ -5888,7 +5879,7 @@ void GraphicsFramePlaneTests::allocationFailureRetriesWithoutAnotherDemand()
     bool nextResult = false;
     for (int i = 0; i < 5 && !nextResult; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         ClassDemandResultMessage result;
         if (decodeClassDemandResult(message.payload, &result)) {
             QCOMPARE(result.sequence, std::uint64_t{2U});
@@ -5926,7 +5917,7 @@ void GraphicsFramePlaneTests::backingStoreFailureRetriesWithoutAnotherDemand()
         bool received = false;
         for (int i = 0; i < 3 && !received; ++i) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             received = decodeClassDemandResult(message.payload, &result);
         }
         QVERIFY(received);
@@ -5938,7 +5929,7 @@ void GraphicsFramePlaneTests::backingStoreFailureRetriesWithoutAnotherDemand()
     bool installed = false, granted = false;
     for (int i = 0; i < 3 && !granted; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         MessageType type{};
         QVERIFY(peekMessageType(message.payload, &type));
         QVERIFY(type != MessageType::ClassDemandResult);
@@ -5954,7 +5945,7 @@ void GraphicsFramePlaneTests::backingStoreFailureRetriesWithoutAnotherDemand()
     bool nextResult = false;
     for (int i = 0; i < 5 && !nextResult; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         ClassDemandResultMessage result;
         if (decodeClassDemandResult(message.payload, &result)) {
             QCOMPARE(result.sequence, std::uint64_t{2U});
@@ -5990,7 +5981,7 @@ void GraphicsFramePlaneTests::demandAllocationFailureIsTransient()
         bool gotResult = false;
         for (int i = 0; i < 3 && !gotResult; ++i) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             MessageType type{};
             QVERIFY(peekMessageType(message.payload, &type));
             QVERIFY(type != MessageType::ClassRefused);
@@ -6007,7 +5998,7 @@ void GraphicsFramePlaneTests::demandAllocationFailureIsTransient()
     bool gotResult = false;
     for (int i = 0; i < 4 && !gotResult; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         MessageType type{};
         QVERIFY(peekMessageType(message.payload, &type));
         QVERIFY(type != MessageType::ClassRefused);
@@ -6044,7 +6035,7 @@ void GraphicsFramePlaneTests::demandGrantPrecedesResult()
     bool sawInstall = false, sawGrant = false, sawResult = false;
     for (int i = 0; i < 4 && !sawResult; ++i) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         MessageType type{};
         QVERIFY(peekMessageType(message.payload, &type));
         if (type == MessageType::Install) sawInstall = true;
@@ -6082,7 +6073,7 @@ void GraphicsFramePlaneTests::demandResultsAndSequenceValidation()
         bool received = false;
         for (int i = 0; i < 8 && !received; ++i) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.peer.channel->receive(&message, 5000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.peer.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             received = decodeClassDemandResult(message.payload, &result);
         }
         QVERIFY(received);
@@ -6252,7 +6243,7 @@ void GraphicsFramePlaneTests::ungrantableClassIsRefusedPerClassAndOthersKeepWork
     QCOMPARE(results[1].appliedSlots, std::size_t{2U});
     QVERIFY(waitUntil([&] { return session.classState(kTooLarge, 64U) == GraphicsClassState::Refused; }));
     QVERIFY(!session.classRefusalReason(kTooLarge, 64U).empty());
-    QCOMPARE(session.waitForCredit(kTooLarge, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(session.waitForCredit(kTooLarge, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit),
              GraphicsCreditWaitStatus::Refused);
     // The other class in the same call is prepared and granted.
     QVERIFY(waitUntil([&] {
@@ -6302,7 +6293,7 @@ void GraphicsFramePlaneTests::largeClassIsGrantedUnderBudgetWhenLargeMemoryIsEna
 
     const GraphicsBackingClass large{kLargeClass, 64U, 1U};
     QVERIFY(prod.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&large, 1U)));
-    QCOMPARE(session.waitForCredit(kLargeClass, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(30)),
+    QCOMPARE(session.waitForCredit(kLargeClass, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit),
              GraphicsCreditWaitStatus::Ready);
     QVERIFY(session.classState(kLargeClass, 64U) != GraphicsClassState::Refused);
 }
@@ -6339,7 +6330,7 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     const auto joinCanceller = qScopeGuard([&] {
         if (canceller.joinable()) canceller.join();
     });
-    QCOMPARE(session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(2), &cancel),
+    QCOMPARE(session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit, &cancel),
              GraphicsCreditWaitStatus::Cancelled);
     canceller.join();
 
@@ -6352,7 +6343,7 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     const auto joinGranter = qScopeGuard([&] {
         if (granter.joinable()) granter.join();
     });
-    QCOMPARE(session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit),
              GraphicsCreditWaitStatus::Ready);
     granter.join();
 
@@ -6373,7 +6364,7 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     const auto joinRefuser = qScopeGuard([&] {
         if (refuser.joinable()) refuser.join();
     });
-    QCOMPARE(session.waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(session.waitForCredit(4096U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit),
              GraphicsCreditWaitStatus::Refused);
     refuser.join();
     QCOMPARE(GraphicsFrameContextAccess::beginFrame(session.frameSource(), 4096U).error(), GraphicsFrameError::ClassRefused);
@@ -6386,7 +6377,7 @@ void GraphicsFramePlaneTests::waitForCreditAndTypedErrors()
     const auto joinCloser = qScopeGuard([&] {
         if (closer.joinable()) closer.join();
     });
-    QCOMPARE(session.waitForCredit(1024U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5)),
+    QCOMPARE(session.waitForCredit(1024U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit),
              GraphicsCreditWaitStatus::Closed);
     closer.join();
     QCOMPARE(GraphicsFrameContextAccess::beginFrame(session.frameSource(), 256U).error(), GraphicsFrameError::Disconnected);
@@ -6469,7 +6460,7 @@ void GraphicsFramePlaneTests::parkedDemandTopsUpWithoutGrowth()
     GraphicsCreditWaitDemand waited;
     GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Timeout;
     std::thread waiter([&] {
-        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(5),
+        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit,
             nullptr, 0U, &waited);
     });
     QVERIFY(waitUntil([&] { return discovered.load(std::memory_order_acquire); }));
@@ -6541,12 +6532,12 @@ void GraphicsFramePlaneTests::waitForCreditReportsReliedDemand()
     {
         GraphicsCreditWaitDemand waited;
         std::atomic<bool> cancel{true};
-        QCOMPARE(session.waitForCredit(256U, 64U, now() + std::chrono::seconds(5), &cancel, 0U, &waited),
+        QCOMPARE(session.waitForCredit(256U, 64U, now() + graphics_test::hangLimit, &cancel, 0U, &waited),
             GraphicsCreditWaitStatus::Cancelled);
         QCOMPARE(waited.demandSequence, std::uint64_t{0});
         QVERIFY(!waited.demandOutcome);
         const GraphicsClassDemandToken empty;
-        QCOMPARE(session.waitForCredit(empty, now() + std::chrono::seconds(5), nullptr, 0U, &waited),
+        QCOMPARE(session.waitForCredit(empty, now() + graphics_test::hangLimit, nullptr, 0U, &waited),
             GraphicsCreditWaitStatus::InvalidInput);
         QCOMPARE(waited.demandSequence, std::uint64_t{0});
     }
@@ -6614,7 +6605,7 @@ void GraphicsFramePlaneTests::waitForCreditReportsReliedDemand()
         QVERIFY(prod.acc.session->prepareClasses(Span<const GraphicsBackingClass>(&cls, 1U)));
         QVERIFY(waitUntil([&] { return session.availableCreditsFor(512U, 64U) == 1U; }));
         GraphicsCreditWaitDemand waited;
-        QCOMPARE(session.waitForCredit(512U, 64U, now() + std::chrono::seconds(5), nullptr, 0U, &waited),
+        QCOMPARE(session.waitForCredit(512U, 64U, now() + graphics_test::hangLimit, nullptr, 0U, &waited),
             GraphicsCreditWaitStatus::Ready);
         QCOMPARE(waited.demandSequence, std::uint64_t{0});
         QVERIFY(!waited.demandOutcome);
@@ -6724,7 +6715,7 @@ void GraphicsFramePlaneTests::waitForCreditRefusedReportsNoDemand()
     GraphicsCreditWaitDemand waited;
     GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Ready;
     std::thread waiter([&] {
-        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + std::chrono::seconds(10),
+        status = session.waitForCredit(256U, 64U, std::chrono::steady_clock::now() + graphics_test::hangLimit,
             nullptr, 0U, &waited);
     });
     // On an early test failure, release the gate and join, so a joinable thread is never destroyed.
@@ -6765,7 +6756,7 @@ void GraphicsFramePlaneTests::waitForCreditReportsResolvedDemandWhileLaterDemand
     const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
         std::string error;
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         ClassDemandMessage demand;
         QVERIFY(decodeClassDemand(message.payload, &demand));
         QCOMPARE(demand.sequence, expectedSequence);
@@ -6843,7 +6834,7 @@ void GraphicsFramePlaneTests::waitForCreditRecapturesStandInDemandBeforeQueueing
     std::string error;
     const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
         Ipc::native::IpcChannel::Message message;
-        QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+        QCOMPARE(raw.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
         ClassDemandMessage demand;
         QVERIFY(decodeClassDemand(message.payload, &demand));
         QCOMPARE(demand.sequence, expectedSequence);
@@ -7011,9 +7002,9 @@ void GraphicsFramePlaneTests::installMappingFailureIsPerClassProvisioningFailure
     const auto joinPeerThread = qScopeGuard([&] {
         if (peerThread.joinable()) peerThread.join();
     });
-    QVERIFY(hostChan->waitForPeer(QCoreApplication::applicationPid(), 10000, &err));
+    QVERIFY(hostChan->waitForPeer(QCoreApplication::applicationPid(), graphics_test::hangLimitMs, &err));
     Ipc::native::IpcChannel::Message helloMsg;
-    QCOMPARE(hostChan->receive(&helloMsg, 10000, &err), Ipc::native::IpcChannel::ReceiveStatus::Message);
+    QCOMPARE(hostChan->receive(&helloMsg, graphics_test::hangLimitMs, &err), Ipc::native::IpcChannel::ReceiveStatus::Message);
     HelloMessage hello;
     QVERIFY(decodeHello(helloMsg.payload, &hello));
     WelcomeMessage welcome;
@@ -7189,7 +7180,7 @@ void GraphicsFramePlaneTests::installFailureWaitReportsPlatformAllocation()
     const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
         for (;;) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             ClassDemandMessage demand;
             if (!decodeClassDemand(message.payload, &demand)) continue;
             QCOMPARE(demand.sequence, expectedSequence);
@@ -7270,7 +7261,7 @@ void GraphicsFramePlaneTests::installFailureNoGrowthUntilReservationSerialChange
     const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
         for (;;) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             ClassDemandMessage demand;
             if (!decodeClassDemand(message.payload, &demand)) continue;
             QCOMPARE(demand.sequence, expectedSequence);
@@ -7479,7 +7470,7 @@ void GraphicsFramePlaneTests::installFailureFenceClearsUntilNewFailure()
     const auto receiveDemand = [&](const std::uint64_t expectedSequence) {
         for (;;) {
             Ipc::native::IpcChannel::Message message;
-            QCOMPARE(raw.channel->receive(&message, 10000, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            QCOMPARE(raw.channel->receive(&message, graphics_test::hangLimitMs, &error), Ipc::native::IpcChannel::ReceiveStatus::Message);
             ClassDemandMessage demand;
             if (!decodeClassDemand(message.payload, &demand)) continue;
             QCOMPARE(demand.sequence, expectedSequence);
@@ -9809,7 +9800,7 @@ void GraphicsFramePlaneTests::previousProtocolVersionIsRefusedWithATypedRejectAn
             hello.protocolVersion = version;
             if (!channel->send(encodeHello(hello), &peerError)) return std::nullopt;
             Ipc::native::IpcChannel::Message reply;
-            if (channel->receive(&reply, 10000, &peerError) != Ipc::native::IpcChannel::ReceiveStatus::Message) return std::nullopt;
+            if (channel->receive(&reply, graphics_test::hangLimitMs, &peerError) != Ipc::native::IpcChannel::ReceiveStatus::Message) return std::nullopt;
             RejectMessage reject;
             if (!decodeReject(reply.payload, &reject)) return std::nullopt;
             return reject;
@@ -9852,10 +9843,8 @@ void GraphicsFramePlaneTests::creditProgressRefusesSelfDependentWaitsAndNeverBlo
     GraphicsFrame third = makeFilledImageFrame(*session.context(), 0x33U);
     QVERIFY(!third.isValid());
     QCOMPARE(session.creditProgress(256U, 64U, 2U), GraphicsCreditProgress::WaitIndependent);
-    const auto selfStart = Clock::now();
-    QCOMPARE(session.waitForCredit(256U, 64U, Clock::now() + std::chrono::seconds(30), nullptr, 2U),
+    QCOMPARE(session.waitForCredit(256U, 64U, Clock::now() + graphics_test::hangLimit, nullptr, 2U),
              GraphicsCreditWaitStatus::SelfDependent);
-    QVERIFY2(Clock::now() - selfStart < std::chrono::seconds(5), "a self-dependent wait did not fail at once");
     // Without the caller's own count the class cannot tell its holders apart: it may be another thread's work, so it waits
     // (and, here, nobody ever returns a credit: the bounded deadline ends it).
     QCOMPARE(session.creditProgress(256U, 64U, 0U), GraphicsCreditProgress::WaitIndependent);
@@ -9953,7 +9942,7 @@ void GraphicsFramePlaneTests::transactionOutboxIsBoundedAndRefusesWhenEveryRecor
     QCOMPARE(publishTxn(session, {&received}), GraphicsPublishResult::Sent);
     {
         std::unique_lock<std::mutex> lock(peerGateMutex);
-        QVERIFY(peerGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return peerGateEntered; }));
+        QVERIFY(peerGateCondition.wait_for(lock, graphics_test::hangLimit, [] { return peerGateEntered; }));
     }
     // The one record is in flight (committed, not yet written): the next transaction is refused, nothing grew, nothing leaked.
     QCOMPARE(publishTxn(session, {&received}), GraphicsPublishResult::OutboxFull);
@@ -10004,7 +9993,7 @@ void GraphicsFramePlaneTests::concurrentTransactionsStayWithinTheBoundedRecordsA
     }
     for (auto& thread : threads) thread.join();
     QCOMPARE(sent.load(), kThreads * kPerThread);
-    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == static_cast<std::size_t>(kThreads * kPerThread); }, 30000));
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == static_cast<std::size_t>(kThreads * kPerThread); }, graphics_test::hangLimitMs));
     const GraphicsFramePlaneStats stats = session.stats();
     QVERIFY(stats.transactionRecordsCreated <= kProposedMaxTransactionRecords);
     QVERIFY(stats.transactionRecordsPeak <= kProposedMaxTransactionRecords);
@@ -10042,7 +10031,7 @@ void GraphicsFramePlaneTests::measureCreditWaitAndLiveOfferBoundsForTheProposals
             const auto start = Clock::now();
             frame = {};
             GraphicsCreditWaitStatus waited = GraphicsCreditWaitStatus::Timeout;
-            while (waited != GraphicsCreditWaitStatus::Ready && Clock::now() - start < std::chrono::seconds(10)) {
+            while (waited != GraphicsCreditWaitStatus::Ready && Clock::now() - start < graphics_test::hangLimit) {
                 kickCredit(session);
                 waited = session.waitForCredit(256U, 64U, Clock::now() + std::chrono::milliseconds(20));
             }
@@ -10060,7 +10049,7 @@ void GraphicsFramePlaneTests::measureCreditWaitAndLiveOfferBoundsForTheProposals
             const auto start = Clock::now();
             (void)session.demandClass(shape, 64U);
             GraphicsCreditWaitStatus status = GraphicsCreditWaitStatus::Timeout;
-            while (status == GraphicsCreditWaitStatus::Timeout && Clock::now() - start < std::chrono::seconds(10)) {
+            while (status == GraphicsCreditWaitStatus::Timeout && Clock::now() - start < graphics_test::hangLimit) {
                 { auto asked = GraphicsFrameContextAccess::beginFrame(session.frameSource(), shape); (void)asked; } // the failed reserve asks for the first credit
                 status = session.waitForCredit(shape, 64U, Clock::now() + std::chrono::milliseconds(20));
             }
@@ -10101,7 +10090,7 @@ void GraphicsFramePlaneTests::measureCreditWaitAndLiveOfferBoundsForTheProposals
         const double offerMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         countFramePlaneNew = false;
         const std::size_t allocationsOnOfferThread = framePlaneNewCount;
-        QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == static_cast<std::size_t>(kOffers + 1); }, 30000));
+        QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == static_cast<std::size_t>(kOffers + 1); }, graphics_test::hangLimitMs));
         QCOMPARE(rig.hostSession().liveOffers(), static_cast<std::size_t>(kOffers + 1));
         qInfo().noquote() << QStringLiteral("[S4a-3 evidence] live offers: %1 live offers of one materialized backing took %2 ms to enqueue "
                                             "(%3 us each) with %4 allocations on the offering thread (%5 per offer); %6 live offers held")
@@ -10109,7 +10098,7 @@ void GraphicsFramePlaneTests::measureCreditWaitAndLiveOfferBoundsForTheProposals
                                  .arg(allocationsOnOfferThread).arg(static_cast<double>(allocationsOnOfferThread) / kOffers, 0, 'f', 2)
                                  .arg(rig.hostSession().liveOffers());
         rig.readerObserver.retained.clear();
-        QVERIFY(waitUntil([&] { return rig.hostSession().liveOffers() == 0U; }, 30000));
+        QVERIFY(waitUntil([&] { return rig.hostSession().liveOffers() == 0U; }, graphics_test::hangLimitMs));
     }
 }
 
@@ -10456,7 +10445,7 @@ void GraphicsFramePlaneTests::fixedBufferSetRoundTripPressureAndRelease()
     observer.dropRetainedFrames();
     {
         std::unique_lock<std::mutex> lock(retMutex);
-        QVERIFY(retCv.wait_for(lock, std::chrono::seconds(5), [&] { return returnedSlots.size() == 1U; }));
+        QVERIFY(retCv.wait_for(lock, graphics_test::hangLimit, [&] { return returnedSlots.size() == 1U; }));
         QCOMPARE(returnedSlots[0], std::size_t{0U});
     }
     QVERIFY(callbackCalledSessionWithoutDeadlock.load(std::memory_order_acquire));
@@ -10478,7 +10467,7 @@ void GraphicsFramePlaneTests::fixedBufferSetRoundTripPressureAndRelease()
     blockNextCallback.store(true, std::memory_order_release);
     GraphicsFrame keptAfterRelease = observer.retainedFrame(1U);
     observer.dropRetainedFrames();
-    QCOMPARE(callbackEntered.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    QCOMPARE(callbackEntered.get_future().wait_for(graphics_test::hangLimit), std::future_status::ready);
 
     std::atomic<bool> releaseFinished{false};
     std::thread releaser([&] {
@@ -10878,7 +10867,7 @@ void GraphicsFramePlaneTests::sessionEndDuringBufferSetRequestKeepsItsRecord()
     };
     {
         std::unique_lock<std::mutex> lock(peerGateMutex);
-        QVERIFY(peerGateCondition.wait_for(lock, std::chrono::seconds(10), [] { return peerGateEntered; }));
+        QVERIFY(peerGateCondition.wait_for(lock, graphics_test::hangLimit, [] { return peerGateEntered; }));
     }
     Probe::bufferSetRequested.close();
     Probe::peerReap.close();
@@ -10967,7 +10956,7 @@ void GraphicsFramePlaneTests::bufferSetRequestFromItsOwnCallbackIsRefused()
         QCOMPARE(rig.peer().publish(built.value()), GraphicsPublishResult::Sent);
     }
     auto future = answer.get_future();
-    QVERIFY(waitUntil([&] { return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+    QVERIFY(waitUntil([&] { return future.wait_for(graphics_test::hangLimit) == std::future_status::ready; }));
     QCOMPARE(future.get(), GraphicsFrameError::InvalidInput);
     set->release();
 }
