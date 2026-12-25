@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/settings/GraphicsFrameBufferBar.h"

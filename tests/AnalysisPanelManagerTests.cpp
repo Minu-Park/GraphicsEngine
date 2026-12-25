@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/AnalysisPanelComposition.h"

@@ -1,3 +1,4 @@
+#include "QtTestHangLimit.h"
 #include "graphics/image/ImageOverlayScrollBarController.h"
 
 #include <QCoreApplication>

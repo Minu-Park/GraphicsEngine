@@ -1,4 +1,4 @@
-#include "TestHangLimit.h"
+#include "QtTestHangLimit.h"
 #include "backend/GraphicsEngine.h"
 #include "FramePlaneProcessResources.h"
 #include "FramePlaneProtocolDriver.h"

@@ -1,4 +1,4 @@
-#include "TestHangLimit.h"
+#include "QtTestHangLimit.h"
 #include <QEventLoop>
 #include <QTimer>
 #include "engine/presentation/DerivedBuildPipeline.h"

@@ -1,4 +1,4 @@
-#include "TestHangLimit.h"
+#include "QtTestHangLimit.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
