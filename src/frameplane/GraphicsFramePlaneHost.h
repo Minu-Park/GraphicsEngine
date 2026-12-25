@@ -227,8 +227,13 @@ struct GraphicsFramePlaneHostCallbacks
     std::function<void(const GraphicsClassControlResult& result)> onClassControl;
     /** Optional sink for class resource decisions, delivered on the session I/O thread outside owner locks. */
     std::function<void(const GraphicsFrameResourceObservation& observation)> onResourceObservation;
-    /** Optional notification when a producer session creates or releases a fixed buffer set (session I/O thread). */
-    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch)> onBufferSetChanged;
+    /**
+     * The frame memory changed without a control result: this producer session created or released a fixed buffer
+     * set, or memory of any peer was given back, for example when the last reader let go of a frame of a finished
+     * capture. Runs on the I/O thread of each live producer session, coalesced; read the new counts from
+     * globalArenaStats() and bufferSetSnapshots(). Reusing a buffer for the next frame does not cause it.
+     */
+    std::function<void(GraphicsPeerId peerId, GraphicsConnectionEpoch epoch)> onMemoryChanged;
 };
 
 /** One accepted peer. The host keeps it registered until the session has ended and a later accept() or shutdown(). */

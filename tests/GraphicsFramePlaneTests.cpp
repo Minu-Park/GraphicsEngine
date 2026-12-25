@@ -814,6 +814,7 @@ private slots:
     void fixedBufferSetReleaseOrderingWithPendingPublishAndRegrant();
     void fixedBufferSetReleaseFromCallbackDoesNotDeadlock();
     void fixedBufferSetRepeatedStartStopDoesNotGrowMetadata();
+    void memoryOfAFrameKeptAfterItsBufferSetIsReportedWhenGivenBack();
     void fixedBufferSetFailedPublishLeavesSlotUnsealed();
 private:
     void exerciseBidirectionalHolders(bool releaseWriterFirst);
@@ -10745,6 +10746,86 @@ void GraphicsFramePlaneTests::fixedBufferSetRepeatedStartStopDoesNotGrowMetadata
     QVERIFY(ended.has_value());
     QVERIFY2(ended->reason == GraphicsSessionEndReason::CleanGoodbye, ended->detail.c_str());
     hostSession.close();
+}
+
+void GraphicsFramePlaneTests::memoryOfAFrameKeptAfterItsBufferSetIsReportedWhenGivenBack()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    GraphicsEngine engine({kSlotBytes * 16U});
+    auto producer = engine.registerProducer({"fp-memory-changed", 0U, kSlotBytes * 16U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    // The managed bytes each session's last notification saw.
+    std::mutex mutex;
+    std::map<GraphicsPeerId, std::uint64_t> reported;
+    auto callbacks = observer.callbacks();
+    callbacks.onMemoryChanged = [&](const GraphicsPeerId peerId, GraphicsConnectionEpoch) {
+        const std::uint64_t managed = broker.globalArenaStats()->managedBytes;
+        std::lock_guard<std::mutex> lock(mutex);
+        reported[peerId] = managed;
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3107U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    // A second producer that has nothing to do with the frame: the memory both report is the same.
+    auto otherInvitation = host.createProducerInvitation(3108U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(otherInvitation != nullptr, err.c_str());
+    auto other = connectPeer(host, *otherInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(other.acc && other.conn);
+    GraphicsFramePlanePeerSession& peer = *connected.conn.session;
+    QVERIFY(waitUntil([&] {
+        return peer.availableCredits() == 1U && other.conn.session->availableCredits() == 1U;
+    }));
+    const std::uint64_t before = broker.globalArenaStats()->managedBytes;
+
+    auto created = peer.createBufferSet(kSlotBytes, 4096U, 2U, [](std::size_t) {});
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+    {
+        auto context = set->beginSlot(0U);
+        QVERIFY(context.hasValue());
+        GraphicsFrameBuilder builder(context.value());
+        std::memset(set->data(0U), 0x42, kSlotBytes);
+        builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+        auto built = builder.publish();
+        QVERIFY(built.hasValue());
+        QCOMPARE(peer.publish(built.value()), GraphicsPublishResult::Sent);
+    }
+    QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
+    set->release();
+    set.reset();
+    QVERIFY(waitUntil([&] { return connected.acc.session->bufferSetSnapshots().empty(); }));
+
+    // The kept frame still holds its memory, so nobody can have been told that all of it is back.
+    QVERIFY(broker.globalArenaStats()->managedBytes > before);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& [peerId, managed] : reported) QVERIFY2(managed > before, qPrintable(QString::number(peerId)));
+    }
+    {
+        std::lock_guard<std::mutex> lock(observer.mutex);
+        QCOMPARE(observer.retained.size(), std::size_t{1U});
+        observer.retained.clear();
+    }
+    QVERIFY(waitUntil([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return reported.count(3107U) != 0U && reported[3107U] == before
+            && reported.count(3108U) != 0U && reported[3108U] == before;
+    }));
+
+    peer.goodbye();
+    other.conn.session->goodbye();
+    QVERIFY(observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3107U).has_value());
+    QVERIFY(observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3108U).has_value());
+    connected.acc.session->close();
+    other.acc.session->close();
 }
 
 void GraphicsFramePlaneTests::fixedBufferSetFailedPublishLeavesSlotUnsealed()

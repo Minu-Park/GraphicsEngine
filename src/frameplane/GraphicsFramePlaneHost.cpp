@@ -1078,6 +1078,8 @@ struct GraphicsFramePlaneHostSession::Impl
     std::mutex fixedRegrantMutex;
     std::vector<std::pair<GraphicsBufferSetId, std::uint32_t>> pendingFixedRegrants;
     std::atomic<bool> fixedRegrantPending{false};
+    /** The arena gave memory back, whoever used it; the I/O thread reports it once for all until then. */
+    std::atomic<bool> memoryFreedPending{false};
 
     // Producer I/O thread publish scratch (grown only at setup or prepareClasses).
     std::size_t publishScratchCap = 0;
@@ -1415,6 +1417,7 @@ struct GraphicsFramePlaneHostSession::Impl
         while (running) {
             deliverPendingResourceObservations();
             if (canWrite) {
+                if (memoryFreedPending.exchange(false, std::memory_order_acq_rel)) notifyMemoryChanged();
                 if (fixedRegrantPending.exchange(false, std::memory_order_acq_rel)) {
                     running = processPendingFixedRegrants();
                     if (!running) break;
@@ -1509,7 +1512,8 @@ struct GraphicsFramePlaneHostSession::Impl
                 }
             }
             if (topUpPending.load(std::memory_order_acquire)
-                || fixedRegrantPending.load(std::memory_order_acquire)) receiveSlice = 0;
+                || fixedRegrantPending.load(std::memory_order_acquire)
+                || memoryFreedPending.load(std::memory_order_acquire)) receiveSlice = 0;
             PlaneChannel::RxFrameView rx{};
             PlaneChannel::IpcFailure failure{};
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
@@ -1952,9 +1956,7 @@ struct GraphicsFramePlaneHostSession::Impl
             return fail(GraphicsSessionEndReason::ChannelError, GraphicsProtocolError::None,
                 GE_PLANE_TEXT("Outbox closed while committing fixed buffer set."));
         }
-        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onBufferSetChanged) {
-            shared->callbacks.onBufferSetChanged(peerId, epoch);
-        }
+        notifyMemoryChanged();
         return true;
     }
 
@@ -2000,10 +2002,15 @@ struct GraphicsFramePlaneHostSession::Impl
             releasedSet.reset();
         }
         (void)shared->broker.releaseBufferSet(msg.setId, peerId, epoch);
-        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onBufferSetChanged) {
-            shared->callbacks.onBufferSetChanged(peerId, epoch);
-        }
+        notifyMemoryChanged();
         return true;
+    }
+
+    void notifyMemoryChanged()
+    {
+        if (!shared->stopping.load(std::memory_order_acquire) && shared->callbacks.onMemoryChanged) {
+            shared->callbacks.onMemoryChanged(peerId, epoch);
+        }
     }
 
     bool processPendingFixedRegrants()
@@ -4634,11 +4641,16 @@ void HostShared::onBackingFreed(const GraphicsFreedBacking& freed) const noexcep
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
     GraphicsFramePlaneTestProbe::waitFreedObserverGate(freed.peerId);
 #endif
-    if (stopping.load(std::memory_order_acquire) || freed.peerId == 0U || freed.epoch == 0U) return;
+    if (stopping.load(std::memory_order_acquire)) return;
+    // A backing that no peer has installed names no peer; its memory counts all the same.
     for (const auto& session : roster()) {
         GraphicsFramePlaneHostSession::Impl& impl = *session->m_impl;
-        if (impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
+        if (freed.peerId != 0U && freed.epoch != 0U && impl.peerId == freed.peerId && impl.epoch == freed.epoch) {
             impl.enqueueRetire(freed.allocationId);
+        }
+        if (impl.canWrite && !impl.ended.load(std::memory_order_acquire)
+            && !impl.memoryFreedPending.exchange(true, std::memory_order_acq_rel)) {
+            impl.channel->wakeDuplex();
         }
     }
 }
