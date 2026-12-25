@@ -31,7 +31,6 @@ void addSecondaryPane(QSplitter* splitter, QWidget* pane, const bool collapsible
 GraphicsEngineFrame composeGraphicsEngineFrame(QWidget* host,
                                                GraphicsEngineChrome* chrome,
                                                QWidget* analysisPanel,
-                                               QWidget* settingsPanel,
                                                QWidget* sourceControls)
 {
     GraphicsEngineFrame frame;
@@ -53,13 +52,8 @@ GraphicsEngineFrame composeGraphicsEngineFrame(QWidget* host,
     frame.viewSplitter->addWidget(frame.backendHost);
     addSecondaryPane(frame.viewSplitter, analysisPanel, false);
 
-    frame.contentSplitter = new QSplitter(Qt::Horizontal, host);
-    frame.contentSplitter->setObjectName(QStringLiteral("GraphicsEngineContentSplitter"));
-    frame.contentSplitter->addWidget(frame.viewSplitter);
-    addSecondaryPane(frame.contentSplitter, settingsPanel, true);
-
     frame.rootLayout->addWidget(chrome->toolBar());
-    frame.rootLayout->addWidget(frame.contentSplitter, 1);
+    frame.rootLayout->addWidget(frame.viewSplitter, 1);
     if (sourceControls)
     {
         frame.rootLayout->addWidget(sourceControls);

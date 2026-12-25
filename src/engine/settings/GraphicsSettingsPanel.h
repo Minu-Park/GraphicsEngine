@@ -18,9 +18,10 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
+class QEvent;
+class QShowEvent;
 class QTabWidget;
 class QTableWidget;
-class QToolButton;
 
 class GRAPHICSENGINEPRESENTATION_EXPORT GraphicsSettingsPanel final : public QWidget
 {
@@ -37,6 +38,8 @@ public:
                     const RangeImageDisplayOptions& rangeOptions,
                     const SurfaceRenderOptions& surfaceOptions,
                     const PointCloudRenderOptions& pointCloudOptions);
+
+    [[nodiscard]] QSize sizeHint() const override;
 
     /** Selects the General tab, the panel's entry page regardless of display mode. */
     void showGeneralPage();
@@ -67,7 +70,10 @@ signals:
                           PointCloudRenderOptions pointCloudOptions);
     /** @brief Requests resetting delivery counters through the owning engine command. */
     void presentationStatsResetRequested();
-    void closeRequested();
+
+protected:
+    void changeEvent(QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private:
     struct MappingControls

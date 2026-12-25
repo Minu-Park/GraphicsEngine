@@ -18,6 +18,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QWidgetAction>
+#include <QSignalSpy>
 #include <QtTest/QtTest>
 
 namespace
@@ -49,6 +50,15 @@ constexpr int kRetainedStatusOverheadPx = 3 * 8;
 {
     for (QAction* action : chrome.toolBar()->actions())
         if (action && action->text() == QStringLiteral("Save")) return action;
+    return nullptr;
+}
+
+[[nodiscard]] QAction* settingsAction(GraphicsEngineChrome& chrome)
+{
+    for (QAction* action : chrome.toolBar()->actions())
+        if (action && action->text() == QStringLiteral("Settings")) return action;
+    for (QAction* action : chrome.toolBar()->findChildren<QAction*>())
+        if (action && action->text() == QStringLiteral("Settings")) return action;
     return nullptr;
 }
 
@@ -418,28 +428,21 @@ private slots:
         QWidget host;
         GraphicsEngineChrome chrome(&host);
         auto* analysis = new QWidget(&host);
-        auto* settings = new QWidget(&host);
         auto* sources = new QWidget(&host);
-        const GraphicsEngineFrame frame = composeGraphicsEngineFrame(&host, &chrome, analysis, settings, sources);
+        const GraphicsEngineFrame frame = composeGraphicsEngineFrame(&host, &chrome, analysis, sources);
 
         QCOMPARE(host.layout(), frame.rootLayout);
         QCOMPARE(frame.rootLayout->count(), 4);
         QCOMPARE(frame.rootLayout->itemAt(0)->widget(), chrome.toolBar());
-        QCOMPARE(frame.rootLayout->itemAt(1)->widget(), frame.contentSplitter);
+        QCOMPARE(frame.rootLayout->itemAt(1)->widget(), frame.viewSplitter);
         QCOMPARE(frame.rootLayout->itemAt(2)->widget(), sources);
         QCOMPARE(frame.rootLayout->itemAt(3)->widget(), chrome.statusBar());
         QCOMPARE(frame.rootLayout->stretch(1), 1);
-        QCOMPARE(frame.contentSplitter->widget(0), frame.viewSplitter);
-        QCOMPARE(frame.contentSplitter->widget(1), settings);
-        QVERIFY(frame.contentSplitter->isCollapsible(1));
         QCOMPARE(frame.viewSplitter->widget(0), frame.backendHost);
         QCOMPARE(frame.viewSplitter->widget(1), analysis);
         QVERIFY(!frame.viewSplitter->isCollapsible(1));
         // The view keeps extra space and cannot collapse; optional panes stay at their size.
         // QSplitter::setStretchFactor stores the stretch in each pane's size policy.
-        QCOMPARE(frame.contentSplitter->widget(0)->sizePolicy().horizontalStretch(), 1);
-        QCOMPARE(frame.contentSplitter->widget(1)->sizePolicy().horizontalStretch(), 0);
-        QVERIFY(!frame.contentSplitter->isCollapsible(0));
         QCOMPARE(frame.viewSplitter->widget(0)->sizePolicy().verticalStretch(), 1);
         QCOMPARE(frame.viewSplitter->widget(1)->sizePolicy().verticalStretch(), 0);
         QVERIFY(!frame.viewSplitter->isCollapsible(0));
@@ -454,11 +457,11 @@ private slots:
     {
         QWidget host;
         GraphicsEngineChrome chrome(&host);
-        const GraphicsEngineFrame frame = composeGraphicsEngineFrame(&host, &chrome, nullptr, nullptr, nullptr);
+        const GraphicsEngineFrame frame = composeGraphicsEngineFrame(&host, &chrome, nullptr, nullptr);
 
         QCOMPARE(frame.rootLayout->count(), 3);
+        QCOMPARE(frame.rootLayout->itemAt(1)->widget(), frame.viewSplitter);
         QCOMPARE(frame.rootLayout->itemAt(2)->widget(), chrome.statusBar());
-        QCOMPARE(frame.contentSplitter->count(), 1);
         QCOMPARE(frame.viewSplitter->count(), 1);
     }
 
@@ -487,7 +490,7 @@ private slots:
     {
         QWidget host;
         GraphicsEngineChrome chrome(&host);
-        composeGraphicsEngineFrame(&host, &chrome, nullptr, nullptr, nullptr);
+        composeGraphicsEngineFrame(&host, &chrome, nullptr, nullptr);
         host.show();
 
         setGraphicsEngineChromeVisible(&chrome, false);
@@ -496,6 +499,20 @@ private slots:
         setGraphicsEngineChromeVisible(&chrome, true);
         QVERIFY(!chrome.toolBar()->isHidden());
         QVERIFY(!chrome.statusBar()->isHidden());
+    }
+
+    void settingsActionIsNotCheckableAndEmitsSettingsRequested()
+    {
+        QWidget host;
+        GraphicsEngineChrome chrome(&host);
+        chrome.rebuildToolBar(GraphicsDisplayMode::Image2D, false, {});
+        auto* action = settingsAction(chrome);
+        QVERIFY(action != nullptr);
+        QVERIFY(!action->isCheckable());
+        QSignalSpy spy(&chrome, &GraphicsEngineChrome::settingsRequested);
+        action->trigger();
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(!action->isChecked());
     }
 };
 

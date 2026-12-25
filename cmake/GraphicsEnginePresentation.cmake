@@ -35,6 +35,8 @@ function(graphicsengine_add_presentation)
         "${presentation_root}/src/graphics/image/LineProfileOverlayController.h"
         "${presentation_root}/src/engine/settings/GraphicsSettingsPanel.cpp"
         "${presentation_root}/src/engine/settings/GraphicsSettingsPanel.h"
+        "${presentation_root}/src/engine/settings/GraphicsSettingsDialog.cpp"
+        "${presentation_root}/src/engine/settings/GraphicsSettingsDialog.h"
         "${presentation_root}/src/graphics/plot/PlotViewWidget.cpp"
         "${presentation_root}/src/graphics/plot/PlotViewWidget.h"
         "${presentation_root}/src/graphics/plot/PlotReadoutWidget.cpp"

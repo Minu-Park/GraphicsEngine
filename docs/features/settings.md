@@ -7,7 +7,7 @@ for optional consumer themes. Layout names remain diagnostic identifiers. The
 module neither installs DesignSystem nor depends on it; plain-Qt layout defaults
 remain available when no consumer theme is installed.
 
-`cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation` from the actual settings, chrome, frame, image, plot and Measure sources. The runtime includes those objects in its existing library. A Qt consumer that adds GraphicsEngine without its renderer can include the helper and call `graphicsengine_add_presentation()` without VTK, OpenMP or file-decoding dependencies. Synthetic fixtures supply data through the production view APIs; no alternate layout or rendering policy is introduced. `composeGraphicsEngineFrame()` is the engine's own view composition (toolbar, backend stack with optional analysis pane, optional settings pane, optional source controls, status bar); a consumer adds its backend to the returned stack instead of assembling the chrome in a separate layout, and `setGraphicsEngineChromeVisible()` applies the viewport-only chrome rule. `composeAnalysisPanel()` builds the analysis panel's named root layout and movable, non-expanding result tabs; the runtime panel and a renderer-free consumer share it rather than assembling a second layout. `cmake/GraphicsEngineAnalysisPresentation.cmake` adds `GraphicsEngine::AnalysisPresentation`, a renderer-free archive of the production `AnalysisPanelManager`, `AnalysisCalculator` and result factory. It uses `GraphicsEngine::Cpu` from the same build; it does not require Engine or VTK. A consumer drives analysis through the manager's public commands and supplies only source data and state; the factory, tab titles, close buttons and the shared `graphicsEngineImageSizeSummary()` status chip format stay in production code. Compositions (frame root, image source root, grid and page) declare `layoutRole="flush"` rather than fixed metrics; single-content wrappers (backend stack, `ImageViewWidget`) keep zero margins in C++ because viewport geometry drives zoom, labels and hit tests. Presentation remains usable with plain Qt; consumers install their own theme.
+`cmake/GraphicsEnginePresentation.cmake` defines `GraphicsEngine::Presentation` from the actual settings, chrome, frame, image, plot and Measure sources. The runtime includes those objects in its existing library. A Qt consumer that adds GraphicsEngine without its renderer can include the helper and call `graphicsengine_add_presentation()` without VTK, OpenMP or file-decoding dependencies. Synthetic fixtures supply data through the production view APIs; no alternate layout or rendering policy is introduced. `composeGraphicsEngineFrame()` is the engine's own view composition (toolbar, backend stack with optional analysis pane, optional source controls, status bar); the graphics settings live in a single modeless dialog per viewer, created through `GraphicsEngineSettingsDialog::createShell()` (a host shell factory may supply a themed shell); a consumer adds its backend to the returned stack instead of assembling the chrome in a separate layout, and `setGraphicsEngineChromeVisible()` applies the viewport-only chrome rule. `composeAnalysisPanel()` builds the analysis panel's named root layout and movable, non-expanding result tabs; the runtime panel and a renderer-free consumer share it rather than assembling a second layout. `cmake/GraphicsEngineAnalysisPresentation.cmake` adds `GraphicsEngine::AnalysisPresentation`, a renderer-free archive of the production `AnalysisPanelManager`, `AnalysisCalculator` and result factory. It uses `GraphicsEngine::Cpu` from the same build; it does not require Engine or VTK. A consumer drives analysis through the manager's public commands and supplies only source data and state; the factory, tab titles, close buttons and the shared `graphicsEngineImageSizeSummary()` status chip format stay in production code. Compositions (frame root, image source root, grid and page) declare `layoutRole="flush"` rather than fixed metrics; single-content wrappers (backend stack, `ImageViewWidget`) keep zero margins in C++ because viewport geometry drives zoom, labels and hit tests. Presentation remains usable with plain Qt; consumers install their own theme.
 
 
 ### Presentation settings and chrome
@@ -37,7 +37,7 @@ local tooltip. Synchronous accepted-settings echoes preserve an invalid draft
 when the accepted scalar window is unchanged; an external scalar-window change
 replaces it. Corrected bounds apply once. Reversed Rainbow ranges remain valid.
 
-Every settings panel opening starts on the General tab. Its Display frame queue section edits policy, pending frame count (1–10, enabled for Ordered) and pending bytes (64 MiB–16 GiB). Spin boxes apply on commit; unedited values are preserved exactly. These limits govern waiting frames. The effective line previews the last frame's admission band:
+Every settings dialog opening starts on the General tab. Its Display frame queue section edits policy, pending frame count (1–10, enabled for Ordered) and pending bytes (64 MiB–16 GiB). Spin boxes apply on commit; unedited values are preserved exactly. These limits govern waiting frames. The effective line previews the last frame's admission band:
 
 | Last frame | Admission | Depth shown | Warning / status |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ current frames (`2 x lastFrameBytes`), where the pending bound is the cap, or
 `GraphicsPresentationConfigState::effectiveDepthForLastFrame` uses the same
 bands but stays policy-independent (`maxPendingFrames` for both policies).
 
-The settings panel displays copies of `presentationStats()` and
+The settings dialog displays copies of `presentationStats()` and
 `presentationConfigState()` on opening, after an applied setting, and on the
 existing 500 ms GUI status timer while visible. Counters describe ingress
 application outcomes, not GPU renders: Input, Coalesced, Applied, Stale,
@@ -62,7 +62,7 @@ A Per source table (Source, Input, Coalesced, Rejected, Presented; an empty id
 is `Default`) appears only when `perSource` is non-empty. Both diagnostics tables
 set the semantic `tableRole="diagnostics"` property, which a consumer theme may
 use for shared table presentation; plain Qt styling remains complete. Closing
-the panel adds no polling.
+the dialog adds no polling.
 
 Mode actions start hidden and disabled. A scene with one supported mode uses
 `EngineStatusMode`, a plain label; multiple modes use `EngineStatusModeButton`.

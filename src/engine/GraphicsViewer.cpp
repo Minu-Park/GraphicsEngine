@@ -24,12 +24,14 @@
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
+#include "engine/settings/GraphicsSettingsDialog.h"
 #include "engine/settings/GraphicsSettingsPanel.h"
 #include "graphics/image/ImageViewWidget.h"
 #include <cmath>
 #include "graphics/plot/PlotViewWidget.h"
 
 #include <QCoreApplication>
+#include <QDialog>
 #include <QDir>
 #include <QPointer>
 #include <QDebug>
@@ -401,31 +403,17 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     m_settingsPanel->setVisible(false);
 
     const GraphicsEngineFrame frame = composeGraphicsEngineFrame(
-        this, m_chrome, m_analysisPanelManager->widget(), m_settingsPanel,
+        this, m_chrome, m_analysisPanelManager->widget(),
         m_imageBackend->sourceControlsWidget());
     m_stackedLayout = frame.backendStack;
     m_backendHost = frame.backendHost;
     m_viewSplitter = frame.viewSplitter;
-    m_contentSplitter = frame.contentSplitter;
     m_stackedLayout->addWidget(m_imageBackend);
     m_stackedLayout->addWidget(m_view3DBackend);
     // One status bubble over every backend: pointer readout plus engine
     // messages (save progress, info, errors) share the viewport corner.
     m_viewportOverlay = new GraphicsViewportOverlay(m_backendHost);
     m_viewportOverlay->raise();
-    connect(m_contentSplitter, &QSplitter::splitterMoved, this, [this](const int, const int)
-    {
-        if (!m_settingsPanelRequested || !m_settingsPanel->isVisible())
-        {
-            return;
-        }
-
-        const QList<int> sizes = m_contentSplitter->sizes();
-        if (sizes.size() > 1 && sizes.at(1) <= 1)
-        {
-            setSettingsPanelVisible(false);
-        }
-    });
 
     m_imageBackend->setAnalysisAvailabilityCallback([this]()
     {
@@ -439,14 +427,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     connect(m_chrome, &GraphicsEngineChrome::displayModeRequested, this, &GraphicsViewer::setDisplayMode);
     connect(m_chrome, &GraphicsEngineChrome::colorViewRequested, this, &GraphicsViewer::setColorView);
     connect(m_chrome, &GraphicsEngineChrome::rangeChannelRequested, this, &GraphicsViewer::setActiveChannel);
-    connect(m_chrome,
-            &GraphicsEngineChrome::settingsPanelVisibilityRequested,
-            this,
-            &GraphicsViewer::setSettingsPanelVisible);
-    connect(m_settingsPanel,
-            &GraphicsSettingsPanel::closeRequested,
-            this,
-            [this]() { setSettingsPanelVisible(false); });
+    connect(m_chrome, &GraphicsEngineChrome::settingsRequested, this, &GraphicsViewer::openSettingsDialog);
     connect(m_settingsPanel,
             &GraphicsSettingsPanel::settingsApplied,
             this,
@@ -755,9 +736,9 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
     connect(m_statusRefreshTimer, &QTimer::timeout, this, [this]()
     {
         refreshStatusBar();
-        if (m_settingsPanel->isVisible())
+        if (m_settingsDialog != nullptr && m_settingsDialog->isVisible())
         {
-            // 2 Hz, only while the panel is visible; both reads are short locked copies.
+            // 2 Hz, only while the settings dialog is visible; both reads are short locked copies.
             m_settingsPanel->setPresentationStats(presentationStats());
             m_settingsPanel->setPresentationConfigState(presentationConfigState());
         }
@@ -775,6 +756,12 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
 
 GraphicsViewer::~GraphicsViewer()
 {
+    disconnect(m_settingsPanel, nullptr, this, nullptr);
+    if (m_settingsDialog != nullptr)
+    {
+        disconnect(m_settingsDialog, nullptr, this, nullptr);
+        m_settingsDialog->close();
+    }
     // #890: a dying detached view must not leave its ghost on the owner.
     if (m_attachDragActive)
     {
@@ -898,45 +885,136 @@ bool GraphicsViewer::setFrameResourceSnapshot(const GraphicsFrameResourceSnapsho
     return m_settingsPanel->setFrameResourceSnapshot(snapshot);
 }
 
-void GraphicsViewer::setSettingsPanelVisible(const bool visible)
+QDialog* GraphicsViewer::settingsDialog() const noexcept
 {
-    m_settingsPanelRequested = visible;
-    if (visible)
+    return m_settingsDialog;
+}
+
+void GraphicsViewer::ensureSettingsDialog()
+{
+    if (m_settingsDialog != nullptr)
+    {
+        return;
+    }
+    const auto shell = GraphicsEngineSettingsDialog::createShell(this, settingsDialogTitle());
+    m_settingsDialog = shell.dialog;
+    m_settingsPanel->setParent(shell.contentParent ? shell.contentParent : shell.dialog);
+    shell.contentLayout->addWidget(m_settingsPanel);
+    m_settingsPanel->show();
+    m_settingsDialog->resize(m_settingsDialog->sizeHint());
+    watchSettingsTitleSources();
+}
+
+void GraphicsViewer::closeSettingsDialog()
+{
+    if (m_settingsDialog != nullptr)
+    {
+        m_settingsDialog->close();
+    }
+}
+
+QString GraphicsViewer::settingsDialogTitle() const
+{
+    QString viewerName;
+    for (const QWidget* w = this; w != nullptr; w = w->parentWidget())
+    {
+        const QString candidate = w->windowTitle().trimmed();
+        if (!candidate.isEmpty())
+        {
+            viewerName = candidate;
+            break;
+        }
+    }
+    if (viewerName.isEmpty() && isDetachedView())
+    {
+        if (const PageEntry* active = activeTabEntry(); active && !active->title.trimmed().isEmpty())
+        {
+            viewerName = active->title.trimmed();
+        }
+    }
+    return viewerName.isEmpty() ? tr("Graphics Settings") : tr("Graphics Settings — %1").arg(viewerName);
+}
+
+void GraphicsViewer::syncSettingsDialogTitle()
+{
+    if (m_settingsDialog != nullptr)
+    {
+        m_settingsDialog->setWindowTitle(settingsDialogTitle());
+    }
+}
+
+void GraphicsViewer::openSettingsDialog()
+{
+    if (m_viewportOnly)
+    {
+        return;
+    }
+    ensureSettingsDialog();
+    syncSettingsDialogTitle();
+    if (!m_settingsDialog->isVisible())
     {
         // Every open starts on General; display mode never selects a tab.
         m_settingsPanel->showGeneralPage();
         m_settingsPanel->setPresentationStats(presentationStats());
         m_settingsPanel->setPresentationConfigState(presentationConfigState());
+        m_settingsDialog->show();
     }
-    applySettingsPanelVisibility();
+    else if (m_settingsDialog->isMinimized())
+    {
+        m_settingsDialog->showNormal();
+    }
+    m_settingsDialog->raise();
+    m_settingsDialog->activateWindow();
+}
 
-    if (!visible || m_viewportOnly)
+void GraphicsViewer::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::ParentChange)
+    {
+        watchSettingsTitleSources();
+        syncSettingsDialogTitle();
+    }
+    else if (event->type() == QEvent::WindowTitleChange)
+    {
+        syncSettingsDialogTitle();
+    }
+}
+
+bool GraphicsViewer::eventFilter(QObject* watched, QEvent* event)
+{
+    // Qt reports these changes only to the ancestor itself. Each ancestor is watched, so
+    // one that moves to another host brings that host's title along.
+    if (event->type() == QEvent::ParentChange || event->type() == QEvent::WindowTitleChange)
+    {
+        if (event->type() == QEvent::ParentChange)
+        {
+            watchSettingsTitleSources();
+        }
+        syncSettingsDialogTitle();
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void GraphicsViewer::watchSettingsTitleSources()
+{
+    for (const QPointer<QWidget>& source : std::as_const(m_settingsTitleSources))
+    {
+        if (source != nullptr)
+        {
+            source->removeEventFilter(this);
+        }
+    }
+    m_settingsTitleSources.clear();
+    if (m_settingsDialog == nullptr)
     {
         return;
     }
-
-    QMetaObject::invokeMethod(this, [this]()
+    for (QWidget* source = parentWidget(); source != nullptr; source = source->parentWidget())
     {
-        if (!m_settingsPanel->isVisible() || m_contentSplitter->width() <= 0)
-        {
-            return;
-        }
-
-        const int totalWidth = m_contentSplitter->width();
-        const int panelWidth = std::min(m_settingsPanel->sizeHint().width(),
-                                        std::max(1, totalWidth / 2));
-        if (panelWidth > 0)
-        {
-            m_contentSplitter->setSizes({std::max(1, totalWidth - panelWidth), panelWidth});
-        }
-    }, Qt::QueuedConnection);
-}
-
-void GraphicsViewer::applySettingsPanelVisibility()
-{
-    const bool visible = m_settingsPanelRequested && !m_viewportOnly;
-    m_settingsPanel->setVisible(visible);
-    m_chrome->setSettingsPanelVisible(visible);
+        source->installEventFilter(this);
+        m_settingsTitleSources.append(source);
+    }
 }
 
 void GraphicsViewer::setViewportOnly(const bool enabled)
@@ -2591,6 +2669,10 @@ bool GraphicsViewer::setSourceTitle(const GraphicsSourceBinding binding, const Q
                     break;
                 }
                 emit hostGuard->detachedTabTitleChanged(changedTitle);
+                if (hostGuard != nullptr)
+                {
+                    hostGuard->syncSettingsDialogTitle();
+                }
             }
         }
     }
@@ -4172,6 +4254,11 @@ void GraphicsViewer::applyAuthoritativeRevisionToDetachedHost(const GraphicsSour
             return;
         }
         emit detachedTabTitleChanged(changedTitle);
+        if (!self)
+        {
+            return;
+        }
+        syncSettingsDialogTitle();
     }
 }
 
@@ -9200,7 +9287,10 @@ void GraphicsViewer::applyViewportOnlyVisibility()
     // hidden, so gating on it skips setVisible(false) during HMI detach and the
     // toolbar/status bar reappear when the tile is shown.
     setGraphicsEngineChromeVisible(m_chrome, chromeVisible);
-    applySettingsPanelVisibility();
+    if (m_viewportOnly)
+    {
+        closeSettingsDialog();
+    }
     m_analysisPanelManager->setVisibilitySuppressed(m_viewportOnly);
     // Suppress rather than a one-shot setVisible(false): rebuildLayout / frame
     // updates can re-sync source controls and would otherwise show them again.
