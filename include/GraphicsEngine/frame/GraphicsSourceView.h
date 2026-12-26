@@ -107,6 +107,16 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"BGRa14", GraphicsImagePixelFormat::BGRA14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"RGBa16", GraphicsImagePixelFormat::RGBA64, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
     {"BGRa16", GraphicsImagePixelFormat::BGRA64, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    // PFNC 2.5 §§6.3.1, 6.6, 6.7: no per-pixel gap in these p layouts.
+    // The common qualifier requires an actual declared byte-strided line.
+    {"RGB10p", GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGR10p", GraphicsImagePixelFormat::BGR10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"RGB12p", GraphicsImagePixelFormat::RGB12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGR12p", GraphicsImagePixelFormat::BGR12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"RGBa10p", GraphicsImagePixelFormat::RGBA10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGRa10p", GraphicsImagePixelFormat::BGRA10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"RGBa12p", GraphicsImagePixelFormat::RGBA12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGRa12p", GraphicsImagePixelFormat::BGRA12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"BiColorRGBG8", GraphicsImagePixelFormat::BiColorRGBG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BiColorRGBG10", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"BiColorRGBG10p", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
