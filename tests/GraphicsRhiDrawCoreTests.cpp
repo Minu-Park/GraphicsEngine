@@ -1,5 +1,6 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
+#include "GraphicsStandardWideMonoSourceFixture.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/View3DBackend.h"
 #include "engine/presentation/DerivedBuildPipeline.h"
@@ -2985,15 +2986,19 @@ private slots:
     void scalarImageExactValuesThroughDrawAndPick_data()
     {
         QTest::addColumn<int>("formatIndex");
-        QTest::newRow("Mono16") << int(GraphicsImagePixelFormat::Mono16);
-        QTest::newRow("Mono32 unsigned") << int(GraphicsImagePixelFormat::Mono32);
-        QTest::newRow("Mono32 signed") << int(GraphicsImagePixelFormat::Mono32Signed);
-        QTest::newRow("Mono32 float") << int(GraphicsImagePixelFormat::Mono32Float);
+        QTest::addColumn<bool>("canonicalAlias");
+        QTest::newRow("Mono16") << int(GraphicsImagePixelFormat::Mono16) << false;
+        QTest::newRow("Mono32 unsigned") << int(GraphicsImagePixelFormat::Mono32) << false;
+        QTest::newRow("Mono32 signed") << int(GraphicsImagePixelFormat::Mono32Signed) << false;
+        QTest::newRow("Mono32 float") << int(GraphicsImagePixelFormat::Mono32Float) << false;
+        QTest::newRow("PFNC-Mono32-unsigned-alias") << int(GraphicsImagePixelFormat::Mono32) << true;
+        QTest::newRow("PFNC-Mono32f-alias") << int(GraphicsImagePixelFormat::Mono32Float) << true;
     }
 
     void scalarImageExactValuesThroughDrawAndPick()
     {
         QFETCH(int, formatIndex);
+        QFETCH(bool, canonicalAlias);
         const auto format = static_cast<GraphicsImagePixelFormat>(formatIndex);
         constexpr int width = 4, height = 3;
         std::vector<double> expected;
@@ -3004,6 +3009,12 @@ private slots:
             for (int i = 0; i < width * height; ++i) expected.push_back(4294967295.0 - i);
         } else if (format == GraphicsImagePixelFormat::Mono32Signed) {
             for (int i = 0; i < width * height; ++i) expected.push_back(-2147483648.0 + i);
+        } else if (canonicalAlias) {
+            // Ordinary finite Float32 neighbors differ by one representable
+            // code near 1.0, although both compact labels may read as 1.
+            expected = {1.0, 1.0 + 1.0 / 8388608.0, 2.0, 3.0,
+                        3.5, 4.0, 5.0, 6.0,
+                        -7.0, 8.0, 9.0, 10.0};
         } else {
             expected = {-2.5, 1.0, 2.0, std::numeric_limits<double>::quiet_NaN(),
                         3.5, 4.0, 5.0, 6.0,
@@ -3034,7 +3045,7 @@ private slots:
                 } else {
                     const auto bits = static_cast<float>(format == GraphicsImagePixelFormat::Mono32Float
                         && std::isnan(value) ? std::numeric_limits<double>::quiet_NaN() : value);
-                    if (index == 11) {
+                    if (!canonicalAlias && index == 11) {
                         const float infinity = std::numeric_limits<float>::infinity();
                         std::memcpy(target, &infinity, sizeof(infinity));
                     } else {
@@ -3043,11 +3054,32 @@ private slots:
                 }
             }
         GraphicsImage image;
-        image.width = width;
-        image.height = height;
-        image.stride = stride;
-        image.pixelFormat = format;
-        image.pixels = own<std::uint8_t>(builder, std::move(storage));
+        GraphicsFrame canonical;
+        if (canonicalAlias) {
+            // Use the actual public canonical Builder path rather than
+            // forming an independent typed copy for the draw test.
+            GraphicsFrameBuilder originalBuilder;
+            auto* reserved = originalBuilder.reserve(storage.size());
+            QVERIFY(reserved);
+            std::memcpy(reserved, storage.data(), storage.size());
+            const auto code = format == GraphicsImagePixelFormat::Mono32 ? 0x01200111U : 0x0120012FU;
+            const auto layout = GraphicsStandardWideMonoSourceFixture::layout(code, width, height, stride);
+            originalBuilder.addSourceComponent("original", layout, {{reserved, storage.size()}});
+            originalBuilder.addSourceImageView("view", "original", 0U);
+            const auto published = originalBuilder.publish();
+            QVERIFY(published);
+            canonical = published.value();
+            image = canonical.firstImage()->payload;
+            QCOMPARE(image.data(), static_cast<const std::uint8_t*>(reserved));
+            QCOMPARE(image.data(), canonical.firstSourceComponent()->payload.partBytes[0].data());
+            QCOMPARE(image.pixelFormat, format);
+        } else {
+            image.width = width;
+            image.height = height;
+            image.stride = stride;
+            image.pixelFormat = format;
+            image.pixels = own<std::uint8_t>(builder, std::move(storage));
+        }
         QVERIFY(image.isValid());
         auto payload = ge::rhi::makeScalarImagePayload(image, 103);
         QVERIFY(payload);
@@ -3098,7 +3130,7 @@ private slots:
             QCOMPARE(pixel->pixel.value, value);
         }
         // A non-finite sample is a hole, not a rounded scalar.
-        if (format == GraphicsImagePixelFormat::Mono32Float) {
+        if (format == GraphicsImagePixelFormat::Mono32Float && !canonicalAlias) {
             QVERIFY(!inspectWorld(3.0, 0.0).has_value());
             QVERIFY(!inspectWorld(3.0, 2.0).has_value());
         }
