@@ -1677,7 +1677,8 @@ void canonicalSourceMetadataRecyclesWithoutAllocations()
 
     const auto make = [&](const GraphicsSampleComponentLayout& layout, const std::uint8_t* bytes) {
         GraphicsFrameBuilder builder(source);
-        builder.addSourceComponent("original", layout, {{bytes, 4U}});
+        const GraphicsSamplePartSource part{bytes, 4U};
+        builder.addSourceComponent("original", layout, &part, 1U);
         builder.addSourceImageView("view", "original", 0U);
         return published(builder);
     };
@@ -1730,6 +1731,7 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--source-metadata-reuse")
     {
+        aWarmStreamAllocatesNoBookkeeping();
         canonicalSourceMetadataRecyclesWithoutAllocations();
         return 0;
     }
