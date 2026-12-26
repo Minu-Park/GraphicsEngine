@@ -155,7 +155,15 @@ auto frame = builder.publish(); // use the typed sample alias after publication
 The layout queries `graphicsSourceCanAliasImage()` and `graphicsSourceCanAliasRangeZ()`
 test the existing typed interpretation without committing memory or promising
 direct placement. The original layout and bytes stay available through
-`frame.sourceComponents()`. For a single JPEG encoded part, use the GenTL
+`frame.sourceComponents()`.
+The component and part `format` fields are optional actual source reports
+(zero is a real reported value). If a producer has documentation proving the
+same physical bytes use a particular standard layout despite a different or
+missing report, it may declare the canonical PFNC or GigE Vision key in
+`standardLayoutFormat`. Keep a reported vendor identity intact. Do not infer a
+standard interpretation solely from the type or byte count; without exact
+known consistent layout the bytes remain available as an original source
+without a typed alias. For a single JPEG encoded part, use the GenTL
 payload type (`GraphicsFormatAuthority::GenTLPayloadType`, code 5) or part data
 type (`GraphicsFormatAuthority::GenTLPartDataType`, code 10) as the actual
 encoding identity. Preserve a separate reported logical pixel format when

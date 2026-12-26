@@ -98,8 +98,11 @@ in memory. Every other depth fills its bytes and is `Packed`.
 The source-description contract in `GraphicsSampleLayout.h` and the identity
 inventory in `GraphicsFormatRegistry.h` are the foundation for representing
 machine-vision source data without converting it to a legacy display format.
-The original encoding is the canonical source identity: a standard PFNC or
+The original reported encoding identity is a source fact: a standard PFNC or
 GenTL identity where reported; vendor namespaces are retained when applicable.
+An absent report is distinct from a numeric code zero. A documented exact
+standard physical layout can be stated separately without relabelling that
+reported identity or claiming a conversion.
 `GraphicsSampleComponent` retains the exact ordered readable byte spans of that
 source. The existing `GraphicsImagePixelFormat` table describes interpreted
 2D views; it is not another authority for assigning standard source format
@@ -114,14 +117,23 @@ identities.
   `GenTL.PartDataType`), not PFNC pixel-format keys. The registry does not guess an interpretation from the
   encoded pixel width or a display name. A known identity is not a declaration
   of decoder, display, numeric analysis or storage conformance.
-- `GraphicsSampleComponentLayout` has the format of the logical component,
-  optional sample extent and source identifiers, and an ordered list of parts.
-  Each part describes its own format where reported, sampling extent, bit and
+- `GraphicsSampleComponentLayout` has the optional reported format of the logical
+  component, optional sample extent and source identifiers, and an ordered list
+  of parts. Each part describes its own format where reported, sampling extent, bit and
   byte order and physical storage kind: raster, array, encoded or opaque. A
   format label, source container/part/flow offsets and optional reported IDs
   are provenance, not addresses in local frame memory. Zero and an absent
   identifier are distinct. The existing capture, calibration and frame
   identity contracts remain the owners of that metadata.
+  Optional `standardLayoutFormat` on a component or part states a documented
+  exact physical encoding as a canonical PFNC or GigE Vision key. It is not a
+  second reported ID and needs no additional sample array. Omit it when the
+  report itself establishes the same standard encoding. In a single-part
+  raster, explicit compatible component and part facts must agree; a
+  conflicting known standard report or unqualified part does not grant a typed
+  alias. A missing or unrecognized identity still preserves the original
+  readable bytes without inventing semantic values. Encoded codec identity
+  remains separate from these pixel layout identities.
 - A plane has its own sampling grid and row layout; do not assume one
   byte-strided image for a planar or semiplanar component. A line-padded raster
   may report a physical row stride in bits. An image-continuous packed raster

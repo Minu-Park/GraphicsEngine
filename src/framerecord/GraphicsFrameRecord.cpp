@@ -297,6 +297,7 @@ void describePartLayout(Io& io, Part& part)
     io.value(8U, part.bitOrder);
     io.optional(9U, part.encoding, [&io](auto& format) { describeFormatIdentity(io, format); });
     io.record(10U, [&] { describePartAddress(io, part.source); });
+    io.optional(11U, part.standardLayoutFormat, [&io](auto& format) { describeFormatIdentity(io, format); });
 }
 
 template <typename Io, typename Layout>
@@ -305,12 +306,13 @@ template <typename Io, typename Layout>
     // The same pointer-free record is also consumed independently of a frame.
     std::uint32_t version = 1U;
     io.value(1U, version);
-    io.record(2U, [&] { describeFormatIdentity(io, layout.format); });
+    io.optional(2U, layout.format, [&io](auto& format) { describeFormatIdentity(io, format); });
     io.text(3U, layout.reportedFormatName);
     io.optional(4U, layout.extent, [&io](auto& extent) { describeExtent(io, extent); });
     io.record(5U, [&] { describeComponentAddress(io, layout.source); });
     io.list(6U, layout.parts, GraphicsSampleComponent::kMaximumParts,
             [&io](auto& part) { describePartLayout(io, part); });
+    io.optional(7U, layout.standardLayoutFormat, [&io](auto& format) { describeFormatIdentity(io, format); });
     return version == 1U && !graphics_frame_detail::sourceLayoutProblem(layout);
 }
 

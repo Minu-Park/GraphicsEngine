@@ -1454,7 +1454,7 @@ void canonicalSourceComponentKeepsPhysicalParts()
 void opaqueSourceComponentRetainsIdentity()
 {
     GraphicsSampleComponentLayout layout;
-    layout.format = {GraphicsFormatAuthority::GenTL, UINT64_C(0x8765432100000001), 1001U, "vendor.example"};
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, UINT64_C(0x8765432100000001), 1001U, "vendor.example"};
     layout.parts.resize(1U);
     layout.parts[0].format = layout.format;
     layout.parts[0].source.partId = 0U;

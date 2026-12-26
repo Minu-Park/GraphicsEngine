@@ -355,7 +355,7 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
     const Storage storage;
     GraphicsSampleComponent planar;
     auto& layout = planar.layout;
-    layout.format = {GraphicsFormatAuthority::Pfnc, 0x02180021U, std::nullopt, {}};
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x02180021U, std::nullopt, {}};
     layout.reportedFormatName = "RGB8_Planar";
     layout.extent = GraphicsSampleExtent{2U, 2U};
     layout.source.containerId = 7U;
@@ -391,7 +391,7 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
             {value, 2U, 0xA1U, 0xB2U, 3U, 4U, 0xC3U, 0xD4U}));
     }
     GraphicsSampleComponent opaque;
-    opaque.layout.format = {GraphicsFormatAuthority::Vendor, 0xFEDCBA9876543210ULL, 0U, "Example vendor"};
+    opaque.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor, 0xFEDCBA9876543210ULL, 0U, "Example vendor"};
     opaque.layout.reportedFormatName = "Source bytes";
     GraphicsSamplePartLayout opaquePart;
     opaquePart.source.partId = 0U;
@@ -472,7 +472,7 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
         assert(first.partBytes[i][2] == 0xA1U && first.partBytes[i][7] == 0xD4U);
     }
     const auto& second = restored.value().sourceComponents()[1].payload;
-    assert(second.layout.format.code == 0xFEDCBA9876543210ULL && second.layout.format.namespaceCode == 0U);
+    assert(second.layout.format->code == 0xFEDCBA9876543210ULL && second.layout.format->namespaceCode == 0U);
     assert(!second.layout.extent && !second.layout.parts[0].raster && !second.layout.source.sourceId);
     assert(sameSamples(second.partBytes[0], opaque.partBytes[0]));
 
@@ -483,13 +483,120 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
     assert(spans == 4U);
 }
 
+/** The report and an evidenced standard layout are independent facts, including absence versus zero. */
+void reportedAndStandardLayoutIdentitiesRoundTrip()
+{
+    const Storage storage;
+    const GraphicsFormatIdentity vendorZero{GraphicsFormatAuthority::Vendor, 0U, std::nullopt, "Example SDK"};
+    const GraphicsFormatIdentity vendorPart{GraphicsFormatAuthority::Vendor, 7U, std::nullopt, "Example SDK"};
+    const GraphicsFormatIdentity mono16{GraphicsFormatAuthority::Pfnc, 0x01100007U, std::nullopt, {}};
+    GraphicsSampleComponent unknown;
+    unknown.layout.reportedFormatName = "SDK samples";
+    unknown.layout.parts.resize(1U);
+    unknown.partBytes.push_back(storage.put<std::uint8_t>(1U, 1U, {17, 29, 41}));
+    const auto rasterLayout = [&] {
+        GraphicsSampleComponentLayout layout;
+        layout.extent = GraphicsSampleExtent{2U, 2U};
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+        part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+        return layout;
+    };
+    GraphicsSampleComponent vendor;
+    vendor.layout = rasterLayout();
+    vendor.layout.format = vendorZero;
+    vendor.layout.standardLayoutFormat = mono16;
+    vendor.layout.parts[0].format = vendorZero;
+    vendor.partBytes.push_back(storage.put<std::uint8_t>(0U, 0U, {1, 2, 3, 4, 5, 6, 7, 8}));
+    GraphicsSampleComponent partOnly;
+    partOnly.layout = rasterLayout();
+    partOnly.layout.parts[0].format = vendorPart;
+    partOnly.layout.parts[0].standardLayoutFormat = mono16;
+    partOnly.partBytes.push_back(storage.put<std::uint8_t>(0U, 16U, {8, 7, 6, 5, 4, 3, 2, 1}));
+
+    const Bytes vendorZeroId = join({text(1U, "Vendor"), text(4U, "Example SDK")});
+    const Bytes vendorPartId = join({text(1U, "Vendor"), number(2U, 7), text(4U, "Example SDK")});
+    const Bytes standardId = join({text(1U, "PFNC"), number(2U, 0x01100007)});
+    const auto extent = record(4U, {number(1U, 2), record(2U, {number(1U, 2)})});
+    const auto rowLayout = record(5U, {record(2U, {number(1U, 32)})});
+    const Bytes expectedUnknown = join({number(1U, 1), text(3U, "SDK samples"),
+        record(6U, {number(3U, 3)})});
+    const Bytes expectedVendor = join({number(1U, 1), field(2U, vendorZeroId), extent,
+        record(6U, {field(1U, vendorZeroId), extent, rowLayout, number(7U, 1)}),
+        field(7U, standardId)});
+    const Bytes expectedPart = join({number(1U, 1), extent,
+        record(6U, {field(1U, vendorPartId), extent, rowLayout, number(7U, 1), field(11U, standardId)})});
+    for (const auto& entry : {std::make_pair(&unknown.layout, &expectedUnknown),
+                              std::make_pair(&vendor.layout, &expectedVendor),
+                              std::make_pair(&partOnly.layout, &expectedPart)})
+    {
+        Bytes written;
+        assert(writeGraphicsSampleLayoutRecord(*entry.first, written) && written == *entry.second);
+        const auto restored = readGraphicsSampleLayoutRecord(written.data(), written.size());
+        assert(restored && restored.value().format == entry.first->format);
+        assert(restored.value().standardLayoutFormat == entry.first->standardLayoutFormat);
+        assert(restored.value().parts[0].format == entry.first->parts[0].format);
+        assert(restored.value().parts[0].standardLayoutFormat == entry.first->parts[0].standardLayoutFormat);
+    }
+
+    GraphicsFrameAssembler builder;
+    auto& content = builder.content();
+    content.sourceComponents.push_back({named("unreported"), unknown, std::nullopt});
+    content.sourceComponents.push_back({named("vendor"), vendor, std::nullopt});
+    content.sourceComponents.push_back({named("part"), partOnly, std::nullopt});
+    for (const auto* id : {"vendor", "part"})
+    {
+        GraphicsImage image;
+        image.width = 2; image.height = 2; image.stride = 4;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono16;
+        auto descriptor = named(id == std::string_view("vendor") ? "vendor-view" : "part-view");
+        descriptor.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, id, 0U});
+        content.images.push_back({descriptor, image, std::nullopt});
+    }
+    const auto frame = builder.publish();
+    assert(frame && frame.value().images().size() == 2U);
+    const auto record = write(frame.value(), storage);
+    const auto restored = read(record, storage);
+    assert(restored && write(restored.value(), storage) == record);
+    const auto sources = restored.value().sourceComponents();
+    assert(!sources[0].payload.layout.format && !sources[0].payload.layout.standardLayoutFormat);
+    assert(sources[1].payload.layout.format == vendorZero && sources[1].payload.layout.standardLayoutFormat == mono16);
+    assert(!sources[2].payload.layout.format && sources[2].payload.layout.parts[0].format == vendorPart
+        && sources[2].payload.layout.parts[0].standardLayoutFormat == mono16);
+    assert(sameSamples(sources[0].payload.partBytes[0], unknown.partBytes[0]));
+    for (std::size_t i = 0; i < 2U; ++i)
+    {
+        const auto& raw = sources[i + 1U].payload.partBytes[0];
+        const auto& image = restored.value().images()[i].payload.pixels;
+        assert(image.data() == raw.data() && image.allocation() == raw.allocation());
+    }
+    std::size_t spans = 0U, bytes = 0U;
+    auto count = [&](const auto& span, std::size_t, std::size_t) {
+        if (!span.empty()) { ++spans; bytes += span.sizeBytes(); }
+    };
+    graphics_frame_detail::forEachSpan(restored.value(), count);
+    assert(spans == 3U && bytes == 19U);
+
+    // Same normal samples remain raw when a reported standard is not the
+    // declared equivalent, or a separately explicit part does not agree.
+    auto conflict = vendor.layout;
+    conflict.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    assert(!graphicsSourceCanAliasImage(conflict, 0U, 8U));
+    conflict = vendor.layout;
+    conflict.parts[0].standardLayoutFormat = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    assert(!graphicsSourceCanAliasImage(conflict, 0U, 8U));
+}
+
 /** A standard encoded image stores one byte stream, rather than imaginary pixel rows. */
 void encodedSourceJpegAliasesRoundTrip()
 {
     using namespace GraphicsJpegSourceFixture;
     const Storage original;
     GraphicsSampleComponent jpeg;
-    jpeg.layout.format = {GraphicsFormatAuthority::GenTLPayloadType, 5U, std::nullopt, {}};
+    jpeg.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPayloadType, 5U, std::nullopt, {}};
     jpeg.layout.extent = GraphicsSampleExtent{width, height};
     jpeg.layout.parts.resize(1U);
     jpeg.layout.parts[0].kind = GraphicsSampleStorageKind::Encoded;
@@ -551,7 +658,7 @@ void aliasRecordsRequestOnlyPhysicalParts()
     const auto makeLayout = [](const std::uint64_t code, const std::uint64_t stride,
                                const GraphicsSampleByteOrder order) {
         GraphicsSampleComponentLayout layout;
-        layout.format = {GraphicsFormatAuthority::Pfnc, code, std::nullopt, {}};
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, code, std::nullopt, {}};
         layout.extent = GraphicsSampleExtent{2U, 2U};
         layout.parts.resize(1U);
         auto& part = layout.parts[0];
@@ -677,7 +784,7 @@ void derivedSourcesRemainDistinctThroughFrameRecords()
 {
     const Storage storage;
     GraphicsSampleComponent original;
-    original.layout.format = {GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    original.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
     original.layout.extent = GraphicsSampleExtent{2U, 1U};
     original.layout.parts.resize(1U);
     auto& part = original.layout.parts[0];
@@ -722,7 +829,7 @@ void rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment()
 {
     Storage storage;
     GraphicsSampleComponent original;
-    original.layout.format = {GraphicsFormatAuthority::Pfnc, 0x012000BFU, std::nullopt, {}};
+    original.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x012000BFU, std::nullopt, {}};
     original.layout.extent = GraphicsSampleExtent{2U, 1U};
     original.layout.parts.resize(1U);
     auto& part = original.layout.parts[0];
@@ -1039,6 +1146,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--source-layout")
     {
         sourceLayoutsAndPhysicalPartsRoundTrip();
+        reportedAndStandardLayoutIdentitiesRoundTrip();
         encodedSourceJpegAliasesRoundTrip();
         aliasRecordsRequestOnlyPhysicalParts();
         derivedSourcesRemainDistinctThroughFrameRecords();
@@ -1050,6 +1158,7 @@ int main(int argc, char** argv)
         return 0;
     }
     sourceLayoutsAndPhysicalPartsRoundTrip();
+    reportedAndStandardLayoutIdentitiesRoundTrip();
     encodedSourceJpegAliasesRoundTrip();
     aliasRecordsRequestOnlyPhysicalParts();
     derivedSourcesRemainDistinctThroughFrameRecords();

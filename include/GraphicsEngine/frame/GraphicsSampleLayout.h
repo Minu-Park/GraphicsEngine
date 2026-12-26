@@ -137,6 +137,7 @@ struct GraphicsSamplePartAddress
  */
 struct GraphicsSamplePartLayout
 {
+    /** Format identity actually reported for this part, when available. */
     std::optional<GraphicsFormatIdentity> format;
     /** Reported label, when present; it is metadata, not part of the format key. */
     std::string reportedFormatName;
@@ -149,6 +150,10 @@ struct GraphicsSamplePartLayout
     GraphicsSampleBitOrder bitOrder = GraphicsSampleBitOrder::Unspecified;
     std::optional<GraphicsFormatIdentity> encoding;
     GraphicsSamplePartAddress source;
+    /** Documented exact standard physical layout of these bytes, distinct from the reported identity.
+     * Use only a canonical PFNC or GigE Vision identity, and omit when the report already specifies it.
+     */
+    std::optional<GraphicsFormatIdentity> standardLayoutFormat;
 
     /**
      * Bit position of a line-padded row relative to the source span. Returns no
@@ -191,10 +196,17 @@ struct GraphicsSampleComponentAddress
  */
 struct GraphicsSampleComponentLayout
 {
-    GraphicsFormatIdentity format;
+    /** Original format identity actually reported for the logical component, if available.
+     * No report is different from a reported numeric zero.
+     */
+    std::optional<GraphicsFormatIdentity> format;
     /** Reported label, when present; it is metadata, not part of the format key. */
     std::string reportedFormatName;
     std::optional<GraphicsSampleExtent> extent;
     GraphicsSampleComponentAddress source;
     std::vector<GraphicsSamplePartLayout> parts;
+    /** Documented exact standard physical layout of this component, without relabelling the report.
+     * A canonical PFNC or GigE Vision identity, not a second reported fact or converted payload.
+     */
+    std::optional<GraphicsFormatIdentity> standardLayoutFormat;
 };

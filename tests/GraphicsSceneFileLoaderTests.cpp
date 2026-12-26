@@ -1176,6 +1176,7 @@ private slots:
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
+    void gfdReportedAndStandardLayoutIdentitiesRoundTrip();
     void gfdDerivedSourceRelationsRoundTrip();
     void standardImageAliasesKeepCodesAndExistingDecode();
     void standardEncodedJpegAliasRetainsPixelsAndSource();
@@ -2960,7 +2961,7 @@ void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
     const auto height = raster({GraphicsFormatAuthority::GenTL, 0x012000BFU, 4U, {}}, 12U,
                                GraphicsSampleByteOrder::LittleEndian);
     GraphicsSampleComponentLayout opaque;
-    opaque.format = {GraphicsFormatAuthority::Vendor, 0xFEDCBA9876543210ULL, 0U, "Example sensor"};
+    opaque.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor, 0xFEDCBA9876543210ULL, 0U, "Example sensor"};
     opaque.parts.resize(1U);
     constexpr std::array<std::uint8_t, 8> monoBytes{1, 2, 3, 0xA1, 4, 5, 6, 0xB2};
     constexpr std::array<float, 6> heights{1.5F, 2.0F, -999.0F, -3.5F, 5.0F, 6.0F};
@@ -3127,12 +3128,121 @@ void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
     QVERIFY(std::memcmp(unalignedData, heights.data(), sizeof(heights)) == 0);
 }
 
+void GraphicsSceneFileLoaderTests::gfdReportedAndStandardLayoutIdentitiesRoundTrip()
+{
+    const GraphicsFormatIdentity vendorZero{GraphicsFormatAuthority::Vendor, 0U, std::nullopt, "Example SDK"};
+    const GraphicsFormatIdentity vendorPart{GraphicsFormatAuthority::Vendor, 0x100000007ULL, std::nullopt, "Example SDK"};
+    const GraphicsFormatIdentity mono16{GraphicsFormatAuthority::Pfnc, 0x01100007U, std::nullopt, {}};
+    const GraphicsFormatIdentity c32f{GraphicsFormatAuthority::Pfnc, 0x012000BFU, std::nullopt, {}};
+    const auto raster = [](const std::uint64_t rowBits) {
+        GraphicsSampleComponentLayout layout;
+        layout.extent = GraphicsSampleExtent{2U, 2U};
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, rowBits};
+        part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+        return layout;
+    };
+    GraphicsSampleComponentLayout unreported;
+    unreported.reportedFormatName = "SDK delivered samples";
+    unreported.parts.resize(1U);
+    unreported.parts[0].kind = GraphicsSampleStorageKind::Array;
+    unreported.parts[0].extent = GraphicsSampleExtent{5U, std::nullopt};
+    constexpr std::array<std::uint8_t, 5> auxiliary{2, 4, 6, 8, 10};
+
+    auto vendor = raster(48U);
+    vendor.format = vendorZero;
+    vendor.standardLayoutFormat = mono16;
+    vendor.parts[0].format = vendorZero;
+    constexpr std::array<std::uint8_t, 12> wordBytes{1, 2, 3, 4, 0xA1, 0xB2, 5, 6, 7, 8, 0xC3, 0xD4};
+    auto part = raster(64U);
+    part.parts[0].format = vendorPart;
+    part.parts[0].standardLayoutFormat = c32f;
+    constexpr std::array<float, 4> z{1.25F, 2.5F, 3.75F, 4.5F};
+    constexpr std::array<std::uint8_t, 4> mask{1, 1, 0, 1};
+    QVERIFY(!graphicsSourceCanAliasImage(unreported, 0U, auxiliary.size()));
+    QVERIFY(graphicsSourceCanAliasImage(vendor, 0U, wordBytes.size()));
+    QVERIFY(graphicsSourceCanAliasRangeZ(part, 0U, sizeof(z)));
+
+    GraphicsFrameBuilder builder;
+    builder.addSourceComponent("unreported", unreported, {{auxiliary.data(), auxiliary.size()}});
+    builder.addSourceComponent("vendor-image", vendor, {{wordBytes.data(), wordBytes.size()}});
+    builder.addSourceComponent("vendor-part", part, {{z.data(), sizeof(z)}});
+    builder.addSourceImageView("image", "vendor-image", 0U);
+    const auto range = builder.addSourceRangeView("range", "vendor-part", 0U, GraphicsRangeChannel::ValidMask);
+    range->zOffset = 10.0; range->zScale = 2.0; range->lengthUnit = GraphicsLengthUnit::Micrometer;
+    std::memcpy(range.validMask(), mask.data(), mask.size());
+    const auto frame = builder.publish();
+    QVERIFY(frame);
+
+    const auto check = [&](const GraphicsFrame& restored) {
+        QCOMPARE(restored.sourceComponents().size(), std::size_t(3));
+        QCOMPARE(restored.images().size(), std::size_t(1));
+        QCOMPARE(restored.ranges().size(), std::size_t(1));
+        const auto sources = restored.sourceComponents();
+        QVERIFY(!sources[0].payload.layout.format && !sources[0].payload.layout.standardLayoutFormat
+            && !sources[0].payload.layout.parts[0].format);
+        QCOMPARE(sources[0].payload.layout.reportedFormatName, unreported.reportedFormatName);
+        QVERIFY(std::equal(auxiliary.begin(), auxiliary.end(), sources[0].payload.partBytes[0].begin()));
+        QVERIFY(sources[1].payload.layout.format == vendorZero && sources[1].payload.layout.standardLayoutFormat == mono16);
+        QVERIFY(sources[1].payload.layout.parts[0].format == vendorZero);
+        QVERIFY(!sources[2].payload.layout.format && !sources[2].payload.layout.standardLayoutFormat);
+        QVERIFY(sources[2].payload.layout.parts[0].format == vendorPart);
+        QVERIFY(sources[2].payload.layout.parts[0].standardLayoutFormat == c32f);
+        const auto& image = restored.firstImage()->payload;
+        const auto& measured = restored.firstRange()->payload;
+        QCOMPARE(image.data(), sources[1].payload.partBytes[0].data());
+        QVERIFY(std::equal(wordBytes.begin(), wordBytes.end(), image.pixels.begin()));
+        QCOMPARE(graphicsImageScalarAt(image, 1, 1), double(0x0807));
+        QCOMPARE(static_cast<const void*>(measured.zValues.data()),
+                 static_cast<const void*>(sources[2].payload.partBytes[0].data()));
+        QVERIFY(std::equal(z.begin(), z.end(), measured.zValues.begin()));
+        QVERIFY(std::equal(mask.begin(), mask.end(), measured.validMask.begin()));
+        QCOMPARE(measured.physicalZAt(1, 1), 19.0F);
+        std::size_t arrays = 0U, bytes = 0U;
+        auto count = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty()) { ++arrays; bytes += span.sizeBytes(); }
+        };
+        graphics_frame_detail::forEachSpan(restored, count);
+        QCOMPARE(arrays, std::size_t(4));
+        QCOMPARE(bytes, auxiliary.size() + wordBytes.size() + sizeof(z) + mask.size());
+    };
+    check(frame.value());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame.value(), directory.filePath("reported-layout.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto restored = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+    check(restored.frame);
+
+    auto encoded = std::make_shared<QByteArray>();
+    QBuffer output(encoded.get());
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame.value(), output).success);
+    output.close();
+    QBuffer input(encoded.get());
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    std::size_t arrays = 0U, sampleBytes = 0U;
+    const auto borrowed = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), encoded,
+        [&](const std::uint8_t* data, const std::size_t size) {
+            ++arrays; sampleBytes += size;
+            return std::shared_ptr<const std::uint8_t>(encoded, data);
+        });
+    QVERIFY2(borrowed.succeeded(), qPrintable(borrowed.diagnostic));
+    QCOMPARE(arrays, std::size_t(4));
+    QCOMPARE(sampleBytes, auxiliary.size() + wordBytes.size() + sizeof(z) + mask.size());
+    check(borrowed.frame);
+}
+
 void GraphicsSceneFileLoaderTests::gfdDerivedSourceRelationsRoundTrip()
 {
     // Standard Mono12p original bytes with row padding; a separate normalized
     // Mono16 resource represents the actual converted codes, not those same bytes.
     GraphicsSampleComponentLayout layout;
-    layout.format = {GraphicsFormatAuthority::GenTL, 0x010C0047U, 4U, {}};
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, 0x010C0047U, 4U, {}};
     layout.extent = GraphicsSampleExtent{3U, 2U};
     layout.parts.resize(1U);
     auto& part = layout.parts[0];
@@ -3429,7 +3539,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
                             row[(i * storedBits + bit) / 8] |= static_cast<std::uint8_t>(1U << ((i * storedBits + bit) % 8));
         }
         GraphicsSampleComponentLayout layout;
-        layout.format = {fixture.gev ? GraphicsFormatAuthority::GigEVision : GraphicsFormatAuthority::Pfnc,
+        layout.format = GraphicsFormatIdentity{fixture.gev ? GraphicsFormatAuthority::GigEVision : GraphicsFormatAuthority::Pfnc,
                          fixture.code, std::nullopt, {}};
         layout.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(width), height};
         layout.parts.resize(1U);
@@ -3443,12 +3553,12 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         QVERIFY2(graphicsSourceCanAliasImage(layout, 0U, raw.size()), comment.constData());
         // Only the corresponding GenTL namespace resolves the standard.
         auto transport = layout;
-        transport.format = {GraphicsFormatAuthority::GenTL, fixture.code, fixture.gev ? 1U : 4U, {}};
+        transport.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, fixture.code, fixture.gev ? 1U : 4U, {}};
         QVERIFY2(graphicsSourceCanAliasImage(transport, 0U, raw.size()), comment.constData());
         if (fixture.gev)
         {
             auto otherNamespace = transport;
-            otherNamespace.format.namespaceCode = 4U;
+            otherNamespace.format->namespaceCode = 4U;
             // This declared namespace is not a qualified GEV interpretation.
             QVERIFY(!graphicsSourceCanAliasImage(otherNamespace, 0U, raw.size()));
         }
@@ -3559,7 +3669,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
     // A valid image-continuous packed Mono12p raster can be preserved but
     // cannot be projected as byte-strided rows by the existing typed reader.
     GraphicsSampleComponentLayout continuous;
-    continuous.format = {GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    continuous.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
     continuous.extent = GraphicsSampleExtent{3U, 2U};
     continuous.parts.resize(1U);
     continuous.parts[0].kind = GraphicsSampleStorageKind::Raster;

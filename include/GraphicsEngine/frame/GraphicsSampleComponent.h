@@ -65,10 +65,19 @@ struct GraphicsSourceReference
 
 namespace graphics_frame_detail
 {
+/** A declared standard byte equivalence uses a canonical standard key, not a transport or vendor alias. */
+[[nodiscard]] inline bool isCanonicalStandardLayoutFormat(const GraphicsFormatIdentity& identity) noexcept
+{
+    return !identity.namespaceCode && identity.vendorAuthority.empty()
+        && (identity.authority == GraphicsFormatAuthority::Pfnc || identity.authority == GraphicsFormatAuthority::GigEVision);
+}
+
 /** The source model describes bytes, not decoder support or interpreted sample values. */
 [[nodiscard]] inline const char* sourceLayoutProblem(const GraphicsSampleComponentLayout& layout) noexcept
 {
-    if (layout.format.authority.empty()) return "the source format identity is missing";
+    if (layout.format && layout.format->authority.empty()) return "a reported source format identity is missing";
+    if (layout.standardLayoutFormat && !isCanonicalStandardLayoutFormat(*layout.standardLayoutFormat))
+        return "the documented standard layout needs a canonical standard identity";
     if (layout.parts.empty()) return "the source component has no parts";
     if (layout.parts.size() > GraphicsSampleComponent::kMaximumParts) return "there are too many source parts";
     const auto extentValid = [](const std::optional<GraphicsSampleExtent>& extent) {
@@ -79,6 +88,8 @@ namespace graphics_frame_detail
     {
         if ((part.format && part.format->authority.empty()) || (part.encoding && part.encoding->authority.empty()))
             return "a reported part format identity is missing";
+        if (part.standardLayoutFormat && !isCanonicalStandardLayoutFormat(*part.standardLayoutFormat))
+            return "the documented standard part layout needs a canonical standard identity";
         if (!extentValid(part.extent)) return "the part extent is not positive";
         if (part.firstBitOffset > 7U) return "the first sample bit is outside its first byte";
         switch (part.kind)

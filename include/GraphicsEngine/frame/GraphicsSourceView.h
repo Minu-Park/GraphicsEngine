@@ -121,22 +121,64 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"BayerBG12Packed", GraphicsImagePixelFormat::BayerBG12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
 };
 
-/** Resolves exact standard pixel identities and their corresponding GenTL namespaces. */
-[[nodiscard]] inline const GraphicsRegisteredFormat* sourceRegisteredPixelFormat(const GraphicsFormatIdentity& identity) noexcept
+/** Resolves only the reported standard domain, without inferring from a numeric value. */
+[[nodiscard]] inline std::string_view sourcePixelAuthority(const GraphicsFormatIdentity& identity) noexcept
 {
-    if (!identity.vendorAuthority.empty()) return nullptr;
-    if ((identity.authority == GraphicsFormatAuthority::Pfnc || identity.authority == GraphicsFormatAuthority::GigEVision)
-        && !identity.namespaceCode) return GraphicsFormatRegistry::find(identity);
+    if (!identity.vendorAuthority.empty()) return {};
+    if (isCanonicalStandardLayoutFormat(identity)) return identity.authority;
     if (identity.authority == GraphicsFormatAuthority::GenTL)
     {
-        // Keep the standard namespaces distinct; do not search the other
-        // registry domain by numeric coincidence.
-        if (identity.namespaceCode == 4U)
-            return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, identity.code);
-        if (identity.namespaceCode == 1U)
-            return GraphicsFormatRegistry::find(GraphicsFormatAuthority::GigEVision, identity.code);
+        // Keep the standard namespaces distinct.
+        if (identity.namespaceCode == 4U) return GraphicsFormatAuthority::Pfnc;
+        if (identity.namespaceCode == 1U) return GraphicsFormatAuthority::GigEVision;
     }
-    return nullptr;
+    return {};
+}
+
+[[nodiscard]] inline const GraphicsRegisteredFormat* sourceRegisteredPixelFormat(const GraphicsFormatIdentity& identity) noexcept
+{
+    const auto authority = sourcePixelAuthority(identity);
+    return authority.empty() ? nullptr : GraphicsFormatRegistry::find(authority, identity.code);
+}
+
+struct SourceLayoutResolution
+{
+    const GraphicsRegisteredFormat* format = nullptr;
+    bool conflict = false;
+};
+
+/** A documented equivalent byte layout is separate from the reported source fact. */
+[[nodiscard]] inline SourceLayoutResolution resolveSourceLayout(
+    const std::optional<GraphicsFormatIdentity>& reported,
+    const std::optional<GraphicsFormatIdentity>& standardLayout) noexcept
+{
+    const auto* actual = reported ? sourceRegisteredPixelFormat(*reported) : nullptr;
+    if (!standardLayout) return {actual, false};
+    if (!isCanonicalStandardLayoutFormat(*standardLayout)) return {nullptr, true};
+    const auto* standard = sourceRegisteredPixelFormat(*standardLayout);
+    if (!standard) return {nullptr, true};
+    // A reported standard code (even an unknown one) is not a vendor code
+    // that can be given another standard layout by an adapter.
+    if (reported && !sourcePixelAuthority(*reported).empty() && actual != standard)
+        return {nullptr, true};
+    return {standard, false};
+}
+
+[[nodiscard]] inline const GraphicsRegisteredFormat* sourceRasterFormat(
+    const GraphicsSampleComponentLayout& layout, const GraphicsSamplePartLayout& part) noexcept
+{
+    const auto component = resolveSourceLayout(layout.format, layout.standardLayoutFormat);
+    const auto plane = resolveSourceLayout(part.format, part.standardLayoutFormat);
+    if (component.conflict || plane.conflict
+        || (component.format && plane.format && component.format != plane.format))
+        return nullptr;
+    // An explicit noninterpretable part cannot be silently relabelled using
+    // a different logical component. A matching repeated vendor report may
+    // use the component's documented exact single-part layout.
+    if (part.format && !plane.format && component.format
+        && (!layout.standardLayoutFormat || !layout.format || *part.format != *layout.format))
+        return nullptr;
+    return component.format ? component.format : plane.format;
 }
 
 /**
@@ -157,7 +199,8 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     if (part.kind != GraphicsSampleStorageKind::Encoded || part.raster || part.firstBitOffset != 0U)
         return std::nullopt;
     const bool jpeg = part.encoding ? isGenTlJpeg(*part.encoding)
-                                    : isGenTlJpeg(layout.format) || (part.format && isGenTlJpeg(*part.format));
+                                    : (layout.format && isGenTlJpeg(*layout.format))
+                                        || (part.format && isGenTlJpeg(*part.format));
     if (!jpeg) return std::nullopt;
     const auto* componentExtent = layout.extent && layout.extent->height ? &*layout.extent : nullptr;
     const auto* partExtent = part.extent && part.extent->height ? &*part.extent : nullptr;
@@ -184,9 +227,8 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     if (layout.parts.size() != 1U || partIndex != 0U) return std::nullopt;
     const auto& part = layout.parts[partIndex];
     if (part.kind == GraphicsSampleStorageKind::Encoded) return encodedJpegView(layout, part);
-    const auto* format = sourceRegisteredPixelFormat(layout.format);
-    if (!format || (part.format && sourceRegisteredPixelFormat(*part.format) != format)
-        || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
+    const auto* format = sourceRasterFormat(layout, part);
+    if (!format || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
         || !part.extent || !part.extent->height || !part.raster
         || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded || !part.raster->rowStrideBits
         || *part.raster->rowStrideBits % 8U != 0U) return std::nullopt;
