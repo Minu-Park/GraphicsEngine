@@ -4803,7 +4803,7 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
 
     // Overflow-safe estimate of the count-scaled management storage (broker and
     // arena lists and records), materialized only after arena admission. The
-    // arena checks it on its own against the same ceiling that admits the payload.
+    // arena checks it independently of payload size against the reclaim target.
     constexpr std::size_t kMapNodeAllowance = 48U;
     constexpr std::size_t perSlotManagementBytes =
         sizeof(GraphicsAllocationId)

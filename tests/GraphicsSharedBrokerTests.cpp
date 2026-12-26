@@ -3283,6 +3283,63 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         releaseSet(broker, epoch, again.value());
         QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
     }
+
+    // Adaptive monotonicity: the same count gets one metadata verdict regardless
+    // of payload size. The metadata estimate for 4096 slots sits between the
+    // 256 KiB floor and the 256 MiB effective budget of a covering sample, so
+    // the floor-sized payload must not be refused while a larger payload passes.
+    {
+        using namespace graphics_backend_detail;
+        constexpr std::size_t kFloor = 256U * 1024U;
+        constexpr std::size_t kEffective = 256U * 1024U * 1024U;
+        auto engine = SharedArenaAccess::createSampledTestEngine(kFloor);
+        GraphicsSharedBroker broker(*engine);
+        auto producer = engine->registerProducer({"broker-preflight-adaptive"}).value();
+        const GraphicsConnectionEpoch epoch = 9915U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+        const auto arena = SharedArenaAccess::arenaOf(*engine).lock();
+        QVERIFY(arena != nullptr);
+
+        MemoryBudgetSample covering;
+        covering.constraints[0] = {1024U * 1024U * 1024U, 512U * 1024U * 1024U, false};
+        covering.count = 1U;
+        SharedArenaAccess::sampleForTesting(*engine, covering, BudgetClock::now());
+        QCOMPARE(engine->stats().globalBudgetBytes, kEffective);
+        QCOMPARE(SharedArenaAccess::reclaimTargetBytes(arena), std::optional<std::size_t>{kEffective});
+
+        const auto tiny = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 4096U});
+        const auto larger = [&] {
+            if (tiny.hasValue()) releaseSet(broker, epoch, tiny.value());
+            return broker.createBufferSet(kWriterPeer, epoch, {4096U, 4096U, 4096U});
+        }();
+#if defined(__APPLE__)
+        // Adaptive shared provisioning fails closed on macOS, so passing the
+        // metadata gate shows as Allocation and never as the old Capacity refusal.
+        QVERIFY(!tiny.hasValue());
+        QCOMPARE(tiny.error(), GraphicsLeaseError::Allocation);
+        QVERIFY(!larger.hasValue());
+        QCOMPARE(larger.error(), GraphicsLeaseError::Allocation);
+#else
+        QVERIFY(tiny.hasValue());
+        QCOMPARE(tiny.value().grants.size(), std::size_t{4096U});
+        QVERIFY(larger.hasValue());
+        QCOMPARE(larger.value().grants.size(), std::size_t{4096U});
+        releaseSet(broker, epoch, larger.value());
+#endif
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+
+        // With no valid sample the reclaim target falls back to the floor, and
+        // the same count's metadata alone exceeds it again.
+        SharedArenaAccess::sampleForTesting(*engine, {}, BudgetClock::now());
+        QCOMPARE(engine->stats().globalBudgetBytes, kFloor);
+        QCOMPARE(SharedArenaAccess::reclaimTargetBytes(arena), std::optional<std::size_t>{kFloor});
+        const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 4096U});
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
+    }
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

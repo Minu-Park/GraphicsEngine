@@ -2879,11 +2879,16 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
             return GraphicsFrameError::Disconnected;
 
         ProducerRecord& producer = producerIt->second;
-        // Management storage is feasible on its own against the same ceiling that
-        // admits the payload. It never consumes payload budget, so a payload that
-        // exactly fits keeps fitting; a count whose lists and records alone exceed
-        // the ceiling is refused here, before any block is created or evicted.
-        if (managementBytes > admissionLimitLocked(producer, totalBytes)
+        // Management storage is feasible on its own against the reclaim target,
+        // independent of payload size: comparing against the payload admission
+        // limit would refuse a floor-sized payload whose metadata fits the
+        // effective budget while admitting the same count with a larger payload.
+        // The reclaim target is the effective budget while admission is open and
+        // covering, and the adaptive floor (or fixed global budget) otherwise.
+        // The estimate never consumes payload budget, so an exactly fitting
+        // payload keeps fitting; a count whose lists and records alone exceed
+        // the target is refused here, before any block is created or evicted.
+        if (managementBytes > reclaimTargetLocked()
             || (producer.maxBytes && managementBytes > *producer.maxBytes))
         {
             if (evidence) *evidence = resourceEvidenceLocked(capacityCauseLocked(producer, managementBytes, 0U));
