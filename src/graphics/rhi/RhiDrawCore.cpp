@@ -58,12 +58,11 @@ bool isStopped(const std::atomic<bool>* cancelled)
     return cancelled && cancelled->load(std::memory_order_relaxed);
 }
 
-template<class PositionAt, class Colors>
-std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, const Colors& colors,
-    const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled = nullptr)
+template<class PositionAt, class ColorAt>
+std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, bool hasRgb, ColorAt colorAt,
+    const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled)
 {
-    if (!count || (!colors.empty() && colors.size() != count * 3U)
-        || count > kMaximumDrawVertices)
+    if (!count || count > kMaximumDrawVertices)
         return std::nullopt;
     // Cancellation is observed at a coarse interval so a superseded or
     // cancelled build stops packing instead of running to completion.
@@ -71,7 +70,7 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
 
     DrawPayload out;
     out.vertices.resize(count);
-    out.hasRgb = !colors.empty();
+    out.hasRgb = hasRgb;
     constexpr double infinity = std::numeric_limits<double>::infinity();
     std::array<double, 3> minimum{infinity, infinity, infinity}, maximum{-infinity, -infinity, -infinity};
     for (std::size_t i = 0; i < count; ++i) {
@@ -92,13 +91,23 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
             vertex.position[axis] = static_cast<float>(local[axis]);
             minimum[axis] = std::min(minimum[axis], double(vertex.position[axis]));
             maximum[axis] = std::max(maximum[axis], double(vertex.position[axis]));
-            if (out.hasRgb) vertex.color[axis] = colors[i * 3U + axis];
+            if (out.hasRgb) vertex.color[axis] = colorAt(i, axis);
         }
     }
     if (!(minimum[0] <= maximum[0])) return std::nullopt; // No valid position.
     out.boundsMinimum = minimum;
     out.boundsMaximum = maximum;
     return out;
+}
+
+template<class PositionAt, class Colors>
+std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, const Colors& colors,
+    const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled = nullptr)
+{
+    if (!colors.empty() && colors.size() != count * 3U) return std::nullopt;
+    return packVertices(count, positionAt, !colors.empty(), [&colors](std::size_t point, std::size_t axis) {
+        return colors[point * 3U + axis];
+    }, origin, invalid, cancelled);
 }
 
 template<class Coordinates, class Colors>
@@ -520,14 +529,17 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::ui
     return out;
 }
 
-std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, OrganizedSource source,
-    const std::atomic<bool>* cancelled)
+namespace
+{
+std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
+    const GraphicsSpan<std::uint8_t>* compactColors, const std::atomic<bool>* cancelled)
 {
     using namespace GraphicsRangeGeometry::detail;
     const auto* rows = std::get_if<OrganizedSource::RowStarts>(&source.identity);
-    const auto count = points.xyz.size() / 3U;
-    if (!points.isValid() || !source.range || source.revision == 0 || !rows
-        || !hasPointRowStarts(*source.range, *rows, count))
+    if (!source.range || source.revision == 0 || !rows || rows->empty())
+        return std::nullopt;
+    const auto count = rows->back();
+    if (!hasPointRowStarts(*source.range, *rows, count))
         return std::nullopt;
     const auto& range = *source.range;
     const auto first = sourceSampleForPoint(range, *rows, 0);
@@ -535,17 +547,42 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, Organiz
     source.renderOrigin = RangeCoordinateAccess::at(range, *first);
     if (!validOrigin(source.renderOrigin)) return std::nullopt;
 
-    // Walk renderable samples once in the existing compact cloud's order.
-    // Do not round calibrated absolute coordinates or store a second ID map.
-    auto sample = *first;
+    // Original row-order samples supply both the position and RGB. Compact
+    // coordinates and scalar arrays are unnecessary for the renderer.
+    const bool hasRgb = compactColors ? !compactColors->empty()
+        : range.rgb.size() == range.zValues.size() * 3U;
+    auto nextSample = *first;
+    auto sample = nextSample;
     auto result = packVertices(count, [&](std::size_t) {
-        while (sample < range.zValues.size() && !range.physicalPointIsRenderable(sample)) ++sample;
-        if (sample < range.zValues.size()) return RangeCoordinateAccess::at(range, sample++);
+        while (nextSample < range.zValues.size() && !range.physicalPointIsRenderable(nextSample))
+            ++nextSample;
+        if (nextSample < range.zValues.size()) {
+            sample = nextSample++;
+            return RangeCoordinateAccess::at(range, sample);
+        }
         return std::array<double,3>{std::numeric_limits<double>::quiet_NaN(),0,0};
-    }, points.rgb, source.renderOrigin, InvalidPosition::Refuse, cancelled);
+    }, hasRgb, [&](std::size_t point, std::size_t axis) {
+        return compactColors ? (*compactColors)[point * 3U + axis]
+            : range.rgb[sample * 3U + axis];
+    }, source.renderOrigin, InvalidPosition::Refuse, cancelled);
     if (!result) return std::nullopt;
     result->source = std::move(source);
     return result;
+}
+}
+
+std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, OrganizedSource source,
+    const std::atomic<bool>* cancelled)
+{
+    const auto* rows = std::get_if<OrganizedSource::RowStarts>(&source.identity);
+    if (!points.isValid() || !rows || rows->empty() || rows->back() != points.xyz.size() / 3U)
+        return std::nullopt;
+    return packOrganizedPoints(std::move(source), &points.rgb, cancelled);
+}
+
+std::optional<DrawPayload> makeDrawPayload(OrganizedSource source, const std::atomic<bool>* cancelled)
+{
+    return packOrganizedPoints(std::move(source), nullptr, cancelled);
 }
 
 std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uint64_t revision,

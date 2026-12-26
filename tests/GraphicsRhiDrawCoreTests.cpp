@@ -1619,13 +1619,13 @@ private slots:
                 ge::rhi::OrganizedSource{range, syncRows, 77, {}, {}});
             QVERIFY(expected);
 
-            const auto [workerCloud, workerRows] = buildCloud();
-            QVERIFY(workerCloud.isValid());
-            PointCloudData released = workerCloud;
-            const auto holder = packPreparedPointCloudDraw(released, range,
-                std::vector<std::size_t>(workerRows), {}, &cancelled);
+            graphics::presentation::DerivedBuildRequest request;
+            request.kind = graphics::presentation::DerivedBuildKind::PointCloud;
+            request.source = range;
+            const auto worker = graphics::presentation::buildDerivedGeometry(request, &cancelled);
+            const auto& holder = worker.drawPayload;
             QVERIFY(holder && holder->payload);
-            QVERIFY(released.xyz.empty() && released.rgb.empty());
+            QCOMPARE(holder->pointCount, syncCloud.xyz.size() / 3U);
             QString why;
             QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
             const auto& source = std::get<ge::rhi::OrganizedSource>(*holder->payload->source);
@@ -1634,6 +1634,104 @@ private slots:
         }
     }
 
+
+    // Compare the old materialized-cloud route against the actual worker with a
+    // small ordinary image-sized Range, including holes and two measured fields.
+    // Measure scratch allocations at the former frame allocator, not total RSS.
+    void organizedWorkerPacksOriginalRangeWithoutIntermediateCloud()
+    {
+        class AllocationCounter final : public GraphicsFrameAllocator
+        {
+        public:
+            GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes, std::size_t alignment) noexcept override
+            {
+                ++calls;
+                requestedBytes += bytes;
+                return GraphicsFrameContext::local().allocate(bytes, alignment);
+            }
+            std::size_t calls = 0;
+            std::size_t requestedBytes = 0;
+        };
+        using namespace graphics::presentation;
+        constexpr int width = 320, height = 240;
+        constexpr std::size_t samples = width * height;
+        auto range = std::make_shared<RangeFrame>();
+        range->width = width;
+        range->height = height;
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range->xScale = range->yScale = 0.025;
+        range->xOffset = 100000.0;
+        range->yOffset = -200000.0;
+        std::vector<float> z(samples), intensity(samples), confidence(samples);
+        std::vector<std::uint8_t> rgb(samples * 3U), mask(samples, 1U);
+        std::size_t valid = 0;
+        for (std::size_t i = 0; i < samples; ++i)
+        {
+            z[i] = float(i % 100U) * 0.125F;
+            intensity[i] = float(i % 251U);
+            confidence[i] = float(i % 101U) * 0.01F;
+            rgb[i * 3U] = std::uint8_t(i % 251U);
+            rgb[i * 3U + 1U] = std::uint8_t(i % 127U);
+            rgb[i * 3U + 2U] = 111U;
+            mask[i] = i % 13U != 5U;
+            valid += mask[i];
+        }
+        GraphicsFrameAssembler sourceBuilder;
+        range->zValues = own<float>(sourceBuilder, std::move(z));
+        range->intensity = own<float>(sourceBuilder, std::move(intensity));
+        range->confidence = own<float>(sourceBuilder, std::move(confidence));
+        range->rgb = own<std::uint8_t>(sourceBuilder, std::move(rgb));
+        range->validMask = own<std::uint8_t>(sourceBuilder, std::move(mask));
+        sourceBuilder.addRange("range", *range);
+        auto frame = std::move(sourceBuilder).publish();
+        QVERIFY(frame);
+        DerivedBuildRequest request;
+        request.kind = DerivedBuildKind::PointCloud;
+        request.source = std::make_shared<const RangeFrame>(frame.value().ranges().front().payload);
+        request.colors.colorMode = ColorMode::Rainbow;
+        request.colors.scalarSource = ScalarFieldSource::Intensity;
+        std::atomic<bool> stop{false};
+        using Clock = std::chrono::steady_clock;
+        std::array<double, 3> oldTimes{}, newTimes{};
+        for (std::size_t iteration = 0; iteration < oldTimes.size(); ++iteration)
+        {
+            auto counter = std::make_shared<AllocationCounter>();
+            auto context = GraphicsFrameContext(counter);
+            const auto oldStart = Clock::now();
+            GraphicsFrameAssembler builder(context);
+            std::vector<std::size_t> rows;
+            auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *request.source, true, &rows);
+            QVERIFY(built);
+            builder.addPointCloud("derived", std::move(built).value());
+            auto published = std::move(builder).publish();
+            QVERIFY(published);
+            auto expected = ge::rhi::makeDrawPayload(published.value().pointClouds().front().payload,
+                ge::rhi::OrganizedSource{request.source, std::move(rows), 1, {}, {}});
+            QVERIFY(expected);
+            QVERIFY(ge::rhi::selectScalars(*expected, request.colors, &stop));
+            oldTimes[iteration] = std::chrono::duration<double, std::milli>(Clock::now() - oldStart).count();
+            QCOMPARE(counter->calls, std::size_t{4});
+            QCOMPARE(counter->requestedBytes, valid * (5U * sizeof(float) + 3U));
+            const auto newStart = Clock::now();
+            const auto result = buildDerivedGeometry(request, &stop);
+            newTimes[iteration] = std::chrono::duration<double, std::milli>(Clock::now() - newStart).count();
+            QVERIFY(result.drawPayload && result.drawPayload->payload);
+            QCOMPARE(result.drawPayload->pointCount, valid);
+            const auto& actual = *result.drawPayload->payload;
+            QString why;
+            QVERIFY2(drawPayloadsEquivalent(*expected, actual, &why), qPrintable(why));
+            QVERIFY(expected->scalars && actual.scalars);
+            QCOMPARE(actual.scalars->values, expected->scalars->values);
+            QCOMPARE(actual.scalars->minimum, expected->scalars->minimum);
+            QCOMPARE(actual.scalars->maximum, expected->scalars->maximum);
+            QCOMPARE(std::get<ge::rhi::OrganizedSource>(*actual.source).range.get(), request.source.get());
+        }
+        std::sort(oldTimes.begin(), oldTimes.end());
+        std::sort(newTimes.begin(), newTimes.end());
+        qInfo() << "organized Range 320x240, valid samples" << valid
+                << "former temporary frame sample bytes" << valid * (5U * sizeof(float) + 3U)
+                << "old/new median CPU preparation ms" << oldTimes[1] << newTimes[1];
+    }
 
     // Valid geometry that cannot be packed says why; a cancelled or empty one has no such reason.
     void failedPackingReportsItsReason()
@@ -1736,17 +1834,11 @@ private slots:
         {
             const GraphicsFrame frame = workerPayloadRangeFrame(5);
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
-            const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            GraphicsFrameAssembler builder;
-            std::vector<std::size_t> rows;
-            auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
-            QVERIFY(built);
-            builder.addPointCloud("derived", std::move(built).value(), "Derived Point Cloud");
-            auto published = std::move(builder).publish();
-            QVERIFY(published);
-            PointCloudData cloud = published.value().pointClouds().front().payload;
-            const auto holder = packPreparedPointCloudDraw(cloud, range, std::move(rows), {}, &cancelled);
-            QVERIFY(holder && !holder->payload);
+            graphics::presentation::DerivedBuildRequest request;
+            request.kind = graphics::presentation::DerivedBuildKind::PointCloud;
+            request.source = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
+            const auto result = graphics::presentation::buildDerivedGeometry(request, &cancelled);
+            QVERIFY(!result.drawPayload || !result.drawPayload->payload);
         }
     }
 
@@ -2098,7 +2190,6 @@ private slots:
     void workerBuildPacksTheShownField()
     {
         using namespace graphics::presentation;
-        const auto& context = GraphicsFrameContext::local();
         const std::atomic<bool> stop{false};
         for (const auto kind : {DerivedBuildKind::Surface, DerivedBuildKind::PointCloud, DerivedBuildKind::DirectPointCloud}) {
             GraphicsFrameAssembler builder;
@@ -2118,12 +2209,12 @@ private slots:
                 request.source = std::move(range);
                 request.topology = std::make_shared<GraphicsViewerRangeTopology>();
             }
-            auto built = buildDerivedGeometry(request, &stop, context);
+            auto built = buildDerivedGeometry(request, &stop);
             QVERIFY(built.drawPayload && built.drawPayload->payload);
             QVERIFY(!built.drawPayload->payload->scalars); // Height needs no field.
             request.colors.colorMode = ColorMode::Rainbow;
             request.colors.scalarSource = ScalarFieldSource::Intensity;
-            built = buildDerivedGeometry(request, &stop, context);
+            built = buildDerivedGeometry(request, &stop);
             QVERIFY(built.drawPayload && built.drawPayload->payload && built.drawPayload->payload->scalars);
             const auto& scalars = *built.drawPayload->payload->scalars;
             QCOMPARE(scalars.values, (std::vector<float>{4, 5, 6, 7}));
