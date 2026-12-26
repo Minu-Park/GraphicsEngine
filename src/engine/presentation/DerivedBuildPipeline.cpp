@@ -2,7 +2,7 @@
 
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/range/GraphicsViewerPreparedRange.h"
-#include "engine/range/RangeFrameGeometryBuilder.h"
+#include "data/detail/GraphicsRangePointIdentity.h"
 
 #include <QDebug>
 #include <QPointer>
@@ -18,8 +18,7 @@ DerivedBuildRequest::~DerivedBuildRequest() = default;
 DerivedBuildResult::~DerivedBuildResult() = default;
 DerivedBuildFinished::~DerivedBuildFinished() = default;
 
-DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, const std::atomic<bool>* cancelled,
-                                        const GraphicsFrameContext& context)
+DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, const std::atomic<bool>* cancelled)
 {
     DerivedBuildResult result;
     result.kind = request.kind;
@@ -48,29 +47,23 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
     }
     else
     {
-        auto builderContext = context;
-        GraphicsFrameAssembler builder(builderContext);
-        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
-            builder, *request.source, true, &result.rowPointStarts, cancelled);
-        if (cloud)
+        try
         {
-            builder.addPointCloud("derived", std::move(cloud).value(), "Derived Point Cloud");
-            auto published = std::move(builder).publish();
-            if (published)
+            auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(*request.source, cancelled);
+            if (rows)
             {
-                result.cloud = published.value().pointClouds().front().payload;
+                result.rowPointStarts = std::move(*rows);
                 result.drawPayload = packPreparedPointCloudDraw(
-                    result.cloud, request.source, std::move(result.rowPointStarts), request.colors, cancelled);
+                    request.source, std::move(result.rowPointStarts), request.colors, cancelled);
             }
             else
             {
-                result.cloudError = published.error();
-                result.rowPointStarts.clear();
+                result.cloudError = GraphicsFrameError::InvalidInput;
             }
         }
-        else
+        catch (const std::bad_alloc&)
         {
-            result.cloudError = cloud.error();
+            result.cloudError = GraphicsFrameError::Allocation;
         }
     }
     result.source = request.source;
