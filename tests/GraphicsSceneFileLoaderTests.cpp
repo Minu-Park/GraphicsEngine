@@ -1,6 +1,7 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsCaptureFixture.h"
 #include "GraphicsJpegSourceFixture.h"
+#include "GraphicsStandardHighDepthColorFixture.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/VtkPolyDataGeometry.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -3417,7 +3418,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         bool checkColor = false; bool bgr = false; bool checkBiColor = false; bool gev = false;
     };
     // Exact official PFNC identifiers + independently stated typed semantics.
-    constexpr Fixture fixtures[] = {
+    std::vector<Fixture> fixtures = {
         {0x01080001U, F::Mono8, P::Packed, 8, 1},
         {0x01100003U, F::Mono10, P::LowBits, 10, 1},
         {0x01100005U, F::Mono12, P::LowBits, 12, 1},
@@ -3494,6 +3495,9 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         {0x010C002CU, F::BayerGB12, P::PackedPairs, 12, 1, false, false, false, true},
         {0x010C002DU, F::BayerBG12, P::PackedPairs, 12, 1, false, false, false, true},
     };
+    for (const auto& fixture : GraphicsStandardHighDepthColorFixture::cases)
+        fixtures.push_back({fixture.code, fixture.format, fixture.bits == 16 ? P::Packed : P::LowBits,
+            fixture.bits, fixture.channels, true, fixture.bgr});
     constexpr int height = 4;
     for (const auto& fixture : fixtures)
     {
@@ -3648,7 +3652,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
             }
 
         // Original-value acceptance is separate from raster parity: the
-        // canonical RGB/BGR10/12 alias must also read the full declared codes,
+        // canonical high-depth color alias must also read the full declared codes,
         // not the display-depth samples, in the actual Viewer's sampler.
         if (fixture.checkColor && fixture.bits > 8)
         {
@@ -3660,10 +3664,16 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
                     const auto g = sampleCode(y, x * fixture.channels + 1);
                     const auto b = sampleCode(y, x * fixture.channels + (fixture.bgr ? 0 : 2));
                     const QPoint pixel(x, y);
-                    QCOMPARE(ImageHoverSampler::nativeHoverText(native, plan, pixel),
-                             QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b));
-                    QCOMPARE(ImageHoverSampler::nativePixelValueText(native, plan, pixel),
-                             QStringLiteral("R %1\nG %2\nB %3").arg(r).arg(g).arg(b));
+                    auto hover = QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b);
+                    auto label = QStringLiteral("R %1\nG %2\nB %3").arg(r).arg(g).arg(b);
+                    if (fixture.channels == 4)
+                    {
+                        const auto a = sampleCode(y, x * fixture.channels + 3);
+                        hover += QStringLiteral(" | A %1").arg(a);
+                        label += QStringLiteral("\nA %1").arg(a);
+                    }
+                    QCOMPARE(ImageHoverSampler::nativeHoverText(native, plan, pixel), hover);
+                    QCOMPARE(ImageHoverSampler::nativePixelValueText(native, plan, pixel), label);
                 }
         }
 
@@ -3682,6 +3692,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         const auto& restoredRaw = restored.frame.firstSourceComponent()->payload;
         QCOMPARE(restoredImage.pixelFormat, fixture.format);
         QCOMPARE(restoredImage.packing, fixture.packing);
+        QCOMPARE(restoredImage.stride, stride);
         QCOMPARE(restoredImage.data(), restoredRaw.partBytes[0].data());
         QVERIFY(restoredRaw.layout.format == transport.format);
         QVERIFY(std::equal(raw.begin(), raw.end(), restoredRaw.partBytes[0].begin()));
