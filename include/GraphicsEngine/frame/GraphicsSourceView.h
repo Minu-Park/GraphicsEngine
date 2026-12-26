@@ -1,0 +1,187 @@
+#pragma once
+
+/** @file GraphicsSourceView.h
+ * @brief Exact, byte-compatible views from the canonical source layout to existing typed readers.
+ * The PFNC identity registry remains the authority for standard codes. This
+ * table only identifies interpretations the existing readers already support.
+ */
+
+#include "GraphicsFormatRegistry.h"
+#include "GraphicsImageSource.h"
+#include "GraphicsSampleComponent.h"
+
+#include <limits>
+#include <optional>
+#include <string_view>
+
+namespace graphics_frame_detail
+{
+enum class SourceViewKind { Image, RangeZFloat32 };
+struct SourceViewShape
+{
+    SourceViewKind kind;
+    int width;
+    int height;
+    int stride;
+    std::size_t bytes;
+    std::size_t alignment;
+    GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
+    GraphicsImagePacking packing = GraphicsImagePacking::Packed;
+};
+
+enum class SourceImageOrder { Bytes, LittleEndianWords, LsbPacked };
+struct SourceImageInterpretation
+{
+    std::string_view standardName;
+    GraphicsImagePixelFormat pixelFormat;
+    GraphicsImagePacking packing;
+    SourceImageOrder order;
+};
+
+// The names here are keys from the exact standard registry (not producer
+// labels or inferred bit widths). No new format identifier is defined.
+inline constexpr SourceImageInterpretation kSourceImageViews[] = {
+    {"Mono8", GraphicsImagePixelFormat::Mono8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"Mono10", GraphicsImagePixelFormat::Mono10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"Mono12", GraphicsImagePixelFormat::Mono12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"Mono14", GraphicsImagePixelFormat::Mono14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"Mono16", GraphicsImagePixelFormat::Mono16, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"Mono10p", GraphicsImagePixelFormat::Mono10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"Mono12p", GraphicsImagePixelFormat::Mono12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"Mono14p", GraphicsImagePixelFormat::Mono14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerGR8", GraphicsImagePixelFormat::BayerGR8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BayerGR10", GraphicsImagePixelFormat::BayerGR10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerGR12", GraphicsImagePixelFormat::BayerGR12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerGR14", GraphicsImagePixelFormat::BayerGR14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerGR16", GraphicsImagePixelFormat::BayerGR16, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"BayerGR10p", GraphicsImagePixelFormat::BayerGR10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerGR12p", GraphicsImagePixelFormat::BayerGR12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerGR14p", GraphicsImagePixelFormat::BayerGR14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerRG8", GraphicsImagePixelFormat::BayerRG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BayerRG10", GraphicsImagePixelFormat::BayerRG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerRG12", GraphicsImagePixelFormat::BayerRG12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerRG14", GraphicsImagePixelFormat::BayerRG14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerRG16", GraphicsImagePixelFormat::BayerRG16, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"BayerRG10p", GraphicsImagePixelFormat::BayerRG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerRG12p", GraphicsImagePixelFormat::BayerRG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerRG14p", GraphicsImagePixelFormat::BayerRG14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerGB8", GraphicsImagePixelFormat::BayerGB8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BayerGB10", GraphicsImagePixelFormat::BayerGB10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerGB12", GraphicsImagePixelFormat::BayerGB12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerGB14", GraphicsImagePixelFormat::BayerGB14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerGB16", GraphicsImagePixelFormat::BayerGB16, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"BayerGB10p", GraphicsImagePixelFormat::BayerGB10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerGB12p", GraphicsImagePixelFormat::BayerGB12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerGB14p", GraphicsImagePixelFormat::BayerGB14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerBG8", GraphicsImagePixelFormat::BayerBG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BayerBG10", GraphicsImagePixelFormat::BayerBG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerBG12", GraphicsImagePixelFormat::BayerBG12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerBG14", GraphicsImagePixelFormat::BayerBG14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BayerBG16", GraphicsImagePixelFormat::BayerBG16, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"BayerBG10p", GraphicsImagePixelFormat::BayerBG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerBG12p", GraphicsImagePixelFormat::BayerBG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BayerBG14p", GraphicsImagePixelFormat::BayerBG14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"RGB8", GraphicsImagePixelFormat::RGB24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"RGB16", GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"BGR8", GraphicsImagePixelFormat::BGR24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BGR16", GraphicsImagePixelFormat::BGR48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+};
+
+/** Resolves only the canonical PFNC identity and the equivalent GenTL PFNC32 namespace. */
+[[nodiscard]] inline const GraphicsRegisteredFormat* sourcePfncFormat(const GraphicsFormatIdentity& identity) noexcept
+{
+    if (!identity.vendorAuthority.empty()) return nullptr;
+    if (identity.authority == GraphicsFormatAuthority::Pfnc && !identity.namespaceCode)
+        return GraphicsFormatRegistry::find(identity);
+    // GenTL PIXELFORMAT_NAMESPACE_PFNC_32BIT contains the standard PFNC value.
+    if (identity.authority == GraphicsFormatAuthority::GenTL && identity.namespaceCode == 4U)
+        return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, identity.code);
+    return nullptr;
+}
+
+[[nodiscard]] inline std::optional<SourceViewShape> sourceViewShape(
+    const GraphicsSampleComponentLayout& layout, const std::size_t partIndex) noexcept
+{
+    // A typed alias is an exact view of one source raster, never a conversion.
+    if (layout.parts.size() != 1U || partIndex != 0U) return std::nullopt;
+    const auto* format = sourcePfncFormat(layout.format);
+    const auto& part = layout.parts[partIndex];
+    if (!format || (part.format && sourcePfncFormat(*part.format) != format)
+        || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
+        || !part.extent || !part.extent->height || !part.raster
+        || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded || !part.raster->rowStrideBits
+        || *part.raster->rowStrideBits % 8U != 0U) return std::nullopt;
+    const auto width = part.extent->width;
+    const auto height = *part.extent->height;
+    const auto stride = *part.raster->rowStrideBits / 8U;
+    if (layout.extent && (layout.extent->width != width || layout.extent->height != height)) return std::nullopt;
+    constexpr auto maxInt = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
+    if (width == 0U || height == 0U || width > maxInt || height > maxInt || stride > maxInt
+        || stride < width || height > (std::numeric_limits<std::size_t>::max)() / stride)
+        return std::nullopt;
+    const auto bytes = static_cast<std::size_t>(stride * height);
+    const auto w = static_cast<int>(width), h = static_cast<int>(height), row = static_cast<int>(stride);
+    if (format->kind == GraphicsRegisteredFormatKind::Image)
+    {
+        for (const auto& interpretation : kSourceImageViews)
+        {
+            if (interpretation.standardName != format->name) continue;
+            if (interpretation.order == SourceImageOrder::LittleEndianWords
+                && part.byteOrder != GraphicsSampleByteOrder::LittleEndian) return std::nullopt;
+            // PFNC p defines the low-bit-first packed code sequence; do not
+            // project an explicitly conflicting source order. Unknown source
+            // word order is not inferred for the word formats above.
+            if (interpretation.order == SourceImageOrder::LsbPacked
+                && ((part.byteOrder != GraphicsSampleByteOrder::LittleEndian
+                        && part.byteOrder != GraphicsSampleByteOrder::Unspecified
+                        && part.byteOrder != GraphicsSampleByteOrder::NotApplicable)
+                    || (part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
+                        && part.bitOrder != GraphicsSampleBitOrder::Unspecified))) return std::nullopt;
+            if (GraphicsImageValidation::layoutFailure(interpretation.pixelFormat, interpretation.packing,
+                w, h, row, bytes) != GraphicsImageFailure::None) return std::nullopt;
+            return SourceViewShape{SourceViewKind::Image, w, h, row, bytes,
+                graphics_image_detail::componentAlignment(interpretation.pixelFormat, interpretation.packing),
+                interpretation.pixelFormat, interpretation.packing};
+        }
+        return std::nullopt;
+    }
+
+    // C32f is a single coordinate plane. Range retains the source float codes
+    // and interprets its own calibrated values and validity mask separately.
+    const std::uint16_t one = 1U;
+    const auto nativeOrder = *reinterpret_cast<const std::uint8_t*>(&one) == 1U
+        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    if (format->name == "Coord3D_C32f" && sizeof(float) == 4U && std::numeric_limits<float>::is_iec559
+        && stride == width * sizeof(float) && part.byteOrder == nativeOrder && width * height <= maxInt)
+        return SourceViewShape{SourceViewKind::RangeZFloat32, w, h, row, bytes, alignof(float)};
+    return std::nullopt;
+}
+
+/** Natural alignment required only when the source has an actual exact typed alias. */
+[[nodiscard]] inline std::size_t sourceViewAlignment(
+    const GraphicsSampleComponentLayout& layout, const std::size_t partIndex) noexcept
+{
+    const auto shape = sourceViewShape(layout, partIndex);
+    return shape ? shape->alignment : alignof(std::uint8_t);
+}
+} // namespace graphics_frame_detail
+
+/**
+ * Whether the declared original part has an exact existing image interpretation.
+ * This does not test storage ownership or promise zero-copy placement. An unknown
+ * or incompatible source can still be retained without inventing a typed view.
+ */
+[[nodiscard]] inline bool graphicsSourceCanAliasImage(const GraphicsSampleComponentLayout& layout,
+                                                       const std::size_t partIndex, const std::size_t readableBytes) noexcept
+{
+    const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
+    return shape && shape->kind == graphics_frame_detail::SourceViewKind::Image && shape->bytes == readableBytes;
+}
+
+/** Whether the original part can be viewed as dense native-endian Float32 Range Z without conversion. */
+[[nodiscard]] inline bool graphicsSourceCanAliasRangeZ(const GraphicsSampleComponentLayout& layout,
+                                                        const std::size_t partIndex, const std::size_t readableBytes) noexcept
+{
+    const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
+    return shape && shape->kind == graphics_frame_detail::SourceViewKind::RangeZFloat32 && shape->bytes == readableBytes;
+}

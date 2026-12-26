@@ -291,7 +291,7 @@ Bytes fullRecord()
         place(21U, 1, 112, 3)});
     return join({
         text(1U, "source \xED\x95\x9C"), text(2U, "cohort"), text(3U, "frame"), record(4U, {number(1U, 42)}),
-        record(5U, {text(1U, "Station"), number(3U, 3), text(6U, "seven")}), number(6U, 1), number(7U, 15),
+        record(5U, {text(1U, "Station"), number(3U, 3), text(6U, "seven")}), number(6U, 1), number(7U, 31),
         image, range, cloud, surface});
 }
 
@@ -348,6 +348,340 @@ void storedBytesAreTheFormat()
 
 Bytes smallRecord() { return record(16U, {text(1U, "i"), number(16U, 1), number(17U, 1), number(18U, 1), number(19U, 1), place(25U, 0, 0, 1)}); }
 
+/** Original source records describe the bytes, including reported zeros and padding, without interpreting them. */
+void sourceLayoutsAndPhysicalPartsRoundTrip()
+{
+    const Storage storage;
+    GraphicsSampleComponent planar;
+    auto& layout = planar.layout;
+    layout.format = {GraphicsFormatAuthority::Pfnc, 0x02180021U, std::nullopt, {}};
+    layout.reportedFormatName = "RGB8_Planar";
+    layout.extent = GraphicsSampleExtent{2U, 2U};
+    layout.source.containerId = 7U;
+    layout.source.groupId = 0U;
+    layout.source.sourceId = 9U;
+    layout.source.regionId = 0U;
+    layout.source.componentId = 3U;
+    layout.source.componentType = 1U;
+    layout.source.purposeId = 0U;
+    for (unsigned i = 0; i < 3U; ++i)
+    {
+        GraphicsSamplePartLayout part;
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+        part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+        part.bitOrder = GraphicsSampleBitOrder::NotApplicable;
+        part.source.partId = i;
+        part.source.partType = 1U;
+        part.source.dataOffset = i * 8U;
+        part.source.flowId = 9U;
+        part.source.flowOffset = i * 8U;
+        part.source.reportedWidth = 2U;
+        part.source.reportedHeight = 2U;
+        part.source.reportedDeliveredHeight = 2U;
+        part.source.reportedXOffset = 0U;
+        part.source.reportedYOffset = 0U;
+        part.source.reportedXPadding = 2U;
+        part.source.reportedYPadding = 0U;
+        layout.parts.push_back(part);
+        const auto value = static_cast<std::uint8_t>(10U * (i + 1U));
+        planar.partBytes.push_back(storage.put<std::uint8_t>(i % 2U, i * 16U,
+            {value, 2U, 0xA1U, 0xB2U, 3U, 4U, 0xC3U, 0xD4U}));
+    }
+    GraphicsSampleComponent opaque;
+    opaque.layout.format = {GraphicsFormatAuthority::Vendor, 0xFEDCBA9876543210ULL, 0U, "Example vendor"};
+    opaque.layout.reportedFormatName = "Source bytes";
+    GraphicsSamplePartLayout opaquePart;
+    opaquePart.source.partId = 0U;
+    opaquePart.reportedFormatName = "Encoded auxiliary";
+    opaquePart.kind = GraphicsSampleStorageKind::Encoded;
+    opaquePart.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, 0x123456780001ULL, 1000U, "Example vendor"};
+    opaquePart.encoding = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor, 42U, 1000U, "Example vendor"};
+    opaque.layout.parts.push_back(opaquePart);
+    opaque.partBytes.push_back(storage.put<std::uint8_t>(1U, 64U, {3U, 1U, 4U, 1U, 5U}));
+
+    using TaggedRecordFixture::bytesOf;
+    const auto partRecord = [](const unsigned i) {
+        return record(6U, {
+            record(4U, {number(1U, 2), record(2U, {number(1U, 2)})}),
+            record(5U, {record(2U, {number(1U, 32)})}), number(7U, 3), number(8U, 3),
+            record(10U, {
+                i == 0U ? record(1U, {}) : record(1U, {number(1U, i)}),
+                record(2U, {number(1U, 1)}),
+                i == 0U ? record(3U, {}) : record(3U, {number(1U, i * 8U)}),
+                record(4U, {number(1U, 9)}),
+                i == 0U ? record(5U, {}) : record(5U, {number(1U, i * 8U)}),
+                record(6U, {number(1U, 2)}), record(7U, {number(1U, 2)}), record(8U, {number(1U, 2)}),
+                record(9U, {}), record(10U, {}), record(11U, {number(1U, 2)}), record(12U, {})})});
+    };
+    const Bytes planarLayout = join({
+        number(1U, 1), record(2U, {text(1U, "PFNC"), number(2U, 0x02180021)}),
+        text(3U, "RGB8_Planar"), record(4U, {number(1U, 2), record(2U, {number(1U, 2)})}),
+        record(5U, {record(1U, {number(1U, 7)}), record(2U, {}), record(3U, {number(1U, 9)}),
+                    record(4U, {}), record(5U, {number(1U, 3)}), record(6U, {number(1U, 1)}), record(7U, {})}),
+        partRecord(0U), partRecord(1U), partRecord(2U)});
+    const Bytes opaqueLayout = join({
+        number(1U, 1), record(2U, {text(1U, "Vendor"), field(2U, bytesOf(0xFEDCBA9876543210ULL)),
+                                    record(3U, {}), text(4U, "Example vendor")}),
+        text(3U, "Source bytes"),
+        record(6U, {record(1U, {text(1U, "GenTL"), number(2U, 0x123456780001ULL),
+            record(3U, {number(1U, 1000)}), text(4U, "Example vendor")}),
+            text(2U, "Encoded auxiliary"), number(3U, 2),
+            record(9U, {text(1U, "Vendor"), number(2U, 42), record(3U, {number(1U, 1000)}),
+                        text(4U, "Example vendor")}),
+            record(10U, {record(1U, {})})})});
+
+    // Independently written bytes fix every descriptor field's meaning and position.
+    for (const auto& pair : {std::make_pair(&layout, &planarLayout), std::make_pair(&opaque.layout, &opaqueLayout)})
+    {
+        Bytes encoded;
+        const auto result = writeGraphicsSampleLayoutRecord(*pair.first, encoded);
+        assert(result && result.value() == encoded.size() && encoded == *pair.second);
+        const auto decoded = readGraphicsSampleLayoutRecord(encoded.data(), encoded.size());
+        assert(decoded && decoded.value().format == pair.first->format);
+        assert(decoded.value().parts.size() == pair.first->parts.size());
+        Bytes again;
+        assert(writeGraphicsSampleLayoutRecord(decoded.value(), again) && again == encoded);
+    }
+
+    GraphicsFrameAssembler builder;
+    auto& content = builder.content();
+    content.metadata.frameIndex = 0U;
+    content.sourceComponents.push_back({named("three planes"), planar, std::nullopt});
+    content.sourceComponents.push_back({named("auxiliary"), opaque, std::nullopt});
+    const auto source = builder.publish();
+    assert(source && source.value().hasSourceComponents() && !source.value().hasImage());
+    const Bytes expected = join({record(4U, {}),
+        record(20U, {text(1U, "three planes"), field(16U, planarLayout),
+            record(17U, {place(1U, 0, 0, 8)}), record(17U, {place(1U, 1, 16, 8)}),
+            record(17U, {place(1U, 0, 32, 8)})}),
+        record(20U, {text(1U, "auxiliary"), field(16U, opaqueLayout), record(17U, {place(1U, 1, 64, 5)})})});
+    const Bytes encoded = write(source.value(), storage);
+    assert(encoded == expected && errorOf(encoded, storage) == GraphicsFrameError::None);
+    const auto restored = read(encoded, storage);
+    assert(restored && restored.value().metadata().frameIndex == 0U
+           && restored.value().sourceComponents().size() == 2U && !restored.value().hasImage());
+    assert(write(restored.value(), storage) == expected);
+    const auto& first = restored.value().sourceComponents()[0].payload;
+    assert(first.layout.source.regionId == 0U && first.layout.parts[0].source.reportedXOffset == 0U);
+    for (std::size_t i = 0U; i < first.partBytes.size(); ++i)
+    {
+        assert(sameSamples(first.partBytes[i], planar.partBytes[i]));
+        assert(first.partBytes[i][2] == 0xA1U && first.partBytes[i][7] == 0xD4U);
+    }
+    const auto& second = restored.value().sourceComponents()[1].payload;
+    assert(second.layout.format.code == 0xFEDCBA9876543210ULL && second.layout.format.namespaceCode == 0U);
+    assert(!second.layout.extent && !second.layout.parts[0].raster && !second.layout.source.sourceId);
+    assert(sameSamples(second.partBytes[0], opaque.partBytes[0]));
+
+    // Each physical source part participates once, even without a typed presentation resource.
+    std::size_t spans = 0U;
+    auto count = [&spans](const auto& span, std::size_t, std::size_t) { if (!span.empty()) ++spans; };
+    graphics_frame_detail::forEachSpan(restored.value(), count);
+    assert(spans == 4U);
+}
+
+/** A new backing returned by the record provider reconstructs both typed views without a duplicate request. */
+void aliasRecordsRequestOnlyPhysicalParts()
+{
+    Storage original;
+    const auto makeLayout = [](const std::uint64_t code, const std::uint64_t stride,
+                               const GraphicsSampleByteOrder order) {
+        GraphicsSampleComponentLayout layout;
+        layout.format = {GraphicsFormatAuthority::Pfnc, code, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{2U, 2U};
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, stride * 8U};
+        part.byteOrder = order;
+        return layout;
+    };
+    const auto mono = makeLayout(0x01080001U, 3U, GraphicsSampleByteOrder::NotApplicable);
+    const auto height = makeLayout(0x012000BFU, 8U, GraphicsSampleByteOrder::LittleEndian);
+    const auto word = makeLayout(0x01100007U, 4U, GraphicsSampleByteOrder::LittleEndian);
+    const std::vector<std::uint8_t> wordBytes{1, 2, 3, 4, 5, 6, 7, 8};
+    GraphicsFrameAssembler builder;
+    auto& content = builder.content();
+    GraphicsSampleComponent rawMono{mono, {original.put<std::uint8_t>(0U, 3U, {1, 2, 0xA1, 3, 4, 0xB2})}};
+    const auto z = original.put<float>(1U, 12U, {1.5F, 2.0F, -999.0F, 3.5F});
+    GraphicsSampleComponent rawZ{height, {GraphicsFrameAssembler::asBytes(z)}};
+    content.sourceComponents.push_back({named("mono-source"), rawMono, std::nullopt});
+    content.sourceComponents.push_back({named("z-source"), rawZ, std::nullopt});
+    GraphicsSampleComponent rawWord{word, {original.put<std::uint8_t>(0U, 64U, wordBytes)}};
+    content.sourceComponents.push_back({named("word-source"), rawWord, std::nullopt});
+    GraphicsImage image;
+    image.width = 2; image.height = 2; image.stride = 3;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    auto imageId = named("image");
+    imageId.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "mono-source", 0U});
+    content.images.push_back({imageId, image, std::nullopt});
+    GraphicsImage wordImage;
+    wordImage.width = 2; wordImage.height = 2; wordImage.stride = 4;
+    wordImage.pixelFormat = GraphicsImagePixelFormat::Mono16;
+    auto wordId = named("word-image");
+    wordId.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "word-source", 0U});
+    content.images.push_back({wordId, wordImage, std::nullopt});
+    RangeFrame range;
+    range.width = 2; range.height = 2;
+    range.zScale = 2.0; range.zOffset = 10.0;
+    range.validMask = original.put<std::uint8_t>(0U, 32U, {1, 1, 0, 1});
+    auto rangeId = named("range");
+    rangeId.sampleAliases.push_back({GraphicsAliasedSample::RangeZ, "z-source", 0U});
+    content.ranges.push_back({rangeId, range, std::nullopt});
+    const auto frame = builder.publish();
+    assert(frame && frame.value().firstRange()->payload.zValues.data() == z.data());
+
+    struct CountedStorage final : GraphicsSampleLocator, GraphicsSampleProvider
+    {
+        const Storage& storage;
+        mutable std::size_t calls = 0U, bytes = 0U;
+        explicit CountedStorage(const Storage& value) : storage(value) {}
+        GraphicsResult<GraphicsStoragePlace> locate(const void* data, std::size_t size, std::size_t alignment) const noexcept override
+        {
+            ++calls; bytes += size;
+            if (size == 16U) assert(alignment == alignof(float));
+            else if (size == 8U) assert(alignment == alignof(std::uint16_t));
+            else assert(alignment == 1U);
+            return storage.locate(data, size, alignment);
+        }
+        GraphicsResult<GraphicsSpan<std::uint8_t>> samples(
+            const GraphicsStoragePlace& place, std::uint64_t size, std::size_t alignment) const noexcept override
+        {
+            ++calls; bytes += static_cast<std::size_t>(size);
+            if (size == 16U) assert(alignment == alignof(float));
+            else if (size == 8U) assert(alignment == alignof(std::uint16_t));
+            else assert(alignment == 1U);
+            return storage.samples(place, size, alignment);
+        }
+    };
+    CountedStorage writer(original);
+    const Bytes record = write(frame.value(), writer);
+    assert(writer.calls == 4U && writer.bytes == 34U);
+
+    Storage relocated;
+    relocated.put<std::uint8_t>(0U, 3U, {1, 2, 0xA1, 3, 4, 0xB2});
+    relocated.put<float>(1U, 12U, {1.5F, 2.0F, -999.0F, 3.5F});
+    relocated.put<std::uint8_t>(0U, 32U, {1, 1, 0, 1});
+    relocated.put<std::uint8_t>(0U, 64U, wordBytes);
+    CountedStorage receiver(relocated);
+    assert(checkGraphicsFrameRecord(record.data(), record.size(), receiver, GraphicsFrameContext::local())
+           == GraphicsFrameError::None);
+    assert(receiver.calls == 4U && receiver.bytes == 34U);
+    receiver.calls = receiver.bytes = 0U;
+    const auto restored = read(record, receiver);
+    assert(restored && receiver.calls == 4U && receiver.bytes == 34U);
+    const auto& readImage = restored.value().firstImage()->payload;
+    const auto& readRange = restored.value().firstRange()->payload;
+    const auto sources = restored.value().sourceComponents();
+    assert(readImage.pixels.data() != original.blocks[0].data() + 3U);
+    assert(readImage.pixels.data() == relocated.blocks[0].data() + 3U);
+    assert(sameSamples(readImage.pixels, sources[0].payload.partBytes[0]));
+    assert(readImage.pixels[2] == 0xA1 && readImage.pixels[5] == 0xB2);
+    assert(static_cast<const void*>(readRange.zValues.data()) == sources[1].payload.partBytes[0].data());
+    assert(readRange.zValues.allocation() == sources[1].payload.partBytes[0].allocation());
+    assert(readRange.zValues.data() != z.data() && readRange.physicalZAt(0, 0) == 13.0F);
+    assert(std::isnan(readRange.physicalZAt(0, 1)) && readRange.physicalZAt(1, 1) == 17.0F);
+    const auto& restoredWord = restored.value().images()[1].payload.pixels;
+    assert(restoredWord.data() == relocated.blocks[0].data() + 64U);
+    assert(restoredWord.data() == sources[2].payload.partBytes[0].data());
+    assert(restoredWord.allocation() == sources[2].payload.partBytes[0].allocation());
+    assert(reinterpret_cast<std::uintptr_t>(restoredWord.data()) % alignof(std::uint16_t) == 0U);
+    assert(std::equal(wordBytes.begin(), wordBytes.end(), restoredWord.begin()));
+    assert(write(restored.value(), relocated) == record);
+
+    GraphicsFrameAssembler moved;
+    moved.revise(frame.value());
+    auto remap = [&](auto& span, std::size_t alignment, std::size_t) {
+        if (span.empty()) return;
+        using Sample = typename std::decay_t<decltype(span)>::value_type;
+        const auto place = original.locate(span.data(), span.sizeBytes(), alignment);
+        assert(place);
+        const auto replacement = relocated.samples(place.value(), span.sizeBytes(), alignment);
+        assert(replacement);
+        span = GraphicsFrameAssembler::slice<Sample>(replacement.value(), 0U, span.size()).value();
+    };
+    graphics_frame_detail::forEachSpanMutable(moved.content(), remap);
+    const auto movedFrame = moved.publish();
+    assert(movedFrame && movedFrame.value().firstImage()->payload.pixels.data() == readImage.pixels.data());
+    assert(movedFrame.value().firstRange()->payload.zValues.data() == readRange.zValues.data());
+    assert(movedFrame.value().images()[1].payload.pixels.data() == restoredWord.data());
+}
+
+/** Converted presentation bytes are separate from original packed samples and retain explicit provenance. */
+void derivedSourcesRemainDistinctThroughFrameRecords()
+{
+    const Storage storage;
+    GraphicsSampleComponent original;
+    original.layout.format = {GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    original.layout.extent = GraphicsSampleExtent{2U, 1U};
+    original.layout.parts.resize(1U);
+    auto& part = original.layout.parts[0];
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = original.layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 24U};
+    part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    original.partBytes.push_back(storage.put<std::uint8_t>(0U, 0U, {0x12, 0x50, 0x34}));
+    GraphicsImage image;
+    image.width = 2; image.height = 1; image.stride = 4;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono16;
+    image.declaredMonoSourceBits = 12U;
+    image.pixels = GraphicsFrameAssembler::asBytes(storage.put<std::uint16_t>(1U, 0U, {0x012, 0x345}));
+    auto descriptor = named("decoded");
+    descriptor.derivedFromSources.push_back({"packed", 0U});
+    GraphicsFrameAssembler assembler;
+    assembler.content().sourceComponents.push_back({named("packed"), original, std::nullopt});
+    assembler.content().images.push_back({descriptor, image, std::nullopt});
+    const auto frame = assembler.publish();
+    assert(frame);
+    const auto bytes = write(frame.value(), storage);
+    const auto restored = read(bytes, storage);
+    assert(restored && errorOf(bytes, storage) == GraphicsFrameError::None && write(restored.value(), storage) == bytes);
+    const auto& resource = *restored.value().firstImage();
+    const auto& source = *restored.value().firstSourceComponent();
+    assert(resource.descriptor.sampleAliases.empty() && resource.descriptor.derivedFromSources.size() == 1U);
+    assert(resource.descriptor.derivedFromSources[0].sourceComponentId == source.descriptor.id
+           && resource.descriptor.derivedFromSources[0].partIndex == 0U);
+    assert(source.payload.layout.format == original.layout.format && sameSamples(source.payload.partBytes[0], original.partBytes[0]));
+    assert(sameSamples(resource.payload.pixels, image.pixels) && resource.payload.pixels.data() != source.payload.partBytes[0].data());
+    auto samples = GraphicsFrameAssembler::slice<std::uint16_t>(resource.payload.pixels, 0U, 2U);
+    assert(samples && samples.value()[0] == 0x012 && samples.value()[1] == 0x345);
+    Bytes relations;
+    assert(writeGraphicsSourceRelationsRecord(resource.descriptor, relations));
+    const auto relation = readGraphicsSourceRelationsRecord(relations.data(), relations.size());
+    assert(relation && relation.value().sampleAliases.empty() && relation.value().derivedFromSources[0].partIndex == 0U);
+}
+
+/** A valid byte-only coordinate source has no typed alignment requirement until a Range is declared. */
+void rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment()
+{
+    Storage storage;
+    GraphicsSampleComponent original;
+    original.layout.format = {GraphicsFormatAuthority::Pfnc, 0x012000BFU, std::nullopt, {}};
+    original.layout.extent = GraphicsSampleExtent{2U, 1U};
+    original.layout.parts.resize(1U);
+    auto& part = original.layout.parts[0];
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = original.layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 64U};
+    part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    const std::vector<float> values{1.5F, -2.0F};
+    std::vector<std::uint8_t> bytes(sizeof(float) * values.size());
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+    original.partBytes.push_back(storage.put<std::uint8_t>(0U, 1U, bytes));
+    GraphicsFrameAssembler assembler;
+    assembler.content().sourceComponents.push_back({named("unaligned-raw"), original, std::nullopt});
+    const auto frame = assembler.publish();
+    assert(frame && !frame.value().hasRangeFrame());
+    const auto record = write(frame.value(), storage); // an unaligned typed request would refuse the locator
+    const auto restored = read(record, storage);
+    assert(restored && restored.value().hasSourceComponents() && !restored.value().hasRangeFrame());
+    assert(sameSamples(restored.value().firstSourceComponent()->payload.partBytes[0], original.partBytes[0]));
+}
+
 void smallFrameHasFewBytes()
 {
     const Storage storage;
@@ -363,11 +697,14 @@ void laterFieldsAreSkipped()
     const Storage storage;
     const auto later = [](const std::uint32_t id) { return record(id, {text(1U, "later"), number(9U, 1)}); };
     const Bytes image = record(16U, {
-        text(1U, "i"), record(7U, {number(3U, 1), later(14U)}), later(9U),
+        // Resource field 9 now carries an actual source sample alias. Use
+        // a still unassigned tag between the descriptor and payload fields,
+        // preserving the record's ascending tag order.
+        text(1U, "i"), record(7U, {number(3U, 1), later(14U)}), later(11U),
         number(16U, 1), number(17U, 1), number(18U, 1), number(19U, 1),
         record(25U, {number(3U, 1), number(4U, 77)}), later(26U)});
     const Bytes bytes = join({
-        record(5U, {text(1U, "Gain"), reals(5U, {2.0}), later(7U)}), later(8U), image, later(20U), later(20U), later(900U)});
+        record(5U, {text(1U, "Gain"), reals(5U, {2.0}), later(7U)}), later(8U), image, later(21U), later(21U), later(900U)});
     const auto result = read(bytes, storage);
     assert(result && result.value().metadata().attributes.find("Gain")->real == 2.0);
     assert(write(result.value(), storage) == join({
@@ -411,7 +748,7 @@ void damagedRecordsAreRefused()
     assert(refused(image(place(25U, 0, 0, 4), std::int64_t{1} << 31U)));
     assert(refused(image(place(25U, 0, 0, 4), -4)));
     assert(refused(image(place(25U, 0, 0, 4), 0x7FFFFFFF, 0x7FFFFFFF)));
-    assert(refused(join({number(7U, 16), smallRecord()}))); // an unknown component of a file
+    assert(refused(join({number(7U, 32), smallRecord()}))); // an unknown component of a file
     assert(refused(join({text(1U, "\xC0\xAF"), smallRecord()})));
 
     const auto range = [](const Bytes& samples, const std::int64_t width = 1, const std::int64_t height = 1) {
@@ -631,11 +968,28 @@ static_assert(numbered({GraphicsAttributeType::Real, GraphicsAttributeType::Inte
 static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 1
               && numberOf(graphics_frame_detail::GraphicsFrameComponent::Range) == 2
               && numberOf(graphics_frame_detail::GraphicsFrameComponent::PointCloud) == 4
-              && numberOf(graphics_frame_detail::GraphicsFrameComponent::Surface) == 8);
+              && numberOf(graphics_frame_detail::GraphicsFrameComponent::Surface) == 8
+              && numberOf(graphics_frame_detail::GraphicsFrameComponent::SourceComponent) == 16);
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--source-layout")
+    {
+        sourceLayoutsAndPhysicalPartsRoundTrip();
+        aliasRecordsRequestOnlyPhysicalParts();
+        derivedSourcesRemainDistinctThroughFrameRecords();
+        rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
+        storedBytesAreTheFormat();
+        frameNumberZeroIsANumber();
+        smallFrameHasFewBytes();
+        laterFieldsAreSkipped();
+        return 0;
+    }
+    sourceLayoutsAndPhysicalPartsRoundTrip();
+    aliasRecordsRequestOnlyPhysicalParts();
+    derivedSourcesRemainDistinctThroughFrameRecords();
+    rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
     storedBytesAreTheFormat();
     frameNumberZeroIsANumber();
     smallFrameHasFewBytes();

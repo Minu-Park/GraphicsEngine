@@ -9774,7 +9774,7 @@ void GraphicsFramePlaneTests::hostRefusesHostileTransactionsBeforeSealingAnythin
 
 void GraphicsFramePlaneTests::previousProtocolVersionIsRefusedWithATypedRejectAndNoLegacyPath()
 {
-    QCOMPARE(kProtocolVersion, std::uint32_t{7U});
+    QCOMPARE(kProtocolVersion, std::uint32_t{8U});
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-version", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);

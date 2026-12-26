@@ -108,10 +108,8 @@ struct GraphicsDiagnosticBuffers
     /** @brief Appends all resource payloads in a retained revision. */
     static void addFrame(std::vector<Span>& spans, const GraphicsFrame& frame, const bool derived)
     {
-        for (const auto& resource : frame.images()) addImage(spans, resource.payload, derived);
-        for (const auto& resource : frame.ranges()) addRange(spans, resource.payload, derived);
-        for (const auto& resource : frame.pointClouds()) addCloud(spans, resource.payload, derived);
-        for (const auto& resource : frame.surfaces()) addSurface(spans, resource.payload, derived);
+        auto visit = [&](const auto& span, std::size_t, std::size_t) { addVector(spans, span, derived); };
+        graphics_frame_detail::forEachSpan(frame, visit);
     }
 
     /** @brief Counts overlapping address extents once. */

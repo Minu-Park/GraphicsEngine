@@ -23,47 +23,6 @@ void visitSpan(const GraphicsSpan<T>& span, Visitor& visit)
     }
     visit(allocation, static_cast<std::uint64_t>(allocation->capacity()));
 }
-
-template <typename Visitor>
-void forEachStorage(const RangeFrame& frame, Visitor&& visit)
-{
-    visitSpan(frame.zValues, visit);
-    visitSpan(frame.xValues, visit);
-    visitSpan(frame.yValues, visit);
-    visitSpan(frame.validMask, visit);
-    visitSpan(frame.intensityValidMask, visit);
-    visitSpan(frame.confidenceValidMask, visit);
-    visitSpan(frame.intensity, visit);
-    visitSpan(frame.confidence, visit);
-    visitSpan(frame.rangeRaw, visit);
-    visitSpan(frame.intensityRaw, visit);
-    visitSpan(frame.confidenceRaw, visit);
-    visitSpan(frame.rgb, visit);
-}
-
-template <typename Visitor>
-void forEachStorage(const PointCloudData& frame, Visitor&& visit)
-{
-    visitSpan(frame.xyz, visit);
-    visitSpan(frame.rgb, visit);
-    for (const ScalarField& field : frame.scalarFields)
-    {
-        visitSpan(field.values, visit);
-    }
-}
-
-template <typename Visitor>
-void forEachStorage(const SurfaceMeshData& frame, Visitor&& visit)
-{
-    visitSpan(frame.xyz, visit);
-    visitSpan(frame.triangles, visit);
-    visitSpan(frame.scalars, visit);
-    visitSpan(frame.rgb, visit);
-    for (const ScalarField& field : frame.scalarFields)
-    {
-        visitSpan(field.values, visit);
-    }
-}
 }
 
 PresentationByteLedger::~PresentationByteLedger()
@@ -100,22 +59,8 @@ void PresentationByteLedger::collectInto(Storage& storage, const GraphicsFrame& 
         }
         storage.refs.push_back({allocation, owner, bytes});
     };
-    for (const GraphicsImageResource& resource : frame.images())
-    {
-        visitSpan(resource.payload.pixels, appendAllocation);
-    }
-    for (const GraphicsRangeResource& resource : frame.ranges())
-    {
-        forEachStorage(resource.payload, appendAllocation);
-    }
-    for (const GraphicsPointCloudResource& resource : frame.pointClouds())
-    {
-        forEachStorage(resource.payload, appendAllocation);
-    }
-    for (const GraphicsSurfaceResource& resource : frame.surfaces())
-    {
-        forEachStorage(resource.payload, appendAllocation);
-    }
+    auto visit = [&](const auto& span, std::size_t, std::size_t) { visitSpan(span, appendAllocation); };
+    graphics_frame_detail::forEachSpan(frame, visit);
 }
 
 bool PresentationByteLedger::belongsToDomain(const Storage& storage, const std::uint64_t domain) const noexcept

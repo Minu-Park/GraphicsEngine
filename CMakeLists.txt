@@ -85,8 +85,10 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsImage.h
     include/GraphicsEngine/frame/GraphicsImageSource.h
     include/GraphicsEngine/frame/GraphicsRangeLayout.h
+    include/GraphicsEngine/frame/GraphicsSampleComponent.h
     include/GraphicsEngine/frame/GraphicsSampleLayout.h
     include/GraphicsEngine/frame/GraphicsSourceDescriptor.h
+    include/GraphicsEngine/frame/GraphicsSourceView.h
     include/GraphicsEngine/frame/GraphicsSpan.h
     include/GraphicsEngine/frame/GraphicsWriteLayout.h
     include/GraphicsEngine/frame/GraphicsWriteRegion.h
@@ -933,6 +935,7 @@ target_link_libraries(GraphicsViewer
         Qt6::Widgets
     PRIVATE
         GraphicsEngineImageRaster
+        GraphicsEngine::FrameRecord
         GraphicsEngine::Cpu # AnalysisCalculator.cpp consumes the native histogram API.
         GraphicsEngine::RangeGeometry
         GraphicsEngine::MeshProjection

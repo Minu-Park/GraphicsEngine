@@ -244,7 +244,7 @@ struct Rewrite final
     using namespace graphics_import_detail;
     if (report != nullptr) *report = {};
     if (!context.isConnected()) return GraphicsFrameError::Disconnected;
-    if (!frame.hasImage() && !frame.hasRangeFrame() && !frame.hasPointCloud() && !frame.hasSurfaceMesh())
+    if (!frame.hasResources())
         return GraphicsFrameError::InvalidInput;
 
     {

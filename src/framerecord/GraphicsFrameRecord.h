@@ -31,7 +31,10 @@ public:
         const void* data, std::size_t bytes, std::size_t alignment) const noexcept = 0;
 };
 
-/** @brief Gives the reader of a record the samples at a place, or refuses a place that is not theirs. */
+/** @brief Gives the reader the samples at a place with the requested alignment, or refuses it.
+ * The reader checks the returned span against that requirement, including original byte parts
+ * referenced by a typed view.
+ */
 class GraphicsSampleProvider
 {
 public:
@@ -64,3 +67,24 @@ public:
  */
 [[nodiscard]] GraphicsFrameError checkGraphicsFrameRecord(
     const void* data, std::size_t size, const GraphicsSampleProvider& provider, GraphicsFrameContext& context);
+
+/** Writes the canonical source layout record, without storage references or sample bytes. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSampleLayoutRecord(
+    const GraphicsSampleComponentLayout& layout, std::vector<std::uint8_t>& output);
+
+/** Reads the same layout record used inside frame records. The caller supplies the actual part spans. */
+[[nodiscard]] GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
+    const void* data, std::size_t size);
+
+/** Source relationships decoded independently of the containing resource descriptor. */
+struct GraphicsSourceRelationsRecord
+{
+    std::vector<GraphicsSampleAlias> sampleAliases;
+    std::vector<GraphicsSourceReference> derivedFromSources;
+};
+
+/** Encodes the same typed aliases and derived source references as a self-contained container record. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
+    const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output);
+[[nodiscard]] GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
+    const void* data, std::size_t size);

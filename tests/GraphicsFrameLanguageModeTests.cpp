@@ -22,6 +22,19 @@ GraphicsFrame makeFrame()
     builder.metadata().sourceName = kLongText;
     builder.metadata().attributes.setText("example", kLongText);
     (void)builder.addImage("image", 4, 2, GraphicsImagePixelFormat::Mono8, kLongText);
+    const std::uint8_t bytes[]{0x12U, 0x50U, 0x34U, 0xE7U};
+    GraphicsSampleComponentLayout layout;
+    layout.format = {GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{2U, 1U};
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+    part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    builder.addSourceComponent("original", layout, {{bytes, sizeof(bytes)}}, kLongText);
+    builder.addSourceImageView("view", "original", 0U, kLongText);
     auto frame = builder.publish();
     assert(frame.hasValue());
     return std::move(frame).value();
@@ -37,6 +50,9 @@ void GRAPHICS_FRAME_LANGUAGE_MODE_FUNCTION()
     {
         const GraphicsFrame frame = makeFrame();
         assert(frame.metadata().sourceName == kLongText);
-        assert(frame.images().size() == 1U);
+        assert(frame.images().size() == 2U && frame.sourceComponents().size() == 1U);
+        assert(frame.images()[1].payload.pixelFormat == GraphicsImagePixelFormat::Mono12);
+        assert(frame.images()[1].payload.pixels.data() == frame.sourceComponents()[0].payload.partBytes[0].data());
+        assert(frame.sourceComponents()[0].payload.partBytes[0][3U] == 0xE7U);
     }
 }

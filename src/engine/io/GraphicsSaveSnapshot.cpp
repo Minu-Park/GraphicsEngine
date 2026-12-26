@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <utility>
+#include <type_traits>
 
 namespace
 {
@@ -47,6 +48,30 @@ bool needsOverride(const GraphicsResourceView<GraphicsResource<T>> resources,
         && (payload.get() != &base->payload || base->initialView != view);
 }
 
+/** A replaced measurement plane is derived data, not an alias of an unchanged original sample array. */
+template <typename T>
+void setSelectedPayload(GraphicsResource<T>& resource, const T& payload)
+{
+    if constexpr (std::is_same_v<T, RangeFrame>)
+    {
+        const auto& old = resource.payload;
+        if (old.width != payload.width || old.height != payload.height || old.zValues.data() != payload.zValues.data()
+            || old.zValues.size() != payload.zValues.size())
+        {
+            // Retain original provenance even when a new measurement is not an exact view.
+            auto& sources = resource.descriptor.derivedFromSources;
+            for (const auto& alias : resource.descriptor.sampleAliases)
+                if (std::none_of(sources.begin(), sources.end(), [&](const auto& source) {
+                        return source.sourceComponentId == alias.sourceComponentId
+                            && (!source.partIndex || *source.partIndex == alias.partIndex);
+                    }))
+                    sources.push_back({alias.sourceComponentId, alias.partIndex});
+            resource.descriptor.sampleAliases.clear();
+        }
+    }
+    resource.payload = payload;
+}
+
 template <typename T>
 void applyOverride(GraphicsResourceList<T>& resources,
                    const std::string& id,
@@ -65,7 +90,7 @@ void applyOverride(GraphicsResourceList<T>& resources,
     {
         return;
     }
-    it->payload = *payload;
+    setSelectedPayload(*it, *payload);
     it->initialView = view;
 }
 
@@ -88,7 +113,7 @@ void appendSelection(const GraphicsResourceView<GraphicsResource<T>> source,
     GraphicsResource<T> resource = *base;
     if (payload && payload->isValid())
     {
-        resource.payload = *payload;
+        setSelectedPayload(resource, *payload);
         resource.initialView = view;
     }
     destination.push_back(std::move(resource));
@@ -272,6 +297,26 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
                 [&id](const auto& range) { return range.descriptor.id == id; })) id.clear();
         }
     };
+    // Keep the original components referenced by the selected interpreted
+    // resources, whether their samples are exact aliases or derived values.
+    const auto retainSource = [&](const auto& reference) {
+        if (std::any_of(content.sourceComponents.begin(), content.sourceComponents.end(),
+            [&](const auto& source) { return source.descriptor.id == reference.sourceComponentId; })) return true;
+        const auto* source = findResource(frame->sourceComponents(), reference.sourceComponentId);
+        if (!source) return false;
+        content.sourceComponents.push_back(*source);
+        return true;
+    };
+    const auto retainSources = [&](const auto& resources) {
+        for (const auto& resource : resources)
+        {
+            for (const auto& alias : resource.descriptor.sampleAliases) if (!retainSource(alias)) return false;
+            for (const auto& source : resource.descriptor.derivedFromSources) if (!retainSource(source)) return false;
+        }
+        return true;
+    };
+    if (!retainSources(content.ranges) || !retainSources(content.pointClouds) || !retainSources(content.surfaces))
+        return {};
     closeReferences(content.pointClouds);
     closeReferences(content.surfaces);
     auto published = std::move(builder).publish();

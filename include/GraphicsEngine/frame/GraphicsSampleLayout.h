@@ -113,6 +113,14 @@ struct GraphicsSamplePartAddress
     std::optional<std::uint64_t> dataOffset;
     std::optional<std::uint64_t> flowId;
     std::optional<std::uint64_t> flowOffset;
+    /** Source-reported geometry, offsets and padding, when known, not inferred from byte extent. */
+    std::optional<std::uint64_t> reportedWidth;
+    std::optional<std::uint64_t> reportedHeight;
+    std::optional<std::uint64_t> reportedDeliveredHeight;
+    std::optional<std::uint64_t> reportedXOffset;
+    std::optional<std::uint64_t> reportedYOffset;
+    std::optional<std::uint64_t> reportedXPadding;
+    std::optional<std::uint64_t> reportedYPadding;
 };
 
 /**
