@@ -3,6 +3,8 @@
 #undef NDEBUG
 #endif
 
+#include <GraphicsEngine/GraphicsFrame.h>
+
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsSceneTypes.h"
@@ -23,8 +25,199 @@ static_assert(!std::is_convertible_v<const GraphicsSpan<float>&, std::vector<flo
 static_assert(std::is_same_v<decltype(std::addressof(std::declval<const GraphicsSpan<float>&>())),
                              const GraphicsSpan<float>*>);
 
+namespace {
+
+void standardFormatRegistryKeepsOfficialIdentity()
+{
+    using Kind = GraphicsRegisteredFormatKind;
+    using namespace GraphicsFormatRegistry;
+    // Inventory witness derived from the official name/ID list (PFNC and GigE Vision).
+    // Include the authority and each numeric ID and name in stable canonical key order.
+    std::uint64_t inventory = 0xcbf29ce484222325ULL;
+    const auto byte = [&](const std::uint8_t b) { inventory = (inventory ^ b) * 0x100000001b3ULL; };
+    const auto text = [&](const std::string_view value) {
+        for (const char c : value) byte(static_cast<std::uint8_t>(c));
+        byte(0U);
+    };
+    std::size_t pfnc = 0U, gige = 0U;
+    std::size_t image = 0U, coordinate = 0U, confidence = 0U, data = 0U, deprecated = 0U;
+    for (const GraphicsRegisteredFormat* entry = begin(); entry != end(); ++entry)
+    {
+        text(entry->authority);
+        for (unsigned shift = 0U; shift < 32U; shift += 8U)
+            byte(static_cast<std::uint8_t>(entry->code >> shift));
+        text(entry->name);
+        pfnc += static_cast<std::size_t>(entry->authority == GraphicsFormatAuthority::Pfnc);
+        gige += static_cast<std::size_t>(entry->authority == GraphicsFormatAuthority::GigEVision);
+        assert(find(entry->identity()) == entry);
+        switch (entry->kind)
+        {
+        case Kind::Image: ++image; break;
+        case Kind::Coordinate: ++coordinate; break;
+        case Kind::Confidence: ++confidence; break;
+        case Kind::Data: ++data; break;
+        case Kind::Deprecated: ++deprecated; break;
+        }
+    }
+    assert(count() == 288U && pfnc == 276U && gige == 12U);
+    assert(image == 225U && coordinate == 42U && confidence == 5U && data == 10U && deprecated == 6U);
+    assert(inventory == UINT64_C(0x2EAC0661045A841E));
+
+    const auto check = [](const char* authority, const std::uint64_t id, const std::string_view name, const Kind kind) {
+        const auto* const entry = GraphicsFormatRegistry::find(authority, id);
+        assert(entry && entry->name == name && entry->kind == kind);
+    };
+    constexpr auto p = GraphicsFormatAuthority::Pfnc;
+    constexpr auto g = GraphicsFormatAuthority::GigEVision;
+    check(p, 0x01010037U, "Mono1p", Kind::Image);
+    check(p, 0x01080002U, "Mono8s", Kind::Image);
+    check(p, 0x02180021U, "RGB8_Planar", Kind::Image);
+    check(p, 0x020C0112U, "YCbCr420_8_YY_CbCr_Semiplanar", Kind::Image);
+    check(p, 0x02100035U, "RGB565p", Kind::Image);
+    check(p, 0x0220001DU, "RGB10p32", Kind::Image);
+    check(p, 0x012000BFU, "Coord3D_C32f", Kind::Coordinate);
+    check(p, 0x02C0012AU, "Coord3D_ABC64f_Planar", Kind::Coordinate);
+    check(p, 0x012000C8U, "Confidence32f", Kind::Confidence);
+    check(p, 0x0140011EU, "Data64s", Kind::Data);
+    check(p, 0x010A00CAU, "R10_Deprecated", Kind::Deprecated);
+    check(g, 0x010C0006U, "Mono12Packed", Kind::Image);
+
+    // The authoritative name is scoped by its definition, not just the numeric value.
+    assert(!find(p, 0x010C0006U));
+    assert(!find(g, 0x010C0047U));
+    // A normal transport/vendor-reported format retains every part of its identity,
+    // even where no standard registry interpretation is available yet.
+    GraphicsFormatIdentity transport{GraphicsFormatAuthority::GenTL, 0x01080001U, 4U, {}};
+    assert(!find(transport));
+    GraphicsFormatIdentity vendor{GraphicsFormatAuthority::Vendor, UINT64_C(0xFEDCBA9876543210), 1000U, "vendor.example"};
+    const GraphicsFormatIdentity retained = vendor;
+    assert(retained == vendor && retained.code == UINT64_C(0xFEDCBA9876543210)
+        && retained.namespaceCode == 1000U);
+    assert(!find(retained));
+    vendor.vendorAuthority = "other.example";
+    assert(retained != vendor);
+}
+
+GraphicsSamplePartLayout rasterPart(const std::uint64_t width, const std::uint64_t height,
+                                   const std::uint64_t strideBits)
+{
+    GraphicsSamplePartLayout part;
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = GraphicsSampleExtent{width, height};
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, strideBits};
+    return part;
+}
+
+void sourceLayoutDescribesOrdinaryMachineVisionStorage()
+{
+    const auto format = [](const std::uint64_t code) {
+        return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, code)->identity();
+    };
+
+    // Same logical 5x3 Mono1p image, two legal PFNC storage boundary choices.
+    auto line = rasterPart(5U, 3U, 8U);
+    line.format = format(0x01010037U);
+    line.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    auto continuous = line;
+    continuous.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::ImageContinuous, std::nullopt};
+    assert(line.rowStartBit(2U) == 16U);
+    assert(!continuous.rowStartBit(2U)); // Registry sample/group addressing is needed, not a byte stride.
+    assert(line.format == continuous.format && line.extent->width == continuous.extent->width);
+    // A view of continuous packed samples can begin inside the source byte. Preserve the bit offset.
+    continuous.firstBitOffset = 3U;
+    const auto bitSlice = continuous;
+    assert(bitSlice.firstBitOffset == 3U && !bitSlice.rowStartBit(1U));
+
+    // Planar RGB: source component format and per-plane format, extent, stride and offset
+    // remain independently declared. No flattening into one legacy RGB image.
+    GraphicsSampleComponentLayout planar;
+    planar.format = format(0x02180021U);
+    planar.reportedFormatName = "RGB8_Planar";
+    planar.extent = GraphicsSampleExtent{5U, 3U};
+    planar.source.sourceId = 0U;
+    planar.source.regionId = 0U;
+    planar.source.groupId = 42U;
+    planar.parts = {rasterPart(5U, 3U, 64U), rasterPart(5U, 3U, 72U), rasterPart(5U, 3U, 80U)};
+    planar.parts[0].format = format(0x010800C9U); // R8
+    planar.parts[1].format = format(0x010800CDU); // G8
+    planar.parts[2].format = format(0x010800D1U); // B8
+    planar.parts[0].source.dataOffset = 0U;
+    planar.parts[1].source.dataOffset = 24U;
+    planar.parts[2].source.dataOffset = 51U;
+    const auto kept = planar;
+    assert(kept.source.sourceId == 0U && kept.source.regionId == 0U && kept.source.groupId == 42U);
+    assert(!kept.source.containerId && kept.parts.size() == 3U);
+    assert(kept.reportedFormatName == "RGB8_Planar");
+    assert(kept.parts[0].rowStartBit(2U) == 128U && kept.parts[1].rowStartBit(2U) == 144U
+        && kept.parts[2].rowStartBit(2U) == 160U);
+    assert(kept.parts[0].format->code == 0x010800C9U && kept.parts[1].format->code == 0x010800CDU
+        && kept.parts[2].source.dataOffset == 51U && kept.parts[0].source.dataOffset == 0U);
+
+    // Semi-planar YCbCr420: component identity determines luma and interleaved chroma
+    // planes even when the source has not reported a separate PFNC ID for each plane.
+    GraphicsSampleComponentLayout semiPlanar;
+    semiPlanar.format = format(0x020C0112U);
+    semiPlanar.extent = GraphicsSampleExtent{8U, 6U};
+    semiPlanar.parts = {rasterPart(8U, 6U, 80U), rasterPart(4U, 3U, 64U)};
+    assert(!semiPlanar.parts[0].format && !semiPlanar.parts[1].format);
+    assert(semiPlanar.parts[1].extent->width == 4U && semiPlanar.parts[1].extent->height == 3U);
+    assert(semiPlanar.parts[0].rowStartBit(4U) == 320U && semiPlanar.parts[1].rowStartBit(2U) == 128U);
+    // No format-specific bit-depth or chroma interpretation has been inferred from the ID.
+
+    // Unequal component widths and a padded pixel group need not masquerade as legacy RGB10p.
+    auto rgb565 = rasterPart(3U, 2U, 48U);
+    rgb565.format = format(0x02100035U);
+    rgb565.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    auto rgb10p32 = rasterPart(3U, 2U, 96U);
+    rgb10p32.format = format(0x0220001DU);
+    rgb10p32.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    assert(rgb565.format != rgb10p32.format && rgb565.rowStartBit(1U) == 48U && rgb10p32.rowStartBit(1U) == 96U);
+
+    // Original scalar primitive meanings are retained by exact IDs, prior to any typed decoding.
+    auto signedMono = rasterPart(5U, 3U, 40U);
+    signedMono.format = format(0x01080002U);
+    GraphicsSamplePartLayout data64;
+    data64.kind = GraphicsSampleStorageKind::Array;
+    data64.format = format(0x0140011EU); // signed 64-bit Data, not Mono or a double conversion
+    data64.extent = GraphicsSampleExtent{3U, std::nullopt};
+    data64.byteOrder = GraphicsSampleByteOrder::BigEndian;
+    assert(signedMono.format->code == 0x01080002U && data64.format->code == 0x0140011EU);
+    const auto retainedData = data64;
+    assert(retainedData.byteOrder == GraphicsSampleByteOrder::BigEndian);
+    assert(!retainedData.extent->height && !retainedData.raster && !retainedData.rowStartBit(0U));
+
+    // Coordinate scalar planes retain the original width and type; calibrated views are not the raw format.
+    auto c32 = rasterPart(4U, 2U, 128U);
+    c32.format = format(0x012000BFU);
+    GraphicsSampleComponentLayout coords64;
+    coords64.format = format(0x02C0012AU);
+    coords64.extent = GraphicsSampleExtent{4U, 2U};
+    coords64.parts = {rasterPart(4U, 2U, 256U), rasterPart(4U, 2U, 256U), rasterPart(4U, 2U, 256U)};
+    coords64.parts[0].format = format(0x01400126U);
+    coords64.parts[1].format = format(0x01400127U);
+    coords64.parts[2].format = format(0x01400128U);
+    assert(c32.rowStartBit(1U) == 128U && coords64.parts[2].rowStartBit(1U) == 256U);
+    assert(coords64.parts[2].format != c32.format);
+
+    // Encoded or opaque components are not required to fabricate raster layout.
+    GraphicsSamplePartLayout encoded;
+    encoded.kind = GraphicsSampleStorageKind::Encoded;
+    encoded.encoding = GraphicsFormatIdentity{"GenDC", 0x4201U, std::nullopt, {}};
+    encoded.source.partType = 0x4201U;
+    encoded.source.flowId = 0U;
+    assert(!encoded.raster && !encoded.extent && !encoded.rowStartBit(0U));
+    assert(encoded.encoding->code == 0x4201U && encoded.source.flowId == 0U);
+    GraphicsSamplePartLayout opaque;
+    opaque.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, UINT64_C(0x8765432100000001), 1001U, "vendor.example"};
+    assert(!GraphicsFormatRegistry::find(*opaque.format) && !opaque.raster && !opaque.extent);
+}
+
+} // namespace
+
 int main()
 {
+    standardFormatRegistryKeepsOfficialIdentity();
+    sourceLayoutDescribesOrdinaryMachineVisionStorage();
     // Limits must accept inclusive boundaries and reject the nearest outside values/non-finite inputs.
     for (double value : {5.0, 6400.0, 102400.0}) assert(graphics2DZoomIsValid(value));
     for (double value : {std::nextafter(5.0, 0.0), std::nextafter(102400.0, INFINITY), double(NAN), double(INFINITY)})

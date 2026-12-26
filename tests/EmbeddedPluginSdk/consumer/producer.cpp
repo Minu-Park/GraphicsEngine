@@ -40,3 +40,29 @@ GraphicsResult<GraphicsFrame> produceFrame()
     }
     return builder.publish();
 }
+
+// A relocated consumer can describe a standard source and ordered sample planes
+// with the same identities as GE, without linking a decoder or creating a new frame format.
+bool canDescribeStandardSampleLayout()
+{
+    const auto* const registered = GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, 0x02180021U);
+    if (!registered || registered->name != "RGB8_Planar") return false;
+    GraphicsSampleComponentLayout component;
+    component.format = registered->identity();
+    component.extent = GraphicsSampleExtent{4U, 2U};
+    std::uint64_t stride = 40U;
+    for (const std::uint32_t code : {0x010800C9U, 0x010800CDU, 0x010800D1U})
+    {
+        const auto* const channel = GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, code);
+        if (!channel) return false;
+        GraphicsSamplePartLayout part;
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.format = channel->identity();
+        part.extent = GraphicsSampleExtent{4U, 2U};
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, stride};
+        component.parts.push_back(part);
+        stride += 8U;
+    }
+    return component.parts.size() == 3U && component.parts[0].rowStartBit(1U) == 40U
+        && component.parts[1].rowStartBit(1U) == 48U && component.parts[2].rowStartBit(1U) == 56U;
+}

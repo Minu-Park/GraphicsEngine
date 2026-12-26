@@ -79,6 +79,72 @@ in memory. Every other depth fills its bytes and is `Packed`.
   Bayer. Width and row size count pixels.
 - Mono samples of 12 bits in words can also be `Mono16` with 12 `significantBits`. Both keep the codes.
 
+## Standard source format identities and layouts
+
+The source-description contract in `GraphicsSampleLayout.h` and the identity
+inventory in `GraphicsFormatRegistry.h` are the foundation for representing
+machine-vision source data without converting it to a legacy display format.
+These descriptors do not yet change how a `GraphicsFrame` is created, stored,
+published, serialized or decoded.
+The existing `GraphicsImagePixelFormat` table continues to serve the legacy
+frame and decoder path while it is migrated; it is not another authority for
+assigning or interpreting standard format identities.
+
+- A `GraphicsFormatIdentity` has an authority and an unsigned 64-bit code, with
+  an optional transport namespace and vendor authority. A standard registry key
+  is an exact PFNC or GigE Vision key with no additional namespace/vendor scope.
+  Transport-native codes and labels can be retained without treating them as
+  canonical aliases. The registry does not guess an interpretation from the
+  encoded pixel width or a display name. A known identity is not a declaration
+  of decoder, display, numeric analysis or storage conformance.
+- `GraphicsSampleComponentLayout` has the format of the logical component,
+  optional sample extent and source identifiers, and an ordered list of parts.
+  Each part describes its own format where reported, sampling extent, bit and
+  byte order and physical storage kind: raster, array, encoded or opaque. A
+  format label, source container/part/flow offsets and optional reported IDs
+  are provenance, not addresses in local frame memory. Zero and an absent
+  identifier are distinct. The existing capture, calibration and frame
+  identity contracts remain the owners of that metadata.
+- A plane has its own sampling grid and row layout; do not assume one
+  byte-strided image for a planar or semiplanar component. A line-padded raster
+  may report a physical row stride in bits. An image-continuous packed raster
+  can have groups crossing a row boundary, so the descriptor does not pretend
+  that the row has a single affine stride. The first-bit offset belongs to the
+  source part, including linear arrays. An encoded or opaque part does not need
+  fictitious raster geometry. The readable byte extent belongs to the
+  associated byte span, not to a separate descriptor length.
+- Interpretation, format-specific layout validation and transport/registry
+  alias resolution are separate integration work. Preserve an unrecognized
+  identity; do not present it as a known Mono, RGB or coordinate format.
+
+### Registry reference snapshot
+
+The table records the standard names and numeric identities as facts, without copying
+the descriptive publication text:
+
+- [GenICam PFNC 2.5](https://www.emva.org/wp-content/uploads/GenICam_PFNC_2_5.pdf)
+  (2026-11-04), in particular the rules for component layout and line/image boundaries.
+- [GenICam Pixel Format Names and Values](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf),
+  value-list edition 2026-05-13, SHA-256
+  `0202752362f5b9eff0cc7f2b6597370595536eadbc36567edfc9cc541150fbf9`.
+- [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h), value-list edition
+  2026-05-13 (generated 2026-08-31), SHA-256
+  `6d9dd799df936e2c3c9646ecc49db13418428c7af582f928daa4d9e1b0d85e7e`.
+  Its notice permits free use and modification. The header's 276 published named
+  format macros (excluding non-format masks) agree with the values document;
+  the document supplies 12 further GigE Vision 2.0 identifiers.
+- [GenDC 1.2](https://www.emva.org/wp-content/uploads/GenICam_GenDC_v1_2.pdf)
+  §§2.2.4–2.2.8 and [SFNC 2.8](https://www.emva.org/wp-content/uploads/GenICam_SFNC_v2_8.pdf)
+  establish the component/part and capture context for the layout.
+
+The registry includes 272 active imaging, coordinate and confidence identifiers,
+10 generic data identifiers and six deprecated identifiers. The latter are
+classified, not silently substituted by another format. Keep the table sorted
+by authority and unsigned code; changing the pinned values edition requires
+updating the reference hashes and the inventory test from the new official
+list. No independent vendor-specific format-name table is needed for these
+published standard IDs.
+
 ## Installed frame types
 
 `GRAPHICSENGINE_CONTRACT_HEADERS` in `CMakeLists.txt` is the complete list of
