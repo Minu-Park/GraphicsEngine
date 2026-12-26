@@ -5461,6 +5461,42 @@ void GraphicsSceneFileLoaderTests::validPlyKeepsPrecisionPropertiesPolygonsAndUn
     QCOMPARE(meshAgain.scalarFields.front().name, std::string("Confidence"));
     QVERIFY(sameSpan(meshAgain.scalarFields.front().values, mesh.scalarFields.front().values));
 
+    // An explicitly selected points view of a mesh-only frame still contains
+    // the same source vertex measurements, just without triangle topology.
+    GraphicsFrameAssembler surfaceOnly;
+    surfaceOnly.addSurface("surface", mesh, "Surface");
+    const auto surfaceFrame = std::move(surfaceOnly).publish().value();
+    const auto savedAsPoints = GraphicsSceneFileIO::savePly(
+        surfaceFrame, directory.filePath(QStringLiteral("mesh-as-points.ply")),
+        GraphicsDisplayMode::PointCloud3D);
+    QVERIFY2(savedAsPoints.success, qPrintable(savedAsPoints.error));
+    const auto meshPoints = GraphicsSceneFileLoader::load(savedAsPoints.filePath, GraphicsFrameContext::local());
+    QVERIFY2(meshPoints.succeeded(), qPrintable(meshPoints.diagnostic));
+    QCOMPARE(meshPoints.kind, GraphicsSceneFileKind::PointCloud);
+    const auto& pointData = meshPoints.frame.pointClouds().front().payload;
+    QCOMPARE(pointData.coordinateUnit, mesh.coordinateUnit);
+    QVERIFY(sameSpan(pointData.xyz, mesh.xyz));
+    QVERIFY(sameSpan(pointData.rgb, mesh.rgb));
+    QCOMPARE(pointData.scalarFields.size(), std::size_t{2});
+    QCOMPARE(pointData.scalarFields[0].name, std::string("Height"));
+    QVERIFY(sameSpan(pointData.scalarFields[0].values, mesh.scalars));
+    QCOMPARE(pointData.scalarFields[1].name, std::string("Confidence"));
+    QVERIFY(sameSpan(pointData.scalarFields[1].values, mesh.scalarFields.front().values));
+
+    // Both fields are legitimate in a native surface, but PLY cannot name
+    // primary surface Height and a separate named Height without losing one.
+    SurfaceMeshData twoHeights = mesh;
+    twoHeights.scalarFields.front().name = "Height";
+    GraphicsFrameAssembler twoHeightBuilder;
+    twoHeightBuilder.addSurface("surface", std::move(twoHeights), "Surface");
+    const auto twoHeightFrame = std::move(twoHeightBuilder).publish().value();
+    const QString twoHeightPath = directory.filePath(QStringLiteral("two-heights.ply"));
+    const auto twoHeightResult = GraphicsSceneFileIO::savePly(
+        twoHeightFrame, twoHeightPath, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(!twoHeightResult.success);
+    QVERIFY(twoHeightResult.error.contains(QStringLiteral("GFD")));
+    QVERIFY(!QFile::exists(twoHeightPath));
+
     GraphicsFrameAssembler builder;
     PointCloudData cloud = makePointCloud();
     cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;

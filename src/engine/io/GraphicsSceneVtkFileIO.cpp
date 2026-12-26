@@ -314,12 +314,15 @@ GraphicsFileSaveResult writeVtkData(Writer* writer,
     return result;
 }
 
-/** Geometry to export; `range` is its source when the coordinates come from a range. */
+/** Geometry to export; retain the source of derived coordinates or primary mesh measurements. */
 template <typename Geometry>
 struct ExportGeometry
 {
     Geometry data;
     const RangeFrame* range = nullptr;
+    // Set when exporting a supplied mesh as points, whose primary scalar is
+    // separate from its named fields. No sample storage is copied here.
+    const SurfaceMeshData* surfaceAsPoints = nullptr;
 };
 
 /**
@@ -383,7 +386,7 @@ std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
         cloud.scalarFields = resource->payload.scalarFields;
         if (cloud.isValid())
         {
-            return ExportGeometry<PointCloudData>{std::move(cloud)};
+            return ExportGeometry<PointCloudData>{std::move(cloud), nullptr, &resource->payload};
         }
     }
     return std::nullopt;
@@ -874,8 +877,10 @@ GraphicsFileSaveResult savePointCloudPly(const ExportGeometry<PointCloudData>& c
     {
         return failure(QStringLiteral("No valid point cloud is available."));
     }
+    const GraphicsSpan<float> heights = cloud.surfaceAsPoints ? cloud.surfaceAsPoints->scalars
+                                                              : GraphicsSpan<float>{};
     return writePly({cloud.data.xyz, cloud.range}, cloud.data.rgb, {}, cloud.data.coordinateUnit,
-                    {}, cloud.data.scalarFields, filePath);
+                    heights, cloud.data.scalarFields, filePath);
 }
 
 /** @brief Validates mesh data before the shared PLY serializer. */

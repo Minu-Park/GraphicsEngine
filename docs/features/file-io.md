@@ -48,8 +48,8 @@ through `QSaveFile`; the caller owns staging-file cleanup. TIFF and VTK writers
 share that publication path. Decoded and native TIFF writers use the same
 platform-aware opener, preserving Unicode paths on Windows. Point-cloud and
 surface PLY exports validate their own inputs before one shared serializer. PLY
-exports include primary surface `Height` and named point measurement scalar
-properties as Float32 values. Names must be distinct single PLY property
+exports include primary surface `Height` (also when a surface is saved as
+points) and named point measurement scalar properties as Float32 values. Names must be distinct single PLY property
 tokens and must not collide with the reader's built-in vertex attributes
 (or the primary surface `Height` property); a field that cannot be represented
 by its name causes the save to fail with a GFD recommendation rather than
