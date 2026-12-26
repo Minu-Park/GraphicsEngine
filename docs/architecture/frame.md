@@ -129,14 +129,20 @@ identities.
   fictitious raster geometry. The readable byte extent belongs to the
   associated byte span, not to a separate descriptor length.
 - `addSourceComponent()` takes existing immutable input bytes; it retains
-  the actual readable extent including declared padding. Aligned source parts
-  inside reserved/fixed storage stay in place. Other parts move directly into
+  the actual readable extent including declared padding. Byte parts
+  inside reserved/fixed storage stay in place, even at unaligned byte offsets when
+  no typed alias requires a stronger alignment. Other parts move directly into
   the final allocation. No conversion, row clearing or endian swap modifies
   original source bytes.
 - `addSourceImageView()` and `addSourceRangeView()` create exact typed
   sample aliases of previously declared source components. The first supported
-  projections are a single line-padded Mono8 part and a single dense native-endian
-  Coord3D_C32f part (exact PFNC identity or GenTL PFNC32 namespace). The typed
+  projections are byte-strided single-part standard PFNC Mono8/10/12/14/16,
+  Mono10/12/14p, all four Bayer CFA patterns in the equivalent depths and
+  packings, RGB8/BGR8/RGB16/BGR16, plus dense native-endian Coord3D_C32f.
+  The table is keyed by canonical PFNC identities (or the GenTL PFNC32
+  namespace), not source-reported labels; word images require known
+  little-endian layout, and an incompatible reported packed bit order is not
+  silently changed. The typed
   view is reconstructed from the source after physical placement, so a physical
   frame visitor and both containers see the original sample array once. The
   view's writable data/Z accessor is null; its sample span is only resolved in

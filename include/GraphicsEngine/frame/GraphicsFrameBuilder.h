@@ -388,8 +388,7 @@ public:
                 failResource("source-component", id, "a source part has no readable bytes");
                 break;
             }
-            const auto alignment = graphics_frame_detail::sourcePartAlignment(layout, part);
-            if (placeInput(source.data, source.bytes, resource.partBytes[part], "source-component", id, alignment))
+            if (placeInput(source.data, source.bytes, resource.partBytes[part], "source-component", id))
                 continue;
 
             Pending pending;
@@ -397,7 +396,7 @@ public:
             pending.sourcePartIndex = part;
             pending.inputSamples = source.data;
             pending.bytes = source.bytes;
-            pending.alignment = alignment;
+            pending.alignment = alignof(std::uint8_t);
             declare(pending, index);
         }
         return SourceComponent(*this, index);
@@ -411,7 +410,7 @@ public:
     }
 
     /**
-     * Adds a Mono8 presentation of an already declared exact source part,
+     * Adds an exact typed image presentation of an already declared standard source part,
      * retaining its stride, readable bytes and original identity without a copy.
      * The result does not grant write access to those pixels.
      */
@@ -419,16 +418,17 @@ public:
                              const std::uint32_t partIndex, const std::string_view displayName = {},
                              const std::string_view groupId = {})
     {
-        const auto shape = sourceView(sourceComponentId, partIndex);
+        const auto shape = sourceView(sourceComponentId, partIndex, graphics_frame_detail::SourceViewKind::Image);
         GraphicsImage image;
-        if (shape && shape->kind == graphics_frame_detail::SourceViewKind::Mono8)
+        if (shape)
         {
             image.width = shape->width;
             image.height = shape->height;
             image.stride = shape->stride;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            image.pixelFormat = shape->pixelFormat;
+            image.packing = shape->packing;
         }
-        else failResource("image", id, "the source part has no exact Mono8 view");
+        else failResource("image", id, "the source part has no exact supported image view");
         const auto index = append(id, std::move(image), displayName, groupId);
         m_assembler.content().images[index].descriptor.sampleAliases.push_back(
             {GraphicsAliasedSample::ImagePixels, std::string(sourceComponentId), partIndex});
@@ -444,9 +444,9 @@ public:
                              const std::uint32_t partIndex, const GraphicsRangeChannel channels = GraphicsRangeChannel::None,
                              const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        const auto shape = sourceView(sourceComponentId, partIndex);
+        const auto shape = sourceView(sourceComponentId, partIndex, graphics_frame_detail::SourceViewKind::RangeZFloat32);
         const GraphicsSampleAlias alias{GraphicsAliasedSample::RangeZ, std::string(sourceComponentId), partIndex};
-        if (!shape || shape->kind != graphics_frame_detail::SourceViewKind::RangeZFloat32)
+        if (!shape)
         {
             failResource("range", id, "the source part has no exact native Float32 Z view");
             return addRangeInputs(id, {}, channels, displayName, groupId, &alias);
@@ -582,21 +582,51 @@ private:
     }
 
     [[nodiscard]] std::optional<graphics_frame_detail::SourceViewShape> sourceView(
-        const std::string_view id, const std::size_t partIndex)
+        const std::string_view id, const std::size_t partIndex, const graphics_frame_detail::SourceViewKind kind)
     {
-        const auto& sources = m_assembler.content().sourceComponents;
+        auto& sources = m_assembler.content().sourceComponents;
         for (std::size_t index = 0U; index < sources.size(); ++index)
         {
-            const auto& source = sources[index];
+            auto& source = sources[index];
             if (source.descriptor.id != id) continue;
             const auto shape = graphics_frame_detail::sourceViewShape(source.payload.layout, partIndex);
-            if (!shape || partIndex >= source.payload.partBytes.size()) return std::nullopt;
-            std::size_t bytes = source.payload.partBytes[partIndex].size();
-            forEachPending([&](const Pending& pending) {
+            if (!shape || shape->kind != kind || partIndex >= source.payload.partBytes.size()) return std::nullopt;
+            const auto& span = source.payload.partBytes[partIndex];
+            std::size_t bytes = span.size();
+            Pending* input = nullptr;
+            forEachPending([&](Pending& pending) {
                 if (pending.kind == Component::SourceComponent && pending.index == index
-                    && pending.sourcePartIndex == partIndex) bytes = pending.bytes;
+                    && pending.sourcePartIndex == partIndex) { bytes = pending.bytes; input = &pending; }
             });
-            return bytes == shape->bytes ? shape : std::nullopt;
+            if (bytes != shape->bytes) return std::nullopt;
+            const auto alignment = shape->alignment;
+            if (input)
+            {
+                input->alignment = (std::max)(input->alignment, alignment);
+            }
+            else if (!span.empty() && reinterpret_cast<std::uintptr_t>(span.data()) % alignment != 0U)
+            {
+                // A raw source can be unaligned and stay in its slot. Only the
+                // requested typed view warrants a move; keep the usual single
+                // whole-frame fallback for fixed frames.
+                if (m_fixedBuffer) m_fixedNeedsFallback = true;
+                else if (m_sourceOpened)
+                {
+                    failResource("source-component", id, "declare typed views before obtaining the frame memory");
+                    return std::nullopt;
+                }
+                else
+                {
+                    Pending pending;
+                    pending.kind = Component::SourceComponent;
+                    pending.sourcePartIndex = partIndex;
+                    pending.inputSamples = span.data();
+                    pending.bytes = span.size();
+                    pending.alignment = alignment;
+                    declare(pending, index);
+                }
+            }
+            return shape;
         }
         return std::nullopt;
     }
@@ -906,8 +936,7 @@ private:
     /** Uses the already-owned backing, never a separate borrow of producer memory. */
     template<typename T>
     [[nodiscard]] bool placeInput(const void* const samples, const std::size_t bytes,
-                                       GraphicsSpan<T>& span, const char* const kind, const std::string_view id,
-                                       const std::size_t alignment = alignof(T))
+                                       GraphicsSpan<T>& span, const char* const kind, const std::string_view id)
     {
         if (m_assembler.isPublished() || m_reservedMemory.empty()) return false;
         const auto first = reinterpret_cast<std::uintptr_t>(m_reservedMemory.data());
@@ -926,7 +955,7 @@ private:
             failResource(kind, id, "samples reach outside the reserved frame buffer");
             return false;
         }
-        if (address % alignment != 0U)
+        if (address % alignof(T) != 0U)
         {
             if (m_fixedBuffer) m_fixedNeedsFallback = true;
             return false;
@@ -1364,8 +1393,8 @@ private:
         else if (pending.kind == Component::SourceComponent)
         {
             auto& source = m_assembler.content().sourceComponents[pending.index].payload;
-            assign(source.partBytes[pending.sourcePartIndex], 0U, pending.bytes);
             std::memcpy(memory, pending.inputSamples, pending.bytes);
+            assign(source.partBytes[pending.sourcePartIndex], 0U, pending.bytes);
         }
         else if (pending.kind == Component::Range && pending.rangePart != RangePart::None)
         {

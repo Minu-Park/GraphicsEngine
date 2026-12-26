@@ -1572,6 +1572,41 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
     const auto copied = build(ordinary, pixels.data(), z.data());
     check(copied);
     assert(host.requests == 1 && host.allocator->blocks == 1);
+
+    // The exact same unaligned source bytes require no float alignment when
+    // the consumer has not declared any typed view. Keep the actual slot.
+    FixedSource rawSlot(sizeof(z) + 1U);
+    std::memcpy(rawSlot.data() + 1U, z.data(), sizeof(z));
+    GraphicsFrame rawOnly;
+    {
+        GraphicsFrameBuilder rawBuilder(rawSlot);
+        rawBuilder.addSourceComponent("original-z", height, {{rawSlot.data() + 1U, sizeof(z)}});
+        rawOnly = published(rawBuilder);
+    }
+    assert(rawOnly.hasSourceComponents() && !rawOnly.hasRangeFrame());
+    assert(rawOnly.firstSourceComponent()->payload.partBytes[0].data() == rawSlot.data() + 1U);
+    assert(rawSlot.fallbackRequests == 0U && rawSlot.returns() == 0U);
+    std::size_t rawVisits = 0U;
+    auto countRaw = [&](const auto& span, std::size_t alignment, std::size_t) {
+        if (!span.empty()) { assert(alignment == 1U); ++rawVisits; }
+    };
+    forEachSpan(rawOnly, countRaw);
+    assert(rawVisits == 1U && std::memcmp(rawSlot.data() + 1U, z.data(), sizeof(z)) == 0);
+    rawOnly = {};
+    assert(rawSlot.returns() == 1U);
+
+    // A Local reserve can also declare a typed view after producing valid
+    // byte-aligned samples. Only that requested view requires a realigned copy.
+    GraphicsFrameBuilder local;
+    auto* memory = local.reserve(sizeof(z) + 1U);
+    std::memcpy(memory + 1U, z.data(), sizeof(z));
+    local.addSourceComponent("original-z", height, {{memory + 1U, sizeof(z)}});
+    local.addSourceRangeView("range", "original-z", 0U);
+    const auto aligned = published(local);
+    const auto& alignedZ = aligned.firstRange()->payload.zValues;
+    assert(reinterpret_cast<std::uintptr_t>(alignedZ.data()) % alignof(float) == 0U);
+    assert(static_cast<const void*>(alignedZ.data()) == aligned.firstSourceComponent()->payload.partBytes[0].data());
+    assert(std::equal(z.begin(), z.end(), alignedZ.begin()));
 }
 } // namespace
 

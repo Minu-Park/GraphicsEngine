@@ -633,6 +633,33 @@ void derivedSourcesRemainDistinctThroughFrameRecords()
     assert(relation && relation.value().sampleAliases.empty() && relation.value().derivedFromSources[0].partIndex == 0U);
 }
 
+/** A valid byte-only coordinate source has no typed alignment requirement until a Range is declared. */
+void rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment()
+{
+    Storage storage;
+    GraphicsSampleComponent original;
+    original.layout.format = {GraphicsFormatAuthority::Pfnc, 0x012000BFU, std::nullopt, {}};
+    original.layout.extent = GraphicsSampleExtent{2U, 1U};
+    original.layout.parts.resize(1U);
+    auto& part = original.layout.parts[0];
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = original.layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 64U};
+    part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    const std::vector<float> values{1.5F, -2.0F};
+    std::vector<std::uint8_t> bytes(sizeof(float) * values.size());
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+    original.partBytes.push_back(storage.put<std::uint8_t>(0U, 1U, bytes));
+    GraphicsFrameAssembler assembler;
+    assembler.content().sourceComponents.push_back({named("unaligned-raw"), original, std::nullopt});
+    const auto frame = assembler.publish();
+    assert(frame && !frame.value().hasRangeFrame());
+    const auto record = write(frame.value(), storage); // an unaligned typed request would refuse the locator
+    const auto restored = read(record, storage);
+    assert(restored && restored.value().hasSourceComponents() && !restored.value().hasRangeFrame());
+    assert(sameSamples(restored.value().firstSourceComponent()->payload.partBytes[0], original.partBytes[0]));
+}
+
 void smallFrameHasFewBytes()
 {
     const Storage storage;
@@ -927,6 +954,7 @@ int main(int argc, char** argv)
         sourceLayoutsAndPhysicalPartsRoundTrip();
         aliasRecordsRequestOnlyPhysicalParts();
         derivedSourcesRemainDistinctThroughFrameRecords();
+        rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
         storedBytesAreTheFormat();
         frameNumberZeroIsANumber();
         smallFrameHasFewBytes();
@@ -935,6 +963,7 @@ int main(int argc, char** argv)
     sourceLayoutsAndPhysicalPartsRoundTrip();
     aliasRecordsRequestOnlyPhysicalParts();
     derivedSourcesRemainDistinctThroughFrameRecords();
+    rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
     storedBytesAreTheFormat();
     frameNumberZeroIsANumber();
     smallFrameHasFewBytes();

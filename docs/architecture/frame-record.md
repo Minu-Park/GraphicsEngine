@@ -73,7 +73,8 @@ length, not the format code or reported geometry, is the actual readable byte ex
 reported zero values remain distinct from absent facts. A source part referenced by an exact typed view is still stored
 only once: image pixels (25) or Range Z (34) are omitted for that alias. The receiver reconstructs the immutable
 typed view from the source part after placement, with the format, row layout, extent, native byte order and
-alignment appropriate to the view. The first supported views are Mono8 and dense native-endian Coord3D_C32f;
+alignment appropriate to the view. The supported exact views include standard single-raster Mono, Bayer and interleaved RGB/BGR in the documented
+storage layouts, and dense native-endian Coord3D_C32f;
 all other source parts can be retained independently from any interpreted representation. A genuinely
 converted resource retains its own sample array and a derived source reference; unlike a sample alias, a reference
 does not claim that its samples occupy the original storage. Zero and absent part indexes are distinct. The layout version is

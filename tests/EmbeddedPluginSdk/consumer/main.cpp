@@ -6,6 +6,7 @@
 
 GraphicsResult<GraphicsFrame> produceFrame();
 bool canDescribeStandardSampleLayout();
+bool canPublishStandardSourceView();
 
 #define EXPECT(condition) \
     do { \
@@ -18,6 +19,7 @@ bool canDescribeStandardSampleLayout();
 int main()
 {
     EXPECT(canDescribeStandardSampleLayout());
+    EXPECT(canPublishStandardSourceView());
     const auto result = produceFrame();
     EXPECT(result);
     const GraphicsFrame& frame = result.value();

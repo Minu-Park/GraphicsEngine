@@ -66,3 +66,31 @@ bool canDescribeStandardSampleLayout()
     return component.parts.size() == 3U && component.parts[0].rowStartBit(1U) == 40U
         && component.parts[1].rowStartBit(1U) == 48U && component.parts[2].rowStartBit(1U) == 56U;
 }
+
+// A source view is selected by its actual standard layout, not a private format ID.
+bool canPublishStandardSourceView()
+{
+    const std::uint8_t bytes[]{0x12U, 0x50U, 0x34U, 0xE7U};
+    GraphicsSampleComponentLayout layout;
+    layout.format = {GraphicsFormatAuthority::GenTL, 0x010C0047U, 4U, {}};
+    layout.extent = GraphicsSampleExtent{2U, 1U};
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    if (!graphicsSourceCanAliasImage(layout, 0U, sizeof(bytes))) return false;
+    GraphicsFrameBuilder builder;
+    builder.addSourceComponent("original", layout, {{bytes, sizeof(bytes)}});
+    const auto view = builder.addSourceImageView("view", "original", 0U);
+    if (view.data()) return false;
+    const auto frame = builder.publish();
+    if (!frame) return false;
+    const auto& image = frame.value().firstImage()->payload;
+    const auto& original = frame.value().firstSourceComponent()->payload;
+    return image.pixelFormat == GraphicsImagePixelFormat::Mono12 && image.packing == GraphicsImagePacking::Packed
+        && image.stride == 4 && image.data() == original.partBytes[0].data()
+        && original.layout.format == layout.format && std::equal(bytes, bytes + sizeof(bytes), image.pixels.begin());
+}

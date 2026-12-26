@@ -344,7 +344,9 @@ public:
     [[nodiscard]] static bool resolveSourceAliases(GraphicsFrameContent& content) noexcept
     {
         const auto sourcePart = [&](const GraphicsSampleAlias& alias, const SourceViewKind kind,
-                                    const int width, const int height, const int stride)
+                                    const int width, const int height, const int stride,
+                                    const GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown,
+                                    const GraphicsImagePacking packing = GraphicsImagePacking::Packed)
             -> const GraphicsSpan<std::uint8_t>* {
             const auto source = std::find_if(content.sourceComponents.begin(), content.sourceComponents.end(),
                 [&](const auto& resource) { return resource.descriptor.id == alias.sourceComponentId; });
@@ -353,7 +355,8 @@ public:
             const auto shape = sourceViewShape(source->payload.layout, alias.partIndex);
             const auto& bytes = source->payload.partBytes[alias.partIndex];
             if (!shape || shape->kind != kind || shape->width != width || shape->height != height
-                || (kind == SourceViewKind::Mono8 && shape->stride != stride) || shape->bytes != bytes.size())
+                || (kind == SourceViewKind::Image && (shape->stride != stride || shape->pixelFormat != pixelFormat
+                    || shape->packing != packing)) || shape->bytes != bytes.size())
                 return nullptr;
             return &bytes;
         };
@@ -362,9 +365,10 @@ public:
             if (resource.descriptor.sampleAliases.empty()) continue;
             const auto& alias = resource.descriptor.sampleAliases.front();
             auto& image = resource.payload;
-            if (resource.descriptor.sampleAliases.size() != 1U || alias.sample != GraphicsAliasedSample::ImagePixels
-                || image.pixelFormat != GraphicsImagePixelFormat::Mono8) return false;
-            const auto* bytes = sourcePart(alias, SourceViewKind::Mono8, image.width, image.height, image.stride);
+            if (resource.descriptor.sampleAliases.size() != 1U || alias.sample != GraphicsAliasedSample::ImagePixels)
+                return false;
+            const auto* bytes = sourcePart(alias, SourceViewKind::Image, image.width, image.height, image.stride,
+                                           image.pixelFormat, image.packing);
             if (!bytes) return false;
             if (!image.pixels.empty() && (image.pixels.data() != bytes->data()
                 || image.pixels.size() != bytes->size() || image.pixels.allocation() != bytes->allocation())) return false;

@@ -145,13 +145,17 @@ allocating its samples again:
 
 ```cpp
 builder.addSourceComponent("original", layout, {{data, readableBytes}});
-auto image = builder.addSourceImageView("image", "original", 0U);
+if (graphicsSourceCanAliasImage(layout, 0U, readableBytes))
+    builder.addSourceImageView("image", "original", 0U);
 // Alternatively: addSourceRangeView() for a dense native-endian Coord3D_C32f
 // source, with writable mask and other requested Range channels as needed.
 auto frame = builder.publish(); // use the typed sample alias after publication
 ```
 
-The original layout and bytes stay available through `frame.sourceComponents()`.
+The layout queries `graphicsSourceCanAliasImage()` and `graphicsSourceCanAliasRangeZ()`
+test the existing typed interpretation without committing memory or promising
+direct placement. The original layout and bytes stay available through
+`frame.sourceComponents()`.
 A source alias has no writable image data or Range Z accessor. Its typed span
 is resolved by publication after the final physical source placement, not
 while declaring resources. Unsupported source interpretations retain raw data

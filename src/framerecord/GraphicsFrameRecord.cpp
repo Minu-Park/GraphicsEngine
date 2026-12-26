@@ -310,13 +310,14 @@ template <typename Io, typename Layout>
     return version == 1U && !graphics_frame_detail::sourceLayoutProblem(layout);
 }
 
-template <typename Io, typename Source>
-void describeSourceComponent(Io& io, Source& source)
+template <typename Io, typename Source, typename Images, typename Ranges>
+void describeSourceComponent(Io& io, Source& resource, const Images& images, const Ranges& ranges)
 {
+    auto& source = resource.payload;
     io.record(16U, [&] { if (!describeSourceLayout(io, source.layout)) io.invalidLayout(); });
     std::size_t index = 0U;
     io.list(17U, source.partBytes, GraphicsSampleComponent::kMaximumParts, [&](auto& part) {
-        const auto alignment = graphics_frame_detail::sourcePartAlignment(source.layout, index++);
+        const auto alignment = graphics_frame_detail::sourcePartAlignment(resource, index++, images, ranges);
         io.samples(1U, part, alignment);
     });
 }
@@ -423,7 +424,7 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
     });
     describeResources(io, 18U, clouds, [&io](auto& cloud) { describePoints(io, cloud.payload); });
     describeResources(io, 19U, surfaces, [&io](auto& surface) { describeSurface(io, surface.payload); });
-    describeResources(io, 20U, sources, [&io](auto& source) { describeSourceComponent(io, source.payload); });
+    describeResources(io, 20U, sources, [&](auto& source) { describeSourceComponent(io, source, images, ranges); });
 }
 
 /** Fills @p content; the reason is empty when the text of the error says enough. */

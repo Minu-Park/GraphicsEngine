@@ -1175,6 +1175,7 @@ private slots:
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
     void gfdDerivedSourceRelationsRoundTrip();
+    void standardImageAliasesKeepCodesAndExistingDecode();
     void gfdRefusesDamagedCaptureInformation();
     void projectedRangeKeepsItsCapture();
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
@@ -3091,6 +3092,36 @@ void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
     const auto& opaquePart = rawRestored.frame.firstSourceComponent()->payload;
     QVERIFY(opaquePart.layout.format == opaque.format);
     QVERIFY(std::equal(opaqueBytes.begin(), opaqueBytes.end(), opaquePart.partBytes[0].begin()));
+
+    // A Local external resolver may supply a valid unaligned source byte
+    // buffer when there is no typed view requiring natural float alignment.
+    GraphicsFrameBuilder rawCoordinate;
+    rawCoordinate.addSourceComponent("height-bytes", height, {{heights.data(), sizeof(heights)}});
+    const auto rawCoordinateFrame = rawCoordinate.publish();
+    QVERIFY(rawCoordinateFrame);
+    QByteArray encodedCoordinates;
+    QBuffer coordinateOutput(&encodedCoordinates);
+    QVERIFY(coordinateOutput.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(rawCoordinateFrame.value(), coordinateOutput).success);
+    coordinateOutput.close();
+    auto unalignedOwner = std::make_shared<QByteArray>(sizeof(heights) + 1U, '\0');
+    auto* unalignedData = reinterpret_cast<std::uint8_t*>(unalignedOwner->data() + 1U);
+    QVERIFY(reinterpret_cast<std::uintptr_t>(unalignedData) % alignof(float) != 0U);
+    std::memcpy(unalignedData, heights.data(), sizeof(heights));
+    QBuffer coordinateInput(&encodedCoordinates);
+    QVERIFY(coordinateInput.open(QIODevice::ReadOnly));
+    std::size_t requested = 0U;
+    const auto rawView = GraphicsSceneFileIO::readGraphicsFrame(coordinateInput, GraphicsFrameContext::local(), {},
+        [&](const std::uint8_t*, const std::size_t count) {
+            requested += count;
+            return std::shared_ptr<const std::uint8_t>(unalignedOwner, unalignedData);
+        });
+    QVERIFY2(rawView.succeeded(), qPrintable(rawView.diagnostic));
+    QVERIFY(!rawView.frame.hasRangeFrame());
+    QCOMPARE(requested, sizeof(heights));
+    QCOMPARE(rawView.frame.firstSourceComponent()->payload.partBytes[0].data(),
+             static_cast<const std::uint8_t*>(unalignedData));
+    QVERIFY(std::memcmp(unalignedData, heights.data(), sizeof(heights)) == 0);
 }
 
 void GraphicsSceneFileLoaderTests::gfdDerivedSourceRelationsRoundTrip()
@@ -3136,6 +3167,179 @@ void GraphicsSceneFileLoaderTests::gfdDerivedSourceRelationsRoundTrip()
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 3; ++x)
             QCOMPARE(graphicsImageScalarAt(decoded.payload, x, y), static_cast<double>(codes[y * 3 + x]));
+}
+
+void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecode()
+{
+    using F = GraphicsImagePixelFormat;
+    using P = GraphicsImagePacking;
+    struct Fixture { std::uint32_t code; F format; P packing; int bits; int channels; };
+    // Exact official PFNC identifiers + independently stated typed semantics.
+    constexpr Fixture fixtures[] = {
+        {0x01080001U, F::Mono8, P::Packed, 8, 1},
+        {0x01100003U, F::Mono10, P::LowBits, 10, 1},
+        {0x01100005U, F::Mono12, P::LowBits, 12, 1},
+        {0x01100025U, F::Mono14, P::LowBits, 14, 1},
+        {0x01100007U, F::Mono16, P::Packed, 16, 1},
+        {0x010A0046U, F::Mono10, P::Packed, 10, 1},
+        {0x010C0047U, F::Mono12, P::Packed, 12, 1},
+        {0x010E0104U, F::Mono14, P::Packed, 14, 1},
+        {0x01080008U, F::BayerGR8, P::Packed, 8, 1},
+        {0x0110000CU, F::BayerGR10, P::LowBits, 10, 1},
+        {0x01100010U, F::BayerGR12, P::LowBits, 12, 1},
+        {0x01100109U, F::BayerGR14, P::LowBits, 14, 1},
+        {0x0110002EU, F::BayerGR16, P::Packed, 16, 1},
+        {0x010A0056U, F::BayerGR10, P::Packed, 10, 1},
+        {0x010C0057U, F::BayerGR12, P::Packed, 12, 1},
+        {0x010E0105U, F::BayerGR14, P::Packed, 14, 1},
+        {0x01080009U, F::BayerRG8, P::Packed, 8, 1},
+        {0x0110000DU, F::BayerRG10, P::LowBits, 10, 1},
+        {0x01100011U, F::BayerRG12, P::LowBits, 12, 1},
+        {0x0110010AU, F::BayerRG14, P::LowBits, 14, 1},
+        {0x0110002FU, F::BayerRG16, P::Packed, 16, 1},
+        {0x010A0058U, F::BayerRG10, P::Packed, 10, 1},
+        {0x010C0059U, F::BayerRG12, P::Packed, 12, 1},
+        {0x010E0106U, F::BayerRG14, P::Packed, 14, 1},
+        {0x0108000AU, F::BayerGB8, P::Packed, 8, 1},
+        {0x0110000EU, F::BayerGB10, P::LowBits, 10, 1},
+        {0x01100012U, F::BayerGB12, P::LowBits, 12, 1},
+        {0x0110010BU, F::BayerGB14, P::LowBits, 14, 1},
+        {0x01100030U, F::BayerGB16, P::Packed, 16, 1},
+        {0x010A0054U, F::BayerGB10, P::Packed, 10, 1},
+        {0x010C0055U, F::BayerGB12, P::Packed, 12, 1},
+        {0x010E0107U, F::BayerGB14, P::Packed, 14, 1},
+        {0x0108000BU, F::BayerBG8, P::Packed, 8, 1},
+        {0x0110000FU, F::BayerBG10, P::LowBits, 10, 1},
+        {0x01100013U, F::BayerBG12, P::LowBits, 12, 1},
+        {0x0110010CU, F::BayerBG14, P::LowBits, 14, 1},
+        {0x01100031U, F::BayerBG16, P::Packed, 16, 1},
+        {0x010A0052U, F::BayerBG10, P::Packed, 10, 1},
+        {0x010C0053U, F::BayerBG12, P::Packed, 12, 1},
+        {0x010E0108U, F::BayerBG14, P::Packed, 14, 1},
+        {0x02180014U, F::RGB24, P::Packed, 8, 3},
+        {0x02300033U, F::RGB48, P::Packed, 16, 3},
+        {0x02180015U, F::BGR24, P::Packed, 8, 3},
+        {0x0230004BU, F::BGR48, P::Packed, 16, 3},
+    };
+    constexpr int width = 5, height = 4;
+    for (const auto& fixture : fixtures)
+    {
+        const auto comment = QByteArray("PFNC 0x") + QByteArray::number(fixture.code, 16);
+        const bool words = fixture.packing == P::LowBits || fixture.bits == 16;
+        const int storedBits = words ? 16 : fixture.bits;
+        const int active = (width * fixture.channels * storedBits + 7) / 8;
+        const int stride = active + (words ? 2 : 3);
+        const unsigned mask = (1U << fixture.bits) - 1U;
+        const auto sampleCode = [&](const int y, const int component) {
+            return (mask / 4U + 53U * static_cast<unsigned>(component) + 137U * static_cast<unsigned>(y)) & mask;
+        };
+        // Encode normal PFNC samples independently of the existing reader,
+        // with asymmetric row padding, distinct values and odd image width.
+        std::vector<std::uint8_t> raw(stride * height, 0xA5U);
+        for (int y = 0; y < height; ++y)
+        {
+            auto* row = raw.data() + y * stride;
+            std::fill(row, row + active, std::uint8_t{0});
+            for (int i = 0; i < width * fixture.channels; ++i)
+                for (int bit = 0; bit < fixture.bits; ++bit)
+                    if ((sampleCode(y, i) & (1U << bit)) != 0U)
+                        row[(i * storedBits + bit) / 8] |= static_cast<std::uint8_t>(1U << ((i * storedBits + bit) % 8));
+        }
+        GraphicsSampleComponentLayout layout;
+        layout.format = {GraphicsFormatAuthority::Pfnc, fixture.code, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{width, height};
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, static_cast<std::uint64_t>(stride) * 8U};
+        part.byteOrder = words ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::NotApplicable;
+        part.bitOrder = fixture.packing == P::Packed && fixture.bits > 8 && !words
+            ? GraphicsSampleBitOrder::LeastSignificantFirst : GraphicsSampleBitOrder::NotApplicable;
+        QVERIFY2(graphicsSourceCanAliasImage(layout, 0U, raw.size()), comment.constData());
+        // The exact GenTL PFNC32 equivalent must resolve to the same standard.
+        auto transport = layout;
+        transport.format = {GraphicsFormatAuthority::GenTL, fixture.code, 4U, {}};
+        QVERIFY2(graphicsSourceCanAliasImage(transport, 0U, raw.size()), comment.constData());
+
+        GraphicsFrameBuilder builder;
+        auto* reserved = builder.reserve(raw.size());
+        QVERIFY(reserved);
+        std::memcpy(reserved, raw.data(), raw.size());
+        builder.addSourceComponent("original", transport, {{reserved, raw.size()}});
+        const auto view = builder.addSourceImageView("view", "original", 0U);
+        QVERIFY(!view.data());
+        const auto published = builder.publish();
+        QVERIFY2(published, comment.constData());
+        const auto& native = published.value().firstImage()->payload;
+        QCOMPARE(native.pixelFormat, fixture.format);
+        QCOMPARE(native.packing, fixture.packing);
+        QCOMPARE(native.stride, stride);
+        QCOMPARE(native.data(), static_cast<const std::uint8_t*>(reserved));
+        QCOMPARE(native.data(), published.value().firstSourceComponent()->payload.partBytes[0].data());
+        QVERIFY(std::equal(raw.begin(), raw.end(), native.pixels.begin()));
+        std::size_t spans = 0U, bytes = 0U;
+        auto count = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty()) { ++spans; bytes += span.sizeBytes(); }
+        };
+        graphics_frame_detail::forEachSpan(published.value(), count);
+        QCOMPARE(spans, std::size_t(1)); QCOMPARE(bytes, raw.size());
+
+        // Compare the actual existing decoder's native sample reads and raster
+        // output against the former typed path from the identical source.
+        GraphicsImageSource typed{raw.data(), width, height, fixture.format, stride, raw.size()};
+        typed.packing = fixture.packing;
+        const auto legacy = GraphicsFrame::fromImage(typed);
+        QVERIFY2(legacy, comment.constData());
+        const auto& legacyImage = legacy.value().firstImage()->payload;
+        for (int y = 0; y < height; ++y)
+            for (int i = 0; i < width * fixture.channels; ++i)
+                QCOMPARE(NativePixelDecoding::readComponent(native.data() + y * native.stride, i, fixture.bits, native.packing),
+                         sampleCode(y, i));
+        QImage nativeBuffer, legacyBuffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(native, nativeBuffer, QSize{}, 1);
+        const auto former = NativeImageConversion::convertGraphicsImageToQImage(legacyImage, legacyBuffer, QSize{}, 1);
+        QVERIFY2(!raster.isNull() && raster.size() == former.size(), comment.constData());
+        for (int y = 0; y < raster.height(); ++y)
+            for (int x = 0; x < raster.width(); ++x) QCOMPARE(raster.pixelColor(x, y), former.pixelColor(x, y));
+
+        // Actual aligned GFD source bytes and presentation references survive
+        // the standard file path for each proven compatible interpretation.
+        QByteArray encoded;
+        QBuffer output(&encoded);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(published.value(), output).success);
+        output.close();
+        QBuffer input(&encoded);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+        QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+        const auto& restoredImage = restored.frame.firstImage()->payload;
+        const auto& restoredRaw = restored.frame.firstSourceComponent()->payload;
+        QCOMPARE(restoredImage.pixelFormat, fixture.format);
+        QCOMPARE(restoredImage.packing, fixture.packing);
+        QCOMPARE(restoredImage.data(), restoredRaw.partBytes[0].data());
+        QVERIFY(restoredRaw.layout.format == transport.format);
+        QVERIFY(std::equal(raw.begin(), raw.end(), restoredRaw.partBytes[0].begin()));
+    }
+
+    // A valid image-continuous packed Mono12p raster can be preserved but
+    // cannot be projected as byte-strided rows by the existing typed reader.
+    GraphicsSampleComponentLayout continuous;
+    continuous.format = {GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    continuous.extent = GraphicsSampleExtent{3U, 2U};
+    continuous.parts.resize(1U);
+    continuous.parts[0].kind = GraphicsSampleStorageKind::Raster;
+    continuous.parts[0].extent = continuous.extent;
+    continuous.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::ImageContinuous, std::nullopt};
+    continuous.parts[0].bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    constexpr std::array<std::uint8_t, 9> packed{0x12, 0x50, 0x34, 0x78, 0xB6, 0x9A, 0xDE, 0x1C, 0xF0};
+    QVERIFY(!graphicsSourceCanAliasImage(continuous, 0U, packed.size()));
+    GraphicsFrameBuilder rawBuilder;
+    rawBuilder.addSourceComponent("original", continuous, {{packed.data(), packed.size()}});
+    const auto rawOnly = rawBuilder.publish();
+    QVERIFY(rawOnly && !rawOnly.value().hasImage());
+    QVERIFY(std::equal(packed.begin(), packed.end(), rawOnly.value().firstSourceComponent()->payload.partBytes[0].begin()));
 }
 
 void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()

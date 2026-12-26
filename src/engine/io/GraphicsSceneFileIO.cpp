@@ -1066,10 +1066,12 @@ bool writeSourceComponent(QDataStream& stream, const GraphicsSampleComponent& so
 }
 
 GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembler& builder,
-                                       GraphicsSampleComponent& source,
+                                       GraphicsSampleComponentResource& resource,
+                                       const GraphicsFrameContent& content,
                                        const std::shared_ptr<const void>& owner,
                                        const GraphicsSceneFileIO::StorageResolver& resolver)
 {
+    auto& source = resource.payload;
     std::vector<std::uint8_t> encoded;
     if (!readSizedRecord(stream, encoded)) return GraphicsFrameError::InvalidInput;
     auto layout = readGraphicsSampleLayoutRecord(encoded.data(), encoded.size());
@@ -1079,7 +1081,7 @@ GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembl
     for (std::size_t i = 0U; i < source.partBytes.size(); ++i)
     {
         const auto error = readAlignedBlob(stream, builder, source.partBytes[i],
-            graphics_frame_detail::sourcePartAlignment(source.layout, i), owner, resolver);
+            graphics_frame_detail::sourcePartAlignment(resource, i, content.images, content.ranges), owner, resolver);
         if (error != GraphicsFrameError::None) return error;
     }
     return source.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
@@ -1190,7 +1192,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
                 resourceError = GraphicsFrameError::InvalidInput;
                 return false;
             }
-            const GraphicsFrameError payloadErr = readPayload(stream, resource.payload);
+            const GraphicsFrameError payloadErr = readPayload(stream, resource);
             if (payloadErr != GraphicsFrameError::None)
             {
                 resourceError = payloadErr;
@@ -1201,22 +1203,24 @@ GraphicsFrameFileLoadResult readFrameRecord(
         return true;
     };
     GraphicsFrameContent& content = builder.content();
-    if (!readResources(content.images, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, GraphicsImage& image) {
-            return readGraphicsImage(s, builder, image, storageOwner, storageResolver, fileVersion);
+    if (!readResources(content.images, [&](QDataStream& s, auto& image) {
+            return readGraphicsImage(s, builder, image.payload, storageOwner, storageResolver, fileVersion);
         })
-        || !readResources(content.ranges, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, RangeFrame& range) {
-            return readRangeFrame(s, builder, range, storageOwner, storageResolver, fileVersion);
+        || !readResources(content.ranges, [&](QDataStream& s, auto& range) {
+            return readRangeFrame(s, builder, range.payload, storageOwner, storageResolver, fileVersion);
         })
-        || !readResources(content.pointClouds, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, PointCloudData& cloud) {
-            return readPointCloud(s, builder, cloud, storageOwner, storageResolver, fileVersion);
+        || !readResources(content.pointClouds, [&](QDataStream& s, auto& cloud) {
+            return readPointCloud(s, builder, cloud.payload, storageOwner, storageResolver, fileVersion);
         })
-        || !readResources(content.surfaces, [&builder, &storageOwner, &storageResolver, &fileVersion](QDataStream& s, SurfaceMeshData& mesh) {
-            return readSurfaceMesh(s, builder, mesh, storageOwner, storageResolver, fileVersion);
+        || !readResources(content.surfaces, [&](QDataStream& s, auto& mesh) {
+            return readSurfaceMesh(s, builder, mesh.payload, storageOwner, storageResolver, fileVersion);
         })
-        || !readResources(content.sourceComponents, [&builder, &storageOwner, &storageResolver](QDataStream& s, GraphicsSampleComponent& source) {
-            return readSourceComponent(s, builder, source, storageOwner, storageResolver);
-        })
-        || !readSourceRelations(stream, content))
+        // Know the requested source aliases before placing those byte arrays.
+        // Without an actual typed alias a raw source part needs only byte alignment.
+        || !readSourceRelations(stream, content)
+        || !readResources(content.sourceComponents, [&](QDataStream& s, auto& source) {
+            return readSourceComponent(s, builder, source, content, storageOwner, storageResolver);
+        }))
     {
         return GraphicsFrameFileLoadResult::frameFailure(
                            resourceError == GraphicsFrameError::None ? GraphicsFrameError::InvalidInput : resourceError,
@@ -1406,8 +1410,8 @@ GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame
         })
         || !writeResources(frame.pointClouds(), [](QDataStream& s, const auto& cloud) { return writePointCloud(s, cloud.payload); })
         || !writeResources(frame.surfaces(), [](QDataStream& s, const auto& mesh) { return writeSurfaceMesh(s, mesh.payload); })
-        || !writeResources(frame.sourceComponents(), [](QDataStream& s, const auto& source) { return writeSourceComponent(s, source.payload); })
-        || !writeSourceRelations(stream, frame))
+        || !writeSourceRelations(stream, frame)
+        || !writeResources(frame.sourceComponents(), [](QDataStream& s, const auto& source) { return writeSourceComponent(s, source.payload); }))
     {
         return failure(QStringLiteral("Could not write the GraphicsFrame data."));
     }

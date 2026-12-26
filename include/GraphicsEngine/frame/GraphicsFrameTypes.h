@@ -9,6 +9,7 @@
 #include "GraphicsData.h"
 #include "GraphicsImage.h"
 #include "GraphicsSampleComponent.h"
+#include "GraphicsSourceView.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -949,6 +950,22 @@ void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
                        [sample](const auto& alias) { return alias.sample == sample; });
 }
 
+/** A byte part has typed alignment requirements only when an actual view references it. */
+template <typename Images, typename Ranges>
+[[nodiscard]] std::size_t sourcePartAlignment(const GraphicsSampleComponentResource& source,
+                                               const std::size_t part, const Images& images,
+                                               const Ranges& ranges) noexcept
+{
+    const auto referenced = [&](const auto& resources) {
+        for (const auto& resource : resources)
+            for (const auto& alias : resource.descriptor.sampleAliases)
+                if (alias.sourceComponentId == source.descriptor.id && alias.partIndex == part) return true;
+        return false;
+    };
+    return referenced(images) || referenced(ranges) ? sourceViewAlignment(source.payload.layout, part)
+                                                     : alignof(std::uint8_t);
+}
+
 /** Traverses the same physical span fields for readers, accounting and mutable remapping. */
 template <typename Images, typename Ranges, typename Clouds, typename Surfaces, typename Sources, typename Visitor>
 void forEachResourceSpan(Images&& images, Ranges&& ranges, Clouds&& clouds, Surfaces&& surfaces,
@@ -964,7 +981,7 @@ void forEachResourceSpan(Images&& images, Ranges&& ranges, Clouds&& clouds, Surf
         for (std::size_t part = 0U; part < source.payload.partBytes.size(); ++part)
         {
             auto& bytes = source.payload.partBytes[part];
-            visit(bytes, sourcePartAlignment(source.payload.layout, part), bytes.byteOffset());
+            visit(bytes, sourcePartAlignment(source, part, images, ranges), bytes.byteOffset());
         }
 }
 
