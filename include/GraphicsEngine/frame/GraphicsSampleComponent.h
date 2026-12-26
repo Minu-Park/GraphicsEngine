@@ -1,0 +1,103 @@
+#pragma once
+
+/**
+ * @file GraphicsSampleComponent.h
+ * @brief Canonical source component backed by immutable frame-owned byte spans.
+ */
+
+#include "GraphicsSampleLayout.h"
+#include "GraphicsSpan.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+/** Existing source bytes of one ordered part, readable until the builder publishes. */
+struct GraphicsSamplePartSource
+{
+    const void* data = nullptr;
+    std::size_t bytes = 0U;
+};
+
+/**
+ * @brief Original source layout and its exact readable parts.
+ *
+ * The part at each index owns the byte span at the same index. The span size is
+ * the readable extent; no separate descriptor length or inferred pixel count
+ * authorizes access beyond it. No decoding or normalization is performed here.
+ */
+struct GraphicsSampleComponent
+{
+    /** GenDC component part counts are 16-bit. The record uses this same limit. */
+    static constexpr std::size_t kMaximumParts = (std::numeric_limits<std::uint16_t>::max)();
+
+    GraphicsSampleComponentLayout layout;
+    std::vector<GraphicsSpan<std::uint8_t>> partBytes;
+
+    [[nodiscard]] bool isValid() const noexcept;
+};
+
+namespace graphics_frame_detail
+{
+/** The source model describes bytes, not decoder support or interpreted sample values. */
+[[nodiscard]] inline const char* payloadProblem(const GraphicsSampleComponent& source) noexcept
+{
+    if (source.layout.format.authority.empty()) return "the source format identity is missing";
+    if (source.layout.parts.empty() || source.layout.parts.size() != source.partBytes.size())
+        return "the source parts and readable spans do not agree";
+    if (source.layout.parts.size() > GraphicsSampleComponent::kMaximumParts) return "there are too many source parts";
+    const auto extentValid = [](const std::optional<GraphicsSampleExtent>& extent) {
+        return !extent || (extent->width != 0U && (!extent->height || *extent->height != 0U));
+    };
+    if (!extentValid(source.layout.extent)) return "the component extent is not positive";
+    for (std::size_t i = 0U; i < source.layout.parts.size(); ++i)
+    {
+        const auto& part = source.layout.parts[i];
+        const auto& bytes = source.partBytes[i];
+        if (bytes.empty()) return "a source part has no readable bytes";
+        if ((part.format && part.format->authority.empty()) || (part.encoding && part.encoding->authority.empty()))
+            return "a reported part format identity is missing";
+        if (!extentValid(part.extent)) return "the part extent is not positive";
+        if (part.firstBitOffset > 7U) return "the first sample bit is outside its first byte";
+        switch (part.kind)
+        {
+        case GraphicsSampleStorageKind::Raster:
+        case GraphicsSampleStorageKind::Array:
+        case GraphicsSampleStorageKind::Encoded:
+        case GraphicsSampleStorageKind::Opaque:
+            break;
+        default: return "a source part has an unknown storage kind";
+        }
+        if (part.raster)
+        {
+            if (part.kind != GraphicsSampleStorageKind::Raster)
+                return "a non-raster part has a row layout";
+            switch (part.raster->boundary)
+            {
+            case GraphicsSampleRowBoundary::LinePadded:
+                if (part.raster->rowStrideBits && *part.raster->rowStrideBits == 0U)
+                    return "a declared row stride is zero";
+                if (part.raster->rowStrideBits && part.extent && part.extent->height)
+                {
+                    const auto last = part.rowStartBit(*part.extent->height - 1U);
+                    if (!last || *last / 8U >= bytes.size()) return "the declared rows reach outside the readable part";
+                }
+                break;
+            case GraphicsSampleRowBoundary::ImageContinuous:
+                if (part.raster->rowStrideBits)
+                    return "an image-continuous part cannot declare line-padded row strides";
+                break;
+            default: return "a source part has an unknown row boundary";
+            }
+        }
+        // Missing source facts may prevent interpretation. They do not prevent retaining the bytes.
+    }
+    return nullptr;
+}
+} // namespace graphics_frame_detail
+
+inline bool GraphicsSampleComponent::isValid() const noexcept
+{
+    return graphics_frame_detail::payloadProblem(*this) == nullptr;
+}

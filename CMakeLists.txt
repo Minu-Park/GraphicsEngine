@@ -85,6 +85,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsImage.h
     include/GraphicsEngine/frame/GraphicsImageSource.h
     include/GraphicsEngine/frame/GraphicsRangeLayout.h
+    include/GraphicsEngine/frame/GraphicsSampleComponent.h
     include/GraphicsEngine/frame/GraphicsSampleLayout.h
     include/GraphicsEngine/frame/GraphicsSourceDescriptor.h
     include/GraphicsEngine/frame/GraphicsSpan.h

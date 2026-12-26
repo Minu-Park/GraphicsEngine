@@ -8,6 +8,7 @@
 #include "GraphicsCaptureInfo.h"
 #include "GraphicsData.h"
 #include "GraphicsImage.h"
+#include "GraphicsSampleComponent.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -75,6 +76,7 @@ using GraphicsImageResource = GraphicsResource<GraphicsImage>;
 using GraphicsRangeResource = GraphicsResource<RangeFrame>;
 using GraphicsPointCloudResource = GraphicsResource<PointCloudData>;
 using GraphicsSurfaceResource = GraphicsResource<SurfaceMeshData>;
+using GraphicsSampleComponentResource = GraphicsResource<GraphicsSampleComponent>;
 
 struct GraphicsImageSource;
 
@@ -136,7 +138,8 @@ enum class GraphicsFrameComponent : std::uint8_t
     Range = 1U << 1U,
     PointCloud = 1U << 2U,
     Surface = 1U << 3U,
-    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U)
+    SourceComponent = 1U << 4U,
+    All = (1U << 0U) | (1U << 1U) | (1U << 2U) | (1U << 3U) | (1U << 4U)
 };
 
 [[nodiscard]] constexpr GraphicsFrameComponent operator|(
@@ -383,6 +386,7 @@ struct GraphicsFrameContent
     GraphicsResourceList<RangeFrame> ranges;
     GraphicsResourceList<PointCloudData> pointClouds;
     GraphicsResourceList<SurfaceMeshData> surfaces;
+    GraphicsResourceList<GraphicsSampleComponent> sourceComponents;
     GraphicsFrameMetadata metadata;
     GraphicsFrameFileOrigin fileOrigin;
     /** Builder bookkeeping, not content; see GraphicsReservedRecords. */
@@ -406,6 +410,16 @@ struct GraphicsFrameContent
     [[nodiscard]] bool hasSurfaceMesh() const noexcept
     {
         return !surfaces.empty();
+    }
+
+    [[nodiscard]] bool hasSourceComponents() const noexcept { return !sourceComponents.empty(); }
+    [[nodiscard]] bool hasResources() const noexcept
+    {
+        return hasImage() || hasRangeFrame() || hasPointCloud() || hasSurfaceMesh() || hasSourceComponents();
+    }
+    [[nodiscard]] const GraphicsSampleComponentResource* firstSourceComponent() const noexcept
+    {
+        return sourceComponents.empty() ? nullptr : &sourceComponents.front();
     }
 
     [[nodiscard]] const GraphicsImageResource* firstImage() const noexcept
@@ -512,7 +526,7 @@ private:
                 }
                 return false;
             };
-            if (!scan(images) && !scan(ranges) && !scan(pointClouds)) scan(surfaces);
+            if (!scan(images) && !scan(ranges) && !scan(pointClouds) && !scan(surfaces)) scan(sourceComponents);
             return found;
         };
         const auto inspect = [&](const auto& resources, const char* kind) -> ValidationFailure {
@@ -533,8 +547,8 @@ private:
         failure = inspect(ranges, "range"); if (failure.code != ValidationError::None) return failure;
         failure = inspect(pointClouds, "point-cloud"); if (failure.code != ValidationError::None) return failure;
         failure = inspect(surfaces, "surface"); if (failure.code != ValidationError::None) return failure;
-        if (images.empty() && ranges.empty() && pointClouds.empty() && surfaces.empty())
-            return {ValidationError::EmptyFrame};
+        failure = inspect(sourceComponents, "source-component"); if (failure.code != ValidationError::None) return failure;
+        if (!hasResources()) return {ValidationError::EmptyFrame};
         if (!metadata.attributes.isValid()) return {ValidationError::InvalidFrameAttributes};
         for (const auto& range : ranges)
             if (range.descriptor.capture.pose
@@ -550,6 +564,7 @@ private:
         failure = unsupported(ranges); if (failure.code != ValidationError::None) return failure;
         failure = unsupported(pointClouds); if (failure.code != ValidationError::None) return failure;
         failure = unsupported(surfaces); if (failure.code != ValidationError::None) return failure;
+        failure = unsupported(sourceComponents); if (failure.code != ValidationError::None) return failure;
         const auto noGridReference = [](const auto& resources) -> ValidationFailure {
             for (const auto& resource : resources)
                 if (!resource.descriptor.sourceGridResourceId.empty())
@@ -558,6 +573,7 @@ private:
         };
         failure = noGridReference(images); if (failure.code != ValidationError::None) return failure;
         failure = noGridReference(ranges); if (failure.code != ValidationError::None) return failure;
+        failure = noGridReference(sourceComponents); if (failure.code != ValidationError::None) return failure;
         const auto inspectGridReference = [this](const auto& resources) -> ValidationFailure {
             for (const auto& resource : resources) {
                 const auto& descriptor = resource.descriptor;
@@ -659,6 +675,13 @@ public:
         return *this;
     }
 
+    GraphicsFrameContent& addSourceComponent(const std::string_view id, const GraphicsSampleComponent& value,
+                                             const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        append(sourceComponents, id, value, displayName, groupId, std::nullopt);
+        return *this;
+    }
+
     /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */
     void reset() noexcept
     {
@@ -666,6 +689,7 @@ public:
         ranges.clear();
         pointClouds.clear();
         surfaces.clear();
+        sourceComponents.clear();
         metadata = defaultValue<GraphicsFrameMetadata>();
         fileOrigin = {};
         reservedRecords.clear();
@@ -736,6 +760,11 @@ public:
         return m_content ? m_content->surfaces.view() : GraphicsResourceView<GraphicsSurfaceResource>();
     }
 
+    [[nodiscard]] GraphicsResourceView<GraphicsSampleComponentResource> sourceComponents() const noexcept
+    {
+        return m_content ? m_content->sourceComponents.view() : GraphicsResourceView<GraphicsSampleComponentResource>();
+    }
+
     [[nodiscard]] const GraphicsFrameMetadata& metadata() const noexcept
     {
         return m_content ? m_content->metadata : graphics_frame_detail::defaultValue<GraphicsFrameMetadata>();
@@ -759,6 +788,13 @@ public:
     [[nodiscard]] bool hasSurfaceMesh() const noexcept
     {
         return m_content && m_content->hasSurfaceMesh();
+    }
+
+    [[nodiscard]] bool hasSourceComponents() const noexcept { return m_content && m_content->hasSourceComponents(); }
+    [[nodiscard]] bool hasResources() const noexcept { return m_content && m_content->hasResources(); }
+    [[nodiscard]] const GraphicsSampleComponentResource* firstSourceComponent() const noexcept
+    {
+        return m_content ? m_content->firstSourceComponent() : nullptr;
     }
 
     [[nodiscard]] const GraphicsImageResource* firstImage() const noexcept
@@ -882,62 +918,39 @@ void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
     forEachSurfaceSpan(surface, visit);
 }
 
-template <typename Visitor>
-void forEachResourceSpan(const GraphicsResourceView<GraphicsImageResource> images,
-                         const GraphicsResourceView<GraphicsRangeResource> ranges,
-                         const GraphicsResourceView<GraphicsPointCloudResource> pointClouds,
-                         const GraphicsResourceView<GraphicsSurfaceResource> surfaces,
-                         Visitor& visit) noexcept
+/** Traverses the same physical span fields for readers, accounting and mutable remapping. */
+template <typename Images, typename Ranges, typename Clouds, typename Surfaces, typename Sources, typename Visitor>
+void forEachResourceSpan(Images&& images, Ranges&& ranges, Clouds&& clouds, Surfaces&& surfaces,
+                         Sources&& sources, Visitor& visit) noexcept
 {
-    for (const GraphicsImageResource& image : images)
-    {
-        visitSpan(image.payload.pixels, visit);
-    }
-    for (const GraphicsRangeResource& range : ranges)
-    {
-        forEachSpan(range.payload, visit);
-    }
-    for (const GraphicsPointCloudResource& cloud : pointClouds)
-    {
-        forEachSpan(cloud.payload, visit);
-    }
-    for (const GraphicsSurfaceResource& surface : surfaces)
-    {
-        forEachSpan(surface.payload, visit);
-    }
+    for (auto& image : images) visitSpan(image.payload.pixels, visit);
+    for (auto& range : ranges) forEachRangeSpan(range.payload, visit);
+    for (auto& cloud : clouds) forEachCloudSpan(cloud.payload, visit);
+    for (auto& surface : surfaces) forEachSurfaceSpan(surface.payload, visit);
+    for (auto& source : sources)
+        for (auto& bytes : source.payload.partBytes) visitSpan(bytes, visit);
 }
 
 template <typename Visitor>
 void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
 {
-    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces, visit);
+    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces,
+                        content.sourceComponents, visit);
 }
 
 /** Visits every span of an in-progress content mutably; the visitor may replace a span in place. */
 template <typename Visitor>
 void forEachSpanMutable(GraphicsFrameContent& content, Visitor& visit) noexcept
 {
-    for (GraphicsImageResource& image : content.images)
-    {
-        visitSpan(image.payload.pixels, visit);
-    }
-    for (GraphicsRangeResource& range : content.ranges)
-    {
-        forEachRangeSpan(range.payload, visit);
-    }
-    for (GraphicsPointCloudResource& cloud : content.pointClouds)
-    {
-        forEachCloudSpan(cloud.payload, visit);
-    }
-    for (GraphicsSurfaceResource& surface : content.surfaces)
-    {
-        forEachSurfaceSpan(surface.payload, visit);
-    }
+    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces,
+                        content.sourceComponents, visit);
 }
 
 template <typename Visitor>
 void forEachSpan(const GraphicsFrame& frame, Visitor& visit) noexcept
 {
-    forEachResourceSpan(frame.images(), frame.ranges(), frame.pointClouds(), frame.surfaces(), visit);
+    forEachResourceSpan(frame.images(), frame.ranges(), frame.pointClouds(), frame.surfaces(),
+                        frame.sourceComponents(), visit);
 }
+
 } // namespace graphics_frame_detail

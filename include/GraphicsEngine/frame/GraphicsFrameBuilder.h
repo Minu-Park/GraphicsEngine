@@ -181,6 +181,18 @@ public:
         std::uint16_t m_inputPlanes;
     };
 
+    /** Source parts are immutable inputs; only resource and capture metadata are editable. */
+    class SourceComponent final : private Resource<GraphicsSampleComponent>
+    {
+    public:
+        using Resource::capture;
+        using Resource::descriptor;
+
+    private:
+        friend class GraphicsFrameBuilder;
+        using Resource::Resource;
+    };
+
     class PointCloud final : public Resource<PointCloudData>
     {
     public:
@@ -365,13 +377,13 @@ public:
             if (samples)
             {
                 inputs |= rangePartBit(part);
-                if (placeRangeInput(samples, layout.bytes, span, id)) return;
+                if (placeInput(samples, layout.bytes, span, "range", id)) return;
             }
 
             Pending pending;
             pending.kind = Component::Range;
             pending.rangePart = part;
-            pending.rangeSamples = samples;
+            pending.inputSamples = samples;
             pending.bytes = layout.bytes;
             pending.alignment = layout.alignment;
             declare(pending, index);
@@ -389,6 +401,60 @@ public:
         channel(RangePart::ConfidenceRaw, plan.confidenceRaw, payload.confidenceRaw);
         channel(RangePart::Rgb, plan.rgb, payload.rgb);
         return Range(*this, index, inputs);
+    }
+
+    /**
+     * Adds one canonical source component. Each input is an exact readable byte
+     * extent, with no repacking, padding changes, or format interpretation.
+     * Bytes wholly inside the current fixed buffer or reserve() stay there;
+     * other bytes are copied directly into final frame storage and must remain
+     * readable through publish().
+     */
+    SourceComponent addSourceComponent(const std::string_view id, const GraphicsSampleComponentLayout& layout,
+                                       const GraphicsSamplePartSource* const parts, const std::size_t partCount,
+                                       const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        const std::size_t index = append(id, GraphicsSampleComponent{}, displayName, groupId);
+        auto& resource = m_assembler.content().sourceComponents[index].payload;
+        if (partCount > GraphicsSampleComponent::kMaximumParts)
+        {
+            failResource("source-component", id, "there are too many source parts", GraphicsFrameError::Capacity);
+            return SourceComponent(*this, index);
+        }
+        if (!parts || partCount == 0U || partCount != layout.parts.size())
+        {
+            failResource("source-component", id, "the source parts and readable spans do not agree");
+            return SourceComponent(*this, index);
+        }
+        resource.layout = layout;
+        resource.partBytes.resize(partCount);
+        for (std::size_t part = 0U; part < partCount && m_error == GraphicsFrameError::None; ++part)
+        {
+            const auto& source = parts[part];
+            if (!source.data || source.bytes == 0U)
+            {
+                failResource("source-component", id, "a source part has no readable bytes");
+                break;
+            }
+            if (placeInput(source.data, source.bytes, resource.partBytes[part], "source-component", id))
+                continue;
+
+            Pending pending;
+            pending.kind = Component::SourceComponent;
+            pending.sourcePartIndex = part;
+            pending.inputSamples = source.data;
+            pending.bytes = source.bytes;
+            pending.alignment = alignof(std::uint8_t);
+            declare(pending, index);
+        }
+        return SourceComponent(*this, index);
+    }
+
+    SourceComponent addSourceComponent(const std::string_view id, const GraphicsSampleComponentLayout& layout,
+                                       const std::vector<GraphicsSamplePartSource>& parts,
+                                       const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        return addSourceComponent(id, layout, parts.data(), parts.size(), displayName, groupId);
     }
 
     /** Adds a point cloud with three coordinates for each point and @p channels. */
@@ -482,7 +548,8 @@ private:
         /** A separate plane of a Range declared with GraphicsRangeSource. */
         RangePart rangePart = RangePart::None;
         /** Read-only source whose samples are copied when placed, rather than filled by the producer. */
-        const void* rangeSamples = nullptr;
+        const void* inputSamples = nullptr;
+        std::size_t sourcePartIndex = 0U;
     };
     static constexpr std::size_t kInlinePendingCapacity = 8U;
     /** Alignment of memory whose later samples are not known yet. */
@@ -494,6 +561,7 @@ private:
         if constexpr (std::is_same_v<Payload, GraphicsImage>) return content.images;
         else if constexpr (std::is_same_v<Payload, RangeFrame>) return content.ranges;
         else if constexpr (std::is_same_v<Payload, PointCloudData>) return content.pointClouds;
+        else if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>) return content.sourceComponents;
         else return content.surfaces;
     }
 
@@ -509,6 +577,8 @@ private:
             content.addRange(id, std::move(payload), displayName, groupId);
         else if constexpr (std::is_same_v<Payload, PointCloudData>)
             content.addPointCloud(id, std::move(payload), displayName, groupId);
+        else if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
+            content.addSourceComponent(id, payload, displayName, groupId);
         else
             content.addSurface(id, std::move(payload), displayName, groupId);
         return resources<Payload>(content).size() - 1U;
@@ -754,8 +824,8 @@ private:
 
     /** Uses the already-owned backing, never a separate borrow of producer memory. */
     template<typename T>
-    [[nodiscard]] bool placeRangeInput(const void* const samples, const std::size_t bytes,
-                                       GraphicsSpan<T>& span, const std::string_view id)
+    [[nodiscard]] bool placeInput(const void* const samples, const std::size_t bytes,
+                                       GraphicsSpan<T>& span, const char* const kind, const std::string_view id)
     {
         if (m_assembler.isPublished() || m_reservedMemory.empty()) return false;
         const auto first = reinterpret_cast<std::uintptr_t>(m_reservedMemory.data());
@@ -764,14 +834,14 @@ private:
         if (address < first)
         {
             if (first - address < bytes)
-                failResource("range", id, "range samples reach outside the reserved frame buffer");
+                failResource(kind, id, "samples reach outside the reserved frame buffer");
             return false;
         }
         const auto offset = static_cast<std::size_t>(address - first);
         if (offset >= size) return false;
         if (bytes > size - offset)
         {
-            failResource("range", id, "range samples reach outside the reserved frame buffer");
+            failResource(kind, id, "samples reach outside the reserved frame buffer");
             return false;
         }
         if (address % alignof(T) != 0U)
@@ -782,7 +852,7 @@ private:
         auto placed = Assembler::slice<T>(m_reservedMemory, offset, bytes / sizeof(T));
         if (!placed)
         {
-            failResource("range", id, "could not place range samples inside the reserved buffer");
+            failResource(kind, id, "could not place samples inside the reserved buffer");
             return false;
         }
         if (m_fixedBuffer) recordFixedOccupied(offset, offset + bytes);
@@ -794,13 +864,13 @@ private:
      * Writable extras may be requested before publish. Keep any input planes waiting
      * for final placement, instead of copying them to scratch and then copying again.
      */
-    void keepRangeInputsPending()
+    void keepDeferredInputsPending()
     {
         std::size_t count = 0U;
         for (std::size_t i = 0U; i < m_pendingInlineCount; ++i)
-            if (m_pendingInline[i].rangeSamples) m_pendingInline[count++] = m_pendingInline[i];
+            if (m_pendingInline[i].inputSamples) m_pendingInline[count++] = m_pendingInline[i];
         m_pendingOverflow.erase(std::remove_if(m_pendingOverflow.begin(), m_pendingOverflow.end(),
-            [](const Pending& pending) { return pending.rangeSamples == nullptr; }), m_pendingOverflow.end());
+            [](const Pending& pending) { return pending.inputSamples == nullptr; }), m_pendingOverflow.end());
         const std::size_t take = (std::min)(m_pendingInline.size() - count, m_pendingOverflow.size());
         for (std::size_t i = 0U; i < take; ++i) m_pendingInline[count++] = m_pendingOverflow[i];
         m_pendingOverflow.erase(m_pendingOverflow.begin(), m_pendingOverflow.begin() + take);
@@ -812,11 +882,11 @@ private:
     {
         std::size_t total = 0U;
         std::size_t alignment = 1U;
-        bool hasDeferredRangeInputs = false;
+        bool hasDeferredInputs = false;
         forEachPending([&](Pending& pending) {
-            if (pending.rangeSamples)
+            if (pending.inputSamples)
             {
-                hasDeferredRangeInputs = true;
+                hasDeferredInputs = true;
                 return;
             }
             if (pending.pointFieldIndex)
@@ -844,9 +914,9 @@ private:
         std::memset(memory, 0, total);
         const GraphicsSpan<std::uint8_t> block = m_fixedScratch->seal(std::move(reserved).value());
         forEachPending([&](const Pending& pending) {
-            if (!pending.rangeSamples) place(pending, block, memory + pending.offset);
+            if (!pending.inputSamples) place(pending, block, memory + pending.offset);
         });
-        if (hasDeferredRangeInputs) keepRangeInputsPending();
+        if (hasDeferredInputs) keepDeferredInputsPending();
         else clearPending();
         return true;
     }
@@ -1045,7 +1115,7 @@ private:
                         const std::size_t offset = pendingOffsets[pendingIndex++];
                         pending.offset = offset;
                         if (!(pending.kind == Component::Image && pending.image.data != nullptr)
-                            && !pending.rangeSamples && pending.bytes != 0U)
+                            && !pending.inputSamples && pending.bytes != 0U)
                             std::memset(fixedBase + offset, 0, pending.bytes);
                         place(pending, m_reservedMemory, fixedBase + offset);
                     });
@@ -1111,7 +1181,7 @@ private:
         }
         forEachPending([&](const Pending& pending) {
             if (!(pending.kind == Component::Image && pending.image.data != nullptr)
-                && !pending.rangeSamples && pending.bytes != 0U)
+                && !pending.inputSamples && pending.bytes != 0U)
                 std::memset(memory + pending.offset, 0, pending.bytes);
             place(pending, block, memory + pending.offset);
         });
@@ -1209,6 +1279,12 @@ private:
                 && graphics_image_detail::planImage(pending.image, plan) == GraphicsImageFailure::None)
                 graphics_image_detail::writeImage(pending.image, plan, memory);
         }
+        else if (pending.kind == Component::SourceComponent)
+        {
+            auto& source = m_assembler.content().sourceComponents[pending.index].payload;
+            assign(source.partBytes[pending.sourcePartIndex], 0U, pending.bytes);
+            std::memcpy(memory, pending.inputSamples, pending.bytes);
+        }
         else if (pending.kind == Component::Range && pending.rangePart != RangePart::None)
         {
             RangeFrame& range = m_assembler.content().ranges[pending.index].payload;
@@ -1229,7 +1305,7 @@ private:
             case RangePart::Rgb: channel(range.rgb); break;
             case RangePart::None: break;
             }
-            if (pending.rangeSamples) std::memcpy(memory, pending.rangeSamples, pending.bytes);
+            if (pending.inputSamples) std::memcpy(memory, pending.inputSamples, pending.bytes);
         }
         else if (pending.kind == Component::Range)
         {
