@@ -88,6 +88,7 @@ struct GraphicsFrameFileLoadResult
         switch (frameError)
         {
         case GraphicsFrameError::Capacity:
+        case GraphicsFrameError::BufferListCapacity:
             sceneError = GraphicsSceneFileError::Capacity;
             break;
         case GraphicsFrameError::Allocation:

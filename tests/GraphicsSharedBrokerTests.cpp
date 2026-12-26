@@ -3198,10 +3198,12 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
         const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
 
+        GraphicsResourceEvidence hugeEvidence;
         const auto huge = broker.createBufferSet(kWriterPeer, epoch,
-            {64U, 64U, static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)())});
+            {64U, 64U, static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)())}, &hugeEvidence);
         QVERIFY(!huge.hasValue());
         QCOMPARE(huge.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(hugeEvidence.cause, GraphicsResourceCause::MetadataExhaustion);
         QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
         QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
 
@@ -3227,11 +3229,18 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
         const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
 
-        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 200000U});
+        GraphicsResourceEvidence refusedEvidence;
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 200000U}, &refusedEvidence);
         QVERIFY(!refused.hasValue());
         QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(refusedEvidence.cause, GraphicsResourceCause::MetadataExhaustion);
         QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
         QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
+
+        const auto legal = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 2U});
+        QVERIFY(legal.hasValue());
+        releaseSet(broker, epoch, legal.value());
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
     }
 
     // Same separation against the producer cap alone: the payload fits the cap
@@ -3246,9 +3255,11 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
         const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
 
-        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 8000U});
+        GraphicsResourceEvidence refusedEvidence;
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 8000U}, &refusedEvidence);
         QVERIFY(!refused.hasValue());
         QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(refusedEvidence.cause, GraphicsResourceCause::MetadataExhaustion);
         QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
         QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
 
@@ -3272,9 +3283,12 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         QVERIFY(exact.hasValue());
         QCOMPARE(exact.value().grants.size(), std::size_t{4U});
 
-        const auto oneMore = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 1U});
+        GraphicsResourceEvidence oneMoreEvidence;
+        const auto oneMore = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 1U}, &oneMoreEvidence);
         QVERIFY(!oneMore.hasValue());
         QCOMPARE(oneMore.error(), GraphicsLeaseError::Capacity);
+        // An ordinary payload refusal is not a management-storage refusal.
+        QVERIFY(oneMoreEvidence.cause != GraphicsResourceCause::MetadataExhaustion);
 
         releaseSet(broker, epoch, exact.value());
         QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
@@ -3336,9 +3350,11 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         QCOMPARE(engine->stats().globalBudgetBytes, kFloor);
         QCOMPARE(SharedArenaAccess::reclaimTargetBytes(arena), std::optional<std::size_t>{kFloor});
         const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
-        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, kCount});
+        GraphicsResourceEvidence refusedEvidence;
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, kCount}, &refusedEvidence);
         QVERIFY(!refused.hasValue());
         QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(refusedEvidence.cause, GraphicsResourceCause::MetadataExhaustion);
         QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
         QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
     }

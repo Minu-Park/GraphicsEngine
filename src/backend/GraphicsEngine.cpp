@@ -2891,7 +2891,9 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
         if (managementBytes > reclaimTargetLocked()
             || (producer.maxBytes && managementBytes > *producer.maxBytes))
         {
-            if (evidence) *evidence = resourceEvidenceLocked(capacityCauseLocked(producer, managementBytes, 0U));
+            // Only this gate reports MetadataExhaustion; the caller keeps the
+            // ordinary Capacity outcome and can tell the two refusals apart.
+            if (evidence) *evidence = resourceEvidenceLocked(GraphicsResourceCause::MetadataExhaustion);
             return GraphicsFrameError::Capacity;
         }
         if (!canCommitLocked(totalFootprint, totalBytes, producer)
