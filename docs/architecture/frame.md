@@ -54,8 +54,22 @@ include for the frame types. The rules that a producer sees are in [the API desi
   except for `Raw`, whose rows are known only from the stride. Samples in the memory of `reserve(bytes)` that need no conversion are used in place and
   keep the source stride. `writeGraphicsImage()` always keeps the source stride. Both use
   the same sample conversions.
-- A Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels have
-  the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
+- A shape-only Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels
+  have the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
+- `GraphicsRangeSource` describes existing dense, native-endian Float32 Z, X, Y, intensity and
+  confidence planes. They have exactly `width * height` samples, with no interleaving or row padding.
+  A supplied X or Y implies the explicit XY pair; the other coordinate can be filled by the producer.
+  Supplied source planes are read-only inputs, so their writable Range accessors return null.
+  Unspecified planes and optional validity masks, raw codes and RGB still use the normal writable
+  channel API. Calibration, validity, capture and frame metadata are unchanged.
+- A source plane aligned and wholly inside the latest reservation or fixed buffer uses a typed span
+  of that very allocation, not an independently borrowed pointer. Other planes are copied; the source
+  must stay readable until publication. In a fixed frame, deferred input planes are read directly into
+  final storage when publishing, even if the producer requested writable extra channels earlier.
+  There must be enough free bytes in the actual fixed slot for every extra channel to fit. Otherwise
+  the builder takes the usual whole-frame fallback; a misaligned in-buffer plane also requires fallback.
+  A retained fixed frame prevents the device slot from being returned until the last reader releases it.
+  Integer, interleaved, padded or transformed data continues to use the shape-only writing path.
 
 ## Pixel format and packing
 

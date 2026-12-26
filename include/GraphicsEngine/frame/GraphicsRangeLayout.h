@@ -49,6 +49,26 @@ constexpr GraphicsRangeChannel& operator|=(GraphicsRangeChannel& left, const Gra
     return (static_cast<std::uint16_t>(channels) & static_cast<std::uint16_t>(channel)) != 0U;
 }
 
+/**
+ * @brief Existing dense native-endian Float32 planes of an organized Range.
+ *
+ * Each supplied plane holds width * height samples in row-major order with no
+ * gaps or row padding. The pointers need not be aligned; unaligned samples are
+ * copied as bytes. A null pointer leaves the channel to the writable shape
+ * specified by addRange(). The planes must remain readable until publish().
+ * Interleaved, integer and other converted samples use the writable shape API.
+ */
+struct GraphicsRangeSource
+{
+    int width = 0;
+    int height = 0;
+    const void* z = nullptr;
+    const void* x = nullptr;
+    const void* y = nullptr;
+    const void* intensity = nullptr;
+    const void* confidence = nullptr;
+};
+
 namespace graphics_frame_detail
 {
 /** @brief Channels a RangeFrame conversion produces besides the mandatory Z samples. */

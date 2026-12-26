@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 GraphicsResult<GraphicsFrame> produceFrame();
 
@@ -37,5 +38,15 @@ int main()
     const auto single = GraphicsFrame::fromRange(depth, 2, 1);
     EXPECT(single && single.value().ranges()[0].payload.zValues[1] == 2.0F);
     EXPECT(!GraphicsFrame::fromRange(nullptr, 2, 1));
+
+    GraphicsFrameBuilder builder;
+    auto* const reserved = builder.reserve(sizeof(depth));
+    EXPECT(reserved);
+    std::memcpy(reserved, depth, sizeof(depth));
+    const auto fromSource = builder.addRange("source", {2, 1, reserved});
+    EXPECT(fromSource.z() == nullptr);
+    const auto retained = builder.publish();
+    EXPECT(retained && retained.value().firstRange()->payload.zValues[1] == 2.0F);
+    EXPECT(static_cast<const void*>(retained.value().firstRange()->payload.zValues.data()) == reserved);
     return EXIT_SUCCESS;
 }
