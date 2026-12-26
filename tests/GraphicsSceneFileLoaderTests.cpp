@@ -3299,7 +3299,11 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
 {
     using F = GraphicsImagePixelFormat;
     using P = GraphicsImagePacking;
-    struct Fixture { std::uint32_t code; F format; P packing; int bits; int channels; };
+    struct Fixture
+    {
+        std::uint32_t code; F format; P packing; int bits; int channels;
+        bool checkColor = false; bool bgr = false;
+    };
     // Exact official PFNC identifiers + independently stated typed semantics.
     constexpr Fixture fixtures[] = {
         {0x01080001U, F::Mono8, P::Packed, 8, 1},
@@ -3346,6 +3350,14 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         {0x02300033U, F::RGB48, P::Packed, 16, 3},
         {0x02180015U, F::BGR24, P::Packed, 8, 3},
         {0x0230004BU, F::BGR48, P::Packed, 16, 3},
+        // PFNC 2.5 §§3.2, 6.1.1, 7.3: named component sequence,
+        // 8-bit alpha last, and independent low-bit 16-bit words for RGB10/12.
+        {0x02200016U, F::RGBA32, P::Packed, 8, 4, true},
+        {0x02200017U, F::BGRA32, P::Packed, 8, 4, true, true},
+        {0x02300018U, F::RGB10, P::LowBits, 10, 3, true},
+        {0x02300019U, F::BGR10, P::LowBits, 10, 3, true, true},
+        {0x0230001AU, F::RGB12, P::LowBits, 12, 3, true},
+        {0x0230001BU, F::BGR12, P::LowBits, 12, 3, true, true},
     };
     constexpr int width = 5, height = 4;
     for (const auto& fixture : fixtures)
@@ -3354,7 +3366,9 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         const bool words = fixture.packing == P::LowBits || fixture.bits == 16;
         const int storedBits = words ? 16 : fixture.bits;
         const int active = (width * fixture.channels * storedBits + 7) / 8;
-        const int stride = active + (words ? 2 : 3);
+        // A padded RGBA row remains eligible for the existing direct QImage
+        // view; the other byte layouts also exercise odd row padding.
+        const int stride = active + (words ? 2 : fixture.channels == 4 ? 4 : 3);
         const unsigned mask = (1U << fixture.bits) - 1U;
         const auto sampleCode = [&](const int y, const int component) {
             return (mask / 4U + 53U * static_cast<unsigned>(component) + 137U * static_cast<unsigned>(y)) & mask;
@@ -3426,8 +3440,27 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         const auto raster = NativeImageConversion::convertGraphicsImageToQImage(native, nativeBuffer, QSize{}, 1);
         const auto former = NativeImageConversion::convertGraphicsImageToQImage(legacyImage, legacyBuffer, QSize{}, 1);
         QVERIFY2(!raster.isNull() && raster.size() == former.size(), comment.constData());
+        if (fixture.format == F::RGBA32)
+            QCOMPARE(raster.constBits(), native.data()); // aligned RGBA uses the current direct QImage view
         for (int y = 0; y < raster.height(); ++y)
-            for (int x = 0; x < raster.width(); ++x) QCOMPARE(raster.pixelColor(x, y), former.pixelColor(x, y));
+            for (int x = 0; x < raster.width(); ++x)
+            {
+                const auto color = raster.pixelColor(x, y);
+                QCOMPARE(color, former.pixelColor(x, y));
+                if (fixture.checkColor)
+                {
+                    // Independent expected ordered channels from the exact
+                    // source codes, retaining the original alpha; the existing
+                    // display policy selects the high 8 significant bits.
+                    const auto displayByte = [&](const int channel) {
+                        return static_cast<int>(sampleCode(y, x * fixture.channels + channel) >> (fixture.bits - 8));
+                    };
+                    QCOMPARE(color.red(), displayByte(fixture.bgr ? 2 : 0));
+                    QCOMPARE(color.green(), displayByte(1));
+                    QCOMPARE(color.blue(), displayByte(fixture.bgr ? 0 : 2));
+                    QCOMPARE(color.alpha(), fixture.channels == 4 ? displayByte(3) : 255);
+                }
+            }
 
         // Actual aligned GFD source bytes and presentation references survive
         // the standard file path for each proven compatible interpretation.

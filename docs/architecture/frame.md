@@ -140,7 +140,8 @@ identities.
   sample aliases of previously declared source components. The first supported
   projections are byte-strided single-part standard PFNC Mono8/10/12/14/16,
   Mono10/12/14p, all four Bayer CFA patterns in the equivalent depths and
-  packings, RGB8/BGR8/RGB16/BGR16, plus dense native-endian Coord3D_C32f.
+  packings, RGB8/BGR8/RGB16/BGR16, RGBa8/BGRa8 and RGB10/BGR10/RGB12/BGR12
+  (unpacked low-bit words), plus dense native-endian Coord3D_C32f.
   The table is keyed by canonical PFNC identities (or the GenTL PFNC32
   namespace), not source-reported labels; word images require known
   little-endian layout, and an incompatible reported packed bit order is not
@@ -175,7 +176,8 @@ The table records the standard names and numeric identities as facts, without co
 the descriptive publication text:
 
 - [GenICam PFNC 2.5](https://www.emva.org/wp-content/uploads/GenICam_PFNC_2_5.pdf)
-  (2026-11-04), in particular the rules for component layout and line/image boundaries.
+  (2026-11-04), in particular §§3.2, 6.1.1, 6.7 and 7.3 for component order,
+  word layout and line/image boundaries.
 - [GenICam Pixel Format Names and Values](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf),
   value-list edition 2026-05-13, SHA-256
   `0202752362f5b9eff0cc7f2b6597370595536eadbc36567edfc9cc541150fbf9`.

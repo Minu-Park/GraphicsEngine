@@ -91,6 +91,12 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"RGB16", GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
     {"BGR8", GraphicsImagePixelFormat::BGR24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BGR16", GraphicsImagePixelFormat::BGR48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"RGBa8", GraphicsImagePixelFormat::RGBA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BGRa8", GraphicsImagePixelFormat::BGRA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"RGB10", GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BGR10", GraphicsImagePixelFormat::BGR10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"RGB12", GraphicsImagePixelFormat::RGB12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BGR12", GraphicsImagePixelFormat::BGR12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
 };
 
 /** Resolves only the canonical PFNC identity and the equivalent GenTL PFNC32 namespace. */
