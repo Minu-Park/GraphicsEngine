@@ -4776,7 +4776,7 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
 
     std::uint64_t producerId = 0U;
     GraphicsBufferSetId setId = 0U;
-    std::vector<GraphicsAllocationId> allocIds;
+    GraphicsAllocationId firstAllocationId = 0U;
     {
         std::lock_guard<std::mutex> lock(m_impl->mutex);
         if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
@@ -4787,26 +4787,43 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
         if (!session.isWriter) return GraphicsLeaseError::InvalidInput;
         if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
         producerId = session.producerId;
-        setId = m_impl->nextBufferSetId++;
-        try
-        {
-            allocIds.resize(spec.bufferCount);
-        }
-        catch (const std::bad_alloc&)
+        // Reserve one contiguous nonzero ID range in O(1) before any allocation.
+        // The range is burned when admission refuses the set, so an ID is never
+        // reused; a range reaching the top of the ID space refuses as Allocation.
+        if (m_impl->nextAllocationId == 0U
+            || static_cast<std::uint64_t>(spec.bufferCount)
+                > (std::numeric_limits<std::uint64_t>::max)() - m_impl->nextAllocationId)
         {
             return GraphicsLeaseError::Allocation;
         }
-        for (std::size_t i = 0; i < spec.bufferCount; ++i)
-        {
-            allocIds[i] = m_impl->nextAllocationId++;
-        }
+        setId = m_impl->nextBufferSetId++;
+        firstAllocationId = m_impl->nextAllocationId;
+        m_impl->nextAllocationId += static_cast<GraphicsAllocationId>(spec.bufferCount);
     }
+
+    // Overflow-safe estimate of the count-scaled management storage (broker and
+    // arena lists and records), materialized only after arena admission. The
+    // arena checks it on its own against the same ceiling that admits the payload.
+    constexpr std::size_t kMapNodeAllowance = 48U;
+    constexpr std::size_t perSlotManagementBytes =
+        sizeof(GraphicsAllocationId)
+        + sizeof(std::unique_ptr<Impl::BackingRecord>)
+        + sizeof(Impl::BackingRecord) + 16U
+        + sizeof(GraphicsBufferSetSlotGrant)
+        + sizeof(Impl::LeaseRecord) + kMapNodeAllowance
+        + kMapNodeAllowance
+        + sizeof(GraphicsAllocationRef) + sizeof(GraphicsAllocationId) + sizeof(void*)
+        + kMapNodeAllowance;
+    const std::size_t managementBytes =
+        spec.bufferCount > (std::numeric_limits<std::size_t>::max)() / perSlotManagementBytes
+            ? (std::numeric_limits<std::size_t>::max)()
+            : perSlotManagementBytes * spec.bufferCount;
 
     using CreateFailure = Ipc::SharedRegion::CreateFailure;
     auto commitmentFailure = CreateFailure::Platform;
     auto allocRes = graphics_backend_detail::SharedArenaAccess::brokerAllocateFixedBatch(
         lockedArena, m_impl->brokerId, producerId, spec.bytes, spec.alignment,
-        allocIds.data(), allocIds.size(), 1U, m_impl, &commitmentFailure, evidence);
+        firstAllocationId, spec.bufferCount, managementBytes, 1U, m_impl, &commitmentFailure, evidence);
     if (!allocRes)
     {
         if (allocRes.error() == GraphicsFrameError::Capacity
@@ -4855,7 +4872,11 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                 setRecord->producerId = producerId;
                 setRecord->bytes = spec.bytes;
                 setRecord->alignment = spec.alignment;
-                setRecord->slots = allocIds;
+                setRecord->slots.resize(spec.bufferCount);
+                for (std::size_t i = 0; i < spec.bufferCount; ++i)
+                {
+                    setRecord->slots[i] = firstAllocationId + static_cast<GraphicsAllocationId>(i);
+                }
 
                 std::vector<std::unique_ptr<Impl::BackingRecord>> newBackings;
                 newBackings.reserve(spec.bufferCount);
@@ -4869,7 +4890,7 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                 {
                     auto rec = std::make_unique<Impl::BackingRecord>();
                     const auto* shared = static_cast<const GraphicsSharedAllocation*>(batch.allocations[i].get());
-                    rec->allocationId = allocIds[i];
+                    rec->allocationId = firstAllocationId + static_cast<GraphicsAllocationId>(i);
                     rec->producerId = producerId;
                     rec->creditCell = epIt->second.creditCell;
                     rec->classBytes = spec.bytes;
@@ -4899,13 +4920,14 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                     raw->activeWriterPeerId = peerId;
                     raw->activeWriterEpoch = epoch;
                     m_impl->linkLiveBackingLocked(raw);
-                    m_impl->backings.emplace(allocIds[i], std::move(newBackings[i]));
+                    m_impl->backings.emplace(firstAllocationId + static_cast<GraphicsAllocationId>(i),
+                        std::move(newBackings[i]));
                     m_impl->leases.emplace(leaseId, Impl::LeaseRecord{
-                        leaseId, allocIds[i], raw->generation, peerId, epoch,
-                        GraphicsLeaseRole::Writer, Impl::LeaseStatus::Active});
+                        leaseId, firstAllocationId + static_cast<GraphicsAllocationId>(i), raw->generation,
+                        peerId, epoch, GraphicsLeaseRole::Writer, Impl::LeaseStatus::Active});
 
                     GraphicsWriterGrant grant;
-                    grant.allocationId = allocIds[i];
+                    grant.allocationId = firstAllocationId + static_cast<GraphicsAllocationId>(i);
                     grant.leaseId = leaseId;
                     grant.generation = raw->generation;
                     grant.peerId = peerId;
@@ -4933,7 +4955,8 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                 for (std::size_t i = 0; i < batch.allocations.size(); ++i)
                 {
                     cleanupSyncs.push(Impl::PendingPinSync{
-                        allocIds[i], 2U, false, false, true, std::move(batch.allocations[i])});
+                        firstAllocationId + static_cast<GraphicsAllocationId>(i), 2U, false, false, true,
+                        std::move(batch.allocations[i])});
                 }
             }
         }

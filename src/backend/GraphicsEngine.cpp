@@ -294,8 +294,9 @@ public:
         std::uint64_t producerId,
         std::size_t bytes,
         std::size_t alignment,
-        const std::uint64_t* allocationIds,
+        std::uint64_t firstAllocationId,
         std::size_t count,
+        std::size_t managementBytes,
         std::uint64_t pinEpoch,
         std::weak_ptr<BrokerArenaObserver> observer,
         Ipc::SharedRegion::CreateFailure& commitmentFailure, GraphicsResourceEvidence* evidence);
@@ -2837,21 +2838,21 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
     const std::uint64_t producerId,
     const std::size_t bytes,
     const std::size_t alignment,
-    const std::uint64_t* const allocationIds,
+    const std::uint64_t firstAllocationId,
     const std::size_t count,
+    const std::size_t managementBytes,
     const std::uint64_t pinEpoch,
     std::weak_ptr<BrokerArenaObserver> observer,
     Ipc::SharedRegion::CreateFailure& commitmentFailure,
     GraphicsResourceEvidence* const evidence)
 {
-    if (brokerId == 0U || allocationIds == nullptr || count == 0U
+    // The caller reserves one contiguous nonzero ID range, so the whole range is
+    // validated in O(1): a zero first ID or a wrap into zero refuses the batch.
+    if (brokerId == 0U || firstAllocationId == 0U || count == 0U
+        || count - 1U > (std::numeric_limits<std::uint64_t>::max)() - firstAllocationId
         || !GraphicsSharedAllocation::canAllocateSize(bytes, alignment))
     {
         return GraphicsFrameError::InvalidInput;
-    }
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        if (allocationIds[i] == 0U) return GraphicsFrameError::InvalidInput;
     }
 
     const auto footprint = backingFootprint(ManagedBackingKind::Shared, bytes, alignment);
@@ -2878,6 +2879,16 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
             return GraphicsFrameError::Disconnected;
 
         ProducerRecord& producer = producerIt->second;
+        // Management storage is feasible on its own against the same ceiling that
+        // admits the payload. It never consumes payload budget, so a payload that
+        // exactly fits keeps fitting; a count whose lists and records alone exceed
+        // the ceiling is refused here, before any block is created or evicted.
+        if (managementBytes > admissionLimitLocked(producer, totalBytes)
+            || (producer.maxBytes && managementBytes > *producer.maxBytes))
+        {
+            if (evidence) *evidence = resourceEvidenceLocked(capacityCauseLocked(producer, managementBytes, 0U));
+            return GraphicsFrameError::Capacity;
+        }
         if (!canCommitLocked(totalFootprint, totalBytes, producer)
             || !ensureCapacityLocked(producer, totalBytes, toFreeHead, admissionLimitLocked(producer, totalBytes)))
         {
@@ -2937,7 +2948,7 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
                 break;
             }
             BrokerBlockMap tmp;
-            tmp.emplace(BrokerBlockKey{brokerId, allocationIds[i]}, block);
+            tmp.emplace(BrokerBlockKey{brokerId, firstAllocationId + static_cast<std::uint64_t>(i)}, block);
             brokerNodes.push_back(tmp.extract(tmp.begin()));
             created.push_back(block);
         }
@@ -3011,7 +3022,7 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
                         block->m_brokerQuarantined = false;
                         block->m_brokerRetired = false;
                         block->m_brokerId = brokerId;
-                        block->m_brokerAllocationId = allocationIds[i];
+                        block->m_brokerAllocationId = firstAllocationId + static_cast<std::uint64_t>(i);
                         block->m_brokerPinEpoch = pinEpoch;
                         block->m_brokerArenaSeq = 1U;
                         block->m_brokerObserver = observer;
@@ -3517,8 +3528,9 @@ GraphicsResult<BrokerAllocateBatchResult> SharedArenaAccess::brokerAllocateFixed
     const std::uint64_t producerId,
     const std::size_t bytes,
     const std::size_t alignment,
-    const std::uint64_t* const allocationIds,
+    const std::uint64_t firstAllocationId,
     const std::size_t count,
+    const std::size_t managementBytes,
     const std::uint64_t pinEpoch,
     std::weak_ptr<BrokerArenaObserver> observer,
     Ipc::SharedRegion::CreateFailure* const commitmentFailure,
@@ -3527,8 +3539,8 @@ GraphicsResult<BrokerAllocateBatchResult> SharedArenaAccess::brokerAllocateFixed
     if (!arena) return GraphicsFrameError::Disconnected;
     Ipc::SharedRegion::CreateFailure ignored = Ipc::SharedRegion::CreateFailure::Platform;
     return arena->brokerAllocateFixedBatch(
-        brokerId, producerId, bytes, alignment, allocationIds, count, pinEpoch, std::move(observer),
-        commitmentFailure ? *commitmentFailure : ignored, evidence);
+        brokerId, producerId, bytes, alignment, firstAllocationId, count, managementBytes, pinEpoch,
+        std::move(observer), commitmentFailure ? *commitmentFailure : ignored, evidence);
 }
 
 BrokerRegrantResult SharedArenaAccess::brokerRegrantFixed(

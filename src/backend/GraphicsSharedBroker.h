@@ -598,6 +598,9 @@ public:
     /**
      * Allocates and pins a fixed set of @p spec.bufferCount shared backings all-or-nothing inside the global budget.
      * A count the 32-bit wire field and slot indexes cannot represent is refused with InvalidInput before allocation.
+     * Admission first checks an overflow-safe estimate of the count-scaled management storage on its own against
+     * the same budget ceiling, so a huge count of tiny buffers refuses at once; the estimate never consumes
+     * payload budget. Allocation IDs are reserved as one contiguous range and materialized only after admission.
      * The backings belong to this set alone: class buckets, reclaim and arena idle trimming never see them.
      */
     [[nodiscard]] GraphicsBrokerResult<GraphicsCreatedBufferSet> createBufferSet(

@@ -156,6 +156,7 @@ private slots:
     void fixedBufferSetLifecycleBudgetAndClassIsolation();
     void endedEpochGivesBackItsOpenBufferSet_data();
     void endedEpochGivesBackItsOpenBufferSet();
+    void fixedBufferSetHugeCountPreflight();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -3172,6 +3173,116 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetLifecycleBudgetAndClassIsola
     heldElasticView = {};
     heldElasticView2 = {};
     reg.value().unregister();
+}
+
+void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
+{
+    const auto releaseSet = [](GraphicsSharedBroker& broker, const GraphicsConnectionEpoch epoch,
+                               const GraphicsCreatedBufferSet& created) {
+        for (const GraphicsBufferSetSlotGrant& slot : created.grants)
+        {
+            QVERIFY2(broker.releaseLease(slot.grant.leaseId, slot.grant.generation, kWriterPeer, epoch).hasValue(),
+                "writer lease release failed");
+        }
+        QVERIFY2(broker.releaseBufferSet(created.setId, kWriterPeer, epoch).hasValue(), "buffer set release failed");
+    };
+
+    // A huge representable count of tiny buffers refuses at once, before any
+    // count-scaled allocation, and a legal set still works afterwards.
+    {
+        constexpr std::size_t kBudget = 16U << 20;
+        GraphicsEngine engine({kBudget});
+        auto producer = engine.registerProducer({"broker-preflight-huge", 0U, kBudget}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9911U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+        const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
+
+        const auto huge = broker.createBufferSet(kWriterPeer, epoch,
+            {64U, 64U, static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)())});
+        QVERIFY(!huge.hasValue());
+        QCOMPARE(huge.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
+
+        const auto legal = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 2U});
+        QVERIFY(legal.hasValue());
+        QCOMPARE(legal.value().grants.size(), std::size_t{2U});
+        QVERIFY(legal.value().grants[0].grant.allocationId != 0U);
+        QVERIFY(legal.value().grants[1].grant.allocationId != 0U);
+        QVERIFY(legal.value().grants[0].grant.allocationId != legal.value().grants[1].grant.allocationId);
+        releaseSet(broker, epoch, legal.value());
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+    }
+
+    // The payload fits the ceiling (200000 x 64 bytes under 16 MiB) but the
+    // management lists and records for the slots alone exceed it, so admission
+    // refuses before creating any backing.
+    {
+        constexpr std::size_t kBudget = 16U << 20;
+        GraphicsEngine engine({kBudget});
+        auto producer = engine.registerProducer({"broker-preflight-metadata", 0U, kBudget}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9912U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+        const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
+
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 200000U});
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
+    }
+
+    // Same separation against the producer cap alone: the payload fits the cap
+    // and the global budget, but the management storage exceeds the cap.
+    {
+        constexpr std::size_t kGlobalBudget = 64U << 20;
+        constexpr std::size_t kProducerCap = 1U << 20;
+        GraphicsEngine engine({kGlobalBudget});
+        auto producer = engine.registerProducer({"broker-preflight-producer", 0U, kProducerCap}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9913U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+        const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
+
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 8000U});
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
+
+        const auto legal = broker.createBufferSet(kWriterPeer, epoch, {4096U, 4096U, 1U});
+        QVERIFY(legal.hasValue());
+        releaseSet(broker, epoch, legal.value());
+    }
+
+    // Boundary: a payload that exactly fills the budget still fits, because the
+    // management estimate is feasible on its own and consumes no payload budget.
+    {
+        constexpr std::size_t kSlotBytes = 4096U;
+        constexpr std::size_t kBudget = kSlotBytes * 4U;
+        GraphicsEngine engine({kBudget});
+        auto producer = engine.registerProducer({"broker-preflight-exact", 0U, kBudget}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9914U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+
+        const auto exact = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 4U});
+        QVERIFY(exact.hasValue());
+        QCOMPARE(exact.value().grants.size(), std::size_t{4U});
+
+        const auto oneMore = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 1U});
+        QVERIFY(!oneMore.hasValue());
+        QCOMPARE(oneMore.error(), GraphicsLeaseError::Capacity);
+
+        releaseSet(broker, epoch, exact.value());
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        const auto again = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 4U});
+        QVERIFY(again.hasValue());
+        releaseSet(broker, epoch, again.value());
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+    }
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)
