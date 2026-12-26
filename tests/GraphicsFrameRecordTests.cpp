@@ -788,16 +788,23 @@ void highDepthColorAliasesRoundTrip()
     constexpr int width = 3, height = 2;
     for (const auto& fixture : GraphicsStandardHighDepthColorFixture::cases)
     {
-        const int stride = width * fixture.channels * 2 + 2;
-        const int active = width * fixture.channels * 2;
+        const int storedBits = fixture.bitPacked ? fixture.bits : 16;
+        const int active = (width * fixture.channels * storedBits + 7) / 8;
+        const int stride = active + 2;
         std::vector<std::uint8_t> bytes(stride * height, 0xA5U);
         for (int y = 0; y < height; ++y)
-            for (int offset = 0; offset < active; offset += 2)
+        {
+            auto* row = bytes.data() + y * stride;
+            std::fill(row, row + active, std::uint8_t{0});
+            for (int component = 0; component < width * fixture.channels; ++component)
             {
-                const auto code = (1U << (fixture.bits - 2)) + 7U * offset + 3U * y;
-                bytes[y * stride + offset] = static_cast<std::uint8_t>(code);
-                bytes[y * stride + offset + 1U] = static_cast<std::uint8_t>(code >> 8U);
+                const auto code = (1U << (fixture.bits - 2)) + 7U * component + 3U * y;
+                for (int bit = 0; bit < fixture.bits; ++bit)
+                    if ((code & (1U << bit)) != 0U)
+                        row[(component * storedBits + bit) / 8U] |=
+                            static_cast<std::uint8_t>(1U << ((component * storedBits + bit) % 8U));
             }
+        }
         const Storage original, relocated;
         const auto samples = original.put<std::uint8_t>(0U, 16U, bytes);
         const auto moved = relocated.put<std::uint8_t>(0U, 16U, bytes);
@@ -809,8 +816,9 @@ void highDepthColorAliasesRoundTrip()
         part.kind = GraphicsSampleStorageKind::Raster;
         part.extent = layout.extent;
         part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, static_cast<std::uint64_t>(stride) * 8U};
-        part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
-        auto packing = fixture.bits == 16 ? GraphicsImagePacking::Packed : GraphicsImagePacking::LowBits;
+        part.byteOrder = fixture.bitPacked ? GraphicsSampleByteOrder::NotApplicable : GraphicsSampleByteOrder::LittleEndian;
+        part.bitOrder = fixture.bitPacked ? GraphicsSampleBitOrder::LeastSignificantFirst : GraphicsSampleBitOrder::NotApplicable;
+        const auto packing = fixture.bitPacked || fixture.bits == 16 ? GraphicsImagePacking::Packed : GraphicsImagePacking::LowBits;
         assert(graphicsSourceCanAliasImage(layout, 0U, bytes.size()));
         GraphicsFrameAssembler builder;
         builder.content().sourceComponents.push_back({

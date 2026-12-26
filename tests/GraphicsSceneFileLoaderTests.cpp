@@ -3496,7 +3496,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         {0x010C002DU, F::BayerBG12, P::PackedPairs, 12, 1, false, false, false, true},
     };
     for (const auto& fixture : GraphicsStandardHighDepthColorFixture::cases)
-        fixtures.push_back({fixture.code, fixture.format, fixture.bits == 16 ? P::Packed : P::LowBits,
+        fixtures.push_back({fixture.code, fixture.format, fixture.bitPacked || fixture.bits == 16 ? P::Packed : P::LowBits,
             fixture.bits, fixture.channels, true, fixture.bgr});
     constexpr int height = 4;
     for (const auto& fixture : fixtures)
@@ -3720,6 +3720,38 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
     const auto rawOnly = rawBuilder.publish();
     QVERIFY(rawOnly && !rawOnly.value().hasImage());
     QVERIFY(std::equal(packed.begin(), packed.end(), rawOnly.value().firstSourceComponent()->payload.partBytes[0].begin()));
+
+    // §6.7 also permits this ordinary tightly packed RGB10p frame:
+    // width 3 consumes 90 bits per line, the second row begins inside a
+    // byte. The 180-bit image is stored in 23 bytes without a row gap.
+    // Preserve it as original data; the byte-strided typed reader cannot
+    // project it by inventing row boundaries.
+    continuous.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x021E005CU, std::nullopt, {}};
+    std::array<std::uint8_t, 23> tightColor{};
+    for (std::size_t i = 0; i < 18U; ++i)
+    {
+        const unsigned code = 0x121U + static_cast<unsigned>(i) * 7U;
+        for (unsigned bit = 0; bit < 10U; ++bit)
+            if ((code & (1U << bit)) != 0U)
+                tightColor[(i * 10U + bit) / 8U] |= static_cast<std::uint8_t>(1U << ((i * 10U + bit) % 8U));
+    }
+    QVERIFY(!graphicsSourceCanAliasImage(continuous, 0U, tightColor.size()));
+    GraphicsFrameBuilder tightBuilder;
+    tightBuilder.addSourceComponent("original", continuous, {{tightColor.data(), tightColor.size()}});
+    const auto tightFrame = tightBuilder.publish();
+    QVERIFY(tightFrame && !tightFrame.value().hasImage());
+    const auto& tightSource = tightFrame.value().firstSourceComponent()->payload;
+    QVERIFY(tightSource.layout.format == continuous.format);
+    QVERIFY(tightSource.layout.parts[0].raster->boundary == GraphicsSampleRowBoundary::ImageContinuous);
+    QVERIFY(std::equal(tightColor.begin(), tightColor.end(), tightSource.partBytes[0].begin()));
+
+    // The separate RGB10p32 identity has two padding bits in each pixel,
+    // not a contiguous 30-bit component sequence. Ordinary zero-valued
+    // pixels in that layout remain source-only until separately supported.
+    continuous.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x0220001DU, std::nullopt, {}};
+    continuous.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 96U};
+    constexpr std::array<std::uint8_t, 24> paddedPixels{};
+    QVERIFY(!graphicsSourceCanAliasImage(continuous, 0U, paddedPixels.size()));
 }
 
 void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()
