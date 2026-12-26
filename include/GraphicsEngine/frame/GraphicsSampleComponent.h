@@ -41,21 +41,17 @@ struct GraphicsSampleComponent
 namespace graphics_frame_detail
 {
 /** The source model describes bytes, not decoder support or interpreted sample values. */
-[[nodiscard]] inline const char* payloadProblem(const GraphicsSampleComponent& source) noexcept
+[[nodiscard]] inline const char* sourceLayoutProblem(const GraphicsSampleComponentLayout& layout) noexcept
 {
-    if (source.layout.format.authority.empty()) return "the source format identity is missing";
-    if (source.layout.parts.empty() || source.layout.parts.size() != source.partBytes.size())
-        return "the source parts and readable spans do not agree";
-    if (source.layout.parts.size() > GraphicsSampleComponent::kMaximumParts) return "there are too many source parts";
+    if (layout.format.authority.empty()) return "the source format identity is missing";
+    if (layout.parts.empty()) return "the source component has no parts";
+    if (layout.parts.size() > GraphicsSampleComponent::kMaximumParts) return "there are too many source parts";
     const auto extentValid = [](const std::optional<GraphicsSampleExtent>& extent) {
         return !extent || (extent->width != 0U && (!extent->height || *extent->height != 0U));
     };
-    if (!extentValid(source.layout.extent)) return "the component extent is not positive";
-    for (std::size_t i = 0U; i < source.layout.parts.size(); ++i)
+    if (!extentValid(layout.extent)) return "the component extent is not positive";
+    for (const auto& part : layout.parts)
     {
-        const auto& part = source.layout.parts[i];
-        const auto& bytes = source.partBytes[i];
-        if (bytes.empty()) return "a source part has no readable bytes";
         if ((part.format && part.format->authority.empty()) || (part.encoding && part.encoding->authority.empty()))
             return "a reported part format identity is missing";
         if (!extentValid(part.extent)) return "the part extent is not positive";
@@ -78,11 +74,6 @@ namespace graphics_frame_detail
             case GraphicsSampleRowBoundary::LinePadded:
                 if (part.raster->rowStrideBits && *part.raster->rowStrideBits == 0U)
                     return "a declared row stride is zero";
-                if (part.raster->rowStrideBits && part.extent && part.extent->height)
-                {
-                    const auto last = part.rowStartBit(*part.extent->height - 1U);
-                    if (!last || *last / 8U >= bytes.size()) return "the declared rows reach outside the readable part";
-                }
                 break;
             case GraphicsSampleRowBoundary::ImageContinuous:
                 if (part.raster->rowStrideBits)
@@ -92,6 +83,26 @@ namespace graphics_frame_detail
             }
         }
         // Missing source facts may prevent interpretation. They do not prevent retaining the bytes.
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline const char* payloadProblem(const GraphicsSampleComponent& source) noexcept
+{
+    if (const char* problem = sourceLayoutProblem(source.layout)) return problem;
+    if (source.layout.parts.size() != source.partBytes.size())
+        return "the source parts and readable spans do not agree";
+    for (std::size_t i = 0U; i < source.layout.parts.size(); ++i)
+    {
+        const auto& part = source.layout.parts[i];
+        const auto& bytes = source.partBytes[i];
+        if (bytes.empty()) return "a source part has no readable bytes";
+        if (part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
+            && part.raster->rowStrideBits && part.extent && part.extent->height)
+        {
+            const auto last = part.rowStartBit(*part.extent->height - 1U);
+            if (!last || *last / 8U >= bytes.size()) return "the declared rows reach outside the readable part";
+        }
     }
     return nullptr;
 }

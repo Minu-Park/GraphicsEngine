@@ -66,6 +66,8 @@ public:
         record(id, [&] { describePlace(*this, place, count); });
     }
 
+    void invalidLayout() { fail(Problem::Damaged); }
+
     /** What the locator answered when it refused samples. */
     [[nodiscard]] GraphicsFrameError sampleError() const noexcept { return m_error; }
 
@@ -104,6 +106,8 @@ public:
         if (!typed) return refuse(typed.error());
         span = std::move(typed).value();
     }
+
+    void invalidLayout() { fail(Problem::Damaged); }
 
     /** What the provider answered when it refused samples. */
     [[nodiscard]] GraphicsFrameError sampleError() const noexcept { return m_error; }
@@ -200,6 +204,99 @@ void describeImage(Io& io, Image& image)
     io.samples(25U, image.pixels);
 }
 
+// Source layout: one descriptor encoding for frame records, files and other consumers.
+template <typename Io, typename Number>
+void describeOptionalNumber(Io& io, const FieldId id, Number& number)
+{
+    io.optional(id, number, [&io](auto& value) { io.value(1U, value); });
+}
+
+template <typename Io, typename Identity>
+void describeFormatIdentity(Io& io, Identity& format)
+{
+    io.text(1U, format.authority);
+    io.value(2U, format.code);
+    describeOptionalNumber(io, 3U, format.namespaceCode);
+    io.text(4U, format.vendorAuthority);
+}
+
+template <typename Io, typename Extent>
+void describeExtent(Io& io, Extent& extent)
+{
+    io.value(1U, extent.width);
+    describeOptionalNumber(io, 2U, extent.height);
+}
+
+template <typename Io, typename Address>
+void describeComponentAddress(Io& io, Address& source)
+{
+    describeOptionalNumber(io, 1U, source.containerId);
+    describeOptionalNumber(io, 2U, source.groupId);
+    describeOptionalNumber(io, 3U, source.sourceId);
+    describeOptionalNumber(io, 4U, source.regionId);
+    describeOptionalNumber(io, 5U, source.componentId);
+    describeOptionalNumber(io, 6U, source.componentType);
+    describeOptionalNumber(io, 7U, source.purposeId);
+}
+
+template <typename Io, typename Address>
+void describePartAddress(Io& io, Address& source)
+{
+    describeOptionalNumber(io, 1U, source.partId);
+    describeOptionalNumber(io, 2U, source.partType);
+    describeOptionalNumber(io, 3U, source.dataOffset);
+    describeOptionalNumber(io, 4U, source.flowId);
+    describeOptionalNumber(io, 5U, source.flowOffset);
+    describeOptionalNumber(io, 6U, source.reportedWidth);
+    describeOptionalNumber(io, 7U, source.reportedHeight);
+    describeOptionalNumber(io, 8U, source.reportedDeliveredHeight);
+    describeOptionalNumber(io, 9U, source.reportedXOffset);
+    describeOptionalNumber(io, 10U, source.reportedYOffset);
+    describeOptionalNumber(io, 11U, source.reportedXPadding);
+    describeOptionalNumber(io, 12U, source.reportedYPadding);
+}
+
+template <typename Io, typename Part>
+void describePartLayout(Io& io, Part& part)
+{
+    io.optional(1U, part.format, [&io](auto& format) { describeFormatIdentity(io, format); });
+    io.text(2U, part.reportedFormatName);
+    io.value(3U, part.kind);
+    io.optional(4U, part.extent, [&io](auto& extent) { describeExtent(io, extent); });
+    io.optional(5U, part.raster, [&io](auto& raster) {
+        io.value(1U, raster.boundary);
+        describeOptionalNumber(io, 2U, raster.rowStrideBits);
+    });
+    io.value(6U, part.firstBitOffset);
+    io.value(7U, part.byteOrder);
+    io.value(8U, part.bitOrder);
+    io.optional(9U, part.encoding, [&io](auto& format) { describeFormatIdentity(io, format); });
+    io.record(10U, [&] { describePartAddress(io, part.source); });
+}
+
+template <typename Io, typename Layout>
+[[nodiscard]] bool describeSourceLayout(Io& io, Layout& layout)
+{
+    // The same pointer-free record is also consumed independently of a frame.
+    std::uint32_t version = 1U;
+    io.value(1U, version);
+    io.record(2U, [&] { describeFormatIdentity(io, layout.format); });
+    io.text(3U, layout.reportedFormatName);
+    io.optional(4U, layout.extent, [&io](auto& extent) { describeExtent(io, extent); });
+    io.record(5U, [&] { describeComponentAddress(io, layout.source); });
+    io.list(6U, layout.parts, GraphicsSampleComponent::kMaximumParts,
+            [&io](auto& part) { describePartLayout(io, part); });
+    return version == 1U && !graphics_frame_detail::sourceLayoutProblem(layout);
+}
+
+template <typename Io, typename Source>
+void describeSourceComponent(Io& io, Source& source)
+{
+    io.record(16U, [&] { if (!describeSourceLayout(io, source.layout)) io.invalidLayout(); });
+    io.list(17U, source.partBytes, GraphicsSampleComponent::kMaximumParts,
+            [&io](auto& part) { io.samples(1U, part); });
+}
+
 template <typename Io, typename Field>
 void describeField(Io& io, const FieldId id, Field& field)
 {
@@ -280,9 +377,9 @@ void describeResources(Io& io, const FieldId id, Resources&& resources, Describe
 }
 
 template <typename Io, typename Metadata, typename Origin, typename Images, typename Ranges, typename Clouds,
-          typename Surfaces>
+          typename Surfaces, typename Sources>
 void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, Ranges&& ranges, Clouds&& clouds,
-                   Surfaces&& surfaces)
+                   Surfaces&& surfaces, Sources&& sources)
 {
     io.text(1U, metadata.sourceName);
     io.text(2U, metadata.cohortId);
@@ -296,6 +393,7 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
     describeResources(io, 17U, ranges, [&io](auto& range) { describeRange(io, range); });
     describeResources(io, 18U, clouds, [&io](auto& cloud) { describePoints(io, cloud); });
     describeResources(io, 19U, surfaces, [&io](auto& surface) { describeSurface(io, surface); });
+    describeResources(io, 20U, sources, [&io](auto& source) { describeSourceComponent(io, source); });
 }
 
 /** Fills @p content; the reason is empty when the text of the error says enough. */
@@ -305,7 +403,7 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
 {
     FrameReader reader(data, size, provider);
     describeFrame(reader, content.metadata, content.fileOrigin, content.images, content.ranges, content.pointClouds,
-                  content.surfaces);
+                  content.surfaces, content.sourceComponents);
     if (const Problem problem = reader.finish(); problem != Problem::None)
     {
         if (reader.sampleError() != GraphicsFrameError::None) return {reader.sampleError(), ""};
@@ -322,12 +420,12 @@ GraphicsResult<std::size_t> writeGraphicsFrameRecord(
     const GraphicsFrame& frame, const GraphicsSampleLocator& locator, std::vector<std::uint8_t>& output)
 {
     // publish() has checked the content of every frame that has resources, so it is not checked again here.
-    if (!frame.hasImage() && !frame.hasRangeFrame() && !frame.hasPointCloud() && !frame.hasSurfaceMesh())
+    if (!frame.hasResources())
         return GraphicsFrameError::InvalidInput;
     FrameWriter writer(output, locator);
     const GraphicsFrameFileOrigin origin = GraphicsFrameAccess::fileOrigin(frame);
     describeFrame(writer, frame.metadata(), origin, frame.images(), frame.ranges(), frame.pointClouds(),
-                  frame.surfaces());
+                  frame.surfaces(), frame.sourceComponents());
     if (writer.sampleError() != GraphicsFrameError::None) return writer.sampleError();
     if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
     return writer.size();
@@ -349,4 +447,28 @@ GraphicsFrameError checkGraphicsFrameRecord(
     const GraphicsFrameError error = readContent(data, size, provider, assembler.content()).first;
     if (error != GraphicsFrameError::None) return error;
     return assembler.content().hasValidStructure() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
+}
+
+GraphicsResult<std::size_t> writeGraphicsSampleLayoutRecord(
+    const GraphicsSampleComponentLayout& layout, std::vector<std::uint8_t>& output)
+{
+    if (layout.parts.size() > GraphicsSampleComponent::kMaximumParts) return GraphicsFrameError::Capacity;
+    if (const char* problem = graphics_frame_detail::sourceLayoutProblem(layout))
+        return {GraphicsFrameError::InvalidInput, problem};
+    TaggedRecord::RecordWriter writer(output);
+    (void)describeSourceLayout(writer, layout);
+    if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
+    return writer.size();
+}
+
+GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
+    const void* const data, const std::size_t size)
+{
+    TaggedRecord::RecordReader reader(data, size);
+    GraphicsSampleComponentLayout layout;
+    const bool valid = describeSourceLayout(reader, layout);
+    if (const Problem problem = reader.finish(); problem != Problem::None)
+        return {errorOf(problem), textOf(problem)};
+    if (!valid) return {GraphicsFrameError::InvalidInput, "The source layout record is not supported."};
+    return layout;
 }

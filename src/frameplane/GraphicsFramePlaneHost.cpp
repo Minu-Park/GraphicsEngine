@@ -4120,7 +4120,7 @@ struct GraphicsFramePlaneHostSession::Impl
         OfferTable table;
         OfferCollect collect{&table};
         for (const GraphicsFrame& frame : frames) {
-            if (!frame.hasImage() && !frame.hasRangeFrame() && !frame.hasPointCloud() && !frame.hasSurfaceMesh()) {
+            if (!frame.hasResources()) {
                 return {Status::InvalidFrame, 0U};
             }
             graphics_frame_detail::forEachSpan(frame, collect);

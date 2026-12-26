@@ -35,7 +35,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 
 | Record | Fields |
 | --- | --- |
-| Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list) |
+| Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list), 20 source component (list) |
 | Frame number | 1 number; without this record the source gave none |
 | Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional) |
 | Image | 16 width, 17 height, 18 stride, 19 pixel format, 20 packing, 21 bits per pixel, 22 declared mono source bits, 23 source format, 24 frame sequence, 25 pixels |
@@ -49,13 +49,28 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Calibration | 1 focal length, 2 principal point, 3 distortion model, 4 distortion, 5 stereo baseline |
 | Attribute | 1 name, 2 unit, 3 type, 4 integer, 5 real, 6 text |
 | Initial view | 1 look direction, 2 view up, 3 distance scale, 4 parallel projection |
+| Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
+| Source part samples | 1 samples (bytes) |
+| Source layout | 1 schema (1), 2 format identity, 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list) |
+| Format identity | 1 authority, 2 code (u64), 3 namespace code (optional u64), 4 vendor authority |
+| Extent | 1 width, 2 height (optional u64) |
+| Component address | optional u64 records: 1 container, 2 group, 3 source, 4 region, 5 component, 6 component type, 7 purpose |
+| Part layout | 1 format identity (optional), 2 reported format name, 3 storage kind, 4 extent (optional), 5 raster (optional), 6 first bit offset, 7 byte order, 8 bit order, 9 encoding identity (optional), 10 part address |
+| Raster | 1 row boundary, 2 row stride bits (optional u64) |
+| Part address | optional u64 records: 1 part, 2 part type, 3 data offset, 4 flow, 5 flow offset, 6 reported width, 7 reported height, 8 reported delivered height, 9 reported X offset, 10 reported Y offset, 11 reported X padding, 12 reported Y padding |
+| Optional u64 | 1 number (may be zero; presence is conveyed by the containing record) |
 | Samples | 1 storage, 2 offset in bytes, 3 count of values |
 
 An enumerator has the value that it has in the frame types, so an enumerator never gets another value either. One that
 the reader does not know passes through in the capture information. Elsewhere it decides how samples are read, so
 publishing refuses the frame.
 
-A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource and 256 attributes in a list.
+A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource, 65535 ordered parts of a source
+component and 256 attributes in a list. The layout contains no pointer or storage address. The ordered sample span
+length, not the format code or reported geometry, is the actual readable byte extent. Source identifiers and
+reported zero values remain distinct from absent facts. The layout version is mandatory even in a standalone record.
+`writeGraphicsSampleLayoutRecord()` and `readGraphicsSampleLayoutRecord()` expose exactly this same nested record
+when a consumer needs layout facts independently of the physical storage references.
 
 ## Writing and reading
 
@@ -69,8 +84,10 @@ A record holds at most 4096 resources of a kind, 65535 scalar fields of a resour
   before it has mapped the storage. The one rule that it leaves out is that the triangles of a surface refer to existing
   points.
 
-The content comes from the `GraphicsFrameContentPool` of the context and keeps the capacity of its strings, so a steady
-stream allocates nothing. A refused record publishes nothing and returns its content.
+The content comes from the `GraphicsFrameContentPool` of the context and keeps the capacity of its existing resource
+strings. The established typed-resource steady-stream regression still allocates nothing. Source layout metadata has
+ordered part descriptors and optional identities of its own; no equivalent allocation-count claim is made for those
+descriptors. A refused record publishes nothing and returns its content.
 
 GFD files do not use this record. A file has a fixed order of fields per file version; see
 [file I/O](../features/file-io.md).

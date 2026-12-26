@@ -64,3 +64,11 @@ public:
  */
 [[nodiscard]] GraphicsFrameError checkGraphicsFrameRecord(
     const void* data, std::size_t size, const GraphicsSampleProvider& provider, GraphicsFrameContext& context);
+
+/** Writes the canonical source layout record, without storage references or sample bytes. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSampleLayoutRecord(
+    const GraphicsSampleComponentLayout& layout, std::vector<std::uint8_t>& output);
+
+/** Reads the same layout record used inside frame records. The caller supplies the actual part spans. */
+[[nodiscard]] GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
+    const void* data, std::size_t size);
