@@ -358,6 +358,8 @@ public:
                 || (kind == SourceViewKind::Image && (shape->stride != stride || shape->pixelFormat != pixelFormat
                     || shape->packing != packing)) || shape->bytes != bytes.size())
                 return nullptr;
+            if (reinterpret_cast<std::uintptr_t>(bytes.data()) % shape->alignment != 0U)
+                return nullptr;
             return &bytes;
         };
         for (auto& resource : content.images)

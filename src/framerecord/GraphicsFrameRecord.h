@@ -31,7 +31,10 @@ public:
         const void* data, std::size_t bytes, std::size_t alignment) const noexcept = 0;
 };
 
-/** @brief Gives the reader of a record the samples at a place, or refuses a place that is not theirs. */
+/** @brief Gives the reader the samples at a place with the requested alignment, or refuses it.
+ * The reader checks the returned span against that requirement, including original byte parts
+ * referenced by a typed view.
+ */
 class GraphicsSampleProvider
 {
 public:

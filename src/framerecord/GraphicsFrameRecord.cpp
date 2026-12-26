@@ -2,6 +2,7 @@
 
 #include "framerecord/TaggedRecord.h"
 
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <type_traits>
@@ -100,8 +101,11 @@ public:
         const std::uint64_t bytes = count * sizeof(T);
         auto found = m_provider.samples(place, bytes, alignment);
         if (!found) return refuse(found.error());
-        if (found.value().size() < bytes) return refuse(GraphicsFrameError::InvalidInput);
-        // slice() also checks the alignment, so a provider that does not is no danger.
+        if (found.value().size() < bytes
+            || (alignment > 1U && reinterpret_cast<std::uintptr_t>(found.value().data()) % alignment != 0U))
+            return refuse(GraphicsFrameError::InvalidInput);
+        // A source byte span may carry a typed alignment stronger than
+        // alignof(T). Check that requirement before taking the typed slice.
         auto typed = GraphicsFrameAssembler::slice<T>(found.value(), 0U, static_cast<std::size_t>(count));
         if (!typed) return refuse(typed.error());
         span = std::move(typed).value();

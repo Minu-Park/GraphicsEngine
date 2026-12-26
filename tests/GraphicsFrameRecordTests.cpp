@@ -501,6 +501,8 @@ void aliasRecordsRequestOnlyPhysicalParts()
     };
     const auto mono = makeLayout(0x01080001U, 3U, GraphicsSampleByteOrder::NotApplicable);
     const auto height = makeLayout(0x012000BFU, 8U, GraphicsSampleByteOrder::LittleEndian);
+    const auto word = makeLayout(0x01100007U, 4U, GraphicsSampleByteOrder::LittleEndian);
+    const std::vector<std::uint8_t> wordBytes{1, 2, 3, 4, 5, 6, 7, 8};
     GraphicsFrameAssembler builder;
     auto& content = builder.content();
     GraphicsSampleComponent rawMono{mono, {original.put<std::uint8_t>(0U, 3U, {1, 2, 0xA1, 3, 4, 0xB2})}};
@@ -508,12 +510,20 @@ void aliasRecordsRequestOnlyPhysicalParts()
     GraphicsSampleComponent rawZ{height, {GraphicsFrameAssembler::asBytes(z)}};
     content.sourceComponents.push_back({named("mono-source"), rawMono, std::nullopt});
     content.sourceComponents.push_back({named("z-source"), rawZ, std::nullopt});
+    GraphicsSampleComponent rawWord{word, {original.put<std::uint8_t>(0U, 64U, wordBytes)}};
+    content.sourceComponents.push_back({named("word-source"), rawWord, std::nullopt});
     GraphicsImage image;
     image.width = 2; image.height = 2; image.stride = 3;
     image.pixelFormat = GraphicsImagePixelFormat::Mono8;
     auto imageId = named("image");
     imageId.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "mono-source", 0U});
     content.images.push_back({imageId, image, std::nullopt});
+    GraphicsImage wordImage;
+    wordImage.width = 2; wordImage.height = 2; wordImage.stride = 4;
+    wordImage.pixelFormat = GraphicsImagePixelFormat::Mono16;
+    auto wordId = named("word-image");
+    wordId.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "word-source", 0U});
+    content.images.push_back({wordId, wordImage, std::nullopt});
     RangeFrame range;
     range.width = 2; range.height = 2;
     range.zScale = 2.0; range.zOffset = 10.0;
@@ -533,6 +543,8 @@ void aliasRecordsRequestOnlyPhysicalParts()
         {
             ++calls; bytes += size;
             if (size == 16U) assert(alignment == alignof(float));
+            else if (size == 8U) assert(alignment == alignof(std::uint16_t));
+            else assert(alignment == 1U);
             return storage.locate(data, size, alignment);
         }
         GraphicsResult<GraphicsSpan<std::uint8_t>> samples(
@@ -540,24 +552,27 @@ void aliasRecordsRequestOnlyPhysicalParts()
         {
             ++calls; bytes += static_cast<std::size_t>(size);
             if (size == 16U) assert(alignment == alignof(float));
+            else if (size == 8U) assert(alignment == alignof(std::uint16_t));
+            else assert(alignment == 1U);
             return storage.samples(place, size, alignment);
         }
     };
     CountedStorage writer(original);
     const Bytes record = write(frame.value(), writer);
-    assert(writer.calls == 3U && writer.bytes == 26U);
+    assert(writer.calls == 4U && writer.bytes == 34U);
 
     Storage relocated;
     relocated.put<std::uint8_t>(0U, 3U, {1, 2, 0xA1, 3, 4, 0xB2});
     relocated.put<float>(1U, 12U, {1.5F, 2.0F, -999.0F, 3.5F});
     relocated.put<std::uint8_t>(0U, 32U, {1, 1, 0, 1});
+    relocated.put<std::uint8_t>(0U, 64U, wordBytes);
     CountedStorage receiver(relocated);
     assert(checkGraphicsFrameRecord(record.data(), record.size(), receiver, GraphicsFrameContext::local())
            == GraphicsFrameError::None);
-    assert(receiver.calls == 3U && receiver.bytes == 26U);
+    assert(receiver.calls == 4U && receiver.bytes == 34U);
     receiver.calls = receiver.bytes = 0U;
     const auto restored = read(record, receiver);
-    assert(restored && receiver.calls == 3U && receiver.bytes == 26U);
+    assert(restored && receiver.calls == 4U && receiver.bytes == 34U);
     const auto& readImage = restored.value().firstImage()->payload;
     const auto& readRange = restored.value().firstRange()->payload;
     const auto sources = restored.value().sourceComponents();
@@ -569,6 +584,12 @@ void aliasRecordsRequestOnlyPhysicalParts()
     assert(readRange.zValues.allocation() == sources[1].payload.partBytes[0].allocation());
     assert(readRange.zValues.data() != z.data() && readRange.physicalZAt(0, 0) == 13.0F);
     assert(std::isnan(readRange.physicalZAt(0, 1)) && readRange.physicalZAt(1, 1) == 17.0F);
+    const auto& restoredWord = restored.value().images()[1].payload.pixels;
+    assert(restoredWord.data() == relocated.blocks[0].data() + 64U);
+    assert(restoredWord.data() == sources[2].payload.partBytes[0].data());
+    assert(restoredWord.allocation() == sources[2].payload.partBytes[0].allocation());
+    assert(reinterpret_cast<std::uintptr_t>(restoredWord.data()) % alignof(std::uint16_t) == 0U);
+    assert(std::equal(wordBytes.begin(), wordBytes.end(), restoredWord.begin()));
     assert(write(restored.value(), relocated) == record);
 
     GraphicsFrameAssembler moved;
@@ -586,6 +607,7 @@ void aliasRecordsRequestOnlyPhysicalParts()
     const auto movedFrame = moved.publish();
     assert(movedFrame && movedFrame.value().firstImage()->payload.pixels.data() == readImage.pixels.data());
     assert(movedFrame.value().firstRange()->payload.zValues.data() == readRange.zValues.data());
+    assert(movedFrame.value().images()[1].payload.pixels.data() == restoredWord.data());
 }
 
 /** Converted presentation bytes are separate from original packed samples and retain explicit provenance. */

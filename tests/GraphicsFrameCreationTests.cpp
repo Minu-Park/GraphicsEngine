@@ -1607,6 +1607,44 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
     assert(reinterpret_cast<std::uintptr_t>(alignedZ.data()) % alignof(float) == 0U);
     assert(static_cast<const void*>(alignedZ.data()) == aligned.firstSourceComponent()->payload.partBytes[0].data());
     assert(std::equal(z.begin(), z.end(), alignedZ.begin()));
+
+    // Word images require natural alignment just as coordinate views do.
+    // A normal byte-oriented capture may begin after a one-byte prefix:
+    // raw-only preserves it, while an actual Mono16 view uses the builder's
+    // existing final-storage placement contract.
+    const auto word = layout({GraphicsFormatAuthority::Pfnc, 0x01100007U, std::nullopt, {}}, 8U,
+                             GraphicsSampleByteOrder::LittleEndian);
+    constexpr std::array<std::uint8_t, 16> wordBytes{
+        1, 2, 3, 4, 5, 6, 0xA1, 0xB2, 7, 8, 9, 10, 11, 12, 0xC3, 0xD4};
+    for (const auto& fixture : {std::make_pair(std::size_t(1), false),
+                                std::make_pair(std::size_t(2), true),
+                                std::make_pair(std::size_t(1), true)})
+    {
+        FixedSource words(64U);
+        auto* input = words.data() + fixture.first;
+        std::memcpy(input, wordBytes.data(), wordBytes.size());
+        GraphicsFrame result;
+        {
+            GraphicsFrameBuilder builder(words);
+            builder.addSourceComponent("original-word", word, {{input, wordBytes.size()}});
+            if (fixture.second) builder.addSourceImageView("word-image", "original-word", 0U);
+            result = published(builder);
+        }
+        const auto& original = result.firstSourceComponent()->payload.partBytes[0];
+        assert(original.size() == wordBytes.size() && std::equal(wordBytes.begin(), wordBytes.end(), original.begin()));
+        if (fixture.second)
+        {
+            const auto& pixels = result.firstImage()->payload.pixels;
+            assert(pixels.data() == original.data() && pixels.allocation() == original.allocation());
+            assert(reinterpret_cast<std::uintptr_t>(pixels.data()) % alignof(std::uint16_t) == 0U);
+        }
+        const bool copied = fixture.second && fixture.first == 1U;
+        assert((original.data() != input) == copied);
+        assert(words.fallbackRequests == (copied ? 1U : 0U));
+        assert(words.returns() == (copied ? 1U : 0U));
+        result = {};
+        assert(words.returns() == 1U);
+    }
 }
 } // namespace
 
