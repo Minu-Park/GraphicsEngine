@@ -12085,7 +12085,7 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
         QByteArray bytes;
         QDataStream stream(&bytes, QIODevice::WriteOnly);
         stream.setByteOrder(QDataStream::LittleEndian);
-        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+        const char magic[] = {'G', 'F', 'R', '2', '\0'};
         stream.writeRawData(magic, 5);
         stream << quint16(0) << major << minor << patch << count;
         return bytes;

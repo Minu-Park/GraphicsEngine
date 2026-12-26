@@ -934,6 +934,7 @@ target_link_libraries(GraphicsViewer
         Qt6::Widgets
     PRIVATE
         GraphicsEngineImageRaster
+        GraphicsEngine::FrameRecord
         GraphicsEngine::Cpu # AnalysisCalculator.cpp consumes the native histogram API.
         GraphicsEngine::RangeGeometry
         GraphicsEngine::MeshProjection

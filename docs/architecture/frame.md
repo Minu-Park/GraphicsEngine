@@ -11,7 +11,7 @@ each. A frame that passes can be written to a GFD file and to the frame wire, ap
 size limits of the wire, so a producer learns about a mistake when it publishes and not when
 somebody saves.
 
-- `GraphicsFrame`: the Qt-free authoritative payload containing identified collections of `GraphicsImage`, `RangeFrame`, `PointCloudData`, and `SurfaceMeshData`, resource-local views, registration/group relationships, and shared metadata.
+- `GraphicsFrame`: the Qt-free authoritative payload containing identified collections of `GraphicsImage`, `RangeFrame`, `PointCloudData`, `SurfaceMeshData`, and original `GraphicsSampleComponent` resources, resource-local views, registration/group relationships, and shared metadata.
 - Frame content ownership: `GraphicsFrameContentPool` (header-only Core with no frame record or IPC dependency) is a bounded, thread-safe slot pool of `GraphicsFrameContent`. Each content it hands out is owned by a `std::allocate_shared` control block placed inside its slot; the control block's allocator holds the pool, so the pool outlives every outstanding frame, and the slot returns to the free list only when the control block is deallocated. The last frame reference, on any thread, calls `GraphicsFrameContent::reset()`, which drops every span, view, relationship and metadata value while keeping constructed elements and string capacity. A `GraphicsFrameContext` carries an optional pool owned by its source: the Local context and each `GraphicsLocalFrameContextSource` own pools of `kLocalContentPoolCapacity` (8) slots, a frame-plane producer session owns one pool of its granted credit count plus two slots shared by `context()` and `frameSource()`, and the host and reader sessions decode into bounded session pools. `GraphicsFrameAssembler` takes its content from the context's pool on first use and `publish()` hands it to the frame without allocating. A context without a pool, or with an exhausted pool, takes a heap content instead; that fallback is never a failure and is counted in `Stats::fallbacks`, `GraphicsFrameContentPool::unpooledAllocations()` (per binary module on Windows), `GraphicsLocalFrameContextSource::contentPoolStats()`, and `GraphicsFramePlaneStats::contentPoolFallbacks`. The assembler keeps up to four reserved allocations inline and records any further ones in `GraphicsFrameContent::reservedRecords`, a reusable list that rides in the pooled slot (cleared at publish, abort and reset, never copied by `revise()`), so a steady frame with any number of reserves, such as a Camera Stereo frame, allocates nothing once the slot is warm. Each `GraphicsProducer::context()` owns a pool of `kLocalContentPoolCapacity` (8) slots, the Local rule, because a Managed producer is bounded by bytes rather than slots or credits; the pool moves with the producer and outlives it while frames are outstanding.
 - Resource recycling: `GraphicsFrameContent` holds each resource kind in a `GraphicsResourceList`, which recycles by count. Only the first `size()` elements belong to the frame; elements past it stay constructed in their default state, `clear()` resets used elements without destroying them, and storage grows only past the high-water mark. `GraphicsFrame::images()`, `ranges()`, `pointClouds()` and `surfaces()` return a `GraphicsResourceView` over the used prefix. The `add*()` calls of the assembler and the content take `std::string_view` names and a const or rvalue payload and copy-assign both into the next recycled element; an rvalue payload hands over its span references and is left in its default state, a const payload is copied and the caller keeps its references. Metadata that is assigned to `metadata()` reuses its strings in the same way. A producer that keeps its names, metadata and payload descriptors for the run therefore allocates nothing per frame once its pool slot is warm; descriptors can also be assigned on `content().ranges.back()` after adding a fresh payload such as `GraphicsRangeFrameWriter::takeFrame()`.
 
@@ -98,11 +98,12 @@ in memory. Every other depth fills its bytes and is `Packed`.
 The source-description contract in `GraphicsSampleLayout.h` and the identity
 inventory in `GraphicsFormatRegistry.h` are the foundation for representing
 machine-vision source data without converting it to a legacy display format.
-These descriptors do not yet change how a `GraphicsFrame` is created, stored,
-published, serialized or decoded.
-The existing `GraphicsImagePixelFormat` table continues to serve the legacy
-frame and decoder path while it is migrated; it is not another authority for
-assigning or interpreting standard format identities.
+The original encoding is the canonical source identity: a standard PFNC or
+GenTL identity where reported; vendor namespaces are retained when applicable.
+`GraphicsSampleComponent` retains the exact ordered readable byte spans of that
+source. The existing `GraphicsImagePixelFormat` table describes interpreted
+2D views; it is not another authority for assigning standard source format
+identities.
 
 - A `GraphicsFormatIdentity` has an authority and an unsigned 64-bit code, with
   an optional transport namespace and vendor authority. A standard registry key
@@ -127,9 +128,26 @@ assigning or interpreting standard format identities.
   source part, including linear arrays. An encoded or opaque part does not need
   fictitious raster geometry. The readable byte extent belongs to the
   associated byte span, not to a separate descriptor length.
-- Interpretation, format-specific layout validation and transport/registry
-  alias resolution are separate integration work. Preserve an unrecognized
-  identity; do not present it as a known Mono, RGB or coordinate format.
+- `addSourceComponent()` takes existing immutable input bytes; it retains
+  the actual readable extent including declared padding. Aligned source parts
+  inside reserved/fixed storage stay in place. Other parts move directly into
+  the final allocation. No conversion, row clearing or endian swap modifies
+  original source bytes.
+- `addSourceImageView()` and `addSourceRangeView()` create exact typed
+  sample aliases of previously declared source components. The first supported
+  projections are a single line-padded Mono8 part and a single dense native-endian
+  Coord3D_C32f part (exact PFNC identity or GenTL PFNC32 namespace). The typed
+  view is reconstructed from the source after physical placement, so a physical
+  frame visitor and both containers see the original sample array once. The
+  view's writable data/Z accessor is null; its sample span is only resolved in
+  the published frame. Range calibration and other writable channels remain
+  independent. A normal fixed slot that cannot hold every extra channel still
+  takes the existing whole-frame fallback.
+- Other interpretation and decoder coverage are separate integration work.
+  Preserve an unrecognized identity and its bytes; do not present it as known
+  Mono, RGB or coordinate format. Layout metadata and ordered sample aliases
+  are additional resource descriptors; the existing allocation-free warm typed
+  stream claim does not assert the same for all source descriptor combinations.
 
 ### Registry reference snapshot
 

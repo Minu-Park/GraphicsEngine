@@ -1173,6 +1173,7 @@ private slots:
     void gfdStoresEveryFrameThatCanBePublished();
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdKeepsCaptureInformation();
+    void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
     void gfdRefusesDamagedCaptureInformation();
     void projectedRangeKeepsItsCapture();
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
@@ -2611,7 +2612,7 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
         QDataStream stream(&file);
         stream.setVersion(QDataStream::Qt_6_4);
         stream.setByteOrder(QDataStream::LittleEndian);
-        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+        const char magic[] = {'G', 'F', 'R', '2', '\0'};
         stream.writeRawData(magic, 5);
         stream << major << minor << patch << count;
         file.close();
@@ -2630,7 +2631,7 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
         QByteArray bytes;
         QDataStream stream(&bytes, QIODevice::WriteOnly);
         stream.setByteOrder(QDataStream::LittleEndian);
-        const char magic[] = {'G', 'F', 'R', 'M', '\0'};
+        const char magic[] = {'G', 'F', 'R', '2', '\0'};
         stream.writeRawData(magic, 5);
         stream << major << minor << patch;
         return bytes;
@@ -2678,7 +2679,7 @@ void GraphicsSceneFileLoaderTests::gfdForeignVersionIsRefusedWithReason()
     }
 
     // Truncated headers carry no complete version triplet.
-    for (const QByteArray& bytes : {QByteArray("GFRM\0", 5), headerWith(kFileVersionMajor, 0, 0).left(7),
+    for (const QByteArray& bytes : {QByteArray("GFR2\0", 5), headerWith(kFileVersionMajor, 0, 0).left(7),
                                     headerWith(kFileVersionMajor, kFileVersionMinor, kFileVersionPatch).left(10)})
     {
         const QString path = writeBytes(QStringLiteral("truncated-%1.gfd").arg(bytes.size()), bytes);
@@ -2930,6 +2931,162 @@ void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()
     QCOMPARE(loaded.frame.metadata().attributes.size(), std::size_t(1));
     QCOMPARE(loaded.frame.metadata().attributes[0].name, std::string("Station"));
     QCOMPARE(loaded.frame.metadata().attributes[0].integer, std::int64_t{7});
+}
+
+void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
+{
+    const auto raster = [](const GraphicsFormatIdentity& format, const std::uint64_t rowBytes,
+                           const GraphicsSampleByteOrder byteOrder) {
+        GraphicsSampleComponentLayout layout;
+        layout.format = format;
+        layout.extent = GraphicsSampleExtent{3U, 2U};
+        layout.source.sourceId = 0U;
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, rowBytes * 8U};
+        part.byteOrder = byteOrder;
+        part.source.reportedXOffset = 0U;
+        return layout;
+    };
+    const auto mono = raster({GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}}, 4U,
+                             GraphicsSampleByteOrder::NotApplicable);
+    const auto height = raster({GraphicsFormatAuthority::GenTL, 0x012000BFU, 4U, {}}, 12U,
+                               GraphicsSampleByteOrder::LittleEndian);
+    GraphicsSampleComponentLayout opaque;
+    opaque.format = {GraphicsFormatAuthority::Vendor, 0xFEDCBA9876543210ULL, 0U, "Example sensor"};
+    opaque.parts.resize(1U);
+    constexpr std::array<std::uint8_t, 8> monoBytes{1, 2, 3, 0xA1, 4, 5, 6, 0xB2};
+    constexpr std::array<float, 6> heights{1.5F, 2.0F, -999.0F, -3.5F, 5.0F, 6.0F};
+    constexpr std::array<std::uint8_t, 6> mask{1, 1, 0, 1, 1, 1};
+    constexpr std::array<std::uint8_t, 7> opaqueBytes{3, 1, 4, 1, 5, 9, 2};
+    GraphicsFrameBuilder builder;
+    builder.addSourceComponent("native-mono", mono, {{monoBytes.data(), sizeof(monoBytes)}});
+    const auto rawHeight = builder.addSourceComponent("native-height", height, {{heights.data(), sizeof(heights)}});
+    rawHeight.capture().attributes.setText("Station", "seven");
+    builder.addSourceComponent("auxiliary", opaque, {{opaqueBytes.data(), sizeof(opaqueBytes)}});
+    builder.addSourceImageView("image", "native-mono", 0U);
+    const auto range = builder.addSourceRangeView("range", "native-height", 0U, GraphicsRangeChannel::ValidMask);
+    range->zScale = 2.0;
+    range->zOffset = 10.0;
+    range->lengthUnit = GraphicsLengthUnit::Micrometer;
+    std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+    builder.metadata().frameIndex = 0U;
+    const auto result = builder.publish();
+    QVERIFY(result);
+    const auto frame = result.value();
+
+    const auto verify = [&](const GraphicsFrame& restored) {
+        QVERIFY(restored.isValid());
+        QCOMPARE(restored.sourceComponents().size(), std::size_t(3));
+        QCOMPARE(restored.images().size(), std::size_t(1));
+        QCOMPARE(restored.ranges().size(), std::size_t(1));
+        const auto sources = restored.sourceComponents();
+        const auto& image = restored.firstImage()->payload;
+        const auto& range = restored.firstRange()->payload;
+        QCOMPARE(image.stride, 4);
+        QCOMPARE(image.pixels.data(), sources[0].payload.partBytes[0].data());
+        QVERIFY(image.pixels.allocation() == sources[0].payload.partBytes[0].allocation());
+        QVERIFY(std::equal(monoBytes.begin(), monoBytes.end(), image.pixels.begin()));
+        QCOMPARE(static_cast<const void*>(range.zValues.data()),
+                 static_cast<const void*>(sources[1].payload.partBytes[0].data()));
+        QVERIFY(range.zValues.allocation() == sources[1].payload.partBytes[0].allocation());
+        QVERIFY(std::equal(heights.begin(), heights.end(), range.zValues.begin()));
+        QVERIFY(std::equal(mask.begin(), mask.end(), range.validMask.begin()));
+        QCOMPARE(range.physicalZAt(0U, GraphicsLengthUnit::Micrometer), 13.0F);
+        QVERIFY(std::isnan(range.physicalZAt(2, 0)));
+        QVERIFY(sources[1].payload.layout.format == height.format);
+        QVERIFY(sources[1].payload.layout.source.sourceId == 0U);
+        QVERIFY(sources[1].descriptor.capture.attributes.find("Station"));
+        QVERIFY(sources[2].payload.layout.format == opaque.format && !sources[2].payload.layout.extent);
+        QVERIFY(std::equal(opaqueBytes.begin(), opaqueBytes.end(), sources[2].payload.partBytes[0].begin()));
+        QVERIFY(restored.metadata().frameIndex == 0U);
+        QCOMPARE(restored.firstImage()->descriptor.sampleAliases.front().sourceComponentId, std::string("native-mono"));
+        QCOMPARE(restored.firstRange()->descriptor.sampleAliases.front().sourceComponentId, std::string("native-height"));
+    };
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("source.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    verify(loaded.frame);
+
+    auto bytes = std::make_shared<QByteArray>();
+    QBuffer output(bytes.get());
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+    output.close();
+    QFile file(saved.filePath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(*bytes, file.readAll());
+
+    // The ordinary borrowed stream supplies each physical array exactly once.
+    // The typed aliases point at those source arrays, not extra stream records.
+    QBuffer input(bytes.get());
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    std::size_t arrays = 0U, sampleBytes = 0U;
+    auto borrowed = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), bytes,
+        [&](const std::uint8_t* data, const std::size_t count) {
+            ++arrays;
+            sampleBytes += count;
+            return std::shared_ptr<const std::uint8_t>(bytes, data);
+        });
+    QVERIFY2(borrowed.succeeded(), qPrintable(borrowed.diagnostic));
+    QCOMPARE(arrays, std::size_t(4));
+    QCOMPARE(sampleBytes, sizeof(monoBytes) + sizeof(heights) + sizeof(mask) + sizeof(opaqueBytes));
+    verify(borrowed.frame);
+    const auto& borrowedZ = borrowed.frame.firstRange()->payload.zValues;
+    const auto begin = reinterpret_cast<std::uintptr_t>(bytes->constData());
+    const auto address = reinterpret_cast<std::uintptr_t>(borrowedZ.data());
+    QVERIFY(address >= begin && address < begin + static_cast<std::uintptr_t>(bytes->size()));
+    QCOMPARE(address % alignof(float), std::uintptr_t(0));
+    const std::weak_ptr<QByteArray> owner = bytes;
+    auto kept = borrowedZ;
+    input.close();
+    input.setBuffer(nullptr);
+    output.setBuffer(nullptr);
+    bytes.reset();
+    borrowed.frame = {};
+    QVERIFY(!owner.expired() && kept[3] == -3.5F);
+    kept = {};
+    QVERIFY(owner.expired());
+
+    // Saving a selected range retains its original source. A replaced measured
+    // Z plane remains a different derived value without relabeling original bytes.
+    GraphicsSaveSnapshot snapshot;
+    snapshot.frame = std::make_shared<const GraphicsFrame>(frame);
+    snapshot.selected.rangeId = "range";
+    const auto leaf = snapshot.materializeSelection();
+    QVERIFY(leaf.isValid() && leaf.sourceComponents().size() == 1U);
+    QCOMPARE(static_cast<const void*>(leaf.firstRange()->payload.zValues.data()),
+             static_cast<const void*>(leaf.firstSourceComponent()->payload.partBytes[0].data()));
+    RangeFrame changed = frame.firstRange()->payload;
+    changed.zValues = makeSpan<float>({11, 12, 13, 14, 15, 16});
+    snapshot.selected.range = std::make_shared<const RangeFrame>(changed);
+    const auto derived = snapshot.materializeFrame();
+    QVERIFY(derived.isValid() && derived.sourceComponents().size() == 3U);
+    QVERIFY(derived.firstRange()->descriptor.sampleAliases.empty());
+    QCOMPARE(derived.firstRange()->payload.zValues[0], 11.0F);
+    QCOMPARE(derived.sourceComponents()[1].payload.partBytes[0].data(),
+             frame.sourceComponents()[1].payload.partBytes[0].data());
+
+    // A source whose standardized interpretation is unavailable is still a
+    // complete persistable frame. Do not manufacture a Mono8 presentation.
+    GraphicsFrameBuilder rawBuilder;
+    rawBuilder.addSourceComponent("auxiliary", opaque, {{opaqueBytes.data(), sizeof(opaqueBytes)}});
+    const auto rawOnly = rawBuilder.publish();
+    QVERIFY(rawOnly);
+    const auto rawFile = GraphicsSceneFileIO::saveGraphicsFrame(rawOnly.value(), directory.filePath("raw-only.gfd"));
+    QVERIFY(rawFile.success);
+    const auto rawRestored = GraphicsSceneFileLoader::load(rawFile.filePath, GraphicsFrameContext::local());
+    QVERIFY2(rawRestored.succeeded(), qPrintable(rawRestored.diagnostic));
+    QVERIFY(rawRestored.frame.hasSourceComponents() && !rawRestored.frame.hasImage() && !rawRestored.frame.hasRangeFrame());
+    const auto& opaquePart = rawRestored.frame.firstSourceComponent()->payload;
+    QVERIFY(opaquePart.layout.format == opaque.format);
+    QVERIFY(std::equal(opaqueBytes.begin(), opaqueBytes.end(), opaquePart.partBytes[0].begin()));
 }
 
 void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()

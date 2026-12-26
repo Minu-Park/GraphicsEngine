@@ -72,3 +72,9 @@ public:
 /** Reads the same layout record used inside frame records. The caller supplies the actual part spans. */
 [[nodiscard]] GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
     const void* data, std::size_t size);
+
+/** Encodes the same original sample aliases as a self-contained record for a container. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSampleAliasRecord(
+    const std::vector<GraphicsSampleAlias>& aliases, std::vector<std::uint8_t>& output);
+[[nodiscard]] GraphicsResult<std::vector<GraphicsSampleAlias>> readGraphicsSampleAliasRecord(
+    const void* data, std::size_t size);

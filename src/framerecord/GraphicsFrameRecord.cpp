@@ -169,6 +169,16 @@ void describeCapture(Io& io, Capture& capture)
     describeAttributes(io, 13U, capture.attributes);
 }
 
+template <typename Io, typename Aliases>
+void describeSampleAliases(Io& io, const FieldId id, Aliases& aliases)
+{
+    io.list(id, aliases, 16U, [&io](auto& alias) {
+        io.value(1U, alias.sample);
+        io.text(2U, alias.sourceComponentId);
+        io.value(3U, alias.partIndex);
+    });
+}
+
 /** The fields 1 to 15 of every resource; the payload follows from 16. */
 template <typename Io, typename Resource>
 void describeResource(Io& io, Resource& resource)
@@ -187,11 +197,7 @@ void describeResource(Io& io, Resource& resource)
         io.value(3U, view.distanceScale);
         io.value(4U, view.parallelProjection);
     });
-    io.list(9U, descriptor.sampleAliases, 16U, [&io](auto& alias) {
-        io.value(1U, alias.sample);
-        io.text(2U, alias.sourceComponentId);
-        io.value(3U, alias.partIndex);
-    });
+    describeSampleAliases(io, 9U, descriptor.sampleAliases);
 }
 
 template <typename Io, typename Image>
@@ -486,4 +492,24 @@ GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
         return {errorOf(problem), textOf(problem)};
     if (!valid) return {GraphicsFrameError::InvalidInput, "The source layout record is not supported."};
     return layout;
+}
+
+GraphicsResult<std::size_t> writeGraphicsSampleAliasRecord(
+    const std::vector<GraphicsSampleAlias>& aliases, std::vector<std::uint8_t>& output)
+{
+    TaggedRecord::RecordWriter writer(output);
+    describeSampleAliases(writer, 1U, aliases);
+    if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
+    return writer.size();
+}
+
+GraphicsResult<std::vector<GraphicsSampleAlias>> readGraphicsSampleAliasRecord(
+    const void* const data, const std::size_t size)
+{
+    TaggedRecord::RecordReader reader(data, size);
+    std::vector<GraphicsSampleAlias> aliases;
+    describeSampleAliases(reader, 1U, aliases);
+    if (const Problem problem = reader.finish(); problem != Problem::None)
+        return {errorOf(problem), textOf(problem)};
+    return aliases;
 }

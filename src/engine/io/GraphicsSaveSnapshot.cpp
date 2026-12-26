@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <utility>
+#include <type_traits>
 
 namespace
 {
@@ -47,6 +48,20 @@ bool needsOverride(const GraphicsResourceView<GraphicsResource<T>> resources,
         && (payload.get() != &base->payload || base->initialView != view);
 }
 
+/** A replaced measurement plane is derived data, not an alias of an unchanged original sample array. */
+template <typename T>
+void setSelectedPayload(GraphicsResource<T>& resource, const T& payload)
+{
+    if constexpr (std::is_same_v<T, RangeFrame>)
+    {
+        const auto& old = resource.payload;
+        if (old.width != payload.width || old.height != payload.height || old.zValues.data() != payload.zValues.data()
+            || old.zValues.size() != payload.zValues.size())
+            resource.descriptor.sampleAliases.clear();
+    }
+    resource.payload = payload;
+}
+
 template <typename T>
 void applyOverride(GraphicsResourceList<T>& resources,
                    const std::string& id,
@@ -65,7 +80,7 @@ void applyOverride(GraphicsResourceList<T>& resources,
     {
         return;
     }
-    it->payload = *payload;
+    setSelectedPayload(*it, *payload);
     it->initialView = view;
 }
 
@@ -88,7 +103,7 @@ void appendSelection(const GraphicsResourceView<GraphicsResource<T>> source,
     GraphicsResource<T> resource = *base;
     if (payload && payload->isValid())
     {
-        resource.payload = *payload;
+        setSelectedPayload(resource, *payload);
         resource.initialView = view;
     }
     destination.push_back(std::move(resource));
@@ -272,6 +287,17 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
                 [&id](const auto& range) { return range.descriptor.id == id; })) id.clear();
         }
     };
+    // A selected Range may view an original source part. Keep that source in
+    // the selection rather than duplicating its samples or dropping identity.
+    for (const auto& range : content.ranges)
+        for (const auto& alias : range.descriptor.sampleAliases)
+            if (std::none_of(content.sourceComponents.begin(), content.sourceComponents.end(),
+                [&](const auto& source) { return source.descriptor.id == alias.sourceComponentId; }))
+            {
+                const auto* source = findResource(frame->sourceComponents(), alias.sourceComponentId);
+                if (!source) return {};
+                content.sourceComponents.push_back(*source);
+            }
     closeReferences(content.pointClouds);
     closeReferences(content.surfaces);
     auto published = std::move(builder).publish();

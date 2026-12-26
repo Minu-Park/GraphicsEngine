@@ -20,7 +20,7 @@ class QIODevice;
 namespace GraphicsSceneFileIO
 {
 /**
- * Byte alignment of every encoded image payload, measured from the encoded
+ * Byte alignment of every encoded image or original source part payload, measured from the encoded
  * stream start. It is part of the file format and identical on every platform;
  * a reader rejects an image blob whose padding is not smaller than this value.
  * Sample arrays use `alignof(T)`, which must not exceed it.
@@ -40,7 +40,7 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
  * Writes one native GraphicsFrame at the current position of an open binary device.
  * The caller owns storage, transfer limits, flushing and publication; this function
  * neither closes nor commits the device. Uses the same encoding as .gfd files.
- * Every image payload starts at a multiple of `kPayloadAlignment` from
+ * Every image and original source part payload starts at a multiple of `kPayloadAlignment` from
  * the stream start (device position zero), and sample arrays are padded to
  * `alignof(T)` from that same base. A stream therefore exposes aligned typed
  * spans whenever its start sits at an aligned address, as a zero-copy frame
@@ -60,7 +60,8 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
  * readable when its stored GraphicsEngine version is not newer than the running
  * version; a newer one is refused before allocation. The first version is 1.0.0,
  * so there is no older one. The caller must not recycle or modify published bytes
- * while views are retained.
+ * while views are retained. Original sample aliases are reconstructed from the
+ * corresponding source part, not a second encoded array.
  * storageResolver may replace an encoded image span or sample-array span with
  * independently owned storage covering the declared byte count; it also
  * requires QBuffer. A resolved sample array must be aligned to alignof(T) or

@@ -138,6 +138,25 @@ if (image)
     camera.read(image.data(), image->pixels.size());
 ```
 
+A source component preserves the original standard encoding and every declared
+readable part (including reported row padding). For an exact supported image or
+coordinate layout, an interpreted resource can reference that source without
+allocating its samples again:
+
+```cpp
+builder.addSourceComponent("original", layout, {{data, readableBytes}});
+auto image = builder.addSourceImageView("image", "original", 0U);
+// Alternatively: addSourceRangeView() for a dense native-endian Coord3D_C32f
+// source, with writable mask and other requested Range channels as needed.
+auto frame = builder.publish(); // use the typed sample alias after publication
+```
+
+The original layout and bytes stay available through `frame.sourceComponents()`.
+A source alias has no writable image data or Range Z accessor. Its typed span
+is resolved by publication after the final physical source placement, not
+while declaring resources. Unsupported source interpretations retain raw data
+without claiming a typed view.
+
 For a directly supplied point cloud, declare any additional measured fields before obtaining its samples:
 
 ```cpp

@@ -95,5 +95,6 @@ strings. The established typed-resource steady-stream regression still allocates
 ordered part descriptors and optional identities of its own; no equivalent allocation-count claim is made for those
 descriptors. A refused record publishes nothing and returns its content.
 
-GFD files do not use this record. A file has a fixed order of fields per file version; see
-[file I/O](../features/file-io.md).
+GFD files use their own aligned, streamed container for frame resources (without transport-wide typed-resource limits).
+Source component layout records and sample alias records use the same descriptor codec as FrameRecord, so their meaning
+does not depend on the container. See [file I/O](../features/file-io.md).
