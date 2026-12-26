@@ -4765,6 +4765,7 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
     if (evidence) *evidence = {GraphicsResourceComponent::Broker};
     if (peerId == 0U || epoch == 0U || spec.bytes == 0U || !isPowerOfTwo(spec.alignment)
         || spec.bufferCount == 0U
+        || spec.bufferCount > (std::numeric_limits<std::uint32_t>::max)()
         || !GraphicsSharedAllocation::canAllocateSize(spec.bytes, spec.alignment))
     {
         return GraphicsLeaseError::InvalidInput;

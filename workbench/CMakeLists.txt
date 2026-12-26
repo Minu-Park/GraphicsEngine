@@ -34,14 +34,20 @@ endif()
 add_test(NAME GeWorkbenchImagePixels COMMAND GeWorkbench --verify-pixels image --quit-after-ms 15000)
 set_tests_properties(GeWorkbenchImagePixels PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 25)
 set_tests_properties(${_workbench_native_tests} PROPERTIES RUN_SERIAL TRUE TIMEOUT 55)
+# Match the main CMake test runtime: on Windows the Viewer also needs the VTK
+# file-codec runtime beside Qt, or its tests fail to load with 0xc0000135.
 if(WIN32)
+    set(_workbench_runtime_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    if(_ge_vtk_components)
+        list(APPEND _workbench_runtime_paths "PATH=path_list_prepend:$<TARGET_FILE_DIR:VTK::CommonCore>")
+    endif()
     set_tests_properties(${_workbench_native_tests} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=windows"
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        ENVIRONMENT_MODIFICATION "${_workbench_runtime_paths}")
 endif()
 if(WIN32)
     set_tests_properties(GeWorkbenchImagePixels PROPERTIES
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        ENVIRONMENT_MODIFICATION "${_workbench_runtime_paths}")
 endif()
 
 # Native RHI checks merged from the former standalone RHI workbench. These
@@ -63,5 +69,5 @@ endif()
 if(WIN32)
     set_tests_properties(${_workbench_rhi_tests} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=windows"
-        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        ENVIRONMENT_MODIFICATION "${_workbench_runtime_paths}")
 endif()

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -3064,6 +3065,18 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetLifecycleBudgetAndClassIsola
     QCOMPARE(tooBig.error(), GraphicsLeaseError::Capacity);
     QCOMPARE(heldElasticView->base()[0], std::byte{0x5A});
     QCOMPARE(broker.classBackingCount(kWriterPeer, epoch, kSlotBytes, 64U), std::size_t{1U});
+
+    // A count the 32-bit wire field and slot indexes cannot represent is invalid input,
+    // refused before the broker allocates its backing list; the held elastic frame stays.
+    if constexpr (sizeof(std::size_t) > sizeof(std::uint32_t))
+    {
+        const auto unrepresentable = broker.createBufferSet(kWriterPeer, epoch,
+            {kSlotBytes, 4096U, static_cast<std::size_t>((std::numeric_limits<std::uint32_t>::max)()) + 1U});
+        QVERIFY(!unrepresentable.hasValue());
+        QCOMPARE(unrepresentable.error(), GraphicsLeaseError::InvalidInput);
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(heldElasticView->base()[0], std::byte{0x5A});
+    }
 
     // Creating a 3-slot fixed set fits (1 elastic + 3 fixed = 4 x 4096 <= 5 x 4096).
     const auto createdRes = broker.createBufferSet(kWriterPeer, epoch, {kSlotBytes, 4096U, 3U});
