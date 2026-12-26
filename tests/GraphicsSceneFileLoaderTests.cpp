@@ -13,6 +13,7 @@
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/backends/NativeTileScheduler.h"
 #include "engine/analysis/AnalysisCalculator.h"
+#include "data/GraphicsCpuProcessing.h"
 #include <QtEndian>
 #include <cmath>
 #include <cstring>
@@ -3302,7 +3303,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
     struct Fixture
     {
         std::uint32_t code; F format; P packing; int bits; int channels;
-        bool checkColor = false; bool bgr = false;
+        bool checkColor = false; bool bgr = false; bool checkBiColor = false;
     };
     // Exact official PFNC identifiers + independently stated typed semantics.
     constexpr Fixture fixtures[] = {
@@ -3358,6 +3359,18 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         {0x02300019U, F::BGR10, P::LowBits, 10, 3, true, true},
         {0x0230001AU, F::RGB12, P::LowBits, 12, 3, true},
         {0x0230001BU, F::BGR12, P::LowBits, 12, 3, true, true},
+        // PFNC 2.5 §3.1.8: two components at each pixel, with a
+        // repeated horizontal RGBG or BGRG phase, not a Bayer-like row phase.
+        {0x021000A5U, F::BiColorRGBG8, P::Packed, 8, 2, false, false, true},
+        {0x022000A7U, F::BiColorRGBG10, P::LowBits, 10, 2, false, false, true},
+        {0x021400A8U, F::BiColorRGBG10, P::Packed, 10, 2, false, false, true},
+        {0x022000ABU, F::BiColorRGBG12, P::LowBits, 12, 2, false, false, true},
+        {0x021800ACU, F::BiColorRGBG12, P::Packed, 12, 2, false, false, true},
+        {0x021000A6U, F::BiColorBGRG8, P::Packed, 8, 2, false, true, true},
+        {0x022000A9U, F::BiColorBGRG10, P::LowBits, 10, 2, false, true, true},
+        {0x021400AAU, F::BiColorBGRG10, P::Packed, 10, 2, false, true, true},
+        {0x022000ADU, F::BiColorBGRG12, P::LowBits, 12, 2, false, true, true},
+        {0x021800AEU, F::BiColorBGRG12, P::Packed, 12, 2, false, true, true},
     };
     constexpr int width = 5, height = 4;
     for (const auto& fixture : fixtures)
@@ -3459,6 +3472,29 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
                     QCOMPARE(color.green(), displayByte(1));
                     QCOMPARE(color.blue(), displayByte(fixture.bgr ? 0 : 2));
                     QCOMPARE(color.alpha(), fixture.channels == 4 ? displayByte(3) : 255);
+                }
+                if (fixture.checkBiColor)
+                {
+                    // The two actual measured channels must remain exact;
+                    // the third color is interpolated only by the raster.
+                    using C = GraphicsCpu::AnalysisPixelChannel;
+                    const auto greenCode = sampleCode(y, 2 * x + 1);
+                    const auto chromaticCode = sampleCode(y, 2 * x);
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Green) == greenCode);
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::RedOrBlue) == chromaticCode);
+                    QVERIFY(!GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Red));
+                    const auto own = static_cast<int>(chromaticCode >> (fixture.bits - 8));
+                    const auto green = static_cast<int>(greenCode >> (fixture.bits - 8));
+                    const auto neighbor = [&](const int px) {
+                        return static_cast<int>(sampleCode(y, 2 * px) >> (fixture.bits - 8));
+                    };
+                    const int left = x > 0 ? x - 1 : x + 1;
+                    const int right = x + 1 < width ? x + 1 : x - 1;
+                    const int other = (neighbor(left) + neighbor(right)) / 2;
+                    const bool red = ((x & 1) == 0) != fixture.bgr;
+                    QCOMPARE(color.red(), red ? own : other);
+                    QCOMPARE(color.green(), green);
+                    QCOMPARE(color.blue(), red ? other : own);
                 }
             }
 

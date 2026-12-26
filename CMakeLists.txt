@@ -1176,6 +1176,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GraphicsEngineSceneFileLoaderTests
             PRIVATE
                 GraphicsEngine::Viewer
+                GraphicsEngine::Cpu
                 Qt6::Test
                 TIFF::TIFF
                 VTK::CommonCore

@@ -141,7 +141,9 @@ identities.
   projections are byte-strided single-part standard PFNC Mono8/10/12/14/16,
   Mono10/12/14p, all four Bayer CFA patterns in the equivalent depths and
   packings, RGB8/BGR8/RGB16/BGR16, RGBa8/BGRa8 and RGB10/BGR10/RGB12/BGR12
-  (unpacked low-bit words), plus dense native-endian Coord3D_C32f.
+  (unpacked low-bit words), BiColorRGBG/BGRG8/10/12 in the stated packed/word
+  layouts, plus dense native-endian Coord3D_C32f. BiColor retains two measured
+  components per logical pixel in the original horizontal phase.
   The table is keyed by canonical PFNC identities (or the GenTL PFNC32
   namespace), not source-reported labels; word images require known
   little-endian layout, and an incompatible reported packed bit order is not

@@ -97,6 +97,16 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"BGR10", GraphicsImagePixelFormat::BGR10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"RGB12", GraphicsImagePixelFormat::RGB12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"BGR12", GraphicsImagePixelFormat::BGR12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorRGBG8", GraphicsImagePixelFormat::BiColorRGBG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BiColorRGBG10", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorRGBG10p", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BiColorRGBG12", GraphicsImagePixelFormat::BiColorRGBG12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorRGBG12p", GraphicsImagePixelFormat::BiColorRGBG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BiColorBGRG8", GraphicsImagePixelFormat::BiColorBGRG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BiColorBGRG10", GraphicsImagePixelFormat::BiColorBGRG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorBGRG10p", GraphicsImagePixelFormat::BiColorBGRG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BiColorBGRG12", GraphicsImagePixelFormat::BiColorBGRG12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorBGRG12p", GraphicsImagePixelFormat::BiColorBGRG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
 };
 
 /** Resolves only the canonical PFNC identity and the equivalent GenTL PFNC32 namespace. */
