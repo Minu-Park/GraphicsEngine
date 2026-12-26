@@ -3358,6 +3358,58 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
         QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
     }
+
+    // Simultaneous payload-total overflow and management excess: the management
+    // refusal wins. kHugeBytes is the 4096-aligned floor of SIZE_MAX / 4096, so
+    // 4102 buffers overflow the payload total, and their management estimate
+    // exceeds the 256 KiB budget without any large allocation being attempted.
+    {
+        constexpr std::size_t kHugeBytes =
+            ((std::numeric_limits<std::size_t>::max)() / 4096U / 4096U) * 4096U;
+        constexpr std::size_t kBudget = 256U * 1024U;
+        GraphicsEngine engine({kBudget});
+        auto producer = engine.registerProducer({"broker-preflight-overflow", 0U, kBudget}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9916U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+        const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
+
+        GraphicsResourceEvidence evidence;
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {kHugeBytes, 4096U, 4102U}, &evidence);
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(evidence.cause, GraphicsResourceCause::MetadataExhaustion);
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
+
+        const auto legal = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 2U});
+        QVERIFY(legal.hasValue());
+        releaseSet(broker, epoch, legal.value());
+    }
+
+    // The same overflowing total with management storage inside the budget
+    // keeps the ordinary Capacity refusal and its ordinary evidence.
+    {
+        constexpr std::size_t kHugeBytes =
+            ((std::numeric_limits<std::size_t>::max)() / 4096U / 4096U) * 4096U;
+        constexpr std::size_t kBudget = 64U << 20;
+        GraphicsEngine engine({kBudget});
+        auto producer = engine.registerProducer({"broker-preflight-overflow-fit"}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9917U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+
+        GraphicsResourceEvidence evidence;
+        const auto refused = broker.createBufferSet(kWriterPeer, epoch, {kHugeBytes, 4096U, 4102U}, &evidence);
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsLeaseError::Capacity);
+        QCOMPARE(evidence.cause, GraphicsResourceCause::Unknown);
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+
+        const auto legal = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 2U});
+        QVERIFY(legal.hasValue());
+        releaseSet(broker, epoch, legal.value());
+    }
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

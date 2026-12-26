@@ -2856,9 +2856,28 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
     }
 
     const auto footprint = backingFootprint(ManagedBackingKind::Shared, bytes, alignment);
+    const auto managementExceedsLocked = [&](const ProducerRecord& producer) noexcept {
+        return managementBytes > reclaimTargetLocked()
+            || (producer.maxBytes && managementBytes > *producer.maxBytes);
+    };
     if (count > (std::numeric_limits<std::size_t>::max)() / bytes
         || (footprint != 0U && count > (std::numeric_limits<std::size_t>::max)() / footprint))
     {
+        // An overflowing total must not hide a simultaneous management refusal:
+        // evaluate the same gate under the lock so only a list that itself
+        // exceeds the budget reports MetadataExhaustion. An overflowing total
+        // whose management storage fits keeps the ordinary Capacity outcome
+        // and evidence, as does a missing producer.
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_shuttingDown)
+        {
+            const auto producerIt = m_producers.find(producerId);
+            if (producerIt != m_producers.end() && producerIt->second.active
+                && managementExceedsLocked(producerIt->second))
+            {
+                if (evidence) *evidence = resourceEvidenceLocked(GraphicsResourceCause::MetadataExhaustion);
+            }
+        }
         return GraphicsFrameError::Capacity;
     }
     const std::size_t totalBytes = bytes * count;
@@ -2888,8 +2907,7 @@ GraphicsResult<BrokerAllocateBatchResult> ManagedArena::brokerAllocateFixedBatch
         // The estimate never consumes payload budget, so an exactly fitting
         // payload keeps fitting; a count whose lists and records alone exceed
         // the target is refused here, before any block is created or evicted.
-        if (managementBytes > reclaimTargetLocked()
-            || (producer.maxBytes && managementBytes > *producer.maxBytes))
+        if (managementExceedsLocked(producer))
         {
             // Only this gate reports MetadataExhaustion; the caller keeps the
             // ordinary Capacity outcome and can tell the two refusals apart.
