@@ -3303,7 +3303,7 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
     struct Fixture
     {
         std::uint32_t code; F format; P packing; int bits; int channels;
-        bool checkColor = false; bool bgr = false; bool checkBiColor = false;
+        bool checkColor = false; bool bgr = false; bool checkBiColor = false; bool gev = false;
     };
     // Exact official PFNC identifiers + independently stated typed semantics.
     constexpr Fixture fixtures[] = {
@@ -3371,13 +3371,25 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         {0x021400AAU, F::BiColorBGRG10, P::Packed, 10, 2, false, true, true},
         {0x022000ADU, F::BiColorBGRG12, P::LowBits, 12, 2, false, true, true},
         {0x021800AEU, F::BiColorBGRG12, P::Packed, 12, 2, false, true, true},
+        // GigE Vision paired samples; deliberately distinct from PFNC p.
+        {0x010C0004U, F::Mono10, P::PackedPairs, 10, 1, false, false, false, true},
+        {0x010C0006U, F::Mono12, P::PackedPairs, 12, 1, false, false, false, true},
+        {0x010C0026U, F::BayerGR10, P::PackedPairs, 10, 1, false, false, false, true},
+        {0x010C0027U, F::BayerRG10, P::PackedPairs, 10, 1, false, false, false, true},
+        {0x010C0028U, F::BayerGB10, P::PackedPairs, 10, 1, false, false, false, true},
+        {0x010C0029U, F::BayerBG10, P::PackedPairs, 10, 1, false, false, false, true},
+        {0x010C002AU, F::BayerGR12, P::PackedPairs, 12, 1, false, false, false, true},
+        {0x010C002BU, F::BayerRG12, P::PackedPairs, 12, 1, false, false, false, true},
+        {0x010C002CU, F::BayerGB12, P::PackedPairs, 12, 1, false, false, false, true},
+        {0x010C002DU, F::BayerBG12, P::PackedPairs, 12, 1, false, false, false, true},
     };
-    constexpr int width = 5, height = 4;
+    constexpr int height = 4;
     for (const auto& fixture : fixtures)
     {
-        const auto comment = QByteArray("PFNC 0x") + QByteArray::number(fixture.code, 16);
+        const int width = fixture.gev ? 6 : 5;
+        const auto comment = QByteArray(fixture.gev ? "GigEVision 0x" : "PFNC 0x") + QByteArray::number(fixture.code, 16);
         const bool words = fixture.packing == P::LowBits || fixture.bits == 16;
-        const int storedBits = words ? 16 : fixture.bits;
+        const int storedBits = words ? 16 : fixture.gev ? 12 : fixture.bits;
         const int active = (width * fixture.channels * storedBits + 7) / 8;
         // A padded RGBA row remains eligible for the existing direct QImage
         // view; the other byte layouts also exercise odd row padding.
@@ -3387,20 +3399,39 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
             return (mask / 4U + 53U * static_cast<unsigned>(component) + 137U * static_cast<unsigned>(y)) & mask;
         };
         // Encode normal PFNC samples independently of the existing reader,
-        // with asymmetric row padding, distinct values and odd image width.
+        // with asymmetric padding and distinct values. PFNC exercises odd
+        // widths; the qualified GEV layout uses complete sample pairs.
         std::vector<std::uint8_t> raw(stride * height, 0xA5U);
         for (int y = 0; y < height; ++y)
         {
             auto* row = raw.data() + y * stride;
             std::fill(row, row + active, std::uint8_t{0});
-            for (int i = 0; i < width * fixture.channels; ++i)
-                for (int bit = 0; bit < fixture.bits; ++bit)
-                    if ((sampleCode(y, i) & (1U << bit)) != 0U)
-                        row[(i * storedBits + bit) / 8] |= static_cast<std::uint8_t>(1U << ((i * storedBits + bit) % 8));
+            if (fixture.gev)
+            {
+                // Basler CameraGrayArea's published GigE Vision MONO10/12
+                // PACKED layout: high bytes bracket the low grouped nibbles.
+                // Each 10-bit group's unused nibble bits stay zero.
+                const unsigned lowBits = fixture.bits - 8;
+                const unsigned lowMask = (1U << lowBits) - 1U;
+                for (int x = 0; x < width; x += 2)
+                {
+                    const unsigned first = sampleCode(y, x), second = sampleCode(y, x + 1);
+                    auto* pair = row + (x / 2) * 3;
+                    pair[0] = static_cast<std::uint8_t>(first >> lowBits);
+                    pair[1] = static_cast<std::uint8_t>((first & lowMask) | ((second & lowMask) << 4U));
+                    pair[2] = static_cast<std::uint8_t>(second >> lowBits);
+                }
+            }
+            else
+                for (int i = 0; i < width * fixture.channels; ++i)
+                    for (int bit = 0; bit < fixture.bits; ++bit)
+                        if ((sampleCode(y, i) & (1U << bit)) != 0U)
+                            row[(i * storedBits + bit) / 8] |= static_cast<std::uint8_t>(1U << ((i * storedBits + bit) % 8));
         }
         GraphicsSampleComponentLayout layout;
-        layout.format = {GraphicsFormatAuthority::Pfnc, fixture.code, std::nullopt, {}};
-        layout.extent = GraphicsSampleExtent{width, height};
+        layout.format = {fixture.gev ? GraphicsFormatAuthority::GigEVision : GraphicsFormatAuthority::Pfnc,
+                         fixture.code, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(width), height};
         layout.parts.resize(1U);
         auto& part = layout.parts[0];
         part.kind = GraphicsSampleStorageKind::Raster;
@@ -3410,10 +3441,17 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
         part.bitOrder = fixture.packing == P::Packed && fixture.bits > 8 && !words
             ? GraphicsSampleBitOrder::LeastSignificantFirst : GraphicsSampleBitOrder::NotApplicable;
         QVERIFY2(graphicsSourceCanAliasImage(layout, 0U, raw.size()), comment.constData());
-        // The exact GenTL PFNC32 equivalent must resolve to the same standard.
+        // Only the corresponding GenTL namespace resolves the standard.
         auto transport = layout;
-        transport.format = {GraphicsFormatAuthority::GenTL, fixture.code, 4U, {}};
+        transport.format = {GraphicsFormatAuthority::GenTL, fixture.code, fixture.gev ? 1U : 4U, {}};
         QVERIFY2(graphicsSourceCanAliasImage(transport, 0U, raw.size()), comment.constData());
+        if (fixture.gev)
+        {
+            auto otherNamespace = transport;
+            otherNamespace.format.namespaceCode = 4U;
+            // This declared namespace is not a qualified GEV interpretation.
+            QVERIFY(!graphicsSourceCanAliasImage(otherNamespace, 0U, raw.size()));
+        }
 
         GraphicsFrameBuilder builder;
         auto* reserved = builder.reserve(raw.size());

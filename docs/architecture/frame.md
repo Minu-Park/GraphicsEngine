@@ -144,8 +144,11 @@ identities.
   (unpacked low-bit words), BiColorRGBG/BGRG8/10/12 in the stated packed/word
   layouts, plus dense native-endian Coord3D_C32f. BiColor retains two measured
   components per logical pixel in the original horizontal phase.
-  The table is keyed by canonical PFNC identities (or the GenTL PFNC32
-  namespace), not source-reported labels; word images require known
+  Ten additional GigE Vision Mono/Bayer 10/12-bit packed-pair IDs use their
+  own standard namespace and the existing grouped-pair reader, restricted
+  to complete two-pixel groups in byte-strided rows. The table is keyed by
+  exact PFNC or GigE Vision identities (or the corresponding GenTL
+  PFNC32/GEV namespace), not source-reported labels; word images require known
   little-endian layout, and an incompatible reported packed bit order is not
   silently changed. A single encoded JPEG source part can also reference the
   existing JPEG image decoder without copying the stream: the actual encoding
@@ -189,6 +192,9 @@ the descriptive publication text:
   Its notice permits free use and modification. The header's 276 published named
   format macros (excluding non-format masks) agree with the values document;
   the document supplies 12 further GigE Vision 2.0 identifiers.
+- [Basler CameraGrayArea pixel layout](https://docs.baslerweb.com/visualapplets/files/manuals/content/Hardware%20Platform.CameraGrayArea.html)
+  documents the GigE Vision paired Mono10/12 byte arrangement and its Bayer
+  equivalence; these IDs are distinct from PFNC continuous packing.
 - [GenTL 1.6](https://www.emva.org/wp-content/uploads/GenICam_GenTL_1_6.pdf)
   pp. 149, 163, defines the separate buffer payload type and multipart data
   type identities used for the supported JPEG encoded view.

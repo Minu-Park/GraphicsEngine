@@ -35,7 +35,7 @@ struct SourceViewShape
     }
 };
 
-enum class SourceImageOrder { Bytes, LittleEndianWords, LsbPacked };
+enum class SourceImageOrder { Bytes, LittleEndianWords, LsbPacked, GevPackedPairs };
 struct SourceImageInterpretation
 {
     std::string_view standardName;
@@ -107,17 +107,35 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"BiColorBGRG10p", GraphicsImagePixelFormat::BiColorBGRG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"BiColorBGRG12", GraphicsImagePixelFormat::BiColorBGRG12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"BiColorBGRG12p", GraphicsImagePixelFormat::BiColorBGRG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    // GigE Vision grouped pairs use a different standard identity and byte
+    // arrangement than PFNC's contiguous packed code sequence.
+    {"Mono10Packed", GraphicsImagePixelFormat::Mono10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"Mono12Packed", GraphicsImagePixelFormat::Mono12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGR10Packed", GraphicsImagePixelFormat::BayerGR10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerRG10Packed", GraphicsImagePixelFormat::BayerRG10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGB10Packed", GraphicsImagePixelFormat::BayerGB10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerBG10Packed", GraphicsImagePixelFormat::BayerBG10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGR12Packed", GraphicsImagePixelFormat::BayerGR12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerRG12Packed", GraphicsImagePixelFormat::BayerRG12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGB12Packed", GraphicsImagePixelFormat::BayerGB12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerBG12Packed", GraphicsImagePixelFormat::BayerBG12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
 };
 
-/** Resolves only the canonical PFNC identity and the equivalent GenTL PFNC32 namespace. */
-[[nodiscard]] inline const GraphicsRegisteredFormat* sourcePfncFormat(const GraphicsFormatIdentity& identity) noexcept
+/** Resolves exact standard pixel identities and their corresponding GenTL namespaces. */
+[[nodiscard]] inline const GraphicsRegisteredFormat* sourceRegisteredPixelFormat(const GraphicsFormatIdentity& identity) noexcept
 {
     if (!identity.vendorAuthority.empty()) return nullptr;
-    if (identity.authority == GraphicsFormatAuthority::Pfnc && !identity.namespaceCode)
-        return GraphicsFormatRegistry::find(identity);
-    // GenTL PIXELFORMAT_NAMESPACE_PFNC_32BIT contains the standard PFNC value.
-    if (identity.authority == GraphicsFormatAuthority::GenTL && identity.namespaceCode == 4U)
-        return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, identity.code);
+    if ((identity.authority == GraphicsFormatAuthority::Pfnc || identity.authority == GraphicsFormatAuthority::GigEVision)
+        && !identity.namespaceCode) return GraphicsFormatRegistry::find(identity);
+    if (identity.authority == GraphicsFormatAuthority::GenTL)
+    {
+        // Keep the standard namespaces distinct; do not search the other
+        // registry domain by numeric coincidence.
+        if (identity.namespaceCode == 4U)
+            return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, identity.code);
+        if (identity.namespaceCode == 1U)
+            return GraphicsFormatRegistry::find(GraphicsFormatAuthority::GigEVision, identity.code);
+    }
     return nullptr;
 }
 
@@ -166,8 +184,8 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     if (layout.parts.size() != 1U || partIndex != 0U) return std::nullopt;
     const auto& part = layout.parts[partIndex];
     if (part.kind == GraphicsSampleStorageKind::Encoded) return encodedJpegView(layout, part);
-    const auto* format = sourcePfncFormat(layout.format);
-    if (!format || (part.format && sourcePfncFormat(*part.format) != format)
+    const auto* format = sourceRegisteredPixelFormat(layout.format);
+    if (!format || (part.format && sourceRegisteredPixelFormat(*part.format) != format)
         || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
         || !part.extent || !part.extent->height || !part.raster
         || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded || !part.raster->rowStrideBits
@@ -198,6 +216,15 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
                         && part.byteOrder != GraphicsSampleByteOrder::NotApplicable)
                     || (part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
                         && part.bitOrder != GraphicsSampleBitOrder::Unspecified))) return std::nullopt;
+            // The fixed GigE Vision grouping is not a scalar word or a
+            // contiguous bitstream. Only complete two-pixel groups in known
+            // byte-strided rows are qualified here.
+            if (interpretation.order == SourceImageOrder::GevPackedPairs
+                && ((w & 1) != 0
+                    || (part.byteOrder != GraphicsSampleByteOrder::Unspecified
+                        && part.byteOrder != GraphicsSampleByteOrder::NotApplicable)
+                    || (part.bitOrder != GraphicsSampleBitOrder::Unspecified
+                        && part.bitOrder != GraphicsSampleBitOrder::NotApplicable))) return std::nullopt;
             if (GraphicsImageValidation::layoutFailure(interpretation.pixelFormat, interpretation.packing,
                 w, h, row, bytes) != GraphicsImageFailure::None) return std::nullopt;
             return SourceViewShape{SourceViewKind::Image, w, h, row, bytes,
