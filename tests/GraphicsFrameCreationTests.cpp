@@ -10,6 +10,7 @@
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -1646,12 +1647,95 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         assert(words.returns() == 1U);
     }
 }
+/** Warm stable original identity must not allocate metadata each frame.
+ * Local backing uses its own aligned allocator; the existing default
+ * operator-new counter covers strings and metadata containers.
+ */
+void canonicalSourceMetadataRecyclesWithoutAllocations()
+{
+    GraphicsLocalFrameContextSource source(4U);
+    const std::uint8_t oldBytes[]{1U, 2U, 3U, 4U};
+    const std::uint8_t nextBytes[]{8U, 7U, 6U, 5U};
+    GraphicsSampleComponentLayout first;
+    first.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor, 17U, 9U,
+        "Vendor.camera.ReportedPixelFormat.LongScopedAuthority"};
+    first.standardLayoutFormat = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    first.extent = GraphicsSampleExtent{2U, 2U};
+    first.source.componentType = 4U;
+    first.parts.resize(1U);
+    first.parts[0].kind = GraphicsSampleStorageKind::Raster;
+    first.parts[0].extent = first.extent;
+    first.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 16U};
+    first.parts[0].source.partId = 7U;
+    auto next = first;
+    next.format->code = 0U;
+    next.format->namespaceCode.reset();
+    next.source.componentType.reset();
+    next.parts[0].source.partId.reset();
+    auto absent = next;
+    absent.format.reset();
+
+    const auto make = [&](const GraphicsSampleComponentLayout& layout, const std::uint8_t* bytes) {
+        GraphicsFrameBuilder builder(source);
+        builder.addSourceComponent("original", layout, {{bytes, 4U}});
+        builder.addSourceImageView("view", "original", 0U);
+        return published(builder);
+    };
+    const auto check = [](const GraphicsFrame& frame, const GraphicsSampleComponentLayout& layout,
+                          const std::uint8_t* bytes) {
+        assert(frame.hasSourceComponents() && frame.hasImage());
+        const auto& raw = frame.firstSourceComponent()->payload;
+        assert(raw.layout.format == layout.format && raw.layout.standardLayoutFormat == layout.standardLayoutFormat);
+        assert(raw.layout.source.componentType == layout.source.componentType);
+        assert(raw.layout.parts[0].source.partId == layout.parts[0].source.partId);
+        assert(raw.partBytes[0].size() == 4U && std::memcmp(raw.partBytes[0].data(), bytes, 4U) == 0);
+        assert(frame.firstImage()->payload.data() == raw.partBytes[0].data());
+        assert(frame.firstImage()->descriptor.sampleAliases.size() == 1U);
+    };
+    const auto held = make(first, oldBytes);
+    check(held, first, oldBytes);
+    // Repeat normal warm stable metadata epochs while a previous frame is
+    // independently retained. An absent report is genuinely absent, not a
+    // code zero nor an accidentally resurrected inactive vendor identity.
+    for (const auto* layout : {&next, &absent, &first})
+    {
+        for (int warm = 0; warm < 4; ++warm) check(make(*layout, nextBytes), *layout, nextBytes);
+        allocations = 0U;
+        countAllocations = true;
+        for (int index = 0; index < 8; ++index)
+        {
+            const auto frame = make(*layout, nextBytes);
+            check(frame, *layout, nextBytes);
+        }
+        countAllocations = false;
+        if (allocations != 0U)
+            std::fprintf(stderr, "Canonical source warm bookkeeping allocations: %zu/8 frames\n", allocations);
+        assert(allocations == 0U);
+        check(held, first, oldBytes);
+    }
+
+    // Generic in-place default insertion cannot expose the internal
+    // inactive capacity as a reported identity.
+    GraphicsResourceList<GraphicsSampleComponent> list;
+    list.push_back(*held.firstSourceComponent());
+    list.clear();
+    assert(list.empty());
+    auto& defaultResource = list.appendRecycled();
+    assert(!defaultResource.payload.layout.format && defaultResource.payload.partBytes.empty());
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--source-metadata-reuse")
+    {
+        canonicalSourceMetadataRecyclesWithoutAllocations();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--source-aliases")
     {
+        canonicalSourceMetadataRecyclesWithoutAllocations();
         canonicalSourceAliasesKeepOnePhysicalSampleArray();
         canonicalSourceComponentKeepsPhysicalParts();
         opaqueSourceComponentRetainsIdentity();
@@ -1659,6 +1743,7 @@ int main(int argc, char** argv)
         rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork();
         return 0;
     }
+    canonicalSourceMetadataRecyclesWithoutAllocations();
     canonicalSourceAliasesKeepOnePhysicalSampleArray();
     oneCallCreatesAFrame();
     everyResourceSharesOneBlock();
