@@ -143,6 +143,12 @@ identities.
   the published frame. Range calibration and other writable channels remain
   independent. A normal fixed slot that cannot hold every extra channel still
   takes the existing whole-frame fallback.
+- When a typed representation genuinely requires conversion, its descriptor
+  may declare `derivedFromSources` referring to the original component ID and
+  optionally its ordered part index (zero is distinct from the whole component).
+  Such a relationship is provenance, not a sample alias: converted samples
+  retain their own actual layout. A byte-compatible alias already identifies
+  its source and need not repeat that reference.
 - Other interpretation and decoder coverage are separate integration work.
   Preserve an unrecognized identity and its bytes; do not present it as known
   Mono, RGB or coordinate format. Layout metadata and ordered sample aliases

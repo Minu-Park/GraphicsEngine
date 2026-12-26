@@ -1085,58 +1085,72 @@ GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembl
     return source.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
 }
 
-bool writeAliasTable(QDataStream& stream, const GraphicsFrame& frame)
+bool writeSourceRelations(QDataStream& stream, const GraphicsFrame& frame)
 {
+    const auto hasRelations = [](const auto& descriptor) {
+        return !descriptor.sampleAliases.empty() || !descriptor.derivedFromSources.empty();
+    };
     std::size_t count = 0U;
     const auto measure = [&](const auto& resources) {
-        for (const auto& resource : resources) if (!resource.descriptor.sampleAliases.empty()) ++count;
+        for (const auto& resource : resources) if (hasRelations(resource.descriptor)) ++count;
     };
     measure(frame.images());
     measure(frame.ranges());
+    measure(frame.pointClouds());
+    measure(frame.surfaces());
     if (count > (std::numeric_limits<quint32>::max)()) return false;
     stream << static_cast<quint32>(count);
     const auto write = [&](const auto& resources) {
         for (const auto& resource : resources)
         {
-            const auto& aliases = resource.descriptor.sampleAliases;
-            if (aliases.empty()) continue;
+            const auto& descriptor = resource.descriptor;
+            if (!hasRelations(descriptor)) continue;
             std::vector<std::uint8_t> encoded;
-            if (!writeString(stream, resource.descriptor.id) || !writeGraphicsSampleAliasRecord(aliases, encoded)
+            if (!writeString(stream, descriptor.id) || !writeGraphicsSourceRelationsRecord(descriptor, encoded)
                 || !writeSizedRecord(stream, encoded)) return false;
         }
         return true;
     };
-    return write(frame.images()) && write(frame.ranges()) && stream.status() == QDataStream::Ok;
+    return write(frame.images()) && write(frame.ranges()) && write(frame.pointClouds()) && write(frame.surfaces())
+        && stream.status() == QDataStream::Ok;
 }
 
-bool readAliasTable(QDataStream& stream, GraphicsFrameContent& content)
+bool readSourceRelations(QDataStream& stream, GraphicsFrameContent& content)
 {
     quint32 count = 0U;
     stream >> count;
     if (stream.status() != QDataStream::Ok
-        || count > content.images.size() + content.ranges.size()) return false;
+        || count > content.images.size() + content.ranges.size() + content.pointClouds.size() + content.surfaces.size())
+        return false;
     for (quint32 i = 0U; i < count; ++i)
     {
         std::string id;
         std::vector<std::uint8_t> encoded;
         if (!readString(stream, id) || !readSizedRecord(stream, encoded)) return false;
-        auto aliases = readGraphicsSampleAliasRecord(encoded.data(), encoded.size());
-        if (!aliases || aliases.value().empty()) return false;
+        auto relations = readGraphicsSourceRelationsRecord(encoded.data(), encoded.size());
+        if (!relations || (relations.value().sampleAliases.empty() && relations.value().derivedFromSources.empty()))
+            return false;
         const auto attach = [&](auto& resources) {
             const auto found = std::find_if(resources.begin(), resources.end(),
                 [&](const auto& resource) { return resource.descriptor.id == id; });
-            if (found == resources.end() || !found->descriptor.sampleAliases.empty()) return false;
+            if (found == resources.end() || !found->descriptor.sampleAliases.empty()
+                || !found->descriptor.derivedFromSources.empty()) return false;
             // An aliased sample is not independently stored in the typed payload.
-            using Payload = std::decay_t<decltype(found->payload)>;
-            if constexpr (std::is_same_v<Payload, GraphicsImage>) {
-                if (!found->payload.pixels.empty()) return false;
-            } else {
-                if (!found->payload.zValues.empty()) return false;
+            if (!relations.value().sampleAliases.empty())
+            {
+                using Payload = std::decay_t<decltype(found->payload)>;
+                if constexpr (std::is_same_v<Payload, GraphicsImage>) {
+                    if (!found->payload.pixels.empty()) return false;
+                } else if constexpr (std::is_same_v<Payload, RangeFrame>) {
+                    if (!found->payload.zValues.empty()) return false;
+                } else return false;
             }
-            found->descriptor.sampleAliases = std::move(aliases).value();
+            found->descriptor.sampleAliases = std::move(relations.value().sampleAliases);
+            found->descriptor.derivedFromSources = std::move(relations.value().derivedFromSources);
             return true;
         };
-        if (!attach(content.images) && !attach(content.ranges)) return false;
+        if (!attach(content.images) && !attach(content.ranges) && !attach(content.pointClouds) && !attach(content.surfaces))
+            return false;
     }
     return true;
 }
@@ -1202,7 +1216,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
         || !readResources(content.sourceComponents, [&builder, &storageOwner, &storageResolver](QDataStream& s, GraphicsSampleComponent& source) {
             return readSourceComponent(s, builder, source, storageOwner, storageResolver);
         })
-        || !readAliasTable(stream, content))
+        || !readSourceRelations(stream, content))
     {
         return GraphicsFrameFileLoadResult::frameFailure(
                            resourceError == GraphicsFrameError::None ? GraphicsFrameError::InvalidInput : resourceError,
@@ -1393,7 +1407,7 @@ GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame
         || !writeResources(frame.pointClouds(), [](QDataStream& s, const auto& cloud) { return writePointCloud(s, cloud.payload); })
         || !writeResources(frame.surfaces(), [](QDataStream& s, const auto& mesh) { return writeSurfaceMesh(s, mesh.payload); })
         || !writeResources(frame.sourceComponents(), [](QDataStream& s, const auto& source) { return writeSourceComponent(s, source.payload); })
-        || !writeAliasTable(stream, frame))
+        || !writeSourceRelations(stream, frame))
     {
         return failure(QStringLiteral("Could not write the GraphicsFrame data."));
     }

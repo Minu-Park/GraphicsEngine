@@ -73,8 +73,15 @@ public:
 [[nodiscard]] GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
     const void* data, std::size_t size);
 
-/** Encodes the same original sample aliases as a self-contained record for a container. */
-[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSampleAliasRecord(
-    const std::vector<GraphicsSampleAlias>& aliases, std::vector<std::uint8_t>& output);
-[[nodiscard]] GraphicsResult<std::vector<GraphicsSampleAlias>> readGraphicsSampleAliasRecord(
+/** Source relationships decoded independently of the containing resource descriptor. */
+struct GraphicsSourceRelationsRecord
+{
+    std::vector<GraphicsSampleAlias> sampleAliases;
+    std::vector<GraphicsSourceReference> derivedFromSources;
+};
+
+/** Encodes the same typed aliases and derived source references as a self-contained container record. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
+    const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output);
+[[nodiscard]] GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
     const void* data, std::size_t size);

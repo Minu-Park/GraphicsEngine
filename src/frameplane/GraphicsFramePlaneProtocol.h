@@ -13,8 +13,8 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-/** Both ends need the same version; others are rejected at Hello. Version 7 adds fixed buffer sets. */
-inline constexpr std::uint32_t kProtocolVersion = 7u;
+/** Both ends need the same version; others are rejected at Hello. Version 8 carries canonical source components and typed source relations. */
+inline constexpr std::uint32_t kProtocolVersion = 8u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 /** Highest aggregate effective writer-slot target one producer epoch may reach across all of its classes. */

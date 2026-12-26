@@ -155,7 +155,15 @@ The original layout and bytes stay available through `frame.sourceComponents()`.
 A source alias has no writable image data or Range Z accessor. Its typed span
 is resolved by publication after the final physical source placement, not
 while declaring resources. Unsupported source interpretations retain raw data
-without claiming a typed view.
+without claiming a typed view. When a supported view needs conversion, keep the
+original component and declare the typed resource's provenance instead:
+
+```cpp
+converted.descriptor().derivedFromSources.push_back({"original", 0U});
+```
+
+The converted samples keep their actual layout; this is not a zero-copy alias.
+An absent part index refers to the entire original component.
 
 For a directly supplied point cloud, declare any additional measured fields before obtaining its samples:
 

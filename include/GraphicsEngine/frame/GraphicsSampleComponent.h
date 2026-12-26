@@ -53,6 +53,16 @@ struct GraphicsSampleAlias
     std::uint32_t partIndex = 0U;
 };
 
+/**
+ * Provenance of interpreted or converted samples, without claiming that they
+ * share the original sample storage. No part index means the entire component.
+ */
+struct GraphicsSourceReference
+{
+    std::string sourceComponentId;
+    std::optional<std::uint32_t> partIndex;
+};
+
 namespace graphics_frame_detail
 {
 /** The source model describes bytes, not decoder support or interpreted sample values. */

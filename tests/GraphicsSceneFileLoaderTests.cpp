@@ -1174,6 +1174,7 @@ private slots:
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
+    void gfdDerivedSourceRelationsRoundTrip();
     void gfdRefusesDamagedCaptureInformation();
     void projectedRangeKeepsItsCapture();
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
@@ -3069,6 +3070,9 @@ void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
     const auto derived = snapshot.materializeFrame();
     QVERIFY(derived.isValid() && derived.sourceComponents().size() == 3U);
     QVERIFY(derived.firstRange()->descriptor.sampleAliases.empty());
+    QCOMPARE(derived.firstRange()->descriptor.derivedFromSources.size(), std::size_t(1));
+    QCOMPARE(derived.firstRange()->descriptor.derivedFromSources[0].sourceComponentId, std::string("native-height"));
+    QVERIFY(derived.firstRange()->descriptor.derivedFromSources[0].partIndex == 0U);
     QCOMPARE(derived.firstRange()->payload.zValues[0], 11.0F);
     QCOMPARE(derived.sourceComponents()[1].payload.partBytes[0].data(),
              frame.sourceComponents()[1].payload.partBytes[0].data());
@@ -3087,6 +3091,51 @@ void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
     const auto& opaquePart = rawRestored.frame.firstSourceComponent()->payload;
     QVERIFY(opaquePart.layout.format == opaque.format);
     QVERIFY(std::equal(opaqueBytes.begin(), opaqueBytes.end(), opaquePart.partBytes[0].begin()));
+}
+
+void GraphicsSceneFileLoaderTests::gfdDerivedSourceRelationsRoundTrip()
+{
+    // Standard Mono12p original bytes with row padding; a separate normalized
+    // Mono16 resource represents the actual converted codes, not those same bytes.
+    GraphicsSampleComponentLayout layout;
+    layout.format = {GraphicsFormatAuthority::GenTL, 0x010C0047U, 4U, {}};
+    layout.extent = GraphicsSampleExtent{3U, 2U};
+    layout.parts.resize(1U);
+    auto& part = layout.parts[0];
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+    part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    constexpr std::array<std::uint8_t, 12> packed{0x12, 0x50, 0x34, 0x78, 0x06, 0xA1,
+                                                  0xAB, 0xE9, 0xCD, 0x01, 0x0F, 0xB2};
+    constexpr std::array<std::uint16_t, 6> codes{0x012, 0x345, 0x678, 0x9AB, 0xCDE, 0xF01};
+    GraphicsFrameBuilder builder;
+    builder.addSourceComponent("packed", layout, {{packed.data(), sizeof(packed)}});
+    const auto image = builder.addImage("decoded", 3, 2, GraphicsImagePixelFormat::Mono16);
+    image->declaredMonoSourceBits = 12U;
+    image.descriptor().derivedFromSources.push_back({"packed", 0U});
+    std::memcpy(image.data(), codes.data(), sizeof(codes));
+    const auto frame = builder.publish();
+    QVERIFY(frame);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame.value(), directory.filePath("converted.gfd"));
+    QVERIFY(saved.success);
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& decoded = *loaded.frame.firstImage();
+    const auto& original = *loaded.frame.firstSourceComponent();
+    QVERIFY(decoded.descriptor.sampleAliases.empty());
+    QCOMPARE(decoded.descriptor.derivedFromSources.size(), std::size_t(1));
+    QCOMPARE(decoded.descriptor.derivedFromSources[0].sourceComponentId, original.descriptor.id);
+    QVERIFY(decoded.descriptor.derivedFromSources[0].partIndex == 0U);
+    QVERIFY(original.payload.layout.format == layout.format && original.payload.layout.parts[0].raster->rowStrideBits == 48U);
+    QVERIFY(std::equal(packed.begin(), packed.end(), original.payload.partBytes[0].begin()));
+    QVERIFY(decoded.payload.pixels.data() != original.payload.partBytes[0].data());
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 3; ++x)
+            QCOMPARE(graphicsImageScalarAt(decoded.payload, x, y), static_cast<double>(codes[y * 3 + x]));
 }
 
 void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()

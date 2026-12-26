@@ -179,6 +179,15 @@ void describeSampleAliases(Io& io, const FieldId id, Aliases& aliases)
     });
 }
 
+template <typename Io, typename References>
+void describeDerivedSources(Io& io, const FieldId id, References& sources)
+{
+    io.list(id, sources, kMaximumResources, [&io](auto& source) {
+        io.text(1U, source.sourceComponentId);
+        io.optional(2U, source.partIndex, [&io](auto& part) { io.value(1U, part); });
+    });
+}
+
 /** The fields 1 to 15 of every resource; the payload follows from 16. */
 template <typename Io, typename Resource>
 void describeResource(Io& io, Resource& resource)
@@ -198,6 +207,7 @@ void describeResource(Io& io, Resource& resource)
         io.value(4U, view.parallelProjection);
     });
     describeSampleAliases(io, 9U, descriptor.sampleAliases);
+    describeDerivedSources(io, 10U, descriptor.derivedFromSources);
 }
 
 template <typename Io, typename Image>
@@ -494,22 +504,24 @@ GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
     return layout;
 }
 
-GraphicsResult<std::size_t> writeGraphicsSampleAliasRecord(
-    const std::vector<GraphicsSampleAlias>& aliases, std::vector<std::uint8_t>& output)
+GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
+    const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output)
 {
     TaggedRecord::RecordWriter writer(output);
-    describeSampleAliases(writer, 1U, aliases);
+    describeSampleAliases(writer, 1U, descriptor.sampleAliases);
+    describeDerivedSources(writer, 2U, descriptor.derivedFromSources);
     if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
     return writer.size();
 }
 
-GraphicsResult<std::vector<GraphicsSampleAlias>> readGraphicsSampleAliasRecord(
+GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
     const void* const data, const std::size_t size)
 {
     TaggedRecord::RecordReader reader(data, size);
-    std::vector<GraphicsSampleAlias> aliases;
-    describeSampleAliases(reader, 1U, aliases);
+    GraphicsSourceRelationsRecord relations;
+    describeSampleAliases(reader, 1U, relations.sampleAliases);
+    describeDerivedSources(reader, 2U, relations.derivedFromSources);
     if (const Problem problem = reader.finish(); problem != Problem::None)
         return {errorOf(problem), textOf(problem)};
-    return aliases;
+    return relations;
 }

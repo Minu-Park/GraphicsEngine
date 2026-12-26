@@ -570,6 +570,67 @@ void aliasRecordsRequestOnlyPhysicalParts()
     assert(readRange.zValues.data() != z.data() && readRange.physicalZAt(0, 0) == 13.0F);
     assert(std::isnan(readRange.physicalZAt(0, 1)) && readRange.physicalZAt(1, 1) == 17.0F);
     assert(write(restored.value(), relocated) == record);
+
+    GraphicsFrameAssembler moved;
+    moved.revise(frame.value());
+    auto remap = [&](auto& span, std::size_t alignment, std::size_t) {
+        if (span.empty()) return;
+        using Sample = typename std::decay_t<decltype(span)>::value_type;
+        const auto place = original.locate(span.data(), span.sizeBytes(), alignment);
+        assert(place);
+        const auto replacement = relocated.samples(place.value(), span.sizeBytes(), alignment);
+        assert(replacement);
+        span = GraphicsFrameAssembler::slice<Sample>(replacement.value(), 0U, span.size()).value();
+    };
+    graphics_frame_detail::forEachSpanMutable(moved.content(), remap);
+    const auto movedFrame = moved.publish();
+    assert(movedFrame && movedFrame.value().firstImage()->payload.pixels.data() == readImage.pixels.data());
+    assert(movedFrame.value().firstRange()->payload.zValues.data() == readRange.zValues.data());
+}
+
+/** Converted presentation bytes are separate from original packed samples and retain explicit provenance. */
+void derivedSourcesRemainDistinctThroughFrameRecords()
+{
+    const Storage storage;
+    GraphicsSampleComponent original;
+    original.layout.format = {GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    original.layout.extent = GraphicsSampleExtent{2U, 1U};
+    original.layout.parts.resize(1U);
+    auto& part = original.layout.parts[0];
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = original.layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 24U};
+    part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    original.partBytes.push_back(storage.put<std::uint8_t>(0U, 0U, {0x12, 0x50, 0x34}));
+    GraphicsImage image;
+    image.width = 2; image.height = 1; image.stride = 4;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono16;
+    image.declaredMonoSourceBits = 12U;
+    image.pixels = GraphicsFrameAssembler::asBytes(storage.put<std::uint16_t>(1U, 0U, {0x012, 0x345}));
+    auto descriptor = named("decoded");
+    descriptor.derivedFromSources.push_back({"packed", 0U});
+    GraphicsFrameAssembler assembler;
+    assembler.content().sourceComponents.push_back({named("packed"), original, std::nullopt});
+    assembler.content().images.push_back({descriptor, image, std::nullopt});
+    const auto frame = assembler.publish();
+    assert(frame);
+    const auto bytes = write(frame.value(), storage);
+    const auto restored = read(bytes, storage);
+    assert(restored && errorOf(bytes, storage) == GraphicsFrameError::None && write(restored.value(), storage) == bytes);
+    const auto& resource = *restored.value().firstImage();
+    const auto& source = *restored.value().firstSourceComponent();
+    assert(resource.descriptor.sampleAliases.empty() && resource.descriptor.derivedFromSources.size() == 1U);
+    assert(resource.descriptor.derivedFromSources[0].sourceComponentId == source.descriptor.id
+           && resource.descriptor.derivedFromSources[0].partIndex == 0U);
+    assert(source.payload.layout.format == original.layout.format && sameSamples(source.payload.partBytes[0], original.partBytes[0]));
+    assert(sameSamples(resource.payload.pixels, image.pixels) && resource.payload.pixels.data() != source.payload.partBytes[0].data());
+    auto samples = GraphicsFrameAssembler::slice<std::uint16_t>(resource.payload.pixels, 0U, 2U);
+    assert(samples && samples.value()[0] == 0x012 && samples.value()[1] == 0x345);
+    Bytes relations;
+    assert(writeGraphicsSourceRelationsRecord(resource.descriptor, relations));
+    const auto relation = readGraphicsSourceRelationsRecord(relations.data(), relations.size());
+    assert(relation && relation.value().sampleAliases.empty() && relation.value().derivedFromSources[0].partIndex == 0U);
 }
 
 void smallFrameHasFewBytes()
@@ -865,6 +926,7 @@ int main(int argc, char** argv)
     {
         sourceLayoutsAndPhysicalPartsRoundTrip();
         aliasRecordsRequestOnlyPhysicalParts();
+        derivedSourcesRemainDistinctThroughFrameRecords();
         storedBytesAreTheFormat();
         frameNumberZeroIsANumber();
         smallFrameHasFewBytes();
@@ -872,6 +934,7 @@ int main(int argc, char** argv)
     }
     sourceLayoutsAndPhysicalPartsRoundTrip();
     aliasRecordsRequestOnlyPhysicalParts();
+    derivedSourcesRemainDistinctThroughFrameRecords();
     storedBytesAreTheFormat();
     frameNumberZeroIsANumber();
     smallFrameHasFewBytes();

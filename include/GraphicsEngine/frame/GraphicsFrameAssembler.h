@@ -366,6 +366,8 @@ public:
                 || image.pixelFormat != GraphicsImagePixelFormat::Mono8) return false;
             const auto* bytes = sourcePart(alias, SourceViewKind::Mono8, image.width, image.height, image.stride);
             if (!bytes) return false;
+            if (!image.pixels.empty() && (image.pixels.data() != bytes->data()
+                || image.pixels.size() != bytes->size() || image.pixels.allocation() != bytes->allocation())) return false;
             image.pixels = *bytes;
         }
         for (auto& resource : content.ranges)
@@ -379,6 +381,9 @@ public:
             if (!bytes) return false;
             auto values = slice<float>(*bytes, 0U, bytes->size() / sizeof(float));
             if (!values) return false;
+            if (!range.zValues.empty() && (range.zValues.data() != values.value().data()
+                || range.zValues.size() != values.value().size()
+                || range.zValues.allocation() != values.value().allocation())) return false;
             range.zValues = std::move(values).value();
         }
         const auto noAliases = [](const auto& resources) {

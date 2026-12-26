@@ -58,6 +58,8 @@ struct GraphicsResourceDescriptor
     GraphicsCaptureInfo capture;
     /** Sample aliases of this interpreted resource; its original bytes belong to the named source components. */
     std::vector<GraphicsSampleAlias> sampleAliases;
+    /** Source identities of interpreted data that may require different physical storage. */
+    std::vector<GraphicsSourceReference> derivedFromSources;
 };
 
 /** One independently selectable resource owned by a GraphicsFrame revision. */
@@ -475,6 +477,7 @@ struct GraphicsFrameContent
         case ValidationError::MissingTarget: message = "registration target missing"; break;
         case ValidationError::RangeTargetNotFound: message = "range registration target not found="; break;
         case ValidationError::InvalidSourceGrid: message = "the source grid must be a range of the same group, resource="; break;
+        case ValidationError::InvalidSourceReference: message = "the derived source reference must name an original component or part, resource="; break;
         case ValidationError::InvalidCapture: message = " has invalid capture information"; break;
         case ValidationError::PoseOnPixelGrid: message = " has a pose but no physical X/Y coordinates"; break;
         case ValidationError::InvalidFrameAttributes: message = "frame has invalid attributes"; break;
@@ -494,7 +497,7 @@ private:
     {
         None, EmptyId, InvalidPayload, InvalidView, DuplicateId, EmptyFrame, UnsupportedRegistration,
         UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
-        InvalidSourceGrid, InvalidCapture, PoseOnPixelGrid, InvalidFrameAttributes
+        InvalidSourceGrid, InvalidSourceReference, InvalidCapture, PoseOnPixelGrid, InvalidFrameAttributes
     };
     struct ValidationFailure
     {
@@ -552,6 +555,25 @@ private:
         failure = inspect(sourceComponents, "source-component"); if (failure.code != ValidationError::None) return failure;
         if (!hasResources()) return {ValidationError::EmptyFrame};
         if (!metadata.attributes.isValid()) return {ValidationError::InvalidFrameAttributes};
+        const auto verifySourceReferences = [this](const auto& resources) -> ValidationFailure {
+            for (const auto& resource : resources)
+                for (const auto& reference : resource.descriptor.derivedFromSources)
+                {
+                    const auto source = std::find_if(sourceComponents.begin(), sourceComponents.end(),
+                        [&](const auto& component) { return component.descriptor.id == reference.sourceComponentId; });
+                    if (source == sourceComponents.end()
+                        || (reference.partIndex && *reference.partIndex >= source->payload.partBytes.size()))
+                        return {ValidationError::InvalidSourceReference, &resource.descriptor};
+                }
+            return {};
+        };
+        for (const auto& source : sourceComponents)
+            if (!source.descriptor.derivedFromSources.empty())
+                return {ValidationError::InvalidSourceReference, &source.descriptor};
+        failure = verifySourceReferences(images); if (failure.code != ValidationError::None) return failure;
+        failure = verifySourceReferences(ranges); if (failure.code != ValidationError::None) return failure;
+        failure = verifySourceReferences(pointClouds); if (failure.code != ValidationError::None) return failure;
+        failure = verifySourceReferences(surfaces); if (failure.code != ValidationError::None) return failure;
         for (const auto& range : ranges)
             if (range.descriptor.capture.pose
                 && range.payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
@@ -953,10 +975,16 @@ void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
                         content.sourceComponents, visit);
 }
 
-/** Visits every span of an in-progress content mutably; the visitor may replace a span in place. */
+/** Visits physical spans mutably. Typed source aliases are rebuilt at publication after remapping. */
 template <typename Visitor>
 void forEachSpanMutable(GraphicsFrameContent& content, Visitor& visit) noexcept
 {
+    // Only the original physical parts are moved. Drop now-stale logical views
+    // of those parts before the respective replacement allocations are made.
+    for (auto& image : content.images)
+        if (hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) image.payload.pixels = {};
+    for (auto& range : content.ranges)
+        if (hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ)) range.payload.zValues = {};
     forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces,
                         content.sourceComponents, visit);
 }
