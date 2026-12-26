@@ -1,6 +1,7 @@
 #include "GraphicsRangeGeometry.h"
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "detail/GraphicsObservedCancellation.h"
+#include "detail/GraphicsRangePointIdentity.h"
 #include "detail/GraphicsPointProjection.h"
 
 #include "engine/GraphicsFrameInternals.h"
@@ -199,35 +200,15 @@ GraphicsResult<RangeFrame> restore(GraphicsFrameAssembler& builder,
 }
 }
 
-GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
-    GraphicsFrameAssembler& builder,
-    const RangeFrame& frame,
-    const bool includeColors,
-    std::vector<std::size_t>* const rowPointStarts,
-    const std::atomic<bool>* const cancelled,
-    const bool includeScalarFields)
+namespace
 {
-    if (rowPointStarts != nullptr)
-    {
-        rowPointStarts->clear();
-    }
-    GraphicsRangeGeometry::detail::ObservedCancellation stop(cancelled);
-    if (stop.requested() || !frame.canDerivePointCloud())
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
-
+std::optional<std::vector<std::size_t>> pointRowStarts(
+    const RangeFrame& frame, GraphicsRangeGeometry::detail::ObservedCancellation& stop)
+{
+    if (stop.requested() || !frame.canDerivePointCloud()) return std::nullopt;
     const auto width = static_cast<std::size_t>(frame.width);
     const auto height = static_cast<std::size_t>(frame.height);
-    const std::size_t pixelCount = width * height;
-    const bool hasRgb = includeColors && frame.rgb.size() == pixelCount * 3U;
-    const bool hasIntensity = includeColors && includeScalarFields
-        && frame.intensity.size() == pixelCount;
-    const bool hasConfidence = includeColors && includeScalarFields
-        && frame.confidence.size() == pixelCount;
-
-    std::vector<std::size_t> rowValidCounts(height, 0U);
-    std::size_t validPointCount = 0U;
+    std::vector<std::size_t> rows(height + 1U, 0U);
 
     GRAPHICSENGINE_OMP_PARALLEL_FOR
     for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
@@ -247,24 +228,52 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
             ++rowCount;
         }
 
-        rowValidCounts[y] = rowCount;
+        rows[y + 1U] = rowCount;
     }
 
-    if (stop.requested()) return GraphicsFrameError::InvalidInput;
+    if (stop.requested()) return std::nullopt;
     for (std::size_t y = 0; y < height; ++y)
-    {
-        validPointCount += rowValidCounts[y];
-    }
+        rows[y + 1U] += rows[y];
 
-    if (validPointCount == 0U || validPointCount > (std::numeric_limits<std::size_t>::max)() / 3U)
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
+    const auto count = rows.back();
+    if (count == 0U || count > (std::numeric_limits<std::size_t>::max)() / 3U)
+        return std::nullopt;
+    return rows;
+}
+}
 
-    if (stop.requested())
+std::optional<std::vector<std::size_t>> GraphicsRangeGeometry::detail::buildPointRowStarts(
+    const RangeFrame& frame, const std::atomic<bool>* cancelled)
+{
+    ObservedCancellation stop(cancelled);
+    return pointRowStarts(frame, stop);
+}
+
+GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
+    GraphicsFrameAssembler& builder,
+    const RangeFrame& frame,
+    const bool includeColors,
+    std::vector<std::size_t>* const rowPointStarts,
+    const std::atomic<bool>* const cancelled,
+    const bool includeScalarFields)
+{
+    if (rowPointStarts != nullptr)
     {
-        return GraphicsFrameError::InvalidInput;
+        rowPointStarts->clear();
     }
+    GraphicsRangeGeometry::detail::ObservedCancellation stop(cancelled);
+    const auto rows = pointRowStarts(frame, stop);
+    if (!rows || stop.requested()) return GraphicsFrameError::InvalidInput;
+    const std::size_t validPointCount = rows->back();
+
+    const auto width = static_cast<std::size_t>(frame.width);
+    const auto height = static_cast<std::size_t>(frame.height);
+    const std::size_t pixelCount = width * height;
+    const bool hasRgb = includeColors && frame.rgb.size() == pixelCount * 3U;
+    const bool hasIntensity = includeColors && includeScalarFields
+        && frame.intensity.size() == pixelCount;
+    const bool hasConfidence = includeColors && includeScalarFields
+        && frame.confidence.size() == pixelCount;
 
     auto xyzRes = builder.reserve<float>(validPointCount * 3U);
     if (!xyzRes)
@@ -320,15 +329,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     }
 
     if (stop.requested()) return GraphicsFrameError::InvalidInput;
-    if (rowPointStarts != nullptr)
-    {
-        rowPointStarts->resize(height + 1U);
-        (*rowPointStarts)[0] = 0U;
-        for (std::size_t y = 0; y < height; ++y)
-        {
-            (*rowPointStarts)[y + 1U] = (*rowPointStarts)[y] + rowValidCounts[y];
-        }
-    }
+    if (rowPointStarts != nullptr) *rowPointStarts = *rows;
 
     if (validPointCount == pixelCount)
     {
@@ -364,20 +365,12 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     }
     else
     {
-        std::vector<std::size_t> rowOffsets(height, 0U);
-        std::size_t offset = 0U;
-        for (std::size_t y = 0; y < height; ++y)
-        {
-            rowOffsets[y] = offset;
-            offset += rowValidCounts[y];
-        }
-
         GRAPHICSENGINE_OMP_PARALLEL_FOR
         for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
         {
             if (GE_POINT_CLOUD_WRITE_STOP(stop, ySigned)) continue;
             const auto y = static_cast<std::size_t>(ySigned);
-            std::size_t out = rowOffsets[y];
+            std::size_t out = (*rows)[y];
             for (std::size_t x = 0; x < width; ++x)
             {
                 if ((x & 4095U) == 0U && stop.requested()) break;

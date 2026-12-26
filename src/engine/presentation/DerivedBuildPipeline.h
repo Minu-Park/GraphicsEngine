@@ -142,7 +142,6 @@ struct DerivedBuildRequest
  */
 struct DerivedBuildResult
 {
-    PointCloudData cloud;
     GraphicsFrameError cloudError = GraphicsFrameError::None;
     std::shared_ptr<GraphicsViewerPreparedRange> surface;
     /** Worker-packed RHI payload. */
@@ -206,8 +205,7 @@ struct DerivedBuildPreparation
  * flag is pipeline-owned and only ever observed by the build.
  */
 [[nodiscard]] DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request,
-                                                      const std::atomic<bool>* cancelled,
-                                                      const GraphicsFrameContext& context);
+                                                      const std::atomic<bool>* cancelled);
 
 class DerivedBuildPipeline final : public QObject
 {

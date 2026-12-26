@@ -340,9 +340,8 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
                   preparation.topology = m_cachedSurfaceTopology;
                   return preparation;
               },
-              [context = m_frameContext](const graphics::presentation::DerivedBuildRequest& request,
-                                         const std::atomic<bool>& stop)
-              { return graphics::presentation::buildDerivedGeometry(request, &stop, context); },
+              [](const graphics::presentation::DerivedBuildRequest& request, const std::atomic<bool>& stop)
+              { return graphics::presentation::buildDerivedGeometry(request, &stop); },
               [this](const bool active, const graphics::presentation::DerivedBuildKind kind)
               {
                   if (active)
@@ -1573,7 +1572,7 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
     const bool superseded = displayedKind && !newest && !finished.cancelled
         && m_derivedBuildPipeline->hasPendingForTab(result.fence.tabId)
         && (result.drawPayload ? result.drawPayload->isDrawable()
-                               : result.surface ? !result.surface->isEmpty() : result.cloud.isValid());
+                               : result.surface && !result.surface->isEmpty());
     const bool current = newest || superseded;
     if (result.surface && m_displayMode == GraphicsDisplayMode::Surface3D) {
         auto topology = result.surface->topology();
@@ -1606,15 +1605,12 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             if (!self) return {true, true};
             updateScreenProjection();
         }
-        else if (result.cloud.isValid()
-                 || (result.drawPayload && result.drawPayload->pointCount > 0))
+        else if (result.drawPayload && result.drawPayload->pointCount > 0)
         {
             // A valid cloud packed (or failed to pack) on the worker has its
             // count in the holder; an invalid cloud has count zero and falls
             // through to the no-derived-geometry branch below.
-            m_activeView.pointCloudPointCount = result.drawPayload
-                ? result.drawPayload->pointCount
-                : result.cloud.xyz.size() / 3U;
+            m_activeView.pointCloudPointCount = result.drawPayload->pointCount;
             m_displayedDerivedSource = result.source;
             m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
             if (!self) return {true, true};

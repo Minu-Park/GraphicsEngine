@@ -91,23 +91,21 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
     return holder;
 }
 
-// Packs the organized PointCloud payload on the calling (worker) thread and
-// releases the cloud spans that only packing reads. The point count is
-// captured first so a failed packing still reports the valid cloud size.
+// Packs the organized PointCloud directly from the Range and its row prefix.
+// The point count is captured first so a failed packing still reports it.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedPointCloudDraw(
-    PointCloudData& cloud, std::shared_ptr<const RangeFrame> source,
+    std::shared_ptr<const RangeFrame> source,
     std::vector<std::size_t>&& rowPointStarts, const ColorMappingSettings& colors,
     const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    holder->pointCount = cloud.isValid() ? cloud.xyz.size() / 3U : 0;
+    holder->pointCount = rowPointStarts.empty() ? 0U : rowPointStarts.back();
     packDrawPayload(*holder, holder->pointCount, 0U, colors, cancelled, [&] {
-        return ge::rhi::makeDrawPayload(cloud,
+        return ge::rhi::makeDrawPayload(
             ge::rhi::OrganizedSource{std::move(source), std::move(rowPointStarts),
                 kGraphicsViewerDeferredDrawRevision, {}, {}},
             cancelled);
     });
-    cloud = PointCloudData{};
     return holder;
 }
 

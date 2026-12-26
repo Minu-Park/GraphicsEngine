@@ -168,6 +168,9 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
     const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(
     const PointCloudData&, OrganizedSource, const std::atomic<bool>* cancelled = nullptr);
+/** Packs organized point positions and RGB straight from the retained Range. */
+[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(
+    OrganizedSource, const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData&, std::uint64_t revision = 0,
     const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface&,
