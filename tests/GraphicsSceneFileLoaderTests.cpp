@@ -3663,12 +3663,17 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
                     const auto r = sampleCode(y, x * fixture.channels + (fixture.bgr ? 2 : 0));
                     const auto g = sampleCode(y, x * fixture.channels + 1);
                     const auto b = sampleCode(y, x * fixture.channels + (fixture.bgr ? 0 : 2));
+                    using C = GraphicsCpu::AnalysisPixelChannel;
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Red) == r);
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Green) == g);
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Blue) == b);
                     const QPoint pixel(x, y);
                     auto hover = QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b);
                     auto label = QStringLiteral("R %1\nG %2\nB %3").arg(r).arg(g).arg(b);
                     if (fixture.channels == 4)
                     {
                         const auto a = sampleCode(y, x * fixture.channels + 3);
+                        QVERIFY(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Alpha) == a);
                         hover += QStringLiteral(" | A %1").arg(a);
                         label += QStringLiteral("\nA %1").arg(a);
                     }
