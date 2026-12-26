@@ -3200,7 +3200,8 @@ void GraphicsSceneFileLoaderTests::gfdReportedAndStandardLayoutIdentitiesRoundTr
                  static_cast<const void*>(sources[2].payload.partBytes[0].data()));
         QVERIFY(std::equal(z.begin(), z.end(), measured.zValues.begin()));
         QVERIFY(std::equal(mask.begin(), mask.end(), measured.validMask.begin()));
-        QCOMPARE(measured.physicalZAt(1, 1), 19.0F);
+        QCOMPARE(measured.physicalZAt(3U, GraphicsLengthUnit::Micrometer), 19.0F);
+        QCOMPARE(measured.physicalZAt(1, 1), 0.019F); // default display unit is millimetres
         std::size_t arrays = 0U, bytes = 0U;
         auto count = [&](const auto& span, std::size_t, std::size_t) {
             if (!span.empty()) { ++arrays; bytes += span.sizeBytes(); }
