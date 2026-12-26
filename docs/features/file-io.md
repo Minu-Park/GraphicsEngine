@@ -47,7 +47,14 @@ default-extension handling and atomic publication of completed staging files
 through `QSaveFile`; the caller owns staging-file cleanup. TIFF and VTK writers
 share that publication path. Decoded and native TIFF writers use the same
 platform-aware opener, preserving Unicode paths on Windows. Point-cloud and
-surface PLY exports validate their own inputs before one shared serializer.
+surface PLY exports validate their own inputs before one shared serializer. PLY
+exports include primary surface `Height` and named point measurement scalar
+properties as Float32 values. Names must be distinct single PLY property
+tokens and must not collide with the reader's built-in vertex attributes
+(or the primary surface `Height` property); a field that cannot be represented
+by its name causes the save to fail with a GFD recommendation rather than
+silently omitting the field. PLY does not retain the full GE measurement
+descriptors. GFD remains the native format for complete resource metadata.
 
 Geometry exported from a Range writes the calibrated Float64 coordinates of the
 source samples, not the Float32 millimetres of the derived cloud or mesh: PLY
