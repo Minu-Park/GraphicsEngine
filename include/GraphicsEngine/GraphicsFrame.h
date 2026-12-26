@@ -8,6 +8,7 @@
  * headers under `frame/` are parts of it and may be split or joined in a later version.
  */
 
+#include "frame/GraphicsFormatRegistry.h"
 #include "frame/GraphicsFrameBuilder.h"
 #include "frame/GraphicsFrameTypes.h"
 #include "frame/GraphicsSourceDescriptor.h"

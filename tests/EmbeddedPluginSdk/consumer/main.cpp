@@ -5,6 +5,7 @@
 #include <cstring>
 
 GraphicsResult<GraphicsFrame> produceFrame();
+bool canDescribeStandardSampleLayout();
 
 #define EXPECT(condition) \
     do { \
@@ -16,6 +17,7 @@ GraphicsResult<GraphicsFrame> produceFrame();
 
 int main()
 {
+    EXPECT(canDescribeStandardSampleLayout());
     const auto result = produceFrame();
     EXPECT(result);
     const GraphicsFrame& frame = result.value();
