@@ -45,6 +45,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -313,12 +314,15 @@ GraphicsFileSaveResult writeVtkData(Writer* writer,
     return result;
 }
 
-/** Geometry to export; `range` is its source when the coordinates come from a range. */
+/** Geometry to export; retain the source of derived coordinates or primary mesh measurements. */
 template <typename Geometry>
 struct ExportGeometry
 {
     Geometry data;
     const RangeFrame* range = nullptr;
+    // Set when exporting a supplied mesh as points, whose primary scalar is
+    // separate from its named fields. No sample storage is copied here.
+    const SurfaceMeshData* surfaceAsPoints = nullptr;
 };
 
 /**
@@ -382,7 +386,7 @@ std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
         cloud.scalarFields = resource->payload.scalarFields;
         if (cloud.isValid())
         {
-            return ExportGeometry<PointCloudData>{std::move(cloud)};
+            return ExportGeometry<PointCloudData>{std::move(cloud), nullptr, &resource->payload};
         }
     }
     return std::nullopt;
@@ -729,9 +733,27 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     return result;
 }
 
+struct PlyScalarColumn
+{
+    QString name;
+    GraphicsSpan<float> values;
+};
+
+// PLY names are single property tokens. Names used for built-in vertex
+// attributes are interpreted by the reader, not as measurement fields.
+bool acceptsPlyScalarName(const std::string& originalName, const QString& name)
+{
+    static constexpr std::string_view attributes[] = {
+        "x", "y", "z", "red", "green", "blue", "diffuse_red", "diffuse_green", "diffuse_blue",
+        "alpha", "nx", "ny", "nz", "u", "v", "texture_u", "texture_v", "s", "t"};
+    return !name.isEmpty() && name.toStdString() == originalName
+        && std::none_of(name.cbegin(), name.cend(), [](QChar c) { return c.isSpace() || c.isNull(); })
+        && std::find(std::begin(attributes), std::end(attributes), originalName) == std::end(attributes);
+}
+
 bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
                     const bool isDouble, const bool hasRgb, const std::size_t triangleCount,
-                    const GraphicsLengthUnit unit)
+                    const GraphicsLengthUnit unit, const std::vector<PlyScalarColumn>& columns)
 {
     const char* type = isDouble ? "double" : "float";
     stream << "ply\nformat ascii 1.0\n";
@@ -746,6 +768,10 @@ bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
     {
         stream << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
     }
+    for (const auto& column : columns)
+    {
+        stream << "property float " << column.name << '\n';
+    }
     if (triangleCount > 0U)
     {
         stream << "element face " << triangleCount << "\n"
@@ -755,13 +781,35 @@ bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
     return stream.status() == QTextStream::Status::Ok;
 }
 
-/** @brief Atomically writes validated XYZ/RGB data and optional triangle cells. */
+/** @brief Atomically writes validated vertex data and optional triangle cells. */
 GraphicsFileSaveResult writePly(ExportPositions positions,
                                const GraphicsSpan<std::uint8_t>& rgb,
                                const GraphicsSpan<std::uint32_t>& triangles,
                                const GraphicsLengthUnit unit,
+                               const GraphicsSpan<float>& heights,
+                               const std::vector<ScalarField>& fields,
                                const QString& filePath)
 {
+    std::vector<PlyScalarColumn> columns;
+    columns.reserve(fields.size() + (heights.empty() ? 0U : 1U));
+    if (!heights.empty())
+    {
+        columns.push_back({QStringLiteral("Height"), heights});
+    }
+    for (const auto& field : fields)
+    {
+        const QString name = QString::fromStdString(field.name);
+        // The PLY mesh reader restores Height to the primary surface scalar array.
+        if (!acceptsPlyScalarName(field.name, name)
+            || (!triangles.empty() && name == QStringLiteral("Height"))
+            || std::any_of(columns.begin(), columns.end(),
+                           [&name](const auto& column) { return column.name == name; }))
+        {
+            return failure(QStringLiteral("A scalar field name cannot be preserved in PLY. Save as GFD instead."));
+        }
+        columns.push_back({name, field.values});
+    }
+
     GraphicsSaveProfiler::StageTimer totalStage("writer.ply.total");
     QSaveFile file(GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("ply")));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
@@ -779,7 +827,7 @@ GraphicsFileSaveResult writePly(ExportPositions positions,
     const std::size_t triangleCount = triangles.size() / 3U;
     {
         GraphicsSaveProfiler::StageTimer stage("writer.ply.encode");
-        if (!writePlyHeader(stream, pointCount, positions.isDouble(), !rgb.empty(), triangleCount, unit))
+        if (!writePlyHeader(stream, pointCount, positions.isDouble(), !rgb.empty(), triangleCount, unit, columns))
         {
             return failure(QStringLiteral("Could not write the PLY header."));
         }
@@ -793,6 +841,10 @@ GraphicsFileSaveResult writePly(ExportPositions positions,
                 stream << ' ' << static_cast<unsigned int>(rgb[base])
                        << ' ' << static_cast<unsigned int>(rgb[base + 1U])
                        << ' ' << static_cast<unsigned int>(rgb[base + 2U]);
+            }
+            for (const auto& column : columns)
+            {
+                stream << ' ' << column.values[point];
             }
             stream << '\n';
         }
@@ -825,7 +877,10 @@ GraphicsFileSaveResult savePointCloudPly(const ExportGeometry<PointCloudData>& c
     {
         return failure(QStringLiteral("No valid point cloud is available."));
     }
-    return writePly({cloud.data.xyz, cloud.range}, cloud.data.rgb, {}, cloud.data.coordinateUnit, filePath);
+    const GraphicsSpan<float> heights = cloud.surfaceAsPoints ? cloud.surfaceAsPoints->scalars
+                                                              : GraphicsSpan<float>{};
+    return writePly({cloud.data.xyz, cloud.range}, cloud.data.rgb, {}, cloud.data.coordinateUnit,
+                    heights, cloud.data.scalarFields, filePath);
 }
 
 /** @brief Validates mesh data before the shared PLY serializer. */
@@ -836,7 +891,7 @@ GraphicsFileSaveResult saveSurfacePly(const ExportGeometry<SurfaceMeshData>& mes
         return failure(QStringLiteral("No valid surface mesh is available."));
     }
     return writePly({mesh.data.xyz, mesh.range}, mesh.data.rgb, mesh.data.triangles,
-                    mesh.data.coordinateUnit, filePath);
+                    mesh.data.coordinateUnit, mesh.data.scalars, mesh.data.scalarFields, filePath);
 }
 /** Reads one aligned frame record from the current stream position. */
 } // namespace
