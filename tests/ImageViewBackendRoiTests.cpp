@@ -10,6 +10,7 @@
 #include "graphics/image/LineProfileOverlayController.h"
 #include "graphics/image/ImageViewWidget.h"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QGraphicsLineItem>
 #include <QGraphicsRectItem>
@@ -1589,6 +1590,80 @@ private slots:
         QVERIFY2(hover.contains(QStringLiteral("X1000.000001 mm")), qPrintable(hover));
         QVERIFY2(hover.contains(QStringLiteral("Y2000 mm")), qPrintable(hover));
         QVERIFY2(hover.contains(QStringLiteral("Range 1000.000001 mm")), qPrintable(hover));
+    }
+
+    void viewerReadoutKeepsFullValuesWhenNarrow()
+    {
+        GraphicsFrameAssembler builder;
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xOffset = 1000.0;
+        range.yOffset = 2000.0;
+        range.zOffset = 1000.0;
+        range.xScale = range.yScale = range.zScale = 1.0e-6;
+        range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F, 2.0F, 3.0F}).value();
+        builder.addRange("range", range, "Range");
+        const auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.resize(240, 180);
+        viewer.show();
+        viewer.setFrame(frame.value());
+        viewer.setDisplayMode(GraphicsDisplayMode::Range2D);
+        const QString activePageId = QString::fromStdString(viewer.viewState().active2DSourceId);
+        QVERIFY(!activePageId.isEmpty());
+        QGraphicsView* view = nullptr;
+        for (QWidget* page : viewer.findChildren<QWidget*>(QStringLiteral("GraphicsSourcePage")))
+        {
+            if (page->property("graphicsSourceId").toString() == activePageId)
+            {
+                view = page->findChild<QGraphicsView*>();
+                break;
+            }
+        }
+        auto* overlay = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+        auto* label = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
+        QVERIFY(view && overlay && label);
+        QTRY_VERIFY(view->isVisible());
+        QTRY_VERIFY(viewer.presentationStats().painted > 0U);
+        const auto pointA = QPointF(0.5, 0.5);
+        const auto pointB = QPointF(1.5, 0.5);
+        const QString valueA = QStringLiteral("X1000 mm Y2000 mm | Range 1000 mm");
+        const QString valueB = QStringLiteral("X1000.000001 mm Y2000 mm | Range 1000.000001 mm");
+        const auto accessible = [&]() {
+            const auto* interface = QAccessible::queryAccessibleInterface(overlay);
+            return interface ? interface->text(QAccessible::Name) : QString();
+        };
+
+        // A real hover reaches the Viewer through its active Range2D backend.
+        sendMouseMove(view->viewport(), view->mapFromScene(pointB));
+        QTRY_COMPARE(overlay->toolTip(), valueB);
+        QCOMPARE(overlay->accessibleName(), valueB);
+        QCOMPARE(accessible(), valueB);
+        QVERIFY(label->text() != valueB);
+        QVERIFY(label->text().contains(QChar(0x2026)));
+        qInfo() << "Narrow readout: DPR" << viewer.devicePixelRatioF()
+                << "viewport" << view->viewport()->size();
+        QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
+
+        sendMouseMove(view->viewport(), view->mapFromScene(pointA));
+        QTRY_COMPARE(overlay->toolTip(), valueA);
+        QCOMPARE(accessible(), valueA);
+        viewer.resize(1000, 400);
+        QTRY_VERIFY(view->viewport()->width() > 700);
+        sendMouseMove(view->viewport(), view->mapFromScene(pointB));
+        QTRY_COMPARE(overlay->toolTip(), valueB);
+        QCOMPARE(accessible(), valueB);
+        QTRY_COMPARE(label->text(), valueB);
+
+        viewer.clearData();
+        QVERIFY(!overlay->isVisible());
+        QVERIFY(overlay->toolTip().isEmpty());
+        QVERIFY(overlay->accessibleName().isEmpty());
+        QVERIFY(accessible().isEmpty());
     }
 
     void pixelOverlayUsesZoomAndOnlyVisibleCurrentSourceCells()
