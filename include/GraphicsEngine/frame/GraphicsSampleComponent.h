@@ -38,6 +38,21 @@ struct GraphicsSampleComponent
     [[nodiscard]] bool isValid() const noexcept;
 };
 
+/** Which sample array in an interpreted resource uses an original byte part directly. */
+enum class GraphicsAliasedSample : std::uint8_t
+{
+    ImagePixels = 1U,
+    RangeZ = 2U
+};
+
+/** A logical sample view of a source part in the same frame, not a second physical sample array. */
+struct GraphicsSampleAlias
+{
+    GraphicsAliasedSample sample = GraphicsAliasedSample::ImagePixels;
+    std::string sourceComponentId;
+    std::uint32_t partIndex = 0U;
+};
+
 namespace graphics_frame_detail
 {
 /** The source model describes bytes, not decoder support or interpreted sample values. */
@@ -85,6 +100,69 @@ namespace graphics_frame_detail
         // Missing source facts may prevent interpretation. They do not prevent retaining the bytes.
     }
     return nullptr;
+}
+
+/** First exact, byte-compatible semantic projections. Other sources remain independently readable raw parts. */
+enum class SourceViewKind { Mono8, RangeZFloat32 };
+struct SourceViewShape
+{
+    SourceViewKind kind;
+    int width;
+    int height;
+    int stride;
+    std::size_t bytes;
+};
+
+[[nodiscard]] inline std::optional<SourceViewShape> sourceViewShape(
+    const GraphicsSampleComponentLayout& layout, const std::size_t partIndex) noexcept
+{
+    // An alias is an exact view, not a color/component conversion or inferred format.
+    if (layout.parts.size() != 1U || partIndex != 0U) return std::nullopt;
+    const auto pfncCode = [](const GraphicsFormatIdentity& format) -> std::optional<std::uint64_t> {
+        if (!format.vendorAuthority.empty()) return std::nullopt;
+        if (format.authority == GraphicsFormatAuthority::Pfnc && !format.namespaceCode) return format.code;
+        // GenTL PIXELFORMAT_NAMESPACE_PFNC_32BIT carries the standard PFNC identifier unchanged.
+        if (format.authority == GraphicsFormatAuthority::GenTL && format.namespaceCode == 4U) return format.code;
+        return std::nullopt;
+    };
+    const auto code = pfncCode(layout.format);
+    const auto& part = layout.parts[partIndex];
+    if (!code || (part.format && pfncCode(*part.format) != code)
+        || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
+        || !part.extent || !part.extent->height || !part.raster
+        || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded || !part.raster->rowStrideBits
+        || *part.raster->rowStrideBits % 8U != 0U) return std::nullopt;
+    const auto width = part.extent->width;
+    const auto height = *part.extent->height;
+    const auto stride = *part.raster->rowStrideBits / 8U;
+    if (layout.extent && (layout.extent->width != width || layout.extent->height != height)) return std::nullopt;
+    constexpr auto maxInt = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
+    if (width == 0U || height == 0U || width > maxInt || height > maxInt || stride > maxInt
+        || stride < width || height > (std::numeric_limits<std::size_t>::max)() / stride)
+        return std::nullopt;
+    const auto shape = [&](const SourceViewKind kind) {
+        return SourceViewShape{kind, static_cast<int>(width), static_cast<int>(height), static_cast<int>(stride),
+                               static_cast<std::size_t>(stride * height)};
+    };
+    if (*code == 0x01080001U) return shape(SourceViewKind::Mono8);
+    // Coord3D_C32f is a single numeric coordinate plane. A derived Range
+    // uses the source float codes, with calibration and masks in the Range.
+    // Do not alias packed, padded, non-native-endian or transformed floats.
+    const std::uint16_t one = 1U;
+    const auto nativeOrder = *reinterpret_cast<const std::uint8_t*>(&one) == 1U
+        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    if (*code == 0x012000BFU && sizeof(float) == 4U && std::numeric_limits<float>::is_iec559
+        && stride == width * sizeof(float) && part.byteOrder == nativeOrder
+        && width * height <= maxInt) return shape(SourceViewKind::RangeZFloat32);
+    return std::nullopt;
+}
+
+/** Preserve the alignment of a potential Float32 view through all physical placements. */
+[[nodiscard]] inline std::size_t sourcePartAlignment(
+    const GraphicsSampleComponentLayout& layout, const std::size_t partIndex) noexcept
+{
+    const auto shape = sourceViewShape(layout, partIndex);
+    return shape && shape->kind == SourceViewKind::RangeZFloat32 ? alignof(float) : alignof(std::uint8_t);
 }
 
 [[nodiscard]] inline const char* payloadProblem(const GraphicsSampleComponent& source) noexcept

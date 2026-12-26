@@ -482,6 +482,96 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
     assert(spans == 4U);
 }
 
+/** A new backing returned by the record provider reconstructs both typed views without a duplicate request. */
+void aliasRecordsRequestOnlyPhysicalParts()
+{
+    Storage original;
+    const auto makeLayout = [](const std::uint64_t code, const std::uint64_t stride,
+                               const GraphicsSampleByteOrder order) {
+        GraphicsSampleComponentLayout layout;
+        layout.format = {GraphicsFormatAuthority::Pfnc, code, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{2U, 2U};
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, stride * 8U};
+        part.byteOrder = order;
+        return layout;
+    };
+    const auto mono = makeLayout(0x01080001U, 3U, GraphicsSampleByteOrder::NotApplicable);
+    const auto height = makeLayout(0x012000BFU, 8U, GraphicsSampleByteOrder::LittleEndian);
+    GraphicsFrameAssembler builder;
+    auto& content = builder.content();
+    GraphicsSampleComponent rawMono{mono, {original.put<std::uint8_t>(0U, 3U, {1, 2, 0xA1, 3, 4, 0xB2})}};
+    const auto z = original.put<float>(1U, 12U, {1.5F, 2.0F, -999.0F, 3.5F});
+    GraphicsSampleComponent rawZ{height, {GraphicsFrameAssembler::asBytes(z)}};
+    content.sourceComponents.push_back({named("mono-source"), rawMono, std::nullopt});
+    content.sourceComponents.push_back({named("z-source"), rawZ, std::nullopt});
+    GraphicsImage image;
+    image.width = 2; image.height = 2; image.stride = 3;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    auto imageId = named("image");
+    imageId.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "mono-source", 0U});
+    content.images.push_back({imageId, image, std::nullopt});
+    RangeFrame range;
+    range.width = 2; range.height = 2;
+    range.zScale = 2.0; range.zOffset = 10.0;
+    range.validMask = original.put<std::uint8_t>(0U, 32U, {1, 1, 0, 1});
+    auto rangeId = named("range");
+    rangeId.sampleAliases.push_back({GraphicsAliasedSample::RangeZ, "z-source", 0U});
+    content.ranges.push_back({rangeId, range, std::nullopt});
+    const auto frame = builder.publish();
+    assert(frame && frame.value().firstRange()->payload.zValues.data() == z.data());
+
+    struct CountedStorage final : GraphicsSampleLocator, GraphicsSampleProvider
+    {
+        const Storage& storage;
+        mutable std::size_t calls = 0U, bytes = 0U;
+        explicit CountedStorage(const Storage& value) : storage(value) {}
+        GraphicsResult<GraphicsStoragePlace> locate(const void* data, std::size_t size, std::size_t alignment) const noexcept override
+        {
+            ++calls; bytes += size;
+            if (size == 16U) assert(alignment == alignof(float));
+            return storage.locate(data, size, alignment);
+        }
+        GraphicsResult<GraphicsSpan<std::uint8_t>> samples(
+            const GraphicsStoragePlace& place, std::uint64_t size, std::size_t alignment) const noexcept override
+        {
+            ++calls; bytes += static_cast<std::size_t>(size);
+            if (size == 16U) assert(alignment == alignof(float));
+            return storage.samples(place, size, alignment);
+        }
+    };
+    CountedStorage writer(original);
+    const Bytes record = write(frame.value(), writer);
+    assert(writer.calls == 3U && writer.bytes == 26U);
+
+    Storage relocated;
+    relocated.put<std::uint8_t>(0U, 3U, {1, 2, 0xA1, 3, 4, 0xB2});
+    relocated.put<float>(1U, 12U, {1.5F, 2.0F, -999.0F, 3.5F});
+    relocated.put<std::uint8_t>(0U, 32U, {1, 1, 0, 1});
+    CountedStorage receiver(relocated);
+    assert(checkGraphicsFrameRecord(record.data(), record.size(), receiver, GraphicsFrameContext::local())
+           == GraphicsFrameError::None);
+    assert(receiver.calls == 3U && receiver.bytes == 26U);
+    receiver.calls = receiver.bytes = 0U;
+    const auto restored = read(record, receiver);
+    assert(restored && receiver.calls == 3U && receiver.bytes == 26U);
+    const auto& readImage = restored.value().firstImage()->payload;
+    const auto& readRange = restored.value().firstRange()->payload;
+    const auto sources = restored.value().sourceComponents();
+    assert(readImage.pixels.data() != original.blocks[0].data() + 3U);
+    assert(readImage.pixels.data() == relocated.blocks[0].data() + 3U);
+    assert(sameSamples(readImage.pixels, sources[0].payload.partBytes[0]));
+    assert(readImage.pixels[2] == 0xA1 && readImage.pixels[5] == 0xB2);
+    assert(static_cast<const void*>(readRange.zValues.data()) == sources[1].payload.partBytes[0].data());
+    assert(readRange.zValues.allocation() == sources[1].payload.partBytes[0].allocation());
+    assert(readRange.zValues.data() != z.data() && readRange.physicalZAt(0, 0) == 13.0F);
+    assert(std::isnan(readRange.physicalZAt(0, 1)) && readRange.physicalZAt(1, 1) == 17.0F);
+    assert(write(restored.value(), relocated) == record);
+}
+
 void smallFrameHasFewBytes()
 {
     const Storage storage;
@@ -774,12 +864,14 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--source-layout")
     {
         sourceLayoutsAndPhysicalPartsRoundTrip();
+        aliasRecordsRequestOnlyPhysicalParts();
         storedBytesAreTheFormat();
         frameNumberZeroIsANumber();
         smallFrameHasFewBytes();
         return 0;
     }
     sourceLayoutsAndPhysicalPartsRoundTrip();
+    aliasRecordsRequestOnlyPhysicalParts();
     storedBytesAreTheFormat();
     frameNumberZeroIsANumber();
     smallFrameHasFewBytes();

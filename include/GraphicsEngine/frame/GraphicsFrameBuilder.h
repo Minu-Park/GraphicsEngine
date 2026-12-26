@@ -139,7 +139,11 @@ public:
     {
     public:
         /** First byte of the rows, which are `stride` bytes apart. */
-        [[nodiscard]] std::uint8_t* data() const { return samples(&GraphicsImage::pixels); }
+        [[nodiscard]] std::uint8_t* data() const
+        {
+            return graphics_frame_detail::hasSampleAlias(descriptor(), GraphicsAliasedSample::ImagePixels)
+                ? nullptr : samples(&GraphicsImage::pixels);
+        }
 
     private:
         friend class GraphicsFrameBuilder;
@@ -348,59 +352,7 @@ public:
                    GraphicsRangeChannel channels = GraphicsRangeChannel::None,
                    const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        if (source.x || source.y) channels |= GraphicsRangeChannel::XY;
-        if (source.intensity) channels |= GraphicsRangeChannel::Intensity;
-        if (source.confidence) channels |= GraphicsRangeChannel::Confidence;
-        if (!source.z && !source.x && !source.y && !source.intensity && !source.confidence)
-            return addRange(id, source.width, source.height, channels, displayName, groupId);
-
-        RangeFrame range;
-        range.width = source.width;
-        range.height = source.height;
-        if (hasGraphicsRangeChannel(channels, GraphicsRangeChannel::XY))
-            range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-        const auto planned = graphics_frame_detail::planGraphicsRangeWrite(rangeLayout(source.width, source.height, channels));
-        const std::size_t index = append(id, std::move(range), displayName, groupId);
-        if (!planned)
-        {
-            failResource("range", id, planned.error() == GraphicsFrameError::Capacity
-                ? "the grid is too large" : "width and height must be positive", planned.error());
-            return Range(*this, index);
-        }
-
-        const RangePlan& plan = planned.value();
-        RangeFrame& payload = m_assembler.content().ranges[index].payload;
-        std::uint16_t inputs = 0U;
-        const auto channel = [&](const RangePart part, const RangePlan::Channel& layout, auto& span,
-                                 const void* const samples = nullptr) {
-            if (!layout.present || m_error != GraphicsFrameError::None) return;
-            if (samples)
-            {
-                inputs |= rangePartBit(part);
-                if (placeInput(samples, layout.bytes, span, "range", id)) return;
-            }
-
-            Pending pending;
-            pending.kind = Component::Range;
-            pending.rangePart = part;
-            pending.inputSamples = samples;
-            pending.bytes = layout.bytes;
-            pending.alignment = layout.alignment;
-            declare(pending, index);
-        };
-        channel(RangePart::Z, plan.z, payload.zValues, source.z);
-        channel(RangePart::X, plan.x, payload.xValues, source.x);
-        channel(RangePart::Y, plan.y, payload.yValues, source.y);
-        channel(RangePart::ValidMask, plan.validMask, payload.validMask);
-        channel(RangePart::IntensityValidMask, plan.intensityValidMask, payload.intensityValidMask);
-        channel(RangePart::ConfidenceValidMask, plan.confidenceValidMask, payload.confidenceValidMask);
-        channel(RangePart::Intensity, plan.intensity, payload.intensity, source.intensity);
-        channel(RangePart::Confidence, plan.confidence, payload.confidence, source.confidence);
-        channel(RangePart::RangeRaw, plan.rangeRaw, payload.rangeRaw);
-        channel(RangePart::IntensityRaw, plan.intensityRaw, payload.intensityRaw);
-        channel(RangePart::ConfidenceRaw, plan.confidenceRaw, payload.confidenceRaw);
-        channel(RangePart::Rgb, plan.rgb, payload.rgb);
-        return Range(*this, index, inputs);
+        return addRangeInputs(id, source, channels, displayName, groupId, nullptr);
     }
 
     /**
@@ -436,7 +388,8 @@ public:
                 failResource("source-component", id, "a source part has no readable bytes");
                 break;
             }
-            if (placeInput(source.data, source.bytes, resource.partBytes[part], "source-component", id))
+            const auto alignment = graphics_frame_detail::sourcePartAlignment(layout, part);
+            if (placeInput(source.data, source.bytes, resource.partBytes[part], "source-component", id, alignment))
                 continue;
 
             Pending pending;
@@ -444,7 +397,7 @@ public:
             pending.sourcePartIndex = part;
             pending.inputSamples = source.data;
             pending.bytes = source.bytes;
-            pending.alignment = alignof(std::uint8_t);
+            pending.alignment = alignment;
             declare(pending, index);
         }
         return SourceComponent(*this, index);
@@ -455,6 +408,50 @@ public:
                                        const std::string_view displayName = {}, const std::string_view groupId = {})
     {
         return addSourceComponent(id, layout, parts.data(), parts.size(), displayName, groupId);
+    }
+
+    /**
+     * Adds a Mono8 presentation of an already declared exact source part,
+     * retaining its stride, readable bytes and original identity without a copy.
+     * The result does not grant write access to those pixels.
+     */
+    Image addSourceImageView(const std::string_view id, const std::string_view sourceComponentId,
+                             const std::uint32_t partIndex, const std::string_view displayName = {},
+                             const std::string_view groupId = {})
+    {
+        const auto shape = sourceView(sourceComponentId, partIndex);
+        GraphicsImage image;
+        if (shape && shape->kind == graphics_frame_detail::SourceViewKind::Mono8)
+        {
+            image.width = shape->width;
+            image.height = shape->height;
+            image.stride = shape->stride;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        }
+        else failResource("image", id, "the source part has no exact Mono8 view");
+        const auto index = append(id, std::move(image), displayName, groupId);
+        m_assembler.content().images[index].descriptor.sampleAliases.push_back(
+            {GraphicsAliasedSample::ImagePixels, std::string(sourceComponentId), partIndex});
+        return Image(*this, index);
+    }
+
+    /**
+     * Adds a Range view of a previously declared dense native-endian Coord3D_C32f
+     * source part. Z is a read-only alias; calibration and additional writable
+     * channels have the same contract as addRange().
+     */
+    Range addSourceRangeView(const std::string_view id, const std::string_view sourceComponentId,
+                             const std::uint32_t partIndex, const GraphicsRangeChannel channels = GraphicsRangeChannel::None,
+                             const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        const auto shape = sourceView(sourceComponentId, partIndex);
+        const GraphicsSampleAlias alias{GraphicsAliasedSample::RangeZ, std::string(sourceComponentId), partIndex};
+        if (!shape || shape->kind != graphics_frame_detail::SourceViewKind::RangeZFloat32)
+        {
+            failResource("range", id, "the source part has no exact native Float32 Z view");
+            return addRangeInputs(id, {}, channels, displayName, groupId, &alias);
+        }
+        return addRangeInputs(id, {shape->width, shape->height}, channels, displayName, groupId, &alias);
     }
 
     /** Adds a point cloud with three coordinates for each point and @p channels. */
@@ -582,6 +579,90 @@ private:
         else
             content.addSurface(id, std::move(payload), displayName, groupId);
         return resources<Payload>(content).size() - 1U;
+    }
+
+    [[nodiscard]] std::optional<graphics_frame_detail::SourceViewShape> sourceView(
+        const std::string_view id, const std::size_t partIndex)
+    {
+        const auto& sources = m_assembler.content().sourceComponents;
+        for (std::size_t index = 0U; index < sources.size(); ++index)
+        {
+            const auto& source = sources[index];
+            if (source.descriptor.id != id) continue;
+            const auto shape = graphics_frame_detail::sourceViewShape(source.payload.layout, partIndex);
+            if (!shape || partIndex >= source.payload.partBytes.size()) return std::nullopt;
+            std::size_t bytes = source.payload.partBytes[partIndex].size();
+            forEachPending([&](const Pending& pending) {
+                if (pending.kind == Component::SourceComponent && pending.index == index
+                    && pending.sourcePartIndex == partIndex) bytes = pending.bytes;
+            });
+            return bytes == shape->bytes ? shape : std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    Range addRangeInputs(const std::string_view id, const GraphicsRangeSource& source,
+                         GraphicsRangeChannel channels, const std::string_view displayName,
+                         const std::string_view groupId, const GraphicsSampleAlias* const alias)
+    {
+        if (source.x || source.y) channels |= GraphicsRangeChannel::XY;
+        if (source.intensity) channels |= GraphicsRangeChannel::Intensity;
+        if (source.confidence) channels |= GraphicsRangeChannel::Confidence;
+        if (!alias && !source.z && !source.x && !source.y && !source.intensity && !source.confidence)
+            return addRange(id, source.width, source.height, channels, displayName, groupId);
+
+        RangeFrame range;
+        range.width = source.width;
+        range.height = source.height;
+        if (hasGraphicsRangeChannel(channels, GraphicsRangeChannel::XY))
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        const auto planned = graphics_frame_detail::planGraphicsRangeWrite(rangeLayout(source.width, source.height, channels));
+        const std::size_t index = append(id, std::move(range), displayName, groupId);
+        if (!planned)
+        {
+            failResource("range", id, planned.error() == GraphicsFrameError::Capacity
+                ? "the grid is too large" : "width and height must be positive", planned.error());
+            return Range(*this, index);
+        }
+
+        const RangePlan& plan = planned.value();
+        RangeFrame& payload = m_assembler.content().ranges[index].payload;
+        std::uint16_t inputs = 0U;
+        if (alias)
+        {
+            inputs |= rangePartBit(RangePart::Z);
+            m_assembler.content().ranges[index].descriptor.sampleAliases.push_back(*alias);
+        }
+        const auto channel = [&](const RangePart part, const RangePlan::Channel& layout, auto& span,
+                                 const void* const samples = nullptr) {
+            if (!layout.present || m_error != GraphicsFrameError::None) return;
+            if (samples)
+            {
+                inputs |= rangePartBit(part);
+                if (placeInput(samples, layout.bytes, span, "range", id)) return;
+            }
+
+            Pending pending;
+            pending.kind = Component::Range;
+            pending.rangePart = part;
+            pending.inputSamples = samples;
+            pending.bytes = layout.bytes;
+            pending.alignment = layout.alignment;
+            declare(pending, index);
+        };
+        if (!alias) channel(RangePart::Z, plan.z, payload.zValues, source.z);
+        channel(RangePart::X, plan.x, payload.xValues, source.x);
+        channel(RangePart::Y, plan.y, payload.yValues, source.y);
+        channel(RangePart::ValidMask, plan.validMask, payload.validMask);
+        channel(RangePart::IntensityValidMask, plan.intensityValidMask, payload.intensityValidMask);
+        channel(RangePart::ConfidenceValidMask, plan.confidenceValidMask, payload.confidenceValidMask);
+        channel(RangePart::Intensity, plan.intensity, payload.intensity, source.intensity);
+        channel(RangePart::Confidence, plan.confidence, payload.confidence, source.confidence);
+        channel(RangePart::RangeRaw, plan.rangeRaw, payload.rangeRaw);
+        channel(RangePart::IntensityRaw, plan.intensityRaw, payload.intensityRaw);
+        channel(RangePart::ConfidenceRaw, plan.confidenceRaw, payload.confidenceRaw);
+        channel(RangePart::Rgb, plan.rgb, payload.rgb);
+        return Range(*this, index, inputs);
     }
 
     Image addPlannedImage(const std::string_view id, const GraphicsImageSource& source,
@@ -825,7 +906,8 @@ private:
     /** Uses the already-owned backing, never a separate borrow of producer memory. */
     template<typename T>
     [[nodiscard]] bool placeInput(const void* const samples, const std::size_t bytes,
-                                       GraphicsSpan<T>& span, const char* const kind, const std::string_view id)
+                                       GraphicsSpan<T>& span, const char* const kind, const std::string_view id,
+                                       const std::size_t alignment = alignof(T))
     {
         if (m_assembler.isPublished() || m_reservedMemory.empty()) return false;
         const auto first = reinterpret_cast<std::uintptr_t>(m_reservedMemory.data());
@@ -844,7 +926,7 @@ private:
             failResource(kind, id, "samples reach outside the reserved frame buffer");
             return false;
         }
-        if (address % alignof(T) != 0U)
+        if (address % alignment != 0U)
         {
             if (m_fixedBuffer) m_fixedNeedsFallback = true;
             return false;

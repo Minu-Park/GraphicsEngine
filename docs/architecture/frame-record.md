@@ -37,7 +37,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | --- | --- |
 | Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list), 20 source component (list) |
 | Frame number | 1 number; without this record the source gave none |
-| Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional) |
+| Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 original sample alias (list) |
 | Image | 16 width, 17 height, 18 stride, 19 pixel format, 20 packing, 21 bits per pixel, 22 declared mono source bits, 23 source format, 24 frame sequence, 25 pixels |
 | Range | 16 width, 17 height, 18 length unit, 19 X/Y coordinate mode, 20–22 X, Y and Z scale, 23–25 X, Y and Z offset, 26 range bits, 27 intensity bits, 28 confidence bits, 29 range field, 30 intensity field, 31 confidence field, 32 sensor type, 33 frame id, 34 Z, 35 X, 36 Y, 37 valid mask, 38 intensity valid mask, 39 confidence valid mask, 40 intensity, 41 confidence, 42 raw range, 43 raw intensity, 44 raw confidence, 45 RGB |
 | Point cloud | 16 coordinate unit, 17 XYZ, 18 RGB, 19 scalar field (list) |
@@ -49,6 +49,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Calibration | 1 focal length, 2 principal point, 3 distortion model, 4 distortion, 5 stereo baseline |
 | Attribute | 1 name, 2 unit, 3 type, 4 integer, 5 real, 6 text |
 | Initial view | 1 look direction, 2 view up, 3 distance scale, 4 parallel projection |
+| Original sample alias | 1 typed sample channel (1 image pixels, 2 Range Z), 2 source component resource ID, 3 ordered part index |
 | Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
 | Source part samples | 1 samples (bytes) |
 | Source layout | 1 schema (1), 2 format identity, 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list) |
@@ -68,7 +69,12 @@ publishing refuses the frame.
 A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource, 65535 ordered parts of a source
 component and 256 attributes in a list. The layout contains no pointer or storage address. The ordered sample span
 length, not the format code or reported geometry, is the actual readable byte extent. Source identifiers and
-reported zero values remain distinct from absent facts. The layout version is mandatory even in a standalone record.
+reported zero values remain distinct from absent facts. A source part referenced by an exact typed view is still stored
+only once: image pixels (25) or Range Z (34) are omitted for that alias. The receiver reconstructs the immutable
+typed view from the source part after placement, with the format, row layout, extent, native byte order and
+alignment appropriate to the view. The first supported views are Mono8 and dense native-endian Coord3D_C32f;
+all other source parts can be retained independently from any interpreted representation. The layout version is
+mandatory even in a standalone record.
 `writeGraphicsSampleLayoutRecord()` and `readGraphicsSampleLayoutRecord()` expose exactly this same nested record
 when a consumer needs layout facts independently of the physical storage references.
 

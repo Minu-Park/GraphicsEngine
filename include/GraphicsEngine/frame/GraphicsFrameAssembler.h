@@ -336,12 +336,66 @@ public:
     /** Metadata of this in-progress transaction. */
     [[nodiscard]] GraphicsFrameMetadata& metadata() { return ensureContent().metadata; }
 
+    /**
+     * Materializes no sample arrays. Reconstructs immutable typed views after
+     * the canonical physical parts have been placed or remapped.
+     * The same step is used by frame records before their structure check.
+     */
+    [[nodiscard]] static bool resolveSourceAliases(GraphicsFrameContent& content) noexcept
+    {
+        const auto sourcePart = [&](const GraphicsSampleAlias& alias, const SourceViewKind kind,
+                                    const int width, const int height, const int stride)
+            -> const GraphicsSpan<std::uint8_t>* {
+            const auto source = std::find_if(content.sourceComponents.begin(), content.sourceComponents.end(),
+                [&](const auto& resource) { return resource.descriptor.id == alias.sourceComponentId; });
+            if (source == content.sourceComponents.end() || alias.partIndex >= source->payload.partBytes.size())
+                return nullptr;
+            const auto shape = sourceViewShape(source->payload.layout, alias.partIndex);
+            const auto& bytes = source->payload.partBytes[alias.partIndex];
+            if (!shape || shape->kind != kind || shape->width != width || shape->height != height
+                || (kind == SourceViewKind::Mono8 && shape->stride != stride) || shape->bytes != bytes.size())
+                return nullptr;
+            return &bytes;
+        };
+        for (auto& resource : content.images)
+        {
+            if (resource.descriptor.sampleAliases.empty()) continue;
+            const auto& alias = resource.descriptor.sampleAliases.front();
+            auto& image = resource.payload;
+            if (resource.descriptor.sampleAliases.size() != 1U || alias.sample != GraphicsAliasedSample::ImagePixels
+                || image.pixelFormat != GraphicsImagePixelFormat::Mono8) return false;
+            const auto* bytes = sourcePart(alias, SourceViewKind::Mono8, image.width, image.height, image.stride);
+            if (!bytes) return false;
+            image.pixels = *bytes;
+        }
+        for (auto& resource : content.ranges)
+        {
+            if (resource.descriptor.sampleAliases.empty()) continue;
+            const auto& alias = resource.descriptor.sampleAliases.front();
+            auto& range = resource.payload;
+            if (resource.descriptor.sampleAliases.size() != 1U || alias.sample != GraphicsAliasedSample::RangeZ)
+                return false;
+            const auto* bytes = sourcePart(alias, SourceViewKind::RangeZFloat32, range.width, range.height, 0);
+            if (!bytes) return false;
+            auto values = slice<float>(*bytes, 0U, bytes->size() / sizeof(float));
+            if (!values) return false;
+            range.zValues = std::move(values).value();
+        }
+        const auto noAliases = [](const auto& resources) {
+            return std::all_of(resources.begin(), resources.end(),
+                               [](const auto& resource) { return resource.descriptor.sampleAliases.empty(); });
+        };
+        return noAliases(content.sourceComponents) && noAliases(content.pointClouds) && noAliases(content.surfaces);
+    }
+
     /** Publishes once; the write regions and content() must not be used afterwards. */
     [[nodiscard]] GraphicsResult<GraphicsFrame> publish()
     {
         if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
-        const GraphicsFrameContent& content = ensureContent();
+        GraphicsFrameContent& content = ensureContent();
+        if (!resolveSourceAliases(content))
+            return {GraphicsFrameError::InvalidInput, "A sample alias does not match the original source part."};
         if (!content.isValid()) return {GraphicsFrameError::InvalidInput, content.validationFailureReason()};
         if (m_context->isManaged() && !allSpansBelongToManagedDomain(content))
         {

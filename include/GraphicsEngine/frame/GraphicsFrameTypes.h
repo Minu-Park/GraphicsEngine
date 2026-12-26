@@ -56,6 +56,8 @@ struct GraphicsResourceDescriptor
     // Direct 3D resource only: exact original XY grid, not a projected range.
     std::string sourceGridResourceId;
     GraphicsCaptureInfo capture;
+    /** Sample aliases of this interpreted resource; its original bytes belong to the named source components. */
+    std::vector<GraphicsSampleAlias> sampleAliases;
 };
 
 /** One independently selectable resource owned by a GraphicsFrame revision. */
@@ -860,9 +862,9 @@ void visitSpan(Span& span, Visitor& visit) noexcept
 
 /** One traversal shared by the const and the mutable overloads, so a new span field is listed once. */
 template <typename Range, typename Visitor>
-void forEachRangeSpan(Range& range, Visitor& visit) noexcept
+void forEachRangeSpan(Range& range, Visitor& visit, const bool includeZ = true) noexcept
 {
-    visitSpan(range.zValues, visit);
+    if (includeZ) visitSpan(range.zValues, visit);
     visitSpan(range.xValues, visit);
     visitSpan(range.yValues, visit);
     visitSpan(range.validMask, visit);
@@ -918,17 +920,30 @@ void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
     forEachSurfaceSpan(surface, visit);
 }
 
+[[nodiscard]] inline bool hasSampleAlias(const GraphicsResourceDescriptor& descriptor,
+                                         const GraphicsAliasedSample sample) noexcept
+{
+    return std::any_of(descriptor.sampleAliases.begin(), descriptor.sampleAliases.end(),
+                       [sample](const auto& alias) { return alias.sample == sample; });
+}
+
 /** Traverses the same physical span fields for readers, accounting and mutable remapping. */
 template <typename Images, typename Ranges, typename Clouds, typename Surfaces, typename Sources, typename Visitor>
 void forEachResourceSpan(Images&& images, Ranges&& ranges, Clouds&& clouds, Surfaces&& surfaces,
                          Sources&& sources, Visitor& visit) noexcept
 {
-    for (auto& image : images) visitSpan(image.payload.pixels, visit);
-    for (auto& range : ranges) forEachRangeSpan(range.payload, visit);
+    for (auto& image : images)
+        if (!hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) visitSpan(image.payload.pixels, visit);
+    for (auto& range : ranges)
+        forEachRangeSpan(range.payload, visit, !hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ));
     for (auto& cloud : clouds) forEachCloudSpan(cloud.payload, visit);
     for (auto& surface : surfaces) forEachSurfaceSpan(surface.payload, visit);
     for (auto& source : sources)
-        for (auto& bytes : source.payload.partBytes) visitSpan(bytes, visit);
+        for (std::size_t part = 0U; part < source.payload.partBytes.size(); ++part)
+        {
+            auto& bytes = source.payload.partBytes[part];
+            visit(bytes, sourcePartAlignment(source.payload.layout, part), bytes.byteOffset());
+        }
 }
 
 template <typename Visitor>

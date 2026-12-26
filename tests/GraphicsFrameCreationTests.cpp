@@ -1468,10 +1468,125 @@ void opaqueSourceComponentRetainsIdentity()
         && !source.layout.parts[0].raster && source.layout.parts[0].source.partId == 0U);
     assert(source.partBytes[0].size() == raw.size() && std::equal(raw.begin(), raw.end(), source.partBytes[0].begin()));
 }
+/** The typed resources view the original source parts after final fixed/elastic placement. */
+void canonicalSourceAliasesKeepOnePhysicalSampleArray()
+{
+    const auto layout = [](const GraphicsFormatIdentity& format, const std::uint64_t stride,
+                           const GraphicsSampleByteOrder byteOrder) {
+        GraphicsSampleComponentLayout result;
+        result.format = format;
+        result.extent = GraphicsSampleExtent{3U, 2U};
+        result.parts.resize(1U);
+        auto& part = result.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = result.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, stride * 8U};
+        part.byteOrder = byteOrder;
+        return result;
+    };
+    const auto mono = layout({GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}}, 4U,
+                             GraphicsSampleByteOrder::NotApplicable);
+    const auto height = layout({GraphicsFormatAuthority::GenTL, 0x012000BFU, 4U, {}}, 12U,
+                               GraphicsSampleByteOrder::LittleEndian);
+    constexpr std::array<std::uint8_t, 8> pixels{1, 2, 3, 0xA1, 4, 5, 6, 0xB2};
+    constexpr std::array<float, 6> z{1.5F, 2.0F, -999.0F, -3.5F, 5.0F, 6.0F};
+    constexpr std::array<std::uint8_t, 6> mask{1, 1, 0, 1, 1, 1};
+
+    const auto check = [&](const GraphicsFrame& frame) {
+        assert(frame.sourceComponents().size() == 2U && frame.images().size() == 1U && frame.ranges().size() == 1U);
+        const auto& rawImage = frame.sourceComponents()[0].payload.partBytes[0];
+        const auto& rawZ = frame.sourceComponents()[1].payload.partBytes[0];
+        const auto& image = frame.firstImage()->payload;
+        const auto& range = frame.firstRange()->payload;
+        assert(image.pixels.data() == rawImage.data() && image.pixels.allocation() == rawImage.allocation());
+        assert(image.width == 3 && image.height == 2 && image.stride == 4);
+        assert(std::equal(pixels.begin(), pixels.end(), image.pixels.begin()));
+        assert(static_cast<const void*>(range.zValues.data()) == rawZ.data() && range.zValues.allocation() == rawZ.allocation());
+        assert(std::equal(z.begin(), z.end(), range.zValues.begin()));
+        assert(std::equal(mask.begin(), mask.end(), range.validMask.begin()));
+        assert(range.validMask.allocation() == rawZ.allocation());
+        assert(range.physicalZAt(0, 0) == 13.0F && std::isnan(range.physicalZAt(2, 0)));
+        assert(frame.firstRange()->descriptor.sampleAliases[0].sourceComponentId == "original-z");
+        assert(frame.firstImage()->descriptor.sampleAliases[0].sourceComponentId == "original-mono");
+        std::size_t physicalBytes = 0U, physicalSpans = 0U;
+        auto count = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty()) { physicalBytes += span.sizeBytes(); ++physicalSpans; }
+        };
+        forEachSpan(frame, count);
+        assert(physicalBytes == sizeof(pixels) + sizeof(z) + sizeof(mask) && physicalSpans == 3U);
+    };
+    const auto build = [&](GraphicsFrameBuilder& builder, const void* monoBytes, const void* zBytes) {
+        builder.addSourceComponent("original-mono", mono, {{monoBytes, sizeof(pixels)}});
+        builder.addSourceComponent("original-z", height, {{zBytes, sizeof(z)}});
+        const auto image = builder.addSourceImageView("image", "original-mono", 0U);
+        const auto range = builder.addSourceRangeView("range", "original-z", 0U, GraphicsRangeChannel::ValidMask);
+        assert(!image.data() && !range.z());
+        range->zScale = 2.0;
+        range->zOffset = 10.0;
+        std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+        return published(builder);
+    };
+
+    // Normal slot with room for the generated mask: both original sample arrays stay in place.
+    FixedSource slot(128U);
+    std::memcpy(slot.data(), pixels.data(), sizeof(pixels));
+    std::memcpy(slot.data() + 16U, z.data(), sizeof(z));
+    GraphicsFrame frame;
+    {
+        GraphicsFrameBuilder builder(slot);
+        frame = build(builder, slot.data(), slot.data() + 16U);
+    }
+    check(frame);
+    assert(frame.firstImage()->payload.pixels.data() == slot.data());
+    assert(static_cast<const void*>(frame.firstRange()->payload.zValues.data()) == slot.data() + 16U);
+    assert(slot.fallbackRequests == 0U && slot.returns() == 0U);
+    auto typed = frame.firstRange()->payload.zValues;
+    auto raw = frame.firstSourceComponent()->payload.partBytes[0];
+    frame = {};
+    assert(slot.returns() == 0U && typed[3] == -3.5F);
+    typed = {};
+    assert(slot.returns() == 0U && raw[3] == 0xA1);
+    raw = {};
+    assert(slot.returns() == 1U);
+
+    // Normal exact-fit source slot (no mask room) falls back as one allocation.
+    // A valid unaligned byte source also moves once into correctly aligned final storage.
+    for (const std::size_t offset : {sizeof(pixels), sizeof(pixels) + 1U})
+    {
+        FixedSource tight(offset + sizeof(z));
+        std::memcpy(tight.data(), pixels.data(), sizeof(pixels));
+        std::memcpy(tight.data() + offset, z.data(), sizeof(z));
+        GraphicsFrame copied;
+        {
+            GraphicsFrameBuilder builder(tight);
+            copied = build(builder, tight.data(), tight.data() + offset);
+        }
+        check(copied);
+        assert(tight.fallbackRequests == 1U && tight.returns() == 1U);
+        assert(copied.firstImage()->payload.pixels.data() != tight.data());
+        assert(copied.firstImage()->payload.pixels.allocation() == copied.firstRange()->payload.zValues.allocation());
+        assert(std::memcmp(tight.data() + offset, z.data(), sizeof(z)) == 0);
+    }
+    HostSource host;
+    GraphicsFrameBuilder ordinary(host);
+    const auto copied = build(ordinary, pixels.data(), z.data());
+    check(copied);
+    assert(host.requests == 1 && host.allocator->blocks == 1);
+}
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--source-aliases")
+    {
+        canonicalSourceAliasesKeepOnePhysicalSampleArray();
+        canonicalSourceComponentKeepsPhysicalParts();
+        opaqueSourceComponentRetainsIdentity();
+        rangeSourcesUseFixedPlanesAndRetainTheBacking();
+        rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork();
+        return 0;
+    }
+    canonicalSourceAliasesKeepOnePhysicalSampleArray();
     oneCallCreatesAFrame();
     everyResourceSharesOneBlock();
     pointScalarFieldsUseTheSameHostBlock();
