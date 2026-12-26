@@ -5,6 +5,7 @@
 
 #include "GraphicsCaptureFixture.h"
 #include "GraphicsJpegSourceFixture.h"
+#include "GraphicsStandardHighDepthColorFixture.h"
 #include "TaggedRecordFixture.h"
 #include "framerecord/GraphicsFrameRecord.h"
 
@@ -779,6 +780,69 @@ void aliasRecordsRequestOnlyPhysicalParts()
     assert(movedFrame.value().images()[1].payload.pixels.data() == restoredWord.data());
 }
 
+/** Each normal high-depth color format resolves the original physical samples
+ * once, including a relocated provider and the exact row padding.
+ */
+void highDepthColorAliasesRoundTrip()
+{
+    constexpr int width = 3, height = 2;
+    for (const auto& fixture : GraphicsStandardHighDepthColorFixture::cases)
+    {
+        const int stride = width * fixture.channels * 2 + 2;
+        const int active = width * fixture.channels * 2;
+        std::vector<std::uint8_t> bytes(stride * height, 0xA5U);
+        for (int y = 0; y < height; ++y)
+            for (int offset = 0; offset < active; offset += 2)
+            {
+                const auto code = (1U << (fixture.bits - 2)) + 7U * offset + 3U * y;
+                bytes[y * stride + offset] = static_cast<std::uint8_t>(code);
+                bytes[y * stride + offset + 1U] = static_cast<std::uint8_t>(code >> 8U);
+            }
+        const Storage original, relocated;
+        const auto samples = original.put<std::uint8_t>(0U, 16U, bytes);
+        const auto moved = relocated.put<std::uint8_t>(0U, 16U, bytes);
+        GraphicsSampleComponentLayout layout;
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, fixture.code, 4U, {}};
+        layout.extent = GraphicsSampleExtent{width, height};
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, static_cast<std::uint64_t>(stride) * 8U};
+        part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+        auto packing = fixture.bits == 16 ? GraphicsImagePacking::Packed : GraphicsImagePacking::LowBits;
+        assert(graphicsSourceCanAliasImage(layout, 0U, bytes.size()));
+        GraphicsFrameAssembler builder;
+        builder.content().sourceComponents.push_back({
+            named("original"), GraphicsSampleComponent{layout, {samples}}, std::nullopt});
+        GraphicsImage image;
+        image.width = width; image.height = height; image.stride = stride;
+        image.pixelFormat = fixture.format; image.packing = packing;
+        auto descriptor = named("view");
+        descriptor.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "original", 0U});
+        builder.content().images.push_back({descriptor, image, std::nullopt});
+        const auto frame = builder.publish();
+        assert(frame && frame.value().firstImage()->payload.data() == samples.data());
+        const auto record = write(frame.value(), original);
+        const auto restored = read(record, relocated);
+        assert(restored);
+        const auto& source = restored.value().firstSourceComponent()->payload;
+        const auto& view = restored.value().firstImage()->payload;
+        assert(source.layout.format == layout.format && source.layout.parts[0].raster->rowStrideBits == part.raster->rowStrideBits);
+        assert(view.pixelFormat == fixture.format && view.packing == packing && view.stride == stride);
+        assert(view.data() == source.partBytes[0].data() && view.data() == moved.data());
+        assert(view.data() != samples.data() && view.pixels.allocation() == source.partBytes[0].allocation());
+        assert(std::memcmp(view.data(), bytes.data(), bytes.size()) == 0);
+        std::size_t spans = 0U, size = 0U;
+        auto count = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty()) { ++spans; size += span.sizeBytes(); }
+        };
+        graphics_frame_detail::forEachSpan(restored.value(), count);
+        assert(spans == 1U && size == bytes.size());
+        assert(write(restored.value(), relocated) == record);
+    }
+}
+
 /** Converted presentation bytes are separate from original packed samples and retain explicit provenance. */
 void derivedSourcesRemainDistinctThroughFrameRecords()
 {
@@ -1149,6 +1213,7 @@ int main(int argc, char** argv)
         reportedAndStandardLayoutIdentitiesRoundTrip();
         encodedSourceJpegAliasesRoundTrip();
         aliasRecordsRequestOnlyPhysicalParts();
+        highDepthColorAliasesRoundTrip();
         derivedSourcesRemainDistinctThroughFrameRecords();
         rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
         storedBytesAreTheFormat();
@@ -1161,6 +1226,7 @@ int main(int argc, char** argv)
     reportedAndStandardLayoutIdentitiesRoundTrip();
     encodedSourceJpegAliasesRoundTrip();
     aliasRecordsRequestOnlyPhysicalParts();
+    highDepthColorAliasesRoundTrip();
     derivedSourcesRemainDistinctThroughFrameRecords();
     rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
     storedBytesAreTheFormat();

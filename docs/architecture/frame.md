@@ -152,8 +152,8 @@ identities.
   sample aliases of previously declared source components. The first supported
   projections are byte-strided single-part standard PFNC Mono8/10/12/14/16,
   Mono10/12/14p, all four Bayer CFA patterns in the equivalent depths and
-  packings, RGB8/BGR8/RGB16/BGR16, RGBa8/BGRa8 and RGB10/BGR10/RGB12/BGR12
-  (unpacked low-bit words), BiColorRGBG/BGRG8/10/12 in the stated packed/word
+  packings, RGB/BGR8/16, RGBa/BGRa8/16, and unpacked RGB/BGR and RGBa/BGRa
+  10/12/14 (low-bit words, named component order with alpha last), BiColorRGBG/BGRG8/10/12 in the stated packed/word
   layouts, plus dense native-endian Coord3D_C32f. BiColor retains two measured
   components per logical pixel in the original horizontal phase.
   Ten additional GigE Vision Mono/Bayer 10/12-bit packed-pair IDs use their
