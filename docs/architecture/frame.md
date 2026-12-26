@@ -109,7 +109,9 @@ identities.
   an optional transport namespace and vendor authority. A standard registry key
   is an exact PFNC or GigE Vision key with no additional namespace/vendor scope.
   Transport-native codes and labels can be retained without treating them as
-  canonical aliases. The registry does not guess an interpretation from the
+  canonical aliases. GenTL buffer payload-type and multipart-data-type IDs
+  have separate standard domains (`GenTL.PayloadType` and
+  `GenTL.PartDataType`), not PFNC pixel-format keys. The registry does not guess an interpretation from the
   encoded pixel width or a display name. A known identity is not a declaration
   of decoder, display, numeric analysis or storage conformance.
 - `GraphicsSampleComponentLayout` has the format of the logical component,
@@ -142,8 +144,14 @@ identities.
   The table is keyed by canonical PFNC identities (or the GenTL PFNC32
   namespace), not source-reported labels; word images require known
   little-endian layout, and an incompatible reported packed bit order is not
-  silently changed. The typed
-  view is reconstructed from the source after physical placement, so a physical
+  silently changed. A single encoded JPEG source part can also reference the
+  existing JPEG image decoder without copying the stream: the actual encoding
+  is the standard GenTL payload type 5 or part data type 10, with independently
+  reported positive width and height. Its compressed byte span is authoritative;
+  no raster row stride or invented image geometry is implied. An encoded part
+  may retain a separately reported logical pixel format. If its dimensions
+  are unavailable, keep the original bytes and do not create a typed alias.
+  The typed view is reconstructed from the source after physical placement, so a physical
   frame visitor and both containers see the original sample array once. The
   view's writable data/Z accessor is null; its sample span is only resolved in
   the published frame. Range calibration and other writable channels remain
@@ -177,6 +185,9 @@ the descriptive publication text:
   Its notice permits free use and modification. The header's 276 published named
   format macros (excluding non-format masks) agree with the values document;
   the document supplies 12 further GigE Vision 2.0 identifiers.
+- [GenTL 1.6](https://www.emva.org/wp-content/uploads/GenICam_GenTL_1_6.pdf)
+  pp. 149, 163, defines the separate buffer payload type and multipart data
+  type identities used for the supported JPEG encoded view.
 - [GenDC 1.2](https://www.emva.org/wp-content/uploads/GenICam_GenDC_v1_2.pdf)
   §§2.2.4–2.2.8 and [SFNC 2.8](https://www.emva.org/wp-content/uploads/GenICam_SFNC_v2_8.pdf)
   establish the component/part and capture context for the layout.

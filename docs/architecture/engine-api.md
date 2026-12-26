@@ -155,7 +155,14 @@ auto frame = builder.publish(); // use the typed sample alias after publication
 The layout queries `graphicsSourceCanAliasImage()` and `graphicsSourceCanAliasRangeZ()`
 test the existing typed interpretation without committing memory or promising
 direct placement. The original layout and bytes stay available through
-`frame.sourceComponents()`.
+`frame.sourceComponents()`. For a single JPEG encoded part, use the GenTL
+payload type (`GraphicsFormatAuthority::GenTLPayloadType`, code 5) or part data
+type (`GraphicsFormatAuthority::GenTLPartDataType`, code 10) as the actual
+encoding identity. Preserve a separate reported logical pixel format when
+known. A typed JPEG view requires the actual positive width and height and
+uses the existing JPEG decoder from the original compressed span. Missing
+geometry is preserved as raw-only; the source layout does not have a raster
+row stride.
 A source alias has no writable image data or Range Z accessor. Its typed span
 is resolved by publication after the final physical source placement, not
 while declaring resources. Unsupported source interpretations retain raw data

@@ -20,6 +20,10 @@ namespace GraphicsFormatAuthority
 inline constexpr char Pfnc[] = "PFNC";
 inline constexpr char GigEVision[] = "GigEVision";
 inline constexpr char GenTL[] = "GenTL";
+/** GenTL 1.6 PAYLOADTYPE_INFO_IDS, distinct from its pixel-format namespaces. */
+inline constexpr char GenTLPayloadType[] = "GenTL.PayloadType";
+/** GenTL 1.6 PARTDATATYPE_IDS, distinct from a pixel format or buffer payload type. */
+inline constexpr char GenTLPartDataType[] = "GenTL.PartDataType";
 inline constexpr char Native[] = "GraphicsEngine";
 inline constexpr char Vendor[] = "Vendor";
 }

@@ -74,8 +74,11 @@ reported zero values remain distinct from absent facts. A source part referenced
 only once: image pixels (25) or Range Z (34) are omitted for that alias. The receiver reconstructs the immutable
 typed view from the source part after placement, with the format, row layout, extent, native byte order and
 alignment appropriate to the view. The supported exact views include standard single-raster Mono, Bayer and interleaved RGB/BGR in the documented
-storage layouts, and dense native-endian Coord3D_C32f;
-all other source parts can be retained independently from any interpreted representation. A genuinely
+storage layouts, dense native-endian Coord3D_C32f and a single JPEG encoded
+part with a standard GenTL payload-type or part-data-type identity and known
+positive dimensions. JPEG uses the actual compressed span length, not a
+raster-derived length, and is stored only once like other original samples.
+All other source parts can be retained independently from any interpreted representation. A genuinely
 converted resource retains its own sample array and a derived source reference; unlike a sample alias, a reference
 does not claim that its samples occupy the original storage. Zero and absent part indexes are distinct. The layout version is
 mandatory even in a standalone record.

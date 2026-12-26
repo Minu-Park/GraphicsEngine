@@ -4,6 +4,7 @@
 #endif
 
 #include "GraphicsCaptureFixture.h"
+#include "GraphicsJpegSourceFixture.h"
 #include "TaggedRecordFixture.h"
 #include "framerecord/GraphicsFrameRecord.h"
 
@@ -480,6 +481,67 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
     auto count = [&spans](const auto& span, std::size_t, std::size_t) { if (!span.empty()) ++spans; };
     graphics_frame_detail::forEachSpan(restored.value(), count);
     assert(spans == 4U);
+}
+
+/** A standard encoded image stores one byte stream, rather than imaginary pixel rows. */
+void encodedSourceJpegAliasesRoundTrip()
+{
+    using namespace GraphicsJpegSourceFixture;
+    const Storage original;
+    GraphicsSampleComponent jpeg;
+    jpeg.layout.format = {GraphicsFormatAuthority::GenTLPayloadType, 5U, std::nullopt, {}};
+    jpeg.layout.extent = GraphicsSampleExtent{width, height};
+    jpeg.layout.parts.resize(1U);
+    jpeg.layout.parts[0].kind = GraphicsSampleStorageKind::Encoded;
+    jpeg.layout.parts[0].encoding = jpeg.layout.format;
+    const std::vector<std::uint8_t> encoded(bytes.begin(), bytes.end());
+    jpeg.partBytes.push_back(original.put<std::uint8_t>(0U, 0U, encoded));
+    GraphicsFrameAssembler builder;
+    builder.content().sourceComponents.push_back({named("jpeg-source"), jpeg, std::nullopt});
+    GraphicsImage image;
+    image.width = width; image.height = height; image.stride = width;
+    image.pixelFormat = GraphicsImagePixelFormat::Jpeg;
+    auto id = named("image");
+    id.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "jpeg-source", 0U});
+    builder.content().images.push_back({id, image, std::nullopt});
+    const auto frame = builder.publish();
+    assert(frame && frame.value().firstImage()->payload.pixels.data() == jpeg.partBytes[0].data());
+
+    // Independent golden record: the original standard payload type is NOT a
+    // PFNC pixel ID, and only its actual encoded stream has a storage locator.
+    const Bytes identity = join({text(1U, "GenTL.PayloadType"), number(2U, 5)});
+    const Bytes layout = join({number(1U, 1), field(2U, identity),
+        record(4U, {number(1U, 6), record(2U, {number(1U, 4)})}),
+        record(6U, {number(3U, 2), field(9U, identity)})});
+    static_assert(static_cast<int>(GraphicsImagePixelFormat::Jpeg) == 68);
+    const Bytes expected = join({
+        record(16U, {text(1U, "image"), record(9U, {number(1U, 1), text(2U, "jpeg-source")}),
+            number(16U, 6), number(17U, 4), number(18U, 6), number(19U, 68)}),
+        record(20U, {text(1U, "jpeg-source"), field(16U, layout),
+            record(17U, {place(1U, 0, 0, bytes.size())})})});
+    const Bytes actual = write(frame.value(), original);
+    assert(actual == expected);
+
+    const Storage relocated;
+    const auto stream = relocated.put<std::uint8_t>(0U, 0U, encoded);
+    const auto restored = read(actual, relocated);
+    assert(restored && write(restored.value(), relocated) == expected);
+    const auto& restoredImage = restored.value().firstImage()->payload;
+    const auto& restoredSource = restored.value().firstSourceComponent()->payload;
+    assert(restoredSource.layout.format == jpeg.layout.format);
+    assert(restoredSource.layout.parts[0].encoding == jpeg.layout.parts[0].encoding);
+    assert(!restoredSource.layout.parts[0].raster);
+    assert(restoredImage.pixels.data() == stream.data()
+        && restoredImage.pixels.data() == restoredSource.partBytes[0].data());
+    assert(restoredImage.pixels.allocation() == restoredSource.partBytes[0].allocation());
+    assert(restoredImage.pixels.size() == bytes.size()
+        && std::memcmp(restoredImage.pixels.data(), bytes.data(), bytes.size()) == 0);
+    std::size_t spans = 0U, size = 0U;
+    auto count = [&](const auto& span, std::size_t, std::size_t) {
+        if (!span.empty()) { ++spans; size += span.sizeBytes(); }
+    };
+    graphics_frame_detail::forEachSpan(restored.value(), count);
+    assert(spans == 1U && size == bytes.size());
 }
 
 /** A new backing returned by the record provider reconstructs both typed views without a duplicate request. */
@@ -977,6 +1039,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--source-layout")
     {
         sourceLayoutsAndPhysicalPartsRoundTrip();
+        encodedSourceJpegAliasesRoundTrip();
         aliasRecordsRequestOnlyPhysicalParts();
         derivedSourcesRemainDistinctThroughFrameRecords();
         rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
@@ -987,6 +1050,7 @@ int main(int argc, char** argv)
         return 0;
     }
     sourceLayoutsAndPhysicalPartsRoundTrip();
+    encodedSourceJpegAliasesRoundTrip();
     aliasRecordsRequestOnlyPhysicalParts();
     derivedSourcesRemainDistinctThroughFrameRecords();
     rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();

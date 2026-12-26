@@ -1,5 +1,6 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsCaptureFixture.h"
+#include "GraphicsJpegSourceFixture.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/VtkPolyDataGeometry.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -1176,6 +1177,7 @@ private slots:
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
     void gfdDerivedSourceRelationsRoundTrip();
     void standardImageAliasesKeepCodesAndExistingDecode();
+    void standardEncodedJpegAliasRetainsPixelsAndSource();
     void gfdRefusesDamagedCaptureInformation();
     void projectedRangeKeepsItsCapture();
     void gfdMultiSourceRoundTripPreservesRootsDescriptorsAliasingAndMetadata();
@@ -3167,6 +3169,130 @@ void GraphicsSceneFileLoaderTests::gfdDerivedSourceRelationsRoundTrip()
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 3; ++x)
             QCOMPARE(graphicsImageScalarAt(decoded.payload, x, y), static_cast<double>(codes[y * 3 + x]));
+}
+
+void GraphicsSceneFileLoaderTests::standardEncodedJpegAliasRetainsPixelsAndSource()
+{
+    using namespace GraphicsJpegSourceFixture;
+    using F = GraphicsImagePixelFormat;
+    const GraphicsFormatIdentity payloadType{GraphicsFormatAuthority::GenTLPayloadType, 5U, std::nullopt, {}};
+    const GraphicsFormatIdentity partType{GraphicsFormatAuthority::GenTLPartDataType, 10U, std::nullopt, {}};
+    const GraphicsFormatIdentity logicalRgb{GraphicsFormatAuthority::Pfnc, 0x02180014U, std::nullopt, {}};
+    const auto legacy = GraphicsFrame::fromImage({bytes.data(), width, height, F::Jpeg, width, bytes.size()});
+    QVERIFY(legacy);
+    QImage legacyBuffer;
+    const auto former = NativeImageConversion::convertGraphicsImageToQImage(
+        legacy.value().firstImage()->payload, legacyBuffer, QSize{}, 1);
+    QCOMPARE(former.size(), QSize(width, height));
+    // Ensure actual decoded colors, not a placeholder or a black raster.
+    QVERIFY(former.pixelColor(0, 0) != former.pixelColor(width - 1, height - 1));
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    for (const auto& format : {payloadType, partType, logicalRgb})
+    {
+        GraphicsSampleComponentLayout layout;
+        layout.format = format;
+        layout.parts.resize(1U);
+        auto& part = layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Encoded;
+        if (format == logicalRgb)
+        {
+            part.encoding = payloadType;
+            part.extent = GraphicsSampleExtent{width, height};
+        }
+        else
+        {
+            layout.extent = GraphicsSampleExtent{width, height};
+            if (format == payloadType) part.format = logicalRgb;
+        }
+        QVERIFY(graphicsSourceCanAliasImage(layout, 0U, bytes.size()));
+        GraphicsFrameBuilder builder;
+        auto* reserved = builder.reserve(bytes.size());
+        QVERIFY(reserved);
+        std::memcpy(reserved, bytes.data(), bytes.size());
+        builder.addSourceComponent("jpeg-original", layout, {{reserved, bytes.size()}});
+        const auto view = builder.addSourceImageView("image", "jpeg-original", 0U);
+        QVERIFY(!view.data());
+        const auto published = builder.publish();
+        QVERIFY(published);
+        QCOMPARE(published.value().firstImage()->payload.pixels.data(), static_cast<const std::uint8_t*>(reserved));
+        const auto verify = [&](const GraphicsFrame& frame) {
+            QVERIFY(frame.hasImage() && frame.hasSourceComponents());
+            const auto& image = frame.firstImage()->payload;
+            const auto& original = frame.firstSourceComponent()->payload;
+            QVERIFY(original.layout.format == layout.format);
+            QVERIFY(original.layout.parts[0].format == part.format);
+            QVERIFY(original.layout.parts[0].encoding == part.encoding);
+            QVERIFY(!original.layout.parts[0].raster);
+            QCOMPARE(image.pixelFormat, F::Jpeg);
+            QCOMPARE(image.width, width); QCOMPARE(image.height, height);
+            QCOMPARE(image.pixels.data(), original.partBytes[0].data());
+            QVERIFY(image.pixels.allocation() == original.partBytes[0].allocation());
+            QCOMPARE(image.pixels.size(), bytes.size());
+            QVERIFY(std::equal(bytes.begin(), bytes.end(), image.pixels.begin()));
+            std::size_t spans = 0U, size = 0U;
+            auto count = [&](const auto& span, std::size_t, std::size_t) {
+                if (!span.empty()) { ++spans; size += span.sizeBytes(); }
+            };
+            graphics_frame_detail::forEachSpan(frame, count);
+            QCOMPARE(spans, std::size_t(1)); QCOMPARE(size, bytes.size());
+            QImage buffer;
+            const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize{}, 1);
+            QCOMPARE(raster.size(), former.size());
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x) QCOMPARE(raster.pixelColor(x, y), former.pixelColor(x, y));
+        };
+        verify(published.value());
+
+        // The actual GFD file path and borrowed stream each retain the
+        // identical encoded bytes exactly once, not an extra JPEG image blob.
+        const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(
+            published.value(), directory.filePath(QString::number(static_cast<qulonglong>(format.code)) + ".gfd"));
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        verify(loaded.frame);
+
+        auto encoded = std::make_shared<QByteArray>();
+        QBuffer output(encoded.get());
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(published.value(), output).success);
+        output.close();
+        QBuffer input(encoded.get());
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        std::size_t arrays = 0U, sampleBytes = 0U;
+        const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), encoded,
+            [&](const std::uint8_t* data, std::size_t size) {
+                ++arrays; sampleBytes += size;
+                return std::shared_ptr<const std::uint8_t>(encoded, data);
+            });
+        QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+        QCOMPARE(arrays, std::size_t(1)); QCOMPARE(sampleBytes, bytes.size());
+        verify(restored.frame);
+    }
+
+    // A valid GenTL encoded stream whose actual extent was not reported
+    // remains a complete raw resource. Do not invent a 1 x 1 typed image.
+    GraphicsSampleComponentLayout layout;
+    layout.format = payloadType;
+    layout.parts.resize(1U);
+    layout.parts[0].kind = GraphicsSampleStorageKind::Encoded;
+    QVERIFY(!graphicsSourceCanAliasImage(layout, 0U, bytes.size()));
+    GraphicsFrameBuilder rawBuilder;
+    rawBuilder.addSourceComponent("jpeg-original", layout, {{bytes.data(), bytes.size()}});
+    const auto raw = rawBuilder.publish();
+    QVERIFY(raw && !raw.value().hasImage());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(raw.value(), directory.filePath("jpeg-extent-unknown.gfd"));
+    QVERIFY(saved.success);
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QVERIFY(loaded.frame.hasSourceComponents() && !loaded.frame.hasImage());
+    const auto& retained = loaded.frame.firstSourceComponent()->payload;
+    QVERIFY(retained.layout.format == layout.format && !retained.layout.extent);
+    QVERIFY(!retained.layout.parts[0].extent && !retained.layout.parts[0].raster);
+    QCOMPARE(retained.partBytes[0].size(), bytes.size());
+    QVERIFY(std::equal(bytes.begin(), bytes.end(), retained.partBytes[0].begin()));
 }
 
 void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecode()

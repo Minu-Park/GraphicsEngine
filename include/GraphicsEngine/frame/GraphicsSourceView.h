@@ -27,6 +27,12 @@ struct SourceViewShape
     std::size_t alignment;
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
     GraphicsImagePacking packing = GraphicsImagePacking::Packed;
+
+    /** Raster views have an exact row-derived extent. A compressed view uses the actual source span length. */
+    [[nodiscard]] bool matchesReadableBytes(const std::size_t readableBytes) const noexcept
+    {
+        return pixelFormat == GraphicsImagePixelFormat::Jpeg ? readableBytes != 0U : bytes == readableBytes;
+    }
 };
 
 enum class SourceImageOrder { Bytes, LittleEndianWords, LsbPacked };
@@ -99,13 +105,52 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     return nullptr;
 }
 
+/**
+ * Official GenTL 1.6 §6.4.4.5 PAYLOAD_TYPE_JPEG (5) and PART_DATATYPE_JPEG (10).
+ * Neither is a PFNC pixel-format identifier. The declared encoding, never
+ * the first bytes or a reported name, identifies the compressed part.
+ */
+[[nodiscard]] inline bool isGenTlJpeg(const GraphicsFormatIdentity& identity) noexcept
+{
+    return !identity.namespaceCode && identity.vendorAuthority.empty()
+        && ((identity.authority == GraphicsFormatAuthority::GenTLPayloadType && identity.code == 5U)
+            || (identity.authority == GraphicsFormatAuthority::GenTLPartDataType && identity.code == 10U));
+}
+
+[[nodiscard]] inline std::optional<SourceViewShape> encodedJpegView(
+    const GraphicsSampleComponentLayout& layout, const GraphicsSamplePartLayout& part) noexcept
+{
+    if (part.kind != GraphicsSampleStorageKind::Encoded || part.raster || part.firstBitOffset != 0U)
+        return std::nullopt;
+    const bool jpeg = part.encoding ? isGenTlJpeg(*part.encoding)
+                                    : isGenTlJpeg(layout.format) || (part.format && isGenTlJpeg(*part.format));
+    if (!jpeg) return std::nullopt;
+    const auto* componentExtent = layout.extent && layout.extent->height ? &*layout.extent : nullptr;
+    const auto* partExtent = part.extent && part.extent->height ? &*part.extent : nullptr;
+    if (layout.extent && part.extent
+        && (layout.extent->width != part.extent->width
+            || (componentExtent && partExtent && componentExtent->height != partExtent->height)))
+        return std::nullopt;
+    const auto* extent = componentExtent ? componentExtent : partExtent;
+    constexpr auto maxInt = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
+    if (!extent || extent->width == 0U || *extent->height == 0U
+        || extent->width > maxInt || *extent->height > maxInt) return std::nullopt;
+    const auto width = static_cast<int>(extent->width);
+    // Jpeg's existing typed interface has no addressable sample rows; its
+    // positive stride member is only a placeholder. The original part has
+    // no raster stride and its actual compressed byte count is authoritative.
+    return SourceViewShape{SourceViewKind::Image, width, static_cast<int>(*extent->height), width,
+                           0U, 1U, GraphicsImagePixelFormat::Jpeg, GraphicsImagePacking::Packed};
+}
+
 [[nodiscard]] inline std::optional<SourceViewShape> sourceViewShape(
     const GraphicsSampleComponentLayout& layout, const std::size_t partIndex) noexcept
 {
-    // A typed alias is an exact view of one source raster, never a conversion.
+    // A typed alias is an exact view of one source part, never a conversion.
     if (layout.parts.size() != 1U || partIndex != 0U) return std::nullopt;
-    const auto* format = sourcePfncFormat(layout.format);
     const auto& part = layout.parts[partIndex];
+    if (part.kind == GraphicsSampleStorageKind::Encoded) return encodedJpegView(layout, part);
+    const auto* format = sourcePfncFormat(layout.format);
     if (!format || (part.format && sourcePfncFormat(*part.format) != format)
         || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
         || !part.extent || !part.extent->height || !part.raster
@@ -175,7 +220,7 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
                                                        const std::size_t partIndex, const std::size_t readableBytes) noexcept
 {
     const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
-    return shape && shape->kind == graphics_frame_detail::SourceViewKind::Image && shape->bytes == readableBytes;
+    return shape && shape->kind == graphics_frame_detail::SourceViewKind::Image && shape->matchesReadableBytes(readableBytes);
 }
 
 /** Whether the original part can be viewed as dense native-endian Float32 Range Z without conversion. */
@@ -183,5 +228,5 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
                                                         const std::size_t partIndex, const std::size_t readableBytes) noexcept
 {
     const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
-    return shape && shape->kind == graphics_frame_detail::SourceViewKind::RangeZFloat32 && shape->bytes == readableBytes;
+    return shape && shape->kind == graphics_frame_detail::SourceViewKind::RangeZFloat32 && shape->matchesReadableBytes(readableBytes);
 }

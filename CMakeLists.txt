@@ -233,7 +233,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_compile_features(GraphicsEngineTaggedRecordTests PRIVATE cxx_std_17)
     add_test(NAME GraphicsEngineTaggedRecordTests COMMAND GraphicsEngineTaggedRecordTests)
     add_executable(GraphicsEngineFrameRecordTests
-        tests/GraphicsFrameRecordTests.cpp tests/GraphicsCaptureFixture.h)
+        tests/GraphicsFrameRecordTests.cpp tests/GraphicsCaptureFixture.h tests/GraphicsJpegSourceFixture.h)
     set_target_properties(GraphicsEngineFrameRecordTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_link_libraries(GraphicsEngineFrameRecordTests PRIVATE GraphicsEngine::FrameRecord)
     add_test(NAME GraphicsEngineFrameRecordTests COMMAND GraphicsEngineFrameRecordTests)
@@ -1161,6 +1161,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
         qt_add_executable(GraphicsEngineSceneFileLoaderTests
             tests/GraphicsSceneFileLoaderTests.cpp
+            tests/GraphicsJpegSourceFixture.h
         )
         target_include_directories(GraphicsEngineSceneFileLoaderTests
             PRIVATE

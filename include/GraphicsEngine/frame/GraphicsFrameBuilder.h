@@ -598,7 +598,7 @@ private:
                 if (pending.kind == Component::SourceComponent && pending.index == index
                     && pending.sourcePartIndex == partIndex) { bytes = pending.bytes; input = &pending; }
             });
-            if (bytes != shape->bytes) return std::nullopt;
+            if (!shape->matchesReadableBytes(bytes)) return std::nullopt;
             const auto alignment = shape->alignment;
             if (input)
             {
