@@ -91,9 +91,8 @@ struct BayerOutputLayout
     const QRect& sourceRect);
 
 /**
- * @brief Demosaics one Bayer tile.
- * @details The crop carries an aligned margin of at least one sample, so
- *          interpolation at the tile border reads the true neighbors and
+ * @brief Demosaics one Bayer tile from the rows of @p source, without copying them.
+ * @details Interpolation at the tile border reads the true neighbors, so
  *          adjacent tiles meet without a seam.
  */
 [[nodiscard]] QImage convertBayerTile(

@@ -1408,8 +1408,8 @@ private slots:
         const std::array<int, 5> depths = {8, 10, 12, 14, 16};
         for (int pattern = 0; pattern < 4; ++pattern)
             for (int depth = 0; depth < 5; ++depth)
-                for (const auto alignment : {GraphicsImagePacking::Packed,
-                        GraphicsImagePacking::LowBits, GraphicsImagePacking::HighBits}) {
+                for (const auto alignment : {GraphicsImagePacking::Packed, GraphicsImagePacking::LowBits,
+                        GraphicsImagePacking::HighBits, GraphicsImagePacking::PackedPairs}) {
                     if (!GraphicsImageValidation::supportsPacking(formats[pattern][depth], alignment)) continue;
                     const auto name = QString("%1-%2-%3").arg(phases[pattern]).arg(depths[depth]).arg(int(alignment));
                     QTest::newRow(qPrintable(name)) << int(formats[pattern][depth]) << depths[depth]
@@ -1426,8 +1426,10 @@ private slots:
         const auto expectedCode = [bits](int x, int y) {
             return ((1U << bits) - 1U - 19U * x - 23U * y) & ((1U << bits) - 1U);
         };
-        const bool words = bits > 8 && alignment != int(GraphicsImagePacking::Packed);
-        const int stride = (words ? 7 * 2 : (7 * bits + 7) / 8) + 7;
+        const bool pairs = alignment == int(GraphicsImagePacking::PackedPairs);
+        const bool words = bits > 8 && !pairs && alignment != int(GraphicsImagePacking::Packed);
+        const int stride = int(GraphicsImageValidation::minimumRowBytes(
+            GraphicsImagePixelFormat(format), GraphicsImagePacking(alignment), 7)) + 7;
         auto source = buildNativeImage(
             GraphicsImagePixelFormat(format), 7, 5, stride,
             [&](std::uint8_t* data) {
@@ -1435,6 +1437,13 @@ private slots:
                     auto* row = data + y * stride;
                     for (int x = 0; x < 7; ++x) {
                         unsigned code = expectedCode(x, y);
+                        if (pairs) {
+                            // Two samples share three bytes: the low bits of both lie in the middle one.
+                            auto* pair = row + x / 2 * 3;
+                            pair[x % 2 * 2] = std::uint8_t(code >> (bits - 8));
+                            pair[1] |= std::uint8_t((code & ((1U << (bits - 8)) - 1U)) << (x % 2 * 4));
+                            continue;
+                        }
                         if (words && alignment == int(GraphicsImagePacking::HighBits)) code <<= 16 - bits;
                         const int storedBits = words ? 16 : bits;
                         for (int bit = 0; bit < storedBits; ++bit)
@@ -3095,6 +3104,61 @@ private slots:
         const auto isolated = NativeImageConversion::convertGraphicsImageToQImage(one, buffer, QSize(), 1);
         QCOMPARE(isolated.size(), QSize(1, 1));
         QCOMPARE(isolated.pixelColor(0, 0), QColor(165, 0, 0));
+    }
+
+    void bayerTilesMatchTheFullConversion_data()
+    {
+        bayerPixelLabelsPreserveOriginalSamples_data();
+    }
+
+    // GE-167: a tile reads the rows of the frame itself, so each of its pixels
+    // must equal the same pixel of the whole demosaiced frame, borders included.
+    void bayerTilesMatchTheFullConversion()
+    {
+        QFETCH(int, format);
+        QFETCH(int, bits);
+        QFETCH(int, alignment);
+        constexpr int width = 23;
+        constexpr int height = 13;
+        const int stride = int(GraphicsImageValidation::minimumRowBytes(
+            GraphicsImagePixelFormat(format), GraphicsImagePacking(alignment), width)) + 5;
+        const auto source = buildNativeImage(
+            GraphicsImagePixelFormat(format), width, height, stride,
+            [&](std::uint8_t* bytes) {
+                std::uint32_t state = 2463534242U;
+                for (int i = 0; i < stride * height; ++i)
+                {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    bytes[i] = static_cast<std::uint8_t>(state >> 24);
+                }
+                if (alignment == int(GraphicsImagePacking::LowBits))
+                    for (int y = 0; y < height; ++y)
+                        for (int x = 0; x < width; ++x)
+                            bytes[y * stride + x * 2 + 1] &= static_cast<std::uint8_t>((1U << (bits - 8)) - 1U);
+            },
+            GraphicsImagePacking(alignment));
+        QImage buffer;
+        const auto full = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(), 1);
+        QCOMPARE(full.size(), QSize(width, height));
+        const auto plan = ImageDisplayPlan::resolve(source, {});
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const QColor color = full.pixelColor(x, y);
+                QVERIFY(ImageHoverSampler::nativeHoverText(source, plan, QPoint(x, y)).endsWith(
+                    QStringLiteral(" | RGB %1 %2 %3").arg(color.red()).arg(color.green()).arg(color.blue())));
+                for (const QSize extent : {QSize(1, 1), QSize(5, 3), QSize(width, height)})
+                {
+                    const QRect request = QRect(QPoint(x, y), extent).intersected(QRect(0, 0, width, height));
+                    const QRect rect = NativeImageConversion::normalizedNativeTileRect(source, plan, request);
+                    const auto tile = NativeImageConversion::convertBayerTile(
+                        source, plan, request, QSize(), 1, NativeImageConversion::kAllRgbChannels);
+                    QVERIFY(rect.contains(request));
+                    QCOMPARE(tile, full.copy(rect));
+                }
+            }
     }
 
     void biColorAndYcbcrKeepFixedPixels()
