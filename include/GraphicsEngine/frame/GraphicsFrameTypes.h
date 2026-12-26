@@ -174,10 +174,11 @@ struct GraphicsFrameFileOrigin
  * Resources of one kind in a GraphicsFrameContent, recycled by count.
  *
  * Only the first size() elements belong to the frame. Elements past size()
- * stay constructed in their default state, so a later append assigns into
- * them and reuses their string and vector capacity instead of allocating.
- * clear() and shrinking assignments reset the dropped elements to default
- * values, releasing every span they referenced, without destroying them.
+ * stay constructed for later assignment, so string and vector capacity can
+ * be reused instead of allocating. clear() and shrinking assignments drop
+ * every logical value and sample span. An inactive source-component slot
+ * may retain only cleared optional identity string capacity; a default
+ * appendRecycled() never exposes this internal spare.
  * Storage grows only past the high-water mark.
  */
 template <typename Payload>
@@ -282,6 +283,10 @@ public:
     [[nodiscard]] value_type& appendRecycled()
     {
         if (m_size == m_storage.size()) m_storage.emplace_back();
+        // This entry point promises a default resource, unlike appendWith
+        // which replaces the inactive source layout as a complete value.
+        if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
+            m_storage[m_size].payload.layout.format.reset();
         return m_storage[m_size++];
     }
 
@@ -291,11 +296,15 @@ public:
      * fill leaves the list unchanged.
      */
     template <typename Fill>
-    value_type& appendWith(Fill&& fill)
+    value_type& appendWith(Fill&& fill, const bool reuseSourceIdentity = false)
     {
         if (m_size < m_storage.size())
         {
             value_type& target = m_storage[m_size];
+            // Generic fills receive a default resource. Only the internal
+            // complete-layout append may use the inactive identity spare.
+            if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
+                if (!reuseSourceIdentity) target.payload.layout.format.reset();
             try
             {
                 fill(target);
@@ -314,7 +323,7 @@ public:
         return m_storage[m_size++];
     }
 
-    /** Resets every used element to its default state and keeps it for reuse. */
+    /** Drops every active value and sample span, keeping inactive capacity. */
     void clear() noexcept
     {
         for (std::size_t index = 0; index < m_size; ++index) resetElement(m_storage[index]);
@@ -335,10 +344,27 @@ private:
         m_size = count;
     }
 
-    /** Copy-assigns the default value: drops spans and views, clears strings, keeps capacity. */
+    /** Drops every sample span and logical metadata value. */
     static void resetElement(value_type& element) noexcept
     {
-        element = defaultValue<value_type>();
+        if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
+        {
+            // The reported identity is optional. Ordinary assignment of the
+            // default disengages it and discards long vendor-authority string
+            // capacity every frame. Save only cleared capacity in the
+            // inactive element, never its code, namespace, or string values.
+            auto spare = std::move(element.payload.layout.format);
+            element = defaultValue<value_type>();
+            if (spare)
+            {
+                spare->authority.clear();
+                spare->vendorAuthority.clear();
+                spare->code = 0U;
+                spare->namespaceCode.reset();
+                element.payload.layout.format = std::move(spare);
+            }
+        }
+        else element = defaultValue<value_type>();
     }
 
     std::vector<value_type> m_storage;
@@ -721,6 +747,24 @@ public:
                                              const std::string_view displayName = {}, const std::string_view groupId = {})
     {
         append(sourceComponents, id, value, displayName, groupId, std::nullopt);
+        return *this;
+    }
+
+    /** Internal builder entry: assign a complete source layout directly into
+     * a recycled slot, before any source bytes are placed. A null descriptor
+     * denotes the same default resource used by the builder's error path.
+     */
+    GraphicsFrameContent& addSourceLayout(const std::string_view id, const GraphicsSampleComponentLayout* layout,
+                                          const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        sourceComponents.appendWith([&](GraphicsSampleComponentResource& target) {
+            target.descriptor.id.assign(id.data(), id.size());
+            target.descriptor.displayName.assign(displayName.data(), displayName.size());
+            target.descriptor.groupId.assign(groupId.data(), groupId.size());
+            target.payload.layout = layout ? *layout : defaultValue<GraphicsSampleComponentLayout>();
+            target.payload.partBytes.clear();
+            target.initialView.reset();
+        }, true);
         return *this;
     }
 

@@ -366,8 +366,12 @@ public:
                                        const GraphicsSamplePartSource* const parts, const std::size_t partCount,
                                        const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        const std::size_t index = append(id, GraphicsSampleComponent{}, displayName, groupId);
-        auto& resource = m_assembler.content().sourceComponents[index].payload;
+        auto& content = m_assembler.content();
+        const bool validLayout = partCount <= GraphicsSampleComponent::kMaximumParts
+            && parts && partCount != 0U && partCount == layout.parts.size();
+        const auto index = content.sourceComponents.size();
+        content.addSourceLayout(id, validLayout ? &layout : nullptr, displayName, groupId);
+        auto& resource = content.sourceComponents[index].payload;
         if (partCount > GraphicsSampleComponent::kMaximumParts)
         {
             failResource("source-component", id, "there are too many source parts", GraphicsFrameError::Capacity);
@@ -378,7 +382,6 @@ public:
             failResource("source-component", id, "the source parts and readable spans do not agree");
             return SourceComponent(*this, index);
         }
-        resource.layout = layout;
         resource.partBytes.resize(partCount);
         for (std::size_t part = 0U; part < partCount && m_error == GraphicsFrameError::None; ++part)
         {
