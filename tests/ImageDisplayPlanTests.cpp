@@ -9,6 +9,7 @@
 #include <QtTest/QtTest>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iterator>
 
@@ -164,18 +165,18 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer BG 12
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer BG 14
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer BG 16
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 10
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor RGBG 12
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 10
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GRGB 12
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 10
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor BGRG 12
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 8
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 10
-    {D::BiColor, QImage::Format_RGB888, H::ConvertedSample, 2}, // BiColor GBGR 12
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor RGBG 8
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor RGBG 10
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor RGBG 12
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor GRGB 8
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor GRGB 10
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor GRGB 12
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor BGRG 8
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor BGRG 10
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor BGRG 12
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor GBGR 8
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor GBGR 10
+    {D::BiColor, QImage::Format_RGB888, H::BiColorRaw, 2}, // BiColor GBGR 12
     {D::None, QImage::Format_Invalid, H::None, 1}, // Raw
     {D::Jpeg, QImage::Format_Invalid, H::JpegRaster, 1}, // JPEG
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Signed
@@ -442,6 +443,91 @@ private slots:
                 }
             }
         }
+    }
+
+    void biColorReadoutRetainsExactlyTwoCodes_data()
+    {
+        QTest::addColumn<Format>("format");
+        QTest::addColumn<GraphicsImagePacking>("packing");
+        QTest::addColumn<int>("bits");
+        QTest::addColumn<bool>("greenFirst");
+        QTest::addColumn<bool>("redFirst");
+        struct Phase {
+            const char* name;
+            std::array<Format, 3> formats;
+            bool greenFirst, redFirst;
+        };
+        const Phase phases[] = {
+            {"rgbg", {Format::BiColorRGBG8, Format::BiColorRGBG10, Format::BiColorRGBG12}, false, true},
+            {"grgb", {Format::BiColorGRGB8, Format::BiColorGRGB10, Format::BiColorGRGB12}, true, true},
+            {"bgrg", {Format::BiColorBGRG8, Format::BiColorBGRG10, Format::BiColorBGRG12}, false, false},
+            {"gbgr", {Format::BiColorGBGR8, Format::BiColorGBGR10, Format::BiColorGBGR12}, true, false},
+        };
+        using P = GraphicsImagePacking;
+        const int depths[] = {8, 10, 12};
+        for (const auto& phase : phases)
+            for (std::size_t n = 0; n < phase.formats.size(); ++n)
+                for (const auto packing : {P::Packed, P::LowBits, P::HighBits})
+                {
+                    if (depths[n] == 8 && packing != P::Packed) continue;
+                    const char* layout = packing == P::Packed ? "packed" : packing == P::LowBits ? "low" : "high";
+                    QTest::newRow(qPrintable(QStringLiteral("%1-%2-%3").arg(QString::fromLatin1(phase.name))
+                        .arg(depths[n]).arg(QString::fromLatin1(layout))))
+                        << phase.formats[n] << packing << depths[n] << phase.greenFirst << phase.redFirst;
+                }
+    }
+
+    void biColorReadoutRetainsExactlyTwoCodes()
+    {
+        QFETCH(Format, format);
+        QFETCH(GraphicsImagePacking, packing);
+        QFETCH(int, bits);
+        QFETCH(bool, greenFirst);
+        QFETCH(bool, redFirst);
+        constexpr int width = 3, height = 2;
+        const int storedBits = packing == GraphicsImagePacking::Packed ? bits : 16;
+        const int active = (width * 2 * storedBits + 7) / 8;
+        GraphicsImage source;
+        source.width = width; source.height = height; source.stride = active + 4;
+        source.pixelFormat = format; source.packing = packing;
+        GraphicsFrameAssembler assembler;
+        auto region = assembler.reserve<std::uint8_t>(source.stride * height, 4U).value();
+        const auto original = [&](const int y, const int x, const bool green) {
+            return (1U << (bits - (green ? 1 : 2))) + static_cast<unsigned>(x + 3 * y);
+        };
+        for (int y = 0; y < height; ++y)
+        {
+            auto* row = region.data() + y * source.stride;
+            std::fill(row, row + active, std::uint8_t{0});
+            std::fill(row + active, row + source.stride, std::uint8_t{0xA5});
+            for (int x = 0; x < width; ++x)
+                for (int component = 0; component < 2; ++component)
+                {
+                    const bool green = (component == 0) == greenFirst;
+                    auto code = original(y, x, green);
+                    if (packing == GraphicsImagePacking::HighBits) code <<= 16 - bits;
+                    const int first = (x * 2 + component) * storedBits;
+                    for (int bit = 0; bit < storedBits; ++bit)
+                        if (code & (1U << bit))
+                            row[(first + bit) / 8] |= static_cast<std::uint8_t>(1U << ((first + bit) % 8));
+                }
+        }
+        source.pixels = assembler.seal(std::move(region));
+        QVERIFY(source.isValid());
+        const auto plan = ImageDisplayPlan::resolve(source, {});
+        QCOMPARE(plan.decoder, ImageDisplayPlan::Decoder::BiColor);
+        QCOMPARE(plan.hover, ImageDisplayPlan::Hover::BiColorRaw);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const auto channel = ((x & 1) == 0) == redFirst ? QStringLiteral("R") : QStringLiteral("B");
+                const auto green = original(y, x, true);
+                const auto other = original(y, x, false);
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(x, y)),
+                         QStringLiteral("G %1\n%2 %3").arg(green).arg(channel).arg(other));
+                QCOMPARE(ImageHoverSampler::nativeHoverText(source, plan, QPoint(x, y)),
+                         QStringLiteral("X%1 Y%2 | Raw G %3 %4 %5").arg(x).arg(y).arg(green).arg(channel).arg(other));
+            }
     }
 
     void fullDepthRgbReadoutSeparatesIdenticalDisplayColors_data()

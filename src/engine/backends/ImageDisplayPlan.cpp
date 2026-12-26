@@ -220,7 +220,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         break;
     case Family::BiColor:
         plan.decoder = Decoder::BiColor;
-        plan.hover = Hover::ConvertedSample;
+        plan.hover = Hover::BiColorRaw;
         plan.sampleFormat = QImage::Format_RGB888;
         plan.biColorPattern = *biColorPatternFor(info.cfa);
         break;
