@@ -93,7 +93,7 @@ The backend evaluates new source dimensions before installation and revisits
 the route on zoom, settled viewport resize, and color changes. A full-frame
 view pans using its installed raster. Native hover reads the logical pixel
 from the source in every presentation, including downsampled Fit. For native
-16-bit RGB and RGBA channels, hover and zoomed pixel labels report the original
+10-, 12-, 14- and 16-bit RGB/BGR and RGBA/BGRA channels, hover and zoomed pixel labels report the original
 codes (including alpha when present), even though the displayed colors use an
 8-bit raster. Compressed JPEG reads from its full-size decoded source raster.
 

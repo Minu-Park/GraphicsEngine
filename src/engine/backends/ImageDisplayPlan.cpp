@@ -198,7 +198,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         if (info.componentCount == 3 || info.alpha)
         {
             if (info.componentBits == 8) plan.hover = Hover::PackedRgb8;
-            if (info.componentBits == 16) plan.hover = Hover::Rgb16;
+            if (info.componentBits > 8 && info.componentBits <= 16) plan.hover = Hover::RgbFullDepth;
         }
         if (rowsAreQImageFormat(format))
         {
