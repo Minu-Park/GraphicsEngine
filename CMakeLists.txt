@@ -1258,7 +1258,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     set_target_properties(GraphicsEngineImageDisplayPlanTests PROPERTIES WIN32_EXECUTABLE FALSE)
     target_include_directories(GraphicsEngineImageDisplayPlanTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(GraphicsEngineImageDisplayPlanTests
-        PRIVATE GraphicsEngineImageRaster GraphicsEngine::Presentation Qt6::Gui Qt6::Test)
+        PRIVATE GraphicsEngineImageRaster GraphicsEngine::Presentation GraphicsEngine::Cpu Qt6::Gui Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineImageDisplayPlanTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageDisplayPlanTests NO_VTK)
 

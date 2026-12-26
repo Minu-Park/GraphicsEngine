@@ -1,4 +1,5 @@
 #include "engine/GraphicsFrameInternals.h"
+#include "data/GraphicsCpuProcessing.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -523,6 +524,13 @@ private slots:
                 const auto channel = ((x & 1) == 0) == redFirst ? QStringLiteral("R") : QStringLiteral("B");
                 const auto green = original(y, x, true);
                 const auto other = original(y, x, false);
+                const auto measuredGreen = GraphicsCpu::sampleAnalysisPixel(source, x, y,
+                    GraphicsCpu::AnalysisPixelChannel::Green);
+                const auto measuredOther = GraphicsCpu::sampleAnalysisPixel(source, x, y,
+                    GraphicsCpu::AnalysisPixelChannel::RedOrBlue);
+                QVERIFY(measuredGreen && measuredOther);
+                QCOMPARE(*measuredGreen, static_cast<double>(green));
+                QCOMPARE(*measuredOther, static_cast<double>(other));
                 QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(x, y)),
                          QStringLiteral("G %1\n%2 %3").arg(green).arg(channel).arg(other));
                 QCOMPARE(ImageHoverSampler::nativeHoverText(source, plan, QPoint(x, y)),
