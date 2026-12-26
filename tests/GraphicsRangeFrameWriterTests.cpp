@@ -382,6 +382,10 @@ void GraphicsRangeFrameWriterTests::rawImportsNormalizeByteOrder()
     const std::uint8_t littleEndian[] = {0x02, 0x01, 0x22, 0x11, 0xFE, 0xFF};
     QVERIFY(writer.writeRangeRaw(bigEndian, GraphicsSampleByteOrder::BigEndian));
     QVERIFY(writer.writeIntensityRaw(littleEndian, GraphicsSampleByteOrder::LittleEndian));
+    // A producer may not know the source byte order. Retain the raw source elsewhere;
+    // a typed 16-bit import must not guess an interpretation or replace existing values.
+    QVERIFY(!writer.writeRangeRaw(littleEndian, GraphicsSampleByteOrder::Unspecified));
+    QVERIFY(!writer.writeIntensityRaw(bigEndian, GraphicsSampleByteOrder::NotApplicable));
     QVERIFY(!writer.writeConfidenceRaw(bigEndian, GraphicsSampleByteOrder::BigEndian));
 
     const RangeFrame frame = writer.takeFrame();

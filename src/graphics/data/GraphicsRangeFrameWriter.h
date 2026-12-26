@@ -22,13 +22,6 @@
 #include <cstring>
 #include <utility>
 
-/** @brief Byte order of samples handed to a raw-channel import. */
-enum class GraphicsSampleByteOrder : std::uint8_t
-{
-    LittleEndian,
-    BigEndian
-};
-
 struct GraphicsRangeFrameWriterDetail
 {
     struct Span
@@ -55,7 +48,9 @@ struct GraphicsRangeFrameWriterDetail
         const std::size_t count,
         const GraphicsSampleByteOrder sourceOrder) noexcept
     {
-        if (destination == nullptr || source == nullptr || count == 0U)
+        if (destination == nullptr || source == nullptr || count == 0U
+            || (sourceOrder != GraphicsSampleByteOrder::LittleEndian
+                && sourceOrder != GraphicsSampleByteOrder::BigEndian))
         {
             return false;
         }
