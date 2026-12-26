@@ -122,23 +122,23 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 8
     {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 CbYCrY 8
     {D::Rgba32View, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // RGBA 32
-    {D::InterleavedRgb, QImage::Format_RGB888, H::Rgb16, 1}, // RGB 48
-    {D::InterleavedRgb, QImage::Format_RGB888, H::Rgb16, 1}, // BGR 48
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 10
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // RGB 12
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // RGB 14
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 10
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 2}, // BGR 12
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 4}, // BGR 14
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 10
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 12
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // RGBA 14
-    {D::InterleavedRgb, QImage::Format_RGBA8888, H::Rgb16, 1}, // RGBA 64
+    {D::InterleavedRgb, QImage::Format_RGB888, H::RgbFullDepth, 1}, // RGB 48
+    {D::InterleavedRgb, QImage::Format_RGB888, H::RgbFullDepth, 1}, // BGR 48
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 4}, // RGB 10
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 2}, // RGB 12
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 4}, // RGB 14
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 4}, // BGR 10
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 2}, // BGR 12
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 4}, // BGR 14
+    {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // RGBA 10
+    {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // RGBA 12
+    {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // RGBA 14
+    {D::InterleavedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // RGBA 64
     {D::InterleavedRgb, QImage::Format_RGBA8888, H::PackedRgb8, 1}, // BGRA 32
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 10
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 12
-    {D::PackedRgb, QImage::Format_RGBA8888, H::ConvertedSample, 1}, // BGRA 14
-    {D::InterleavedRgb, QImage::Format_RGBA8888, H::Rgb16, 1}, // BGRA 64
+    {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // BGRA 10
+    {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // BGRA 12
+    {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // BGRA 14
+    {D::InterleavedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // BGRA 64
     {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 32
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 10
     {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 12
@@ -442,6 +442,113 @@ private slots:
                 }
             }
         }
+    }
+
+    void fullDepthRgbReadoutSeparatesIdenticalDisplayColors_data()
+    {
+        QTest::addColumn<Format>("format");
+        QTest::addColumn<GraphicsImagePacking>("alignment");
+        QTest::addColumn<int>("bits");
+        QTest::addColumn<bool>("bgr");
+        QTest::addColumn<bool>("alpha");
+        using A = GraphicsImagePacking;
+        struct Case { const char* name; Format format; int bits; bool bgr; bool alpha; };
+        for (const auto& fixture : {
+                 Case{"rgb10", Format::RGB10, 10, false, false},
+                 Case{"bgr10", Format::BGR10, 10, true, false},
+                 Case{"rgb12", Format::RGB12, 12, false, false},
+                 Case{"bgr12", Format::BGR12, 12, true, false},
+                 Case{"rgb14", Format::RGB14, 14, false, false},
+                 Case{"bgr14", Format::BGR14, 14, true, false},
+                 Case{"rgba10", Format::RGBA10, 10, false, true},
+                 Case{"bgra10", Format::BGRA10, 10, true, true},
+                 Case{"rgba12", Format::RGBA12, 12, false, true},
+                 Case{"bgra12", Format::BGRA12, 12, true, true},
+                 Case{"rgba14", Format::RGBA14, 14, false, true},
+                 Case{"bgra14", Format::BGRA14, 14, true, true},
+                 Case{"rgb16", Format::RGB48, 16, false, false},
+                 Case{"bgr16", Format::BGR48, 16, true, false},
+                 Case{"rgba16", Format::RGBA64, 16, false, true},
+                 Case{"bgra16", Format::BGRA64, 16, true, true}})
+        {
+            for (const A alignment : {A::Packed, A::LowBits, A::HighBits})
+            {
+                if (fixture.bits == 16 && alignment != A::Packed) continue;
+                const auto name = alignment == A::Packed ? "packed" : alignment == A::LowBits ? "lsb" : "msb";
+                QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(QString::fromLatin1(fixture.name), QString::fromLatin1(name))))
+                    << fixture.format << alignment << fixture.bits << fixture.bgr << fixture.alpha;
+            }
+        }
+    }
+
+    void fullDepthRgbReadoutSeparatesIdenticalDisplayColors()
+    {
+        QFETCH(Format, format);
+        QFETCH(GraphicsImagePacking, alignment);
+        QFETCH(int, bits);
+        QFETCH(bool, bgr);
+        QFETCH(bool, alpha);
+        constexpr int width = 3, height = 2;
+        const int components = alpha ? 4 : 3;
+        const int storedBits = alignment == GraphicsImagePacking::Packed ? bits : 16;
+        const int active = (width * components * storedBits + 7) / 8;
+        GraphicsImage source;
+        source.width = width; source.height = height; source.stride = active + 4;
+        source.pixelFormat = format; source.packing = alignment;
+        GraphicsFrameAssembler assembler;
+        auto region = assembler.reserve<std::uint8_t>(source.stride * height, 4U).value();
+
+        // Adjacent source codes deliberately land in the same displayed 8-bit
+        // code, while color ordering, rows and alpha all remain distinct.
+        const auto original = [&](const int y, const int x, const int channel) {
+            const unsigned base = 1U << (bits - 1);
+            const unsigned values[] = {base, base / 2U, base / 4U, base + base / 4U};
+            return values[channel] + static_cast<unsigned>(y * (1 << (bits - 8)) + x);
+        };
+        for (int y = 0; y < height; ++y)
+        {
+            auto* row = region.data() + y * source.stride;
+            std::fill(row, row + active, std::uint8_t{0});
+            std::fill(row + active, row + source.stride, std::uint8_t{0xA5});
+            for (int x = 0; x < width; ++x)
+                for (int component = 0; component < components; ++component)
+                {
+                    const int logical = bgr && (component == 0 || component == 2) ? 2 - component : component;
+                    unsigned code = original(y, x, logical);
+                    if (alignment == GraphicsImagePacking::HighBits) code <<= 16 - bits;
+                    const int firstBit = (x * components + component) * storedBits;
+                    for (int b = 0; b < storedBits; ++b)
+                        if ((code & (1U << b)) != 0U)
+                            row[(firstBit + b) / 8] |= static_cast<std::uint8_t>(1U << ((firstBit + b) % 8));
+                }
+        }
+        source.pixels = assembler.seal(std::move(region));
+        QVERIFY(source.isValid());
+        const auto plan = resolve(source, {});
+        QImage buffer;
+        const QImage display = convertGraphicsImageToQImage(source, buffer, {}, 1);
+        QCOMPARE(display.size(), QSize(width, height));
+        for (int y = 0; y < height; ++y)
+            QCOMPARE(display.pixelColor(0, y), display.pixelColor(1, y));
+
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const auto r = original(y, x, 0), g = original(y, x, 1), b = original(y, x, 2);
+                QString hover = QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b);
+                QString label = QStringLiteral("R %1\nG %2\nB %3").arg(r).arg(g).arg(b);
+                if (alpha)
+                {
+                    const auto a = original(y, x, 3);
+                    hover += QStringLiteral(" | A %1").arg(a);
+                    label += QStringLiteral("\nA %1").arg(a);
+                }
+                const auto actualHover = ImageHoverSampler::nativeHoverText(source, plan, QPoint(x, y));
+                const auto actualLabel = ImageHoverSampler::nativePixelValueText(source, plan, QPoint(x, y));
+                const auto diagnostic = QStringLiteral("hover {%1}, expected {%2}; label {%3}, expected {%4}")
+                    .arg(actualHover, hover, actualLabel, label);
+                QVERIFY2(actualHover == hover && actualLabel == label, qPrintable(diagnostic));
+            }
     }
 
     void qimageMonoWindowRasterIdentity()

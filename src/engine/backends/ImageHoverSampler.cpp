@@ -39,12 +39,12 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
 }
 
 /** Reads a full-depth color sample, independent of the 8-bit presentation raster. */
-[[nodiscard]] GraphicsCpu::detail::RgbCodes rawRgb16(
+[[nodiscard]] GraphicsCpu::detail::RgbCodes rawRgbCodes(
     const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
     const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
     return GraphicsCpu::detail::readRgbCodes(row, static_cast<std::size_t>(pixel.x()),
-        16, plan.componentCount, plan.bgr, plan.alpha, image.packing);
+        plan.componentBits, plan.componentCount, plan.bgr, plan.alpha, image.packing);
 }
 
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */
@@ -104,9 +104,9 @@ QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const
         return QStringLiteral("R %1\nG %2\nB %3")
             .arg(code[plan.bgr ? 2 : 0]).arg(code[1]).arg(code[plan.bgr ? 0 : 2]);
     }
-    case Hover::Rgb16:
+    case Hover::RgbFullDepth:
     {
-        const auto codes = rawRgb16(image, plan, pixel);
+        const auto codes = rawRgbCodes(image, plan, pixel);
         QString text = QStringLiteral("R %1\nG %2\nB %3").arg(codes.red).arg(codes.green).arg(codes.blue);
         if (plan.alpha) text += QStringLiteral("\nA %1").arg(codes.alpha);
         return text;
@@ -196,9 +196,9 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
         return tr("X%1 Y%2 | RGB %3 %4 %5").arg(pixel.x()).arg(pixel.y())
             .arg(code[plan.bgr ? 2 : 0]).arg(code[1]).arg(code[plan.bgr ? 0 : 2]);
     }
-    case Hover::Rgb16:
+    case Hover::RgbFullDepth:
     {
-        const auto codes = rawRgb16(image, plan, pixel);
+        const auto codes = rawRgbCodes(image, plan, pixel);
         QString text = tr("X%1 Y%2 | RGB %3 %4 %5").arg(pixel.x()).arg(pixel.y())
             .arg(codes.red).arg(codes.green).arg(codes.blue);
         if (plan.alpha) text += tr(" | A %1").arg(codes.alpha);

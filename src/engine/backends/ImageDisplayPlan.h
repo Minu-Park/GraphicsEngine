@@ -22,7 +22,7 @@ enum class Stage : std::uint8_t { None, MonoWindow, RgbMask, ColorLayer };
 enum class MonoRows : std::uint8_t { None, Packed, LowBits, HighBits, PackedPairs, LittleEndian16, HostEndian16 };
 enum class Hover : std::uint8_t
 {
-    None, BayerRaw, Scalar, WideScalar, PackedRgb8, Rgb16, ConvertedSample, YCbCr, JpegRaster, Range
+    None, BayerRaw, Scalar, WideScalar, PackedRgb8, RgbFullDepth, ConvertedSample, YCbCr, JpegRaster, Range
 };
 
 /** Native crop layout. Zero component bits indicate that no tile path is available. */
