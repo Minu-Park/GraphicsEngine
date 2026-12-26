@@ -520,6 +520,35 @@ private:
         return payloadProblem(payload);
     }
 
+    /** Check source links without allocating or instantiating a nested generic lambda. */
+    [[nodiscard]] ValidationFailure sourceReferencesFailure(const GraphicsResourceDescriptor& descriptor) const noexcept
+    {
+        for (const auto& reference : descriptor.derivedFromSources)
+        {
+            const GraphicsSampleComponentResource* source = nullptr;
+            for (const auto& component : sourceComponents)
+                if (component.descriptor.id == reference.sourceComponentId)
+                {
+                    source = &component;
+                    break;
+                }
+            if (!source || (reference.partIndex && *reference.partIndex >= source->payload.partBytes.size()))
+                return {ValidationError::InvalidSourceReference, &descriptor};
+        }
+        return {};
+    }
+
+    template <typename Payload>
+    [[nodiscard]] ValidationFailure verifySourceReferences(const GraphicsResourceList<Payload>& resources) const noexcept
+    {
+        for (const auto& resource : resources)
+        {
+            const auto failure = sourceReferencesFailure(resource.descriptor);
+            if (failure.code != ValidationError::None) return failure;
+        }
+        return {};
+    }
+
     /** Resource counts are normally small; compare borrowed IDs without allocating or copying strings. */
     [[nodiscard]] ValidationFailure validationFailure(const bool readSamples = true) const
     {
@@ -556,18 +585,6 @@ private:
         failure = inspect(sourceComponents, "source-component"); if (failure.code != ValidationError::None) return failure;
         if (!hasResources()) return {ValidationError::EmptyFrame};
         if (!metadata.attributes.isValid()) return {ValidationError::InvalidFrameAttributes};
-        const auto verifySourceReferences = [this](const auto& resources) -> ValidationFailure {
-            for (const auto& resource : resources)
-                for (const auto& reference : resource.descriptor.derivedFromSources)
-                {
-                    const auto source = std::find_if(sourceComponents.begin(), sourceComponents.end(),
-                        [&](const auto& component) { return component.descriptor.id == reference.sourceComponentId; });
-                    if (source == sourceComponents.end()
-                        || (reference.partIndex && *reference.partIndex >= source->payload.partBytes.size()))
-                        return {ValidationError::InvalidSourceReference, &resource.descriptor};
-                }
-            return {};
-        };
         for (const auto& source : sourceComponents)
             if (!source.descriptor.derivedFromSources.empty())
                 return {ValidationError::InvalidSourceReference, &source.descriptor};
