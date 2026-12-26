@@ -95,7 +95,9 @@ view pans using its installed raster. Native hover reads the logical pixel
 from the source in every presentation, including downsampled Fit. For native
 10-, 12-, 14- and 16-bit RGB/BGR and RGBA/BGRA channels, hover and zoomed pixel labels report the original
 codes (including alpha when present), even though the displayed colors use an
-8-bit raster. Compressed JPEG reads from its full-size decoded source raster.
+8-bit raster. BiColor hover and zoom labels report the two measured original codes
+(G plus the actual R or B component at that column), never the interpolated
+missing color. Compressed JPEG reads from its full-size decoded source raster.
 
 
 ### Native Image

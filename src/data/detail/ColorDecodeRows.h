@@ -37,8 +37,7 @@ public:
     BiColorRows(const GraphicsImage& source, GraphicsImageCfaPattern phase,
                 int bits, ColorRaster raster) noexcept
         : source_(source), raster_(raster), bits_(bits),
-          greenFirst_(phase == GraphicsImageCfaPattern::GRGB || phase == GraphicsImageCfaPattern::GBGR),
-          redFirst_(phase == GraphicsImageCfaPattern::RGBG || phase == GraphicsImageCfaPattern::GRGB) {}
+          layout_(GraphicsCpu::detail::biColorComponentLayout(phase)) {}
 
     void write(int y, std::uint8_t* out) const noexcept
     {
@@ -52,7 +51,7 @@ private:
     {
         const auto* const bytes = source_.data() + static_cast<std::size_t>(raster_.sourceY(y)) * source_.stride;
         const auto code = [&](const int x, const bool green) {
-            const auto component = 2U * static_cast<std::size_t>(x) + (green == greenFirst_ ? 0U : 1U);
+            const auto component = 2U * static_cast<std::size_t>(x) + layout_.component(green);
             return static_cast<unsigned>(read(bytes, component)) >> (bits_ - 8);
         };
         for (int x = 0; x < raster_.outputWidth; ++x)
@@ -64,7 +63,7 @@ private:
             const unsigned own = code(sx, false);
             // A single column has no neighbor to take the other color from.
             const unsigned other = source_.width == 1 ? green : (code(left, false) + code(right, false)) / 2U;
-            const bool red = ((sx & 1) == 0) == redFirst_;
+            const bool red = layout_.isRed(static_cast<std::size_t>(sx));
             const unsigned rgb[]{red ? own : other, green, red ? other : own};
             auto* const pixel = out + static_cast<std::size_t>(x) * 3U;
             for (unsigned channel = 0; channel < 3U; ++channel)
@@ -75,8 +74,7 @@ private:
     const GraphicsImage& source_;
     ColorRaster raster_;
     int bits_;
-    bool greenFirst_;
-    bool redFirst_;
+    GraphicsCpu::detail::BiColorComponentLayout layout_;
 };
 
 [[nodiscard]] constexpr int floorDiv256(int value) noexcept

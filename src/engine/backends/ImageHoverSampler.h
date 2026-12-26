@@ -32,7 +32,8 @@ namespace ImageHoverSampler
 /**
  * @brief Formats the readout of one native image pixel.
  * @details Bayer sources report the raw CFA code and its color, then the
- *          demosaiced RGB (D5); mono sources report the code, color sources RGB.
+ *          demosaiced RGB (D5); BiColor reports exactly its two measured raw
+ *          codes; mono sources report the code, color sources RGB.
  * @param jpegRaster Decoded source for compressed JPEG, which has no addressable rows.
  * @return Empty text for an invalid image or a pixel outside it.
  */

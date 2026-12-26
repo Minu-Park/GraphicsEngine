@@ -47,6 +47,15 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
         plan.componentBits, plan.componentCount, plan.bgr, plan.alpha, image.packing);
 }
 
+/** BiColor has two original measured codes, not three demosaiced colors. */
+[[nodiscard]] GraphicsCpu::detail::BiColorCodes rawBiColorCodes(
+    const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+{
+    const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    return GraphicsCpu::detail::readBiColorCodes(row, static_cast<std::size_t>(pixel.x()),
+        plan.componentBits, image.packing, graphicsImagePixelFormatInfo(image.pixelFormat).cfa);
+}
+
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */
 [[nodiscard]] QString rawBayerValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
@@ -89,6 +98,12 @@ QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const
     {
     case Hover::BayerRaw:
         return rawBayerValueText(image, plan, pixel);
+    case Hover::BiColorRaw:
+    {
+        const auto codes = rawBiColorCodes(image, plan, pixel);
+        return QStringLiteral("G %1\n%2 %3").arg(codes.green)
+            .arg(codes.red ? QStringLiteral("R") : QStringLiteral("B")).arg(codes.alternating);
+    }
     case Hover::Scalar:
         return QString::number(nativeMonoCode(image, plan, pixel));
     case Hover::WideScalar:
@@ -203,6 +218,12 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
             .arg(codes.red).arg(codes.green).arg(codes.blue);
         if (plan.alpha) text += tr(" | A %1").arg(codes.alpha);
         return text;
+    }
+    case Hover::BiColorRaw:
+    {
+        const auto codes = rawBiColorCodes(image, plan, pixel);
+        return tr("X%1 Y%2 | Raw G %3 %4 %5").arg(pixel.x()).arg(pixel.y()).arg(codes.green)
+            .arg(codes.red ? QStringLiteral("R") : QStringLiteral("B")).arg(codes.alternating);
     }
     case Hover::ConvertedSample:
     {

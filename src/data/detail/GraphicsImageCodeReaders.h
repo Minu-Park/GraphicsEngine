@@ -130,6 +130,41 @@ decltype(auto) withComponentReader(const int bitCount, const GraphicsImagePackin
                                                     componentBits, packing));
 }
 
+/** Two measured components per BiColor pixel; only one alternating color exists. */
+struct BiColorComponentLayout
+{
+    bool greenFirst;
+    bool redFirst;
+    [[nodiscard]] constexpr std::size_t component(const bool green) const noexcept
+    { return green == greenFirst ? 0U : 1U; }
+    [[nodiscard]] constexpr bool isRed(const std::size_t x) const noexcept
+    { return ((x & 1U) == 0U) == redFirst; }
+};
+
+[[nodiscard]] constexpr BiColorComponentLayout biColorComponentLayout(
+    const GraphicsImageCfaPattern phase) noexcept
+{
+    return {phase == GraphicsImageCfaPattern::GRGB || phase == GraphicsImageCfaPattern::GBGR,
+            phase == GraphicsImageCfaPattern::RGBG || phase == GraphicsImageCfaPattern::GRGB};
+}
+
+struct BiColorCodes
+{
+    std::uint16_t green, alternating;
+    bool red;
+};
+
+[[nodiscard]] inline BiColorCodes readBiColorCodes(
+    const std::uint8_t* row, const std::size_t x, const int bits,
+    const GraphicsImagePacking packing, const GraphicsImageCfaPattern phase) noexcept
+{
+    const auto layout = biColorComponentLayout(phase);
+    const auto value = [&](const bool green) {
+        return static_cast<std::uint16_t>(readComponent(row, 2U * x + layout.component(green), bits, packing));
+    };
+    return {value(true), value(false), layout.isRed(x)};
+}
+
 struct RgbCodes
 {
     std::uint16_t red, green, blue, alpha;

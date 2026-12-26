@@ -62,9 +62,7 @@ public:
 
         if (info.family == Family::BiColor) {
             if (channel != Channel::Green && channel != Channel::RedOrBlue) return;
-            const bool greenFirst = info.cfa == GraphicsImageCfaPattern::GRGB
-                || info.cfa == GraphicsImageCfaPattern::GBGR;
-            component_ = (channel == Channel::Green) == greenFirst ? 0U : 1U;
+            component_ = biColorComponentLayout(info.cfa).component(channel == Channel::Green);
             bits_ = info.componentBits;
             components_ = info.componentCount;
             packing_ = image.packing;
