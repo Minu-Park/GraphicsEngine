@@ -27,9 +27,15 @@ struct SourceViewShape
     std::size_t alignment;
     GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
     GraphicsImagePacking packing = GraphicsImagePacking::Packed;
+
+    /** Raster views have an exact row-derived extent. A compressed view uses the actual source span length. */
+    [[nodiscard]] bool matchesReadableBytes(const std::size_t readableBytes) const noexcept
+    {
+        return pixelFormat == GraphicsImagePixelFormat::Jpeg ? readableBytes != 0U : bytes == readableBytes;
+    }
 };
 
-enum class SourceImageOrder { Bytes, LittleEndianWords, LsbPacked };
+enum class SourceImageOrder { Bytes, LittleEndianWords, LsbPacked, GevPackedPairs };
 struct SourceImageInterpretation
 {
     std::string_view standardName;
@@ -85,29 +91,144 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"RGB16", GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
     {"BGR8", GraphicsImagePixelFormat::BGR24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BGR16", GraphicsImagePixelFormat::BGR48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    {"RGBa8", GraphicsImagePixelFormat::RGBA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BGRa8", GraphicsImagePixelFormat::BGRA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"RGB10", GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BGR10", GraphicsImagePixelFormat::BGR10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"RGB12", GraphicsImagePixelFormat::RGB12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BGR12", GraphicsImagePixelFormat::BGR12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorRGBG8", GraphicsImagePixelFormat::BiColorRGBG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BiColorRGBG10", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorRGBG10p", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BiColorRGBG12", GraphicsImagePixelFormat::BiColorRGBG12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorRGBG12p", GraphicsImagePixelFormat::BiColorRGBG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BiColorBGRG8", GraphicsImagePixelFormat::BiColorBGRG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"BiColorBGRG10", GraphicsImagePixelFormat::BiColorBGRG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorBGRG10p", GraphicsImagePixelFormat::BiColorBGRG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BiColorBGRG12", GraphicsImagePixelFormat::BiColorBGRG12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
+    {"BiColorBGRG12p", GraphicsImagePixelFormat::BiColorBGRG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    // GigE Vision grouped pairs use a different standard identity and byte
+    // arrangement than PFNC's contiguous packed code sequence.
+    {"Mono10Packed", GraphicsImagePixelFormat::Mono10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"Mono12Packed", GraphicsImagePixelFormat::Mono12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGR10Packed", GraphicsImagePixelFormat::BayerGR10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerRG10Packed", GraphicsImagePixelFormat::BayerRG10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGB10Packed", GraphicsImagePixelFormat::BayerGB10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerBG10Packed", GraphicsImagePixelFormat::BayerBG10, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGR12Packed", GraphicsImagePixelFormat::BayerGR12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerRG12Packed", GraphicsImagePixelFormat::BayerRG12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerGB12Packed", GraphicsImagePixelFormat::BayerGB12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
+    {"BayerBG12Packed", GraphicsImagePixelFormat::BayerBG12, GraphicsImagePacking::PackedPairs, SourceImageOrder::GevPackedPairs},
 };
 
-/** Resolves only the canonical PFNC identity and the equivalent GenTL PFNC32 namespace. */
-[[nodiscard]] inline const GraphicsRegisteredFormat* sourcePfncFormat(const GraphicsFormatIdentity& identity) noexcept
+/** Resolves only the reported standard domain, without inferring from a numeric value. */
+[[nodiscard]] inline std::string_view sourcePixelAuthority(const GraphicsFormatIdentity& identity) noexcept
 {
-    if (!identity.vendorAuthority.empty()) return nullptr;
-    if (identity.authority == GraphicsFormatAuthority::Pfnc && !identity.namespaceCode)
-        return GraphicsFormatRegistry::find(identity);
-    // GenTL PIXELFORMAT_NAMESPACE_PFNC_32BIT contains the standard PFNC value.
-    if (identity.authority == GraphicsFormatAuthority::GenTL && identity.namespaceCode == 4U)
-        return GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, identity.code);
-    return nullptr;
+    if (!identity.vendorAuthority.empty()) return {};
+    if (isCanonicalStandardLayoutFormat(identity)) return identity.authority;
+    if (identity.authority == GraphicsFormatAuthority::GenTL)
+    {
+        // Keep the standard namespaces distinct.
+        if (identity.namespaceCode == 4U) return GraphicsFormatAuthority::Pfnc;
+        if (identity.namespaceCode == 1U) return GraphicsFormatAuthority::GigEVision;
+    }
+    return {};
+}
+
+[[nodiscard]] inline const GraphicsRegisteredFormat* sourceRegisteredPixelFormat(const GraphicsFormatIdentity& identity) noexcept
+{
+    const auto authority = sourcePixelAuthority(identity);
+    return authority.empty() ? nullptr : GraphicsFormatRegistry::find(authority, identity.code);
+}
+
+struct SourceLayoutResolution
+{
+    const GraphicsRegisteredFormat* format = nullptr;
+    bool conflict = false;
+};
+
+/** A documented equivalent byte layout is separate from the reported source fact. */
+[[nodiscard]] inline SourceLayoutResolution resolveSourceLayout(
+    const std::optional<GraphicsFormatIdentity>& reported,
+    const std::optional<GraphicsFormatIdentity>& standardLayout) noexcept
+{
+    const auto* actual = reported ? sourceRegisteredPixelFormat(*reported) : nullptr;
+    if (!standardLayout) return {actual, false};
+    if (!isCanonicalStandardLayoutFormat(*standardLayout)) return {nullptr, true};
+    const auto* standard = sourceRegisteredPixelFormat(*standardLayout);
+    if (!standard) return {nullptr, true};
+    // A reported standard code (even an unknown one) is not a vendor code
+    // that can be given another standard layout by an adapter.
+    if (reported && !sourcePixelAuthority(*reported).empty() && actual != standard)
+        return {nullptr, true};
+    return {standard, false};
+}
+
+[[nodiscard]] inline const GraphicsRegisteredFormat* sourceRasterFormat(
+    const GraphicsSampleComponentLayout& layout, const GraphicsSamplePartLayout& part) noexcept
+{
+    const auto component = resolveSourceLayout(layout.format, layout.standardLayoutFormat);
+    const auto plane = resolveSourceLayout(part.format, part.standardLayoutFormat);
+    if (component.conflict || plane.conflict
+        || (component.format && plane.format && component.format != plane.format))
+        return nullptr;
+    // An explicit noninterpretable part cannot be silently relabelled using
+    // a different logical component. A matching repeated vendor report may
+    // use the component's documented exact single-part layout.
+    if (part.format && !plane.format && component.format
+        && (!layout.standardLayoutFormat || !layout.format || *part.format != *layout.format))
+        return nullptr;
+    return component.format ? component.format : plane.format;
+}
+
+/**
+ * Official GenTL 1.6 §6.4.4.5 PAYLOAD_TYPE_JPEG (5) and PART_DATATYPE_JPEG (10).
+ * Neither is a PFNC pixel-format identifier. The declared encoding, never
+ * the first bytes or a reported name, identifies the compressed part.
+ */
+[[nodiscard]] inline bool isGenTlJpeg(const GraphicsFormatIdentity& identity) noexcept
+{
+    return !identity.namespaceCode && identity.vendorAuthority.empty()
+        && ((identity.authority == GraphicsFormatAuthority::GenTLPayloadType && identity.code == 5U)
+            || (identity.authority == GraphicsFormatAuthority::GenTLPartDataType && identity.code == 10U));
+}
+
+[[nodiscard]] inline std::optional<SourceViewShape> encodedJpegView(
+    const GraphicsSampleComponentLayout& layout, const GraphicsSamplePartLayout& part) noexcept
+{
+    if (part.kind != GraphicsSampleStorageKind::Encoded || part.raster || part.firstBitOffset != 0U)
+        return std::nullopt;
+    const bool jpeg = part.encoding ? isGenTlJpeg(*part.encoding)
+                                    : (layout.format && isGenTlJpeg(*layout.format))
+                                        || (part.format && isGenTlJpeg(*part.format));
+    if (!jpeg) return std::nullopt;
+    const auto* componentExtent = layout.extent && layout.extent->height ? &*layout.extent : nullptr;
+    const auto* partExtent = part.extent && part.extent->height ? &*part.extent : nullptr;
+    if (layout.extent && part.extent
+        && (layout.extent->width != part.extent->width
+            || (componentExtent && partExtent && componentExtent->height != partExtent->height)))
+        return std::nullopt;
+    const auto* extent = componentExtent ? componentExtent : partExtent;
+    constexpr auto maxInt = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
+    if (!extent || extent->width == 0U || *extent->height == 0U
+        || extent->width > maxInt || *extent->height > maxInt) return std::nullopt;
+    const auto width = static_cast<int>(extent->width);
+    // Jpeg's existing typed interface has no addressable sample rows; its
+    // positive stride member is only a placeholder. The original part has
+    // no raster stride and its actual compressed byte count is authoritative.
+    return SourceViewShape{SourceViewKind::Image, width, static_cast<int>(*extent->height), width,
+                           0U, 1U, GraphicsImagePixelFormat::Jpeg, GraphicsImagePacking::Packed};
 }
 
 [[nodiscard]] inline std::optional<SourceViewShape> sourceViewShape(
     const GraphicsSampleComponentLayout& layout, const std::size_t partIndex) noexcept
 {
-    // A typed alias is an exact view of one source raster, never a conversion.
+    // A typed alias is an exact view of one source part, never a conversion.
     if (layout.parts.size() != 1U || partIndex != 0U) return std::nullopt;
-    const auto* format = sourcePfncFormat(layout.format);
     const auto& part = layout.parts[partIndex];
-    if (!format || (part.format && sourcePfncFormat(*part.format) != format)
-        || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
+    if (part.kind == GraphicsSampleStorageKind::Encoded) return encodedJpegView(layout, part);
+    const auto* format = sourceRasterFormat(layout, part);
+    if (!format || part.kind != GraphicsSampleStorageKind::Raster || part.encoding || part.firstBitOffset != 0U
         || !part.extent || !part.extent->height || !part.raster
         || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded || !part.raster->rowStrideBits
         || *part.raster->rowStrideBits % 8U != 0U) return std::nullopt;
@@ -137,6 +258,15 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
                         && part.byteOrder != GraphicsSampleByteOrder::NotApplicable)
                     || (part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
                         && part.bitOrder != GraphicsSampleBitOrder::Unspecified))) return std::nullopt;
+            // The fixed GigE Vision grouping is not a scalar word or a
+            // contiguous bitstream. Only complete two-pixel groups in known
+            // byte-strided rows are qualified here.
+            if (interpretation.order == SourceImageOrder::GevPackedPairs
+                && ((w & 1) != 0
+                    || (part.byteOrder != GraphicsSampleByteOrder::Unspecified
+                        && part.byteOrder != GraphicsSampleByteOrder::NotApplicable)
+                    || (part.bitOrder != GraphicsSampleBitOrder::Unspecified
+                        && part.bitOrder != GraphicsSampleBitOrder::NotApplicable))) return std::nullopt;
             if (GraphicsImageValidation::layoutFailure(interpretation.pixelFormat, interpretation.packing,
                 w, h, row, bytes) != GraphicsImageFailure::None) return std::nullopt;
             return SourceViewShape{SourceViewKind::Image, w, h, row, bytes,
@@ -175,7 +305,7 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
                                                        const std::size_t partIndex, const std::size_t readableBytes) noexcept
 {
     const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
-    return shape && shape->kind == graphics_frame_detail::SourceViewKind::Image && shape->bytes == readableBytes;
+    return shape && shape->kind == graphics_frame_detail::SourceViewKind::Image && shape->matchesReadableBytes(readableBytes);
 }
 
 /** Whether the original part can be viewed as dense native-endian Float32 Range Z without conversion. */
@@ -183,5 +313,5 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
                                                         const std::size_t partIndex, const std::size_t readableBytes) noexcept
 {
     const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
-    return shape && shape->kind == graphics_frame_detail::SourceViewKind::RangeZFloat32 && shape->bytes == readableBytes;
+    return shape && shape->kind == graphics_frame_detail::SourceViewKind::RangeZFloat32 && shape->matchesReadableBytes(readableBytes);
 }

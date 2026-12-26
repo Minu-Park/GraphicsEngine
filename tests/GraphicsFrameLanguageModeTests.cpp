@@ -24,7 +24,7 @@ GraphicsFrame makeFrame()
     (void)builder.addImage("image", 4, 2, GraphicsImagePixelFormat::Mono8, kLongText);
     const std::uint8_t bytes[]{0x12U, 0x50U, 0x34U, 0xE7U};
     GraphicsSampleComponentLayout layout;
-    layout.format = {GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
     layout.extent = GraphicsSampleExtent{2U, 1U};
     layout.parts.resize(1U);
     auto& part = layout.parts.front();

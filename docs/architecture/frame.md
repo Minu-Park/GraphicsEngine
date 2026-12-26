@@ -98,8 +98,11 @@ in memory. Every other depth fills its bytes and is `Packed`.
 The source-description contract in `GraphicsSampleLayout.h` and the identity
 inventory in `GraphicsFormatRegistry.h` are the foundation for representing
 machine-vision source data without converting it to a legacy display format.
-The original encoding is the canonical source identity: a standard PFNC or
+The original reported encoding identity is a source fact: a standard PFNC or
 GenTL identity where reported; vendor namespaces are retained when applicable.
+An absent report is distinct from a numeric code zero. A documented exact
+standard physical layout can be stated separately without relabelling that
+reported identity or claiming a conversion.
 `GraphicsSampleComponent` retains the exact ordered readable byte spans of that
 source. The existing `GraphicsImagePixelFormat` table describes interpreted
 2D views; it is not another authority for assigning standard source format
@@ -109,17 +112,28 @@ identities.
   an optional transport namespace and vendor authority. A standard registry key
   is an exact PFNC or GigE Vision key with no additional namespace/vendor scope.
   Transport-native codes and labels can be retained without treating them as
-  canonical aliases. The registry does not guess an interpretation from the
+  canonical aliases. GenTL buffer payload-type and multipart-data-type IDs
+  have separate standard domains (`GenTL.PayloadType` and
+  `GenTL.PartDataType`), not PFNC pixel-format keys. The registry does not guess an interpretation from the
   encoded pixel width or a display name. A known identity is not a declaration
   of decoder, display, numeric analysis or storage conformance.
-- `GraphicsSampleComponentLayout` has the format of the logical component,
-  optional sample extent and source identifiers, and an ordered list of parts.
-  Each part describes its own format where reported, sampling extent, bit and
+- `GraphicsSampleComponentLayout` has the optional reported format of the logical
+  component, optional sample extent and source identifiers, and an ordered list
+  of parts. Each part describes its own format where reported, sampling extent, bit and
   byte order and physical storage kind: raster, array, encoded or opaque. A
   format label, source container/part/flow offsets and optional reported IDs
   are provenance, not addresses in local frame memory. Zero and an absent
   identifier are distinct. The existing capture, calibration and frame
   identity contracts remain the owners of that metadata.
+  Optional `standardLayoutFormat` on a component or part states a documented
+  exact physical encoding as a canonical PFNC or GigE Vision key. It is not a
+  second reported ID and needs no additional sample array. Omit it when the
+  report itself establishes the same standard encoding. In a single-part
+  raster, explicit compatible component and part facts must agree; a
+  conflicting known standard report or unqualified part does not grant a typed
+  alias. A missing or unrecognized identity still preserves the original
+  readable bytes without inventing semantic values. Encoded codec identity
+  remains separate from these pixel layout identities.
 - A plane has its own sampling grid and row layout; do not assume one
   byte-strided image for a planar or semiplanar component. A line-padded raster
   may report a physical row stride in bits. An image-continuous packed raster
@@ -138,12 +152,24 @@ identities.
   sample aliases of previously declared source components. The first supported
   projections are byte-strided single-part standard PFNC Mono8/10/12/14/16,
   Mono10/12/14p, all four Bayer CFA patterns in the equivalent depths and
-  packings, RGB8/BGR8/RGB16/BGR16, plus dense native-endian Coord3D_C32f.
-  The table is keyed by canonical PFNC identities (or the GenTL PFNC32
-  namespace), not source-reported labels; word images require known
+  packings, RGB8/BGR8/RGB16/BGR16, RGBa8/BGRa8 and RGB10/BGR10/RGB12/BGR12
+  (unpacked low-bit words), BiColorRGBG/BGRG8/10/12 in the stated packed/word
+  layouts, plus dense native-endian Coord3D_C32f. BiColor retains two measured
+  components per logical pixel in the original horizontal phase.
+  Ten additional GigE Vision Mono/Bayer 10/12-bit packed-pair IDs use their
+  own standard namespace and the existing grouped-pair reader, restricted
+  to complete two-pixel groups in byte-strided rows. The table is keyed by
+  exact PFNC or GigE Vision identities (or the corresponding GenTL
+  PFNC32/GEV namespace), not source-reported labels; word images require known
   little-endian layout, and an incompatible reported packed bit order is not
-  silently changed. The typed
-  view is reconstructed from the source after physical placement, so a physical
+  silently changed. A single encoded JPEG source part can also reference the
+  existing JPEG image decoder without copying the stream: the actual encoding
+  is the standard GenTL payload type 5 or part data type 10, with independently
+  reported positive width and height. Its compressed byte span is authoritative;
+  no raster row stride or invented image geometry is implied. An encoded part
+  may retain a separately reported logical pixel format. If its dimensions
+  are unavailable, keep the original bytes and do not create a typed alias.
+  The typed view is reconstructed from the source after physical placement, so a physical
   frame visitor and both containers see the original sample array once. The
   view's writable data/Z accessor is null; its sample span is only resolved in
   the published frame. Range calibration and other writable channels remain
@@ -167,7 +193,8 @@ The table records the standard names and numeric identities as facts, without co
 the descriptive publication text:
 
 - [GenICam PFNC 2.5](https://www.emva.org/wp-content/uploads/GenICam_PFNC_2_5.pdf)
-  (2026-11-04), in particular the rules for component layout and line/image boundaries.
+  (2026-11-04), in particular §§3.2, 6.1.1, 6.7 and 7.3 for component order,
+  word layout and line/image boundaries.
 - [GenICam Pixel Format Names and Values](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf),
   value-list edition 2026-05-13, SHA-256
   `0202752362f5b9eff0cc7f2b6597370595536eadbc36567edfc9cc541150fbf9`.
@@ -177,6 +204,12 @@ the descriptive publication text:
   Its notice permits free use and modification. The header's 276 published named
   format macros (excluding non-format masks) agree with the values document;
   the document supplies 12 further GigE Vision 2.0 identifiers.
+- [Basler CameraGrayArea pixel layout](https://docs.baslerweb.com/visualapplets/files/manuals/content/Hardware%20Platform.CameraGrayArea.html)
+  documents the GigE Vision paired Mono10/12 byte arrangement and its Bayer
+  equivalence; these IDs are distinct from PFNC continuous packing.
+- [GenTL 1.6](https://www.emva.org/wp-content/uploads/GenICam_GenTL_1_6.pdf)
+  pp. 149, 163, defines the separate buffer payload type and multipart data
+  type identities used for the supported JPEG encoded view.
 - [GenDC 1.2](https://www.emva.org/wp-content/uploads/GenICam_GenDC_v1_2.pdf)
   §§2.2.4–2.2.8 and [SFNC 2.8](https://www.emva.org/wp-content/uploads/GenICam_SFNC_v2_8.pdf)
   establish the component/part and capture context for the layout.

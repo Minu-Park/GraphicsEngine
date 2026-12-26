@@ -72,7 +72,7 @@ bool canPublishStandardSourceView()
 {
     const std::uint8_t bytes[]{0x12U, 0x50U, 0x34U, 0xE7U};
     GraphicsSampleComponentLayout layout;
-    layout.format = {GraphicsFormatAuthority::GenTL, 0x010C0047U, 4U, {}};
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, 0x010C0047U, 4U, {}};
     layout.extent = GraphicsSampleExtent{2U, 1U};
     layout.parts.resize(1U);
     auto& part = layout.parts.front();
@@ -90,7 +90,29 @@ bool canPublishStandardSourceView()
     if (!frame) return false;
     const auto& image = frame.value().firstImage()->payload;
     const auto& original = frame.value().firstSourceComponent()->payload;
-    return image.pixelFormat == GraphicsImagePixelFormat::Mono12 && image.packing == GraphicsImagePacking::Packed
-        && image.stride == 4 && image.data() == original.partBytes[0].data()
-        && original.layout.format == layout.format && std::equal(bytes, bytes + sizeof(bytes), image.pixels.begin());
+    if (image.pixelFormat != GraphicsImagePixelFormat::Mono12 || image.packing != GraphicsImagePacking::Packed
+        || image.stride != 4 || image.data() != original.partBytes[0].data()
+        || original.layout.format != layout.format || !std::equal(bytes, bytes + sizeof(bytes), image.pixels.begin()))
+        return false;
+
+    // A documented layout equivalent does not replace a vendor report,
+    // and a second readable source can have no reported numeric format.
+    const GraphicsFormatIdentity reported{GraphicsFormatAuthority::Vendor, 0U, std::nullopt, "Example SDK"};
+    const GraphicsFormatIdentity standard{GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
+    layout.format = reported;
+    layout.standardLayoutFormat = standard;
+    GraphicsSampleComponentLayout unreported;
+    unreported.parts.resize(1U);
+    GraphicsFrameBuilder next;
+    next.addSourceComponent("unreported", unreported, {{bytes, sizeof(bytes)}});
+    next.addSourceComponent("vendor", layout, {{bytes, sizeof(bytes)}});
+    if (graphicsSourceCanAliasImage(unreported, 0U, sizeof(bytes))
+        || !graphicsSourceCanAliasImage(layout, 0U, sizeof(bytes))) return false;
+    next.addSourceImageView("view", "vendor", 0U);
+    const auto result = next.publish();
+    if (!result || result.value().sourceComponents().size() != 2U) return false;
+    const auto sources = result.value().sourceComponents();
+    return !sources[0].payload.layout.format && !sources[0].payload.layout.standardLayoutFormat
+        && sources[1].payload.layout.format == reported && sources[1].payload.layout.standardLayoutFormat == standard
+        && result.value().firstImage()->payload.data() == sources[1].payload.partBytes[0].data();
 }

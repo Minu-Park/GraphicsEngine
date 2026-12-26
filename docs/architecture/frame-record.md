@@ -53,11 +53,11 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Derived source reference | 1 source component resource ID, 2 ordered part index (optional number; absent means entire component) |
 | Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
 | Source part samples | 1 samples (bytes) |
-| Source layout | 1 schema (1), 2 format identity, 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list) |
+| Source layout | 1 schema (1), 2 reported format identity (optional), 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list), 7 documented standard physical format (optional) |
 | Format identity | 1 authority, 2 code (u64), 3 namespace code (optional u64), 4 vendor authority |
 | Extent | 1 width, 2 height (optional u64) |
 | Component address | optional u64 records: 1 container, 2 group, 3 source, 4 region, 5 component, 6 component type, 7 purpose |
-| Part layout | 1 format identity (optional), 2 reported format name, 3 storage kind, 4 extent (optional), 5 raster (optional), 6 first bit offset, 7 byte order, 8 bit order, 9 encoding identity (optional), 10 part address |
+| Part layout | 1 reported format identity (optional), 2 reported format name, 3 storage kind, 4 extent (optional), 5 raster (optional), 6 first bit offset, 7 byte order, 8 bit order, 9 encoding identity (optional), 10 part address, 11 documented standard physical format (optional) |
 | Raster | 1 row boundary, 2 row stride bits (optional u64) |
 | Part address | optional u64 records: 1 part, 2 part type, 3 data offset, 4 flow, 5 flow offset, 6 reported width, 7 reported height, 8 reported delivered height, 9 reported X offset, 10 reported Y offset, 11 reported X padding, 12 reported Y padding |
 | Optional u64 | 1 number (may be zero; presence is conveyed by the containing record) |
@@ -70,12 +70,18 @@ publishing refuses the frame.
 A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource, 65535 ordered parts of a source
 component and 256 attributes in a list. The layout contains no pointer or storage address. The ordered sample span
 length, not the format code or reported geometry, is the actual readable byte extent. Source identifiers and
-reported zero values remain distinct from absent facts. A source part referenced by an exact typed view is still stored
+reported zero values remain distinct from absent facts, including optional
+reported pixel-format identity. A documented standard physical layout is a
+separate optional canonical identity; it does not replace the original report
+or add another sample array. A source part referenced by an exact typed view is still stored
 only once: image pixels (25) or Range Z (34) are omitted for that alias. The receiver reconstructs the immutable
 typed view from the source part after placement, with the format, row layout, extent, native byte order and
 alignment appropriate to the view. The supported exact views include standard single-raster Mono, Bayer and interleaved RGB/BGR in the documented
-storage layouts, and dense native-endian Coord3D_C32f;
-all other source parts can be retained independently from any interpreted representation. A genuinely
+storage layouts, dense native-endian Coord3D_C32f and a single JPEG encoded
+part with a standard GenTL payload-type or part-data-type identity and known
+positive dimensions. JPEG uses the actual compressed span length, not a
+raster-derived length, and is stored only once like other original samples.
+All other source parts can be retained independently from any interpreted representation. A genuinely
 converted resource retains its own sample array and a derived source reference; unlike a sample alias, a reference
 does not claim that its samples occupy the original storage. Zero and absent part indexes are distinct. The layout version is
 mandatory even in a standalone record.

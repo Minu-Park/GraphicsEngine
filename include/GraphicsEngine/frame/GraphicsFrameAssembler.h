@@ -356,7 +356,7 @@ public:
             const auto& bytes = source->payload.partBytes[alias.partIndex];
             if (!shape || shape->kind != kind || shape->width != width || shape->height != height
                 || (kind == SourceViewKind::Image && (shape->stride != stride || shape->pixelFormat != pixelFormat
-                    || shape->packing != packing)) || shape->bytes != bytes.size())
+                    || shape->packing != packing)) || !shape->matchesReadableBytes(bytes.size()))
                 return nullptr;
             if (reinterpret_cast<std::uintptr_t>(bytes.data()) % shape->alignment != 0U)
                 return nullptr;
