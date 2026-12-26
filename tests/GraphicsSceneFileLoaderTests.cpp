@@ -3647,6 +3647,26 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
                 }
             }
 
+        // Original-value acceptance is separate from raster parity: the
+        // canonical RGB/BGR10/12 alias must also read the full declared codes,
+        // not the display-depth samples, in the actual Viewer's sampler.
+        if (fixture.checkColor && fixture.bits > 8)
+        {
+            const auto plan = ImageDisplayPlan::resolve(native, {});
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const auto r = sampleCode(y, x * fixture.channels + (fixture.bgr ? 2 : 0));
+                    const auto g = sampleCode(y, x * fixture.channels + 1);
+                    const auto b = sampleCode(y, x * fixture.channels + (fixture.bgr ? 0 : 2));
+                    const QPoint pixel(x, y);
+                    QCOMPARE(ImageHoverSampler::nativeHoverText(native, plan, pixel),
+                             QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b));
+                    QCOMPARE(ImageHoverSampler::nativePixelValueText(native, plan, pixel),
+                             QStringLiteral("R %1\nG %2\nB %3").arg(r).arg(g).arg(b));
+                }
+        }
+
         // Actual aligned GFD source bytes and presentation references survive
         // the standard file path for each proven compatible interpretation.
         QByteArray encoded;
