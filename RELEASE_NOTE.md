@@ -4,6 +4,8 @@
 
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.
 
+- PLY exports retain supported named point measurement values and surface Height instead of silently discarding them. Use GFD for full measurement metadata and fields whose names cannot be represented in PLY.
+
 - A pixel format now says only what the samples mean, and `GraphicsImagePacking` says how samples of 10, 12 and 14 bits lie in memory: without gaps (`Packed`, GenICam `Mono12p`), in the low or high bits of 16-bit words, or two in three bytes (`PackedPairs`, GigE Vision `Mono12Packed`, which is new). It replaces `GraphicsImageBitAlignment` and is part of `GraphicsImageSource` and `GraphicsFrameBuilder::addImage()`. The formats lose the suffix `Packed` (`Mono12Packed` is now `Mono12`), and `RGB30`, a second name of `RGB10`, is removed. See [pixel format and packing](docs/architecture/frame.md#pixel-format-and-packing).
 - Bayer and RGB samples of 10, 12 and 14 bits in 16-bit words keep their values. Previously the size of a row was always that of packed samples: copied rows lost their end, and in a fixed device buffer the right quarter or more of each row became black. A stride that is too small for the packing is refused instead of being read as packed.
 - Bayer images of 10, 12 and 14 bits are converted for display two to four times faster. Images without gaps between the samples now take as long as images in 16-bit words, so a camera image needs no unpacking before it is shown.

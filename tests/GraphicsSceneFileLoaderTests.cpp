@@ -3156,13 +3156,17 @@ void GraphicsSceneFileLoaderTests::rangeExportsKeepNanometresFarFromTheOrigin()
         QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
         const QList<QByteArray> lines = file.readAll().split('\n');
         QVERIFY(lines.contains("property double x"));
+        const bool surface = mode == GraphicsDisplayMode::Surface3D;
+        QCOMPARE(lines.contains("property float Height"), surface);
         const auto first = lines.indexOf("end_header") + 1;
         QVERIFY(first > 0 && lines.size() >= first + 5);
         for (std::size_t point = 0; point < samples.size(); ++point)
         {
             const auto words = lines[first + static_cast<qsizetype>(point)].split(' ');
-            QCOMPARE(words.size(), 3);
+            QCOMPARE(words.size(), surface ? 4 : 3);
             checkPoint(point, {words[0].toDouble(), words[1].toDouble(), words[2].toDouble()});
+            if (surface)
+                QCOMPARE(words[3].toFloat(), range.physicalZAt(samples[point]));
         }
         const auto vtp = GraphicsSceneFileIO::saveVtp(frame, directory.filePath(QStringLiteral("far.vtp")), mode);
         QVERIFY2(vtp.success, qPrintable(vtp.error));
@@ -3374,6 +3378,8 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
     QFETCH(int, mode);
     QFETCH(bool, sparse);
     RangeFrame range = makeRange();
+    range.intensity = makeSpan<float>({1.25F, 2.5F, 3.75F, 5.0F});
+    range.confidence = makeSpan<float>({0.1F, 0.2F, 0.3F, 0.4F});
     if (sparse) range.validMask = makeSpan<std::uint8_t>({1U, 0U, 0U, 0U});
     GraphicsFrameAssembler rangeGeomBuilder(GraphicsFrameContext::local());
     const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, range);
@@ -3397,11 +3403,19 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
         QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
         QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.xyz, mesh.value().xyz));
         QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.triangles, mesh.value().triangles));
+        QVERIFY(sameSpan(loaded.frame.surfaces().front().payload.scalars, mesh.value().scalars));
     }
     else
     {
         QCOMPARE(loaded.kind, GraphicsSceneFileKind::PointCloud);
-        QVERIFY(sameSpan(loaded.frame.pointClouds().front().payload.xyz, points.xyz));
+        const auto& cloud = loaded.frame.pointClouds().front().payload;
+        QVERIFY(sameSpan(cloud.xyz, points.xyz));
+        QCOMPARE(cloud.scalarFields.size(), points.scalarFields.size());
+        for (std::size_t index = 0; index < points.scalarFields.size(); ++index)
+        {
+            QCOMPARE(cloud.scalarFields[index].name, points.scalarFields[index].name);
+            QVERIFY(sameSpan(cloud.scalarFields[index].values, points.scalarFields[index].values));
+        }
     }
 }
 
@@ -5405,10 +5419,10 @@ void GraphicsSceneFileLoaderTests::validPlyKeepsPrecisionPropertiesPolygonsAndUn
         "element vertex 4\nproperty double x\nproperty double y\nproperty double z\n"
         "property uchar red\nproperty uchar green\nproperty uchar blue\n"
         "property float nx\nproperty float ny\nproperty float nz\n"
-        "property float Height\n"
+        "property float Height\nproperty float Confidence\n"
         "element face 1\nproperty list uchar int vertex_indices\nend_header\n"
-        "0 0 1 10 20 30 0 0 1 5\n1000 0 2 40 50 60 0 0 1 6\n"
-        "0 1000 3 70 80 90 0 0 1 7\n1000 1000 4 100 110 120 0 0 1 8\n"
+        "0 0 1 10 20 30 0 0 1 5 0.125\n1000 0 2 40 50 60 0 0 1 6 0.25\n"
+        "0 1000 3 70 80 90 0 0 1 7 0.5\n1000 1000 4 100 110 120 0 0 1 8 0.875\n"
         "4 0 1 3 2\n";
     QFile file(path);
     QVERIFY(file.open(QIODevice::WriteOnly));
@@ -5429,10 +5443,67 @@ void GraphicsSceneFileLoaderTests::validPlyKeepsPrecisionPropertiesPolygonsAndUn
     QCOMPARE(mesh.xyz[3], 1000.0F);
     QVERIFY(loaded.frame.hasRangeFrame());
 
+    const auto savedMesh = GraphicsSceneFileIO::savePly(
+        loaded.frame, directory.filePath(QStringLiteral("mesh-roundtrip.ply")),
+        GraphicsDisplayMode::Surface3D);
+    QVERIFY2(savedMesh.success, qPrintable(savedMesh.error));
+    const auto reopenedMesh = GraphicsSceneFileLoader::load(savedMesh.filePath, GraphicsFrameContext::local());
+    QVERIFY2(reopenedMesh.succeeded(), qPrintable(reopenedMesh.diagnostic));
+    QCOMPARE(reopenedMesh.kind, GraphicsSceneFileKind::SurfaceMesh);
+    const auto& meshAgain = reopenedMesh.frame.surfaces().front().payload;
+    QCOMPARE(meshAgain.coordinateUnit, mesh.coordinateUnit);
+    QVERIFY(sameSpan(meshAgain.xyz, mesh.xyz));
+    QVERIFY(sameSpan(meshAgain.rgb, mesh.rgb));
+    QVERIFY(sameSpan(meshAgain.triangles, mesh.triangles));
+    QVERIFY(sameSpan(meshAgain.scalars, mesh.scalars));
+    QCOMPARE(mesh.scalarFields.size(), std::size_t{1});
+    QCOMPARE(meshAgain.scalarFields.size(), mesh.scalarFields.size());
+    QCOMPARE(meshAgain.scalarFields.front().name, std::string("Confidence"));
+    QVERIFY(sameSpan(meshAgain.scalarFields.front().values, mesh.scalarFields.front().values));
+
+    // An explicitly selected points view of a mesh-only frame still contains
+    // the same source vertex measurements, just without triangle topology.
+    GraphicsFrameAssembler surfaceOnly;
+    surfaceOnly.addSurface("surface", mesh, "Surface");
+    const auto surfaceFrame = std::move(surfaceOnly).publish().value();
+    const auto savedAsPoints = GraphicsSceneFileIO::savePly(
+        surfaceFrame, directory.filePath(QStringLiteral("mesh-as-points.ply")),
+        GraphicsDisplayMode::PointCloud3D);
+    QVERIFY2(savedAsPoints.success, qPrintable(savedAsPoints.error));
+    const auto meshPoints = GraphicsSceneFileLoader::load(savedAsPoints.filePath, GraphicsFrameContext::local());
+    QVERIFY2(meshPoints.succeeded(), qPrintable(meshPoints.diagnostic));
+    QCOMPARE(meshPoints.kind, GraphicsSceneFileKind::PointCloud);
+    const auto& pointData = meshPoints.frame.pointClouds().front().payload;
+    QCOMPARE(pointData.coordinateUnit, mesh.coordinateUnit);
+    QVERIFY(sameSpan(pointData.xyz, mesh.xyz));
+    QVERIFY(sameSpan(pointData.rgb, mesh.rgb));
+    QCOMPARE(pointData.scalarFields.size(), std::size_t{2});
+    QCOMPARE(pointData.scalarFields[0].name, std::string("Height"));
+    QVERIFY(sameSpan(pointData.scalarFields[0].values, mesh.scalars));
+    QCOMPARE(pointData.scalarFields[1].name, std::string("Confidence"));
+    QVERIFY(sameSpan(pointData.scalarFields[1].values, mesh.scalarFields.front().values));
+
+    // Both fields are legitimate in a native surface, but PLY cannot name
+    // primary surface Height and a separate named Height without losing one.
+    SurfaceMeshData twoHeights = mesh;
+    twoHeights.scalarFields.front().name = "Height";
+    GraphicsFrameAssembler twoHeightBuilder;
+    twoHeightBuilder.addSurface("surface", std::move(twoHeights), "Surface");
+    const auto twoHeightFrame = std::move(twoHeightBuilder).publish().value();
+    const QString twoHeightPath = directory.filePath(QStringLiteral("two-heights.ply"));
+    const auto twoHeightResult = GraphicsSceneFileIO::savePly(
+        twoHeightFrame, twoHeightPath, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(!twoHeightResult.success);
+    QVERIFY(twoHeightResult.error.contains(QStringLiteral("GFD")));
+    QVERIFY(!QFile::exists(twoHeightPath));
+
     GraphicsFrameAssembler builder;
     PointCloudData cloud = makePointCloud();
     cloud.coordinateUnit = GraphicsLengthUnit::Micrometer;
-    builder.addPointCloud("cloud", std::move(cloud), "Cloud");
+    cloud.rgb = makeSpan<std::uint8_t>({1U, 2U, 3U, 4U, 5U, 6U});
+    cloud.scalarFields.push_back({"Intensity", makeSpan<float>({1.23456788F, -2.5F}), {}});
+    cloud.scalarFields.push_back({"Confidence", makeSpan<float>({0.25F, 0.875F}), {}});
+    builder.addPointCloud("cloud", cloud, "Cloud");
     const auto saved = GraphicsSceneFileIO::savePly(
         std::move(builder).publish().value(), directory.filePath(QStringLiteral("cloud.ply")),
         GraphicsDisplayMode::PointCloud3D);
@@ -5441,7 +5512,25 @@ void GraphicsSceneFileLoaderTests::validPlyKeepsPrecisionPropertiesPolygonsAndUn
     QVERIFY2(roundTrip.succeeded(), qPrintable(roundTrip.diagnostic));
     QCOMPARE(roundTrip.frame.pointClouds().front().payload.coordinateUnit,
              GraphicsLengthUnit::Micrometer);
-    QVERIFY(sameSpan(roundTrip.frame.pointClouds().front().payload.xyz, makePointCloud().xyz));
+    const auto& cloudAgain = roundTrip.frame.pointClouds().front().payload;
+    QVERIFY(sameSpan(cloudAgain.xyz, cloud.xyz));
+    QVERIFY(sameSpan(cloudAgain.rgb, cloud.rgb));
+    QCOMPARE(cloudAgain.scalarFields.size(), cloud.scalarFields.size());
+    for (std::size_t index = 0; index < cloud.scalarFields.size(); ++index)
+    {
+        QCOMPARE(cloudAgain.scalarFields[index].name, cloud.scalarFields[index].name);
+        QVERIFY(sameSpan(cloudAgain.scalarFields[index].values, cloud.scalarFields[index].values));
+    }
+
+    cloud.scalarFields.front().name = "Mean Intensity";
+    GraphicsFrameAssembler namedBuilder;
+    namedBuilder.addPointCloud("cloud", std::move(cloud), "Cloud");
+    const QString unavailablePath = directory.filePath(QStringLiteral("unrepresentable.ply"));
+    const auto unavailable = GraphicsSceneFileIO::savePly(
+        std::move(namedBuilder).publish().value(), unavailablePath, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(!unavailable.success);
+    QVERIFY(unavailable.error.contains(QStringLiteral("GFD")));
+    QVERIFY(!QFile::exists(unavailablePath));
 }
 
 void GraphicsSceneFileLoaderTests::validPlyBinaryEndiannessAndTypes()
