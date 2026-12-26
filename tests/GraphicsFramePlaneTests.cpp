@@ -811,6 +811,7 @@ private slots:
     void foreignSessionWriterBackingIsRefusedEvenWithMatchingPublishedLeaseId();
     void frameSourceContextEnforcesBorrowAuthorityAndRejectsExternalAdmission();
     void fixedBufferSetRoundTripPressureAndRelease();
+    void fixedRangeSourceKeepsLastReader();
     void fixedBufferSetOverBudgetRefusedAllOrNothing();
     void fixedBufferSetReleaseOrderingWithPendingPublishAndRegrant();
     void fixedBufferSetReleaseFromCallbackDoesNotDeadlock();
@@ -10494,6 +10495,123 @@ void GraphicsFramePlaneTests::fixedBufferSetRoundTripPressureAndRelease()
     set.reset();
     peer.close();
     hostSession.close();
+}
+
+void GraphicsFramePlaneTests::fixedRangeSourceKeepsLastReader()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    constexpr std::array<float, 6> z{1.5F, 2.0F, -999.0F, -3.5F, 5.0F, 6.0F};
+    constexpr std::array<std::uint8_t, 6> mask{1, 1, 0, 1, 1, 1};
+    GraphicsEngine engine({kSlotBytes * 3U});
+    auto producer = engine.registerProducer({"fp-fixed-range", 0U, kSlotBytes * 3U}).value();
+    GraphicsSharedBroker broker(engine);
+    std::mutex mutex;
+    GraphicsFrame received;
+    GraphicsFramePlaneHostCallbacks callbacks;
+    callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (const auto& frame : batch) received = frame;
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, callbacks);
+    QVERIFY(hostHolder.hasValue());
+    GraphicsFramePlaneHost& host = *hostHolder.value();
+
+    std::string err;
+    auto invitation = host.createProducerInvitation(3110U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    auto& peer = *connected.conn.session;
+    auto& hostSession = *connected.acc.session;
+    std::atomic<std::size_t> returned{0U};
+    std::atomic<std::size_t> lastSlot{1U};
+    auto created = peer.createBufferSet(kSlotBytes, 4096U, 1U, [&](const std::size_t slot) {
+        lastSlot.store(slot);
+        returned.fetch_add(1U);
+    });
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+    auto* const slotAddress = set->data(0U);
+    QVERIFY(slotAddress != nullptr);
+    std::memcpy(slotAddress, z.data(), sizeof(z));
+
+    // The producer's source binds the actual GE fixed slot; mask generation follows the public builder API.
+    class Source final : public GraphicsFrameContextSource
+    {
+    public:
+        explicit Source(GraphicsFixedBufferSet& slot) : m_slot(slot) {}
+    private:
+        GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t) noexcept override
+        {
+            return m_slot.beginSlot(0U);
+        }
+        std::size_t fixedBufferBytes() const noexcept override { return m_slot.bytes(); }
+        GraphicsFixedBufferSet& m_slot;
+    } source(*set);
+
+    {
+        GraphicsFrameBuilder builder(source);
+        const auto range = builder.addRange("height", {3, 2, slotAddress}, GraphicsRangeChannel::ValidMask);
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range->lengthUnit = GraphicsLengthUnit::Micrometer;
+        range->xScale = 0.5;
+        range->yScale = 1.5;
+        range->zScale = 2.0;
+        range->zOffset = 10.0;
+        builder.metadata().frameIndex = 101U;
+        auto* const writableMask = range.validMask();
+        QVERIFY(writableMask != nullptr);
+        std::memcpy(writableMask, mask.data(), sizeof(mask));
+        auto frame = builder.publish();
+        QVERIFY2(frame.hasValue(), frame.reason().c_str());
+        const auto& r = frame.value().firstRange()->payload;
+        QCOMPARE(static_cast<const void*>(r.zValues.data()), static_cast<const void*>(slotAddress));
+        QCOMPARE(r.validMask.allocation().get(), r.zValues.allocation().get());
+        QCOMPARE(peer.publish(frame.value()), GraphicsPublishResult::Sent);
+    }
+
+    QVERIFY(waitUntil([&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return received.isValid();
+    }));
+    GraphicsFrame first;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        first = std::exchange(received, GraphicsFrame{});
+    }
+    QVERIFY(first.firstRange() != nullptr);
+    QVERIFY(first.metadata().frameIndex == 101U);
+    const auto& r = first.firstRange()->payload;
+    const auto* backing = dynamic_cast<const GraphicsSharedAllocation*>(r.zValues.allocation().get());
+    QVERIFY(backing != nullptr && backing->isFixedBufferSet());
+    QCOMPARE(r.validMask.allocation().get(), r.zValues.allocation().get());
+    QVERIFY(std::equal(z.begin(), z.end(), r.zValues.begin()));
+    QVERIFY(std::equal(mask.begin(), mask.end(), r.validMask.begin()));
+    QVERIFY(std::isnan(r.physicalZAt(2, 0)));
+    QCOMPARE(r.physicalZAt(0U, GraphicsLengthUnit::Micrometer), 13.0F);
+    QCOMPARE(r.physicalXAt(5U, 2, GraphicsLengthUnit::Micrometer), 1.0F);
+    QCOMPARE(r.physicalYAt(5U, 1, GraphicsLengthUnit::Micrometer), 1.5F);
+
+    // Fan-out of the same source retains the actual reader backing until the final reference goes.
+    GraphicsFrame second = first;
+    first = {};
+    const auto held = hostSession.bufferSetSnapshots();
+    QCOMPARE(held.size(), std::size_t{1U});
+    QCOMPARE(held.front().withReaders, std::size_t{1U});
+    QCOMPARE(returned.load(), std::size_t{0U});
+    QCOMPARE(second.firstRange()->payload.zValues[3U], -3.5F);
+    second = {};
+    QVERIFY(waitUntil([&] { return returned.load() == 1U; }));
+    QCOMPARE(lastSlot.load(), std::size_t{0U});
+    QCOMPARE(set->data(0U), slotAddress);
+    const auto returnedSnapshot = hostSession.bufferSetSnapshots();
+    QCOMPARE(returnedSnapshot.size(), std::size_t{1U});
+    QCOMPARE(returnedSnapshot.front().withReaders, std::size_t{0U});
+
+    set->release();
+    peer.close();
+    hostSession.close();
+    QCOMPARE(returned.load(), std::size_t{1U});
 }
 
 void GraphicsFramePlaneTests::fixedBufferSetOverBudgetRefusedAllOrNothing()

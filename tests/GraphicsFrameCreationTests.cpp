@@ -47,6 +47,7 @@ using Error = GraphicsFrameError;
 static_assert(!std::is_copy_constructible_v<GraphicsFrameBuilder>);
 static_assert(!std::is_default_constructible_v<GraphicsFrameBuilder::Range>);
 static_assert(std::is_aggregate_v<GraphicsImageSource>);
+static_assert(std::is_aggregate_v<GraphicsRangeSource>);
 // A view comes only from a frame.
 static_assert(!std::is_constructible_v<GraphicsResourceView<GraphicsImageResource>, const GraphicsImageResource*, std::size_t>);
 
@@ -722,39 +723,47 @@ public:
     explicit FixedSource(std::size_t capacity)
         : m_capacity(capacity)
         , m_storage(capacity, std::uint8_t{0xABU})
-        , m_allocator(std::make_shared<FixedAllocator>(m_storage.data(), capacity))
+        , m_allocator(std::make_shared<FixedAllocator>(m_storage.data(), capacity, m_returns))
     {
     }
     std::uint8_t* data() noexcept { return m_storage.data(); }
     std::size_t size() const noexcept { return m_capacity; }
+    std::size_t returns() const noexcept { return *m_returns; }
+    std::size_t fallbackRequests = 0U;
     void fill(const std::uint8_t pattern) noexcept { std::memset(m_storage.data(), pattern, m_capacity); }
 
 private:
     class FixedAllocation final : public GraphicsAllocation
     {
     public:
-        FixedAllocation(std::byte* const memory, const std::size_t bytes) noexcept
+        FixedAllocation(std::byte* const memory, const std::size_t bytes,
+                        std::shared_ptr<std::size_t> returns) noexcept
             : GraphicsAllocation(memory, bytes, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
+            , m_returns(std::move(returns))
         {
         }
-        void destroy() noexcept override { delete this; }
+        void destroy() noexcept override { ++*m_returns; delete this; }
+        std::shared_ptr<std::size_t> m_returns;
     };
     class FixedAllocator final : public GraphicsFrameAllocator
     {
     public:
-        FixedAllocator(std::uint8_t* const base, const std::size_t capacity) noexcept
+        FixedAllocator(std::uint8_t* const base, const std::size_t capacity,
+                       std::shared_ptr<std::size_t> returns) noexcept
             : m_base(base)
             , m_capacity(capacity)
+            , m_returns(std::move(returns))
         {
         }
         GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, std::size_t) noexcept override
         {
             if (bytes > m_capacity) return GraphicsFrameError::Capacity;
-            auto* alloc = new FixedAllocation(reinterpret_cast<std::byte*>(m_base), m_capacity);
+            auto* alloc = new FixedAllocation(reinterpret_cast<std::byte*>(m_base), m_capacity, m_returns);
             return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
         }
         std::uint8_t* m_base = nullptr;
         std::size_t m_capacity = 0;
+        std::shared_ptr<std::size_t> m_returns;
     };
 
     GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t bytes) noexcept override
@@ -762,11 +771,17 @@ private:
         if (bytes > m_capacity) return GraphicsFrameError::Capacity;
         return GraphicsFrameContext(m_allocator, m_pool);
     }
+    GraphicsResult<GraphicsFrameContext> beginFallbackFrame(std::size_t) noexcept override
+    {
+        ++fallbackRequests;
+        return GraphicsFrameContext::local().withContentPool(m_pool);
+    }
     std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
     std::size_t fixedBufferBytes() const noexcept override { return m_capacity; }
 
     std::size_t m_capacity = 0;
     std::vector<std::uint8_t> m_storage;
+    std::shared_ptr<std::size_t> m_returns = std::make_shared<std::size_t>(0U);
     std::shared_ptr<FixedAllocator> m_allocator;
     std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
 };
@@ -1165,6 +1180,140 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         }
     }
 }
+/** Float planes are input-only; all consumers see the same grid, raw values and calibration. */
+void rangeSourcesUseFixedPlanesAndRetainTheBacking()
+{
+    constexpr std::array<float, 6> z{1.5F, 2.0F, -999.0F, -3.5F, 5.0F, 6.0F};
+    constexpr std::array<float, 6> x{1.0F, 2.0F, 3.0F, 1.0F, 2.0F, 3.0F};
+    constexpr std::array<float, 6> y{4.0F, 4.0F, 4.0F, 5.0F, 5.0F, 5.0F};
+    constexpr std::array<float, 6> intensity{5, 10, 15, 20, 25, 30};
+    constexpr std::array<float, 6> confidence{90, 91, 92, 93, 94, 95};
+    constexpr std::array<std::uint8_t, 6> mask{1, 1, 0, 1, 1, 1};
+    constexpr std::array<std::uint16_t, 6> raw{15, 20, 0, 35, 50, 60};
+    FixedSource slot(256U);
+    const auto writePlane = [&](const std::size_t offset, const auto& plane) {
+        auto* const p = slot.data() + offset;
+        std::memcpy(p, plane.data(), sizeof(plane));
+        return p;
+    };
+    const auto* const zBytes = writePlane(0U, z);
+    const auto* const xBytes = writePlane(32U, x);
+    const auto* const yBytes = writePlane(64U, y);
+    const auto* const intensityBytes = writePlane(96U, intensity);
+
+    GraphicsFrame frame;
+    {
+        GraphicsFrameBuilder builder(slot);
+        const auto range = builder.addRange("height", {3, 2, zBytes, xBytes, yBytes, intensityBytes, confidence.data()},
+            GraphicsRangeChannel::ValidMask | GraphicsRangeChannel::RangeRaw, "Height", "capture");
+        // Supplied input planes must never be mistaken for writable destinations.
+        assert(!range.z() && !range.x() && !range.y() && !range.intensity() && !range.confidence());
+        range->lengthUnit = GraphicsLengthUnit::Micrometer;
+        range->zScale = 2.0;
+        range->zOffset = 10.0;
+        range->rangeBits = 12;
+        range->sensorType = "organized-depth";
+        builder.metadata().frameIndex = 41U;
+        // Requesting generated masks/codes must not stage a copy of the existing source planes.
+        std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+        std::memcpy(range.rangeRaw(), raw.data(), sizeof(raw));
+        frame = published(builder);
+    }
+
+    assert(slot.fallbackRequests == 0U && slot.returns() == 0U);
+    const auto& resource = *frame.firstRange();
+    const auto& r = resource.payload;
+    assert(resource.descriptor.id == "height" && resource.descriptor.displayName == "Height"
+        && resource.descriptor.groupId == "capture" && frame.metadata().frameIndex == 41U);
+    assert(r.width == 3 && r.height == 2 && r.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
+    assert(r.lengthUnit == GraphicsLengthUnit::Micrometer && r.rangeBits == 12 && r.sensorType == "organized-depth");
+    assert(static_cast<const void*>(r.zValues.data()) == zBytes);
+    assert(static_cast<const void*>(r.xValues.data()) == xBytes);
+    assert(static_cast<const void*>(r.yValues.data()) == yBytes);
+    assert(static_cast<const void*>(r.intensity.data()) == intensityBytes);
+    assert(std::equal(z.begin(), z.end(), r.zValues.begin()));
+    assert(std::equal(x.begin(), x.end(), r.xValues.begin()));
+    assert(std::equal(y.begin(), y.end(), r.yValues.begin()));
+    assert(std::equal(intensity.begin(), intensity.end(), r.intensity.begin()));
+    assert(std::equal(confidence.begin(), confidence.end(), r.confidence.begin()));
+    assert(std::equal(raw.begin(), raw.end(), r.rangeRaw.begin()));
+    assert(std::equal(mask.begin(), mask.end(), r.validMask.begin()));
+    assert(r.confidence.data() != confidence.data());
+    const auto sameBacking = [&](const auto& span) { assert(span.allocation().get() == r.zValues.allocation().get()); };
+    sameBacking(r.xValues); sameBacking(r.yValues); sameBacking(r.intensity);
+    sameBacking(r.confidence); sameBacking(r.validMask); sameBacking(r.rangeRaw);
+    assert(!r.rangeSampleIsValid(2U) && r.intensitySampleIsValid(2U) && r.confidenceSampleIsValid(2U));
+    assert(std::isnan(r.physicalZAt(2, 0)));
+    assert(r.physicalZAt(0U, GraphicsLengthUnit::Micrometer) == 13.0F);
+    assert(r.physicalXAt(1U, 1, GraphicsLengthUnit::Micrometer) == 2.0F);
+    assert(r.physicalYAt(4U, 1, GraphicsLengthUnit::Micrometer) == 5.0F);
+
+    // The last independent reader of the original source keeps the buffer alive.
+    GraphicsSpan<float> kept = r.zValues;
+    GraphicsFrame other = frame;
+    frame = {};
+    assert(slot.returns() == 0U && other.firstRange()->payload.zValues[3U] == -3.5F);
+    other = {};
+    assert(slot.returns() == 0U && kept[5U] == 6.0F);
+    kept = {};
+    assert(slot.returns() == 1U);
+
+    // An ordinary reserve (without a fixed source) can also keep an existing Float32 plane in place.
+    GraphicsFrameBuilder reserving;
+    auto* const reserved = reserving.reserve(sizeof(z));
+    std::memcpy(reserved, z.data(), sizeof(z));
+    reserving.addRange("pixel-grid", {3, 2, reserved});
+    const auto reservedFrame = published(reserving);
+    assert(static_cast<const void*>(reservedFrame.firstRange()->payload.zValues.data()) == reserved);
+    assert(reservedFrame.firstRange()->payload.usesPixelGridXY());
+}
+
+/** A normal exact-height slot needs fallback if the generated mask cannot fit, as does misalignment. */
+void rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork()
+{
+    constexpr std::array<float, 6> z{1, 2, 3, 4, 5, 6};
+    constexpr std::array<std::uint8_t, 6> mask{1, 0, 1, 1, 1, 1};
+    constexpr auto bytes = sizeof(z);
+    const auto checkFallback = [&](const std::size_t capacity, const std::size_t offset) {
+        FixedSource slot(capacity);
+        std::memcpy(slot.data() + offset, z.data(), bytes);
+        GraphicsFrame frame;
+        {
+            GraphicsFrameBuilder builder(slot);
+            const auto range = builder.addRange("height", {3, 2, slot.data() + offset}, GraphicsRangeChannel::ValidMask);
+            range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range->xScale = 0.5;
+            range->yScale = 1.5;
+            range->zScale = 2.0;
+            range->zOffset = -1.0;
+            std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+            frame = published(builder);
+        }
+        assert(slot.fallbackRequests == 1U && slot.returns() == 1U);
+        const auto& r = frame.firstRange()->payload;
+        assert(static_cast<const void*>(r.zValues.data()) != slot.data() + offset);
+        assert(r.validMask.allocation().get() == r.zValues.allocation().get());
+        assert(std::equal(z.begin(), z.end(), r.zValues.begin()));
+        assert(std::equal(mask.begin(), mask.end(), r.validMask.begin()));
+        assert(std::memcmp(slot.data() + offset, z.data(), bytes) == 0);
+        assert(std::isnan(r.physicalZAt(1, 0)));
+        assert(r.physicalZAt(2, 1) == 11.0F && r.physicalXAt(5U, 2) == 1.0F && r.physicalYAt(5U, 1) == 1.5F);
+    };
+    checkFallback(bytes, 0U);
+    checkFallback(128U, 1U);
+
+    // Ordinary host memory is planned once for copied planes and writable channels together.
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    const auto range = builder.addRange("height", {3, 2, z.data()}, GraphicsRangeChannel::ValidMask);
+    std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+    const auto copied = published(builder);
+    assert(host.requests == 1 && host.allocator->blocks == 1);
+    assert(copied.firstRange()->payload.zValues.data() != z.data());
+    assert(std::equal(z.begin(), z.end(), copied.firstRange()->payload.zValues.begin()));
+    assert(std::equal(mask.begin(), mask.end(), copied.firstRange()->payload.validMask.begin()));
+}
+
 } // namespace
 
 int main()
@@ -1189,5 +1338,7 @@ int main()
     aSourceWithoutAPoolStillWorks();
     everyPackingKeepsItsSamples();
     fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap();
+    rangeSourcesUseFixedPlanesAndRetainTheBacking();
+    rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork();
     return 0;
 }

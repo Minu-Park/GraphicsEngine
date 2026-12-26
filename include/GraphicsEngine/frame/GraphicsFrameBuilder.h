@@ -69,6 +69,16 @@ class GraphicsFrameBuilder final
     using RangePlan = graphics_frame_detail::GraphicsRangeWriteLayout;
     using Component = graphics_frame_detail::GraphicsFrameComponent;
 
+    enum class RangePart : std::uint8_t
+    {
+        None, Z, X, Y, ValidMask, IntensityValidMask, ConfidenceValidMask,
+        Intensity, Confidence, RangeRaw, IntensityRaw, ConfidenceRaw, Rgb
+    };
+    [[nodiscard]] static constexpr std::uint16_t rangePartBit(const RangePart part) noexcept
+    {
+        return static_cast<std::uint16_t>(1U << static_cast<unsigned>(part));
+    }
+
     /**
      * A resource of the frame under construction. `->` reaches the members that a reader of
      * the frame sees. Sample pointers are null after an error, after publish(), and for a
@@ -136,17 +146,17 @@ public:
         using Resource::Resource;
     };
 
-    /** All channels hold `width * height` samples, row by row. */
+    /** All channels hold `width * height` samples, row by row; supplied source planes are read-only. */
     class Range final : public Resource<RangeFrame>
     {
     public:
-        [[nodiscard]] float* z() const { return samples(&RangeFrame::zValues); }
-        [[nodiscard]] float* x() const { return samples(&RangeFrame::xValues); }
-        [[nodiscard]] float* y() const { return samples(&RangeFrame::yValues); }
+        [[nodiscard]] float* z() const { return writablePlane(RangePart::Z, &RangeFrame::zValues); }
+        [[nodiscard]] float* x() const { return writablePlane(RangePart::X, &RangeFrame::xValues); }
+        [[nodiscard]] float* y() const { return writablePlane(RangePart::Y, &RangeFrame::yValues); }
         [[nodiscard]] std::uint8_t* validMask() const { return samples(&RangeFrame::validMask); }
-        [[nodiscard]] float* intensity() const { return samples(&RangeFrame::intensity); }
+        [[nodiscard]] float* intensity() const { return writablePlane(RangePart::Intensity, &RangeFrame::intensity); }
         [[nodiscard]] std::uint8_t* intensityValidMask() const { return samples(&RangeFrame::intensityValidMask); }
-        [[nodiscard]] float* confidence() const { return samples(&RangeFrame::confidence); }
+        [[nodiscard]] float* confidence() const { return writablePlane(RangePart::Confidence, &RangeFrame::confidence); }
         [[nodiscard]] std::uint8_t* confidenceValidMask() const { return samples(&RangeFrame::confidenceValidMask); }
         [[nodiscard]] std::uint16_t* rangeRaw() const { return samples(&RangeFrame::rangeRaw); }
         [[nodiscard]] std::uint16_t* intensityRaw() const { return samples(&RangeFrame::intensityRaw); }
@@ -157,7 +167,18 @@ public:
 
     private:
         friend class GraphicsFrameBuilder;
-        using Resource::Resource;
+        Range(GraphicsFrameBuilder& builder, const std::size_t index, const std::uint16_t inputPlanes = 0U) noexcept
+            : Resource(builder, index), m_inputPlanes(inputPlanes)
+        {
+        }
+
+        [[nodiscard]] float* writablePlane(const RangePart part, GraphicsSpan<float> RangeFrame::*const channel) const
+        {
+            // Supplied planes are inputs, not destinations, even when the backing is still writable.
+            return (m_inputPlanes & rangePartBit(part)) != 0U ? nullptr : samples(channel);
+        }
+
+        std::uint16_t m_inputPlanes;
     };
 
     class PointCloud final : public Resource<PointCloudData>
@@ -302,6 +323,74 @@ public:
         return Range(*this, index);
     }
 
+    /**
+     * Adds existing Float32 planes, plus any channels to be filled through the result.
+     * Supplied planes imply their channels and have no writable accessor. An X or Y
+     * source implies ExplicitXY (fill the other coordinate if it is not supplied).
+     * Aligned planes inside a fixed buffer or the latest reserve() stay in place.
+     * Other planes are copied into final frame memory; the producer keeps the source
+     * alive until publish(). Calibration, masks and metadata have the same meaning as
+     * with the shape-only overload.
+     */
+    Range addRange(const std::string_view id, const GraphicsRangeSource& source,
+                   GraphicsRangeChannel channels = GraphicsRangeChannel::None,
+                   const std::string_view displayName = {}, const std::string_view groupId = {})
+    {
+        if (source.x || source.y) channels |= GraphicsRangeChannel::XY;
+        if (source.intensity) channels |= GraphicsRangeChannel::Intensity;
+        if (source.confidence) channels |= GraphicsRangeChannel::Confidence;
+        if (!source.z && !source.x && !source.y && !source.intensity && !source.confidence)
+            return addRange(id, source.width, source.height, channels, displayName, groupId);
+
+        RangeFrame range;
+        range.width = source.width;
+        range.height = source.height;
+        if (hasGraphicsRangeChannel(channels, GraphicsRangeChannel::XY))
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        const auto planned = graphics_frame_detail::planGraphicsRangeWrite(rangeLayout(source.width, source.height, channels));
+        const std::size_t index = append(id, std::move(range), displayName, groupId);
+        if (!planned)
+        {
+            failResource("range", id, planned.error() == GraphicsFrameError::Capacity
+                ? "the grid is too large" : "width and height must be positive", planned.error());
+            return Range(*this, index);
+        }
+
+        const RangePlan& plan = planned.value();
+        RangeFrame& payload = m_assembler.content().ranges[index].payload;
+        std::uint16_t inputs = 0U;
+        const auto channel = [&](const RangePart part, const RangePlan::Channel& layout, auto& span,
+                                 const void* const samples = nullptr) {
+            if (!layout.present || m_error != GraphicsFrameError::None) return;
+            if (samples)
+            {
+                inputs |= rangePartBit(part);
+                if (placeRangeInput(samples, layout.bytes, span, id)) return;
+            }
+
+            Pending pending;
+            pending.kind = Component::Range;
+            pending.rangePart = part;
+            pending.rangeSamples = samples;
+            pending.bytes = layout.bytes;
+            pending.alignment = layout.alignment;
+            declare(pending, index);
+        };
+        channel(RangePart::Z, plan.z, payload.zValues, source.z);
+        channel(RangePart::X, plan.x, payload.xValues, source.x);
+        channel(RangePart::Y, plan.y, payload.yValues, source.y);
+        channel(RangePart::ValidMask, plan.validMask, payload.validMask);
+        channel(RangePart::IntensityValidMask, plan.intensityValidMask, payload.intensityValidMask);
+        channel(RangePart::ConfidenceValidMask, plan.confidenceValidMask, payload.confidenceValidMask);
+        channel(RangePart::Intensity, plan.intensity, payload.intensity, source.intensity);
+        channel(RangePart::Confidence, plan.confidence, payload.confidence, source.confidence);
+        channel(RangePart::RangeRaw, plan.rangeRaw, payload.rangeRaw);
+        channel(RangePart::IntensityRaw, plan.intensityRaw, payload.intensityRaw);
+        channel(RangePart::ConfidenceRaw, plan.confidenceRaw, payload.confidenceRaw);
+        channel(RangePart::Rgb, plan.rgb, payload.rgb);
+        return Range(*this, index, inputs);
+    }
+
     /** Adds a point cloud with three coordinates for each point and @p channels. */
     PointCloud addPointCloud(const std::string_view id, const std::size_t pointCount,
                              const GraphicsPointCloudChannel channels = GraphicsPointCloudChannel::None,
@@ -338,8 +427,8 @@ public:
     /**
      * Obtains @p bytes of frame memory before their layout is known, for a device that
      * writes into its destination first. An image source that points into the latest such
-     * memory and needs no conversion is used in place, with its stride. Returns null after
-     * an error.
+     * memory and needs no conversion is used in place, with its stride. Dense aligned Range
+     * input planes in this memory also stay in place. Returns null after an error.
      */
     [[nodiscard]] std::uint8_t* reserve(const std::size_t bytes)
     {
@@ -390,6 +479,10 @@ private:
         std::size_t triangles = 0;
         GraphicsImageSource image;
         RangeLayout range;
+        /** A separate plane of a Range declared with GraphicsRangeSource. */
+        RangePart rangePart = RangePart::None;
+        /** Read-only source whose samples are copied when placed, rather than filled by the producer. */
+        const void* rangeSamples = nullptr;
     };
     static constexpr std::size_t kInlinePendingCapacity = 8U;
     /** Alignment of memory whose later samples are not known yet. */
@@ -659,12 +752,73 @@ private:
         return ReservedPlacement::Placed;
     }
 
+    /** Uses the already-owned backing, never a separate borrow of producer memory. */
+    template<typename T>
+    [[nodiscard]] bool placeRangeInput(const void* const samples, const std::size_t bytes,
+                                       GraphicsSpan<T>& span, const std::string_view id)
+    {
+        if (m_assembler.isPublished() || m_reservedMemory.empty()) return false;
+        const auto first = reinterpret_cast<std::uintptr_t>(m_reservedMemory.data());
+        const auto address = reinterpret_cast<std::uintptr_t>(samples);
+        const auto size = m_reservedMemory.size();
+        if (address < first)
+        {
+            if (first - address < bytes)
+                failResource("range", id, "range samples reach outside the reserved frame buffer");
+            return false;
+        }
+        const auto offset = static_cast<std::size_t>(address - first);
+        if (offset >= size) return false;
+        if (bytes > size - offset)
+        {
+            failResource("range", id, "range samples reach outside the reserved frame buffer");
+            return false;
+        }
+        if (address % alignof(T) != 0U)
+        {
+            if (m_fixedBuffer) m_fixedNeedsFallback = true;
+            return false;
+        }
+        auto placed = Assembler::slice<T>(m_reservedMemory, offset, bytes / sizeof(T));
+        if (!placed)
+        {
+            failResource("range", id, "could not place range samples inside the reserved buffer");
+            return false;
+        }
+        if (m_fixedBuffer) recordFixedOccupied(offset, offset + bytes);
+        span = std::move(placed).value();
+        return true;
+    }
+
+    /**
+     * Writable extras may be requested before publish. Keep any input planes waiting
+     * for final placement, instead of copying them to scratch and then copying again.
+     */
+    void keepRangeInputsPending()
+    {
+        std::size_t count = 0U;
+        for (std::size_t i = 0U; i < m_pendingInlineCount; ++i)
+            if (m_pendingInline[i].rangeSamples) m_pendingInline[count++] = m_pendingInline[i];
+        m_pendingOverflow.erase(std::remove_if(m_pendingOverflow.begin(), m_pendingOverflow.end(),
+            [](const Pending& pending) { return pending.rangeSamples == nullptr; }), m_pendingOverflow.end());
+        const std::size_t take = (std::min)(m_pendingInline.size() - count, m_pendingOverflow.size());
+        for (std::size_t i = 0U; i < take; ++i) m_pendingInline[count++] = m_pendingOverflow[i];
+        m_pendingOverflow.erase(m_pendingOverflow.begin(), m_pendingOverflow.begin() + take);
+        m_pendingInlineCount = count;
+    }
+
     /** Allocates zero-initialized scratch memory for extra resources added to a fixed-buffer frame. */
     [[nodiscard]] bool commitFixedScratch()
     {
         std::size_t total = 0U;
         std::size_t alignment = 1U;
+        bool hasDeferredRangeInputs = false;
         forEachPending([&](Pending& pending) {
+            if (pending.rangeSamples)
+            {
+                hasDeferredRangeInputs = true;
+                return;
+            }
             if (pending.pointFieldIndex)
             {
                 const auto& cloud = m_assembler.content().pointClouds[pending.index];
@@ -689,8 +843,11 @@ private:
         // Zero-fill scratch so unwritten bytes and image row padding never carry stale data.
         std::memset(memory, 0, total);
         const GraphicsSpan<std::uint8_t> block = m_fixedScratch->seal(std::move(reserved).value());
-        forEachPending([&](const Pending& pending) { place(pending, block, memory + pending.offset); });
-        clearPending();
+        forEachPending([&](const Pending& pending) {
+            if (!pending.rangeSamples) place(pending, block, memory + pending.offset);
+        });
+        if (hasDeferredRangeInputs) keepRangeInputsPending();
+        else clearPending();
         return true;
     }
 
@@ -804,10 +961,10 @@ private:
     };
 
     /**
-     * Completes a frame built on a fixed buffer. In-place device images stay in place; additional
-     * resources that fit into free bytes are packed without touching device bytes. Conversions,
-     * misaligned in-buffer images, frames with no in-place image, or additional resources that do
-     * not fit fall back cleanly into ordinary frame memory with one copy.
+     * Completes a frame built on a fixed buffer. In-place images and Range input planes stay
+     * in place; additional resources that fit into free bytes are packed without touching device bytes.
+     * Conversions, misaligned in-buffer samples, frames with no in-place samples, or additional
+     * resources that do not fit fall back cleanly into ordinary frame memory with one copy.
      */
     [[nodiscard]] bool finalizeFixedBufferFrame()
     {
@@ -887,7 +1044,8 @@ private:
                     forEachPending([&](Pending& pending) {
                         const std::size_t offset = pendingOffsets[pendingIndex++];
                         pending.offset = offset;
-                        if (!(pending.kind == Component::Image && pending.image.data != nullptr) && pending.bytes != 0U)
+                        if (!(pending.kind == Component::Image && pending.image.data != nullptr)
+                            && !pending.rangeSamples && pending.bytes != 0U)
                             std::memset(fixedBase + offset, 0, pending.bytes);
                         place(pending, m_reservedMemory, fixedBase + offset);
                     });
@@ -952,7 +1110,8 @@ private:
             return false;
         }
         forEachPending([&](const Pending& pending) {
-            if (!(pending.kind == Component::Image && pending.image.data != nullptr) && pending.bytes != 0U)
+            if (!(pending.kind == Component::Image && pending.image.data != nullptr)
+                && !pending.rangeSamples && pending.bytes != 0U)
                 std::memset(memory + pending.offset, 0, pending.bytes);
             place(pending, block, memory + pending.offset);
         });
@@ -1049,6 +1208,28 @@ private:
             if (pending.image.data != nullptr
                 && graphics_image_detail::planImage(pending.image, plan) == GraphicsImageFailure::None)
                 graphics_image_detail::writeImage(pending.image, plan, memory);
+        }
+        else if (pending.kind == Component::Range && pending.rangePart != RangePart::None)
+        {
+            RangeFrame& range = m_assembler.content().ranges[pending.index].payload;
+            const auto channel = [&](auto& span) { assign(span, 0U, pending.bytes); };
+            switch (pending.rangePart)
+            {
+            case RangePart::Z: channel(range.zValues); break;
+            case RangePart::X: channel(range.xValues); break;
+            case RangePart::Y: channel(range.yValues); break;
+            case RangePart::ValidMask: channel(range.validMask); break;
+            case RangePart::IntensityValidMask: channel(range.intensityValidMask); break;
+            case RangePart::ConfidenceValidMask: channel(range.confidenceValidMask); break;
+            case RangePart::Intensity: channel(range.intensity); break;
+            case RangePart::Confidence: channel(range.confidence); break;
+            case RangePart::RangeRaw: channel(range.rangeRaw); break;
+            case RangePart::IntensityRaw: channel(range.intensityRaw); break;
+            case RangePart::ConfidenceRaw: channel(range.confidenceRaw); break;
+            case RangePart::Rgb: channel(range.rgb); break;
+            case RangePart::None: break;
+            }
+            if (pending.rangeSamples) std::memcpy(memory, pending.rangeSamples, pending.bytes);
         }
         else if (pending.kind == Component::Range)
         {
