@@ -69,6 +69,8 @@ records a known unit in a comment and loads files without it as `Unspecified`.
 Import does not keep that precision for every format: PLY and VTP geometry
 loads into the Float32 coordinates of `PointCloudData` and `SurfaceMeshData`.
 Use GFD, VTI or VTS to save and reopen a Range without losing its calibration.
+In VTS, a missing depth return does not erase separately known physical X/Y,
+so independent Intensity and Confidence measurements retain their calibrated locations.
 
 `GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order, default suffixes and writer dispatch. The `.gfd` writer receives the whole scene from the click-time snapshot (every source root in descriptor order) and the geometry writers receive the active resource cohort. A missing path suffix uses the selected filter, then the mode default; an explicit suffix wins. Image aliases, filter patterns and concrete writer selection share the image writer's catalog. Image-aware filters resolve PNM availability from the source color model.
 

@@ -1040,9 +1040,12 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
                 * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
             constexpr double nan = std::numeric_limits<double>::quiet_NaN();
             const auto world = GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(frame, index);
-            const bool finite = std::isfinite(world[0]) && std::isfinite(world[1]) && std::isfinite(world[2]);
+            // A missing depth return does not invalidate known physical X/Y.
+            // Keep each coordinate independently available for Range analysis.
             points->SetPoint(static_cast<vtkIdType>(index),
-                             finite ? world[0] : nan, finite ? world[1] : nan, finite ? world[2] : nan);
+                             std::isfinite(world[0]) ? world[0] : nan,
+                             std::isfinite(world[1]) ? world[1] : nan,
+                             std::isfinite(world[2]) ? world[2] : nan);
         }
     }
     grid->SetPoints(points);
