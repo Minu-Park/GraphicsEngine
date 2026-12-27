@@ -346,6 +346,64 @@ private slots:
         QVERIFY(matchesRainbow(rangeImage.pixelColor(0, 0), 0.2));
     }
 
+    void rangeRainbowKeepsCalibratedHeightPrecision_data()
+    {
+        QTest::addColumn<int>("sourceUnit");
+        QTest::addColumn<int>("rangeMode");
+        for (auto unit : {GraphicsLengthUnit::Millimeter, GraphicsLengthUnit::Micrometer,
+                          GraphicsLengthUnit::Unspecified})
+            for (auto mode : {ScalarRangeMode::FrameAuto, ScalarRangeMode::Fixed, ScalarRangeMode::FirstFrame})
+            {
+                const QByteArray name = QString("unit-%1-mode-%2").arg(int(unit)).arg(int(mode)).toLatin1();
+                QTest::newRow(name.constData()) << int(unit) << int(mode);
+            }
+    }
+
+    void rangeRainbowKeepsCalibratedHeightPrecision()
+    {
+        QFETCH(int, sourceUnit);
+        QFETCH(int, rangeMode);
+        RangeFrame frame;
+        frame.width = 4; frame.height = 1;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        frame.lengthUnit = static_cast<GraphicsLengthUnit>(sourceUnit);
+        // Ordinary 1 nm calibrated Z samples at an offset of 100 mm, as in
+        // the existing precise range readout/export contract. A unitless
+        // source retains the same bare numeric values.
+        const bool nativeMicrometres = frame.lengthUnit == GraphicsLengthUnit::Micrometer;
+        frame.zOffset = nativeMicrometres ? 100000.0 : 100.0;
+        frame.zScale = nativeMicrometres ? 0.001 : 0.000001;
+        frame.zValues = makeSpan<float>({0.0F, 1.0F, 2.0F, 3.0F});
+        frame.validMask = makeSpan<std::uint8_t>({1U, 1U, 1U, 0U});
+        QVERIFY(frame.isValid());
+        const double unitFactor = nativeMicrometres ? 0.001 : 1.0;
+        const double low = frame.zOffset * unitFactor;
+        const double high = (frame.zOffset + 2.0 * frame.zScale) * unitFactor;
+        QVERIFY(high > low);
+
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = static_cast<ScalarRangeMode>(rangeMode);
+        if (options.scalarRangeMode == ScalarRangeMode::Fixed)
+            options.rainbowRanges.at(RainbowRangeKey::Height) = {low, high};
+        RangeFrameImageConverter converter;
+        const auto image = converter.convert(frame, RangeFrameChannel::Range, options);
+        QCOMPARE(image.size(), QSize(4, 1));
+        const auto observed = converter.resolvedOptions().rainbowRanges.at(RainbowRangeKey::Height);
+        // Min/max describes the actual full source, including the physical
+        // distinction of adjacent calibrated samples (not the masked pixel).
+        const auto checkRange = [&] {
+            QVERIFY(std::abs(observed.minimum - low) < 1.e-12);
+            QVERIFY(std::abs(observed.maximum - high) < 1.e-12);
+        };
+        checkRange();
+        QVERIFY(matchesRainbow(image.pixelColor(0, 0), 0.0));
+        QVERIFY(matchesRainbow(image.pixelColor(1, 0), 0.5));
+        QVERIFY(matchesRainbow(image.pixelColor(2, 0), 1.0));
+        QCOMPARE(image.pixelColor(3, 0), QColor(0,0,0));
+    }
+
     void firstFrameRangeWaitsForValidSamples_data()
     {
         QTest::addColumn<bool>("intensity");
