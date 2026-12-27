@@ -233,9 +233,10 @@ associated alpha (premultiplied RGB) to straight RGBA at the original bit depth
 before publishing the frame. Fully transparent associated pixels have no
 recoverable RGB; unassociated samples are left unchanged. The Viewer and the
 singular QImage reader see the same straight-alpha source. This also applies to
-8-bit contiguous MINISBLACK Gray+A strips and tiles: libtiff's grayscale
-RGBA conversion preserves the association of the stored gray sample, so GE
-straightens explicitly associated alpha before publishing the RGBA frame.
+8-bit contiguous MINISBLACK Gray+A strips and tiles with explicitly declared
+alpha. The native scanline and tile reader expands the stored gray sample into
+RGB, preserves alpha, and straightens associated colors. It does not depend
+on libtiff's RGBA convenience reader for these pages.
 
 `GraphicsImageScalar.h` supplies exact uint32/int32/float32 reads to conversion,
 hover, and analysis. Display windows live in copied display options and do not

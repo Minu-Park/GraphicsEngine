@@ -188,7 +188,7 @@ template<class T> QByteArray sampleBytes(const std::vector<T>& values)
 template<class Sample>
 bool writeColorTiff(const QString& path, std::array<Sample, 12> row,
                     std::optional<uint16_t> alphaKind, bool tiled, bool separate,
-                    uint16_t photometric = PHOTOMETRIC_RGB)
+                    uint16_t photometric = PHOTOMETRIC_RGB, uint16_t orientation = ORIENTATION_TOPLEFT)
 {
     const int channels = (photometric == PHOTOMETRIC_MINISBLACK ? 1 : 3) + (alphaKind ? 1 : 0);
     // Exercise host-endian decoding with a big-endian 16-bit fixture.
@@ -204,6 +204,7 @@ bool writeColorTiff(const QString& path, std::array<Sample, 12> row,
         || !TIFFSetField(handle, TIFFTAG_BITSPERSAMPLE, static_cast<int>(sizeof(Sample) * 8U))
         || !TIFFSetField(handle, TIFFTAG_SAMPLESPERPIXEL, channels)
         || !TIFFSetField(handle, TIFFTAG_PHOTOMETRIC, photometric)
+        || !TIFFSetField(handle, TIFFTAG_ORIENTATION, orientation)
         || !TIFFSetField(handle, TIFFTAG_PLANARCONFIG, separate ? PLANARCONFIG_SEPARATE : PLANARCONFIG_CONTIG)
         || !TIFFSetField(handle, TIFFTAG_COMPRESSION, COMPRESSION_NONE)
         || (alphaKind && !TIFFSetField(handle, TIFFTAG_EXTRASAMPLES, 1, &*alphaKind)))
@@ -5092,13 +5093,16 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor_data(
     QTest::addColumn<bool>("tiled");
     QTest::addColumn<bool>("separate");
     QTest::addColumn<bool>("gray");
-    QTest::newRow("rgba8-strip") << false << false << false << false;
-    QTest::newRow("rgba8-tile") << false << true << false << false;
-    QTest::newRow("rgba16-strip-big-endian") << true << false << false << false;
-    QTest::newRow("rgba16-planar-big-endian") << true << false << true << false;
-    QTest::newRow("rgba16-tile-big-endian") << true << true << false << false;
-    QTest::newRow("gray8-strip") << false << false << false << true;
-    QTest::newRow("gray8-tile") << false << true << false << true;
+    QTest::addColumn<bool>("rightToLeft");
+    QTest::newRow("rgba8-strip") << false << false << false << false << false;
+    QTest::newRow("rgba8-tile") << false << true << false << false << false;
+    QTest::newRow("rgba16-strip-big-endian") << true << false << false << false << false;
+    QTest::newRow("rgba16-planar-big-endian") << true << false << true << false << false;
+    QTest::newRow("rgba16-tile-big-endian") << true << true << false << false << false;
+    QTest::newRow("gray8-strip") << false << false << false << true << false;
+    QTest::newRow("gray8-tile") << false << true << false << true << false;
+    QTest::newRow("gray8-strip-right-to-left") << false << false << false << true << true;
+    QTest::newRow("gray8-tile-right-to-left") << false << true << false << true << true;
 }
 
 void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
@@ -5107,6 +5111,7 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
     QFETCH(bool, tiled);
     QFETCH(bool, separate);
     QFETCH(bool, gray);
+    QFETCH(bool, rightToLeft);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto straightPath = directory.filePath(QStringLiteral("straight.tiff"));
@@ -5114,10 +5119,17 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
     if (gray)
     {
         // Exact representable straight/associated shades, plus opaque and transparent samples.
-        QVERIFY(writeColorTiff<uint8_t>(straightPath, {204, 85, 93, 255, 57, 0},
-                           EXTRASAMPLE_UNASSALPHA, tiled, separate, PHOTOMETRIC_MINISBLACK));
-        QVERIFY(writeColorTiff<uint8_t>(associatedPath, {68, 85, 93, 255, 0, 0},
-                           EXTRASAMPLE_ASSOCALPHA, tiled, separate, PHOTOMETRIC_MINISBLACK));
+        std::array<uint8_t, 12> straightRow{204, 85, 93, 255, 57, 0};
+        std::array<uint8_t, 12> associatedRow{68, 85, 93, 255, 0, 0};
+        const auto orientation = rightToLeft ? ORIENTATION_TOPRIGHT : ORIENTATION_TOPLEFT;
+        if (rightToLeft) {
+            std::swap_ranges(straightRow.begin(), straightRow.begin() + 2, straightRow.begin() + 4);
+            std::swap_ranges(associatedRow.begin(), associatedRow.begin() + 2, associatedRow.begin() + 4);
+        }
+        QVERIFY(writeColorTiff<uint8_t>(straightPath, straightRow,
+                           EXTRASAMPLE_UNASSALPHA, tiled, separate, PHOTOMETRIC_MINISBLACK, orientation));
+        QVERIFY(writeColorTiff<uint8_t>(associatedPath, associatedRow,
+                           EXTRASAMPLE_ASSOCALPHA, tiled, separate, PHOTOMETRIC_MINISBLACK, orientation));
     }
     else if (wide)
     {
@@ -5187,6 +5199,10 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
         QCOMPARE(actual.alpha(), expected.alpha());
     };
     if (gray) {
+        QCOMPARE(straightPayload.bitsPerPixel, 32);
+        QCOMPARE(associatedPayload.bitsPerPixel, 32);
+        QCOMPARE(straightPayload.stride, 12);
+        QCOMPARE(associatedPayload.stride, 12);
         const std::array<uint8_t, 12> straightBytes{204, 204, 204, 85, 93, 93, 93, 255, 57, 57, 57, 0};
         const std::array<uint8_t, 12> associatedBytes{204, 204, 204, 85, 93, 93, 93, 255, 0, 0, 0, 0};
         QCOMPARE(straightPayload.pixels.size(), straightBytes.size());
