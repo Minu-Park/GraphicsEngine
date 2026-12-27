@@ -150,7 +150,8 @@ identities.
   original source bytes.
 - `addSourceImageView()` and `addSourceRangeView()` create exact typed
   sample aliases of previously declared source components. The supported
-  projections are byte-strided single-part standard PFNC Mono8/10/12/14/16,
+  projections are byte-strided single-part standard PFNC Mono1p (line-padded,
+  LSB-first Binary), Mono8/10/12/14/16,
   Mono32 and Mono32f in explicitly reported native-endian word layout
   (Float32 requires an IEC 60559 binary32 host), Mono10/12/14p,
   all four Bayer CFA patterns in the equivalent depths and

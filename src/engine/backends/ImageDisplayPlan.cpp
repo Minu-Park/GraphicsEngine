@@ -190,7 +190,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         break;
     case Family::Binary:
         plan.decoder = Decoder::Binary;
-        plan.hover = Hover::ConvertedSample;
+        plan.hover = Hover::Scalar; // Original bit (0/1), not display shade (0/255).
         plan.sampleFormat = QImage::Format_Grayscale8;
         break;
     case Family::Rgb:
