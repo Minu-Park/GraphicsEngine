@@ -5256,6 +5256,25 @@ void GraphicsSceneFileLoaderTests::meshSavedAsPointsKeepsItsUnit()
             QVERIFY(sameSpan(height->values, mesh.scalars));
             QCOMPARE(cloud.scalarFields.size(), std::size_t{2});
         }
+
+        // A representable direct surface retains the same two measurements
+        // and its original triangle topology.
+        const auto savedSurface = GraphicsSceneFileIO::saveVtp(frame, directory.filePath("surface.vtp"),
+                                                               GraphicsDisplayMode::Surface3D);
+        QVERIFY2(savedSurface.success, qPrintable(savedSurface.error));
+        const auto loadedSurface = GraphicsSceneFileLoader::load(savedSurface.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loadedSurface.succeeded(), qPrintable(loadedSurface.diagnostic));
+        QCOMPARE(loadedSurface.kind, GraphicsSceneFileKind::SurfaceMesh);
+        QVERIFY(loadedSurface.frame.hasSurfaceMesh());
+        const auto& surface = loadedSurface.frame.surfaces().front().payload;
+        QCOMPARE(surface.coordinateUnit, unit);
+        QVERIFY(sameSpan(surface.xyz, mesh.xyz));
+        QVERIFY(sameSpan(surface.rgb, mesh.rgb));
+        QVERIFY(sameSpan(surface.triangles, mesh.triangles));
+        QVERIFY(sameSpan(surface.scalars, mesh.scalars));
+        QCOMPARE(surface.scalarFields.size(), std::size_t{1});
+        QCOMPARE(surface.scalarFields.front().name, std::string("Confidence"));
+        QVERIFY(sameSpan(surface.scalarFields.front().values, mesh.scalarFields.front().values));
     }
 }
 
@@ -5294,6 +5313,31 @@ void GraphicsSceneFileLoaderTests::meshPointExportKeepsSeparateHeightMeasurement
     QVERIFY(!vtp.success);
     QVERIFY(vtp.error.contains(QStringLiteral("GFD")));
     QVERIFY(!QFile::exists(vtpPath));
+
+    // The same valid source also cannot be represented with both names in
+    // direct Surface3D interchange. A successful VTP write must not hide
+    // the replacement of the primary measured value by the other field.
+    const QString surfacePlyPath = directory.filePath("surface-heights.ply");
+    const QString surfaceVtpPath = directory.filePath("surface-heights.vtp");
+    const auto surfacePly = GraphicsSceneFileIO::savePly(frame, surfacePlyPath, GraphicsDisplayMode::Surface3D);
+    QVERIFY(!surfacePly.success);
+    QVERIFY(surfacePly.error.contains(QStringLiteral("GFD")));
+    QVERIFY(!QFile::exists(surfacePlyPath));
+    const auto surfaceVtp = GraphicsSceneFileIO::saveVtp(frame, surfaceVtpPath, GraphicsDisplayMode::Surface3D);
+    if (surfaceVtp.success)
+    {
+        const auto reopened = GraphicsSceneFileLoader::load(surfaceVtp.filePath, GraphicsFrameContext::local());
+        QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
+        QVERIFY(reopened.frame.hasSurfaceMesh());
+        const auto& surface = reopened.frame.surfaces().front().payload;
+        QVERIFY(!surface.scalars.empty());
+        qInfo() << "Unexpected successful two-Height VTP: reopened primary values"
+                << toVector(surface.scalars) << "source primary values" << toVector(mesh.scalars)
+                << "reopened named fields" << surface.scalarFields.size();
+    }
+    QVERIFY(!surfaceVtp.success);
+    QVERIFY(surfaceVtp.error.contains(QStringLiteral("GFD")));
+    QVERIFY(!QFile::exists(surfaceVtpPath));
 }
 
 void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
