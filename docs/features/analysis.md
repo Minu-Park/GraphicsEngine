@@ -19,6 +19,8 @@ cap remains a GUI-thread command over adaptive pacing, not a new ingress policy.
 
 ## ROI geometry
 
+- An ROI context menu targets the region identity hovered when the menu opens. If ordinary host edits shift the list, the action resolves that same line or rectangle when chosen. If the region is removed, its targeted analysis or Delete action does nothing; a menu initially opened over empty image space still offers full-image analysis. Clear ROIs and Clear Results remain separate actions.
+
 - Rectangle ROI creation commits all requested geometry before its single region-change notification. Scene reset clears active resource identity. Public 3D payload installation validates geometry before presentation and does not alter the modeless analysis scene.
 
 - `GraphicsEngine::activeRoi(pageId)` copies the optional analysis-highlighted ROI on the explicitly active populated 2D page. It reads the overlay's owning geometry repository, so removed/cleared identities cannot become a new selection. Pointer hover is separate. Multi-source analysis highlights are exclusive across pages; clearing the analysis selection clears all source highlights. This context does not run analysis or change selection.

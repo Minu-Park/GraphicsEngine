@@ -3893,6 +3893,7 @@ private slots:
             hostRemoval = controller.removeRegion(regions[removedIndex].id).error == RoiError::None;
         }));
         QVERIFY(hostRemoval);
+        QVERIFY(!removedIds.isEmpty());
         QCOMPARE(removedIds.front(), regions[removedIndex].region.id);
         if (removedIndex == 1)
         {

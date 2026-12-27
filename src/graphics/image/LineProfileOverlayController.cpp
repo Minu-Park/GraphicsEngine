@@ -630,16 +630,20 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     QAction* deleteAction = nullptr;
     QAction* clearRoisAction = nullptr;
     QAction* clearResultsAction = nullptr;
-    const int selectedRectangleIndex = m_hoverRectangleIndex;
-    const int selectedLineIndex = m_hoverLineIndex;
+    // The menu belongs to the hovered region's identity, not its current
+    // position in the list. A host edit can reorder surviving ROIs.
+    const std::uint64_t selectedRectangleId = m_hoverRectangleIndex >= 0
+        ? m_rectangles[m_hoverRectangleIndex].geometry->id : 0;
+    const std::uint64_t selectedLineId = m_hoverLineIndex >= 0
+        ? m_lines[m_hoverLineIndex].geometry->id : 0;
 
     lineAction = menu.addAction(tr("Line"));
     rectangleAction = menu.addAction(tr("Rectangle"));
     menu.addSeparator();
     histogramAction = menu.addAction(tr("Histogram"));
-    projectionAction = menu.addAction(selectedLineIndex >= 0 ? tr("Profile") : tr("Projection"));
+    projectionAction = menu.addAction(selectedLineId != 0 ? tr("Profile") : tr("Projection"));
     measureAction = menu.addAction(tr("Measure"));
-    if (selectedRectangleIndex >= 0 || selectedLineIndex >= 0)
+    if (selectedRectangleId != 0 || selectedLineId != 0)
     {
         menu.addSeparator();
         deleteAction = menu.addAction(tr("Delete"));
@@ -687,6 +691,25 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     if (selected == lineAction)
     {
         setDrawMode(DrawShape::Line);
+        return;
+    }
+    // Resolve the original identity against the current overlay list before
+    // acting. A removed target is not a full-image analysis request.
+    const auto indexForId = [](const auto& overlays, const std::uint64_t regionId) {
+        if (regionId != 0)
+        {
+            for (int index = 0; index < overlays.size(); ++index)
+            {
+                if (overlays[index].geometry->id == regionId) return index;
+            }
+        }
+        return -1;
+    };
+    const int selectedRectangleIndex = indexForId(m_rectangles, selectedRectangleId);
+    const int selectedLineIndex = indexForId(m_lines, selectedLineId);
+    if ((selectedRectangleId != 0 && selectedRectangleIndex < 0)
+        || (selectedLineId != 0 && selectedLineIndex < 0))
+    {
         return;
     }
     if (selected == histogramAction)

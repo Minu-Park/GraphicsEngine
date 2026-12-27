@@ -8,6 +8,8 @@
 
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.
 
+- ROI context menu analysis and Delete stay bound to the originally selected region when another ROI is removed while the menu is open. A removed target is no longer replaced by a different ROI.
+
 - Opening a GFD containing one fully described RGB8/10/12/16_Planar original component and no typed presentation can display the existing RGB view, while retaining the original data and its capture metadata. Existing typed views are not duplicated; generic file loading and live frame ingress remain unchanged.
 
 - The native CPU layer can explicitly derive RGB24, RGB10/12 low-bit and RGB48 views from separately described PFNC RGB8/10/12/16_Planar R/G/B planes, retaining original bytes, original channel codes, capture facts and source relationship in the revised frame. Unpacked word planes require explicitly declared little-endian byte order. Automatic raw-only Viewer projection is not enabled.
