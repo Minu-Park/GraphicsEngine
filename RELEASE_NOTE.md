@@ -14,6 +14,8 @@
 
 - Opening a cropped axis-aligned VTI without GE calibration fields keeps the correct X/Y world coordinates when the extent starts away from zero.
 
+- Saving and reopening an explicit-coordinate Range as VTS keeps known X/Y locations when depth is missing, preserving calibrated distances for independent Intensity and Confidence measurements.
+
 - A producer can add existing dense Float32 Range planes using `GraphicsRangeSource`. Aligned planes in the fixed frame buffer stay in place when all other resources fit; calibration, masks and original measurements keep their meaning. The existing writable Range construction path remains available for converted data.
 
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.

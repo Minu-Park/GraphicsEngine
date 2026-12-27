@@ -23,6 +23,7 @@
 #include "engine/backends/NativeTileScheduler.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/GraphicsCpuRangeProfile.h"
 #include "data/GraphicsCpuColorDecode.h"
 #include "data/GraphicsCpuUnpack.h"
 #include <QtEndian>
@@ -1147,6 +1148,7 @@ private slots:
     void restoresOnlyCompleteOrganizedGeometry_data();
     void restoresOnlyCompleteOrganizedGeometry();
     void preservesUnspecifiedRangeUnitsOnDisk();
+    void vtsKeepsPhysicalXYWhenDepthIsMissing();
     void importsStructuredGridWithoutUnitMetadata();
     void importsVtiExtentOrigin_data();
     void importsVtiExtentOrigin();
@@ -1441,6 +1443,83 @@ void GraphicsSceneFileLoaderTests::preservesUnspecifiedRangeUnitsOnDisk()
         QVERIFY(loaded.frame.hasRangeFrame());
         QCOMPARE(loaded.frame.firstRange()->payload.lengthUnit, GraphicsLengthUnit::Unspecified);
         QCOMPARE(toVector(loaded.frame.firstRange()->payload.zValues), toVector(frame.firstRange()->payload.zValues));
+    }
+}
+
+void GraphicsSceneFileLoaderTests::vtsKeepsPhysicalXYWhenDepthIsMissing()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    // A calibrated camera grid has a missing depth return at an otherwise
+    // located sample. Its independent light and confidence values are valid.
+    RangeFrame range;
+    range.width = 3;
+    range.height = 2;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    range.lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.zScale = 250.0;
+    range.zOffset = 500.0;
+    range.xValues = makeSpan<float>({0, 3000, 6000, 0, 3000, 6000});
+    range.yValues = makeSpan<float>({0, 4000, 4000, 1000, 5000, 5000});
+    range.zValues = makeSpan<float>({2, std::numeric_limits<float>::quiet_NaN(), 4, 5, 6, 7});
+    range.validMask = makeSpan<std::uint8_t>({1, 0, 1, 1, 1, 1});
+    range.intensity = makeSpan<float>({10, 20, 30, 40, 50, 60});
+    range.confidence = makeSpan<float>({1, 0.5F, 0.25F, 1, 0.5F, 0.25F});
+    range.intensityValidMask = makeSpan<std::uint8_t>({1, 1, 1, 1, 0, 1});
+    range.confidenceValidMask = makeSpan<std::uint8_t>({1, 1, 1, 0, 1, 1});
+    GraphicsFrameAssembler builder;
+    builder.addRange("range", range, "Range");
+    auto frame = std::move(builder).publish();
+    QVERIFY(frame);
+
+    const auto saved = GraphicsSceneFileIO::saveVts(frame.value(), directory.filePath("explicit.vts"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QVERIFY(loaded.frame.hasRangeFrame());
+    const auto& restored = loaded.frame.firstRange()->payload;
+    QCOMPARE(restored.xyCoordinateMode, RangeFrameXYCoordinateMode::ExplicitXY);
+    QCOMPARE(restored.lengthUnit, GraphicsLengthUnit::Micrometer);
+    QCOMPARE(restored.zScale, 250.0);
+    QCOMPARE(restored.zOffset, 500.0);
+    QCOMPARE(toVector(restored.validMask), toVector(range.validMask));
+    QCOMPARE(toVector(restored.intensityValidMask), toVector(range.intensityValidMask));
+    QCOMPARE(toVector(restored.confidenceValidMask), toVector(range.confidenceValidMask));
+    QVERIFY(std::isnan(restored.zValues[1]));
+    QVERIFY(!restored.rangeSampleIsValid(1));
+    QVERIFY(restored.intensitySampleIsValid(1));
+    QVERIFY(restored.confidenceSampleIsValid(1));
+    QCOMPARE(toVector(restored.intensity), toVector(range.intensity));
+    QCOMPARE(toVector(restored.confidence), toVector(range.confidence));
+
+    // The distance oracle is independent of the writer: the first row has
+    // a 3-4-5 mm step followed by a 3 mm step, even at the missing depth.
+    QCOMPARE(restored.xValues[1], 3000.0F);
+    QCOMPARE(restored.yValues[1], 4000.0F);
+    QCOMPARE(toVector(restored.xValues), toVector(range.xValues));
+    QCOMPARE(toVector(restored.yValues), toVector(range.yValues));
+    for (const auto* source : {static_cast<const RangeFrame*>(&range), &restored})
+    {
+        for (const auto field : {RangeFrameChannel::Range, RangeFrameChannel::Intensity,
+                                 RangeFrameChannel::Confidence})
+        {
+            auto profile = GraphicsCpu::profileRangeLine(
+                *source, field, GraphicsLengthUnit::Millimeter, {0, 0, 2, 0});
+            QVERIFY(profile);
+            QVERIFY(profile->distanceUnit == GraphicsLengthUnit::Millimeter);
+            QCOMPARE(profile->distance, (std::vector<double>{0, 5, 8}));
+            if (field == RangeFrameChannel::Range)
+            {
+                QCOMPARE(profile->values[0], 1.0);
+                QVERIFY(std::isnan(profile->values[1]));
+                QCOMPARE(profile->values[2], 1.5);
+            }
+            else if (field == RangeFrameChannel::Intensity)
+                QCOMPARE(profile->values, (std::vector<double>{10, 20, 30}));
+            else
+                QCOMPARE(profile->values, (std::vector<double>{1, 0.5, 0.25}));
+        }
     }
 }
 
