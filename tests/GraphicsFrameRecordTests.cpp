@@ -353,6 +353,52 @@ void storedBytesAreTheFormat()
     assert(sameSamples(frame.surfaces()[0].payload.triangles, source.surfaces()[0].payload.triangles));
 }
 
+// A compact affine grid carries calibration doubles only, not per-sample
+// XY storage, and the record resolves the original Z and Intensity spans.
+void affineRangeRoundTrip()
+{
+    const Storage storage;
+    GraphicsFrameAssembler builder;
+    RangeFrame range;
+    range.width = 3; range.height = 2;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+    range.xOffset = 17.000000125;
+    range.yOffset = -6.25;
+    range.xScale = 0.0;
+    range.yScale = 0.0;
+    range.xRowStep = -1.5;
+    range.yColumnStep = 0.25;
+    range.zValues = storage.put<float>(0U, 32U, {10.F, 11.F, 12.F, 13.F, 14.F, 15.F});
+    range.intensity = storage.put<float>(0U, 56U, {20.F, 22.F, 24.F, 26.F, 28.F, 30.F});
+    range.validMask = storage.put<std::uint8_t>(0U, 80U, {1, 1, 1, 0, 1, 1});
+    builder.addRange("affine", range);
+    const auto source = std::move(builder).publish();
+    assert(source);
+    const Bytes bytes = write(source.value(), storage);
+    const auto copy = read(bytes, storage);
+    assert(copy && write(copy.value(), storage) == bytes);
+    const auto& actual = copy.value().firstRange()->payload;
+    assert(actual.isValid() && actual.hasPhysicalXY() && actual.hasAffinePhysicalXY());
+    assert(!actual.hasUniformPhysicalXY() && !actual.usesPixelGridXY());
+    assert(actual.lengthUnit == range.lengthUnit && actual.xyCoordinateMode == range.xyCoordinateMode);
+    assert(actual.xOffset == range.xOffset && actual.yOffset == range.yOffset);
+    assert(actual.xScale == range.xScale && actual.yScale == range.yScale);
+    assert(actual.xRowStep == range.xRowStep && actual.yColumnStep == range.yColumnStep);
+    assert(actual.xValues.empty() && actual.yValues.empty());
+    assert(sameSamples(actual.zValues, range.zValues) && sameSamples(actual.intensity, range.intensity));
+    assert(sameSamples(actual.validMask, range.validMask));
+    const auto first = actual.precisePhysicalXYAt(0U);
+    const auto last = actual.precisePhysicalXYAt(5U);
+    assert(first[0] == 17.000000125 && first[1] == -6.25);
+    assert(last[0] == range.xOffset - 1.5 && last[1] == -5.75);
+    const auto withoutHeight = actual.precisePhysicalXYAt(3U);
+    assert(withoutHeight[0] == range.xOffset - 1.5 && withoutHeight[1] == -6.25);
+    assert(!actual.rangeSampleIsValid(3U) && actual.intensitySampleIsValid(3U));
+    const auto lastUm = actual.precisePhysicalXYAt(5U, GraphicsLengthUnit::Micrometer);
+    assert(lastUm[0] == last[0] * 1000.0 && lastUm[1] == -5750.0);
+}
+
 Bytes smallRecord() { return record(16U, {text(1U, "i"), number(16U, 1), number(17U, 1), number(18U, 1), number(19U, 1), place(25U, 0, 0, 1)}); }
 
 /** Original source records describe the bytes, including reported zeros and padding, without interpreting them. */
@@ -1371,7 +1417,7 @@ static_assert(numbered({GraphicsImageRegistration::Unspecified, GraphicsImageReg
 static_assert(numbered({GraphicsLengthUnit::Millimeter, GraphicsLengthUnit::Micrometer, GraphicsLengthUnit::Nanometer,
     GraphicsLengthUnit::Unspecified}));
 static_assert(numbered({RangeFrameXYCoordinateMode::PixelGrid, RangeFrameXYCoordinateMode::UniformPhysical,
-    RangeFrameXYCoordinateMode::ExplicitXY}));
+    RangeFrameXYCoordinateMode::ExplicitXY, RangeFrameXYCoordinateMode::AffinePhysical}));
 static_assert(numbered({MeasurementValueDomain::Native, MeasurementValueDomain::Decoded,
     MeasurementValueDomain::Calibrated, MeasurementValueDomain::Derived, MeasurementValueDomain::Displayed}));
 static_assert(numbered({MeasurementSampleKind::Pixel, MeasurementSampleKind::GridSample, MeasurementSampleKind::Point,
@@ -1393,6 +1439,12 @@ static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--affine-range")
+    {
+        affineRangeRoundTrip();
+        storedBytesAreTheFormat();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--standard-rgb8a32")
     {
         rgb8a32AliasRoundTrip();
@@ -1427,6 +1479,7 @@ int main(int argc, char** argv)
         laterFieldsAreSkipped();
         return 0;
     }
+    affineRangeRoundTrip();
     sourceLayoutsAndPhysicalPartsRoundTrip();
     reportedAndStandardLayoutIdentitiesRoundTrip();
     encodedSourceJpegAliasesRoundTrip();

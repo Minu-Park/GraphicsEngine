@@ -78,7 +78,9 @@ enum class RangeFrameXYCoordinateMode
     /** Uniform X/Y calibration described by scale and offset. */
     UniformPhysical,
     /** Per-sample X/Y coordinates supplied by the producer. */
-    ExplicitXY
+    ExplicitXY,
+    /** Regular physical grid with two non-collinear, double-precision XY basis vectors. */
+    AffinePhysical
 };
 
 namespace GraphicsRangeGeometry::detail { struct RangeCoordinateAccess; }
@@ -100,7 +102,8 @@ struct RangeFrame
     double zOffset = 0.0;
     /**
      * Where a sample lies in X/Y. Set UniformPhysical together with the X/Y scales and offsets, and ExplicitXY
-     * together with the X/Y values: a frame that has them without the mode is refused. The default claims no
+     * together with the X/Y values. AffinePhysical uses the six double basis and origin
+     * coefficients without X/Y sample arrays: a frame that has them without the mode is refused. The default claims no
      * distances: X/Y are pixel indices. Z is physical in every mode.
      */
     RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
@@ -168,6 +171,15 @@ struct RangeFrame
     std::string frameId;
 
     /**
+     * Off-diagonal XY basis components, used only in AffinePhysical mode.
+     * In lengthUnit: P(column,row) = (xOffset,yOffset)
+     *   + column * (xScale,yColumnStep) + row * (xRowStep,yScale).
+     * No per-sample X/Y planes are needed.
+     */
+    double xRowStep = 0.0;
+    double yColumnStep = 0.0;
+
+    /**
      * @brief Reports whether every channel has `width * height` samples and the calibration
      *        can be used: scales and offsets are finite, and uniform X/Y scales are not zero.
      */
@@ -189,12 +201,28 @@ struct RangeFrame
             && xScale > 0.0 && yScale > 0.0;
     }
 
+    /** True when the physical grid has a finite, non-degenerate affine basis. */
+    [[nodiscard]] bool hasAffinePhysicalXY() const noexcept
+    {
+        const double determinant = xScale * yScale - xRowStep * yColumnStep;
+        return xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical
+            && xValues.empty() && yValues.empty()
+            && std::isfinite(xScale) && std::isfinite(yScale)
+            && std::isfinite(xRowStep) && std::isfinite(yColumnStep)
+            && std::isfinite(xOffset) && std::isfinite(yOffset)
+            && std::isfinite(determinant) && determinant != 0.0;
+    }
+
     /** True when X/Y are physical coordinates rather than pixel indices. */
     [[nodiscard]] bool hasPhysicalXY() const noexcept
     {
         if (xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
         {
             return false;
+        }
+        if (xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
+        {
+            return hasAffinePhysicalXY();
         }
         if (!xValues.empty())
         {
@@ -342,6 +370,27 @@ struct RangeFrame
         return static_cast<float>(precisePhysicalZAt(index, outputUnit));
     }
 
+    /**
+     * Both physical XY coordinates of a row-major sample, without Float32
+     * rounding. Neither the range value nor its validity mask determines XY.
+     * PixelGrid has no physical XY. As with the older coordinate accessors,
+     * an unavailable physical coordinate is NaN.
+     */
+    [[nodiscard]] std::array<double, 2> precisePhysicalXYAt(
+        const std::size_t index,
+        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
+    {
+        if (width <= 0 || height <= 0
+            || index / static_cast<std::size_t>(width) >= static_cast<std::size_t>(height))
+        {
+            const auto missing = std::numeric_limits<double>::quiet_NaN();
+            return {missing, missing};
+        }
+        const auto columns = static_cast<std::size_t>(width);
+        return {precisePhysicalXAt(index, static_cast<int>(index % columns), outputUnit),
+                precisePhysicalYAt(index, static_cast<int>(index / columns), outputUnit)};
+    }
+
     /** Returns the physical X coordinate converted to the requested unit. */
     [[nodiscard]] float physicalXAt(
         const std::size_t index,
@@ -467,6 +516,11 @@ private:
         }
 
         const double value = xOffset + static_cast<double>(x) * xScale;
+        if (xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical && width > 0)
+        {
+            const auto row = index / static_cast<std::size_t>(width);
+            return convertGraphicsLength(value + static_cast<double>(row) * xRowStep, lengthUnit, outputUnit);
+        }
         return convertGraphicsLength(value, lengthUnit, outputUnit);
     }
 
@@ -488,6 +542,12 @@ private:
             return convertGraphicsLength(yValues[index], lengthUnit, outputUnit);
         }
 
+        if (xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical && width > 0)
+        {
+            const auto column = index % static_cast<std::size_t>(width);
+            const double value = yOffset + static_cast<double>(column) * yColumnStep + static_cast<double>(y) * yScale;
+            return convertGraphicsLength(value, lengthUnit, outputUnit);
+        }
         const double value = yOffset + static_cast<double>(y) * yScale;
         return convertGraphicsLength(value, lengthUnit, outputUnit);
     }
@@ -625,7 +685,7 @@ namespace graphics_frame_detail
         || !fits(range.confidenceRaw) || !fits(range.rgb, 3U))
         return "an optional channel does not have width * height samples";
     if (!isKnown(range.lengthUnit)) return "the length unit is unknown";
-    if (static_cast<unsigned>(range.xyCoordinateMode) > static_cast<unsigned>(RangeFrameXYCoordinateMode::ExplicitXY))
+    if (static_cast<unsigned>(range.xyCoordinateMode) > static_cast<unsigned>(RangeFrameXYCoordinateMode::AffinePhysical))
         return "the X/Y coordinate mode is unknown";
     if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY && range.xValues.empty())
         return "explicit X/Y coordinates are missing";
@@ -639,6 +699,12 @@ namespace graphics_frame_detail
     if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
         && (range.xScale != 1.0 || range.yScale != 1.0 || range.xOffset != 0.0 || range.yOffset != 0.0))
         return "X and Y scales and offsets need the UniformPhysical coordinate mode";
+    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
+    {
+        if (!range.hasAffinePhysicalXY()) return "the affine XY basis must be finite and non-degenerate";
+    }
+    else if (range.xRowStep != 0.0 || range.yColumnStep != 0.0)
+        return "off-diagonal XY steps need the AffinePhysical coordinate mode";
     if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical)
         for (const double scale : {range.xScale, range.yScale})
             if (std::fabs(scale) < (std::numeric_limits<double>::min)()) return "the X and Y scales must not be zero";
