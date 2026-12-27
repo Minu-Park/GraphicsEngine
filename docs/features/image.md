@@ -110,8 +110,11 @@ PFNC RGB8/10/12/16_Planar resource uses the corresponding existing RGB native
 presentation and exact RGB source codes without scaling between its original
 channels and derived image. Higher-depth original codes remain distinct even
 when the displayed 8-bit colors are identical. Its three original plane parts
-remain separate in the frame. This does not turn
-raw-only planar components into implicit Viewer inputs.
+remain separate in the frame. Opening a GFD
+with one such fully described original component and no existing typed resource
+can explicitly create this view in the Viewer file-open transaction. Unsupported
+or ambiguous raw-only files still have no displayable view; live frames and
+existing producer-projected views are not implicitly converted.
 
 
 

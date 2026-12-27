@@ -89,6 +89,11 @@ GraphicsResult<GraphicsImage> decodeYcbcr422(GraphicsFrameContext& context,
         graphics::detail::Ycbcr422Rows(source.data(), static_cast<std::size_t>(source.stride),
             source.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY, *raster));
 }
+bool canDeriveRgbPlanarView(const GraphicsSampleComponent& original) noexcept
+{
+    return graphics::detail::RgbPlanarRows::describe(original).has_value();
+}
+
 GraphicsResult<GraphicsFrame> deriveRgbPlanarView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {

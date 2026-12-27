@@ -1,4 +1,5 @@
 #include "QtTestHangLimit.h"
+#include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include <QEventLoop>
 #include <QTimer>
 #include "engine/backends/View3DBackend.h"
@@ -3409,6 +3410,8 @@ private slots:
     void derivedRenderTargetWaitsForDerivedGeometry();
     void failedFileOpenPreservesCommittedScene();
     void overlappingOpenAndClearFenceOldDecode();
+    void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data();
+    void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame();
     void openFromLoadingSignalReplacesTheWaitingOne();
     void terminalHandlerCanDestroyViewer();
     void orderedShutdownDeliversTypedCancelledTerminal();
@@ -12171,6 +12174,111 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
     const auto snapshot = viewer.sourceSnapshot(*binding);
     QVERIFY(snapshot.has_value());
     QVERIFY(snapshot->revision.revision > before.sources.front().revision.revision);
+}
+
+void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data()
+{
+    QTest::addColumn<int>("wordCase");
+    QTest::newRow("rgb8") << -1;
+    QTest::newRow("rgb10") << 0;
+    QTest::newRow("rgb12") << 1;
+    QTest::newRow("rgb16") << 2;
+}
+
+void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame()
+{
+    using namespace GraphicsStandardRgbPlanarSourceFixture;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto local = GraphicsFrameContext::local();
+    QFETCH(int, wordCase);
+    const WordCase* spec = wordCase < 0 ? nullptr : &wordCases[wordCase];
+    const auto originalBytes = [&](bool next) { return spec ? wordBytes(*spec, next) : bytes(next); };
+    const auto declared = spec ? wordLayout(*spec) : layout();
+    const auto originalA = sourceFrame(local, originalBytes(false), declared);
+    const auto originalB = sourceFrame(local, originalBytes(true), declared, true);
+    const auto unsupported = sourceFrame(local, bytes(), false, false);
+    QVERIFY(originalA && originalB && unsupported);
+    const QString pathA = directory.filePath(QStringLiteral("plane-a.gfd"));
+    const QString pathB = directory.filePath(QStringLiteral("plane-b.gfd"));
+    const QString unknown = directory.filePath(QStringLiteral("unmapped.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(originalA.value(), pathA).success);
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(originalB.value(), pathB).success);
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(unsupported.value(), unknown).success);
+
+    GraphicsEngine backend({1024U * 1024U});
+    auto producer = backend.registerProducer({"viewer-planar-open"}).value();
+    GraphicsViewer viewer(producer.context());
+    viewer.resize(320, 240);
+    viewer.show();
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    const auto page = [&viewer]() -> ImageViewBackend* {
+        const auto activePage = QString::fromStdString(viewer.viewState().active2DSourceId);
+        for (auto* view : viewer.findChildren<ImageViewBackend*>())
+            if (view->property("graphicsSourceId").toString() == activePage)
+                return view;
+        return nullptr;
+    };
+    const auto verify = [&](bool next, const GraphicsFrame& frame) {
+        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(frame.images().size(), std::size_t(1));
+        const auto& source = *frame.firstSourceComponent();
+        const auto& image = *frame.firstImage();
+        const auto raw = originalBytes(next);
+        QVERIFY(frame.metadata().frameIndex == std::uint64_t(next ? 12 : 11));
+        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(image.descriptor.derivedFromSources[0].sourceComponentId, source.descriptor.id);
+        QVERIFY(image.descriptor.sampleAliases.empty());
+        QVERIFY(image.descriptor.id != source.descriptor.id);
+        QCOMPARE(image.payload.pixelFormat, spec ? spec->output : GraphicsImagePixelFormat::RGB24);
+        QCOMPARE(image.payload.packing, spec ? spec->packing : GraphicsImagePacking::Packed);
+        QCOMPARE(image.payload.pixels.allocation()->domainId(), producer.context().domainId());
+        for (std::size_t p = 0; p < raw.size(); ++p)
+        {
+            const auto& span = source.payload.partBytes[p];
+            QCOMPARE(span.size(), raw[p].size());
+            QVERIFY(std::equal(raw[p].begin(), raw[p].end(), span.begin()));
+            QCOMPARE(span.allocation()->domainId(), producer.context().domainId());
+        }
+        const auto expected = interleavedCodes(raw, spec ? wordStrides : strides, spec ? 2 : 1);
+        QCOMPARE(image.payload.pixels.size(), expected.size());
+        QVERIFY(std::equal(expected.begin(), expected.end(), image.payload.pixels.begin()));
+        auto* active = page();
+        QVERIFY(active);
+        QTRY_COMPARE(active->widget()->image().size(), QSize(width, height));
+        const QColor expectedColor = !spec && next ? QColor(230,11,14) : QColor(8,90,170);
+        QTRY_COMPARE(active->widget()->image().pixelColor(2,1), expectedColor);
+    };
+
+    viewer.loadFile(pathA);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(), 1);
+    const auto first = viewer.activeSourceSnapshot();
+    QVERIFY(first && first->root);
+    verify(false, *first->root);
+    const auto firstImageId = first->root->firstImage()->descriptor.id;
+
+    // Same existing one-running/one-replaceable Open path, newest only.
+    viewer.loadFile(pathA);
+    viewer.loadFile(pathB);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(), 2);
+    const auto latest = viewer.activeSourceSnapshot();
+    QVERIFY(latest && latest->root);
+    verify(true, *latest->root);
+    QCOMPARE(latest->root->firstImage()->descriptor.id, firstImageId);
+    QVERIFY(first->root->metadata().frameIndex == 11U);
+    const auto expectedA = interleavedCodes(originalBytes(false), spec ? wordStrides : strides, spec ? 2 : 1);
+    QVERIFY(std::equal(expectedA.begin(), expectedA.end(), first->root->firstImage()->payload.pixels.begin()));
+
+    // A legitimate raw-only GFD without exact plane identities is not displayable.
+    // Current Open refusal still keeps the last committed source and pixels.
+    viewer.loadFile(unknown);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(), 2);
+    const auto kept = viewer.activeSourceSnapshot();
+    QVERIFY(kept && kept->root == latest->root);
+    verify(true, *kept->root);
 }
 
 void GraphicsEngineFrameRoutingTests::overlappingOpenAndClearFenceOldDecode()

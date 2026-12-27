@@ -43,6 +43,10 @@ struct ColorDecodeOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImage> decodeYcbcr422(
     GraphicsFrameContext&, const GraphicsImage&, ColorDecodeOptions = {});
 
+/** Qualifies the exact original planar layout without allocating or reading sample codes. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveRgbPlanarView(
+    const GraphicsSampleComponent&) noexcept;
+
 /** Explicitly project one declared PFNC RGB8/10/12/16_Planar component into
  * the corresponding RGB24, RGB10/12 low-bit or RGB48 image in a revised frame.
  * Multi-byte samples require explicitly declared little-endian words. Original plane spans and capture facts remain

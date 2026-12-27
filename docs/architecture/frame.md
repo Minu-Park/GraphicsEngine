@@ -208,8 +208,13 @@ identities.
   stride, capture and frame metadata; only the interleaved output is newly
   allocated, with a whole-component source reference instead of a sample alias.
   An opaque or ambiguously described plane arrangement remains original-source-only.
-  This explicit CPU operation does not automatically project components at Viewer
-  ingress, or change the number of supported direct aliases.
+  The Viewer file service may explicitly request this CPU projection when a GFD
+  Open contains one source with exactly one qualified original component and
+  no existing typed resources. The original data remain in the committed root
+  alongside the derived view. The generic GFD reader and live frame ingress
+  do not automatically project raw-only resources. Existing producer-created
+  views are not duplicated; multiple or ambiguous raw components remain
+  original-source-only. The number of supported direct aliases is unchanged.
 - Other interpretation and decoder coverage are separate integration work.
   Preserve an unrecognized identity and its bytes; do not present it as known
   Mono, RGB or coordinate format. Layout metadata and ordered sample aliases

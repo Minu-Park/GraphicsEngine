@@ -1116,6 +1116,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     qt_add_executable(GraphicsEngineFrameRoutingTests
         tests/GraphicsEngineFrameRoutingTests.cpp
     )
+    if(MSVC)
+        # This consolidated QtTest translation unit exceeds the default COFF
+        # section count on MSVC. Keep all routing cases in the same target.
+        target_compile_options(GraphicsEngineFrameRoutingTests PRIVATE /bigobj)
+    endif()
     target_include_directories(GraphicsEngineFrameRoutingTests
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/src
