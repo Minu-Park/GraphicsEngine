@@ -1826,11 +1826,18 @@ struct GraphicsFramePlaneHostSession::Impl
         auto createdRes = shared->broker.createBufferSet(
             peerId, epoch, GraphicsBufferSetSpec{bytes, alignment, bufferCount}, &evidence);
         if (!createdRes) {
-            const auto err = frameErrorOfLease(createdRes.error());
-            const std::string reason = createdRes.error() == GraphicsLeaseError::Capacity
-                || createdRes.error() == GraphicsLeaseError::BackingStoreCapacity
-                ? "The global frame memory budget does not allow this fixed buffer set."
-                : "Fixed buffer set allocation failed.";
+            // Only the management-storage refusal (MetadataExhaustion evidence)
+            // becomes BufferListCapacity; ordinary payload and platform
+            // capacity errors keep their existing frame error and reason.
+            const bool listTooLarge = evidence.cause == GraphicsResourceCause::MetadataExhaustion;
+            const auto err = listTooLarge ? GraphicsFrameError::BufferListCapacity
+                                          : frameErrorOfLease(createdRes.error());
+            const std::string reason = listTooLarge
+                ? "The buffer list itself exceeds the memory budget."
+                : createdRes.error() == GraphicsLeaseError::Capacity
+                    || createdRes.error() == GraphicsLeaseError::BackingStoreCapacity
+                    ? "The global frame memory budget does not allow this fixed buffer set."
+                    : "Fixed buffer set allocation failed.";
             return sendBufferSetCreatedMessage(
                 BufferSetCreatedMessage{req.requestId, 0U, static_cast<std::uint32_t>(err), reason});
         }
