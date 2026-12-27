@@ -3881,6 +3881,106 @@ private slots:
                 }
     }
 
+    void packedRgbTileMatchesOriginalRowsAndCopiedReference_data()
+    {
+        using Format = GraphicsImagePixelFormat;
+        using Packing = GraphicsImagePacking;
+        QTest::addColumn<int>("format");
+        QTest::addColumn<int>("packing");
+        QTest::newRow("RGB10-packed") << int(Format::RGB10) << int(Packing::Packed);
+        QTest::newRow("BGR12-packed") << int(Format::BGR12) << int(Packing::Packed);
+        QTest::newRow("BGRA12-packed") << int(Format::BGRA12) << int(Packing::Packed);
+        QTest::newRow("RGBX10-low-words") << int(Format::RGBX10) << int(Packing::LowBits);
+        QTest::newRow("RGB14-high-words") << int(Format::RGB14) << int(Packing::HighBits);
+    }
+
+    void packedRgbTileMatchesOriginalRowsAndCopiedReference()
+    {
+        QFETCH(int, format);
+        QFETCH(int, packing);
+        const auto pixelFormat = static_cast<GraphicsImagePixelFormat>(format);
+        const auto alignment = static_cast<GraphicsImagePacking>(packing);
+        const auto info = graphicsImagePixelFormatInfo(pixelFormat);
+        QVERIFY(GraphicsImageValidation::supportsPacking(pixelFormat, alignment));
+        constexpr int width = 9, height = 4;
+        const unsigned codeMask = (1U << info.componentBits) - 1U;
+        const bool word = alignment != GraphicsImagePacking::Packed;
+        const int storageBits = word ? 16 : info.componentBits;
+        const int rowBytes = (width * info.componentCount * storageBits + 7) / 8;
+        const int stride = rowBytes + 3;
+        const auto code = [&](int x, int y, int c) {
+            return (619U * x + 131U * y + 97U * c + 0x47U) & codeMask;
+        };
+
+        const auto source = buildNativeImage(pixelFormat, width, height, stride,
+            [&](std::uint8_t* bytes) {
+                for (int y = 0; y < height; ++y) {
+                    auto* row = bytes + y * stride;
+                    for (int x = 0; x < width; ++x)
+                        for (int c = 0; c < info.componentCount; ++c) {
+                            auto value = code(x, y, c);
+                            if (word)
+                                value = alignment == GraphicsImagePacking::HighBits
+                                    ? (value << (16 - info.componentBits)) | ((1U << (16 - info.componentBits)) - 1U)
+                                    : value | (0xFFFFU ^ codeMask);
+                            for (int bit = 0; bit < storageBits; ++bit) {
+                                const int offset = (x * info.componentCount + c) * storageBits + bit;
+                                if (value & (1U << bit))
+                                    row[offset / 8] |= static_cast<std::uint8_t>(1U << (offset % 8));
+                            }
+                        }
+                    std::fill(row + rowBytes, row + stride, std::uint8_t{0xE1});
+                }
+            }, alignment);
+        QVERIFY(source.isValid());
+        QCOMPARE(source.stride, stride);
+        const std::vector<std::uint8_t> original(source.pixels.begin(), source.pixels.end());
+        const QRect requested(7, 2, 2, 2); // Nonzero tile origin, including the right/bottom edge.
+        for (const auto mask : {quint8{0x07U}, quint8{0x05U}}) {
+            ImageColorView view;
+            view.model = ColorLayerModel::RGB;
+            view.mask = mask;
+            const auto plan = ImageDisplayPlan::resolve(source, view);
+            QCOMPARE(plan.decoder, ImageDisplayPlan::Decoder::PackedRgb);
+            const QRect rect = NativeImageConversion::normalizedNativeTileRect(source, plan, requested);
+            QVERIFY(rect.isValid() && rect.contains(requested));
+            QVERIFY(rect.x() > 0 && rect.y() > 0);
+            QCOMPARE(rect.right(), width - 1);
+            QCOMPARE(rect.bottom(), height - 1);
+
+            // Reference the existing materialized-crop contract without
+            // changing its eligibility or original source storage.
+            const auto cropped = NativeImageConversion::copyNativeTileSource(source, plan, requested);
+            QVERIFY(cropped && cropped->isValid());
+            QVERIFY(cropped->pixels.allocation() != source.pixels.allocation());
+            const auto croppedBytes = static_cast<std::size_t>(
+                (rect.width() * info.componentCount * storageBits + 7) / 8) * rect.height();
+            QCOMPARE(cropped->pixels.sizeBytes(), croppedBytes);
+            for (const auto outputSize : {rect.size(), QSize(2, 1)}) {
+                const auto decodePlan = ImageDisplayPlan::forNativeDecode(plan, *cropped, outputSize, plan.rgbMask);
+                QImage buffer;
+                const auto expected = NativeImageConversion::convertGraphicsImageToQImage(
+                    *cropped, decodePlan, buffer, outputSize, 1, view);
+                const auto actual = NativeImageConversion::convertNativeTile(
+                    source, plan, requested, outputSize, view, 1);
+                QCOMPARE(actual.size(), outputSize);
+                QCOMPARE(actual, expected);
+                for (int y = 0; y < outputSize.height(); ++y)
+                    for (int x = 0; x < outputSize.width(); ++x) {
+                        const int sx = rect.x() + x * rect.width() / outputSize.width();
+                        const int sy = rect.y() + y * rect.height() / outputSize.height();
+                        const auto sample = [&](int c) { return int(code(sx, sy, c) >> (info.componentBits - 8)); };
+                        QCOMPARE(actual.pixelColor(x, y), QColor(
+                            mask & 0x01U ? sample(info.bgr ? 2 : 0) : 0,
+                            mask & 0x02U ? sample(1) : 0,
+                            mask & 0x04U ? sample(info.bgr ? 0 : 2) : 0,
+                            info.alpha ? sample(3) : 255));
+                    }
+            }
+            QVERIFY(std::equal(original.begin(), original.end(), source.pixels.begin()));
+        }
+    }
+
     void nativeParallelWritersMatchSingleWorkerRows()
     {
         using Format = GraphicsImagePixelFormat;
