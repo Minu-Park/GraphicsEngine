@@ -1165,6 +1165,48 @@ private slots:
         check(42, 128.F);
     }
 
+    void affineRangePackingIsTranslationInvariant()
+    {
+        GraphicsFrameAssembler builder;
+        constexpr double pitch = 0.0010000001057;
+        const auto check = [&](double originX, double originY) {
+            auto frame = std::make_shared<RangeFrame>();
+            frame->width = 3; frame->height = 2;
+            frame->lengthUnit = GraphicsLengthUnit::Millimeter;
+            frame->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+            frame->xOffset = originX; frame->yOffset = originY;
+            frame->xScale = 0.; frame->yScale = 0.;
+            frame->xRowStep = -0.003; frame->yColumnStep = pitch;
+            frame->zValues = own<float>(builder, {0,0,0,0,0,0});
+            QVERIFY(frame->isValid());
+            const auto cloud = ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{
+                frame, ge::rhi::OrganizedSource::RowStarts{0,3,6}, 41, {}, QStringLiteral("affine")});
+            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
+            QVERIFY(cloud && prepared);
+            const auto surface = ge::rhi::makeDrawPayload(*prepared, frame, 41);
+            QVERIFY(surface);
+            for (const auto* payload : {&*cloud, &*surface})
+            {
+                QCOMPARE(payload->vertices.size(), std::size_t(6));
+                for (std::size_t i = 0; i < 6U; ++i)
+                {
+                    QCOMPARE(payload->vertices[i].position[0], static_cast<float>(-0.003 * (i / 3U)));
+                    QCOMPARE(payload->vertices[i].position[1], static_cast<float>(pitch * (i % 3U)));
+                }
+            }
+            if (originY != 0.0)
+            {
+                // For this normal small pitch, rounding the translated
+                // absolute difference to Float32 yields the adjacent float.
+                const auto first = frame->precisePhysicalXYAt(0U);
+                const auto next = frame->precisePhysicalXYAt(1U);
+                QVERIFY(static_cast<float>(next[1] - first[1]) != static_cast<float>(pitch));
+            }
+        };
+        check(0.0, 0.0);
+        check(1250.0, -750.0);
+    }
+
     void calibratedRangeSurfacePickReturnsOriginalSample()
     {
         OffscreenTarget fixture;
