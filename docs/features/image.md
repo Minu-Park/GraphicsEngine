@@ -99,7 +99,11 @@ and zoom labels while display pixels remain black or white (0 or 255). For nativ
 zoomed pixel labels report the original codes (including alpha when present),
 even though the displayed colors use an 8-bit raster. RGBX (including the
 standard RGB8a32 source alias) reports the three measured color codes, never
-the fourth alignment component as alpha. BiColor hover and zoom labels report the two measured original codes
+the fourth alignment component as alpha. An explicitly CPU-projected PFNC
+BGR8a32 image similarly reports three measured B/G/R codes in the existing
+BGR24 image; its alignment byte and row padding remain in the original source.
+It is not an alpha image or an automatic raw-only Viewer input.
+BiColor hover and zoom labels report the two measured original codes
 (G plus the actual R or B component at that column), never the interpolated
 missing color. Generic full-scale YCbCr 4:2:2 reports original luma and the
 shared Cb/Cr codes in zoom labels, and full hover also reports converted RGB.

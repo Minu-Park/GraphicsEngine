@@ -150,6 +150,64 @@ private:
     std::array<std::size_t, 3> strides_{};
 };
 
+/** Three measured BGR8 codes followed by one non-sample alignment byte.
+ * PFNC's aligned storage cannot alias BGR24 or BGRA32. Preserve the
+ * complete original part and write only the actual B/G/R codes.
+ */
+class BgrAlignedRows
+{
+public:
+    [[nodiscard]] static std::optional<BgrAlignedRows> describe(const GraphicsSampleComponent& source) noexcept
+    {
+        const auto& layout = source.layout;
+        if (!source.isValid() || layout.parts.size() != 1U) return std::nullopt;
+        const auto& part = layout.parts.front();
+        const auto* format = graphics_frame_detail::sourceRasterFormat(layout, part);
+        // PFNC 2.5 §6.5: the a32 suffix aligns three byte-sized components
+        // with one trailing byte, independently of inter-row padding.
+        if (!format || format->authority != GraphicsFormatAuthority::Pfnc || format->name != "BGR8a32"
+            || part.kind != GraphicsSampleStorageKind::Raster || part.encoding
+            || part.firstBitOffset != 0U || !part.extent || !part.extent->height
+            || !part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
+            || !part.raster->rowStrideBits || *part.raster->rowStrideBits % 8U != 0U)
+            return std::nullopt;
+        const auto width = part.extent->width, height = *part.extent->height;
+        if (layout.extent && (layout.extent->width != width || layout.extent->height != height))
+            return std::nullopt;
+        constexpr auto maxInt = std::uint64_t((std::numeric_limits<int>::max)());
+        if (!width || !height || width > maxInt || height > maxInt) return std::nullopt;
+        const auto stride = *part.raster->rowStrideBits / 8U;
+        const auto rowBytes = 4U * width;
+        const auto lastRow = part.rowStartBit(height - 1U);
+        const auto& bytes = source.partBytes.front();
+        if (stride < rowBytes || stride > (std::numeric_limits<std::size_t>::max)()
+            || !lastRow || *lastRow / 8U > bytes.size() || rowBytes > bytes.size() - *lastRow / 8U)
+            return std::nullopt;
+        BgrAlignedRows result;
+        result.width = static_cast<int>(width);
+        result.height = static_cast<int>(height);
+        result.bytes_ = bytes.data();
+        result.stride_ = static_cast<std::size_t>(stride);
+        return result;
+    }
+
+    int width = 0, height = 0;
+    static constexpr auto pixelFormat = GraphicsImagePixelFormat::BGR24;
+    static constexpr auto packing = GraphicsImagePacking::Packed;
+    [[nodiscard]] constexpr int pixelBytes() const noexcept { return 3; }
+
+    void write(int y, std::uint8_t* output) const noexcept
+    {
+        const auto* row = bytes_ + static_cast<std::size_t>(y) * stride_;
+        for (int x = 0; x < width; ++x, row += 4, output += 3)
+            std::copy_n(row, 3, output);
+    }
+
+private:
+    const std::uint8_t* bytes_ = nullptr;
+    std::size_t stride_ = 0;
+};
+
 /**
  * Rows of pixels with two components: green and, in turn along the row, red or blue. The color that a pixel
  * does not have is the mean of its left and right neighbor, or of the only one at the end of a row.
