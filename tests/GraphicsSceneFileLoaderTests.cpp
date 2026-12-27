@@ -1528,8 +1528,8 @@ void GraphicsSceneFileLoaderTests::importsVtiExtentOrigin()
     QCOMPARE(range.yScale, 1.5);
     QCOMPARE(range.xOffset, first[0]);
     QCOMPARE(range.yOffset, first[1]);
-    QCOMPARE(range.precisePhysicalXAt(5U, 2, GraphicsLengthUnit::Unspecified), last[0]);
-    QCOMPARE(range.precisePhysicalYAt(5U, 1, GraphicsLengthUnit::Unspecified), last[1]);
+    QCOMPARE(range.physicalXAt(5U, 2, GraphicsLengthUnit::Unspecified), static_cast<float>(last[0]));
+    QCOMPARE(range.physicalYAt(5U, 1, GraphicsLengthUnit::Unspecified), static_cast<float>(last[1]));
     QCOMPARE(range.zValues.size(), samples.size());
     QVERIFY(std::equal(samples.begin(), samples.end(), range.zValues.data()));
 }
