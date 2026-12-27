@@ -6,6 +6,8 @@
 
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.
 
+- Opening a GFD containing one fully described RGB8/10/12/16_Planar original component and no typed presentation can display the existing RGB view, while retaining the original data and its capture metadata. Existing typed views are not duplicated; generic file loading and live frame ingress remain unchanged.
+
 - The native CPU layer can explicitly derive RGB24, RGB10/12 low-bit and RGB48 views from separately described PFNC RGB8/10/12/16_Planar R/G/B planes, retaining original bytes, original channel codes, capture facts and source relationship in the revised frame. Unpacked word planes require explicitly declared little-endian byte order. Automatic raw-only Viewer projection is not enabled.
 
 - PFNC RGB8a32 source components share the existing RGBX32 view without treating the fourth alignment byte as alpha. RGBX hover and zoomed labels now read the three original color codes, including their full depth for existing higher-bit RGBX formats.

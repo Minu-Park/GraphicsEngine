@@ -1,5 +1,7 @@
 #include "GraphicsViewerFileService.h"
 
+#include "data/GraphicsCpuColorDecode.h"
+
 #include "io/GraphicsInputFileLoader.h"
 #include "io/GraphicsLoadFormatPlan.h"
 
@@ -38,9 +40,33 @@ GraphicsViewerFileService::OpenPatterns openPatterns()
 
 GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& context)
 {
-    return GraphicsLoadFormatPlan::isImageRoute(GraphicsLoadFormatPlan::routeForPath(path, Context::File))
-        ? wrapSingleSource(GraphicsInputFileLoader::loadFrame(path, context))
-        : GraphicsSceneFileLoader::loadScene(path, context);
+    const auto route = GraphicsLoadFormatPlan::routeForPath(path, Context::File);
+    if (GraphicsLoadFormatPlan::isImageRoute(route))
+        return wrapSingleSource(GraphicsInputFileLoader::loadFrame(path, context));
+    auto scene = GraphicsSceneFileLoader::loadScene(path, context);
+
+    // Explicit GFD Open is the only caller of this projection. Leave the
+    // general GFD codec, live frame ingress and existing typed/derived views
+    // untouched. A single original is an unambiguous presentation request.
+    if (route != GraphicsLoadFormatPlan::Route::GraphicsFrame || !scene.succeeded()
+        || scene.sources.size() != 1U || !scene.sources.front().root)
+        return scene;
+    const auto& root = *scene.sources.front().root;
+    if (root.sourceComponents().size() != 1U || !root.images().empty()
+        || !root.ranges().empty() || !root.pointClouds().empty() || !root.surfaces().empty())
+        return scene;
+    const auto& original = *root.firstSourceComponent();
+    if (!GraphicsCpu::canDeriveRgbPlanarView(original.payload)) return scene;
+    // There is exactly one resource. Use a stable presentation ID that
+    // cannot collide with it, without changing its opaque original ID.
+    const char* imageId = original.descriptor.id == "rgb-planar-view"
+        ? "rgb-planar-image" : "rgb-planar-view";
+    auto projected = GraphicsCpu::deriveRgbPlanarView(context, root, original.descriptor.id, imageId);
+    if (!projected)
+        return wrapSingleSource(GraphicsFrameFileLoadResult::frameFailure(projected.error(),
+            QStringLiteral("The original RGB planar view could not be prepared."), scene.kind));
+    scene.sources.front().root = std::make_shared<const GraphicsFrame>(std::move(projected).value());
+    return scene;
 }
 }
 
