@@ -36,7 +36,7 @@
 
 - Generic full-scale PFNC YCbCr422_8 and YCbCr422_8_CbYCrY source components can share their exact original bytes with the existing image view. Hover and zoomed labels now report original Y, Cb and Cr codes, while full hover also includes the existing converted RGB. Limited-range YCbCr601/709 are not reinterpreted as generic full-scale color.
 
-- Organized Range picks in Surface3D and PointCloud3D now include the selected original Confidence sample when valid. Full Range2D Confidence hover preserves Float32 values; compact zoom labels remain unchanged.
+- Organized Range picks in Surface3D and PointCloud3D now include the selected original Confidence sample when valid. Full Range2D Intensity and Confidence hover preserve Float32 values; compact zoom labels remain unchanged.
 
 - Direct Surface3D vertex picks now report the measured named scalar used for the submitted Rainbow color. An independent primary S remains visible, and recoloring updates the picked value only after that draw submits.
 
