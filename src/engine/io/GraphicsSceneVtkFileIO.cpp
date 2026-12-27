@@ -225,6 +225,12 @@ void addRgbArray(vtkPointData* pointData, const Values& values)
     pointData->AddArray(array);
 }
 
+const char* vtkScalarFieldName(const ScalarField& field)
+{
+    if (!field.name.empty()) return field.name.c_str();
+    return field.descriptor.id.empty() ? "ScalarField" : field.descriptor.id.c_str();
+}
+
 void addScalarFields(vtkPointData* pointData, const std::vector<ScalarField>& fields)
 {
     for (std::size_t index = 0; index < fields.size(); ++index)
@@ -234,10 +240,7 @@ void addScalarFields(vtkPointData* pointData, const std::vector<ScalarField>& fi
         {
             continue;
         }
-        const std::string name = field.name.empty()
-            ? (field.descriptor.id.empty() ? "ScalarField" : field.descriptor.id)
-            : field.name;
-        addFloatArray(pointData, name.c_str(), field.values);
+        addFloatArray(pointData, vtkScalarFieldName(field), field.values);
     }
 }
 
@@ -942,6 +945,19 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
     auto points = vtkSmartPointer<vtkPoints>::New();
     const SurfaceMeshData* mesh = exportedMesh ? &exportedMesh->data : nullptr;
     const PointCloudData* cloud = exportedCloud ? &exportedCloud->data : nullptr;
+    const SurfaceMeshData* sourceSurface = mesh ? mesh : exportedCloud->surfaceAsPoints;
+    // VTK replaces a same-named point array. Check the actual serialized
+    // names before writing either surface representation so neither
+    // independent measurement can be silently replaced.
+    if (sourceSurface && !sourceSurface->scalars.empty()
+        && std::any_of(sourceSurface->scalarFields.begin(), sourceSurface->scalarFields.end(),
+                       [](const ScalarField& field) {
+                           return !field.values.empty()
+                               && std::string_view(vtkScalarFieldName(field)) == "Height";
+                       }))
+    {
+        return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
+    }
     ExportPositions positions(mesh ? mesh->xyz : cloud->xyz, mesh ? exportedMesh->range : exportedCloud->range);
     if (positions.isDouble()) points->SetDataTypeToDouble();
     const std::size_t pointCount = positions.count();
@@ -974,16 +990,9 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
         auto* pointData = polyData->GetPointData();
         addRgbArray(pointData, cloud->rgb);
         addScalarFields(pointData, cloud->scalarFields);
-        if (const auto* surface = exportedCloud->surfaceAsPoints;
-            surface && !surface->scalars.empty())
+        if (sourceSurface)
         {
-            // VTK replaces a point array with the same name. Refuse this
-            // representation rather than overwriting a separate measurement.
-            if (pointData->HasArray("Height"))
-            {
-                return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
-            }
-            addFloatArray(pointData, "Height", surface->scalars);
+            addFloatArray(pointData, "Height", sourceSurface->scalars);
         }
         addVtkStringField(polyData->GetFieldData(), kVtkFormatField, "PointCloud");
     }
