@@ -163,7 +163,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
     prepared.offer.hasVtp = prepared.offer.hasPly;
     prepared.offer.hasVts = hasRangeExport;
     prepared.offer.hasVti = hasRangeExport
-        && snapshot.selected.range->hasUniformPhysicalXY();
+        && GraphicsSceneFileIO::supportsVtiGrid(*snapshot.selected.range);
 #endif
     const QStringList imageFilters = hasImage
         ? GraphicsImageFileWriter::saveFileFilterEntries(snapshot.image.isGrayscale())

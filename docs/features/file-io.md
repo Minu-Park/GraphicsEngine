@@ -72,8 +72,16 @@ records a known unit in a comment and loads files without it as `Unspecified`.
 Import does not keep that precision for every format: PLY and VTP geometry
 loads into the Float32 coordinates of `PointCloudData` and `SurfaceMeshData`.
 Use GFD or VTS to save and reopen affine Range calibration without losing
-its double origin and basis. VTI export remains available for supported
-axis-aligned uniform grids. Import of an ordinary oriented VTI plane uses the
+its double origin and basis. VTI export also supports the existing uniform
+axis-aligned grids and positively oriented orthogonal affine grids in the
+XY plane. The Save offer and writer share this qualification. The affine
+writer uses the basis norms as positive spacing and the normalized declared
+directions; it does not orthogonalize or coerce a basis. Orthogonality uses
+a normalized dot-product tolerance of eight binary64 epsilons to admit
+normal arithmetic roundoff. Tilted, sheared or reflected grids are not added
+to VTI export by this change. VTI retains exact authored native calibration
+metadata; its standard ImageData coordinates use the existing millimetre
+conversion for known length units and bare numbers for Unspecified. Import of an ordinary oriented VTI plane uses the
 actual world position of the first sample of the extent and its in-plane
 column/row basis, instead of rounding a regular grid into per-sample Float32
 XY. Explicit GE-authored XY metadata still takes precedence and ordinary
