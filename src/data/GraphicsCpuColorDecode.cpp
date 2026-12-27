@@ -145,4 +145,9 @@ GraphicsResult<GraphicsFrame> deriveRgbPlanarView(GraphicsFrameContext& context,
         return GraphicsFrameError::Allocation;
     }
 }
+GraphicsResult<GraphicsFrame> deriveBgrAlignedView(GraphicsFrameContext&,
+    const GraphicsFrame&, std::string_view, std::string_view)
+{
+    return GraphicsFrameError::InvalidInput;
+}
 } // namespace GraphicsCpu
