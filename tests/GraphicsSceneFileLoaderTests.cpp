@@ -1216,6 +1216,7 @@ private slots:
     void exportsSupportedDerivedFormats();
     void rangeExportsKeepNanometresFarFromTheOrigin();
     void meshSavedAsPointsKeepsItsUnit();
+    void meshPointExportKeepsSeparateHeightMeasurements();
     void plyAndVtpExportSameDisplayGeometry();
     void plyRangeExportRetainsPointFallback_data();
     void plyRangeExportRetainsPointFallback();
@@ -5177,6 +5178,43 @@ void GraphicsSceneFileLoaderTests::meshSavedAsPointsKeepsItsUnit()
             QCOMPARE(cloud.scalarFields.size(), std::size_t{2});
         }
     }
+}
+
+void GraphicsSceneFileLoaderTests::meshPointExportKeepsSeparateHeightMeasurements()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    // A primary measured surface scalar and a named Height field are
+    // legitimate independent native measurements. An interchange point array
+    // must not silently replace either when both require the same name.
+    auto mesh = makeSurface();
+    mesh.scalars = makeSpan<float>({11.25F, 22.5F, 33.75F});
+    mesh.scalarFields.push_back({"Height", makeSpan<float>({100.0F, 200.0F, 300.0F}), {}});
+    GraphicsFrameAssembler builder;
+    builder.addSurface("surface", mesh, "Surface");
+    const auto frame = std::move(builder).publish().value();
+    const auto gfd = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("two-heights.gfd"));
+    QVERIFY2(gfd.success, qPrintable(gfd.error));
+    const auto native = GraphicsSceneFileLoader::load(gfd.filePath, GraphicsFrameContext::local());
+    QVERIFY2(native.succeeded(), qPrintable(native.diagnostic));
+    QVERIFY(native.frame.hasSurfaceMesh());
+    const auto& restored = native.frame.surfaces().front().payload;
+    QVERIFY(sameSpan(restored.scalars, mesh.scalars));
+    QCOMPARE(restored.scalarFields.size(), std::size_t{1});
+    QCOMPARE(restored.scalarFields.front().name, std::string("Height"));
+    QVERIFY(sameSpan(restored.scalarFields.front().values, mesh.scalarFields.front().values));
+
+    const QString plyPath = directory.filePath("two-heights.ply");
+    const QString vtpPath = directory.filePath("two-heights.vtp");
+    const auto ply = GraphicsSceneFileIO::savePly(frame, plyPath, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(!ply.success);
+    QVERIFY(ply.error.contains(QStringLiteral("GFD")));
+    QVERIFY(!QFile::exists(plyPath));
+    const auto vtp = GraphicsSceneFileIO::saveVtp(frame, vtpPath, GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(!vtp.success);
+    QVERIFY(vtp.error.contains(QStringLiteral("GFD")));
+    QVERIFY(!QFile::exists(vtpPath));
 }
 
 void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
