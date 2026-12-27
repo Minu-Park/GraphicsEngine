@@ -1184,8 +1184,12 @@ private slots:
             const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
             QVERIFY(cloud && prepared);
             const auto surface = ge::rhi::makeDrawPayload(*prepared, frame, 41);
-            QVERIFY(surface);
-            for (const auto* payload : {&*cloud, &*surface})
+            const auto direct = ge::rhi::makeDrawPayload(
+                GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(*frame), frame, 41);
+            QVERIFY(surface && direct);
+            QString why;
+            QVERIFY2(drawPayloadsEquivalent(*surface, *direct, &why), qPrintable(why));
+            for (const auto* payload : {&*cloud, &*surface, &*direct})
             {
                 QCOMPARE(payload->vertices.size(), std::size_t(6));
                 for (std::size_t i = 0; i < 6U; ++i)
@@ -1999,18 +2003,18 @@ private slots:
             const auto expected = ge::rhi::makeDrawPayload(*syncGeometry, range, 77);
             QVERIFY(expected);
 
-            auto workerGeometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            auto workerGeometry = GraphicsViewerPreparedRange::build(*range, {}, &cancelled);
             QVERIFY(workerGeometry);
-            const auto holder = packPreparedRangeDrawPayload(*workerGeometry, range, {}, &cancelled);
+            const auto holder = packPreparedRangeDrawPayload(workerGeometry->value, range, {}, &cancelled);
             QVERIFY(holder && holder->payload);
             QString why;
             QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
             const auto& source = std::get<ge::rhi::OrganizedSource>(*holder->payload->source);
             QCOMPARE(source.revision, kGraphicsViewerDeferredDrawRevision);
             QVERIFY(source.inspectionResource.isEmpty());
-            QVERIFY(workerGeometry->xyz.empty() && workerGeometry->rgb.empty()
-                    && workerGeometry->heights.empty() && workerGeometry->intensity.empty()
-                    && workerGeometry->confidence.empty());
+            QVERIFY(workerGeometry->value.xyz.empty() && workerGeometry->value.rgb.empty()
+                    && workerGeometry->value.heights.empty() && workerGeometry->value.intensity.empty()
+                    && workerGeometry->value.confidence.empty());
         } else {
             const auto buildCloud = [&]() {
                 GraphicsFrameAssembler builder;
@@ -2043,6 +2047,124 @@ private slots:
         }
     }
 
+
+    void organizedSurfaceWorkerUsesTopologyWithoutIntermediateSamples_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("uniform") << 0;
+        QTest::newRow("explicit") << 1;
+        QTest::newRow("pixel") << 2;
+        QTest::newRow("gaps") << 3;
+        QTest::newRow("rgb") << 4;
+        QTest::newRow("explicit-gaps-rgb") << 5;
+        QTest::newRow("affine-90-degrees") << 6;
+        QTest::newRow("translated-affine-small-pitch") << 7;
+    }
+
+    void organizedSurfaceWorkerUsesTopologyWithoutIntermediateSamples()
+    {
+        QFETCH(int, kind);
+        using namespace graphics::presentation;
+        const auto fixture = workerPayloadRangeFrame(kind < 6 ? kind : 4);
+        QVERIFY(fixture.isValid());
+        RangeFrame frame = fixture.ranges().front().payload;
+        GraphicsFrameAssembler builder;
+        if (kind >= 6) {
+            frame.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+            frame.xScale = frame.yScale = 0.0;
+            frame.xOffset = kind == 6 ? 17.0 : 1250.0;
+            frame.yOffset = kind == 6 ? -6.25 : -750.0;
+            frame.xRowStep = kind == 6 ? -1.5 : -0.003;
+            frame.yColumnStep = kind == 6 ? 0.25 : 0.0010000001057;
+        }
+
+        const auto count = frame.zValues.size();
+        std::vector<float> intensity(count), confidence(count);
+        std::vector<std::uint8_t> intensityMask(count, 1U), confidenceMask(count, 1U);
+        for (std::size_t i = 0; i < count; ++i) {
+            intensity[i] = float(i) * 0.75F;
+            confidence[i] = float(i) * 0.125F;
+        }
+        intensityMask[2] = 0;
+        confidenceMask[4] = 0;
+        frame.intensity = own<float>(builder, std::move(intensity));
+        frame.confidence = own<float>(builder, std::move(confidence));
+        frame.intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
+        frame.confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
+        builder.addRange("primary", frame);
+        const auto published = std::move(builder).publish();
+        QVERIFY(published);
+        auto source = std::make_shared<const RangeFrame>(published.value().ranges().front().payload);
+
+        // The legacy materialized helper is still useful as an independent
+        // reference for render vertices, scalar fields and topology.
+        const auto materialized = GraphicsRangeGeometry::detail::prepareRangeSurface(*source);
+        QVERIFY(materialized);
+        const auto valid = materialized->topology->validIndices.size();
+        QCOMPARE(materialized->xyz.size(), valid * 3U);
+        QCOMPARE(materialized->heights.size(), valid);
+        QCOMPARE(materialized->intensity.size(), valid);
+        QCOMPARE(materialized->confidence.size(), valid);
+        QCOMPARE(materialized->rgb.size(), source->rgb.empty() ? 0U : valid * 3U);
+        for (std::size_t point = 0; point < valid; ++point) {
+            const auto sample = materialized->topology->validIndices[point];
+            const int x = int(sample % source->width), y = int(sample / source->width);
+            QCOMPARE(materialized->xyz[point * 3U], source->heightMapXAt(sample, x));
+            QCOMPARE(materialized->xyz[point * 3U + 1U], source->heightMapYAt(sample, y));
+            QCOMPARE(materialized->xyz[point * 3U + 2U], source->physicalZAt(sample));
+            QCOMPARE(materialized->heights[point], source->physicalZAt(sample));
+            if (source->intensitySampleIsValid(sample))
+                QCOMPARE(materialized->intensity[point], source->intensity[sample]);
+            else QVERIFY(std::isnan(materialized->intensity[point]));
+            if (source->confidenceSampleIsValid(sample))
+                QCOMPARE(materialized->confidence[point], source->confidence[sample]);
+            else QVERIFY(std::isnan(materialized->confidence[point]));
+            if (!source->rgb.empty())
+                for (std::size_t channel = 0; channel < 3U; ++channel)
+                    QCOMPARE(materialized->rgb[point * 3U + channel], source->rgb[sample * 3U + channel]);
+        }
+
+        auto topology = std::make_shared<GraphicsViewerRangeTopology>(
+            GraphicsViewerRangeTopology{materialized->topology});
+        const auto prepared = GraphicsViewerPreparedRange::build(*source, topology, nullptr);
+        QVERIFY(prepared && !prepared->isEmpty());
+        QCOMPARE(prepared->topology().value.get(), topology->value.get());
+
+        for (const auto channel : {ScalarFieldSource::Intensity, ScalarFieldSource::Confidence}) {
+            DerivedBuildRequest request;
+            request.kind = DerivedBuildKind::Surface;
+            request.source = source;
+            request.topology = topology;
+            request.colors.colorMode = ColorMode::Rainbow;
+            request.colors.scalarSource = channel;
+            auto expected = ge::rhi::makeDrawPayload(*materialized, source, 77);
+            QVERIFY(expected && ge::rhi::selectScalars(*expected, request.colors, nullptr));
+            const auto actual = buildDerivedGeometry(request, nullptr);
+            QVERIFY(actual.surface && actual.drawPayload && actual.drawPayload->payload);
+            const auto& payload = *actual.drawPayload->payload;
+            QString why;
+            QVERIFY2(drawPayloadsEquivalent(*expected, payload, &why), qPrintable(why));
+            QVERIFY(payload.scalars && expected->scalars);
+            QCOMPARE(payload.scalars->values, expected->scalars->values);
+            QCOMPARE(payload.scalars->minimum, expected->scalars->minimum);
+            QCOMPARE(payload.scalars->maximum, expected->scalars->maximum);
+            QCOMPARE(payload.hasRgb, expected->hasRgb);
+            const auto& original = std::get<ge::rhi::OrganizedSource>(*payload.source);
+            QCOMPARE(original.range.get(), source.get());
+            QCOMPARE(original.revision, kGraphicsViewerDeferredDrawRevision);
+            QCOMPARE(original.renderOriginSample,
+                     materialized->topology->validIndices.front());
+            QCOMPARE(actual.surface->topology().value.get(), topology->value.get());
+        }
+
+        // The worker's preparation needs topology only; it must never
+        // retain compact sample arrays for later packing from the original.
+        QVERIFY(prepared->value.xyz.capacity() == 0
+                && prepared->value.heights.capacity() == 0
+                && prepared->value.intensity.capacity() == 0
+                && prepared->value.confidence.capacity() == 0
+                && prepared->value.rgb.capacity() == 0);
+    }
 
     // Compare the old materialized-cloud route against the actual worker with a
     // small ordinary image-sized Range, including holes and two measured fields.
@@ -2235,9 +2357,9 @@ private slots:
             const GraphicsFrame frame = workerPayloadRangeFrame(0);
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
             const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            const auto geometry = GraphicsViewerPreparedRange::build(*range, {}, nullptr);
             QVERIFY(geometry);
-            const auto holder = packPreparedRangeDrawPayload(*geometry, range, {}, &cancelled);
+            const auto holder = packPreparedRangeDrawPayload(geometry->value, range, {}, &cancelled);
             QVERIFY(holder && !holder->payload);
         }
         {

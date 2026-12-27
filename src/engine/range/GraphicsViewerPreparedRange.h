@@ -24,6 +24,8 @@ struct GraphicsViewerRangeTopology
 
 struct GraphicsViewerPreparedRange
 {
+    // The deferred RHI path retains only topology; the optional compact
+    // sample arrays used by the standalone materializer stay empty.
     GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry value;
 
     [[nodiscard]] GraphicsViewerRangeTopology topology() const
@@ -46,9 +48,11 @@ struct GraphicsViewerPreparedRange
         const RangeFrame& frame, const std::shared_ptr<GraphicsViewerRangeTopology>& topology,
         const std::atomic<bool>* cancelled)
     {
-        auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(
+        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(
             frame, GraphicsViewerRangeTopology::previous(topology), cancelled);
-        if (geometry) return GraphicsViewerPreparedRange{std::move(*geometry)};
-        return std::nullopt;
+        if (!prepared) return std::nullopt;
+        GraphicsViewerPreparedRange result;
+        result.value.topology = std::move(prepared);
+        return result;
     }
 };

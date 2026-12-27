@@ -37,7 +37,7 @@ public:
     explicit RhiViewerWidget(QWidget* parent = nullptr);
 
     void setScalarImage(const GraphicsImage&, std::uint64_t revision);
-    bool setPreparedRange(const NativeRangeSurface&, std::shared_ptr<const RangeFrame>,
+    bool setPreparedRange(OrganizedSource::SurfaceTopology, std::shared_ptr<const RangeFrame>,
                           std::uint64_t revision);
     /** Installs a payload packed off the GUI thread; stamps the inspection
      *  revision and resource here, then presents it without copying vertices. */
