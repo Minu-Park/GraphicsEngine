@@ -104,7 +104,7 @@ failures (`Capacity`, `Allocation`, `Disconnected`) propagate through both
 falling back to unmanaged or `Local` storage; optional channels distinguish
 absent data from admission refusal.
 
-File provenance comes from `GraphicsFileIO::metadataForPath`: UTF-8 absolute
+File provenance comes from the builder metadata set by `GraphicsFileIO::setFileMetadata()`: UTF-8 absolute
 source path, path cohort and filename stem. TIFF retains its explicit page-group
 cohort; structured range interchange retains the stored range frame ID, and
 native containers preserve serialized metadata. TIFF writers share field setup,
