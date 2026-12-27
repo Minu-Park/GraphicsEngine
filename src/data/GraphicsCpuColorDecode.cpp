@@ -63,6 +63,64 @@ GraphicsResult<GraphicsImage> render(GraphicsFrameContext& context, const Graphi
         return GraphicsFrameError::Allocation;
     }
 }
+template<class Rows>
+GraphicsResult<GraphicsFrame> deriveSourceRows(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    const auto sources = frame.sourceComponents();
+    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& resource) {
+        return resource.descriptor.id == sourceId;
+    });
+    if (source == sources.end() || imageId.empty()) return GraphicsFrameError::InvalidInput;
+    const auto alreadyNamed = [&](const auto& resources) {
+        return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
+            return resource.descriptor.id == imageId;
+        });
+    };
+    if (alreadyNamed(frame.images()) || alreadyNamed(frame.ranges())
+        || alreadyNamed(frame.pointClouds()) || alreadyNamed(frame.surfaces()) || alreadyNamed(sources))
+        return GraphicsFrameError::InvalidInput;
+    const auto rows = Rows::describe(source->payload);
+    if (!rows) return GraphicsFrameError::InvalidInput;
+    if (rows->width > (std::numeric_limits<int>::max)() / rows->pixelBytes())
+        return GraphicsFrameError::Capacity;
+    const int stride = rows->width * rows->pixelBytes();
+    const auto rowBytes = static_cast<std::size_t>(stride);
+    if (static_cast<std::size_t>(rows->height) > (std::numeric_limits<std::size_t>::max)() / rowBytes)
+        return GraphicsFrameError::Capacity;
+
+    try
+    {
+        // One output allocation in the caller's existing publication domain.
+        // revise shares original spans and retains frame metadata; the
+        // output bytes are a derived representation, not an alias.
+        GraphicsFrameAssembler builder(context);
+        builder.revise(frame);
+        auto reservation = builder.reserve<std::uint8_t>(rowBytes * static_cast<std::size_t>(rows->height));
+        if (!reservation) return reservation.error();
+        auto output = std::move(reservation).value();
+        for (int y = 0; y < rows->height; ++y)
+            rows->write(y, output.data() + static_cast<std::size_t>(y) * rowBytes);
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(output));
+        image.width = rows->width;
+        image.height = rows->height;
+        image.stride = stride;
+        image.pixelFormat = rows->pixelFormat;
+        image.packing = rows->packing;
+        image.bitsPerPixel = rows->pixelBytes() * 8;
+        builder.addImage(imageId, std::move(image), source->descriptor.displayName, source->descriptor.groupId);
+        auto& descriptor = builder.content().images.back().descriptor;
+        descriptor.capture = source->descriptor.capture;
+        descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
+        return builder.publish();
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsFrameError::Allocation;
+    }
+}
+
 } // namespace
 
 GraphicsResult<GraphicsImage> decodeBiColor(GraphicsFrameContext& context,
@@ -97,57 +155,12 @@ bool canDeriveRgbPlanarView(const GraphicsSampleComponent& original) noexcept
 GraphicsResult<GraphicsFrame> deriveRgbPlanarView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
-    const auto sources = frame.sourceComponents();
-    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& resource) {
-        return resource.descriptor.id == sourceId;
-    });
-    if (source == sources.end() || imageId.empty()) return GraphicsFrameError::InvalidInput;
-    const auto alreadyNamed = [&](const auto& resources) {
-        return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
-            return resource.descriptor.id == imageId;
-        });
-    };
-    if (alreadyNamed(frame.images()) || alreadyNamed(frame.ranges())
-        || alreadyNamed(frame.pointClouds()) || alreadyNamed(frame.surfaces()) || alreadyNamed(sources))
-        return GraphicsFrameError::InvalidInput;
-    const auto rows = graphics::detail::RgbPlanarRows::describe(source->payload);
-    if (!rows) return GraphicsFrameError::InvalidInput;
-    if (rows->width > (std::numeric_limits<int>::max)() / rows->pixelBytes())
-        return GraphicsFrameError::Capacity;
-    const int stride = rows->width * rows->pixelBytes();
-    const auto rowBytes = static_cast<std::size_t>(stride);
-    if (static_cast<std::size_t>(rows->height) > (std::numeric_limits<std::size_t>::max)() / rowBytes)
-        return GraphicsFrameError::Capacity;
+    return deriveSourceRows<graphics::detail::RgbPlanarRows>(context, frame, sourceId, imageId);
+}
 
-    try
-    {
-        // One output allocation in the caller's existing publication domain.
-        // revise shares original spans and retains frame metadata; the
-        // interleaved bytes are a derived representation, not an alias.
-        GraphicsFrameAssembler builder(context);
-        builder.revise(frame);
-        auto reservation = builder.reserve<std::uint8_t>(rowBytes * static_cast<std::size_t>(rows->height));
-        if (!reservation) return reservation.error();
-        auto output = std::move(reservation).value();
-        for (int y = 0; y < rows->height; ++y)
-            rows->write(y, output.data() + static_cast<std::size_t>(y) * rowBytes);
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(output));
-        image.width = rows->width;
-        image.height = rows->height;
-        image.stride = stride;
-        image.pixelFormat = rows->pixelFormat;
-        image.packing = rows->packing;
-        image.bitsPerPixel = rows->pixelBytes() * 8;
-        builder.addImage(imageId, std::move(image), source->descriptor.displayName, source->descriptor.groupId);
-        auto& descriptor = builder.content().images.back().descriptor;
-        descriptor.capture = source->descriptor.capture;
-        descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
-        return builder.publish();
-    }
-    catch (const std::bad_alloc&)
-    {
-        return GraphicsFrameError::Allocation;
-    }
+GraphicsResult<GraphicsFrame> deriveBgrAlignedView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSourceRows<graphics::detail::BgrAlignedRows>(context, frame, sourceId, imageId);
 }
 } // namespace GraphicsCpu

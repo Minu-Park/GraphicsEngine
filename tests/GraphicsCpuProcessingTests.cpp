@@ -21,6 +21,7 @@
 #include <vector>
 
 void testCpuColorDecode();
+void testCpuBgrAlignedSource();
 void testCpuRgbPlanarSource();
 void testCpuRgbWordPlanarSource();
 
@@ -465,6 +466,11 @@ void testDemosaicBayerPackings();
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--standard-bgr-aligned")
+    {
+        testCpuBgrAlignedSource();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--standard-rgb-planar")
     {
         testCpuRgbPlanarSource();

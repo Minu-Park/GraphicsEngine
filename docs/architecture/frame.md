@@ -192,6 +192,12 @@ identities.
   the published frame. Range calibration and other writable channels remain
   independent. A normal fixed slot that cannot hold every extra channel still
   takes the existing whole-frame fallback.
+- Standard PFNC BGR8a32 has an explicit internal CPU projection to BGR24
+  for a single byte-strided, line-padded raster part. The fourth alignment
+  byte is not alpha. The original B/G/R and alignment bytes, row padding,
+  and original layout stay in the source; one new BGR24 image retains exact
+  measured channel codes with whole-component provenance. This is not a
+  direct alias or an automatic raw-only Viewer Open or ingress operation.
 - When a typed representation genuinely requires conversion, its descriptor
   may declare `derivedFromSources` referring to the original component ID and
   optionally its ordered part index (zero is distinct from the whole component).

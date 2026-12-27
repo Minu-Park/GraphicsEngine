@@ -4,6 +4,7 @@
 
 #include "data/GraphicsCpuColorDecode.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -364,10 +365,66 @@ void testCpuRgbWordPlanarSource()
     }
 }
 
+void testCpuBgrAlignedSource()
+{
+    using namespace GraphicsStandardRgbAlignedSourceFixture;
+    using C = GraphicsCpu::AnalysisPixelChannel;
+    GraphicsEngine engine({4096});
+    auto producer = engine.registerProducer({"BGR aligned fixture"}).value();
+    auto& context = producer.context();
+    const auto raw = bytes(true);
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex = 41U;
+    auto original = builder.addSourceComponent("aligned-bgr", layout(bgrCode),
+        {{raw.data(), raw.size()}}, "BGR aligned", "capture");
+    original.capture().attributes.setReal("ExposureTime", 32.5, "us");
+    const auto source = builder.publish();
+    assert(source && !source.value().hasImage());
+    const auto& before = *source.value().firstSourceComponent();
+    assert(!graphicsSourceCanAliasImage(before.payload.layout, 0U, raw.size()));
+    const auto derived = GraphicsCpu::deriveBgrAlignedView(context, source.value(), "aligned-bgr", "bgr-view");
+    assert(derived && !source.value().hasImage());
+    assert(derived.value().sourceComponents().size() == 1U && derived.value().images().size() == 1U);
+    const auto& after = *derived.value().firstSourceComponent();
+    const auto& output = *derived.value().firstImage();
+    assert(after.payload.layout.format == before.payload.layout.format);
+    assert(after.payload.partBytes[0].data() == before.payload.partBytes[0].data());
+    assert(std::equal(raw.begin(), raw.end(), after.payload.partBytes[0].begin()));
+    assert(output.descriptor.sampleAliases.empty() && output.descriptor.derivedFromSources.size() == 1U);
+    assert(output.descriptor.derivedFromSources.front().sourceComponentId == before.descriptor.id);
+    assert(!output.descriptor.derivedFromSources.front().partIndex);
+    assert(output.descriptor.groupId == before.descriptor.groupId);
+    assert(output.descriptor.capture.attributes.size() == before.descriptor.capture.attributes.size());
+    assert(derived.value().metadata().frameIndex == source.value().metadata().frameIndex);
+    const auto& image = output.payload;
+    assert(image.isValid() && image.pixelFormat == GraphicsImagePixelFormat::BGR24);
+    assert(image.width == width && image.height == height && image.stride == width * 3);
+    assert(image.pixels.size() == std::size_t(width * height * 3));
+    assert(image.data() != after.payload.partBytes[0].data());
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            const auto* stored = image.data() + y * image.stride + x * 3;
+            const auto* originalPixel = raw.data() + y * stride + x * 4;
+            assert(std::equal(stored, stored + 3, originalPixel));
+            assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Red) == colors[y][x][0]);
+            assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Green) == colors[y][x][1]);
+            assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Blue) == colors[y][x][2]);
+            assert(!GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Alpha));
+        }
+    std::size_t spans = 0U, readable = 0U;
+    auto count = [&](const auto& span, std::size_t, std::size_t) {
+        if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
+    };
+    graphics_frame_detail::forEachSpan(derived.value(), count);
+    assert(spans == 2U && readable == 48U);
+}
+
 void testCpuColorDecode()
 {
     bicolorCases();
     ycbcrCases();
     testCpuRgbPlanarSource();
     testCpuRgbWordPlanarSource();
+    testCpuBgrAlignedSource();
 }
