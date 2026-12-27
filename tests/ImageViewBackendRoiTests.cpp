@@ -3293,6 +3293,179 @@ private slots:
         QCOMPARE(backend.colorView().monoShift, quint8{12});
     }
 
+    void nativeTileHoverWaitsForAcceptedSource_data()
+    {
+        QTest::addColumn<bool>("planarWordView");
+        QTest::newRow("typed-rgbx8") << false;
+        QTest::newRow("projected-rgb10") << true;
+    }
+
+    void nativeTileHoverWaitsForAcceptedSource()
+    {
+        QFETCH(bool, planarWordView);
+        using namespace GraphicsStandardRgbPlanarSourceFixture;
+        auto context = GraphicsFrameContext::local();
+        const auto make = [&](bool next) -> GraphicsImage {
+            if (!planarWordView)
+                return next ? makeSolidRgba32(64, 64, 230, 11, 14, GraphicsImagePixelFormat::RGBX32)
+                            : makeSolidRgba32(64, 64, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
+            const auto& spec = wordCases[0];
+            const auto source = sourceFrame(context, wordBytes(spec, next), wordLayout(spec), next);
+            if (!source) return {};
+            const auto projected = GraphicsCpu::deriveRgbPlanarView(context, source.value(), "rgb-source", "rgb-view");
+            return projected ? projected.value().firstImage()->payload : GraphicsImage{};
+        };
+        const auto a = make(false), b = make(true);
+        QVERIFY(a.isValid() && b.isValid());
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(a);
+        QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+        auto& scheduler = backend.m_tileScheduler;
+        const auto displayedA = scheduler.displayedSourceSerial();
+        QVERIFY(displayedA && *displayedA == backend.m_nativeSourceSerial);
+        const QPoint pixel(2, 1);
+        QVERIFY(scheduler.displayedRect().contains(pixel));
+        const auto oldRaster = backend.widget()->image();
+        QVERIFY(!oldRaster.isNull());
+
+        // Original numeric codes, not the RGB shown by the reduced display raster.
+        const QString expectedA = planarWordView ? QStringLiteral("X2 Y1 | RGB 32 360 680")
+                                                : QStringLiteral("X2 Y1 | RGB 8 90 170");
+        const QString expectedB = planarWordView ? QStringLiteral("X2 Y1 | RGB 33 361 681")
+                                                : QStringLiteral("X2 Y1 | RGB 230 11 14");
+        QCOMPARE(backend.nativeHoverText(pixel), expectedA);
+        QSemaphore entered, release;
+        scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+        const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
+        backend.setImage(b);
+        QVERIFY(scheduler.busy());
+        QVERIFY(backend.m_nativeSourceSerial != *displayedA);
+        QCOMPARE(scheduler.displayedSourceSerial(), displayedA);
+        QCOMPARE(backend.widget()->image(), oldRaster);
+        const auto hoverWhileAIsDisplayed = backend.nativeHoverText(pixel);
+
+        release.release();
+        QTRY_VERIFY(!backend.conversionBusy());
+        QCOMPARE(scheduler.displayedSourceSerial(), std::optional<std::uint64_t>(backend.m_nativeSourceSerial));
+        QCOMPARE(backend.nativeHoverText(pixel), expectedB);
+        QCOMPARE(backend.widget()->image() == oldRaster, planarWordView);
+        QCOMPARE(hoverWhileAIsDisplayed, QStringLiteral("X2 Y1 | Unavailable"));
+    }
+
+    void nativeTileHoverRepublishesStationaryPointerAfterAccept()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        const auto a = makeSolidRgba32(64, 64, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
+        const auto b = makeSolidRgba32(64, 64, 230, 11, 14, GraphicsImagePixelFormat::RGBX32);
+        backend.setImage(a);
+        QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        QSignalSpy hover(&backend, &ImageViewBackend::hoverInfoChanged);
+        const auto hasSuffix = [&](const QString& suffix) {
+            return std::any_of(hover.cbegin(), hover.cend(), [&](const auto& emission) {
+                return emission.at(0).toString().endsWith(suffix);
+            });
+        };
+        sendMouseMove(view->viewport(), view->mapFromScene(QPointF(32.5, 32.5)));
+        QTRY_VERIFY(hasSuffix(QStringLiteral(" | RGB 8 90 170")));
+
+        QSemaphore entered, release;
+        auto& scheduler = backend.m_tileScheduler;
+        scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+        const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
+        hover.clear();
+        backend.setImage(b);
+        QVERIFY(backend.conversionBusy());
+        // No further pointer event: the existing stationary hover cadence must
+        // publish the unavailable state while A remains the shown raster.
+        QTRY_VERIFY(hasSuffix(QStringLiteral(" | Unavailable")));
+        QVERIFY(!hasSuffix(QStringLiteral(" | RGB 230 11 14")));
+        hover.clear();
+        release.release();
+        QTRY_VERIFY(!backend.conversionBusy());
+        QTRY_VERIFY(hasSuffix(QStringLiteral(" | RGB 230 11 14")));
+    }
+
+    void rangeTileHoverWaitsForAcceptedChannel()
+    {
+        RangeFrame range;
+        range.width = range.height = 4;
+        range.zValues = makeSpan<float>(std::vector<float>(16, 2.f));
+        range.confidence = makeSpan<float>(std::vector<float>(16, 0.5f));
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+        QVERIFY(range.isValid());
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+        const QPoint pixel(2, 1);
+        QCOMPARE(backend.rangeHoverText(pixel), QStringLiteral("X2 Y1 | Range 2"));
+        const auto oldRaster = backend.widget()->image();
+
+        QSemaphore entered, release;
+        auto& scheduler = backend.m_tileScheduler;
+        scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+        const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
+        backend.setRangeFrame(range, RangeFrameChannel::Confidence);
+        QVERIFY(backend.conversionBusy());
+        QCOMPARE(backend.widget()->image(), oldRaster);
+        const auto hoverWhileRangeIsDisplayed = backend.rangeHoverText(pixel);
+        release.release();
+        QTRY_VERIFY(!backend.conversionBusy());
+        QCOMPARE(backend.rangeHoverText(pixel), QStringLiteral("X2 Y1 | Confidence 0.5"));
+        QCOMPARE(hoverWhileRangeIsDisplayed, QStringLiteral("X2 Y1 | Unavailable"));
+    }
+
+    void nativeHoverDistinguishesCurrentTileFromPreviousCoverage()
+    {
+        ImageViewBackend backend;
+        prepareManualZoomView(backend);
+        backend.setImage(makeSolidRgba32(800, 600, 8, 90, 170, GraphicsImagePixelFormat::RGBX32));
+        QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+        QVERIFY(backend.widget()->setViewportCenter(QPointF(300, 250)));
+        QTRY_VERIFY(!backend.conversionBusy());
+        const auto oldRect = backend.displayedNativeTileRect();
+        QVERIFY(oldRect.contains(QPoint(300, 250)));
+
+        QSemaphore entered, release;
+        auto& scheduler = backend.m_tileScheduler;
+        scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
+        const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
+        QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
+        QVERIFY(backend.widget()->setViewportCenter(QPointF(360, 250)));
+        backend.setImage(makeSolidRgba32(800, 600, 230, 11, 14, GraphicsImagePixelFormat::RGBX32));
+        release.release();
+        QTRY_VERIFY(!backend.conversionBusy());
+        const auto currentRect = backend.displayedNativeTileRect();
+        const auto overlap = currentRect.intersected(oldRect);
+        const QPoint previousOnly(oldRect.left(), overlap.center().y());
+        QVERIFY(overlap.isValid() && currentRect.contains(QPoint(360, 250)));
+        QVERIFY(oldRect.contains(previousOnly) && !currentRect.contains(previousOnly));
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        const auto rasterAt = [&](const QPoint pixel) {
+            QImage raster(1, 1, QImage::Format_RGB32);
+            raster.fill(Qt::black);
+            QPainter painter(&raster);
+            view->scene()->render(&painter, QRectF(0, 0, 1, 1), QRectF(pixel, QSize(1, 1)));
+            painter.end();
+            return raster.pixelColor(0, 0);
+        };
+        // The current tile wins in the overlap; the older raster is still
+        // painted outside it. The latest source cannot describe that underlay.
+        QCOMPARE(rasterAt(overlap.center()), QColor(230, 11, 14));
+        QCOMPARE(rasterAt(previousOnly), QColor(8, 90, 170));
+        QVERIFY(backend.nativeHoverText(overlap.center()).endsWith(QStringLiteral(" | RGB 230 11 14")));
+        QVERIFY(backend.nativeHoverText(previousOnly).endsWith(QStringLiteral(" | Unavailable")));
+        QVERIFY(backend.nativeHoverText(QPoint(0, 0)).endsWith(QStringLiteral(" | Unavailable")));
+    }
+
     void nativeTileHoverReadsOnlyThePointedPixel()
     {
         ImageViewBackend backend;
