@@ -1146,6 +1146,8 @@ private slots:
     void restoresOnlyCompleteOrganizedGeometry();
     void preservesUnspecifiedRangeUnitsOnDisk();
     void importsStructuredGridWithoutUnitMetadata();
+    void importsVtiExtentOrigin_data();
+    void importsVtiExtentOrigin();
     void structuredGridRejectsUndefinedIntegerSamplesAndModes();
     void largeImagesDoNotDependOnTheQtAllocationLimit_data();
     void largeImagesDoNotDependOnTheQtAllocationLimit();
@@ -1457,6 +1459,79 @@ void GraphicsSceneFileLoaderTests::importsStructuredGridWithoutUnitMetadata()
     QCOMPARE(range.lengthUnit, GraphicsLengthUnit::Unspecified);
     QVERIFY(range.rangeField.unitSymbol.empty());
     QCOMPARE(range.physicalZAt(0U), 10.0F);
+}
+
+void GraphicsSceneFileLoaderTests::importsVtiExtentOrigin_data()
+{
+    QTest::addColumn<int>("xStart");
+    QTest::addColumn<int>("yStart");
+    QTest::addColumn<int>("zStart");
+    QTest::newRow("zero-extent") << 0 << 0 << 0;
+    QTest::newRow("cropped-plane") << 4 << -3 << 7;
+}
+
+void GraphicsSceneFileLoaderTests::importsVtiExtentOrigin()
+{
+    QFETCH(int, xStart);
+    QFETCH(int, yStart);
+    QFETCH(int, zStart);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("subset.vti"));
+    auto image = vtkSmartPointer<vtkImageData>::New();
+    image->SetExtent(xStart, xStart + 2, yStart, yStart + 1, zStart, zStart);
+    image->SetOrigin(12.5, -7.25, 0.0);
+    image->SetSpacing(0.25, 1.5, 1.0);
+    constexpr std::array<float, 6> samples{10, 11, 12, 13, 14, 15};
+    auto height = vtkSmartPointer<vtkFloatArray>::New();
+    height->SetName("Z");
+    for (float sample : samples) height->InsertNextValue(sample);
+    image->GetPointData()->AddArray(height);
+    auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+    writer->SetFileName(QFile::encodeName(path).constData());
+    writer->SetInputData(image);
+    writer->SetDataModeToAscii();
+    QCOMPARE(writer->Write(), 1);
+
+    // Confirm the independent, ordinary VTK file retains its nonzero extent
+    // and use the actual VTK world-space points as the coordinate oracle.
+    auto reader = vtkSmartPointer<vtkXMLImageDataReader>::New();
+    reader->SetFileName(QFile::encodeName(path).constData());
+    reader->Update();
+    const auto* extent = reader->GetOutput()->GetExtent();
+    QCOMPARE(extent[0], xStart);
+    QCOMPARE(extent[1], xStart + 2);
+    QCOMPARE(extent[2], yStart);
+    QCOMPARE(extent[3], yStart + 1);
+    QCOMPARE(extent[4], zStart);
+    QCOMPARE(extent[5], zStart);
+    double first[3]{}, last[3]{};
+    reader->GetOutput()->GetPoint(0, first);
+    reader->GetOutput()->GetPoint(5, last);
+    QCOMPARE(first[0], 12.5 + 0.25 * xStart);
+    QCOMPARE(first[1], -7.25 + 1.5 * yStart);
+    QCOMPARE(last[0], first[0] + 0.5);
+    QCOMPARE(last[1], first[1] + 1.5);
+
+    auto context = GraphicsFrameContext::local();
+    const auto opened = configuredGraphicsViewerFileService()->load(path, context);
+    QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(), std::size_t(1));
+    auto root = opened.sources.front().root;
+    QVERIFY(root && root->hasRangeFrame());
+    const auto& range = root->firstRange()->payload;
+    QCOMPARE(range.width, 3);
+    QCOMPARE(range.height, 2);
+    QCOMPARE(range.lengthUnit, GraphicsLengthUnit::Unspecified);
+    QCOMPARE(range.xyCoordinateMode, RangeFrameXYCoordinateMode::UniformPhysical);
+    QCOMPARE(range.xScale, 0.25);
+    QCOMPARE(range.yScale, 1.5);
+    QCOMPARE(range.xOffset, first[0]);
+    QCOMPARE(range.yOffset, first[1]);
+    QCOMPARE(range.precisePhysicalXAt(5U, 2, GraphicsLengthUnit::Unspecified), last[0]);
+    QCOMPARE(range.precisePhysicalYAt(5U, 1, GraphicsLengthUnit::Unspecified), last[1]);
+    QCOMPARE(range.zValues.size(), samples.size());
+    QVERIFY(std::equal(samples.begin(), samples.end(), range.zValues.data()));
 }
 
 void GraphicsSceneFileLoaderTests::structuredGridRejectsUndefinedIntegerSamplesAndModes()
