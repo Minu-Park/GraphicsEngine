@@ -6,6 +6,7 @@
 // The creation API must be complete behind this one header. Only the host side of these
 // tests, which supplies memory and inspects it, uses names of graphics_frame_detail.
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "GraphicsFixedSourceFixture.h"
 
 #include <array>
 #include <cassert>
@@ -44,6 +45,8 @@ namespace {
 using namespace graphics_frame_detail;
 using Format = GraphicsImagePixelFormat;
 using Error = GraphicsFrameError;
+using graphics_test::FixedSource;
+using graphics_test::SharedOriginalImageFixture;
 
 static_assert(!std::is_copy_constructible_v<GraphicsFrameBuilder>);
 static_assert(!std::is_default_constructible_v<GraphicsFrameBuilder::Range>);
@@ -718,75 +721,6 @@ void aSourceWithoutAPoolStillWorks()
     assert(published(second).hasRangeFrame() && local.contentPoolStats().acquisitions == 1U);
 }
 
-class FixedSource final : public GraphicsFrameContextSource
-{
-public:
-    explicit FixedSource(std::size_t capacity)
-        : m_capacity(capacity)
-        , m_storage(capacity, std::uint8_t{0xABU})
-        , m_allocator(std::make_shared<FixedAllocator>(m_storage.data(), capacity, m_returns))
-    {
-    }
-    std::uint8_t* data() noexcept { return m_storage.data(); }
-    std::size_t size() const noexcept { return m_capacity; }
-    std::size_t returns() const noexcept { return *m_returns; }
-    std::size_t fallbackRequests = 0U;
-    void fill(const std::uint8_t pattern) noexcept { std::memset(m_storage.data(), pattern, m_capacity); }
-
-private:
-    class FixedAllocation final : public GraphicsAllocation
-    {
-    public:
-        FixedAllocation(std::byte* const memory, const std::size_t bytes,
-                        std::shared_ptr<std::size_t> returns) noexcept
-            : GraphicsAllocation(memory, bytes, GraphicsAllocationOrigin::Managed, 0U, GraphicsAllocationState::Writable)
-            , m_returns(std::move(returns))
-        {
-        }
-        void destroy() noexcept override { ++*m_returns; delete this; }
-        std::shared_ptr<std::size_t> m_returns;
-    };
-    class FixedAllocator final : public GraphicsFrameAllocator
-    {
-    public:
-        FixedAllocator(std::uint8_t* const base, const std::size_t capacity,
-                       std::shared_ptr<std::size_t> returns) noexcept
-            : m_base(base)
-            , m_capacity(capacity)
-            , m_returns(std::move(returns))
-        {
-        }
-        GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes, std::size_t) noexcept override
-        {
-            if (bytes > m_capacity) return GraphicsFrameError::Capacity;
-            auto* alloc = new FixedAllocation(reinterpret_cast<std::byte*>(m_base), m_capacity, m_returns);
-            return GraphicsAllocationSlice{GraphicsAllocationRef::adoptNew(alloc), 0U, bytes};
-        }
-        std::uint8_t* m_base = nullptr;
-        std::size_t m_capacity = 0;
-        std::shared_ptr<std::size_t> m_returns;
-    };
-
-    GraphicsResult<GraphicsFrameContext> beginFrame(const std::size_t bytes) noexcept override
-    {
-        if (bytes > m_capacity) return GraphicsFrameError::Capacity;
-        return GraphicsFrameContext(m_allocator, m_pool);
-    }
-    GraphicsResult<GraphicsFrameContext> beginFallbackFrame(std::size_t) noexcept override
-    {
-        ++fallbackRequests;
-        return GraphicsFrameContext::local().withContentPool(m_pool);
-    }
-    std::shared_ptr<GraphicsFrameContentPool> contentPool() const noexcept override { return m_pool; }
-    std::size_t fixedBufferBytes() const noexcept override { return m_capacity; }
-
-    std::size_t m_capacity = 0;
-    std::vector<std::uint8_t> m_storage;
-    std::shared_ptr<std::size_t> m_returns = std::make_shared<std::size_t>(0U);
-    std::shared_ptr<FixedAllocator> m_allocator;
-    std::shared_ptr<GraphicsFrameContentPool> m_pool = GraphicsFrameContentPool::create(4U);
-};
-
 /** Writes one code of @p bits as @p packing says, bit by bit and apart from the readers of the engine. */
 void putCode(std::uint8_t* const row, const int index, const int bits, const GraphicsImagePacking packing, unsigned code)
 {
@@ -1315,6 +1249,67 @@ void rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork()
     assert(std::equal(mask.begin(), mask.end(), copied.firstRange()->payload.validMask.begin()));
 }
 
+/** Fully described (or opaque) original bytes remain unchanged when a complete
+ * typed image uses their storage. Other image padding is still canonicalized. */
+void sharedOriginalImageKeepsPadding()
+{
+    const auto check = [](const SharedOriginalImageFixture& fixture, bool originalFirst) {
+        assert(!graphicsSourceCanAliasImage(fixture.layout, 0U, fixture.originalBytes()));
+        FixedSource slot(fixture.bytes.size() * 2U);
+        auto result = fixture.publish(slot, originalFirst);
+        assert(result);
+        auto frame = std::move(result).value();
+        assert(slot.fallbackRequests == 0U && frame.images().size() == 2U);
+        const auto& original = frame.firstSourceComponent()->payload.partBytes.front();
+        const auto& image = frame.images()[0];
+        const auto& independent = frame.images()[1].payload;
+        assert(image.descriptor.sampleAliases.empty());
+        assert(image.descriptor.derivedFromSources.size() == 1U);
+        assert(original.data() == slot.data() && image.payload.data() == original.data());
+        assert(independent.data() == slot.data() + fixture.bytes.size());
+        assert(original.size() == fixture.originalBytes());
+        assert(std::memcmp(original.data(), fixture.bytes.data(), original.size()) == 0);
+        for (int y = 0; y < fixture.height; ++y)
+            for (int x = 0; x < fixture.stride; ++x)
+            {
+                const auto offset = y * fixture.stride + x;
+                const auto expected = fixture.bytes[offset];
+                assert(image.payload.data()[offset] == (x < fixture.rowBytes || y < fixture.originalRows ? expected : 0U));
+                assert(independent.data()[offset] == (x < fixture.rowBytes ? expected : 0U));
+            }
+        GraphicsFrame secondReader = frame;
+        frame = {};
+        assert(slot.returns() == 0U);
+        assert(secondReader.firstImage()->payload.data() == slot.data());
+        secondReader = {};
+        assert(slot.returns() == 1U);
+    };
+    for (const bool opaque : {false, true})
+        for (const bool originalFirst : {false, true})
+            for (const int padding : {0, 4})
+                check(SharedOriginalImageFixture(padding, opaque), originalFirst);
+
+    // A source that describes the first two complete rows of the same ordinary
+    // image owns their padding, but not the other rows' padding.
+    check(SharedOriginalImageFixture(4, false, 2), false);
+    check(SharedOriginalImageFixture(4, false, 2), true);
+
+    SharedOriginalImageFixture fixture(4, false);
+    FixedSource standalone(fixture.bytes.size());
+    std::memcpy(standalone.data(), fixture.bytes.data(), fixture.bytes.size());
+    GraphicsFrameBuilder builder(standalone);
+    builder.addImage("display", {standalone.data(), fixture.width, fixture.height, Format::YCbCr422_8,
+                                 fixture.stride, fixture.bytes.size()});
+    const auto frame = published(builder);
+    assert(frame.firstImage()->payload.data() == standalone.data() && standalone.fallbackRequests == 0U);
+    for (int y = 0; y < fixture.height; ++y)
+        for (int x = 0; x < fixture.stride; ++x)
+        {
+            const auto offset = y * fixture.stride + x;
+            assert(frame.firstImage()->payload.data()[offset] == (x < fixture.rowBytes ? fixture.bytes[offset] : 0U));
+        }
+}
+
 /** Native multipart source samples stay exact, including the declared readable row padding. */
 void canonicalSourceComponentKeepsPhysicalParts()
 {
@@ -1729,6 +1724,11 @@ void canonicalSourceMetadataRecyclesWithoutAllocations()
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--shared-original-padding")
+    {
+        sharedOriginalImageKeepsPadding();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--source-metadata-reuse")
     {
         aWarmStreamAllocatesNoBookkeeping();
@@ -1747,6 +1747,7 @@ int main(int argc, char** argv)
     }
     canonicalSourceMetadataRecyclesWithoutAllocations();
     canonicalSourceAliasesKeepOnePhysicalSampleArray();
+    sharedOriginalImageKeepsPadding();
     oneCallCreatesAFrame();
     everyResourceSharesOneBlock();
     pointScalarFieldsUseTheSameHostBlock();
