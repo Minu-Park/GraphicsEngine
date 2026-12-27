@@ -219,6 +219,19 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
         if (bits == 8) format = samples == 3 ? GraphicsImagePixelFormat::RGB24 : GraphicsImagePixelFormat::RGBA32;
         if (bits == 16) format = samples == 3 ? GraphicsImagePixelFormat::RGB48 : GraphicsImagePixelFormat::RGBA64;
     }
+    // Explicit 8-bit MINISBLACK Gray+A is already an RGBA presentation. Decode
+    // the two stored channels through the shared native scanline/tile path:
+    // libtiff's RGBA convenience reader can reject valid small uncompressed
+    // tiles on unmapped reads (libtiff issue 505).
+    uint16_t grayExtraCount = 0;
+    uint16_t* grayExtraKinds = nullptr;
+    const bool grayAlpha = sampleFormat == SAMPLEFORMAT_UINT && photo == PHOTOMETRIC_MINISBLACK
+        && bits == 8 && samples == 2 && planar == PLANARCONFIG_CONTIG
+        && orientation >= ORIENTATION_TOPLEFT && orientation <= ORIENTATION_BOTLEFT
+        && TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &grayExtraCount, &grayExtraKinds)
+        && grayExtraCount == 1 && grayExtraKinds
+        && (grayExtraKinds[0] == EXTRASAMPLE_ASSOCALPHA || grayExtraKinds[0] == EXTRASAMPLE_UNASSALPHA);
+    if (grayAlpha) format = GraphicsImagePixelFormat::RGBA32;
     if (format == GraphicsImagePixelFormat::Unknown && sampleFormat==SAMPLEFORMAT_UINT && bits<=8
         && orientation>=1 && orientation<=4 && width && height
         && width<=static_cast<uint32_t>((std::numeric_limits<int>::max)())/4U
@@ -255,7 +268,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
     }
     const bool rotated = orientation >= ORIENTATION_LEFTTOP;
     const uint32_t outWidth = rotated ? height : width, outHeight = rotated ? width : height;
-    const std::size_t componentBytes = bits / 8U, pixelBytes = componentBytes * samples;
+    const std::size_t componentBytes = bits / 8U, pixelBytes = grayAlpha ? 4U : componentBytes * samples;
     if (!width || !height || orientation < 1 || orientation > 8
         || (planar != PLANARCONFIG_CONTIG && planar != PLANARCONFIG_SEPARATE)
         || outWidth > static_cast<uint32_t>((std::numeric_limits<int>::max)()) / pixelBytes
@@ -292,7 +305,15 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
         case ORIENTATION_LEFTBOT: dx=y; dy=width-1-x; break;
         default: break;
         }
-        unsigned char* destination = storage.data() + (static_cast<std::size_t>(dy)*outWidth+dx)*pixelBytes + component*componentBytes;
+        unsigned char* destination = storage.data() + (static_cast<std::size_t>(dy)*outWidth+dx)*pixelBytes;
+        if (grayAlpha) {
+            if (component == 0)
+                destination[0] = destination[1] = destination[2] = *value;
+            else
+                destination[3] = *value;
+            return;
+        }
+        destination += component*componentBytes;
         std::memcpy(destination, value, componentBytes);
         if (invertMono) {
             switch (componentBytes) {
@@ -355,7 +376,7 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
     }
     GraphicsImage image; image.pixels = builder.seal(std::move(storage));
     image.width=static_cast<int>(outWidth); image.height=static_cast<int>(outHeight);
-    image.stride=static_cast<int>(outWidth*pixelBytes); image.bitsPerPixel=bits*samples; image.pixelFormat=format;
+    image.stride=static_cast<int>(outWidth*pixelBytes); image.bitsPerPixel=static_cast<int>(pixelBytes*8U); image.pixelFormat=format;
     return image;
 }
 

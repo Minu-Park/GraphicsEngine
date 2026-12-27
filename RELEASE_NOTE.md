@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Opening 8-bit contiguous MINISBLACK grayscale TIFF images with associated alpha now preserves their intended translucent color, matching equivalent straight-alpha images.
+
 - A producer can add existing dense Float32 Range planes using `GraphicsRangeSource`. Aligned planes in the fixed frame buffer stay in place when all other resources fit; calibration, masks and original measurements keep their meaning. The existing writable Range construction path remains available for converted data.
 
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.
