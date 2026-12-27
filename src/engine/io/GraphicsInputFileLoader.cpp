@@ -244,6 +244,15 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
             rgba[i*4]=static_cast<std::uint8_t>(TIFFGetR(packed)); rgba[i*4+1]=static_cast<std::uint8_t>(TIFFGetG(packed));
             rgba[i*4+2]=static_cast<std::uint8_t>(TIFFGetB(packed)); rgba[i*4+3]=static_cast<std::uint8_t>(TIFFGetA(packed));
         }
+        // libtiff's contiguous 8-bit Gray+A packer copies the gray and alpha
+        // samples without changing their association. GE publishes straight RGBA.
+        if (photo == PHOTOMETRIC_MINISBLACK && bits == 8 && samples == 2 && planar == PLANARCONFIG_CONTIG) {
+            uint16_t extraCount = 0;
+            uint16_t* extraKinds = nullptr;
+            if (TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &extraCount, &extraKinds)
+                && extraCount == 1 && extraKinds && extraKinds[0] == EXTRASAMPLE_ASSOCALPHA)
+                straightenTiffAlpha<std::uint8_t>(rgba, pixels * sizeof(uint32_t));
+        }
         GraphicsSpan<std::uint32_t> u32Span = builder.seal(std::move(raster));
         GraphicsImage image; image.pixels = GraphicsFrameAssembler::asBytes(u32Span);
         image.width=static_cast<int>(width); image.height=static_cast<int>(height); image.stride=static_cast<int>(width*4U);

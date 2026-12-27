@@ -5167,12 +5167,6 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor()
     QCOMPARE(associatedDisplay.size(), QSize(3, 1));
     const QImage straightImage = GraphicsInputFileLoader::loadImage(straightPath);
     const QImage associatedImage = GraphicsInputFileLoader::loadImage(associatedPath);
-    if (gray) {
-        qInfo() << "gray source R/A" << straightPayload.pixels.data()[0] << straightPayload.pixels.data()[3]
-                << associatedPayload.pixels.data()[0] << associatedPayload.pixels.data()[3]
-                << "display" << straightDisplay.pixelColor(0, 0) << associatedDisplay.pixelColor(0, 0)
-                << "compat" << straightImage.pixelColor(0, 0) << associatedImage.pixelColor(0, 0);
-    }
     QCOMPARE(straightDisplay.pixelColor(0, 0), gray ? QColor(68, 68, 68)
                                               : wide ? QColor(78, 35, 2) : QColor(80, 40, 20));
     QCOMPARE(associatedDisplay.pixelColor(0, 0), straightDisplay.pixelColor(0, 0));
