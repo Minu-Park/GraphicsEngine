@@ -251,9 +251,13 @@ void calibratedUniformProjectionUsesTheActualRoiAngle()
 
     // The same ROI geometry in an anisotropic calibration: physical local
     // directions have components (2*cos, sin) and (-2*sin, cos).
-    frame.xScale = 2.0;
-    check(angle, true, 4.0 * cosine / std::sqrt(4.0 * cosine * cosine + sine * sine));
-    check(angle, false, cosine / std::sqrt(4.0 * sine * sine + cosine * cosine));
+    // A reversed X calibration changes the direction of both the local
+    // axis and the physical step, not the positive distance along the axis.
+    for (const double pitch : {2.0, -2.0}) {
+        frame.xScale = pitch;
+        check(angle, true, 4.0 * cosine / std::sqrt(4.0 * cosine * cosine + sine * sine));
+        check(angle, false, cosine / std::sqrt(4.0 * sine * sine + cosine * cosine));
+    }
 }
 
 void calibratedProjectionKeepsNanometrePitchAtOffset()

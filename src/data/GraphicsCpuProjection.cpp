@@ -45,6 +45,16 @@ struct RangeProjectionAxes
         return std::nullopt;
     };
     const auto direction = [&](detail::RangePhysicalPoint pixel) {
+        if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical
+            && frame.xValues.empty() && frame.yValues.empty()) {
+            // A uniform calibration knows the continuous physical grid
+            // directions; rounding the ROI angle to an integer step changes
+            // the physical axis, even though the bins use the actual angle.
+            const detail::RangePhysicalPoint axis{frame.xScale * pixel.x, frame.yScale * pixel.y};
+            const double length = std::hypot(axis.x, axis.y);
+            if (std::isfinite(length) && length > 0.0)
+                return detail::RangePhysicalPoint{axis.x / length, axis.y / length};
+        }
         const int dx = static_cast<int>(std::round(pixel.x));
         const int dy = static_cast<int>(std::round(pixel.y));
         auto directed = displacement(dx, dy);

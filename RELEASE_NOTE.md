@@ -10,6 +10,8 @@
 
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
 
+- Rectangle ROI Projection on uniform calibrated Range grids now uses the actual rotated angle for physical profile distances instead of rounding the local directions to integer grid steps.
+
 - Opening 8-bit contiguous MINISBLACK grayscale TIFF images with associated alpha now preserves their intended translucent color, matching equivalent straight-alpha images.
 
 - Opening a cropped axis-aligned VTI without GE calibration fields keeps the correct X/Y world coordinates when the extent starts away from zero.
