@@ -556,6 +556,45 @@ struct AffineGridXY
     double xOrigin, yOrigin, xColumn, yColumn, xRow, yRow;
 };
 
+// VTI uses positive spacing and a direction transform. Keep this first
+// affine export slice to ordinary positively oriented orthogonal XY grids.
+// The reported basis is never orthogonalized or replaced by diagonal pitches.
+struct VtiAffineGrid
+{
+    double spacingX, spacingY;
+    std::array<double, 9> direction;
+};
+
+std::optional<VtiAffineGrid> vtiAffineGrid(const RangeFrame& frame) noexcept
+{
+    if (!frame.hasAffinePhysicalXY()) return std::nullopt;
+    const double columnLength = std::hypot(frame.xScale, frame.yColumnStep);
+    const double rowLength = std::hypot(frame.xRowStep, frame.yScale);
+    if (!std::isfinite(columnLength) || !std::isfinite(rowLength)
+        || columnLength <= 0.0 || rowLength <= 0.0)
+        return std::nullopt;
+    const double cx = frame.xScale / columnLength;
+    const double cy = frame.yColumnStep / columnLength;
+    const double rx = frame.xRowStep / rowLength;
+    const double ry = frame.yScale / rowLength;
+    const double dot = cx * rx + cy * ry;
+    // The dimensionless tolerance covers binary64 normalization roundoff
+    // for orthogonal rotations. It is not a geometric shear tolerance.
+    constexpr double roundoff = 8.0 * std::numeric_limits<double>::epsilon();
+    if (!std::isfinite(dot) || std::abs(dot) > roundoff || cx * ry - cy * rx <= 0.0)
+        return std::nullopt;
+    constexpr auto mm = GraphicsLengthUnit::Millimeter;
+    const double spacingX = convertGraphicsLength(columnLength, frame.lengthUnit, mm);
+    const double spacingY = convertGraphicsLength(rowLength, frame.lengthUnit, mm);
+    const double xOrigin = convertGraphicsLength(frame.xOffset, frame.lengthUnit, mm);
+    const double yOrigin = convertGraphicsLength(frame.yOffset, frame.lengthUnit, mm);
+    if (!std::isfinite(xOrigin) || !std::isfinite(yOrigin)
+        || !std::isfinite(spacingX) || !std::isfinite(spacingY)
+        || spacingX <= 0.0 || spacingY <= 0.0)
+        return std::nullopt;
+    return VtiAffineGrid{spacingX, spacingY, {cx, rx, 0.0, cy, ry, 0.0, 0.0, 0.0, 1.0}};
+}
+
 GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                                                 const int width,
                                                 const int height,
@@ -1034,12 +1073,17 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
                         QStringLiteral("vtp"));
 }
 
+bool supportsVtiGrid(const RangeFrame& frame) noexcept
+{
+    return frame.hasUniformPhysicalXY() || vtiAffineGrid(frame).has_value();
+}
+
 GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
     const auto* range = sourceFrame.firstRange();
     if (range == nullptr
         || !range->payload.canDerivePointCloud()
-        || !range->payload.hasUniformPhysicalXY())
+        || !supportsVtiGrid(range->payload))
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTI export."));
     }
@@ -1048,9 +1092,10 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
     auto image = vtkSmartPointer<vtkImageData>::New();
     image->SetDimensions(frame.width, frame.height, 1);
     const auto origin = GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(frame, 0U);
-    const double spacingX = convertGraphicsLength(
+    const auto affine = vtiAffineGrid(frame);
+    const double spacingX = affine ? affine->spacingX : convertGraphicsLength(
         frame.xScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
-    const double spacingY = convertGraphicsLength(
+    const double spacingY = affine ? affine->spacingY : convertGraphicsLength(
         frame.yScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
     if (!std::isfinite(origin[0]) || !std::isfinite(origin[1])
         || !std::isfinite(spacingX) || !std::isfinite(spacingY)
@@ -1060,6 +1105,8 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
     }
     image->SetOrigin(origin[0], origin[1], 0.0);
     image->SetSpacing(spacingX, spacingY, 1.0);
+    if (affine)
+        image->SetDirectionMatrix(affine->direction.data());
     addRangePointData(image->GetPointData(), image->GetFieldData(), frame);
 
     auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();

@@ -41,6 +41,7 @@
 #include "engine/GraphicsViewerFileOperations.h"
 #include "engine/GraphicsViewerFileService.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
+#include "engine/io/GraphicsSaveFormatPlan.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "engine/thirdparty/GraphicsThirdPartyRangeCsvAdapter.h"
@@ -1158,6 +1159,8 @@ private slots:
     void importsVtiExtentOrigin_data();
     void importsVtiExtentOrigin();
     void importsVtiInPlaneDirection();
+    void savesOrthogonalAffineRangeAsVti_data();
+    void savesOrthogonalAffineRangeAsVti();
     void affineRangeGeometryPreservesLengthUnit();
     void affineRangeMeasurementIsTranslationInvariant();
     void structuredGridRejectsUndefinedIntegerSamplesAndModes();
@@ -1775,6 +1778,128 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     const auto lastAuthored = legacy.precisePhysicalXYAt(5U);
     QCOMPARE(lastAuthored[0], 14.0);
     QCOMPARE(lastAuthored[1], 23.0);
+}
+
+void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti_data()
+{
+    QTest::addColumn<bool>("quarterTurn");
+    QTest::addColumn<int>("lengthUnit");
+    QTest::newRow("right-angle-unitless") << true << int(GraphicsLengthUnit::Unspecified);
+    QTest::newRow("three-four-five-micrometres") << false << int(GraphicsLengthUnit::Micrometer);
+}
+
+void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti()
+{
+    QFETCH(bool, quarterTurn);
+    QFETCH(int, lengthUnit);
+    const auto unit = static_cast<GraphicsLengthUnit>(lengthUnit);
+    RangeFrame range;
+    range.width = 3; range.height = 2;
+    range.lengthUnit = unit;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+    if (quarterTurn)
+    {
+        range.xOffset = 17.0; range.yOffset = -6.25;
+        range.xScale = 0.0; range.yScale = 0.0;
+        range.xRowStep = -1.5; range.yColumnStep = 0.25;
+    }
+    else
+    {
+        // Orthogonal direction (3/5,4/5), (-4/5,3/5),
+        // with independent 250 and 1500 micrometre pitches.
+        range.xOffset = 1250.0; range.yOffset = -750.0;
+        range.xScale = 150.0; range.yScale = 900.0;
+        range.xRowStep = -1200.0; range.yColumnStep = 200.0;
+    }
+    range.zScale = 0.5; range.zOffset = 2.0;
+    range.zValues = makeSpan<float>({10,11,12,13,14,15});
+    range.intensity = makeSpan<float>({20,22,24,26,28,30});
+    range.validMask = makeSpan<std::uint8_t>({1,0,1,1,1,1});
+    range.intensityValidMask = makeSpan<std::uint8_t>({1,1,1,0,1,1});
+    GraphicsFrameAssembler builder;
+    builder.addRange("affine", range);
+    const auto published = std::move(builder).publish();
+    QVERIFY(published);
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto checkFile = [&](const GraphicsFileSaveResult& saved) {
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        auto vtkReader = vtkSmartPointer<vtkXMLImageDataReader>::New();
+        vtkReader->SetFileName(QFile::encodeName(saved.filePath).constData());
+        vtkReader->Update();
+        auto* image = vtkReader->GetOutput();
+        QCOMPARE(image->GetNumberOfPoints(), vtkIdType(6));
+        int dimensions[3]{};
+        vtkReader->GetOutput()->GetDimensions(dimensions);
+        QCOMPARE(dimensions[0], 3);
+        QCOMPARE(dimensions[1], 2);
+        QCOMPARE(dimensions[2], 1);
+        // Independent VTK world oracle in GE's existing export coordinate unit:
+        // bare coordinates for unitless input, millimetres for known lengths.
+        const std::array<double, 2> origin = quarterTurn
+            ? std::array<double, 2>{17.0, -6.25} : std::array<double, 2>{1.25, -0.75};
+        const std::array<double, 2> column = quarterTurn
+            ? std::array<double, 2>{0.0, 0.25} : std::array<double, 2>{0.15,0.2};
+        const std::array<double, 2> row = quarterTurn
+            ? std::array<double, 2>{-1.5, 0.0} : std::array<double, 2>{-1.2,0.9};
+        double spacing[3]{};
+        vtkReader->GetOutput()->GetSpacing(spacing);
+        QVERIFY(std::abs(spacing[0] - 0.25) < 1.e-12);
+        QVERIFY(std::abs(spacing[1] - 1.5) < 1.e-12);
+        auto* raw = vtkReader->GetOutput()->GetPointData()->GetArray("Range");
+        auto* z = vtkReader->GetOutput()->GetPointData()->GetArray("Z");
+        auto* intensity = vtkReader->GetOutput()->GetPointData()->GetArray("Intensity");
+        QVERIFY(raw && z && intensity);
+        QVERIFY(z->IsA("vtkDoubleArray"));
+        for (std::size_t sample = 0; sample < 6U; ++sample)
+        {
+            double point[3]{};
+            vtkReader->GetOutput()->GetPoint(vtkIdType(sample), point);
+            const double c = double(sample % 3U), r = double(sample / 3U);
+            for (std::size_t axis = 0; axis < 2U; ++axis)
+                QVERIFY(std::abs(point[axis] - (origin[axis] + c * column[axis] + r * row[axis])) < 1.e-12);
+            QCOMPARE(point[2], 0.0); // Measured Z stays in its own sample array.
+            QCOMPARE(raw->GetTuple1(vtkIdType(sample)), double(range.zValues[sample]));
+            QCOMPARE(intensity->GetTuple1(vtkIdType(sample)), double(range.intensity[sample]));
+            const double calibrated = (2.0 + 0.5 * double(range.zValues[sample]))
+                * (quarterTurn ? 1.0 : 0.001);
+            QVERIFY(std::abs(z->GetTuple1(vtkIdType(sample)) - calibrated) < 1.e-12);
+        }
+
+        const auto reopened = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
+        QVERIFY(reopened.frame.firstRange());
+        const auto& actual = reopened.frame.firstRange()->payload;
+        QVERIFY(actual.hasAffinePhysicalXY());
+        QCOMPARE(actual.lengthUnit, unit);
+        QVERIFY(actual.xOffset == range.xOffset && actual.yOffset == range.yOffset);
+        QVERIFY(actual.xScale == range.xScale && actual.yScale == range.yScale);
+        QVERIFY(actual.xRowStep == range.xRowStep && actual.yColumnStep == range.yColumnStep);
+        QVERIFY(actual.zScale == range.zScale && actual.zOffset == range.zOffset);
+        QVERIFY(actual.xValues.empty() && actual.yValues.empty());
+        QCOMPARE(toVector(actual.zValues), toVector(range.zValues));
+        QCOMPARE(toVector(actual.intensity), toVector(range.intensity));
+        QCOMPARE(toVector(actual.validMask), toVector(range.validMask));
+        QCOMPARE(toVector(actual.intensityValidMask), toVector(range.intensityValidMask));
+    };
+    // Check both the direct writer and the production Save offer/dispatch.
+    checkFile(GraphicsSceneFileIO::saveVti(published.value(), directory.filePath("direct.vti")));
+    GraphicsSaveFormatPlan::Request request;
+    request.snapshot.frame = std::make_shared<const GraphicsFrame>(published.value());
+    request.snapshot.selected.rangeId = "affine";
+    request.snapshot.selected.range = std::shared_ptr<const RangeFrame>(
+        request.snapshot.frame, &request.snapshot.frame->firstRange()->payload);
+    request.plan = GraphicsSaveFormatPlan::prepare(GraphicsDisplayMode::Range2D,
+        GraphicsSaveFormatPlan::Action::FrameOrImage2D, request.snapshot);
+    const auto checkOffer = [&] {
+        QVERIFY(request.plan.offer.hasVti);
+        QVERIFY(request.plan.filters.contains(QStringLiteral("VTI (VTK XML ImageData) (*.vti)")));
+    };
+    checkOffer();
+    request.destination = directory.filePath("selected.vti");
+    request.selectedFilter = QStringLiteral("VTI (VTK XML ImageData) (*.vti)");
+    checkFile(GraphicsSaveFormatPlan::execute(request));
 }
 
 void GraphicsSceneFileLoaderTests::affineRangeGeometryPreservesLengthUnit()

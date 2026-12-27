@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Organized Range can retain a double-precision affine physical XY grid without allocating per-sample X/Y arrays. Ordinary in-plane oriented VTI imports preserve the world grid and original measurements; GFD and VTS retain the affine basis. Source-coordinate readout and analysis follow that basis.
+- Organized Range can retain a double-precision affine physical XY grid without allocating per-sample X/Y arrays. Ordinary in-plane oriented VTI imports preserve the world grid and original measurements; GFD and VTS retain the affine basis, as does VTI export for positively oriented orthogonal in-plane affine grids. Source-coordinate readout and analysis follow that basis.
 
 - The 2D ROI context menu opens asynchronously and cancels unselected actions when dismissed or when the view is hidden. Reopening keeps the normal region selection behavior.
 

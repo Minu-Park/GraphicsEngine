@@ -124,7 +124,10 @@ using StorageResolver = std::function<std::shared_ptr<const std::uint8_t>(const 
                                  const QString& filePath,
                                  std::optional<GraphicsDisplayMode> displayMode = std::nullopt);
 
-/** Writes a regular RangeFrame as VTK XML ImageData. */
+/** The common VTI grid capability used by the Save offer and writer. */
+[[nodiscard]] bool supportsVtiGrid(const RangeFrame& frame) noexcept;
+
+/** Writes a supported uniform or orthogonal affine RangeFrame as VTK XML ImageData. */
 [[nodiscard]] GraphicsFileSaveResult saveVti(const GraphicsFrame& frame,
                                  const QString& filePath);
 
