@@ -195,11 +195,10 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         break;
     case Family::Rgb:
         plan.hover = Hover::ConvertedSample;
-        if (info.componentCount == 3 || info.alpha)
-        {
-            if (info.componentBits == 8) plan.hover = Hover::PackedRgb8;
-            if (info.componentBits > 8 && info.componentBits <= 16) plan.hover = Hover::RgbFullDepth;
-        }
+        // The existing original RGB readers already use the stored component
+        // count and omit X padding. RGBX does not need a converted readout.
+        if (info.componentBits == 8) plan.hover = Hover::PackedRgb8;
+        if (info.componentBits > 8 && info.componentBits <= 16) plan.hover = Hover::RgbFullDepth;
         if (rowsAreQImageFormat(format))
         {
             plan.decoder = Decoder::SourceView;

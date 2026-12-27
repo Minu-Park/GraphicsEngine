@@ -96,6 +96,8 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"BayerBG12p", GraphicsImagePixelFormat::BayerBG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"BayerBG14p", GraphicsImagePixelFormat::BayerBG14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"RGB8", GraphicsImagePixelFormat::RGB24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    // PFNC 2.5 §6.5: a fourth alignment byte, not an alpha component.
+    {"RGB8a32", GraphicsImagePixelFormat::RGBX32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"RGB16", GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
     {"BGR8", GraphicsImagePixelFormat::BGR24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BGR16", GraphicsImagePixelFormat::BGR48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},

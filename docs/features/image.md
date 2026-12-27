@@ -95,9 +95,11 @@ view pans using its installed raster. Native hover reads the logical pixel
 from the source in every presentation, including downsampled Fit. Native Binary
 (standard line-padded Mono1p) reports the original bit code 0 or 1 in hover
 and zoom labels while display pixels remain black or white (0 or 255). For native
-10-, 12-, 14- and 16-bit RGB/BGR and RGBA/BGRA channels, hover and zoomed pixel labels report the original
-codes (including alpha when present), even though the displayed colors use an
-8-bit raster. BiColor hover and zoom labels report the two measured original codes
+10-, 12-, 14- and 16-bit RGB/BGR, RGBA/BGRA and RGBX channels, hover and
+zoomed pixel labels report the original codes (including alpha when present),
+even though the displayed colors use an 8-bit raster. RGBX (including the
+standard RGB8a32 source alias) reports the three measured color codes, never
+the fourth alignment component as alpha. BiColor hover and zoom labels report the two measured original codes
 (G plus the actual R or B component at that column), never the interpolated
 missing color. Generic full-scale YCbCr 4:2:2 reports original luma and the
 shared Cb/Cr codes in zoom labels, and full hover also reports converted RGB.
