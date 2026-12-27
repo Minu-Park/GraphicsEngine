@@ -2,6 +2,7 @@
 #include "GraphicsCaptureFixture.h"
 #include "GraphicsJpegSourceFixture.h"
 #include "GraphicsStandardHighDepthColorFixture.h"
+#include "GraphicsStandardWideMonoSourceFixture.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/VtkPolyDataGeometry.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -1180,6 +1181,7 @@ private slots:
     void gfdReportedAndStandardLayoutIdentitiesRoundTrip();
     void gfdDerivedSourceRelationsRoundTrip();
     void standardImageAliasesKeepCodesAndExistingDecode();
+    void standardWideMonoAliasesKeepOriginalValues();
     void standardEncodedJpegAliasRetainsPixelsAndSource();
     void gfdRefusesDamagedCaptureInformation();
     void projectedRangeKeepsItsCapture();
@@ -3752,6 +3754,139 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
     continuous.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 96U};
     constexpr std::array<std::uint8_t, 24> paddedPixels{};
     QVERIFY(!graphicsSourceCanAliasImage(continuous, 0U, paddedPixels.size()));
+}
+
+void GraphicsSceneFileLoaderTests::standardWideMonoAliasesKeepOriginalValues()
+{
+    using namespace GraphicsStandardWideMonoSourceFixture;
+    using C = GraphicsCpu::AnalysisPixelChannel;
+    for (const auto& fixture : cases)
+    {
+        const auto raw = bytes(fixture);
+        auto reported = layout(fixture.code);
+        QVERIFY(graphicsSourceCanAliasImage(reported, 0U, raw.size()));
+        GraphicsFrameBuilder builder;
+        auto* original = builder.reserve(raw.size());
+        QVERIFY(original);
+        std::memcpy(original, raw.data(), raw.size());
+        builder.addSourceComponent("original", reported, {{original, raw.size()}});
+        builder.addSourceImageView("view", "original", 0U);
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        QCOMPARE(frame.value().firstImage()->payload.data(), static_cast<const std::uint8_t*>(original));
+        const auto check = [&](const GraphicsFrame& value) {
+            const auto& source = value.firstSourceComponent()->payload;
+            const auto& image = value.firstImage()->payload;
+            QVERIFY(source.layout.format == reported.format);
+            QCOMPARE(source.layout.parts[0].byteOrder, nativeOrder());
+            QCOMPARE(image.pixelFormat, fixture.format);
+            QCOMPARE(image.packing, GraphicsImagePacking::Packed);
+            QCOMPARE(image.stride, stride);
+            QCOMPARE(image.data(), source.partBytes[0].data());
+            QVERIFY(std::equal(raw.begin(), raw.end(), source.partBytes[0].begin()));
+            const auto plan = ImageDisplayPlan::resolve(image, {});
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const auto expected = fixture.values[y * width + x];
+                    QVERIFY(graphicsImageScalarAt(image, x, y) == expected);
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Raw) == expected);
+                    const auto hover = ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y));
+                    const auto prefix = QStringLiteral("X%1 Y%2 | Mono ").arg(x).arg(y);
+                    QVERIFY(hover.startsWith(prefix));
+                    bool ok = false;
+                    const auto code = hover.mid(prefix.size());
+                    if (fixture.floating)
+                    {
+                        // Nine significant digits in the full hover roundtrip
+                        // the original binary32, unlike the compact zoom label.
+                        const float roundtrip = code.toFloat(&ok);
+                        QVERIFY(ok && static_cast<double>(roundtrip) == expected);
+                    }
+                    else
+                    {
+                        const auto integer = code.toULongLong(&ok);
+                        QVERIFY(ok && static_cast<double>(integer) == expected);
+                        QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)), code);
+                    }
+                }
+            const auto firstHover = ImageHoverSampler::nativeHoverText(image, plan, QPoint(0, 0));
+            const auto secondHover = ImageHoverSampler::nativeHoverText(image, plan, QPoint(1, 0));
+            QVERIFY(firstHover.section(QStringLiteral(" | Mono "), 1)
+                != secondHover.section(QStringLiteral(" | Mono "), 1));
+            if (fixture.floating)
+            {
+                // Preserve and distinguish the existing intentional compact
+                // overlay policy from the authoritative hover/sample access.
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0)), QStringLiteral("1"));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)), QStringLiteral("1"));
+            }
+            else
+            {
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0)), QStringLiteral("16777216"));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)), QStringLiteral("16777217"));
+            }
+            std::size_t spans = 0U, readable = 0U;
+            auto count = [&](const auto& span, std::size_t, std::size_t) {
+                if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
+            };
+            graphics_frame_detail::forEachSpan(value, count);
+            QCOMPARE(spans, std::size_t(1));
+            QCOMPARE(readable, raw.size());
+        };
+        check(frame.value());
+
+        // The real wide-scalar raster path remains the same as its existing
+        // typed input; the original source codes are not display colors.
+        const GraphicsImageSource typed{raw.data(), width, height, fixture.format, stride, raw.size()};
+        const auto reference = GraphicsFrame::fromImage(typed);
+        QVERIFY(reference);
+        QImage nativeBuffer, referenceBuffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(
+            frame.value().firstImage()->payload, nativeBuffer, QSize{}, 1);
+        const auto before = NativeImageConversion::convertGraphicsImageToQImage(
+            reference.value().firstImage()->payload, referenceBuffer, QSize{}, 1);
+        QVERIFY(!raster.isNull());
+        QCOMPARE(raster, before);
+
+        QByteArray encoded;
+        QBuffer output(&encoded);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame.value(), output).success);
+        output.close();
+        QBuffer input(&encoded);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+        QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+        check(restored.frame);
+
+        // The same standard numeric ID can arrive in a different actual
+        // byte order or without a report. It is still a valid raw source,
+        // not a native typed scalar interpretation.
+        const auto foreignOrder = nativeOrder() == GraphicsSampleByteOrder::LittleEndian
+            ? GraphicsSampleByteOrder::BigEndian : GraphicsSampleByteOrder::LittleEndian;
+        for (const auto order : {foreignOrder, GraphicsSampleByteOrder::Unspecified})
+        {
+            auto other = reported;
+            other.parts[0].byteOrder = order;
+            auto otherBytes = raw;
+            if (order == foreignOrder)
+                for (int y = 0; y < height; ++y)
+                    for (int x = 0; x < width; ++x)
+                    {
+                        auto* word = otherBytes.data() + y * stride + x * 4;
+                        std::reverse(word, word + 4);
+                    }
+            QVERIFY(!graphicsSourceCanAliasImage(other, 0U, otherBytes.size()));
+            GraphicsFrameBuilder sourceOnly;
+            sourceOnly.addSourceComponent("original", other, {{otherBytes.data(), otherBytes.size()}});
+            const auto preserved = sourceOnly.publish();
+            QVERIFY(preserved && !preserved.value().hasImage());
+            const auto& originalOnly = preserved.value().firstSourceComponent()->payload;
+            QCOMPARE(originalOnly.layout.parts[0].byteOrder, order);
+            QVERIFY(std::equal(otherBytes.begin(), otherBytes.end(), originalOnly.partBytes[0].begin()));
+        }
+    }
 }
 
 void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()
