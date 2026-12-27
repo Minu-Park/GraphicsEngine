@@ -535,14 +535,16 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0,
-    const quint8 rgbMask = kRgbChannelMask)
+    const quint8 rgbMask = kRgbChannelMask,
+    const QRect& sourceRect = {})
 {
     if (static_cast<std::int64_t>(frame.stride) * 8
             < static_cast<std::int64_t>(frame.width) * componentBits * componentCount)
     {
         return {};
     }
-    const QSize conversionSize = conversionSizeFor(frame, presentationSize);
+    const QRect area = sourceRect.isNull() ? QRect(0, 0, frame.width, frame.height) : sourceRect;
+    const QSize conversionSize = presentationSize.isValid() ? presentationSize : area.size();
     const int outputComponents = hasAlpha ? 4 : 3;
     QImage converted(conversionSize, sampleFormat);
     const WritableImageRows outputRows(converted);
@@ -552,15 +554,15 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 #pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
     for (int y = 0; y < conversionSize.height(); ++y)
     {
-        const int sourceY = sourceCoordinate(
-            y, conversionSize.height(), frame.height);
+        const int sourceY = area.y() + sourceCoordinate(
+            y, conversionSize.height(), area.height());
         const auto* input =
             frame.data() + static_cast<std::size_t>(sourceY) * frame.stride;
         auto* output = outputRows[y];
         for (int x = 0; x < conversionSize.width(); ++x)
         {
-            const int sourceX = sourceCoordinate(
-                x, conversionSize.width(), frame.width);
+            const int sourceX = area.x() + sourceCoordinate(
+                x, conversionSize.width(), area.width());
             const auto codes = readRgbCodes(input, static_cast<std::size_t>(sourceX), componentBits,
                 componentCount, bgrOrder, hasAlpha, frame.packing);
             auto* pixel = output + static_cast<std::size_t>(x) * outputComponents;
@@ -1004,7 +1006,17 @@ namespace
 namespace NativeImageConversion
 {
 
-std::optional<GraphicsImage> copyNativeTileSource(
+namespace
+{
+struct NativeTileSourceLayout
+{
+    QRect rect;
+    std::size_t rowBytes;
+    std::size_t sourceByteOffset;
+    std::size_t totalBytes;
+};
+
+[[nodiscard]] std::optional<NativeTileSourceLayout> describeNativeTileSource(
     const GraphicsImage& source,
     const Plan& plan,
     const QRect& sourceRect)
@@ -1046,6 +1058,21 @@ std::optional<GraphicsImage> copyNativeTileSource(
     }
 
     const std::size_t totalBytes = rowBytes * height;
+    return NativeTileSourceLayout{rect, rowBytes, sourceByteOffset, totalBytes};
+}
+}
+
+std::optional<GraphicsImage> copyNativeTileSource(
+    const GraphicsImage& source,
+    const Plan& plan,
+    const QRect& sourceRect)
+{
+    const auto crop = describeNativeTileSource(source, plan, sourceRect);
+    if (!crop) return std::nullopt;
+    const auto& rect = crop->rect;
+    const auto rowBytes = crop->rowBytes;
+    const auto sourceByteOffset = crop->sourceByteOffset;
+    const auto totalBytes = crop->totalBytes;
     GraphicsFrameAssembler builder;
     auto reserved = builder.reserve<std::uint8_t>(totalBytes);
     if (!reserved)
@@ -1121,6 +1148,22 @@ QImage convertNativeTile(
     case Decoder::Bayer:
         image = convertBayerTile(source, plan, sourceRect, presentationSize, maxWorkerThreads, plan.rgbMask);
         break;
+    case Decoder::PackedRgb:
+    {
+        // Use the same normalized crop and layout acceptance as the old
+        // materialized source tile. RGB has no neighbouring-pixel conversion;
+        // the existing packed/word reader can address the original row directly.
+        const auto crop = describeNativeTileSource(source, plan, sourceRect);
+        if (!crop || GraphicsImageValidation::layoutFailure(
+                source.pixelFormat, source.packing, crop->rect.width(), crop->rect.height(),
+                static_cast<int>(crop->rowBytes), crop->totalBytes) != GraphicsImageFailure::None
+            || static_cast<std::int64_t>(crop->rowBytes) * 8
+                < static_cast<std::int64_t>(crop->rect.width()) * plan.componentBits * plan.componentCount)
+            return {};
+        image = convertPackedRgbImage(source, plan.componentBits, plan.bgr, plan.componentCount,
+            plan.alpha, plan.sampleFormat, presentationSize, maxWorkerThreads, plan.rgbMask, crop->rect);
+        break;
+    }
     default:
     {
         const auto cropped = copyNativeTileSource(source, plan, sourceRect);
