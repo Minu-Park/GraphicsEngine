@@ -1064,7 +1064,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     const auto& reported = profile->line;
     data.region.line = QLine(reported.x1, reported.y1, reported.x2, reported.y2);
     AnalysisSeries series;
-    series.name = rangeChannelName(channel);
+    series.name = data.yLabel;
     series.color = QColor(40, 40, 40);
     series.field = sourceField;
     series.x = QVector<double>(profile->distance.begin(), profile->distance.end());

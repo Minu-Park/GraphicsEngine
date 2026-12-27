@@ -148,6 +148,75 @@ private slots:
         QVERIFY2(result.isReady(), qPrintable(result.diagnostic));
     }
 
+    void rangeLineProfileKeepsProducerFieldName()
+    {
+        GraphicsFrameAssembler builder;
+        RangeFrame range;
+        range.width = 3;
+        range.height = 2;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = range.yScale = 1.0;
+        range.zValues = builder.adopt(std::vector<float>{1, 2, 3, 4, 5, 6}).value();
+        range.validMask = builder.adopt(std::vector<std::uint8_t>{1, 0, 1, 1, 1, 1}).value();
+        range.intensity = builder.adopt(std::vector<float>{20, 30, 40, 50, 60, 70}).value();
+        range.intensityValidMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 1, 1, 0, 1}).value();
+        range.intensityField.id = "reflectance";
+        range.intensityField.displayName = "Reflectance";
+        range.intensityField.unitSymbol = "%";
+        range.intensityField.bitsPerSample = 32;
+        builder.addRange("range", std::move(range), "Range");
+        const auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+        const auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
+            root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Intensity);
+        QVERIFY(snapshot);
+
+        AnalysisRequest measure = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame);
+        measure.region.center = QPointF(1, 0);
+        measure.region.width = 3;
+        measure.region.height = 1;
+        const auto measured = GraphicsViewer::calculateSnapshotAnalysis(measure, *snapshot);
+        QVERIFY2(measured.isReady(), qPrintable(measured.diagnostic));
+        QCOMPARE(measured.dataset->statistics.size(), 1);
+        const auto& measuredRow = measured.dataset->statistics.front();
+        QCOMPARE(measuredRow.name, QStringLiteral("Reflectance"));
+        QCOMPARE(measuredRow.field.displayName, std::string("Reflectance"));
+        QCOMPARE(measuredRow.field.unitSymbol, std::string("%"));
+
+        AnalysisRequest line = fullRequest(AnalysisMode::LineProfile, AnalysisSourceKind::RangeFrame);
+        line.region.shape = AnalysisRegionShape::Line;
+        line.region.line = QLine(0, 0, 2, 0);
+        const auto result = GraphicsViewer::calculateSnapshotAnalysis(line, *snapshot);
+        QVERIFY2(result.isReady(), qPrintable(result.diagnostic));
+        QCOMPARE(result.source.rangeChannel, std::optional(RangeFrameChannel::Intensity));
+        QCOMPARE(result.dataset->series.size(), 1);
+        QCOMPARE(result.dataset->statistics.size(), 1);
+        QCOMPARE(result.dataset->yField.displayName, std::string("Reflectance"));
+        QCOMPARE(result.dataset->yLabel, QStringLiteral("Reflectance"));
+        const auto& series = result.dataset->series.front();
+        QCOMPARE(series.field.id, std::string("reflectance"));
+        QCOMPARE(series.field.displayName, std::string("Reflectance"));
+        QCOMPARE(series.field.unitSymbol, std::string("%"));
+        QCOMPARE(series.field.bitsPerSample, std::uint8_t{32});
+        QCOMPARE(result.dataset->xUnit, std::optional(GraphicsLengthUnit::Millimeter));
+        QCOMPARE(series.x, QVector<double>({0, 1, 2}));
+        // The middle sample has no valid depth, but its reflectance is valid.
+        QCOMPARE(series.y, QVector<double>({20, 30, 40}));
+        const auto& row = result.dataset->statistics.front();
+        QCOMPARE(row.field.id, measuredRow.field.id);
+        QCOMPARE(row.field.displayName, measuredRow.field.displayName);
+        QCOMPARE(row.field.unitSymbol, measuredRow.field.unitSymbol);
+        QCOMPARE(row.count, std::uint64_t{3});
+        QCOMPARE(row.total, std::uint64_t{3});
+        QCOMPARE(row.minimum, 20.0);
+        QCOMPARE(row.maximum, 40.0);
+        QCOMPARE(row.mean, 30.0);
+        // The plot legend and the numeric result use the same reported field
+        // identity as the axis and the Measure result, not a generic channel.
+        QCOMPARE(series.name, QStringLiteral("Reflectance"));
+        QCOMPARE(row.name, measuredRow.name);
+    }
+
     void largeOffsetTinyRangeAnalysisKeepsPitch()
     {
         GraphicsFrameAssembler builder;
