@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
@@ -205,6 +206,56 @@ void handlesUnevenSpacingAndPhysicallyUnsupportedBins()
     assert(result->vertical.bins.front().position == 0);
 }
 
+void calibratedUniformProjectionUsesTheActualRoiAngle()
+{
+    RangeFrame frame;
+    frame.width = frame.height = 3;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.xScale = frame.yScale = 1.0;
+    frame.zValues = store<float>({1, 2, 3, 4, 5, 6, 7, 8, 9});
+
+    // At 20 degrees, a 3 x 1 rectangle has exactly the three middle-row
+    // samples, one per local X bin. Its 1 x 3 counterpart has exactly the
+    // three middle-column samples, one per local Y bin.
+    constexpr double angle = 20.0;
+    constexpr double radians = angle * 3.14159265358979323846 / 180.0;
+    const double cosine = std::cos(radians);
+    const double sine = std::sin(radians);
+    const auto check = [&](double rotation, bool horizontal, double expectedSpacing) {
+        const GraphicsCpu::RectangleRoi roi{1, 1, horizontal ? 3.0 : 1.0,
+            horizontal ? 1.0 : 3.0, rotation};
+        const auto result = projectRectangle(frame, RangeFrameChannel::Range,
+                                             GraphicsLengthUnit::Millimeter, roi);
+        assert(result && result->coordinateUnit == GraphicsLengthUnit::Millimeter
+            && result->total == 3 && result->count == 3);
+        const auto& axis = horizontal ? result->horizontal : result->vertical;
+        assert(axis.bins.size() == 3);
+        for (std::size_t i = 0; i < axis.bins.size(); ++i) {
+            const auto& bin = axis.bins[i];
+            assert(bin.count == 1 && bin.total == 1);
+            assert(bin.mean == (horizontal ? 4.0 + i : 2.0 + 3.0 * i));
+            const double expected = (static_cast<double>(i) + 0.5) * expectedSpacing;
+            if (std::abs(bin.position - expected) >= 1e-12)
+                std::fprintf(stderr, "rotated ROI bin %zu: actual %.15g mm, expected %.15g mm\n",
+                             i, bin.position, expected);
+            assert(std::abs(bin.position - expected) < 1e-12);
+        }
+    };
+    // The physical projection of a one-millimetre grid step onto the
+    // selected unit axis has length cos(20 degrees), not one millimetre.
+    for (const double rotation : {angle, -angle}) {
+        check(rotation, true, cosine);
+        check(rotation, false, cosine);
+    }
+
+    // The same ROI geometry in an anisotropic calibration: physical local
+    // directions have components (2*cos, sin) and (-2*sin, cos).
+    frame.xScale = 2.0;
+    check(angle, true, 4.0 * cosine / std::sqrt(4.0 * cosine * cosine + sine * sine));
+    check(angle, false, cosine / std::sqrt(4.0 * sine * sine + cosine * cosine));
+}
+
 void calibratedProjectionKeepsNanometrePitchAtOffset()
 {
     GraphicsFrameAssembler builder;
@@ -239,5 +290,6 @@ int main()
     calibratedAxesRetainIndependentFieldMasks();
     calibratedBoundaryPreservesPhysicalDirections();
     handlesUnevenSpacingAndPhysicallyUnsupportedBins();
+    calibratedUniformProjectionUsesTheActualRoiAngle();
     calibratedProjectionKeepsNanometrePitchAtOffset();
 }
