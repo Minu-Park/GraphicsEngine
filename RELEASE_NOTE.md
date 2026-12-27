@@ -4,6 +4,8 @@
 
 - Physical Range point-cloud and surface derivation now retains an unspecified source length unit instead of labeling bare coordinates as millimetres. PLY and VTP preserve that unitless meaning when reopened.
 
+- Range2D Height Rainbow coloring and its resolved automatic range retain double-precision calibrated Z, so ordinary small height steps at nonzero offsets remain distinguishable. Masks and native auxiliary fields keep their existing meaning.
+
 - Organized Range can retain a double-precision affine physical XY grid without allocating per-sample X/Y arrays. Ordinary in-plane oriented VTI imports preserve the world grid and original measurements; GFD and VTS retain the affine basis, as does VTI export for positively oriented orthogonal in-plane affine grids. Source-coordinate readout and analysis follow that basis.
 
 - The 2D ROI context menu opens asynchronously and cancels unselected actions when dismissed or when the view is hidden. Reopening keeps the normal region selection behavior.

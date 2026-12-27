@@ -57,7 +57,7 @@ private:
     double m_cachedMin = 0.0;
     double m_cachedMax = 1.0;
     // Per-worker partials for the automatic range scan, reused across frames.
-    std::vector<float> m_rowMin;
-    std::vector<float> m_rowMax;
+    std::vector<double> m_rowMin;
+    std::vector<double> m_rowMax;
     std::vector<std::uint8_t> m_rowFound;
 };
