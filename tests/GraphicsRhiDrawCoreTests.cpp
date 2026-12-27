@@ -31,6 +31,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -887,13 +888,15 @@ private slots:
             rgb.insert(rgb.end(), color.begin(), color.end());
         }
         range->intensity = own<float>(builder, std::move(intensity));
+        range->confidence = own<float>(builder, std::vector<float>(12, .5f));
+        range->confidenceValidMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(12, 1));
         range->rangeRaw = own<std::uint16_t>(builder, std::move(raw));
         range->rgb = own<std::uint8_t>(builder, std::move(rgb));
         QVERIFY(range->isValid());
         auto sharedRange = std::shared_ptr<const RangeFrame>(std::move(range));
         const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*sharedRange);
         QVERIFY(prepared.has_value());
-        auto payload = ge::rhi::makeDrawPayload(*prepared, std::move(sharedRange), 43);
+        auto payload = ge::rhi::makeDrawPayload(*prepared, sharedRange, 43);
         QVERIFY(payload.has_value());
         std::get<ge::rhi::OrganizedSource>(*payload->source).inspectionResource =
             QStringLiteral("range-resource");
@@ -921,6 +924,7 @@ private slots:
         QVERIFY(std::abs(sample->depthSample - 4.f) < 1e-6);
         QVERIFY(sample->rawSensorDepth.has_value() && *sample->rawSensorDepth == 102);
         QVERIFY(sample->intensity.has_value() && std::abs(*sample->intensity - 11.f) < 1e-6);
+        QVERIFY(sample->confidence && *sample->confidence == .5f);
         QVERIFY(sample->rgb.has_value()
                 && *sample->rgb == (std::array<std::uint8_t, 3>{10, 250, 10}));
         QCOMPARE(sample->anchor.resource, QStringLiteral("range-resource"));
@@ -928,6 +932,56 @@ private slots:
         QCOMPARE(sample->anchor.row, 0);
         QVERIFY(sample->lengthUnit != GraphicsLengthUnit::Unspecified && !sample->pixelGridXY);
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
+
+        const auto anchor = sample->anchor;
+        const auto checkConfidence = [&](std::uint64_t revision, std::optional<float> expected) {
+            const auto hit = core.inspect(QPointF(90, 125), logicalSize);
+            QVERIFY(hit);
+            const auto* picked = std::get_if<ge::rhi::PickedRangeSample>(&*hit);
+            QVERIFY(picked && picked->revision == revision && picked->sample == 1U);
+            QVERIFY(picked->confidence == expected);
+            const auto followed = core.followRangePick(anchor);
+            QVERIFY(followed.sameResource && followed.sample && followed.sample->revision == revision);
+            QVERIFY(followed.sample->confidence == expected);
+            QCOMPARE(followed.sample->position, sample->position);
+        };
+        const auto nextPayload = [&](std::uint64_t revision, std::optional<float> confidence, bool valid) {
+            auto next = std::make_shared<RangeFrame>(*sharedRange);
+            next->confidence = {};
+            next->confidenceValidMask = {};
+            if (confidence) {
+                next->confidence = own<float>(builder, std::vector<float>(12, *confidence));
+                auto mask = std::vector<std::uint8_t>(12, 1);
+                mask[1] = static_cast<std::uint8_t>(valid);
+                next->confidenceValidMask = own<std::uint8_t>(builder, std::move(mask));
+            }
+            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*next);
+            if (!geometry) return std::optional<ge::rhi::DrawPayload>{};
+            auto updated = ge::rhi::makeDrawPayload(*geometry, std::move(next), revision);
+            if (updated) std::get<ge::rhi::OrganizedSource>(*updated->source).inspectionResource = anchor.resource;
+            return updated;
+        };
+        const float adjacent = std::nextafter(.5f, 1.f);
+        auto second = nextPayload(44, adjacent, true);
+        QVERIFY(second);
+        core.setPayload(std::move(*second));
+        checkConfidence(43, .5f);
+        static_cast<void>(fixture.render(core, logicalSize, false, ok));
+        QVERIFY(ok);
+        checkConfidence(43, .5f);
+        core.didSubmit();
+        checkConfidence(44, adjacent);
+        for (const auto& [revision, value, valid, expected] : std::array{
+                 std::tuple{45U, std::optional<float>{.75f}, false, std::optional<float>{}},
+                 std::tuple{46U, std::optional<float>{0.f}, true, std::optional<float>{0.f}},
+                 std::tuple{47U, std::optional<float>{}, true, std::optional<float>{}}}) {
+            auto next = nextPayload(revision, value, valid);
+            QVERIFY(next);
+            core.setPayload(std::move(*next));
+            static_cast<void>(fixture.render(core, logicalSize, true, ok));
+            QVERIFY(ok);
+            checkConfidence(revision, expected);
+        }
     }
 
     void scalarImagePickReturnsOriginalPixel()
