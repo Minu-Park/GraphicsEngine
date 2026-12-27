@@ -24,6 +24,24 @@ private:
 };
 
 /**
+ * Makes the Nth (1-based) broker registration point of a fixed buffer set creation fail once with
+ * std::bad_alloc on the calling thread, then disarms, so tests can stop registration at the first,
+ * a middle or the last insertion and observe the rollback. Other registration points are unaffected.
+ */
+class GRAPHICSENGINEBACKEND_EXPORT ScopedRegistrationFailure final
+{
+public:
+    /** Injects the failure at registration point @p callNumber (1-based; 0 disables) until it fires or this guard ends. */
+    explicit ScopedRegistrationFailure(std::size_t callNumber) noexcept;
+    ~ScopedRegistrationFailure();
+    ScopedRegistrationFailure(const ScopedRegistrationFailure&) = delete;
+    ScopedRegistrationFailure& operator=(const ScopedRegistrationFailure&) = delete;
+
+private:
+    std::ptrdiff_t m_previous = -1;
+};
+
+/**
  * Makes the arena refuse a grant with Capacity after its evictions ran, on the calling thread. The arena's
  * own accounting prechecks make that state unreachable by sizing alone, so tests use it to prove that blocks
  * evicted before a refusal are still destroyed.

@@ -26,10 +26,23 @@ namespace {
 #ifdef GRAPHICSENGINE_BACKEND_ENABLE_TEST_HOOKS
 thread_local bool gForceAllocationFailure = false;
 thread_local bool gForceCapacityRefusal = false;
+thread_local std::ptrdiff_t gRegistrationFailureCountdown = -1;
 
 [[nodiscard]] bool shouldForceAllocationFailure() noexcept
 {
     return gForceAllocationFailure;
+}
+
+[[nodiscard]] bool shouldForceRegistrationFailure() noexcept
+{
+    if (gRegistrationFailureCountdown < 0) return false;
+    if (gRegistrationFailureCountdown == 0)
+    {
+        gRegistrationFailureCountdown = -1;
+        return true;
+    }
+    --gRegistrationFailureCountdown;
+    return false;
 }
 
 [[nodiscard]] bool shouldForceCapacityRefusal() noexcept
@@ -38,6 +51,11 @@ thread_local bool gForceCapacityRefusal = false;
 }
 #else
 [[nodiscard]] constexpr bool shouldForceAllocationFailure() noexcept
+{
+    return false;
+}
+
+[[nodiscard]] constexpr bool shouldForceRegistrationFailure() noexcept
 {
     return false;
 }
@@ -107,6 +125,19 @@ ScopedAllocationFailure::ScopedAllocationFailure(const bool enabled) noexcept
 ScopedAllocationFailure::~ScopedAllocationFailure()
 {
     gForceAllocationFailure = m_previous;
+}
+
+ScopedRegistrationFailure::ScopedRegistrationFailure(const std::size_t callNumber) noexcept
+    : m_previous(gRegistrationFailureCountdown)
+{
+    gRegistrationFailureCountdown = callNumber == 0U
+        ? -1
+        : static_cast<std::ptrdiff_t>(callNumber - 1U);
+}
+
+ScopedRegistrationFailure::~ScopedRegistrationFailure()
+{
+    gRegistrationFailureCountdown = m_previous;
 }
 
 ScopedCapacityRefusalAfterEviction::ScopedCapacityRefusalAfterEviction(const bool enabled) noexcept
@@ -3670,6 +3701,11 @@ GraphicsClassFeasibility SharedArenaAccess::producerClassFeasibility(
 bool shouldForceAllocationFailure() noexcept
 {
     return ::shouldForceAllocationFailure();
+}
+
+bool shouldForceRegistrationFailure() noexcept
+{
+    return ::shouldForceRegistrationFailure();
 }
 
 } // namespace graphics_backend_detail

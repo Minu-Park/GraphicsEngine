@@ -157,6 +157,7 @@ private slots:
     void endedEpochGivesBackItsOpenBufferSet_data();
     void endedEpochGivesBackItsOpenBufferSet();
     void fixedBufferSetHugeCountPreflight();
+    void fixedBufferSetRegistrationFailureRollsBack();
 };
 
 void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyPath()
@@ -3409,6 +3410,68 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetHugeCountPreflight()
         const auto legal = broker.createBufferSet(kWriterPeer, epoch, {64U, 64U, 2U});
         QVERIFY(legal.hasValue());
         releaseSet(broker, epoch, legal.value());
+    }
+}
+
+void GraphicsEngineSharedBrokerTests::fixedBufferSetRegistrationFailureRollsBack()
+{
+    // Registration points per slot are the backing insert, then the lease insert,
+    // with the set insert last: calls 1/2 are the first slot, 4 the middle lease,
+    // 6 the last lease and 7 the set record of a 3-slot set. 20 slots puts the
+    // last lease (call 40) beyond the inline pin-cleanup batch capacity.
+    const auto releaseSet = [](GraphicsSharedBroker& broker, const GraphicsConnectionEpoch epoch,
+                               const GraphicsCreatedBufferSet& created) {
+        for (const GraphicsBufferSetSlotGrant& slot : created.grants)
+        {
+            QVERIFY2(broker.releaseLease(slot.grant.leaseId, slot.grant.generation, kWriterPeer, epoch).hasValue(),
+                "writer lease release failed");
+        }
+        QVERIFY2(broker.releaseBufferSet(created.setId, kWriterPeer, epoch).hasValue(), "buffer set release failed");
+    };
+
+    struct Case
+    {
+        std::size_t failCall;
+        std::size_t count;
+    };
+    const Case cases[] = {{1U, 3U}, {2U, 3U}, {4U, 3U}, {6U, 3U}, {7U, 3U}, {40U, 20U}};
+    for (const Case& c : cases)
+    {
+        GraphicsEngine engine({1U << 20});
+        auto producer = engine.registerProducer({"broker-register-oom", 0U, 1U << 20}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9921U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+        const std::size_t managedBefore = broker.globalArenaStats()->managedBytes;
+        const std::size_t leasesBefore = broker.leaseRecordCount();
+
+        const auto refused = [&] {
+            graphics_backend_testing::ScopedRegistrationFailure fail(c.failCall);
+            return broker.createBufferSet(kWriterPeer, epoch, {4096U, 4096U, c.count});
+        }();
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsLeaseError::Allocation);
+
+        // Nothing of the failed batch stays registered: no set, backing, lease,
+        // pin or charge survives, and a legal batch still succeeds afterwards.
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QVERIFY(broker.bufferSetStats(kWriterPeer, epoch).empty());
+        QCOMPARE(broker.leaseRecordCount(), leasesBefore);
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
+        for (std::size_t i = 0; i < c.count; ++i)
+        {
+            const GraphicsAllocationId allocId = static_cast<GraphicsAllocationId>(i + 1U);
+            QCOMPARE(broker.backingState(allocId).error(), GraphicsLeaseError::UnknownBacking);
+            QCOMPARE(broker.activeLeaseCount(allocId), std::size_t{0U});
+        }
+
+        const auto legal = broker.createBufferSet(kWriterPeer, epoch, {4096U, 4096U, 2U});
+        QVERIFY(legal.hasValue());
+        QVERIFY(legal.value().grants[0].grant.allocationId > c.count);
+        releaseSet(broker, epoch, legal.value());
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(broker.leaseRecordCount(), leasesBefore);
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
     }
 }
 
