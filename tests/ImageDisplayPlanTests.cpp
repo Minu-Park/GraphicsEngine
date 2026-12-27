@@ -141,11 +141,11 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // BGRA 12
     {D::PackedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // BGRA 14
     {D::InterleavedRgb, QImage::Format_RGBA8888, H::RgbFullDepth, 1}, // BGRA 64
-    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 32
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 10
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 12
-    {D::PackedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 14
-    {D::InterleavedRgb, QImage::Format_RGB888, H::ConvertedSample, 1}, // RGBX 64
+    {D::InterleavedRgb, QImage::Format_RGB888, H::PackedRgb8, 1}, // RGBX 32
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 1}, // RGBX 10
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 1}, // RGBX 12
+    {D::PackedRgb, QImage::Format_RGB888, H::RgbFullDepth, 1}, // RGBX 14
+    {D::InterleavedRgb, QImage::Format_RGB888, H::RgbFullDepth, 1}, // RGBX 64
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2, 0, &ImageRenderingPolicy::kBayer8}, // Bayer GR 8
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 4}, // Bayer GR 10
     {D::Bayer, QImage::Format_RGB888, H::BayerRaw, 2}, // Bayer GR 12
@@ -545,8 +545,9 @@ private slots:
         QTest::addColumn<int>("bits");
         QTest::addColumn<bool>("bgr");
         QTest::addColumn<bool>("alpha");
+        QTest::addColumn<bool>("padding");
         using A = GraphicsImagePacking;
-        struct Case { const char* name; Format format; int bits; bool bgr; bool alpha; };
+        struct Case { const char* name; Format format; int bits; bool bgr; bool alpha; bool padding = false; };
         for (const auto& fixture : {
                  Case{"rgb10", Format::RGB10, 10, false, false},
                  Case{"bgr10", Format::BGR10, 10, true, false},
@@ -563,14 +564,18 @@ private slots:
                  Case{"rgb16", Format::RGB48, 16, false, false},
                  Case{"bgr16", Format::BGR48, 16, true, false},
                  Case{"rgba16", Format::RGBA64, 16, false, true},
-                 Case{"bgra16", Format::BGRA64, 16, true, true}})
+                 Case{"bgra16", Format::BGRA64, 16, true, true},
+                 Case{"rgbx10", Format::RGBX10, 10, false, false, true},
+                 Case{"rgbx12", Format::RGBX12, 12, false, false, true},
+                 Case{"rgbx14", Format::RGBX14, 14, false, false, true},
+                 Case{"rgbx16", Format::RGBX64, 16, false, false, true}})
         {
             for (const A alignment : {A::Packed, A::LowBits, A::HighBits})
             {
                 if (fixture.bits == 16 && alignment != A::Packed) continue;
                 const auto name = alignment == A::Packed ? "packed" : alignment == A::LowBits ? "lsb" : "msb";
                 QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(QString::fromLatin1(fixture.name), QString::fromLatin1(name))))
-                    << fixture.format << alignment << fixture.bits << fixture.bgr << fixture.alpha;
+                    << fixture.format << alignment << fixture.bits << fixture.bgr << fixture.alpha << fixture.padding;
             }
         }
     }
@@ -582,8 +587,9 @@ private slots:
         QFETCH(int, bits);
         QFETCH(bool, bgr);
         QFETCH(bool, alpha);
+        QFETCH(bool, padding);
         constexpr int width = 3, height = 2;
-        const int components = alpha ? 4 : 3;
+        const int components = alpha || padding ? 4 : 3;
         const int storedBits = alignment == GraphicsImagePacking::Packed ? bits : 16;
         const int active = (width * components * storedBits + 7) / 8;
         GraphicsImage source;
@@ -608,7 +614,7 @@ private slots:
                 for (int component = 0; component < components; ++component)
                 {
                     const int logical = bgr && (component == 0 || component == 2) ? 2 - component : component;
-                    unsigned code = original(y, x, logical);
+                    unsigned code = padding && component == 3 ? 0U : original(y, x, logical);
                     if (alignment == GraphicsImagePacking::HighBits) code <<= 16 - bits;
                     const int firstBit = (x * components + component) * storedBits;
                     for (int b = 0; b < storedBits; ++b)
@@ -631,6 +637,11 @@ private slots:
                 const auto r = original(y, x, 0), g = original(y, x, 1), b = original(y, x, 2);
                 QString hover = QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b);
                 QString label = QStringLiteral("R %1\nG %2\nB %3").arg(r).arg(g).arg(b);
+                if (padding)
+                {
+                    QCOMPARE(display.pixelColor(x, y).alpha(), 255);
+                    QVERIFY(!GraphicsCpu::sampleAnalysisPixel(source, x, y, GraphicsCpu::AnalysisPixelChannel::Alpha));
+                }
                 if (alpha)
                 {
                     const auto a = original(y, x, 3);
