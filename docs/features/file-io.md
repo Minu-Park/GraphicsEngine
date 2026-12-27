@@ -54,9 +54,9 @@ tokens and must not collide with the reader's built-in vertex attributes
 (or the primary surface `Height` property); a field that cannot be represented
 by its name causes the save to fail with a GFD recommendation rather than
 silently omitting the field. PLY does not retain the full GE measurement
-descriptors. Saving a supplied surface as VTP points also retains its primary
-Height and named measurements. If a separate named point array already uses
-Height, that export recommends GFD rather than replacing either measurement.
+descriptors. VTP surface and mesh-as-points exports retain the primary Height
+and named measurements. If a separate named point array already uses Height,
+either export recommends GFD rather than replacing either measurement.
 GFD remains the native format for complete resource metadata.
 
 Geometry exported from a Range writes the calibrated Float64 coordinates of the
