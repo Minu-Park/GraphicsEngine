@@ -197,6 +197,8 @@ private:
     class PresentationMutation;
     [[nodiscard]] QString imageFormatSummary(const QImage& image) const;
     [[nodiscard]] QString nativeImageFormatText() const;
+    /** Whether the retained original can describe the installed raster at this pixel. */
+    [[nodiscard]] bool canReadDisplayedSourceAt(const QPoint& pixel) const;
     [[nodiscard]] QString rangeHoverText(const QPoint& pixel) const;
     [[nodiscard]] QString nativeHoverText(const QPoint& pixel) const;
     [[nodiscard]] QString rangeChannelName() const;
