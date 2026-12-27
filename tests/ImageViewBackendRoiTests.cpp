@@ -4,6 +4,7 @@
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "data/GraphicsCpuColorDecode.h"
+#include "data/GraphicsCpuProcessing.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -1931,6 +1932,138 @@ private slots:
         QVERIFY2(hover.contains(QStringLiteral("X1000.000001 mm")), qPrintable(hover));
         QVERIFY2(hover.contains(QStringLiteral("Y2000 mm")), qPrintable(hover));
         QVERIFY2(hover.contains(QStringLiteral("Range 1000.000001 mm")), qPrintable(hover));
+    }
+
+    void rangeReadoutAndMeasurementShareNativeValues_data()
+    {
+        QTest::addColumn<int>("coordinates");
+        QTest::addColumn<bool>("unitless");
+        const std::array<std::pair<RangeFrameXYCoordinateMode, const char*>, 4> modes{{
+            {RangeFrameXYCoordinateMode::PixelGrid, "pixel"},
+            {RangeFrameXYCoordinateMode::UniformPhysical, "uniform"},
+            {RangeFrameXYCoordinateMode::ExplicitXY, "explicit"},
+            {RangeFrameXYCoordinateMode::AffinePhysical, "affine"}}};
+        for (const auto& [mode, name] : modes)
+            for (bool unitless : {false, true}) {
+                const QByteArray label = QByteArray(name) + (unitless ? "-unitless" : "-micrometres");
+                QTest::newRow(label.constData()) << int(mode) << unitless;
+            }
+    }
+
+    void rangeReadoutAndMeasurementShareNativeValues()
+    {
+        QFETCH(int, coordinates);
+        QFETCH(bool, unitless);
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinates);
+        range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
+        std::array<double, 4> worldX{0, 1, 0, 1}, worldY{0, 0, 1, 1};
+        switch (range.xyCoordinateMode) {
+        case RangeFrameXYCoordinateMode::PixelGrid:
+            break;
+        case RangeFrameXYCoordinateMode::UniformPhysical:
+            range.xOffset = 100; range.yOffset = -20;
+            range.xScale = 3; range.yScale = 5;
+            worldX = {100, 103, 100, 103}; worldY = {-20, -20, -15, -15};
+            break;
+        case RangeFrameXYCoordinateMode::ExplicitXY:
+            worldX = {100, 103, 99, 102}; worldY = {-20, -19, -15, -14};
+            range.xValues = makeSpan<float>({100, 103, 99, 102});
+            range.yValues = makeSpan<float>({-20, -19, -15, -14});
+            break;
+        case RangeFrameXYCoordinateMode::AffinePhysical:
+            range.xOffset = 100; range.yOffset = -20;
+            range.xScale = range.yScale = 0;
+            range.xRowStep = -5; range.yColumnStep = 3;
+            worldX = {100, 100, 95, 95}; worldY = {-20, -17, -20, -17};
+            break;
+        }
+        range.zScale = 2.5;
+        range.zOffset = -5.0;
+        range.zValues = makeSpan<float>({10, 20, 30, 40});
+        range.rangeRaw = makeSpan<std::uint16_t>({100, 200, 300, 400});
+        range.validMask = makeSpan<std::uint8_t>({1, 0, 1, 1});
+        range.intensity = makeSpan<float>({12.5F, 0.F, 20.25F, 33.F});
+        range.intensityValidMask = makeSpan<std::uint8_t>({1, 1, 0, 1});
+        range.confidence = makeSpan<float>({0.25F, 0.5F, 0.75F, 1.F});
+        range.confidenceValidMask = makeSpan<std::uint8_t>({0, 1, 1, 1});
+        range.rangeField.displayName = "Height";
+        range.intensityField.displayName = "Reflectance";
+        range.confidenceField.displayName = "Quality";
+        QVERIFY(range.isValid());
+
+        // Independently known calibrated and native measurements, distinct
+        // masks and raw sensor codes from the same ordinary GF source.
+        struct Field {
+            RangeFrameChannel channel;
+            const char* name;
+            std::array<double, 4> values;
+            std::array<bool, 4> valid;
+        };
+        const std::array<Field, 3> fields{{
+            {RangeFrameChannel::Range, "Height", {20, 45, 70, 95}, {true, false, true, true}},
+            {RangeFrameChannel::Intensity, "Reflectance", {12.5, 0, 20.25, 33}, {true, true, false, true}},
+            {RangeFrameChannel::Confidence, "Quality", {0.25, 0.5, 0.75, 1}, {false, true, true, true}}}};
+        struct Display {
+            GraphicsLengthDisplayUnit preference;
+            GraphicsLengthUnit knownUnit;
+            double knownFactor;
+            const char* suffix;
+        };
+        const std::array<Display, 4> displays{{
+            {GraphicsLengthDisplayUnit::Automatic, GraphicsLengthUnit::Micrometer, 1., "µm"},
+            {GraphicsLengthDisplayUnit::Millimeter, GraphicsLengthUnit::Millimeter, .001, "mm"},
+            {GraphicsLengthDisplayUnit::Micrometer, GraphicsLengthUnit::Micrometer, 1., "µm"},
+            {GraphicsLengthDisplayUnit::Nanometer, GraphicsLengthUnit::Nanometer, 1000., "nm"}}};
+
+        for (const auto& display : displays) {
+            const double factor = unitless ? 1.0 : display.knownFactor;
+            const auto outputUnit = unitless ? GraphicsLengthUnit::Unspecified : display.knownUnit;
+            const QString symbol = unitless ? QString() : QString::fromUtf8(display.suffix);
+            for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+                const auto index = static_cast<std::size_t>(2 * y + x);
+                const auto number = [](double value) { return QString::number(value, 'g', 15); };
+                const QString spaceUnit = symbol.isEmpty() ? QString() : QStringLiteral(" ") + symbol;
+                const bool physical = range.xyCoordinateMode != RangeFrameXYCoordinateMode::PixelGrid;
+                const QString coordinatesText = physical
+                    ? QStringLiteral("X%1%2 Y%3%2").arg(number(worldX[index] * factor),
+                        spaceUnit, number(worldY[index] * factor))
+                    : QStringLiteral("X%1 Y%2").arg(x).arg(y);
+                for (const auto& field : fields) {
+                    const bool depth = field.channel == RangeFrameChannel::Range;
+                    const double expected = field.values[index] * (depth ? factor : 1.0);
+                    const double canonical = field.values[index] * (depth && !unitless ? .001 : 1.0);
+                    const QPoint pixel(x, y);
+                    const auto measured = GraphicsCpu::measureRectangle(range, field.channel, outputUnit,
+                        {double(x), double(y), 1., 1., 0.});
+                    QVERIFY(measured);
+                    QCOMPARE(measured.value().total, std::uint64_t(1));
+                    const auto numeric = ImageHoverSampler::rangeChannelValueAt(&range, field.channel, pixel);
+                    const auto hover = ImageHoverSampler::rangeHoverText(&range, field.channel, display.preference, pixel);
+                    const auto label = ImageHoverSampler::rangePixelValueText(&range, field.channel, display.preference, pixel);
+                    const QString prefix = coordinatesText + QStringLiteral(" | ") + QString::fromLatin1(field.name) + QLatin1Char(' ');
+                    if (!field.valid[index]) {
+                        QCOMPARE(measured.value().count, std::uint64_t(0));
+                        QVERIFY(!numeric);
+                        QCOMPARE(hover, prefix + QStringLiteral("--"));
+                        QCOMPARE(label, QString::fromUtf8("—"));
+                        continue;
+                    }
+                    QCOMPARE(measured.value().count, std::uint64_t(1));
+                    QVERIFY(numeric);
+                    QVERIFY(std::abs(*numeric - canonical) < 1.e-10);
+                    QVERIFY(std::abs(measured.value().mean - expected) < 1.e-10);
+                    if (depth) {
+                        QCOMPARE(hover, prefix + number(expected) + spaceUnit);
+                        QCOMPARE(label, number(expected) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol));
+                    } else {
+                        QCOMPARE(hover, prefix + QString::number(expected, 'g', std::numeric_limits<float>::max_digits10));
+                        QCOMPARE(label, QString::number(expected, 'g', 4));
+                    }
+                }
+            }
+        }
     }
 
     void viewerReadoutKeepsFullValuesWhenNarrow()
