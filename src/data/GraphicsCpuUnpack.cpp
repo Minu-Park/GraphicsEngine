@@ -2,7 +2,9 @@
 
 #include "data/detail/GraphicsImageCodeReaders.h"
 #include "engine/GraphicsFrameInternals.h"
+#include <GraphicsEngine/frame/GraphicsSourceView.h>
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <utility>
@@ -110,10 +112,96 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
     }
 }
 
-GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext&,
-    const GraphicsFrame&, std::string_view, std::string_view)
+GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
-    return GraphicsFrameError::InvalidInput;
+    const auto sources = frame.sourceComponents();
+    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& resource) {
+        return resource.descriptor.id == sourceId;
+    });
+    if (source == sources.end() || imageId.empty()) return GraphicsFrameError::InvalidInput;
+    const auto alreadyNamed = [&](const auto& resources) {
+        return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
+            return resource.descriptor.id == imageId;
+        });
+    };
+    if (alreadyNamed(frame.images()) || alreadyNamed(frame.ranges())
+        || alreadyNamed(frame.pointClouds()) || alreadyNamed(frame.surfaces()) || alreadyNamed(sources))
+        return GraphicsFrameError::InvalidInput;
+
+    const auto& original = source->payload;
+    if (!original.isValid() || original.layout.parts.size() != 1U)
+        return GraphicsFrameError::InvalidInput;
+    const auto& part = original.layout.parts.front();
+    const auto* format = graphics_frame_detail::sourceRasterFormat(original.layout, part);
+    if (!format || format->authority != GraphicsFormatAuthority::Pfnc)
+        return GraphicsFrameError::InvalidInput;
+    // PFNC 2.5 §§6.3.1, 6.7: a p format is an LSB-first code sequence.
+    // This projection accepts the explicitly line-padded, byte-strided case.
+    const int bits = format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
+    if (bits == 0 || part.kind != GraphicsSampleStorageKind::Raster || part.encoding
+        || part.firstBitOffset != 0U || !part.extent || !part.extent->height
+        || !part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
+        || !part.raster->rowStrideBits || *part.raster->rowStrideBits % 8U != 0U
+        || (part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
+            && part.bitOrder != GraphicsSampleBitOrder::Unspecified)
+        || (part.byteOrder != GraphicsSampleByteOrder::NotApplicable
+            && part.byteOrder != GraphicsSampleByteOrder::Unspecified
+            && part.byteOrder != GraphicsSampleByteOrder::LittleEndian))
+        return GraphicsFrameError::InvalidInput;
+    const auto width = part.extent->width, height = *part.extent->height;
+    if (original.layout.extent && (original.layout.extent->width != width || original.layout.extent->height != height))
+        return GraphicsFrameError::InvalidInput;
+    constexpr auto maxInt = std::uint64_t((std::numeric_limits<int>::max)());
+    if (!width || !height) return GraphicsFrameError::InvalidInput;
+    if (width > maxInt / 2U || height > maxInt) return GraphicsFrameError::Capacity;
+    const auto stride = *part.raster->rowStrideBits / 8U;
+    const auto rowBytes = (width * bits + 7U) / 8U;
+    const auto lastRow = part.rowStartBit(height - 1U);
+    const auto& bytes = original.partBytes.front();
+    if (!lastRow || stride < rowBytes || stride > (std::numeric_limits<std::size_t>::max)()
+        || *lastRow / 8U > bytes.size() || rowBytes > bytes.size() - *lastRow / 8U)
+        return GraphicsFrameError::InvalidInput;
+    const auto outputStride = static_cast<std::size_t>(width) * 2U;
+    if (height > (std::numeric_limits<std::size_t>::max)() / outputStride)
+        return GraphicsFrameError::Capacity;
+
+    try
+    {
+        // Use the existing lossless unpacked Mono16 code representation.
+        // The input is retained unchanged; one destination holds the complete
+        // measured code of each sample, not its 8-bit display shade.
+        GraphicsFrameAssembler builder(context);
+        builder.revise(frame);
+        auto reservation = builder.reserve<std::uint8_t>(outputStride * static_cast<std::size_t>(height));
+        if (!reservation) return reservation.error();
+        auto output = std::move(reservation).value();
+        for (int y = 0; y < static_cast<int>(height); ++y)
+        {
+            const auto* input = bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+            auto* row = output.data() + static_cast<std::size_t>(y) * outputStride;
+            for (int x = 0; x < static_cast<int>(width); ++x)
+                writeCode(row + static_cast<std::size_t>(x) * 2U,
+                    detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
+        }
+        GraphicsImage image;
+        image.pixels = builder.seal(std::move(output));
+        image.width = static_cast<int>(width);
+        image.height = static_cast<int>(height);
+        image.stride = static_cast<int>(outputStride);
+        image.pixelFormat = GraphicsImagePixelFormat::Mono16;
+        image.bitsPerPixel = 16;
+        image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
+        builder.addImage(imageId, std::move(image), source->descriptor.displayName, source->descriptor.groupId);
+        auto& descriptor = builder.content().images.back().descriptor;
+        descriptor.capture = source->descriptor.capture;
+        descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
+        return builder.publish();
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsFrameError::Allocation;
+    }
 }
 
 } // namespace GraphicsCpu

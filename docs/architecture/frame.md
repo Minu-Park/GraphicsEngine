@@ -198,6 +198,15 @@ identities.
   Such a relationship is provenance, not a sample alias: converted samples
   retain their own actual layout. A byte-compatible alias already identifies
   its source and need not repeat that reference.
+- Explicit internal CPU projection of standard PFNC Mono2p and Mono4p
+  uses the existing little-endian Mono16 code container with the original
+  `declaredMonoSourceBits` of 2 or 4. It requires one described raster part,
+  a line-padded byte stride and the standard LSB-first packing order. The
+  packed bytes and declared row padding stay immutable in the original source
+  component; a single separately allocated derived image retains the exact
+  measured codes and capture facts, with whole-component provenance. No new
+  direct alias, SDK format, automatic Viewer Open or live conversion is implied.
+  Image-continuous packing remains original-source-only in this operation.
 - An explicitly requested, internal CPU projection of standard PFNC
   RGB8/10/12/16_Planar can add one derived RGB24, RGB10/12 low-bit or RGB48 image
   to a revised frame. It requires three separately described R, G, and B

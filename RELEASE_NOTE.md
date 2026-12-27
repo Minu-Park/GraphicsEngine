@@ -12,6 +12,8 @@
 
 - PFNC Mono1p source components can share the existing Binary view in declared LSB-first byte-strided rows, including widths not divisible by eight. Hover and zoom labels report the original bit code (0 or 1); display pixels remain black or white.
 
+- The native CPU layer can explicitly project standard PFNC Mono2p and Mono4p from a declared LSB-first byte-strided, line-padded source into the existing Mono16 code container. The original packed bytes, capture metadata, and source relationship remain in the frame; source depth, numeric analysis, hover, and zoom labels preserve the measured 2- or 4-bit codes. This is not an automatic raw-only Viewer import or live conversion.
+
 - Generic full-scale PFNC YCbCr422_8 and YCbCr422_8_CbYCrY source components can share their exact original bytes with the existing image view. Hover and zoomed labels now report original Y, Cb and Cr codes, while full hover also includes the existing converted RGB. Limited-range YCbCr601/709 are not reinterpreted as generic full-scale color.
 
 - Organized Range picks in Surface3D and PointCloud3D now include the selected original Confidence sample when valid. Full Range2D Confidence hover preserves Float32 values; compact zoom labels remain unchanged.

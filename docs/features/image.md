@@ -94,7 +94,14 @@ the route on zoom, settled viewport resize, and color changes. A full-frame
 view pans using its installed raster. Native hover reads the logical pixel
 from the source in every presentation, including downsampled Fit. Native Binary
 (standard line-padded Mono1p) reports the original bit code 0 or 1 in hover
-and zoom labels while display pixels remain black or white (0 or 255). For native
+and zoom labels while display pixels remain black or white (0 or 255).
+An explicitly CPU-projected PFNC Mono2p or Mono4p uses the existing Mono16
+low-bit window with declared 2- or 4-bit source depth. Hover, zoom labels and
+analysis retain original codes 0–3 or 0–15, respectively. The display follows
+the existing left-shift window (maximum shade 192 or 240), not a change to
+the measured code. Its packed source bytes remain separate, and raw-only
+Open and live input do not automatically request this projection.
+For native
 10-, 12-, 14- and 16-bit RGB/BGR, RGBA/BGRA and RGBX channels, hover and
 zoomed pixel labels report the original codes (including alpha when present),
 even though the displayed colors use an 8-bit raster. RGBX (including the
