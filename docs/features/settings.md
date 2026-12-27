@@ -37,7 +37,11 @@ when valid; unrelated controls immediately emit a valid snapshot using the last
 accepted scalar window. Both scalar editors expose an `invalid` property and a
 local tooltip. Synchronous accepted-settings echoes preserve an invalid draft
 when the accepted scalar window is unchanged; an external scalar-window change
-replaces it. Corrected bounds apply once. Reversed Rainbow ranges remain valid.
+replaces it. Corrected bounds apply once. Reversed Rainbow ranges remain valid. The range editors show
+compact round-trippable numeric values, accepting decimal and scientific notation
+on commit within their existing editor envelopes. Unedited image-scalar and per-field Rainbow
+endpoints retain their exact accepted values, even when other settings change or an
+image-scalar endpoint exceeds the editor envelope.
 
 Every settings dialog opening starts on the General tab. Its Display frame queue section edits policy, pending frame count (1–10, enabled for Ordered) and pending bytes (64 MiB–16 GiB). Spin boxes apply on commit; unedited values are preserved exactly. These limits govern waiting frames. The effective line previews the last frame's admission band:
 

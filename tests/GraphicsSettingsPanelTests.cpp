@@ -24,6 +24,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMainWindow>
 #include <QSpinBox>
 #include <QPushButton>
@@ -1114,14 +1115,14 @@ private slots:
         QSignalSpy spy(&panel, &GraphicsSettingsPanel::settingsApplied);
         edges->toggle();
         QCOMPARE(spy.size(), 1);
-        QCOMPARE(applied.imageScalarMinimum, original.imageScalarMinimum);
-        QCOMPARE(applied.imageScalarMaximum, original.imageScalarMaximum);
+        QVERIFY(applied.imageScalarMinimum == original.imageScalarMinimum);
+        QVERIFY(applied.imageScalarMaximum == original.imageScalarMaximum);
         QCOMPARE(applied.rainbowManualRanges, original.rainbowManualRanges);
         const auto select = [&](const RainbowRangeKey key) {
             field->setCurrentIndex(field->findData(static_cast<int>(key)));
             const auto& expected = original.rainbowManualRanges.at(key);
-            QCOMPARE(low->value(), expected.minimum);
-            QCOMPARE(high->value(), expected.maximum);
+            QVERIFY(low->value() == expected.minimum);
+            QVERIFY(high->value() == expected.maximum);
             QCOMPARE(applied.rainbowManualRanges, original.rainbowManualRanges);
         };
         select(RainbowRangeKey::Intensity);
@@ -1135,9 +1136,10 @@ private slots:
         QTest::keyClick(rainbowEdit, Qt::Key_Return);
         auto expected = original.rainbowManualRanges;
         expected.at(RainbowRangeKey::Height).minimum = 0.00035;
+        QCOMPARE(applied.rainbowManualRanges.at(RainbowRangeKey::Height).minimum, 0.00035);
         QCOMPARE(applied.rainbowManualRanges, expected);
-        QCOMPARE(applied.imageScalarMinimum, original.imageScalarMinimum);
-        QCOMPARE(applied.imageScalarMaximum, original.imageScalarMaximum);
+        QVERIFY(applied.imageScalarMinimum == original.imageScalarMinimum);
+        QVERIFY(applied.imageScalarMaximum == original.imageScalarMaximum);
 
         // Float32 values may require scientific notation; host values beyond the
         // existing editor envelope must not be silently clamped on other edits.
@@ -1146,20 +1148,20 @@ private slots:
         options.imageScalarMaximum = static_cast<double>(2.0e38F);
         panel.setOptions(options, {}, {}, {});
         scalarLow->setLocale(QLocale::c());
-        QCOMPARE(scalarLow->value(), options.imageScalarMinimum);
+        QVERIFY(scalarLow->value() == options.imageScalarMinimum);
         bool parsed = false;
-        QCOMPARE(scalarLow->locale().toDouble(scalarLow->cleanText(), &parsed), options.imageScalarMinimum);
+        QVERIFY(scalarLow->locale().toDouble(scalarLow->cleanText(), &parsed) == options.imageScalarMinimum);
         QVERIFY(parsed);
         edges->toggle();
-        QCOMPARE(applied.imageScalarMinimum, options.imageScalarMinimum);
-        QCOMPARE(applied.imageScalarMaximum, options.imageScalarMaximum);
+        QVERIFY(applied.imageScalarMinimum == options.imageScalarMinimum);
+        QVERIFY(applied.imageScalarMaximum == options.imageScalarMaximum);
         auto* scalarEdit = scalarLow->findChild<QLineEdit*>();
         QVERIFY(scalarEdit);
         scalarEdit->selectAll();
         QTest::keyClicks(scalarEdit, QStringLiteral("2.3456e-21"));
         QTest::keyClick(scalarEdit, Qt::Key_Return);
-        QCOMPARE(applied.imageScalarMinimum, 2.3456e-21);
-        QCOMPARE(applied.imageScalarMaximum, options.imageScalarMaximum);
+        QVERIFY(applied.imageScalarMinimum == 2.3456e-21);
+        QVERIFY(applied.imageScalarMaximum == options.imageScalarMaximum);
         QCOMPARE(applied.rainbowManualRanges, expected);
     }
 
@@ -1282,12 +1284,25 @@ private slots:
             QCOMPARE(combo->sizePolicy().horizontalPolicy(), QSizePolicy::Expanding);
         }
 
+        const QStringList preciseRangeEditors{"GraphicsSettingsImageScalarMinimum", "GraphicsSettingsImageScalarMaximum",
+                                               "GraphicsSettingsRainbowRangeMinimum", "GraphicsSettingsRainbowRangeMaximum"};
         const auto scalarSpinBoxes = panel.findChildren<QDoubleSpinBox*>();
         QVERIFY(!scalarSpinBoxes.isEmpty());
+        int preciseRanges = 0;
         for (const auto* spinBox : scalarSpinBoxes)
         {
-            QCOMPARE(spinBox->decimals(), 3);
+            if (preciseRangeEditors.contains(spinBox->objectName()))
+            {
+                ++preciseRanges;
+                QVERIFY(spinBox->decimals() >= std::numeric_limits<float>::max_digits10);
+                QVERIFY(!spinBox->keyboardTracking());
+            }
+            else
+            {
+                QCOMPARE(spinBox->decimals(), 3);
+            }
         }
+        QCOMPARE(preciseRanges, preciseRangeEditors.size());
 
     }
 
