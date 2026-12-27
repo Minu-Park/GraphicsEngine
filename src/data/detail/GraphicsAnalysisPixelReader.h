@@ -7,7 +7,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 
 namespace GraphicsCpu::detail {
@@ -99,9 +98,7 @@ private:
     template<typename T>
     [[nodiscard]] static double nativeWord(const AnalysisPixelReader&, const std::uint8_t* row, std::size_t x) noexcept
     {
-        T value;
-        std::memcpy(&value, row + x * sizeof(T), sizeof(T));
-        return static_cast<double>(value);
+        return GraphicsImageScalarDetail::readWideWord<T>(row + x * sizeof(T));
     }
 
     template<int Ycbcr422Codes::*Component>
