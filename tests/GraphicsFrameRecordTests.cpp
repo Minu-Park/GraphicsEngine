@@ -7,6 +7,7 @@
 #include "GraphicsJpegSourceFixture.h"
 #include "GraphicsStandardHighDepthColorFixture.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
+#include "GraphicsStandardYcbcr422SourceFixture.h"
 #include "TaggedRecordFixture.h"
 #include "framerecord/GraphicsFrameRecord.h"
 
@@ -897,6 +898,50 @@ void wideMonoAliasesRoundTrip()
     }
 }
 
+void ycbcr422AliasesRoundTrip()
+{
+    using namespace GraphicsStandardYcbcr422SourceFixture;
+    for (const auto& fixture : cases)
+    {
+        const auto raw = bytes(fixture);
+        const Storage original, relocated;
+        const auto samples = original.put<std::uint8_t>(0U, 16U, raw);
+        const auto moved = relocated.put<std::uint8_t>(0U, 16U, raw);
+        auto descriptor = layout(fixture.code);
+        descriptor.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, fixture.code, 4U, {}};
+        assert(graphicsSourceCanAliasImage(descriptor, 0U, raw.size()));
+        GraphicsFrameAssembler assembler;
+        assembler.content().sourceComponents.push_back({
+            named("original"), GraphicsSampleComponent{descriptor, {samples}}, std::nullopt});
+        GraphicsImage image;
+        image.width = width; image.height = height; image.stride = stride;
+        image.pixelFormat = fixture.format;
+        image.packing = GraphicsImagePacking::Packed;
+        auto viewId = named("view");
+        viewId.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "original", 0U});
+        assembler.content().images.push_back({viewId, image, std::nullopt});
+        const auto frame = assembler.publish();
+        assert(frame && frame.value().firstImage()->payload.data() == samples.data());
+        const auto record = write(frame.value(), original);
+        const auto restored = read(record, relocated);
+        assert(restored);
+        const auto& source = restored.value().firstSourceComponent()->payload;
+        const auto& view = restored.value().firstImage()->payload;
+        assert(source.layout.format == descriptor.format && source.layout.parts[0].raster->rowStrideBits == stride * 8U);
+        assert(view.pixelFormat == fixture.format && view.packing == GraphicsImagePacking::Packed && view.stride == stride);
+        assert(view.data() == source.partBytes[0].data() && view.data() == moved.data());
+        assert(view.data() != samples.data() && view.pixels.allocation() == source.partBytes[0].allocation());
+        assert(std::memcmp(view.data(), raw.data(), raw.size()) == 0);
+        std::size_t spans = 0U, readable = 0U;
+        auto count = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
+        };
+        graphics_frame_detail::forEachSpan(restored.value(), count);
+        assert(spans == 1U && readable == raw.size());
+        assert(write(restored.value(), relocated) == record);
+    }
+}
+
 /** Converted presentation bytes are separate from original packed samples and retain explicit provenance. */
 void derivedSourcesRemainDistinctThroughFrameRecords()
 {
@@ -1261,6 +1306,11 @@ static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--standard-ycbcr422")
+    {
+        ycbcr422AliasesRoundTrip();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--source-layout")
     {
         sourceLayoutsAndPhysicalPartsRoundTrip();
@@ -1269,6 +1319,7 @@ int main(int argc, char** argv)
         aliasRecordsRequestOnlyPhysicalParts();
         highDepthColorAliasesRoundTrip();
         wideMonoAliasesRoundTrip();
+        ycbcr422AliasesRoundTrip();
         derivedSourcesRemainDistinctThroughFrameRecords();
         rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
         storedBytesAreTheFormat();
@@ -1283,6 +1334,7 @@ int main(int argc, char** argv)
     aliasRecordsRequestOnlyPhysicalParts();
     highDepthColorAliasesRoundTrip();
     wideMonoAliasesRoundTrip();
+    ycbcr422AliasesRoundTrip();
     derivedSourcesRemainDistinctThroughFrameRecords();
     rawOnlySourceRecordDoesNotRequirePotentialTypeAlignment();
     storedBytesAreTheFormat();

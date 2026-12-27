@@ -57,6 +57,14 @@ GraphicsLengthUnit rangeReadoutValueUnit(const RangeFrame& frame, const Graphics
         plan.componentBits, image.packing, graphicsImagePixelFormatInfo(image.pixelFormat).cfa);
 }
 
+/** Reads the measured luma and shared original chroma codes, not RGB conversion. */
+[[nodiscard]] graphics::detail::Ycbcr422Codes rawYcbcrCodes(
+    const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+{
+    const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
+    return graphics::detail::readYcbcr422Codes(row, static_cast<std::size_t>(pixel.x()), plan.cbFirst);
+}
+
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */
 [[nodiscard]] QString rawBayerValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
@@ -104,6 +112,11 @@ QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const
         const auto codes = rawBiColorCodes(image, plan, pixel);
         return QStringLiteral("G %1\n%2 %3").arg(codes.green)
             .arg(codes.red ? QStringLiteral("R") : QStringLiteral("B")).arg(codes.alternating);
+    }
+    case Hover::YCbCr:
+    {
+        const auto codes = rawYcbcrCodes(image, plan, pixel);
+        return QStringLiteral("Y %1\nCb %2\nCr %3").arg(codes.y).arg(codes.cb).arg(codes.cr);
     }
     case Hover::Scalar:
         return QString::number(nativeMonoCode(image, plan, pixel));
@@ -266,26 +279,12 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
     }
     case Hover::YCbCr:
     {
-        const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
-        const int pairOffset = (pixel.x() & ~1) * 2;
-        const bool cbFirst = plan.cbFirst;
-        const int y0 = cbFirst ? row[pairOffset + 1] : row[pairOffset];
-        const int cb = cbFirst ? row[pairOffset] : row[pairOffset + 1];
-        const int y1 = cbFirst ? row[pairOffset + 3] : row[pairOffset + 2];
-        const int cr = cbFirst ? row[pairOffset + 2] : row[pairOffset + 3];
-        std::array<uchar, 4> rgba{};
-        writeYcbcrPixel(
-            rgba.data(),
-            (pixel.x() & 1) != 0 ? y1 : y0,
-            cb,
-            cr,
-            ycbcrLookup());
-        return tr("X%1 Y%2 | RGB %3 %4 %5")
-            .arg(pixel.x())
-            .arg(pixel.y())
-            .arg(rgba[0])
-            .arg(rgba[1])
-            .arg(rgba[2]);
+        const auto codes = rawYcbcrCodes(image, plan, pixel);
+        const auto rgb = ycbcrToRgb(codes.y, codes.cb, codes.cr);
+        return tr("X%1 Y%2 | YCbCr %3 %4 %5 | RGB %6 %7 %8")
+            .arg(pixel.x()).arg(pixel.y())
+            .arg(codes.y).arg(codes.cb).arg(codes.cr)
+            .arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
     }
     default:
         return {};

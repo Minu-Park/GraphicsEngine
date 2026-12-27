@@ -96,6 +96,10 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"RGB16", GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
     {"BGR8", GraphicsImagePixelFormat::BGR24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BGR16", GraphicsImagePixelFormat::BGR48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    // PFNC 2.5 §§3.1.3 and 8.2.1: generic full-scale 4:2:2, not
+    // the limited-range YCbCr601/709 formats with the same group shape.
+    {"YCbCr422_8", GraphicsImagePixelFormat::YCbCr422_8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"YCbCr422_8_CbYCrY", GraphicsImagePixelFormat::YCbCr422_8_CbYCrY, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"RGBa8", GraphicsImagePixelFormat::RGBA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BGRa8", GraphicsImagePixelFormat::BGRA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"RGB10", GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},

@@ -97,7 +97,11 @@ from the source in every presentation, including downsampled Fit. For native
 codes (including alpha when present), even though the displayed colors use an
 8-bit raster. BiColor hover and zoom labels report the two measured original codes
 (G plus the actual R or B component at that column), never the interpolated
-missing color. Compressed JPEG reads from its full-size decoded source raster.
+missing color. Generic full-scale YCbCr 4:2:2 reports original luma and the
+shared Cb/Cr codes in zoom labels, and full hover also reports converted RGB.
+The YCbCr601 and YCbCr709 identities use different colorimetry and remain
+original-source-only until their dedicated decoders are available. Compressed
+JPEG reads from its full-size decoded source raster.
 
 
 ### Native Image
