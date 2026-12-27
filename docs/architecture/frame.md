@@ -42,7 +42,9 @@ include for the frame types. The rules that a producer sees are in [the API desi
   producer session does.
 - A source whose private `fixedBufferBytes()` is not zero already owns the buffer of this
   frame. The builder binds it at construction. An image inside the buffer that needs no
-  conversion stays where it is; only its row padding and the unused tail are cleared.
+  conversion stays where it is; its unused tail follows the existing clearing rule.
+  Row padding is cleared at publication except for readable bytes held by a
+  canonical original part of the same fixed allocation.
   Further resources are written to zeroed scratch memory and placed into free parts of the
   buffer at `publish()`. A conversion, a misaligned image or a resource that does not fit
   moves the whole frame to `beginFallbackFrame()` with one copy, and an image that lies

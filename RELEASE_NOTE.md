@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed-buffer images that share bytes with a canonical original no longer erase its declared row padding at publication. Independent image padding still clears.
+
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
 
 - Opening 8-bit contiguous MINISBLACK grayscale TIFF images with associated alpha now preserves their intended translucent color, matching equivalent straight-alpha images.

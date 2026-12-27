@@ -1,5 +1,6 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsCaptureFixture.h"
+#include "GraphicsFixedSourceFixture.h"
 #include "GraphicsJpegSourceFixture.h"
 #include "GraphicsStandardHighDepthColorFixture.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
@@ -1192,6 +1193,8 @@ private slots:
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
+    void sharedOriginalImageBytesRoundTrip_data();
+    void sharedOriginalImageBytesRoundTrip();
     void gfdReportedAndStandardLayoutIdentitiesRoundTrip();
     void gfdDerivedSourceRelationsRoundTrip();
     void standardImageAliasesKeepCodesAndExistingDecode();
@@ -3036,6 +3039,105 @@ void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()
     QCOMPARE(loaded.frame.metadata().attributes.size(), std::size_t(1));
     QCOMPARE(loaded.frame.metadata().attributes[0].name, std::string("Station"));
     QCOMPARE(loaded.frame.metadata().attributes[0].integer, std::int64_t{7});
+}
+
+void GraphicsSceneFileLoaderTests::sharedOriginalImageBytesRoundTrip_data()
+{
+    QTest::addColumn<bool>("opaque");
+    QTest::addColumn<bool>("originalFirst");
+    QTest::newRow("standard-reported-image-first") << false << false;
+    QTest::newRow("opaque-original-first") << true << true;
+}
+
+void GraphicsSceneFileLoaderTests::sharedOriginalImageBytesRoundTrip()
+{
+    QFETCH(bool, opaque);
+    QFETCH(bool, originalFirst);
+    graphics_test::SharedOriginalImageFixture fixture(4, opaque);
+    graphics_test::FixedSource slot(fixture.bytes.size());
+    const auto built = fixture.publish(slot, originalFirst, false);
+    QVERIFY(built);
+    const auto& frame = built.value();
+    const auto check = [&](const GraphicsFrame& candidate) {
+        QVERIFY(candidate.hasSourceComponents() && candidate.hasImage());
+        QCOMPARE(candidate.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(candidate.images().size(), std::size_t(1));
+        const auto& original = candidate.firstSourceComponent()->payload;
+        const auto& display = *candidate.firstImage();
+        QVERIFY(original.layout.format == fixture.layout.format);
+        QCOMPARE(original.partBytes.size(), std::size_t(1));
+        QCOMPARE(original.partBytes[0].size(), fixture.bytes.size());
+        QVERIFY(std::equal(fixture.bytes.begin(), fixture.bytes.end(), original.partBytes[0].data()));
+        QCOMPARE(display.payload.pixelFormat, GraphicsImagePixelFormat::YCbCr422_8);
+        QCOMPARE(display.payload.stride, fixture.stride);
+        QCOMPARE(display.payload.pixels.size(), fixture.bytes.size());
+        QVERIFY(std::equal(fixture.bytes.begin(), fixture.bytes.end(), display.payload.data()));
+        QVERIFY(display.descriptor.sampleAliases.empty());
+        QCOMPARE(display.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(display.descriptor.derivedFromSources.front().sourceComponentId, std::string("original"));
+    };
+    check(frame);
+    QCOMPARE(frame.firstImage()->payload.data(), slot.data());
+    QCOMPARE(frame.firstSourceComponent()->payload.partBytes[0].data(), slot.data());
+    QCOMPARE(slot.fallbackRequests, std::size_t(0));
+    const GraphicsFrame copiedReference = frame;
+    check(copiedReference);
+    QCOMPARE(copiedReference.firstImage()->payload.data(), slot.data());
+
+    // Exercise the real record's existing two sample references with a normal
+    // locator that identifies their one storage address. The provider retains
+    // an actual relocated copy of that complete byte extent. This does not
+    // invent an exact standard alias or change the generic traversal contract.
+    struct SharedStorage final : GraphicsSampleLocator, GraphicsSampleProvider
+    {
+        GraphicsSpan<std::uint8_t> input, relocated;
+        mutable std::size_t located = 0U, provided = 0U;
+        GraphicsResult<GraphicsStoragePlace> locate(const void* data, std::size_t size,
+            std::size_t alignment) const noexcept override
+        {
+            if (data != input.data() || size != input.size() || alignment == 0U
+                || reinterpret_cast<std::uintptr_t>(data) % alignment != 0U)
+                return GraphicsFrameError::InvalidInput;
+            ++located;
+            return GraphicsStoragePlace{0U, 0U};
+        }
+        GraphicsResult<GraphicsSpan<std::uint8_t>> samples(const GraphicsStoragePlace& place,
+            std::uint64_t size, std::size_t alignment) const noexcept override
+        {
+            if (place.storage != 0U || place.offset != 0U || size != relocated.size() || alignment == 0U
+                || reinterpret_cast<std::uintptr_t>(relocated.data()) % alignment != 0U)
+                return GraphicsFrameError::InvalidInput;
+            ++provided;
+            return relocated;
+        }
+    } storage;
+    storage.input = frame.firstSourceComponent()->payload.partBytes[0];
+    auto context = GraphicsFrameContext::local();
+    GraphicsSampleComponentLayout copiedLayout;
+    copiedLayout.parts.resize(1U);
+    GraphicsFrameBuilder backing(context);
+    backing.addSourceComponent("record-storage", copiedLayout, {{storage.input.data(), storage.input.size()}});
+    const auto copied = backing.publish();
+    QVERIFY(copied);
+    storage.relocated = copied.value().firstSourceComponent()->payload.partBytes[0];
+    std::vector<std::uint8_t> record;
+    QVERIFY(writeGraphicsFrameRecord(frame, storage, record));
+    QCOMPARE(storage.located, std::size_t(2));
+    const auto restored = readGraphicsFrameRecord(record.data(), record.size(), storage, context);
+    QVERIFY(restored);
+    QCOMPARE(storage.provided, std::size_t(2));
+    check(restored.value());
+    QCOMPARE(restored.value().firstImage()->payload.data(), storage.relocated.data());
+    QCOMPARE(restored.value().firstSourceComponent()->payload.partBytes[0].data(), storage.relocated.data());
+    QVERIFY(storage.relocated.data() != slot.data());
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("shared-original.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, context);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    check(loaded.frame);
 }
 
 void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
