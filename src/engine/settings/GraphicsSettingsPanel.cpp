@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDoubleValidator>
 #include <QEvent>
 #include <QFrame>
 #include <QFormLayout>
@@ -13,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSignalBlocker>
@@ -29,6 +31,60 @@
 #include <climits>
 #include <limits>
 #include <cstdint>
+
+// Display ranges are native measurement bounds, not rounded appearance sliders.
+// Keep the accepted model value while the projected editor value is unedited.
+class GraphicsDisplayRangeSpinBox final : public QDoubleSpinBox
+{
+public:
+    explicit GraphicsDisplayRangeSpinBox(QWidget* parent) : QDoubleSpinBox(parent)
+    {
+        setDecimals(std::numeric_limits<double>::max_exponent10 + std::numeric_limits<double>::digits10);
+        // A typed exponent or fine decimal must be committed as a complete
+        // value; an accepted-settings echo must not interrupt composing it.
+        setKeyboardTracking(false);
+    }
+
+    void populate(double sourceValue)
+    {
+        setValue(sourceValue);
+        acceptDisplayed();
+    }
+
+    [[nodiscard]] double read(double sourceValue) const noexcept
+    {
+        return value() == m_acceptedDisplay ? sourceValue : value();
+    }
+
+    void acceptDisplayed() noexcept { m_acceptedDisplay = value(); }
+
+protected:
+    QString textFromValue(double value) const override
+    {
+        auto displayLocale = locale();
+        if (!isGroupSeparatorShown())
+            displayLocale.setNumberOptions(displayLocale.numberOptions() | QLocale::OmitGroupSeparator);
+        return displayLocale.toString(value, 'g', QLocale::FloatingPointShortest);
+    }
+
+    double valueFromText(const QString& text) const override
+    {
+        bool ok = false;
+        const double parsed = locale().toDouble(text, &ok);
+        return ok ? parsed : value();
+    }
+
+    QValidator::State validate(QString& text, int& position) const override
+    {
+        QDoubleValidator validator(minimum(), maximum(), decimals());
+        validator.setLocale(locale());
+        validator.setNotation(QDoubleValidator::ScientificNotation);
+        return validator.validate(text, position);
+    }
+
+private:
+    double m_acceptedDisplay = 0.0;
+};
 
 namespace
 {
@@ -280,6 +336,15 @@ QDoubleSpinBox* createScalarSpinBox(QWidget* parent)
     return spinBox;
 }
 
+GraphicsDisplayRangeSpinBox* createDisplayRangeSpinBox(QWidget* parent, double minimum, double maximum)
+{
+    auto* spinBox = new GraphicsDisplayRangeSpinBox(parent);
+    spinBox->setRange(minimum, maximum);
+    spinBox->setSingleStep(0.1);
+    spinBox->setMinimumWidth(kNumericFieldMinimumWidth);
+    return spinBox;
+}
+
 QDoubleSpinBox* createUnitSpinBox(QWidget* parent)
 {
     auto* spinBox = new QDoubleSpinBox(parent);
@@ -455,8 +520,8 @@ void GraphicsSettingsPanel::setOptions(
     if (!preserveScalarDraft)
     {
         m_imageScalarAuto->setChecked(m_displayOptions.imageScalarAutoRange);
-        m_imageScalarMin->setValue(m_displayOptions.imageScalarMinimum);
-        m_imageScalarMax->setValue(m_displayOptions.imageScalarMaximum);
+        m_imageScalarMin->populate(m_displayOptions.imageScalarMinimum);
+        m_imageScalarMax->populate(m_displayOptions.imageScalarMaximum);
         m_imageScalarMin->setProperty("invalid", false);
         m_imageScalarMax->setProperty("invalid", false);
         m_imageScalarMin->setToolTip({});
@@ -1298,14 +1363,16 @@ QWidget* GraphicsSettingsPanel::createColorPage(QWidget* parent)
     configureFormLayout(scalarForm); scalarLayout->addLayout(scalarForm);
     m_imageScalarAuto=new QCheckBox(tr("Automatic finite range"),scalarSection);
     m_imageScalarAuto->setObjectName(QStringLiteral("GraphicsSettingsImageScalarAuto"));
-    m_imageScalarMin=createScalarSpinBox(scalarSection); m_imageScalarMax=createScalarSpinBox(scalarSection);
-    m_imageScalarMin->setRange(GraphicsDisplayOptions::kMinimumScalarEditorValue, GraphicsDisplayOptions::kMaximumScalarEditorValue); m_imageScalarMax->setRange(GraphicsDisplayOptions::kMinimumScalarEditorValue, GraphicsDisplayOptions::kMaximumScalarEditorValue);
+    m_imageScalarMin = createDisplayRangeSpinBox(scalarSection, GraphicsDisplayOptions::kMinimumScalarEditorValue,
+                                                GraphicsDisplayOptions::kMaximumScalarEditorValue);
+    m_imageScalarMax = createDisplayRangeSpinBox(scalarSection, GraphicsDisplayOptions::kMinimumScalarEditorValue,
+                                                GraphicsDisplayOptions::kMaximumScalarEditorValue);
     m_imageScalarMin->setObjectName(QStringLiteral("GraphicsSettingsImageScalarMinimum"));
     m_imageScalarMax->setObjectName(QStringLiteral("GraphicsSettingsImageScalarMaximum"));
     scalarForm->addRow(m_imageScalarAuto); scalarForm->addRow(tr("Minimum"),m_imageScalarMin); scalarForm->addRow(tr("Maximum"),m_imageScalarMax);
     m_imageScalarAuto->setChecked(m_displayOptions.imageScalarAutoRange);
-    m_imageScalarMin->setValue(m_displayOptions.imageScalarMinimum);
-    m_imageScalarMax->setValue(m_displayOptions.imageScalarMaximum);
+    m_imageScalarMin->populate(m_displayOptions.imageScalarMinimum);
+    m_imageScalarMax->populate(m_displayOptions.imageScalarMaximum);
     connect(m_imageScalarAuto,&QCheckBox::toggled,this,[this](bool automatic) {
         m_imageScalarMin->setEnabled(!automatic); m_imageScalarMax->setEnabled(!automatic); applySettings();
     });
@@ -1344,9 +1411,11 @@ QWidget* GraphicsSettingsPanel::createColorPage(QWidget* parent)
     }
     m_rainbowRangeForm->addRow(tr("Field"), m_rainbowRangeField);
 
-    m_rainbowRangeMin = createScalarSpinBox(rainbowSection);
+    m_rainbowRangeMin = createDisplayRangeSpinBox(rainbowSection, RainbowRange::kMinimumBound,
+                                                 RainbowRange::kMaximumBound);
     m_rainbowRangeMin->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeMinimum"));
-    m_rainbowRangeMax = createScalarSpinBox(rainbowSection);
+    m_rainbowRangeMax = createDisplayRangeSpinBox(rainbowSection, RainbowRange::kMinimumBound,
+                                                 RainbowRange::kMaximumBound);
     m_rainbowRangeMax->setObjectName(QStringLiteral("GraphicsSettingsRainbowRangeMaximum"));
     m_rainbowRangeMinLabel = new QLabel(rainbowSection);
     m_rainbowRangeMaxLabel = new QLabel(rainbowSection);
@@ -1668,8 +1737,8 @@ void GraphicsSettingsPanel::populateRainbowRangeControls()
     m_selectedRainbowRangeKey = comboValue(m_rainbowRangeField,
                                            RainbowRangeKey::Height);
     const auto& range = m_displayOptions.rainbowManualRanges.at(m_selectedRainbowRangeKey);
-    m_rainbowRangeMin->setValue(range.minimum);
-    m_rainbowRangeMax->setValue(range.maximum);
+    m_rainbowRangeMin->populate(range.minimum);
+    m_rainbowRangeMax->populate(range.maximum);
     if (m_rainbowRangeMinLabel != nullptr)
     {
         m_rainbowRangeMinLabel->setText(tr("Minimum (%1)")
@@ -1734,8 +1803,8 @@ void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
 
     auto scalarCandidate = m_displayOptions;
     scalarCandidate.imageScalarAutoRange = m_imageScalarAuto->isChecked();
-    scalarCandidate.imageScalarMinimum = m_imageScalarMin->value();
-    scalarCandidate.imageScalarMaximum = m_imageScalarMax->value();
+    scalarCandidate.imageScalarMinimum = m_imageScalarMin->read(m_displayOptions.imageScalarMinimum);
+    scalarCandidate.imageScalarMaximum = m_imageScalarMax->read(m_displayOptions.imageScalarMaximum);
     const bool scalarValid = graphicsDisplayOptionsInvalidField(scalarCandidate) == nullptr
         && (scalarCandidate.imageScalarAutoRange
             || (m_imageScalarMin->hasAcceptableInput() && m_imageScalarMax->hasAcceptableInput()));
@@ -1755,6 +1824,8 @@ void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
         m_displayOptions.imageScalarAutoRange = scalarCandidate.imageScalarAutoRange;
         m_displayOptions.imageScalarMinimum = scalarCandidate.imageScalarMinimum;
         m_displayOptions.imageScalarMaximum = scalarCandidate.imageScalarMaximum;
+        m_imageScalarMin->acceptDisplayed();
+        m_imageScalarMax->acceptDisplayed();
     }
     m_displayOptions.rainbowRangeMode = comboValue(
         m_rainbowRangeMode,
@@ -1762,8 +1833,10 @@ void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
     m_selectedRainbowRangeKey = comboValue(m_rainbowRangeField,
                                            RainbowRangeKey::Height);
     auto& manualRange = m_displayOptions.rainbowManualRanges.at(m_selectedRainbowRangeKey);
-    manualRange.minimum = m_rainbowRangeMin->value();
-    manualRange.maximum = m_rainbowRangeMax->value();
+    manualRange.minimum = m_rainbowRangeMin->read(manualRange.minimum);
+    manualRange.maximum = m_rainbowRangeMax->read(manualRange.maximum);
+    m_rainbowRangeMin->acceptDisplayed();
+    m_rainbowRangeMax->acceptDisplayed();
     m_displayOptions.rainbowRangeFirstFrame = m_rainbowFirstFrame->isChecked();
 
     readMappingControls(m_colorMapping, m_displayOptions.colorOptions);

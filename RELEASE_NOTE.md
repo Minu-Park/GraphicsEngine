@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
+
 - Opening 8-bit contiguous MINISBLACK grayscale TIFF images with associated alpha now preserves their intended translucent color, matching equivalent straight-alpha images.
 
 - A producer can add existing dense Float32 Range planes using `GraphicsRangeSource`. Aligned planes in the fixed frame buffer stay in place when all other resources fit; calibration, masks and original measurements keep their meaning. The existing writable Range construction path remains available for converted data.
