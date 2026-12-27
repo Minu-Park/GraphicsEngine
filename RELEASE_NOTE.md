@@ -32,6 +32,8 @@
 
 - Organized Range picks in Surface3D and PointCloud3D now include the selected original Confidence sample when valid. Full Range2D Confidence hover preserves Float32 values; compact zoom labels remain unchanged.
 
+- Direct Surface3D vertex picks now report the measured named scalar used for the submitted Rainbow color. An independent primary S remains visible, and recoloring updates the picked value only after that draw submits.
+
 - PLY exports retain supported named point measurement values and surface Height instead of silently discarding them. Use GFD for full measurement metadata and fields whose names cannot be represented in PLY.
 
 - A pixel format now says only what the samples mean, and `GraphicsImagePacking` says how samples of 10, 12 and 14 bits lie in memory: without gaps (`Packed`, GenICam `Mono12p`), in the low or high bits of 16-bit words, or two in three bytes (`PackedPairs`, GigE Vision `Mono12Packed`, which is new). It replaces `GraphicsImageBitAlignment` and is part of `GraphicsImageSource` and `GraphicsFrameBuilder::addImage()`. The formats lose the suffix `Packed` (`Mono12Packed` is now `Mono12`), and `RGB30`, a second name of `RGB10`, is removed. See [pixel format and packing](docs/architecture/frame.md#pixel-format-and-packing).

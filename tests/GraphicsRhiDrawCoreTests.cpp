@@ -832,7 +832,8 @@ private slots:
         };
         const QPoint click(58,58); // Hand-derived: in the v0-v2-v3 face, nearest vertex v3.
         const auto sample = [&] { return core.inspect(click, logicalSize); };
-        const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name) {
+        const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name,
+                               std::optional<float> legacy = std::nullopt) {
             const auto pick = sample();
             QVERIFY(pick);
             const auto* vertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
@@ -843,12 +844,15 @@ private slots:
             QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{250,220,10}}));
             QCOMPARE(vertex->scalar, expected);
             QCOMPARE(vertex->scalarName, name);
+            QCOMPARE(vertex->legacyScalar, legacy);
         };
         const auto intensity = draw(true);
         QVERIFY(ok);
         if (!logicalOnly)
             QVERIFY(intensity.pixelColor(click).red() > intensity.pixelColor(click).blue());
         check(41, 6.f, QStringLiteral("Intensity"));
+        const auto firstUploadCount = core.geometryUploads();
+        QCOMPARE(firstUploadCount, std::size_t(1));
         auto previous = sample();
         QVERIFY(previous);
 
@@ -867,6 +871,8 @@ private slots:
         QVERIFY(picked && core.updatePointScalar(*picked));
         QCOMPARE(picked->scalar, std::optional<float>{.125f});
         QCOMPARE(picked->scalarName, QStringLiteral("Confidence"));
+        QVERIFY(!picked->legacyScalar);
+        QCOMPARE(core.geometryUploads(), firstUploadCount);
 
         // A newer source has a primary legacy scalar and a different measured
         // Intensity; it does not have Confidence. No future values before submit.
@@ -878,12 +884,15 @@ private slots:
         check(41, .125f, QStringLiteral("Confidence"));
         core.didSubmit();
         check(42, 44.125f, QString{}); // Existing primary S; absent selected Confidence.
+        QVERIFY(!core.updatePointScalar(*picked)); // A direct pick cannot follow a different source revision.
         options.scalarSource = ScalarFieldSource::Intensity;
         options.rainbowRanges.at(RainbowRangeKey::Intensity) = {13.,16.};
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, 16.f, QStringLiteral("Intensity"));
+        check(42, 16.f, QStringLiteral("Intensity"), 44.125f);
+        auto secondPick = sample();
+        QVERIFY(secondPick);
 
         options.scalarSource = ScalarFieldSource::Scalar;
         options.rainbowRanges.at(RainbowRangeKey::Scalar) = {11.25,44.125};
@@ -891,6 +900,11 @@ private slots:
         static_cast<void>(draw(true));
         QVERIFY(ok);
         check(42, 44.125f, QString{}); // Explicit Scalar selects the legacy primary first.
+        auto* secondVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*secondPick);
+        QVERIFY(secondVertex && core.updatePointScalar(*secondVertex));
+        QCOMPARE(secondVertex->scalar, std::optional<float>{44.125f});
+        QVERIFY(secondVertex->scalarName.isEmpty() && !secondVertex->legacyScalar);
+        QCOMPARE(secondVertex->vertex, std::size_t(3));
 
         options.colorMode = ColorMode::Original;
         core.setSurfaceOptions(options);
@@ -934,11 +948,24 @@ private slots:
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
     }
 
+    void pointCloudPickUsesSubmittedColorField_data()
+    {
+        QTest::addColumn<bool>("logicalOnly");
+        QTest::newRow("logical-null-rhi") << true;
+        QTest::newRow("native-framebuffer") << false;
+    }
+
     void pointCloudPickUsesSubmittedColorField()
     {
+        QFETCH(bool, logicalOnly);
         OffscreenTarget fixture;
         QString why;
-        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        if (logicalOnly) {
+            QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+            QCOMPARE(fixture.rhi->backend(), QRhi::Null);
+        } else {
+            GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        }
         const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence) {
             GraphicsFrameAssembler builder;
             PointCloudData cloud;
@@ -963,6 +990,13 @@ private slots:
         QVERIFY(first);
         core.setPayload(std::move(*first));
         bool ok = false;
+        const auto draw = [&](bool submit) -> QImage {
+            if (logicalOnly) {
+                ok = fixture.recordLogical(core, logicalSize, submit);
+                return {};
+            }
+            return fixture.render(core, logicalSize, submit, ok);
+        };
         const auto click = QPointF(130,120);
         const auto sample = [&] { return core.inspect(click,logicalSize); };
         const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name) {
@@ -976,17 +1010,20 @@ private slots:
             QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{12,34,220}}));
             QCOMPARE(vertex->scalar, expected);
             QCOMPARE(vertex->scalarName,name);
+            QVERIFY(!vertex->legacyScalar);
         };
-        auto image = fixture.render(core,logicalSize,true,ok);
-        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
+        auto image = draw(true);
+        QVERIFY(ok);
+        if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
         check(42, 6.f, QStringLiteral("Intensity"));
         // Recoloring the same geometry changes the point's quantitative field
         // only when its new draw is actually submitted.
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
         check(42, 6.f, QStringLiteral("Intensity"));
-        image = fixture.render(core,logicalSize,false,ok);
-        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
+        image = draw(false);
+        QVERIFY(ok);
+        if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
         check(42, 6.f, QStringLiteral("Intensity"));
         core.didSubmit();
         check(42, .75f, QStringLiteral("Confidence"));
@@ -997,7 +1034,7 @@ private slots:
         auto second = payloadFor(43, 10.f, false);
         QVERIFY(second);
         core.setPayload(std::move(*second));
-        static_cast<void>(fixture.render(core,logicalSize,false,ok));
+        static_cast<void>(draw(false));
         QVERIFY(ok);
         check(42, .75f, QStringLiteral("Confidence"));
         core.didSubmit();
@@ -1005,8 +1042,9 @@ private slots:
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
         check(43, 16.f, QStringLiteral("Intensity"));
-        image = fixture.render(core,logicalSize,true,ok);
-        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
+        image = draw(true);
+        QVERIFY(ok);
+        if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
         check(43, std::nullopt, {});
     }
 

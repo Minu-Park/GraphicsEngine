@@ -602,6 +602,8 @@ QString RhiViewerWidget::inspectionText(const InspectionSample& sample) const
              graphics::lengthReadoutNumber(vertex.position[1], unit),
              graphics::lengthReadoutNumber(vertex.position[2], unit));
     if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
+    if (vertex.legacyScalar)
+        detail += tr("  S %1").arg(*vertex.legacyScalar, 0, 'g', 9);
     if (vertex.scalar) {
         if (vertex.scalarName.isEmpty()) detail += tr("  S %1").arg(*vertex.scalar, 0, 'g', 9);
         else detail += QStringLiteral("  %1 %2").arg(vertex.scalarName, QString::number(*vertex.scalar, 'g', 9));
@@ -914,7 +916,7 @@ void RhiViewerWidget::finishSubmission()
             inspectionMessage.emplace();
         } else if (auto* vertex = std::get_if<PickedGeometryVertex>(&*m_pick);
                    vertex && m_core.updatePointScalar(*vertex)) {
-            // A recolor of the same cloud keeps its point identity, but the
+            // A recolor of the same direct geometry keeps its point identity, but the
             // readout follows the field of this newly submitted draw.
             inspectionMessage = inspectionText(*m_pick);
         }
