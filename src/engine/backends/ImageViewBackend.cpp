@@ -116,7 +116,12 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
               }
               return true;
           },
-          [this]() { setNativeTileDisplayed(true); },
+          [this]() {
+              setNativeTileDisplayed(true);
+              // The scheduler has committed the tile's source serial and rect.
+              // Republish even if the pointer has not moved since the new source arrived.
+              m_widget->republishHover();
+          },
           [this]() {
               emit conversionIdle();
               completePresentationWaiters();
@@ -257,6 +262,7 @@ void ImageViewBackend::setImage(
                 m_widget->visibleLogicalRect(),
                 m_widget->presentationSizeFor(m_widget->visibleLogicalRect()));
         }
+        m_widget->republishHover();
         return;
     }
 
@@ -617,6 +623,7 @@ void ImageViewBackend::setRangeFrame(
         requestNativeTile(m_widget->visibleLogicalRect(),
                           m_widget->presentationSizeFor(m_widget->visibleLogicalRect()));
     }
+    m_widget->republishHover();
 }
 
 void ImageViewBackend::setColorView(const ImageColorView view)
@@ -846,12 +853,28 @@ QString ImageViewBackend::nativeImageFormatText() const
         : QString();
 }
 
+bool ImageViewBackend::canReadDisplayedSourceAt(const QPoint& pixel) const
+{
+    if (m_widget->image().isNull()) return false;
+    if (!m_nativeTilesActive) return true;
+
+    // The result retains only its raster and bounded text labels, not its source.
+    // Read the current original only when the scheduler has accepted that very
+    // source at the queried pixel. During installation, or outside the accepted
+    // rectangle (where an older fallback tile may be painted), it is unconfirmed.
+    return m_nativeTileDisplayed
+        && m_tileScheduler.acceptingConversionRevision() == 0U
+        && m_tileScheduler.displayedSourceSerial() == m_nativeSourceSerial
+        && m_tileScheduler.displayedRect().contains(pixel);
+}
+
 QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
 {
-    return m_nativeSourceImage.has_value()
-        ? ImageHoverSampler::nativeHoverText(*m_nativeSourceImage, m_sourcePlan, pixel,
-                                            m_viewTransform.sourceImage())
-        : QString();
+    if (!m_nativeSourceImage.has_value()) return {};
+    if (!canReadDisplayedSourceAt(pixel))
+        return tr("X%1 Y%2 | Unavailable").arg(pixel.x()).arg(pixel.y());
+    return ImageHoverSampler::nativeHoverText(*m_nativeSourceImage, m_sourcePlan, pixel,
+                                             m_viewTransform.sourceImage());
 }
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const
@@ -934,6 +957,8 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
 
 QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
 {
+    if (!canReadDisplayedSourceAt(pixel))
+        return tr("X%1 Y%2 | Unavailable").arg(pixel.x()).arg(pixel.y());
     return ImageHoverSampler::rangeHoverText(
         m_rangeHoverFrame.get(), m_rangeHoverChannel, m_lengthDisplayUnit, pixel);
 }

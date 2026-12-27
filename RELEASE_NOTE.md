@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Native image and organized Range tile hover no longer reports a future source value over an earlier displayed tile. An unconfirmed original is explicitly unavailable; the accepted current tile refreshes the stationary pointer readout.
+
 - Fixed-buffer images that share bytes with a canonical original no longer erase its declared row padding at publication. Independent image padding still clears.
 
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.

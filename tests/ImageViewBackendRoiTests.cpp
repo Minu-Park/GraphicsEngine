@@ -3358,8 +3358,9 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        const auto a = makeSolidRgba32(64, 64, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
-        const auto b = makeSolidRgba32(64, 64, 230, 11, 14, GraphicsImagePixelFormat::RGBX32);
+        const auto a = makeSolidRgba32(800, 600, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
+        const auto b = makeSolidRgba32(800, 600, 230, 11, 14, GraphicsImagePixelFormat::RGBX32);
+        const auto c = makeSolidRgba32(800, 600, 17, 180, 25, GraphicsImagePixelFormat::RGBX32);
         backend.setImage(a);
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         auto* view = backend.widget()->findChild<QGraphicsView*>();
@@ -3370,7 +3371,8 @@ private slots:
                 return emission.at(0).toString().endsWith(suffix);
             });
         };
-        sendMouseMove(view->viewport(), view->mapFromScene(QPointF(32.5, 32.5)));
+        const auto center = backend.widget()->visibleLogicalRect().center();
+        sendMouseMove(view->viewport(), view->mapFromScene(QPointF(center) + QPointF(0.5, 0.5)));
         QTRY_VERIFY(hasSuffix(QStringLiteral(" | RGB 8 90 170")));
 
         QSemaphore entered, release;
@@ -3385,10 +3387,14 @@ private slots:
         // publish the unavailable state while A remains the shown raster.
         QTRY_VERIFY(hasSuffix(QStringLiteral(" | Unavailable")));
         QVERIFY(!hasSuffix(QStringLiteral(" | RGB 230 11 14")));
-        hover.clear();
+        // Replace B before it can be accepted. No intermediate B readout may
+        // be published over A or C, and C must not require a new mouse move.
+        backend.setImage(c);
+        QVERIFY(backend.conversionBusy());
         release.release();
         QTRY_VERIFY(!backend.conversionBusy());
-        QTRY_VERIFY(hasSuffix(QStringLiteral(" | RGB 230 11 14")));
+        QTRY_VERIFY(hasSuffix(QStringLiteral(" | RGB 17 180 25")));
+        QVERIFY(!hasSuffix(QStringLiteral(" | RGB 230 11 14")));
     }
 
     void rangeTileHoverWaitsForAcceptedChannel()
@@ -3398,13 +3404,14 @@ private slots:
         range.zValues = makeSpan<float>(std::vector<float>(16, 2.f));
         range.confidence = makeSpan<float>(std::vector<float>(16, 0.5f));
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         QVERIFY(range.isValid());
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setRangeFrame(range, RangeFrameChannel::Range);
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         const QPoint pixel(2, 1);
-        QCOMPARE(backend.rangeHoverText(pixel), QStringLiteral("X2 Y1 | Range 2"));
+        QCOMPARE(backend.rangeHoverText(pixel), QStringLiteral("X2 Y1 | Range 2 mm"));
         const auto oldRaster = backend.widget()->image();
 
         QSemaphore entered, release;
