@@ -742,6 +742,98 @@ private slots:
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
     }
 
+    void meshVertexPickUsesSubmittedColorField()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence,
+                                   bool legacyScalar) {
+            GraphicsFrameAssembler builder;
+            SurfaceMeshData mesh;
+            mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+            mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
+            mesh.triangles = own<std::uint32_t>(builder, {0,1,2,0,2,3});
+            mesh.rgb = own<std::uint8_t>(builder, {200,10,10, 10,200,10, 10,10,200, 250,220,10});
+            if (legacyScalar) mesh.scalars = own<float>(builder, {11.25f,22.5f,33.75f,44.125f});
+            mesh.scalarFields.push_back({"Intensity", own<float>(builder, {3+offset,4+offset,5+offset,6+offset}), {}});
+            if (confidence)
+                mesh.scalarFields.push_back({"Confidence", own<float>(builder, {.75f,.5f,.25f,.125f}), {}});
+            return ge::rhi::makeDrawPayload(mesh, revision);
+        };
+        ge::rhi::DrawCore core;
+        SurfaceRenderOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {3.,6.};
+        options.rainbowRanges.at(RainbowRangeKey::Confidence) = {.125,.75};
+        core.setSurfaceOptions(options);
+        QVERIFY(core.setCamera(makeCamera()));
+        auto first = payloadFor(41, 0.f, true, false);
+        QVERIFY(first);
+        core.setPayload(std::move(*first));
+        bool ok = false;
+        const QPoint click(58,58); // Hand-derived: in the v0-v2-v3 face, nearest vertex v3.
+        const auto sample = [&] { return core.inspect(click, logicalSize); };
+        const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name) {
+            const auto pick = sample();
+            QVERIFY(pick);
+            const auto* vertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
+            QVERIFY(vertex);
+            QCOMPARE(vertex->revision, revision);
+            QCOMPARE(vertex->vertex, std::size_t(3));
+            QCOMPARE(vertex->position, (std::array<double,3>{-5.,5.,0.}));
+            QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{250,220,10}}));
+            QCOMPARE(vertex->scalar, expected);
+            QCOMPARE(vertex->scalarName, name);
+        };
+        const auto intensity = fixture.render(core, logicalSize, true, ok);
+        QVERIFY(ok);
+        QVERIFY(intensity.pixelColor(click).red() > intensity.pixelColor(click).blue());
+        check(41, 6.f, QStringLiteral("Intensity"));
+        auto previous = sample();
+        QVERIFY(previous);
+
+        // A recolor is encoded but the authoritative source value remains that
+        // of the last submitted draw until the submission is acknowledged.
+        options.scalarSource = ScalarFieldSource::Confidence;
+        core.setSurfaceOptions(options);
+        const auto confidence = fixture.render(core, logicalSize, false, ok);
+        QVERIFY(ok);
+        QVERIFY(confidence.pixelColor(click).blue() > confidence.pixelColor(click).red());
+        check(41, 6.f, QStringLiteral("Intensity"));
+        core.didSubmit();
+        check(41, .125f, QStringLiteral("Confidence"));
+        auto* picked = std::get_if<ge::rhi::PickedGeometryVertex>(&*previous);
+        QVERIFY(picked && core.updatePointScalar(*picked));
+        QCOMPARE(picked->scalar, std::optional<float>{.125f});
+        QCOMPARE(picked->scalarName, QStringLiteral("Confidence"));
+
+        // A newer source has a primary legacy scalar and a different measured
+        // Intensity; it does not have Confidence. No future values before submit.
+        auto second = payloadFor(42, 10.f, false, true);
+        QVERIFY(second);
+        core.setPayload(std::move(*second));
+        static_cast<void>(fixture.render(core, logicalSize, false, ok));
+        QVERIFY(ok);
+        check(41, .125f, QStringLiteral("Confidence"));
+        core.didSubmit();
+        check(42, 44.125f, QString{}); // Existing primary S; absent selected Confidence.
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {13.,16.};
+        core.setSurfaceOptions(options);
+        static_cast<void>(fixture.render(core, logicalSize, true, ok));
+        QVERIFY(ok);
+        check(42, 16.f, QStringLiteral("Intensity"));
+
+        options.colorMode = ColorMode::Original;
+        core.setSurfaceOptions(options);
+        static_cast<void>(fixture.render(core, logicalSize, true, ok));
+        QVERIFY(ok);
+        check(42, 44.125f, QString{}); // Same legacy scalar, no selected named field.
+    }
+
     void pointCloudPickReturnsOriginalSample()
     {
         OffscreenTarget fixture;
