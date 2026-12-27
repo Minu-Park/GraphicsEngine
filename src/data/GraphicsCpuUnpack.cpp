@@ -204,4 +204,10 @@ GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context
     }
 }
 
+GraphicsResult<GraphicsFrame> deriveSignedMonoView(GraphicsFrameContext&,
+    const GraphicsFrame&, std::string_view, std::string_view)
+{
+    return GraphicsFrameError::InvalidInput;
+}
+
 } // namespace GraphicsCpu
