@@ -1597,8 +1597,8 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             if (!self) return {true, true};
             m_view3DBackend->setNextRangeInspectionResource(inspectionResource);
             if (!self) return {true, true};
-            // The worker already packed the payload and released the
-            // geometry arrays; installing only stamps and moves it.
+            // The worker already packed the original samples directly from
+            // the topology; installing only stamps and moves the payload.
             Q_ASSERT(result.drawPayload);
             m_view3DBackend->setPreparedRangePayload(
                 result.surface->extent(), std::move(result.drawPayload), result.conversionRevision);

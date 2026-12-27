@@ -68,26 +68,21 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
         holder.failure = GraphicsViewerDrawFailure::TooLarge;
 }
 
-// Packs the range Surface payload on the calling (worker) thread and releases
-// the prepared arrays that only packing reads; the shared topology stays for
-// picking and the topology cache.
+// Packs the Range Surface directly from original samples and prepared
+// topology on the worker thread. The topology stays for picking and caching.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedRangeDrawPayload(
-    GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry& native,
+    const GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry& native,
     std::shared_ptr<const RangeFrame> source, const ColorMappingSettings& colors,
     const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     const std::size_t indices = native.topology
         ? std::visit([](const auto& cells) { return cells.connectivity.size(); }, native.topology->cells) : 0U;
-    packDrawPayload(*holder, native.xyz.size() / 3U, indices, colors, cancelled, [&] {
+    const std::size_t vertices = native.topology ? native.topology->validIndices.size() : 0U;
+    packDrawPayload(*holder, vertices, indices, colors, cancelled, [&] {
         return ge::rhi::makeDrawPayload(
-            native, std::move(source), kGraphicsViewerDeferredDrawRevision, cancelled);
+            native.topology, std::move(source), kGraphicsViewerDeferredDrawRevision, cancelled);
     });
-    std::vector<float>{}.swap(native.xyz);
-    std::vector<float>{}.swap(native.heights);
-    std::vector<float>{}.swap(native.intensity);
-    std::vector<float>{}.swap(native.confidence);
-    std::vector<std::uint8_t>{}.swap(native.rgb);
     return holder;
 }
 

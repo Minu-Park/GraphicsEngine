@@ -625,15 +625,17 @@ std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uin
     return out;
 }
 
-std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
-    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+namespace
+{
+std::optional<DrawPayload> packOrganizedSurface(
+    OrganizedSource::SurfaceTopology topology, std::shared_ptr<const RangeFrame> range,
+    std::uint64_t revision, const std::vector<std::uint8_t>* compactColors,
     const std::atomic<bool>* cancelled)
 {
     using GraphicsRangeGeometry::detail::RangeCoordinateAccess;
-    const auto& topology = prepared.topology;
     if (!range || !range->canDeriveSurface() || !topology || !revision
         || range->width != topology->width || range->height != topology->height
-        || topology->validIndices.empty() || topology->validIndices.size() != prepared.xyz.size() / 3U)
+        || topology->validIndices.empty())
         return std::nullopt;
     const auto stopped = [cancelled] {
         return cancelled && cancelled->load(std::memory_order_relaxed);
@@ -653,9 +655,18 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
     const bool affine = range->hasAffinePhysicalXY();
     auto packingOrigin = origin;
     if (affine) packingOrigin[0] = packingOrigin[1] = 0.0;
+    // The production path reads RGB from the same source sample as position.
+    // Explicitly materialized geometry can still supply its compact colors.
+    if (compactColors && !compactColors->empty() && compactColors->size() != count * 3U)
+        return std::nullopt;
+    const bool hasRgb = compactColors ? !compactColors->empty()
+        : range->rgb.size() == range->zValues.size() * 3U;
     auto out = packVertices(count, [&](std::size_t point) {
         return organizedPackingPosition(*range, topology->validIndices[point], first, affine);
-    },prepared.rgb,packingOrigin,InvalidPosition::Refuse,cancelled);
+    }, hasRgb, [&](std::size_t point, std::size_t axis) {
+        return compactColors ? (*compactColors)[point * 3U + axis]
+            : range->rgb[topology->validIndices[point] * 3U + axis];
+    }, packingOrigin, InvalidPosition::Refuse, cancelled);
     if (!out) return std::nullopt;
     const bool haveTriangles = std::visit([&](const auto& cells) {
         const auto& indices = cells.connectivity;
@@ -673,9 +684,26 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
     }, topology->cells);
     if (!haveTriangles) return std::nullopt;
 
-    out->source = OrganizedSource{std::move(range), OrganizedSource::SurfaceTopology{topology}, revision, origin, {}, first};
+    out->source = OrganizedSource{std::move(range), std::move(topology), revision, origin, {}, first};
     if (!accumulateSurfaceNormals(*out, cancelled)) return std::nullopt;
     return out;
+}
+}
+
+std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
+    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+    const std::atomic<bool>* cancelled)
+{
+    if (!prepared.topology || prepared.topology->validIndices.size() != prepared.xyz.size() / 3U)
+        return std::nullopt;
+    return packOrganizedSurface(prepared.topology, std::move(range), revision, &prepared.rgb, cancelled);
+}
+
+std::optional<DrawPayload> makeDrawPayload(OrganizedSource::SurfaceTopology topology,
+    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+    const std::atomic<bool>* cancelled)
+{
+    return packOrganizedSurface(std::move(topology), std::move(range), revision, nullptr, cancelled);
 }
 
 std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint64_t revision,

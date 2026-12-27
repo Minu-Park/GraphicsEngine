@@ -17,18 +17,17 @@ namespace GraphicsRangeGeometry::detail
 using NativeRangeSurfaceGeometry = RangeSurfaceGeometryStorage<
     RangeSurfaceTopologyStorage<std::int64_t, std::int32_t, std::int64_t>>;
 
-// Render-domain coordinates only. Native inspection uses the original sample
-// IDs against the retained source range, not positions after display transforms.
-template<class Geometry = NativeRangeSurfaceGeometry>
-[[nodiscard]] std::optional<Geometry> prepareRangeSurface(
-    const RangeFrame& frame, std::shared_ptr<typename Geometry::Topology> previous = {},
-    const std::atomic<bool>* cancelled = nullptr, Geometry output = {})
+// The renderer needs the original sample IDs and the same topology regardless
+// of how vertices are materialized. Building topology alone does not produce
+// duplicate compact measurement or coordinate arrays.
+template<class Topology = NativeRangeSurfaceGeometry::Topology>
+[[nodiscard]] std::shared_ptr<Topology> prepareRangeSurfaceTopology(
+    const RangeFrame& frame, std::shared_ptr<Topology> previous = {},
+    const std::atomic<bool>* cancelled = nullptr)
 {
-    using Topology = typename Geometry::Topology;
     using PointId = typename Topology::PointId;
-    using Range = typename Geometry::Range;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
-    if (stopped() || !frame.canDeriveSurface()) return std::nullopt;
+    if (stopped() || !frame.canDeriveSurface()) return {};
     const int width = frame.width, height = frame.height;
     const auto samples = static_cast<std::size_t>(width) * height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
@@ -50,7 +49,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
                 && std::isfinite(frame.physicalZAt(index));
         }
     }
-    if (stopped()) return std::nullopt;
+    if (stopped()) return {};
     if (previous && previous->width == width && previous->height == height
         && previous->explicitCoordinates == explicitCoordinates
         && previous->renderable == topology->renderable) {
@@ -64,7 +63,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
             for (int x = 0; x < width; ++x) count += flags[static_cast<std::size_t>(y) * width + x] != 0;
             starts[static_cast<std::size_t>(y) + 1] = count;
         }
-        if (stopped()) return std::nullopt;
+        if (stopped()) return {};
         for (int y = 0; y < height; ++y) starts[static_cast<std::size_t>(y) + 1] += starts[y];
         topology->pointIds.resize(samples);
         topology->validIndices.resize(static_cast<std::size_t>(starts.back()));
@@ -79,7 +78,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
                 if (flags[index]) topology->validIndices[static_cast<std::size_t>(point++)] = index;
             }
         }
-        if (stopped()) return std::nullopt;
+        if (stopped()) return {};
         const auto& ids = topology->pointIds;
         const auto visitRow = [&](int y, auto appendTriangle) {
             for (int x = 0; x + 1 < width; ++x) {
@@ -98,7 +97,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
             visitRow(y, [&](auto, auto, auto) { ++count; });
             cellStarts[static_cast<std::size_t>(y) + 1] = count;
         }
-        if (stopped()) return std::nullopt;
+        if (stopped()) return {};
         for (int y = 0; y < rows; ++y) cellStarts[static_cast<std::size_t>(y) + 1] += cellStarts[y];
         const PointId count = cellStarts.back();
         constexpr auto narrowLimit = (std::numeric_limits<typename Topology::Narrow>::max)();
@@ -122,7 +121,25 @@ template<class Geometry = NativeRangeSurfaceGeometry>
             cells.offsets[static_cast<std::size_t>(count)] = count * 3;
         }, topology->cells);
     }
-    if (stopped()) return std::nullopt;
+    if (stopped()) return {};
+    return topology;
+}
+
+// Explicit materialization for consumers that need independent compact
+// geometry arrays. RHI packs positions and colors directly from the original
+// Range and does not need these arrays.
+template<class Geometry = NativeRangeSurfaceGeometry>
+[[nodiscard]] std::optional<Geometry> prepareRangeSurface(
+    const RangeFrame& frame, std::shared_ptr<typename Geometry::Topology> previous = {},
+    const std::atomic<bool>* cancelled = nullptr, Geometry output = {})
+{
+    using Range = typename Geometry::Range;
+    const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
+    auto topology = prepareRangeSurfaceTopology(frame, std::move(previous), cancelled);
+    if (!topology || stopped()) return std::nullopt;
+    const int width = frame.width;
+    const auto samples = static_cast<std::size_t>(width) * frame.height;
+    [[maybe_unused]] const bool parallel = samples >= 65536U;
     output.topology = std::move(topology);
     const auto points = output.topology->validIndices.size();
     output.xyz.resize(points * 3); output.heights.resize(points);

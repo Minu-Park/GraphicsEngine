@@ -186,11 +186,11 @@ void RhiViewerWidget::setScalarImage(const GraphicsImage& image, const std::uint
     present(makeScalarImagePayload(image, identity), revision);
 }
 
-bool RhiViewerWidget::setPreparedRange(const NativeRangeSurface& geometry,
+bool RhiViewerWidget::setPreparedRange(OrganizedSource::SurfaceTopology topology,
                                      std::shared_ptr<const RangeFrame> source,
                                      const std::uint64_t revision)
 {
-    auto payload = makeDrawPayload(geometry, std::move(source), ++m_internalRevision);
+    auto payload = makeDrawPayload(std::move(topology), std::move(source), ++m_internalRevision);
     auto scope = std::exchange(m_nextRangeInspectionResource, {});
     const bool visible = payload.has_value();
     if (visible) std::get<OrganizedSource>(*payload->source).inspectionResource = std::move(scope);
@@ -219,8 +219,8 @@ bool RhiViewerWidget::installPreparedDrawPayload(std::optional<DrawPayload> payl
 void RhiViewerWidget::setRangeFrame(RangeFrame&& frame, const std::uint64_t revision)
 {
     auto source = std::make_shared<const RangeFrame>(std::move(frame));
-    const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*source);
-    if (geometry) setPreparedRange(*geometry, std::move(source), revision);
+    auto topology = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(*source);
+    if (topology) setPreparedRange(std::move(topology), std::move(source), revision);
     else present(std::nullopt, revision);
 }
 

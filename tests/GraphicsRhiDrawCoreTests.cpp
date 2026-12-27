@@ -1184,8 +1184,12 @@ private slots:
             const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
             QVERIFY(cloud && prepared);
             const auto surface = ge::rhi::makeDrawPayload(*prepared, frame, 41);
-            QVERIFY(surface);
-            for (const auto* payload : {&*cloud, &*surface})
+            const auto direct = ge::rhi::makeDrawPayload(
+                GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(*frame), frame, 41);
+            QVERIFY(surface && direct);
+            QString why;
+            QVERIFY2(drawPayloadsEquivalent(*surface, *direct, &why), qPrintable(why));
+            for (const auto* payload : {&*cloud, &*surface, &*direct})
             {
                 QCOMPARE(payload->vertices.size(), std::size_t(6));
                 for (std::size_t i = 0; i < 6U; ++i)
@@ -1999,18 +2003,18 @@ private slots:
             const auto expected = ge::rhi::makeDrawPayload(*syncGeometry, range, 77);
             QVERIFY(expected);
 
-            auto workerGeometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            auto workerGeometry = GraphicsViewerPreparedRange::build(*range, {}, &cancelled);
             QVERIFY(workerGeometry);
-            const auto holder = packPreparedRangeDrawPayload(*workerGeometry, range, {}, &cancelled);
+            const auto holder = packPreparedRangeDrawPayload(workerGeometry->value, range, {}, &cancelled);
             QVERIFY(holder && holder->payload);
             QString why;
             QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
             const auto& source = std::get<ge::rhi::OrganizedSource>(*holder->payload->source);
             QCOMPARE(source.revision, kGraphicsViewerDeferredDrawRevision);
             QVERIFY(source.inspectionResource.isEmpty());
-            QVERIFY(workerGeometry->xyz.empty() && workerGeometry->rgb.empty()
-                    && workerGeometry->heights.empty() && workerGeometry->intensity.empty()
-                    && workerGeometry->confidence.empty());
+            QVERIFY(workerGeometry->value.xyz.empty() && workerGeometry->value.rgb.empty()
+                    && workerGeometry->value.heights.empty() && workerGeometry->value.intensity.empty()
+                    && workerGeometry->value.confidence.empty());
         } else {
             const auto buildCloud = [&]() {
                 GraphicsFrameAssembler builder;
@@ -2102,6 +2106,23 @@ private slots:
         QCOMPARE(materialized->intensity.size(), valid);
         QCOMPARE(materialized->confidence.size(), valid);
         QCOMPARE(materialized->rgb.size(), source->rgb.empty() ? 0U : valid * 3U);
+        for (std::size_t point = 0; point < valid; ++point) {
+            const auto sample = materialized->topology->validIndices[point];
+            const int x = int(sample % source->width), y = int(sample / source->width);
+            QCOMPARE(materialized->xyz[point * 3U], source->heightMapXAt(sample, x));
+            QCOMPARE(materialized->xyz[point * 3U + 1U], source->heightMapYAt(sample, y));
+            QCOMPARE(materialized->xyz[point * 3U + 2U], source->physicalZAt(sample));
+            QCOMPARE(materialized->heights[point], source->physicalZAt(sample));
+            if (source->intensitySampleIsValid(sample))
+                QCOMPARE(materialized->intensity[point], source->intensity[sample]);
+            else QVERIFY(std::isnan(materialized->intensity[point]));
+            if (source->confidenceSampleIsValid(sample))
+                QCOMPARE(materialized->confidence[point], source->confidence[sample]);
+            else QVERIFY(std::isnan(materialized->confidence[point]));
+            if (!source->rgb.empty())
+                for (std::size_t channel = 0; channel < 3U; ++channel)
+                    QCOMPARE(materialized->rgb[point * 3U + channel], source->rgb[sample * 3U + channel]);
+        }
 
         auto topology = std::make_shared<GraphicsViewerRangeTopology>(
             GraphicsViewerRangeTopology{materialized->topology});
@@ -2336,9 +2357,9 @@ private slots:
             const GraphicsFrame frame = workerPayloadRangeFrame(0);
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
             const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            const auto geometry = GraphicsViewerPreparedRange::build(*range, {}, nullptr);
             QVERIFY(geometry);
-            const auto holder = packPreparedRangeDrawPayload(*geometry, range, {}, &cancelled);
+            const auto holder = packPreparedRangeDrawPayload(geometry->value, range, {}, &cancelled);
             QVERIFY(holder && !holder->payload);
         }
         {
