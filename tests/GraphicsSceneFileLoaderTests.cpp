@@ -1233,6 +1233,8 @@ private slots:
     void meshSavedAsPointsKeepsItsUnit();
     void meshPointExportKeepsSeparateHeightMeasurements();
     void plyAndVtpExportSameDisplayGeometry();
+    void rangeSurfaceExportsKeepAuxiliaryMeasurements_data();
+    void rangeSurfaceExportsKeepAuxiliaryMeasurements();
     void plyRangeExportRetainsPointFallback_data();
     void plyRangeExportRetainsPointFallback();
     void vtpRangeExportFallsBackToPoints_data();
@@ -5996,6 +5998,168 @@ void GraphicsSceneFileLoaderTests::plyAndVtpExportSameDisplayGeometry()
             QVERIFY(sameSpan(loadedPly.frame.surfaces().front().payload.triangles, makeSurface().triangles));
             QVERIFY(sameSpan(loadedVtp.frame.surfaces().front().payload.triangles, makeSurface().triangles));
         }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::rangeSurfaceExportsKeepAuxiliaryMeasurements_data()
+{
+    QTest::addColumn<QString>("route");
+    for (const char* route : {"materialized", "gfd", "ply-cloud", "vtp-cloud", "ply-surface", "vtp-surface"})
+        QTest::newRow(route) << QString::fromLatin1(route);
+}
+
+void GraphicsSceneFileLoaderTests::rangeSurfaceExportsKeepAuxiliaryMeasurements()
+{
+    QFETCH(QString, route);
+    RangeFrame range;
+    range.width = 3;
+    range.height = 2;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.lengthUnit = GraphicsLengthUnit::Micrometer;
+    range.xOffset = 1000.0;
+    range.yOffset = -500.0;
+    range.xScale = 250.0;
+    range.yScale = 500.0;
+    range.zOffset = 1000.0;
+    range.zScale = 125.0;
+    range.zValues = makeSpan<float>({2, 4, 6, 8, 10, 12});
+    range.validMask = makeSpan<std::uint8_t>({1, 1, 1, 0, 1, 1});
+    range.rgb = makeSpan<std::uint8_t>({1, 11, 21, 2, 12, 22, 3, 13, 23,
+                                        4, 14, 24, 5, 15, 25, 6, 16, 26});
+    range.intensity = makeSpan<float>({10.25F, 20.5F, 30.75F, 40.F, 50.125F, 60.5F});
+    range.intensityValidMask = makeSpan<std::uint8_t>({1, 0, 1, 1, 1, 1});
+    range.intensityField = {"reflectance", "Reflectance", "count", MeasurementValueDomain::Native,
+                            MeasurementSampleKind::GridSample, 16};
+    range.confidence = makeSpan<float>({0.125F, 0.25F, 0.375F, 0.5F, 0.625F, 0.75F});
+    range.confidenceValidMask = makeSpan<std::uint8_t>({1, 1, 1, 1, 0, 1});
+    range.confidenceField = {"confidence", "Quality", "", MeasurementValueDomain::Decoded,
+                             MeasurementSampleKind::GridSample, 8};
+
+    GraphicsFrameAssembler builder;
+    builder.addRange("range", range, "Range");
+    const auto published = std::move(builder).publish();
+    QVERIFY(published);
+
+    const auto checkDescriptor = [](const MeasurementFieldDescriptor& actual,
+                                    const MeasurementFieldDescriptor& expected,
+                                    const MeasurementSampleKind kind) {
+        QCOMPARE(actual.id, expected.id);
+        QCOMPARE(actual.displayName, expected.displayName);
+        QCOMPARE(actual.unitSymbol, expected.unitSymbol);
+        QCOMPARE(actual.domain, expected.domain);
+        QCOMPARE(actual.sampleKind, kind);
+        QCOMPARE(actual.bitsPerSample, expected.bitsPerSample);
+    };
+    const auto checkFields = [&](const std::vector<ScalarField>& fields, const bool descriptors) {
+        QCOMPARE(fields.size(), std::size_t(2));
+        const auto field = [&](const char* name) {
+            return std::find_if(fields.cbegin(), fields.cend(),
+                                [name](const auto& value) { return value.name == name; });
+        };
+        const auto intensity = field("Intensity");
+        const auto confidence = field("Confidence");
+        QVERIFY(intensity != fields.end());
+        QVERIFY(confidence != fields.end());
+        QCOMPARE(intensity->values.size(), std::size_t(5));
+        QCOMPARE(confidence->values.size(), std::size_t(5));
+        // Sample 3 has no geometry. Sample 1 has no valid Intensity and sample
+        // 4 has no valid Confidence, but both still have geometry and other data.
+        const auto missing = std::numeric_limits<float>::quiet_NaN();
+        const std::array<float, 5> expectedIntensity{10.25F, missing, 30.75F, 50.125F, 60.5F};
+        const std::array<float, 5> expectedConfidence{0.125F, 0.25F, 0.375F, missing, 0.75F};
+        for (std::size_t i = 0; i < expectedIntensity.size(); ++i)
+        {
+            if (std::isnan(expectedIntensity[i])) QVERIFY(std::isnan(intensity->values[i]));
+            else QCOMPARE(intensity->values[i], expectedIntensity[i]);
+            if (std::isnan(expectedConfidence[i])) QVERIFY(std::isnan(confidence->values[i]));
+            else QCOMPARE(confidence->values[i], expectedConfidence[i]);
+        }
+        if (descriptors)
+        {
+            checkDescriptor(intensity->descriptor, range.intensityField, MeasurementSampleKind::Point);
+            checkDescriptor(confidence->descriptor, range.confidenceField, MeasurementSampleKind::Point);
+        }
+    };
+    const auto checkGeometry = [&](const auto& data) {
+        QCOMPARE(data.coordinateUnit, GraphicsLengthUnit::Millimeter);
+        QCOMPARE(toVector(data.xyz), (std::vector<float>{
+            1, -0.5F, 1.25F, 1.25F, -0.5F, 1.5F, 1.5F, -0.5F, 1.75F,
+            1.25F, 0, 2.25F, 1.5F, 0, 2.5F}));
+        QCOMPARE(toVector(data.rgb), (std::vector<std::uint8_t>{
+            1, 11, 21, 2, 12, 22, 3, 13, 23, 5, 15, 25, 6, 16, 26}));
+    };
+    const auto checkSurface = [&](const SurfaceMeshData& data, const bool descriptors) {
+        checkGeometry(data);
+        QCOMPARE(toVector(data.triangles), (std::vector<std::uint32_t>{0, 1, 3, 1, 2, 4, 1, 4, 3}));
+        QCOMPARE(toVector(data.scalars), (std::vector<float>{1.25F, 1.5F, 1.75F, 2.25F, 2.5F}));
+        checkFields(data.scalarFields, descriptors);
+    };
+
+    if (route == QStringLiteral("materialized"))
+    {
+        GraphicsFrameAssembler output;
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(output, range);
+        QVERIFY(cloud);
+        checkGeometry(cloud.value());
+        checkFields(cloud.value().scalarFields, true);
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(output, range);
+        QVERIFY(mesh);
+        checkSurface(mesh.value(), true);
+        return;
+    }
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    if (route == QStringLiteral("gfd"))
+    {
+        const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("range.gfd"));
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QVERIFY(loaded.frame.firstRange());
+        const auto& restored = loaded.frame.firstRange()->payload;
+        QCOMPARE(restored.lengthUnit, range.lengthUnit);
+        QCOMPARE(restored.xScale, range.xScale);
+        QCOMPARE(restored.yScale, range.yScale);
+        QCOMPARE(restored.zScale, range.zScale);
+        QCOMPARE(restored.xOffset, range.xOffset);
+        QCOMPARE(restored.yOffset, range.yOffset);
+        QCOMPARE(restored.zOffset, range.zOffset);
+        QVERIFY(sameSpan(restored.zValues, range.zValues));
+        QVERIFY(sameSpan(restored.rgb, range.rgb));
+        QVERIFY(sameSpan(restored.validMask, range.validMask));
+        QVERIFY(sameSpan(restored.intensity, range.intensity));
+        QVERIFY(sameSpan(restored.intensityValidMask, range.intensityValidMask));
+        QVERIFY(sameSpan(restored.confidence, range.confidence));
+        QVERIFY(sameSpan(restored.confidenceValidMask, range.confidenceValidMask));
+        checkDescriptor(restored.intensityField, range.intensityField, MeasurementSampleKind::GridSample);
+        checkDescriptor(restored.confidenceField, range.confidenceField, MeasurementSampleKind::GridSample);
+        return;
+    }
+
+    const bool surface = route.endsWith(QStringLiteral("-surface"));
+    const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
+    const auto saved = route.startsWith(QStringLiteral("ply-"))
+        ? GraphicsSceneFileIO::savePly(published.value(), directory.filePath("range.ply"), mode)
+        : GraphicsSceneFileIO::saveVtp(published.value(), directory.filePath("range.vtp"), mode);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    // Geometry interchange preserves named observations and their missing
+    // values, not the full producer field descriptors carried by GFD.
+    if (surface)
+    {
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::SurfaceMesh);
+        QVERIFY(loaded.frame.firstSurface());
+        checkSurface(loaded.frame.firstSurface()->payload, false);
+    }
+    else
+    {
+        QCOMPARE(loaded.kind, GraphicsSceneFileKind::PointCloud);
+        QVERIFY(loaded.frame.firstPointCloud());
+        const auto& cloud = loaded.frame.firstPointCloud()->payload;
+        checkGeometry(cloud);
+        checkFields(cloud.scalarFields, false);
     }
 }
 
