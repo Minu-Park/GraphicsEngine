@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The 2D ROI context menu opens asynchronously and cancels unselected actions when dismissed or when the view is hidden. Reopening keeps the normal region selection behavior.
+
 - Native image and organized Range tile hover no longer reports a future source value over an earlier displayed tile. An unconfirmed original is explicitly unavailable; the accepted current tile refreshes the stationary pointer readout.
 
 - Fixed-buffer images that share bytes with a canonical original no longer erase its declared row padding at publication. Independent image padding still clears.

@@ -614,6 +614,7 @@ int LineProfileOverlayController::shortcutRectangleIndex() const
 
 void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition, const QPoint& globalPosition)
 {
+    dismissContextMenu();
     if (!hasImage())
     {
         return;
@@ -621,15 +622,6 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
 
     updateHover(scenePosition);
 
-    QMenu menu(m_menuParent);
-    QAction* lineAction = nullptr;
-    QAction* rectangleAction = nullptr;
-    QAction* histogramAction = nullptr;
-    QAction* projectionAction = nullptr;
-    QAction* measureAction = nullptr;
-    QAction* deleteAction = nullptr;
-    QAction* clearRoisAction = nullptr;
-    QAction* clearResultsAction = nullptr;
     // The menu belongs to the hovered region's identity, not its current
     // position in the list. A host edit can reorder surviving ROIs.
     const std::uint64_t selectedRectangleId = m_hoverRectangleIndex >= 0
@@ -637,45 +629,65 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     const std::uint64_t selectedLineId = m_hoverLineIndex >= 0
         ? m_lines[m_hoverLineIndex].geometry->id : 0;
 
-    lineAction = menu.addAction(tr("Line"));
-    rectangleAction = menu.addAction(tr("Rectangle"));
-    menu.addSeparator();
-    histogramAction = menu.addAction(tr("Histogram"));
-    projectionAction = menu.addAction(selectedLineId != 0 ? tr("Profile") : tr("Projection"));
-    measureAction = menu.addAction(tr("Measure"));
+    auto* const menu = new QMenu(m_menuParent);
+    m_contextMenu = menu;
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    const auto addAction = [&](const QString& text, const ContextAction action) {
+        menu->addAction(text, this, [this, menu, action, selectedRectangleId, selectedLineId] {
+            if (m_contextMenu.data() == menu)
+                performContextAction(action, selectedRectangleId, selectedLineId);
+        });
+    };
+
+    addAction(tr("Line"), ContextAction::Line);
+    addAction(tr("Rectangle"), ContextAction::Rectangle);
+    menu->addSeparator();
+    addAction(tr("Histogram"), ContextAction::Histogram);
+    addAction(selectedLineId != 0 ? tr("Profile") : tr("Projection"), ContextAction::Projection);
+    addAction(tr("Measure"), ContextAction::Measure);
     if (selectedRectangleId != 0 || selectedLineId != 0)
     {
-        menu.addSeparator();
-        deleteAction = menu.addAction(tr("Delete"));
+        menu->addSeparator();
+        addAction(tr("Delete"), ContextAction::Delete);
     }
     const bool hasRois = !m_lines.isEmpty() || !m_rectangles.isEmpty();
     const bool hasAnalysis = m_analysisAvailabilityCallback && m_analysisAvailabilityCallback();
     if (hasRois)
     {
-        menu.addSeparator();
-        clearRoisAction = menu.addAction(tr("Clear ROIs"));
+        menu->addSeparator();
+        addAction(tr("Clear ROIs"), ContextAction::ClearRois);
     }
     if (hasAnalysis)
     {
         if (!hasRois)
         {
-            menu.addSeparator();
+            menu->addSeparator();
         }
-        clearResultsAction = menu.addAction(tr("Clear Results"));
+        addAction(tr("Clear Results"), ContextAction::ClearResults);
     }
+    // Menu actions belong to this view's transient popup, not a separate
+    // synchronous event loop in the context-menu event handler.
+    menu->popup(globalPosition);
+}
 
-    QAction* selected = menu.exec(globalPosition);
-    if (selected == nullptr)
-    {
-        return;
-    }
-    if (selected == clearRoisAction)
+void LineProfileOverlayController::dismissContextMenu()
+{
+    const auto menu = m_contextMenu;
+    m_contextMenu.clear();
+    if (menu) menu->close();
+}
+
+void LineProfileOverlayController::performContextAction(const ContextAction action,
+                                                        const std::uint64_t selectedRectangleId,
+                                                        const std::uint64_t selectedLineId)
+{
+    if (action == ContextAction::ClearRois)
     {
         clearLines();
         clearRectangles();
         return;
     }
-    if (selected == clearResultsAction)
+    if (action == ContextAction::ClearResults)
     {
         if (m_clearResultsCallback)
         {
@@ -683,12 +695,12 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         }
         return;
     }
-    if (selected == rectangleAction)
+    if (action == ContextAction::Rectangle)
     {
         setDrawMode(DrawShape::Rectangle);
         return;
     }
-    if (selected == lineAction)
+    if (action == ContextAction::Line)
     {
         setDrawMode(DrawShape::Line);
         return;
@@ -712,7 +724,7 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
     {
         return;
     }
-    if (selected == histogramAction)
+    if (action == ContextAction::Histogram)
     {
         if (selectedRectangleIndex >= 0)
         {
@@ -728,7 +740,7 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         }
         return;
     }
-    if (selected == projectionAction)
+    if (action == ContextAction::Projection)
     {
         if (selectedRectangleIndex >= 0)
         {
@@ -744,7 +756,7 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         }
         return;
     }
-    if (selected == measureAction)
+    if (action == ContextAction::Measure)
     {
         if (selectedRectangleIndex >= 0)
         {
@@ -760,7 +772,7 @@ void LineProfileOverlayController::showContextMenu(const QPointF& scenePosition,
         }
         return;
     }
-    if (selected == deleteAction)
+    if (action == ContextAction::Delete)
     {
         if (selectedRectangleIndex >= 0)
         {

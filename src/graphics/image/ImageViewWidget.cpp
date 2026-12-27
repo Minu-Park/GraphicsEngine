@@ -767,6 +767,12 @@ void ImageViewWidget::setImage(
     updateHoverInfoAtCursor();
 }
 
+void ImageViewWidget::hideEvent(QHideEvent* event)
+{
+    m_lineProfileOverlay->dismissContextMenu();
+    QWidget::hideEvent(event);
+}
+
 void ImageViewWidget::releaseDisplayBuffers()
 {
     if (m_fitMode == false && m_hasContent && m_view != nullptr)

@@ -253,6 +253,9 @@ signals:
         const QSize& presentationSize,
         bool forceRender);
 
+protected:
+    void hideEvent(QHideEvent* event) override;
+
 private:
     /** @brief Reapplies the fit or manual view transform. */
     void applyViewTransform();

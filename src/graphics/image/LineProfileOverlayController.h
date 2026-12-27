@@ -9,6 +9,7 @@
 #include "engine/analysis/RoiRepository.h"
 
 #include <QObject>
+#include <QPointer>
 #include <QLine>
 #include <QPoint>
 #include <QSize>
@@ -24,6 +25,7 @@ class QGraphicsScene;
 class QGraphicsSimpleTextItem;
 class QGraphicsView;
 class QKeyEvent;
+class QMenu;
 class QWidget;
 
 class LineProfileOverlayController final : public QObject
@@ -80,6 +82,8 @@ public:
      * @param globalPosition Screen-space position for the menu.
      */
     void showContextMenu(const QPointF& scenePosition, const QPoint& globalPosition);
+    /** @brief Cancels an open ROI popup when its view is hidden. */
+    void dismissContextMenu();
 
     void setAnalysisRequestCallback(std::function<void(AnalysisRequest)> callback);
     /**
@@ -93,6 +97,9 @@ public:
 
 private:
     enum class DrawShape { None, Line, Rectangle };
+    enum class ContextAction { Line, Rectangle, Histogram, Projection, Measure, Delete, ClearRois, ClearResults };
+    void performContextAction(ContextAction action, std::uint64_t selectedRectangleId,
+                              std::uint64_t selectedLineId);
     /**
      * @brief Starts or stops interactive creation of a line or Rectangle region.
      * @param shape Active drawing shape, or None to return to navigation.
@@ -190,6 +197,7 @@ private:
     QGraphicsScene* m_scene = nullptr;
     QGraphicsView* m_view = nullptr;
     QWidget* m_menuParent = nullptr;
+    QPointer<QMenu> m_contextMenu;
     QGraphicsLineItem* m_previewOutlineItem = nullptr;
     QGraphicsLineItem* m_previewItem = nullptr;
     QGraphicsRectItem* m_previewRectangleOutline = nullptr;
