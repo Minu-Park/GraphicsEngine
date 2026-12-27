@@ -4194,7 +4194,7 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
     auto context = GraphicsFrameContext::local();
     const auto source = sourceFrame(context, original, declared);
     QVERIFY(source && !source.value().hasImage());
-    const auto projected = GraphicsCpu::deriveRgb8PlanarView(context, source.value(), "rgb-source", "rgb-view");
+    const auto projected = GraphicsCpu::deriveRgbPlanarView(context, source.value(), "rgb-source", "rgb-view");
     QVERIFY(projected && !source.value().hasImage());
     for (std::size_t p = 0; p < original.size(); ++p)
         QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[p].data(),

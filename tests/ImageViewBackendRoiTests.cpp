@@ -1702,7 +1702,7 @@ private slots:
         const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
             const auto source = sourceFrame(context, bytes(next), next);
             if (!source) return source.error();
-            return GraphicsCpu::deriveRgb8PlanarView(context, source.value(), "rgb-source", "rgb-view");
+            return GraphicsCpu::deriveRgbPlanarView(context, source.value(), "rgb-source", "rgb-view");
         };
         const auto frame = make(false);
         QVERIFY(frame);
@@ -1756,7 +1756,7 @@ private slots:
         const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
             const auto source = sourceFrame(frameContext, wordBytes(spec, next), wordLayout(spec), next);
             if (!source) return source.error();
-            return GraphicsCpu::deriveRgb8PlanarView(frameContext, source.value(), "rgb-source", "rgb-view");
+            return GraphicsCpu::deriveRgbPlanarView(frameContext, source.value(), "rgb-source", "rgb-view");
         };
         const auto frame = make(false);
         QVERIFY(frame);

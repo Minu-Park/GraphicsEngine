@@ -233,7 +233,7 @@ void testCpuRgbPlanarSource()
         assert(original && !original.value().hasImage());
         const auto& before = *original.value().firstSourceComponent();
 
-        const auto projected = GraphicsCpu::deriveRgb8PlanarView(
+        const auto projected = GraphicsCpu::deriveRgbPlanarView(
             producer.context(), original.value(), "rgb-source", "rgb-view");
         assert(projected && !original.value().hasImage());
         const auto& after = *projected.value().firstSourceComponent();
@@ -288,7 +288,7 @@ void testCpuRgbPlanarSource()
     // identities remains intact but is outside this narrow interpretation.
     const auto unknown = sourceFrame(producer.context(), bytes(), false, false);
     assert(unknown && !unknown.value().hasImage());
-    assert(!GraphicsCpu::deriveRgb8PlanarView(producer.context(), unknown.value(), "rgb-source", "rgb-view"));
+    assert(!GraphicsCpu::deriveRgbPlanarView(producer.context(), unknown.value(), "rgb-source", "rgb-view"));
     assert(!unknown.value().hasImage() && unknown.value().firstSourceComponent()->payload.isValid());
 }
 
@@ -307,7 +307,7 @@ void testCpuRgbWordPlanarSource()
             const auto raw = wordBytes(spec, next);
             const auto source = sourceFrame(producer.context(), raw, wordLayout(spec), next);
             assert(source && !source.value().hasImage());
-            const auto projected = GraphicsCpu::deriveRgb8PlanarView(producer.context(), source.value(),
+            const auto projected = GraphicsCpu::deriveRgbPlanarView(producer.context(), source.value(),
                 "rgb-source", "rgb-view");
             assert(projected && !source.value().hasImage());
             const auto& before = *source.value().firstSourceComponent();
@@ -354,7 +354,7 @@ void testCpuRgbWordPlanarSource()
         {
             const auto raw = wordBytes(spec, false, order);
             const auto source = sourceFrame(producer.context(), raw, wordLayout(spec, order));
-            assert(source && !GraphicsCpu::deriveRgb8PlanarView(producer.context(), source.value(),
+            assert(source && !GraphicsCpu::deriveRgbPlanarView(producer.context(), source.value(),
                 "rgb-source", "rgb-view"));
             assert(!source.value().hasImage());
             for (std::size_t p = 0; p < raw.size(); ++p)

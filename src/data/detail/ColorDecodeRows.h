@@ -31,12 +31,13 @@ struct ColorRaster
 };
 
 /** Original RGB codes in three explicitly identified, byte-strided PFNC
- * RGB8_Planar rasters. Row padding is never a color sample.
+ * RGB planar rasters. Row padding is never a color sample. PFNC identifies
+ * the LSB-unpacked word format, but the transport specifies byte order.
  */
-class Rgb8PlanarRows
+class RgbPlanarRows
 {
 public:
-    [[nodiscard]] static std::optional<Rgb8PlanarRows> describe(
+    [[nodiscard]] static std::optional<RgbPlanarRows> describe(
         const GraphicsSampleComponent& source) noexcept
     {
         using graphics_frame_detail::resolveSourceLayout;
@@ -44,19 +45,45 @@ public:
         const auto component = resolveSourceLayout(layout.format, layout.standardLayoutFormat);
         if (component.conflict || !component.format
             || component.format->authority != GraphicsFormatAuthority::Pfnc
-            || component.format->name != "RGB8_Planar" || !source.isValid()
-            || layout.parts.size() != 3U || !layout.extent || !layout.extent->height)
+            || !source.isValid() || layout.parts.size() != 3U || !layout.extent || !layout.extent->height)
             return std::nullopt;
+        struct Interpretation
+        {
+            std::string_view name;
+            std::array<std::string_view, 3> roles;
+            int componentBytes;
+            GraphicsImagePixelFormat pixelFormat;
+            GraphicsImagePacking packing;
+        };
+        using F = GraphicsImagePixelFormat;
+        using P = GraphicsImagePacking;
+        // PFNC 2.5 §§6.1.1, 7.1: exact standard names, not inferred
+        // component widths. Only the native readers' little-endian words
+        // are projected here, with original low-bit codes intact.
+        constexpr std::array<Interpretation, 4> views{{
+            {"RGB8_Planar",  {"R8", "G8", "B8"},     1, F::RGB24, P::Packed},
+            {"RGB10_Planar", {"R10", "G10", "B10"},  2, F::RGB10, P::LowBits},
+            {"RGB12_Planar", {"R12", "G12", "B12"},  2, F::RGB12, P::LowBits},
+            {"RGB16_Planar", {"R16", "G16", "B16"},  2, F::RGB48, P::Packed},
+        }};
+        const auto view = std::find_if(views.begin(), views.end(), [&](const auto& item) {
+            return item.name == component.format->name;
+        });
+        if (view == views.end()) return std::nullopt;
+
         const auto width = layout.extent->width, height = *layout.extent->height;
         constexpr auto maxInt = std::uint64_t((std::numeric_limits<int>::max)());
         if (width == 0U || height == 0U || width > maxInt || height > maxInt)
             return std::nullopt;
 
-        Rgb8PlanarRows result;
+        RgbPlanarRows result;
         result.width = static_cast<int>(width);
         result.height = static_cast<int>(height);
-        constexpr std::array<std::string_view, 3> roles{"R8", "G8", "B8"};
-        for (std::size_t p = 0U; p < roles.size(); ++p)
+        result.componentBytes_ = view->componentBytes;
+        result.pixelFormat = view->pixelFormat;
+        result.packing = view->packing;
+        const auto rowBytes = width * std::uint64_t(view->componentBytes);
+        for (std::size_t p = 0U; p < view->roles.size(); ++p)
         {
             const auto& part = layout.parts[p];
             const auto& bytes = source.partBytes[p];
@@ -64,17 +91,18 @@ public:
             // Recognize only explicit, in-order original channel identities;
             // PFNC names the streams, not how an interface has packaged them.
             if (plane.conflict || !plane.format || plane.format->authority != GraphicsFormatAuthority::Pfnc
-                || plane.format->name != roles[p] || part.kind != GraphicsSampleStorageKind::Raster
+                || plane.format->name != view->roles[p] || part.kind != GraphicsSampleStorageKind::Raster
                 || part.encoding || part.firstBitOffset != 0U || !part.extent
                 || part.extent->width != width || part.extent->height != height
                 || !part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
-                || !part.raster->rowStrideBits || *part.raster->rowStrideBits % 8U != 0U)
+                || !part.raster->rowStrideBits || *part.raster->rowStrideBits % 8U != 0U
+                || (view->componentBytes == 2 && part.byteOrder != GraphicsSampleByteOrder::LittleEndian))
                 return std::nullopt;
             const auto stride = *part.raster->rowStrideBits / 8U;
             const auto lastRow = part.rowStartBit(height - 1U);
-            if (stride < width || stride > (std::numeric_limits<std::size_t>::max)()
+            if (stride < rowBytes || stride > (std::numeric_limits<std::size_t>::max)()
                 || !lastRow || *lastRow / 8U > bytes.size()
-                || width > bytes.size() - *lastRow / 8U)
+                || rowBytes > bytes.size() - *lastRow / 8U)
                 return std::nullopt;
             result.planes_[p] = bytes.data();
             result.strides_[p] = static_cast<std::size_t>(stride);
@@ -83,6 +111,9 @@ public:
     }
 
     int width = 0, height = 0;
+    GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
+    GraphicsImagePacking packing = GraphicsImagePacking::Packed;
+    [[nodiscard]] int pixelBytes() const noexcept { return 3 * componentBytes_; }
 
     void write(int y, std::uint8_t* out) const noexcept
     {
@@ -90,15 +121,31 @@ public:
         const auto* r = planes_[0] + row * strides_[0];
         const auto* g = planes_[1] + row * strides_[1];
         const auto* b = planes_[2] + row * strides_[2];
-        for (int x = 0; x < width; ++x)
+        if (componentBytes_ == 1)
         {
-            *out++ = r[x];
-            *out++ = g[x];
-            *out++ = b[x];
+            for (int x = 0; x < width; ++x)
+            {
+                *out++ = r[x];
+                *out++ = g[x];
+                *out++ = b[x];
+            }
+        }
+        else
+        {
+            // Copy each complete little-endian word in channel order. No
+            // alignment assumption, byte swap, scaling or source mutation.
+            for (int x = 0; x < width; ++x)
+            {
+                const auto i = static_cast<std::size_t>(x) * 2U;
+                *out++ = r[i]; *out++ = r[i + 1U];
+                *out++ = g[i]; *out++ = g[i + 1U];
+                *out++ = b[i]; *out++ = b[i + 1U];
+            }
         }
     }
 
 private:
+    int componentBytes_ = 1;
     std::array<const std::uint8_t*, 3> planes_{};
     std::array<std::size_t, 3> strides_{};
 };

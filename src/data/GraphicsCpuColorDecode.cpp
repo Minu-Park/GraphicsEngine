@@ -89,7 +89,7 @@ GraphicsResult<GraphicsImage> decodeYcbcr422(GraphicsFrameContext& context,
         graphics::detail::Ycbcr422Rows(source.data(), static_cast<std::size_t>(source.stride),
             source.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY, *raster));
 }
-GraphicsResult<GraphicsFrame> deriveRgb8PlanarView(GraphicsFrameContext& context,
+GraphicsResult<GraphicsFrame> deriveRgbPlanarView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     const auto sources = frame.sourceComponents();
@@ -105,11 +105,11 @@ GraphicsResult<GraphicsFrame> deriveRgb8PlanarView(GraphicsFrameContext& context
     if (alreadyNamed(frame.images()) || alreadyNamed(frame.ranges())
         || alreadyNamed(frame.pointClouds()) || alreadyNamed(frame.surfaces()) || alreadyNamed(sources))
         return GraphicsFrameError::InvalidInput;
-    const auto rows = graphics::detail::Rgb8PlanarRows::describe(source->payload);
+    const auto rows = graphics::detail::RgbPlanarRows::describe(source->payload);
     if (!rows) return GraphicsFrameError::InvalidInput;
-    if (rows->width > (std::numeric_limits<int>::max)() / 3)
+    if (rows->width > (std::numeric_limits<int>::max)() / rows->pixelBytes())
         return GraphicsFrameError::Capacity;
-    const int stride = rows->width * 3;
+    const int stride = rows->width * rows->pixelBytes();
     const auto rowBytes = static_cast<std::size_t>(stride);
     if (static_cast<std::size_t>(rows->height) > (std::numeric_limits<std::size_t>::max)() / rowBytes)
         return GraphicsFrameError::Capacity;
@@ -131,8 +131,9 @@ GraphicsResult<GraphicsFrame> deriveRgb8PlanarView(GraphicsFrameContext& context
         image.width = rows->width;
         image.height = rows->height;
         image.stride = stride;
-        image.pixelFormat = GraphicsImagePixelFormat::RGB24;
-        image.bitsPerPixel = 24;
+        image.pixelFormat = rows->pixelFormat;
+        image.packing = rows->packing;
+        image.bitsPerPixel = rows->pixelBytes() * 8;
         builder.addImage(imageId, std::move(image), source->descriptor.displayName, source->descriptor.groupId);
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = source->descriptor.capture;
