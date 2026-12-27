@@ -6,6 +6,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
+#include <string_view>
 
 namespace graphics::detail {
 namespace {
@@ -25,6 +28,79 @@ struct ColorRaster
     {
         return y + static_cast<int>(std::int64_t{row} * height / outputHeight);
     }
+};
+
+/** Original RGB codes in three explicitly identified, byte-strided PFNC
+ * RGB8_Planar rasters. Row padding is never a color sample.
+ */
+class Rgb8PlanarRows
+{
+public:
+    [[nodiscard]] static std::optional<Rgb8PlanarRows> describe(
+        const GraphicsSampleComponent& source) noexcept
+    {
+        using graphics_frame_detail::resolveSourceLayout;
+        const auto& layout = source.layout;
+        const auto component = resolveSourceLayout(layout.format, layout.standardLayoutFormat);
+        if (component.conflict || !component.format
+            || component.format->authority != GraphicsFormatAuthority::Pfnc
+            || component.format->name != "RGB8_Planar" || !source.isValid()
+            || layout.parts.size() != 3U || !layout.extent || !layout.extent->height)
+            return std::nullopt;
+        const auto width = layout.extent->width, height = *layout.extent->height;
+        constexpr auto maxInt = std::uint64_t((std::numeric_limits<int>::max)());
+        if (width == 0U || height == 0U || width > maxInt || height > maxInt)
+            return std::nullopt;
+
+        Rgb8PlanarRows result;
+        result.width = static_cast<int>(width);
+        result.height = static_cast<int>(height);
+        constexpr std::array<std::string_view, 3> roles{"R8", "G8", "B8"};
+        for (std::size_t p = 0U; p < roles.size(); ++p)
+        {
+            const auto& part = layout.parts[p];
+            const auto& bytes = source.partBytes[p];
+            const auto plane = resolveSourceLayout(part.format, part.standardLayoutFormat);
+            // Recognize only explicit, in-order original channel identities;
+            // PFNC names the streams, not how an interface has packaged them.
+            if (plane.conflict || !plane.format || plane.format->authority != GraphicsFormatAuthority::Pfnc
+                || plane.format->name != roles[p] || part.kind != GraphicsSampleStorageKind::Raster
+                || part.encoding || part.firstBitOffset != 0U || !part.extent
+                || part.extent->width != width || part.extent->height != height
+                || !part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
+                || !part.raster->rowStrideBits || *part.raster->rowStrideBits % 8U != 0U)
+                return std::nullopt;
+            const auto stride = *part.raster->rowStrideBits / 8U;
+            const auto lastRow = part.rowStartBit(height - 1U);
+            if (stride < width || stride > (std::numeric_limits<std::size_t>::max)()
+                || !lastRow || *lastRow / 8U > bytes.size()
+                || width > bytes.size() - *lastRow / 8U)
+                return std::nullopt;
+            result.planes_[p] = bytes.data();
+            result.strides_[p] = static_cast<std::size_t>(stride);
+        }
+        return result;
+    }
+
+    int width = 0, height = 0;
+
+    void write(int y, std::uint8_t* out) const noexcept
+    {
+        const auto row = static_cast<std::size_t>(y);
+        const auto* r = planes_[0] + row * strides_[0];
+        const auto* g = planes_[1] + row * strides_[1];
+        const auto* b = planes_[2] + row * strides_[2];
+        for (int x = 0; x < width; ++x)
+        {
+            *out++ = r[x];
+            *out++ = g[x];
+            *out++ = b[x];
+        }
+    }
+
+private:
+    std::array<const std::uint8_t*, 3> planes_{};
+    std::array<std::size_t, 3> strides_{};
 };
 
 /**

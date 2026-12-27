@@ -1177,6 +1177,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             PRIVATE
                 GraphicsEngine::Viewer
                 GraphicsEngine::Cpu
+                GraphicsEngine::FrameRecord
                 Qt6::Test
                 TIFF::TIFF
                 VTK::CommonCore

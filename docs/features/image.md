@@ -105,7 +105,12 @@ missing color. Generic full-scale YCbCr 4:2:2 reports original luma and the
 shared Cb/Cr codes in zoom labels, and full hover also reports converted RGB.
 The YCbCr601 and YCbCr709 identities use different colorimetry and remain
 original-source-only until their dedicated decoders are available. Compressed
-JPEG reads from its full-size decoded source raster.
+JPEG reads from its full-size decoded source raster. An explicitly CPU-projected
+PFNC RGB8_Planar resource uses existing RGB24 presentation and exact RGB source
+codes with no display scaling between its original channels and derived image;
+its original three plane parts remain separate in the frame. This does not turn
+raw-only planar components into implicit Viewer inputs.
+
 
 
 ### Native Image

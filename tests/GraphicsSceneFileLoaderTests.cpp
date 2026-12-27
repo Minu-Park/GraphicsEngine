@@ -29,6 +29,7 @@
 #include <map>
 #include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/GraphicsFrameInternals.h"
+#include "framerecord/GraphicsFrameRecord.h"
 #include "engine/io/GraphicsSceneFileLoader.h"
 #include "engine/GraphicsViewerFileOperations.h"
 #include "engine/GraphicsViewerFileService.h"
@@ -4229,6 +4230,62 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
         QCOMPARE(readable, std::size_t(48));
     };
     check(projected.value());
+
+    // Exercise the actual CPU-derived frame through the same FrameRecord
+    // codec used by IPC; one locator/provider request per physical span.
+    struct RelocatedParts final : GraphicsSampleLocator, GraphicsSampleProvider
+    {
+        std::vector<GraphicsSpan<std::uint8_t>> source, relocated;
+        mutable std::size_t located = 0U, provided = 0U;
+        GraphicsResult<GraphicsStoragePlace> locate(const void* data, std::size_t size,
+            std::size_t) const noexcept override
+        {
+            for (std::size_t i = 0; i < source.size(); ++i)
+                if (data == source[i].data() && size == source[i].size())
+                {
+                    ++located;
+                    return GraphicsStoragePlace{static_cast<std::uint32_t>(i), 0U};
+                }
+            return GraphicsFrameError::InvalidInput;
+        }
+        GraphicsResult<GraphicsSpan<std::uint8_t>> samples(const GraphicsStoragePlace& place,
+            std::uint64_t size, std::size_t) const noexcept override
+        {
+            if (place.storage >= relocated.size() || place.offset != 0U
+                || size != relocated[place.storage].size())
+                return GraphicsFrameError::InvalidInput;
+            ++provided;
+            return relocated[place.storage];
+        }
+    } storage;
+    auto collect = [&](const auto& span, std::size_t, std::size_t) {
+        if (!span.empty()) storage.source.push_back(GraphicsFrameAssembler::asBytes(span));
+    };
+    graphics_frame_detail::forEachSpan(projected.value(), collect);
+    GraphicsSampleComponentLayout storageLayout;
+    storageLayout.parts.resize(storage.source.size()); // exact byte spans; no sample interpretation
+    std::vector<GraphicsSamplePartSource> relocatedInputs;
+    for (const auto& span : storage.source) relocatedInputs.push_back({span.data(), span.size()});
+    GraphicsFrameBuilder moveStorage(context);
+    moveStorage.addSourceComponent("record-storage", storageLayout, relocatedInputs);
+    const auto relocation = moveStorage.publish();
+    QVERIFY(relocation);
+    storage.relocated = relocation.value().firstSourceComponent()->payload.partBytes;
+    QCOMPARE(storage.source.size(), std::size_t(4));
+    std::vector<std::uint8_t> record;
+    const auto written = writeGraphicsFrameRecord(projected.value(), storage, record);
+    QVERIFY(written);
+    QCOMPARE(storage.located, std::size_t(4));
+    const auto transported = readGraphicsFrameRecord(record.data(), record.size(), storage, context);
+    QVERIFY(transported);
+    QCOMPARE(storage.provided, std::size_t(4));
+    check(transported.value());
+    for (std::size_t p = 0U; p < original.size(); ++p)
+        QVERIFY(transported.value().firstSourceComponent()->payload.partBytes[p].data()
+            != projected.value().firstSourceComponent()->payload.partBytes[p].data());
+
+    QVERIFY(transported.value().firstImage()->payload.data() != projected.value().firstImage()->payload.data());
+
     QByteArray encoded;
     QBuffer output(&encoded);
     QVERIFY(output.open(QIODevice::WriteOnly));

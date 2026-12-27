@@ -198,6 +198,16 @@ identities.
   Such a relationship is provenance, not a sample alias: converted samples
   retain their own actual layout. A byte-compatible alias already identifies
   its source and need not repeat that reference.
+- An explicitly requested, internal CPU projection of standard PFNC RGB8_Planar
+  can add one derived RGB24 image to a revised frame. It requires three separately
+  described R8, G8, and B8 raster parts in that order, the same declared sample
+  grid, and byte-strided rows. Reported or documented standard identities use
+  the same registry resolution. Each original part retains its actual bytes,
+  stride, capture and frame metadata; only the interleaved output is newly
+  allocated, with a whole-component source reference instead of a sample alias.
+  An opaque or ambiguously described plane arrangement remains original-source-only.
+  This explicit CPU operation does not automatically project components at Viewer
+  ingress, or change the number of supported direct aliases.
 - Other interpretation and decoder coverage are separate integration work.
   Preserve an unrecognized identity and its bytes; do not present it as known
   Mono, RGB or coordinate format. Layout metadata and ordered sample aliases

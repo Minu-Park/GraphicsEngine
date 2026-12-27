@@ -6,6 +6,8 @@
 
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.
 
+- The native CPU layer can explicitly derive an RGB24 view from separately described PFNC RGB8_Planar R8/G8/B8 planes, retaining original bytes, capture facts and source relationship in the revised frame. Automatic raw-only Viewer projection is not enabled.
+
 - PFNC RGB8a32 source components share the existing RGBX32 view without treating the fourth alignment byte as alpha. RGBX hover and zoomed labels now read the three original color codes, including their full depth for existing higher-bit RGBX formats.
 
 - PFNC Mono1p source components can share the existing Binary view in declared LSB-first byte-strided rows, including widths not divisible by eight. Hover and zoom labels report the original bit code (0 or 1); display pixels remain black or white.
