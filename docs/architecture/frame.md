@@ -322,7 +322,6 @@ frame, so a consumer does not see it; GraphicsEngine code reads it with
 
 ## Native resource contracts
 
-- `GraphicsFrameStorage::declaredRetainedBytes()`: Qt-free overflow-safe accounting of declared readable image storage and buffer/string capacities for explicit consumer admission. Shared storage counts per call; allocator/control-block overhead and allocations beyond readable image size are unknown. It is not a resident-memory bound and is not called by streaming ingress.
 - `GraphicsImage`: shared storage plus validated dimensions, stride, bit depth, and pixel format for native 2D input.
 - `GraphicsWriteLayout.h`/`appendGraphicsAligned()`: overflow-checked size and offset planning for a producer that stores several arrays in one reservation.
 - `GraphicsRangeFrameWriter`: fills one organized range in caller-provided or ordinary storage. Its failed-rule code distinguishes invalid dimensions and unsupported block size from refused destination storage. When a destination request was possible, `blockBytes()` gives the required allocation size even if the request failed.
