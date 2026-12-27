@@ -5141,14 +5141,41 @@ void GraphicsSceneFileLoaderTests::meshSavedAsPointsKeepsItsUnit()
     {
         auto mesh = makeSurface();
         mesh.coordinateUnit = unit;
+        mesh.rgb = makeSpan<std::uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 9});
+        mesh.scalars = makeSpan<float>({11.25F, 22.5F, 33.75F});
+        mesh.scalarFields.push_back({"Confidence", makeSpan<float>({0.125F, 0.5F, 1.0F}), {}});
         GraphicsFrameAssembler builder;
-        builder.addSurface("surface", std::move(mesh), "Surface");
-        const auto saved = GraphicsSceneFileIO::saveVtp(std::move(builder).publish().value(),
-            directory.filePath(QStringLiteral("mesh.vtp")), GraphicsDisplayMode::PointCloud3D);
-        QVERIFY2(saved.success, qPrintable(saved.error));
-        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
-        QVERIFY(loaded.succeeded() && loaded.frame.hasPointCloud());
-        QCOMPARE(loaded.frame.pointClouds().front().payload.coordinateUnit, unit);
+        builder.addSurface("surface", mesh, "Surface");
+        const auto frame = std::move(builder).publish().value();
+        // Saving the same directly supplied mesh as points removes triangle
+        // topology, but must not remove a measured per-vertex value.
+        for (const auto& saved : {
+                 GraphicsSceneFileIO::savePly(frame, directory.filePath(QStringLiteral("mesh.ply")),
+                                              GraphicsDisplayMode::PointCloud3D),
+                 GraphicsSceneFileIO::saveVtp(frame, directory.filePath(QStringLiteral("mesh.vtp")),
+                                              GraphicsDisplayMode::PointCloud3D)})
+        {
+            QVERIFY2(saved.success, qPrintable(saved.error));
+            const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            QCOMPARE(loaded.kind, GraphicsSceneFileKind::PointCloud);
+            QVERIFY(loaded.frame.hasPointCloud());
+            const auto& cloud = loaded.frame.pointClouds().front().payload;
+            QCOMPARE(cloud.coordinateUnit, unit);
+            QVERIFY(sameSpan(cloud.xyz, mesh.xyz));
+            QVERIFY(sameSpan(cloud.rgb, mesh.rgb));
+            const auto findField = [&](const char* name) {
+                return std::find_if(cloud.scalarFields.cbegin(), cloud.scalarFields.cend(),
+                                    [name](const auto& field) { return field.name == name; });
+            };
+            const auto confidence = findField("Confidence");
+            QVERIFY(confidence != cloud.scalarFields.cend());
+            QVERIFY(sameSpan(confidence->values, mesh.scalarFields.front().values));
+            const auto height = findField("Height");
+            QVERIFY2(height != cloud.scalarFields.cend(), qPrintable(saved.filePath));
+            QVERIFY(sameSpan(height->values, mesh.scalars));
+            QCOMPARE(cloud.scalarFields.size(), std::size_t{2});
+        }
     }
 }
 
