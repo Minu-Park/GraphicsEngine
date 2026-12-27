@@ -50,6 +50,7 @@
 #include <optional>
 #include <stdexcept>
 #include <cstring>
+#include <functional>
 
 // Heap-allocation counter for the #867 P1 warm-path check below (same
 // malloc-forwarding pattern as GraphicsEngineBackendZeroAllocTests): the
@@ -337,7 +338,9 @@ void sendMouseMove(QWidget* target, const QPoint& local)
 
 bool selectContextAction(LineProfileOverlayController& controller,
                          QGraphicsView& view,
-                         const QString& text)
+                         const QString& text,
+                         const QPointF& scenePosition = QPointF(1.0, 1.0),
+                         std::function<void()> beforeSelection = {})
 {
     bool selected = false;
     QTimer::singleShot(0,
@@ -348,6 +351,7 @@ bool selectContextAction(LineProfileOverlayController& controller,
                            {
                                return;
                            }
+                           if (beforeSelection) beforeSelection();
                            for (QAction* const action : menu->actions())
                            {
                                if (action->text() == text)
@@ -358,8 +362,9 @@ bool selectContextAction(LineProfileOverlayController& controller,
                                    return;
                                }
                            }
+                           menu->close();
                        });
-    controller.showContextMenu(QPointF(1.0, 1.0), view.mapToGlobal(QPoint(10, 10)));
+    controller.showContextMenu(scenePosition, view.mapToGlobal(QPoint(10, 10)));
     return selected;
 }
 }
@@ -3829,6 +3834,98 @@ private slots:
         QCOMPARE(captured->height, source.height);
         QCOMPARE(captured->stride, source.stride);
         QCOMPARE(captured->pixelFormat, source.pixelFormat);
+    }
+
+    void menuActionsKeepTheSelectedRegionIdentity_data()
+    {
+        QTest::addColumn<bool>("rectangle");
+        QTest::addColumn<QString>("action");
+        QTest::addColumn<int>("analysisMode");
+        QTest::addColumn<int>("removedIndex");
+        QTest::newRow("line-measure") << false << QStringLiteral("Measure") << int(AnalysisMode::Measure) << 0;
+        QTest::newRow("line-profile") << false << QStringLiteral("Profile") << int(AnalysisMode::LineProfile) << 0;
+        QTest::newRow("line-delete") << false << QStringLiteral("Delete") << -1 << 0;
+        QTest::newRow("rectangle-histogram") << true << QStringLiteral("Histogram") << int(AnalysisMode::Histogram) << 0;
+        QTest::newRow("rectangle-projection") << true << QStringLiteral("Projection") << int(AnalysisMode::ProjectionProfile) << 0;
+        QTest::newRow("rectangle-delete") << true << QStringLiteral("Delete") << -1 << 0;
+        QTest::newRow("selected-line-removed") << false << QStringLiteral("Measure") << int(AnalysisMode::Measure) << 1;
+    }
+
+    void menuActionsKeepTheSelectedRegionIdentity()
+    {
+        QFETCH(bool, rectangle);
+        QFETCH(QString, action);
+        QFETCH(int, analysisMode);
+        QFETCH(int, removedIndex);
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        QWidget parent;
+        LineProfileOverlayController controller(&scene, &view, &parent);
+        controller.setImageSize(QSize(100, 100));
+        QVector<RoiRecord> regions;
+        for (int y : {10, 40, 70})
+        {
+            AnalysisRegion geometry;
+            geometry.shape = rectangle ? AnalysisRegionShape::Rectangle : AnalysisRegionShape::Line;
+            if (rectangle) {
+                geometry.center = QPointF(30, y);
+                geometry.width = 14;
+                geometry.height = 8;
+            } else {
+                geometry.line = QLine(QPoint(20, y), QPoint(40, y));
+            }
+            const auto created = controller.createRegion(geometry);
+            QCOMPARE(created.error, RoiError::None);
+            QVERIFY(created.record);
+            regions.append(*created.record);
+        }
+        QVector<AnalysisRequest> requests;
+        QVector<std::uint64_t> removedIds;
+        controller.setAnalysisRequestCallback([&](AnalysisRequest request) { requests.append(std::move(request)); });
+        controller.setRegionRemovedCallback([&](std::uint64_t id) { removedIds.append(id); });
+
+        // A normal host edit removes one of three regions while the real menu
+        // is open. The originally hovered middle region and its original slot
+        // are ordinary UI targets; the third region remains available throughout.
+        const auto chosenId = regions[1].region.id;
+        bool hostRemoval = false;
+        QVERIFY(selectContextAction(controller, view, action, QPointF(30.5, 40.5), [&] {
+            hostRemoval = controller.removeRegion(regions[removedIndex].id).error == RoiError::None;
+        }));
+        QVERIFY(hostRemoval);
+        QCOMPARE(removedIds.front(), regions[removedIndex].region.id);
+        if (removedIndex == 1)
+        {
+            // The selected target is gone, not a request to analyze the whole image.
+            QVERIFY(requests.isEmpty());
+            QCOMPARE(removedIds.size(), 1);
+            QCOMPARE(controller.regions().size(), 2);
+        }
+        else if (analysisMode == -1)
+        {
+            QVERIFY(requests.isEmpty());
+            QCOMPARE(removedIds.size(), 2);
+            QCOMPARE(removedIds.back(), chosenId);
+            const auto remaining = controller.regions();
+            QCOMPARE(remaining.size(), 1);
+            QCOMPARE(remaining.front().region.id, regions[2].region.id);
+        }
+        else
+        {
+            QCOMPARE(requests.size(), 1);
+            QCOMPARE(requests.front().region.id, chosenId);
+            QCOMPARE(static_cast<int>(requests.front().mode), analysisMode);
+            QCOMPARE(controller.regions().size(), 2);
+        }
+        // A menu opened over an empty part of the image still targets the
+        // complete image for analysis, independently of the previous menu.
+        requests.clear();
+        QVERIFY(selectContextAction(controller, view, QStringLiteral("Measure"), QPointF(90, 90)));
+        QCOMPARE(requests.size(), 1);
+        QCOMPARE(requests.front().mode, AnalysisMode::Measure);
+        QCOMPARE(requests.front().region.id, std::uint64_t(0));
+        QCOMPARE(requests.front().region.width, 100.0);
+        QCOMPARE(requests.front().region.height, 100.0);
     }
 
     void creatingRoiDoesNotRunAnalysis()
