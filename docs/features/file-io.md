@@ -68,6 +68,9 @@ with nine significant digits, which reproduces the exact value. The VTI origin
 and spacing are Float64, and the organized-range `Z` point array exported in
 VTI and VTS is Float64 as well. A mesh saved as points keeps its coordinate unit. PLY
 records a known unit in a comment and loads files without it as `Unspecified`.
+When a physical Range has no declared unit, its derived point cloud and surface
+keep bare coordinates and export no fabricated millimetre unit; known Range
+lengths still convert to millimetres for geometry.
 
 Import does not keep that precision for every format: PLY and VTP geometry
 loads into the Float32 coordinates of `PointCloudData` and `SurfaceMeshData`.

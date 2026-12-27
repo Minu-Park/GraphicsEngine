@@ -1161,7 +1161,8 @@ private slots:
     void importsVtiInPlaneDirection();
     void savesOrthogonalAffineRangeAsVti_data();
     void savesOrthogonalAffineRangeAsVti();
-    void affineRangeGeometryPreservesLengthUnit();
+    void rangeGeometryPreservesLengthUnit_data();
+    void rangeGeometryPreservesLengthUnit();
     void affineRangeMeasurementIsTranslationInvariant();
     void structuredGridRejectsUndefinedIntegerSamplesAndModes();
     void largeImagesDoNotDependOnTheQtAllocationLimit_data();
@@ -1902,8 +1903,17 @@ void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti()
     checkFile(GraphicsSaveFormatPlan::execute(request));
 }
 
-void GraphicsSceneFileLoaderTests::affineRangeGeometryPreservesLengthUnit()
+void GraphicsSceneFileLoaderTests::rangeGeometryPreservesLengthUnit_data()
 {
+    QTest::addColumn<int>("coordinateMode");
+    QTest::newRow("affine-control") << int(RangeFrameXYCoordinateMode::AffinePhysical);
+    QTest::newRow("uniform-physical") << int(RangeFrameXYCoordinateMode::UniformPhysical);
+    QTest::newRow("explicit-xy") << int(RangeFrameXYCoordinateMode::ExplicitXY);
+}
+
+void GraphicsSceneFileLoaderTests::rangeGeometryPreservesLengthUnit()
+{
+    QFETCH(int, coordinateMode);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     // The same physical-grid shape can carry calibrated lengths or bare
@@ -1912,11 +1922,24 @@ void GraphicsSceneFileLoaderTests::affineRangeGeometryPreservesLengthUnit()
     {
         RangeFrame range;
         range.width = 3; range.height = 2;
-        range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+        range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinateMode);
         range.lengthUnit = unit;
-        range.xOffset = 17.0; range.yOffset = -6.25;
-        range.xScale = 0.0; range.yScale = 0.0;
-        range.xRowStep = -1.5; range.yColumnStep = 0.25;
+        if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
+        {
+            range.xOffset = 17.0; range.yOffset = -6.25;
+            range.xScale = 0.0; range.yScale = 0.0;
+            range.xRowStep = -1.5; range.yColumnStep = 0.25;
+        }
+        else if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical)
+        {
+            range.xOffset = 17.0; range.yOffset = -6.25;
+            range.xScale = 0.25; range.yScale = 1.5;
+        }
+        else
+        {
+            range.xValues = makeSpan<float>({17.F,17.F,17.F,15.5F,15.5F,15.5F});
+            range.yValues = makeSpan<float>({-6.25F,-6.F,-5.75F,-6.25F,-6.F,-5.75F});
+        }
         range.zValues = makeSpan<float>({10, 11, 12, 13, 14, 15});
         range.intensity = makeSpan<float>({20, 22, 24, 26, 28, 30});
         GraphicsFrameAssembler sourceBuilder;

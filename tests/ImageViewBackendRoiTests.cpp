@@ -3430,6 +3430,91 @@ private slots:
         QVERIFY(!hasSuffix(QStringLiteral(" | RGB 230 11 14")));
     }
 
+    void affineRangeViewUsesPhysicalAspectAndOriginalHover_data()
+    {
+        QTest::addColumn<bool>("unitless");
+        QTest::newRow("right-angle-unitless") << true;
+        QTest::newRow("three-four-five-micrometres") << false;
+    }
+
+    void affineRangeViewUsesPhysicalAspectAndOriginalHover()
+    {
+        QFETCH(bool, unitless);
+        RangeFrame range;
+        range.width = 3; range.height = 2;
+        range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+        if (unitless)
+        {
+            range.xOffset = 17.0; range.yOffset = -6.25;
+            range.xScale = 0.; range.yScale = 0.;
+            range.xRowStep = -1.5; range.yColumnStep = 0.25;
+        }
+        else
+        {
+            range.xOffset = 1250.0; range.yOffset = -750.0;
+            range.xScale = 150.0; range.yScale = 900.0;
+            range.xRowStep = -1200.0; range.yColumnStep = 200.0;
+        }
+        range.zValues = makeSpan<float>({10,11,12,13,14,15});
+        range.intensity = makeSpan<float>({20,22,24,26,28,30});
+        range.validMask = makeSpan<std::uint8_t>({1,1,1,1,0,1});
+        range.intensityValidMask = makeSpan<std::uint8_t>({1,1,1,0,1,1});
+        QVERIFY(range.isValid());
+        QVERIFY(!range.rangeSampleIsValid(4U) && range.intensitySampleIsValid(4U));
+
+        ImageViewBackend backend;
+        backend.resize(640, 480);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        QSignalSpy hover(&backend, &ImageViewBackend::hoverInfoChanged);
+
+        const auto verifyAccepted = [&](const RangeFrame& source, double aspect, const QString& expected) {
+            backend.setRangeFrame(source, RangeFrameChannel::Intensity);
+            backend.widget()->setZoomFactor(24.0);
+            // The actual displayed tile must have the new source before
+            // inspecting its mapping or numeric readout.
+            QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+            QTRY_VERIFY(backend.displayedNativeTileRect().contains(QPoint(1, 1)));
+            QTRY_COMPARE(backend.rangeHoverText(QPoint(1, 1)), expected);
+            const auto state = backend.widget()->viewportState();
+            const auto& toViewport = state.sourceToViewport;
+            QVERIFY(toViewport[0] > 0.0);
+            QVERIFY(std::abs(toViewport[4] / toViewport[0] - aspect) < 1.e-9);
+            QVERIFY(std::abs(toViewport[1]) < 1.e-9 && std::abs(toViewport[3]) < 1.e-9);
+
+            // Move at the actual visible centre of the original grid sample,
+            // using Qt's production source-to-viewport mapping, not raster
+            // coordinates from a preview. Assert the resulting user readout.
+            const auto mouse = view->mapFromScene(QPointF(1.5, 1.5));
+            QVERIFY(view->viewport()->rect().contains(mouse));
+            hover.clear();
+            const auto hasExpected = [&] {
+                sendMouseMove(view->viewport(), mouse);
+                return std::any_of(hover.cbegin(), hover.cend(), [&](const auto& emission) {
+                    return emission.at(0).toString() == expected;
+                });
+            };
+            QTRY_VERIFY(hasExpected());
+        };
+
+        // Both differ from 1:1 and from the ratio of diagonal coefficients.
+        // Pixel order remains the source grid; coordinates are the actual
+        // world pair, and the missing Z does not erase valid Intensity.
+        verifyAccepted(range, 6.0, unitless ? QStringLiteral("X15.5 Y-6 | Intensity 28")
+            : QString::fromUtf8("X200 µm Y350 µm | Intensity 28"));
+        // A subsequent, already-supported uniform source must install its
+        // own aspect and coordinates rather than retain the affine basis.
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xOffset = range.yOffset = 0.0;
+        range.xScale = 1.0; range.yScale = 2.0;
+        range.xRowStep = range.yColumnStep = 0.0;
+        verifyAccepted(range, 2.0, unitless ? QStringLiteral("X1 Y2 | Intensity 28")
+            : QString::fromUtf8("X1 µm Y2 µm | Intensity 28"));
+    }
+
     void rangeTileHoverWaitsForAcceptedChannel()
     {
         RangeFrame range;
