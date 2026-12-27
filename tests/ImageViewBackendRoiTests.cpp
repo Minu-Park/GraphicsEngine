@@ -2,6 +2,8 @@
 #include "GraphicsStandardYcbcr422SourceFixture.h"
 #include "GraphicsStandardMono1pSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
+#include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "data/GraphicsCpuColorDecode.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -1691,6 +1693,111 @@ private slots:
         QTRY_COMPARE(labels(pixel), QString("R 9\nG 90\nB 170"));
         QCOMPARE(raster.pixelColor(0, 0), QColor(9, 90, 170, 255));
         QCOMPARE(accepted(pixel), QString("R 8\nG 90\nB 170"));
+    }
+
+    void rgbPlanarDirectViewKeepsSubmittedThreeCodes()
+    {
+        using namespace GraphicsStandardRgbPlanarSourceFixture;
+        auto context = GraphicsFrameContext::local();
+        const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
+            const auto source = sourceFrame(context, bytes(next), next);
+            if (!source) return source.error();
+            return GraphicsCpu::deriveRgbPlanarView(context, source.value(), "rgb-source", "rgb-view");
+        };
+        const auto frame = make(false);
+        QVERIFY(frame);
+        ImageViewBackend backend;
+        backend.resize(320, 240);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.widget()->setZoomFactor(64);
+        const QPoint pixel(2, 1);
+        const auto original = frame.value().firstImage()->payload;
+        backend.setImage(original);
+        QVERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().size(), QSize(width, height));
+        QCOMPARE(backend.widget()->image().pixelColor(pixel), QColor(8, 90, 170, 255));
+        const auto accepted = backend.widget()->image();
+        QCOMPARE(ImageHoverSampler::nativeHoverText(original, ImageDisplayPlan::resolve(original, {}), pixel),
+                 QString("X2 Y1 | RGB 8 90 170"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(original, ImageDisplayPlan::resolve(original, {}), pixel),
+                 QString("R 8\nG 90\nB 170"));
+
+        // RGB24 normally installs directly, rather than queuing a native
+        // tile conversion. The actual direct raster and hover must change
+        // together on the next ordinary source revision.
+        auto next = make(true);
+        QVERIFY(next);
+        const auto replacement = next.value().firstImage()->payload;
+        backend.setImage(replacement);
+        QVERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(backend.widget()->image().pixelColor(pixel), QColor(230, 11, 14, 255));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(replacement, ImageDisplayPlan::resolve(replacement, {}), pixel),
+                 QString("X2 Y1 | RGB 230 11 14"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(replacement, ImageDisplayPlan::resolve(replacement, {}), pixel),
+                 QString("R 230\nG 11\nB 14"));
+        QCOMPARE(accepted.pixelColor(pixel), QColor(8, 90, 170, 255));
+    }
+
+    void rgbWordPlanarTileLabelsKeepSubmittedCodes_data()
+    {
+        QTest::addColumn<int>("wordCase");
+        QTest::newRow("rgb10") << 0;
+        QTest::newRow("rgb12") << 1;
+        QTest::newRow("rgb16") << 2;
+    }
+
+    void rgbWordPlanarTileLabelsKeepSubmittedCodes()
+    {
+        using namespace GraphicsStandardRgbPlanarSourceFixture;
+        QFETCH(int, wordCase);
+        const auto& spec = wordCases[wordCase];
+        auto frameContext = GraphicsFrameContext::local();
+        const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
+            const auto source = sourceFrame(frameContext, wordBytes(spec, next), wordLayout(spec), next);
+            if (!source) return source.error();
+            return GraphicsCpu::deriveRgbPlanarView(frameContext, source.value(), "rgb-source", "rgb-view");
+        };
+        const auto frame = make(false);
+        QVERIFY(frame);
+        const QPoint pixel(2, 1);
+        const auto expected = [&](bool next) {
+            return QStringLiteral("R %1\nG %2\nB %3")
+                .arg(wordCode(spec, pixel.x(), pixel.y(), 0, next))
+                .arg(wordCode(spec, pixel.x(), pixel.y(), 1, next))
+                .arg(wordCode(spec, pixel.x(), pixel.y(), 2, next));
+        };
+        QObject context;
+        NativeTileScheduler::PixelValues labels;
+        QImage raster;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
+                raster = image;
+                labels = std::move(values);
+                return true;
+            }, []() {}, []() {});
+        NativeTileScheduler::Request request;
+        request.source = frame.value().firstImage()->payload;
+        request.plan = ImageDisplayPlan::resolve(request.source, {});
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(request.source, request.plan, QRect(pixel, QSize(1, 1)));
+        QCOMPARE(request.sourceRect, QRect(2, 1, 1, 1));
+        request.presentationSize = request.sourceRect.size();
+        request.capturePixelValues = true;
+        scheduler.request(request, request.sourceRect, false);
+        QTRY_VERIFY(bool(labels));
+        QCOMPARE(labels(pixel), expected(false));
+        const auto accepted = labels;
+        const auto acceptedColor = raster.pixelColor(0, 0);
+        const auto next = make(true);
+        QVERIFY(next);
+        request.source = next.value().firstImage()->payload;
+        request.plan = ImageDisplayPlan::resolve(request.source, {});
+        ++request.sourceSerial;
+        scheduler.request(request, request.sourceRect, false);
+        QCOMPARE(labels(pixel), expected(false));
+        QTRY_COMPARE(labels(pixel), expected(true));
+        QCOMPARE(raster.pixelColor(0, 0), acceptedColor);
+        QCOMPARE(accepted(pixel), expected(false));
     }
 
     void unitlessRangeLabelsShowBareNumbers()

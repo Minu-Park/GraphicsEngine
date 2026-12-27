@@ -1177,6 +1177,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             PRIVATE
                 GraphicsEngine::Viewer
                 GraphicsEngine::Cpu
+                GraphicsEngine::FrameRecord
                 Qt6::Test
                 TIFF::TIFF
                 VTK::CommonCore
@@ -1234,6 +1235,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         GraphicsEngineImageViewBackendRoiTests
         PRIVATE
             GraphicsEngine::Viewer
+            GraphicsEngine::Cpu
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEngineImageViewBackendRoiTests)
