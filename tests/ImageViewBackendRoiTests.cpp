@@ -4109,6 +4109,33 @@ private slots:
         QCOMPARE(requests.front().region.height, 100.0);
     }
 
+    void roiPopupReturnsBeforeOrdinaryEscape()
+    {
+        QGraphicsScene scene;
+        QGraphicsView view(&scene);
+        QWidget menuParent;
+        LineProfileOverlayController controller(&scene, &view, &menuParent);
+        controller.setImageSize(QSize(40, 30));
+        int requests = 0;
+        controller.setAnalysisRequestCallback([&](AnalysisRequest) { ++requests; });
+
+        bool escaped = false;
+        QTimer::singleShot(0, &controller, [&] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                escaped = true;
+                QTest::keyClick(menu, Qt::Key_Escape);
+            }
+        });
+        controller.showContextMenu(QPointF(8, 8), view.mapToGlobal(QPoint(10, 10)));
+        const bool returnedBeforeEscape = !escaped;
+        QVERIFY(QTest::qWaitFor([&] { return escaped && !QApplication::activePopupWidget(); },
+                                graphics_test::hangLimitMs));
+        QCOMPARE(requests, 0);
+        // The context-menu event returns while ordinary selection/cancellation
+        // still belongs to the popup, rather than blocking until it closes.
+        QVERIFY(returnedBeforeEscape);
+    }
+
     void creatingRoiDoesNotRunAnalysis()
     {
         QGraphicsScene scene;
