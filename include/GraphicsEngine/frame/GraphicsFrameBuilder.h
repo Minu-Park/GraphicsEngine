@@ -927,12 +927,8 @@ private:
         auto* const writable = const_cast<std::uint8_t*>(image.pixels.data());
         if (source.bytes != 0U && source.bytes < bytes)
             std::memset(writable + source.bytes, 0, bytes - source.bytes);
-        if (m_fixedBuffer && !isJpeg && stride > plan.sourceRowBytes)
-        {
-            const std::size_t pad = stride - plan.sourceRowBytes;
-            for (std::size_t row = 0U; row < height; ++row)
-                std::memset(writable + row * stride + plan.sourceRowBytes, 0, pad);
-        }
+        // Fixed row padding is canonicalized at publication, after every original
+        // source component has been declared (in either declaration order).
         return ReservedPlacement::Placed;
     }
 
@@ -1144,6 +1140,78 @@ private:
         }
     };
 
+    /** Clears only the image row padding not owned by a canonical original part.
+     * Bytes held by an original part are not modified by this row-padding
+     * cleanup; a standalone image retains the previous clean-padding policy. No sample allocation or
+     * explicit standard-layout alias is required for this physical overlap. */
+    void clearFixedImagePadding() noexcept
+    {
+        const auto* fixedAlloc = m_reservedMemory.allocation().get();
+        if (!fixedAlloc) return;
+        auto& content = m_assembler.content();
+        for (auto& entry : content.images)
+        {
+            GraphicsImage& img = entry.payload;
+            const auto& pixels = img.pixels;
+            if (pixels.empty() || pixels.allocation().get() != fixedAlloc
+                || img.pixelFormat == GraphicsImagePixelFormat::Jpeg || img.stride <= 0 || img.height <= 0)
+                continue;
+            const auto minRow = GraphicsImageValidation::minimumRowBytes(img.pixelFormat, img.packing, img.width);
+            const auto stride = static_cast<std::size_t>(img.stride);
+            if (minRow == 0U || stride <= minRow) continue;
+            const auto imageBegin = pixels.byteOffset();
+            const auto imageEnd = imageBegin + pixels.sizeBytes();
+            const auto visitOriginals = [&](auto&& visit) {
+                for (const auto& resource : content.sourceComponents)
+                    for (const auto& part : resource.payload.partBytes)
+                    {
+                        if (part.empty() || part.allocation().get() != fixedAlloc) continue;
+                        const auto begin = part.byteOffset();
+                        const auto end = begin + part.sizeBytes();
+                        if (begin < imageEnd && end > imageBegin) visit(begin, end);
+                    }
+            };
+            bool intersects = false;
+            bool fullyCovered = false;
+            visitOriginals([&](std::size_t begin, std::size_t end) {
+                intersects = true;
+                fullyCovered |= begin <= imageBegin && end >= imageEnd;
+            });
+            if (fullyCovered) continue;
+
+            auto* writable = const_cast<std::uint8_t*>(pixels.data());
+            const auto rows = (std::min)(static_cast<std::size_t>(img.height), pixels.sizeBytes() / stride);
+            for (std::size_t row = 0U; row < rows; ++row)
+            {
+                const auto paddingBegin = imageBegin + row * stride + minRow;
+                const auto paddingEnd = imageBegin + (row + 1U) * stride;
+                if (!intersects)
+                {
+                    std::memset(writable + (paddingBegin - imageBegin), 0, paddingEnd - paddingBegin);
+                    continue;
+                }
+                // Step between protected intervals; overlapping originals form
+                // a union without a temporary range list or per-row allocation.
+                auto next = paddingBegin;
+                while (next < paddingEnd)
+                {
+                    auto coveredEnd = next;
+                    auto clearEnd = paddingEnd;
+                    visitOriginals([&](std::size_t begin, std::size_t end) {
+                        if (begin <= next) coveredEnd = (std::max)(coveredEnd, (std::min)(end, paddingEnd));
+                        else clearEnd = (std::min)(clearEnd, begin);
+                    });
+                    if (coveredEnd > next) next = coveredEnd;
+                    else
+                    {
+                        std::memset(writable + (next - imageBegin), 0, clearEnd - next);
+                        next = clearEnd;
+                    }
+                }
+            }
+        }
+    }
+
     /**
      * Completes a frame built on a fixed buffer. In-place images and Range input planes stay
      * in place; additional resources that fit into free bytes are packed without touching device bytes.
@@ -1152,6 +1220,7 @@ private:
      */
     [[nodiscard]] bool finalizeFixedBufferFrame()
     {
+        clearFixedImagePadding();
         if (!m_fixedNeedsFallback && !m_fixedScratch && m_pendingInlineCount == 0U) return true;
 
         forEachPending([&](Pending& pending) {

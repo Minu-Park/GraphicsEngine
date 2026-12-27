@@ -184,6 +184,16 @@ converted.descriptor().derivedFromSources.push_back({"original", 0U});
 The converted samples keep their actual layout; this is not a zero-copy alias.
 An absent part index refers to the entire original component.
 
+A producer that explicitly supplies an existing typed image through `addImage()`
+and keeps its complete original through `addSourceComponent()` may use the same
+fixed-buffer bytes for both, in either declaration order. The original's declared
+readable row padding stays unchanged at publication; padding not held by an
+original retains the existing cleaning policy. This physical sharing is not an
+exact standard sample alias and does not add a new standardized color interpretation.
+Use the existing `derivedFromSources` relationship for producer-supplied provenance.
+The two resources remain distinct sample records for traversal and copying unless
+the exact typed alias contract applies.
+
 For a directly supplied point cloud, declare any additional measured fields before obtaining its samples:
 
 ```cpp
