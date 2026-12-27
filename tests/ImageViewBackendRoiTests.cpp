@@ -1,4 +1,5 @@
 #include "QtTestHangLimit.h"
+#include "GraphicsStandardYcbcr422SourceFixture.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -1535,6 +1536,59 @@ private slots:
             GraphicsLengthDisplayUnit::Millimeter, QPoint(0, 0)), QString("16\nmm"));
         QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, QPoint(1, 0)), QString::fromUtf8("—"));
+    }
+
+    void ycbcr422TileLabelsKeepSubmittedOriginalCodes()
+    {
+        using namespace GraphicsStandardYcbcr422SourceFixture;
+        for (const auto& fixture : cases)
+        {
+            auto raw = bytes(fixture);
+            const auto make = [&]() {
+                const GraphicsImageSource source{raw.data(), width, height, fixture.format, stride, raw.size()};
+                return GraphicsFrame::fromImage(source);
+            };
+            auto frame = make();
+            QVERIFY(frame);
+            const QPoint pixel(3, 1);
+            const auto source = frame.value().firstImage()->payload;
+            const auto plan = ImageDisplayPlan::resolve(source, {});
+            QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, pixel), QString("Y 20\nCb 0\nCr 255"));
+            QVERIFY(ImageHoverSampler::nativeHoverText(source, plan, pixel).contains(QString("YCbCr 20 0 255")));
+            QObject context;
+            NativeTileScheduler::PixelValues labels;
+            QImage raster;
+            NativeTileScheduler scheduler(&context,
+                [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
+                    raster = image;
+                    labels = std::move(values);
+                    return true;
+                }, []() {}, []() {});
+            NativeTileScheduler::Request request;
+            request.source = source;
+            request.plan = plan;
+            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, QRect(pixel, QSize(1, 1)));
+            QCOMPARE(request.sourceRect, QRect(2, 1, 2, 1));
+            request.presentationSize = request.sourceRect.size();
+            request.capturePixelValues = true;
+            scheduler.request(request, request.sourceRect, false);
+            QTRY_VERIFY(bool(labels));
+            QCOMPARE(labels(QPoint(2, 1)), QString("Y 250\nCb 0\nCr 255"));
+            QCOMPARE(labels(pixel), QString("Y 20\nCb 0\nCr 255"));
+            QCOMPARE(raster.pixelColor(1, 0), QColor(198, 0, 0, 255));
+            const auto accepted = labels;
+            raw[stride + 6 + (fixture.cbFirst ? 1 : 0)] = 50;
+            auto next = make();
+            QVERIFY(next);
+            request.source = next.value().firstImage()->payload;
+            request.plan = ImageDisplayPlan::resolve(request.source, {});
+            ++request.sourceSerial;
+            scheduler.request(request, request.sourceRect, false);
+            QCOMPARE(labels(pixel), QString("Y 20\nCb 0\nCr 255"));
+            QTRY_COMPARE(labels(pixel), QString("Y 50\nCb 0\nCr 255"));
+            QCOMPARE(raster.pixelColor(1, 0), QColor(228, 3, 0, 255));
+            QCOMPARE(accepted(pixel), QString("Y 20\nCb 0\nCr 255"));
+        }
     }
 
     void unitlessRangeLabelsShowBareNumbers()

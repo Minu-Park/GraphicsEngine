@@ -157,10 +157,15 @@ identities.
   packings, RGB/BGR8/16, RGBa/BGRa8/16, unpacked RGB/BGR and RGBa/BGRa
   10/12/14 (low-bit words, named component order with alpha last), and their
   10p/12p forms in explicitly line-padded contiguous LSB rows,
-  BiColorRGBG/BGRG8/10/12 in the stated packed/word layouts, plus dense
+  BiColorRGBG/BGRG8/10/12 in the stated packed/word layouts, generic full-scale
+  YCbCr422_8 and YCbCr422_8_CbYCrY in complete two-pixel byte-strided groups,
+  plus dense
   native-endian Coord3D_C32f. RGB10p32 and image-continuous packing are not
   interpreted as the contiguous byte-strided color rows. BiColor retains two measured
-  components per logical pixel in the original horizontal phase.
+  components per logical pixel in the original horizontal phase. The YCbCr
+  identities preserve the actual Y, Cb and Cr codes, including chroma shared
+  by each pair; limited-range YCbCr601/709 and planar/semiplanar layouts are
+  not projected through the generic full-scale decoder.
   Ten additional GigE Vision Mono/Bayer 10/12-bit packed-pair IDs use their
   own standard namespace and the existing grouped-pair reader, restricted
   to complete two-pixel groups in byte-strided rows. The table is keyed by
