@@ -1094,8 +1094,14 @@ GraphicsFrameFileLoadResult loadVti(const QString& filePath, GraphicsFrameContex
     double spacing[3]{};
     image->GetOrigin(origin);
     image->GetSpacing(spacing);
+    // VTK's origin is world position at index (0,0,0), not necessarily the
+    // first sample of the extent. GE's uniform grid starts at local (0,0).
+    // These are fallbacks; explicit GE calibration fields still take precedence.
+    const int* extent = image->GetExtent();
+    const double firstX = origin[0] + static_cast<double>(extent[0]) * spacing[0];
+    const double firstY = origin[1] + static_cast<double>(extent[2]) * spacing[1];
     return loadStructuredRange(image, dimensions[0], dimensions[1],
-                               spacing[0], spacing[1], origin[0], origin[1], false, filePath, context);
+                               spacing[0], spacing[1], firstX, firstY, false, filePath, context);
 }
 
 GraphicsFrameFileLoadResult loadVts(const QString& filePath, GraphicsFrameContext& context)
