@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 namespace GraphicsCpu {
 
@@ -41,5 +42,13 @@ struct ColorDecodeOptions
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImage> decodeYcbcr422(
     GraphicsFrameContext&, const GraphicsImage&, ColorDecodeOptions = {});
+
+/** Explicitly project one declared PFNC RGB8_Planar component into an RGB24
+ * image in a revised frame. Original plane spans and capture facts remain
+ * unchanged; the derived image references the whole source component.
+ * This private GE operation does not automatically run at presentation ingress.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveRgb8PlanarView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 } // namespace GraphicsCpu

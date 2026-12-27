@@ -89,4 +89,9 @@ GraphicsResult<GraphicsImage> decodeYcbcr422(GraphicsFrameContext& context,
         graphics::detail::Ycbcr422Rows(source.data(), static_cast<std::size_t>(source.stride),
             source.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8_CbYCrY, *raster));
 }
+GraphicsResult<GraphicsFrame> deriveRgb8PlanarView(GraphicsFrameContext&,
+    const GraphicsFrame&, std::string_view, std::string_view)
+{
+    return GraphicsFrameError::InvalidInput;
+}
 } // namespace GraphicsCpu

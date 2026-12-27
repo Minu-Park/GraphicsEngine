@@ -2,6 +2,8 @@
 #include "GraphicsStandardYcbcr422SourceFixture.h"
 #include "GraphicsStandardMono1pSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
+#include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "data/GraphicsCpuColorDecode.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -1690,6 +1692,55 @@ private slots:
         QCOMPARE(labels(pixel), QString("R 8\nG 90\nB 170"));
         QTRY_COMPARE(labels(pixel), QString("R 9\nG 90\nB 170"));
         QCOMPARE(raster.pixelColor(0, 0), QColor(9, 90, 170, 255));
+        QCOMPARE(accepted(pixel), QString("R 8\nG 90\nB 170"));
+    }
+
+    void rgbPlanarTileLabelsKeepSubmittedThreeCodes()
+    {
+        using namespace GraphicsStandardRgbPlanarSourceFixture;
+        auto frameContext = GraphicsFrameContext::local();
+        const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
+            const auto source = sourceFrame(frameContext, bytes(next), next);
+            if (!source) return source.error();
+            return GraphicsCpu::deriveRgb8PlanarView(frameContext, source.value(), "rgb-source", "rgb-view");
+        };
+        auto frame = make(false);
+        QVERIFY(frame);
+        const QPoint pixel(2, 1);
+        const auto source = frame.value().firstImage()->payload;
+        const auto plan = ImageDisplayPlan::resolve(source, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, pixel), QString("R 8\nG 90\nB 170"));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(source, plan, pixel), QString("X2 Y1 | RGB 8 90 170"));
+        QObject context;
+        NativeTileScheduler::PixelValues labels;
+        QImage raster;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
+                raster = image;
+                labels = std::move(values);
+                return true;
+            }, []() {}, []() {});
+        NativeTileScheduler::Request request;
+        request.source = source;
+        request.plan = plan;
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, QRect(pixel, QSize(1, 1)));
+        QCOMPARE(request.sourceRect, QRect(2, 1, 1, 1));
+        request.presentationSize = request.sourceRect.size();
+        request.capturePixelValues = true;
+        scheduler.request(request, request.sourceRect, false);
+        QTRY_VERIFY(bool(labels));
+        QCOMPARE(labels(pixel), QString("R 8\nG 90\nB 170"));
+        QCOMPARE(raster.pixelColor(0, 0), QColor(8, 90, 170, 255));
+        const auto accepted = labels;
+        auto next = make(true);
+        QVERIFY(next);
+        request.source = next.value().firstImage()->payload;
+        request.plan = ImageDisplayPlan::resolve(request.source, {});
+        ++request.sourceSerial;
+        scheduler.request(request, request.sourceRect, false);
+        QCOMPARE(labels(pixel), QString("R 8\nG 90\nB 170"));
+        QTRY_COMPARE(labels(pixel), QString("R 230\nG 11\nB 14"));
+        QCOMPARE(raster.pixelColor(0, 0), QColor(230, 11, 14, 255));
         QCOMPARE(accepted(pixel), QString("R 8\nG 90\nB 170"));
     }
 

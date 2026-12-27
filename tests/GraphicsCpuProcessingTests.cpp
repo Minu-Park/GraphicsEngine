@@ -17,9 +17,11 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <string_view>
 #include <vector>
 
 void testCpuColorDecode();
+void testCpuRgbPlanarSource();
 
 namespace {
 template<class T>
@@ -459,8 +461,13 @@ void testUnpackImageCodes();
 void testDemosaicBayer();
 void testDemosaicBayerPackings();
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--standard-rgb-planar")
+    {
+        testCpuRgbPlanarSource();
+        return 0;
+    }
     prepareExactScalarSurfaceCoordinatesAndSamples();
     interpolatePrivateBayerRowsWithOddBorders();
     readsNativeAnalysisCodesWithoutDisplayScaling();
