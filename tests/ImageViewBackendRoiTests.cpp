@@ -37,6 +37,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cmath>
 #include <cstdlib>
 #include <algorithm>
 #include <memory>
@@ -1562,6 +1563,45 @@ private slots:
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel,
             GraphicsLengthDisplayUnit::Micrometer, pixel).endsWith(QString::fromUtf8("Range 10000 µm")));
+    }
+
+    void rangeConfidenceHoverKeepsNativeFloatValuesAndIndependentMask()
+    {
+        GraphicsFrameAssembler builder;
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.zValues = builder.adopt(std::vector<float>{2.f, 3.f, 4.f, 5.f}).value();
+        range.validMask = builder.adopt(std::vector<std::uint8_t>{1, 0, 1, 1}).value();
+        const float first = 0.5f;
+        const float second = std::nextafter(first, 1.f);
+        range.confidence = builder.adopt(std::vector<float>{first, second, 0.75f, 0.f}).value();
+        range.confidenceValidMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
+        QVERIFY(range.isValid());
+        const auto channel = RangeFrameChannel::Confidence;
+        const auto unit = GraphicsLengthDisplayUnit::Millimeter;
+        const auto firstValue = ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 0));
+        const auto secondValue = ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(1, 0));
+        QVERIFY(firstValue && secondValue);
+        QVERIFY(*firstValue == double(first));
+        QVERIFY(*secondValue == double(second));
+        QVERIFY(!range.rangeSampleIsValid(1)); // a missing Z does not invalidate confidence
+        const auto firstText = ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 0));
+        const auto secondText = ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 0));
+        bool firstOk = false, secondOk = false;
+        const float firstCode = firstText.section(QStringLiteral(" | Confidence "), 1).toFloat(&firstOk);
+        const float secondCode = secondText.section(QStringLiteral(" | Confidence "), 1).toFloat(&secondOk);
+        QVERIFY(firstOk && secondOk && firstCode == first && secondCode == second);
+        QVERIFY(firstText.section(QStringLiteral(" | Confidence "), 1)
+            != secondText.section(QStringLiteral(" | Confidence "), 1));
+        // The compact zoom label retains its intentional shorter policy.
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(0, 0)), QStringLiteral("0.5"));
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(1, 0)), QStringLiteral("0.5"));
+        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 1)).endsWith(QStringLiteral("Confidence --")));
+        QVERIFY(!ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 1)));
+        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 1)).endsWith(QStringLiteral("Confidence 0")));
+        range.confidence = {};
+        range.confidenceValidMask = {};
+        QVERIFY(!ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 0)));
     }
 
     void rangeHoverAndPixelLabelsKeepNanometrePitchAtOffset()
