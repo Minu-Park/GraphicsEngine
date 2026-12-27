@@ -1853,42 +1853,55 @@ private slots:
             GraphicsLengthDisplayUnit::Micrometer, pixel).endsWith(QString::fromUtf8("Range 10000 µm")));
     }
 
-    void rangeConfidenceHoverKeepsNativeFloatValuesAndIndependentMask()
+    void rangeAuxiliaryHoverKeepsNativeFloatValuesAndIndependentMask_data()
     {
+        QTest::addColumn<bool>("confidence");
+        QTest::newRow("confidence") << true;
+        QTest::newRow("intensity") << false;
+    }
+
+    void rangeAuxiliaryHoverKeepsNativeFloatValuesAndIndependentMask()
+    {
+        QFETCH(bool, confidence);
         GraphicsFrameAssembler builder;
         RangeFrame range;
         range.width = range.height = 2;
         range.zValues = builder.adopt(std::vector<float>{2.f, 3.f, 4.f, 5.f}).value();
         range.validMask = builder.adopt(std::vector<std::uint8_t>{1, 0, 1, 1}).value();
-        const float first = 0.5f;
-        const float second = std::nextafter(first, 1.f);
-        range.confidence = builder.adopt(std::vector<float>{first, second, 0.75f, 0.f}).value();
-        range.confidenceValidMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
+        const float first = confidence ? 0.5f : 20.f;
+        const float second = std::nextafter(first, confidence ? 1.f : 21.f);
+        auto& values = confidence ? range.confidence : range.intensity;
+        auto& mask = confidence ? range.confidenceValidMask : range.intensityValidMask;
+        values = builder.adopt(std::vector<float>{first, second, 0.75f, 0.f}).value();
+        mask = builder.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
         QVERIFY(range.isValid());
-        const auto channel = RangeFrameChannel::Confidence;
+        const auto channel = confidence ? RangeFrameChannel::Confidence : RangeFrameChannel::Intensity;
+        const QString field = confidence ? QStringLiteral("Confidence") : QStringLiteral("Intensity");
+        const QString prefix = QStringLiteral(" | %1 ").arg(field);
         const auto unit = GraphicsLengthDisplayUnit::Millimeter;
         const auto firstValue = ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 0));
         const auto secondValue = ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(1, 0));
         QVERIFY(firstValue && secondValue);
         QVERIFY(*firstValue == double(first));
         QVERIFY(*secondValue == double(second));
-        QVERIFY(!range.rangeSampleIsValid(1)); // a missing Z does not invalidate confidence
+        QVERIFY(!range.rangeSampleIsValid(1)); // a missing Z does not invalidate either auxiliary field
         const auto firstText = ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 0));
         const auto secondText = ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 0));
         bool firstOk = false, secondOk = false;
-        const float firstCode = firstText.section(QStringLiteral(" | Confidence "), 1).toFloat(&firstOk);
-        const float secondCode = secondText.section(QStringLiteral(" | Confidence "), 1).toFloat(&secondOk);
-        QVERIFY(firstOk && secondOk && firstCode == first && secondCode == second);
-        QVERIFY(firstText.section(QStringLiteral(" | Confidence "), 1)
-            != secondText.section(QStringLiteral(" | Confidence "), 1));
+        const float firstCode = firstText.section(prefix, 1).toFloat(&firstOk);
+        const float secondCode = secondText.section(prefix, 1).toFloat(&secondOk);
+        QVERIFY2(firstOk && secondOk && firstCode == first && secondCode == second,
+                 qPrintable(firstText + QStringLiteral(" vs ") + secondText));
+        QVERIFY(firstText.section(prefix, 1) != secondText.section(prefix, 1));
         // The compact zoom label retains its intentional shorter policy.
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(0, 0)), QStringLiteral("0.5"));
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(1, 0)), QStringLiteral("0.5"));
-        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 1)).endsWith(QStringLiteral("Confidence --")));
+        const QString compact = confidence ? QStringLiteral("0.5") : QStringLiteral("20");
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(0, 0)), compact);
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(1, 0)), compact);
+        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 1)).endsWith(field + QStringLiteral(" --")));
         QVERIFY(!ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 1)));
-        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 1)).endsWith(QStringLiteral("Confidence 0")));
-        range.confidence = {};
-        range.confidenceValidMask = {};
+        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 1)).endsWith(field + QStringLiteral(" 0")));
+        values = {};
+        mask = {};
         QVERIFY(!ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 0)));
     }
 
