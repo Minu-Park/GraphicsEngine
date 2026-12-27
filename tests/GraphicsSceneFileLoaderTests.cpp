@@ -1152,6 +1152,7 @@ private slots:
     void importsStructuredGridWithoutUnitMetadata();
     void importsVtiExtentOrigin_data();
     void importsVtiExtentOrigin();
+    void importsVtiInPlaneDirection();
     void structuredGridRejectsUndefinedIntegerSamplesAndModes();
     void largeImagesDoNotDependOnTheQtAllocationLimit_data();
     void largeImagesDoNotDependOnTheQtAllocationLimit();
@@ -1617,6 +1618,87 @@ void GraphicsSceneFileLoaderTests::importsVtiExtentOrigin()
     QCOMPARE(range.physicalYAt(5U, 1, GraphicsLengthUnit::Unspecified), static_cast<float>(last[1]));
     QCOMPARE(range.zValues.size(), samples.size());
     QVERIFY(std::equal(samples.begin(), samples.end(), range.zValues.data()));
+}
+
+void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("rotated.vti"));
+
+    // Ordinary oriented VTK ImageData: a 90-degree in-plane rotation of a
+    // cropped single grid plane, without proprietary GE calibration fields.
+    auto image = vtkSmartPointer<vtkImageData>::New();
+    image->SetExtent(4, 6, -3, -2, 7, 7);
+    image->SetOrigin(12.5, -7.25, 0.0);
+    image->SetSpacing(0.25, 1.5, 1.0);
+    image->SetDirectionMatrix(0.0, -1.0, 0.0,
+                              1.0,  0.0, 0.0,
+                              0.0,  0.0, 1.0);
+    constexpr std::array<float, 6> samples{10, 11, 12, 13, 14, 15};
+    auto height = vtkSmartPointer<vtkFloatArray>::New();
+    height->SetName("Z");
+    auto intensity = vtkSmartPointer<vtkFloatArray>::New();
+    intensity->SetName("Intensity");
+    for (float value : samples)
+    {
+        height->InsertNextValue(value);
+        intensity->InsertNextValue(value * 2.0F);
+    }
+    image->GetPointData()->AddArray(height);
+    image->GetPointData()->AddArray(intensity);
+    auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+    writer->SetFileName(QFile::encodeName(path).constData());
+    writer->SetInputData(image);
+    writer->SetDataModeToAscii();
+    QCOMPARE(writer->Write(), 1);
+
+    auto reader = vtkSmartPointer<vtkXMLImageDataReader>::New();
+    reader->SetFileName(QFile::encodeName(path).constData());
+    reader->Update();
+    const auto* extent = reader->GetOutput()->GetExtent();
+    QCOMPARE(extent[0], 4);
+    QCOMPARE(extent[2], -3);
+    QCOMPARE(extent[4], 7);
+    QCOMPARE(reader->GetOutput()->GetNumberOfPoints(), vtkIdType(samples.size()));
+    // With column direction +Y and row direction -X, the first and last
+    // world coordinates are exactly representable in GE's existing XY type.
+    double first[3]{}, last[3]{};
+    reader->GetOutput()->GetPoint(0, first);
+    reader->GetOutput()->GetPoint(5, last);
+    QCOMPARE(first[0], 17.0);
+    QCOMPARE(first[1], -6.25);
+    QCOMPARE(last[0], 15.5);
+    QCOMPARE(last[1], -5.75);
+
+    auto context = GraphicsFrameContext::local();
+    const auto opened = configuredGraphicsViewerFileService()->load(path, context);
+    QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(), std::size_t{1});
+    const auto root = opened.sources.front().root;
+    QVERIFY(root && root->hasRangeFrame());
+    const auto& range = root->firstRange()->payload;
+    QCOMPARE(range.width, 3);
+    QCOMPARE(range.height, 2);
+    QCOMPARE(range.lengthUnit, GraphicsLengthUnit::Unspecified);
+    QCOMPARE(range.zValues.size(), samples.size());
+    QCOMPARE(range.intensity.size(), samples.size());
+    for (std::size_t sample = 0; sample < samples.size(); ++sample)
+    {
+        QCOMPARE(range.zValues[sample], samples[sample]);
+        QCOMPARE(range.intensity[sample], samples[sample] * 2.0F);
+        QVERIFY(range.rangeSampleIsValid(sample));
+        QVERIFY(range.intensitySampleIsValid(sample));
+    }
+    for (vtkIdType sample = 0; sample < vtkIdType(samples.size()); ++sample)
+    {
+        double coordinates[3]{};
+        reader->GetOutput()->GetPoint(sample, coordinates);
+        QCOMPARE(range.physicalXAt(std::size_t(sample), int(sample % 3), GraphicsLengthUnit::Unspecified),
+                 static_cast<float>(coordinates[0]));
+        QCOMPARE(range.physicalYAt(std::size_t(sample), int(sample / 3), GraphicsLengthUnit::Unspecified),
+                 static_cast<float>(coordinates[1]));
+    }
 }
 
 void GraphicsSceneFileLoaderTests::structuredGridRejectsUndefinedIntegerSamplesAndModes()
