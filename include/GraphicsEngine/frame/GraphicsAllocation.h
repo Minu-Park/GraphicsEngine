@@ -49,7 +49,9 @@ enum class GraphicsFrameError : std::uint8_t
     /** A fitting class is prepared, but no credit is currently available. */
     NoReadyCredit,
     /** Preparation of the requested class shape was refused by the host. */
-    ClassRefused
+    ClassRefused,
+    /** The fixed buffer list itself exceeds the memory budget, before any buffer is allocated. */
+    BufferListCapacity
 };
 
 namespace graphics_frame_detail
@@ -68,6 +70,7 @@ namespace graphics_frame_detail
     case GraphicsFrameError::ClassNotPrepared: return "No frame memory of this size is prepared yet.";
     case GraphicsFrameError::NoReadyCredit: return "No frame memory is free.";
     case GraphicsFrameError::ClassRefused: return "Memory for frames of this size was refused.";
+    case GraphicsFrameError::BufferListCapacity: return "The buffer list itself exceeds the memory budget.";
     }
     return "";
 }

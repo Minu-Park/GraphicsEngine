@@ -203,6 +203,8 @@ struct GRAPHICSENGINEBACKEND_EXPORT SharedArenaAccess final
 };
 
 [[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT bool shouldForceAllocationFailure() noexcept;
+/** True once when a ScopedRegistrationFailure countdown reaches a fixed buffer set registration point. */
+[[nodiscard]] GRAPHICSENGINEBACKEND_EXPORT bool shouldForceRegistrationFailure() noexcept;
 /**
  * Test builds only: true when the scoped shared class failure for @p payloadBytes reports backing-store exhaustion, so
  * the arena reports it as a commitment failure in every budget mode. Always false without the backend test hooks.

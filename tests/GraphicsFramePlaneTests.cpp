@@ -10634,6 +10634,14 @@ void GraphicsFramePlaneTests::fixedBufferSetOverBudgetRefusedAllOrNothing()
     GraphicsFramePlanePeerSession& peer = *connected.conn.session;
     GraphicsFramePlaneHostSession& hostSession = *connected.acc.session;
 
+    // A count whose management list alone exceeds the budget refuses early as
+    // BufferListCapacity, before any buffer is allocated; the session stays usable.
+    const auto listTooLarge = peer.createBufferSet(64U, 64U, 200000U, [](std::size_t) {});
+    QVERIFY(!listTooLarge.hasValue());
+    QCOMPARE(listTooLarge.error(), GraphicsFrameError::BufferListCapacity);
+    QVERIFY(listTooLarge.reason().find("buffer list") != std::string::npos);
+    QVERIFY(hostSession.bufferSetSnapshots().empty());
+
     // Publish and retain 1 elastic frame (4096 bytes), leaving 2 x 4096 in budget.
     QVERIFY(publishWhenCredited(peer, 0x66U, kSlotBytes));
     QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));

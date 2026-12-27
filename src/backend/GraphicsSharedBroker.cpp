@@ -4836,7 +4836,6 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
 
     auto batch = std::move(allocRes).value();
     Impl::FreedBatch freedBatch;
-    Impl::PinSyncBatch cleanupSyncs;
     GraphicsCreatedBufferSet created;
     created.setId = setId;
     created.bytes = spec.bytes;
@@ -4863,6 +4862,14 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
         }
         else
         {
+            // Registration journal for the all-or-nothing rollback below: records
+            // are entered into the backing and lease maps in slot order and only
+            // then linked live, so the counts name exactly the prefix this batch
+            // may have registered when a node allocation fails.
+            std::vector<std::unique_ptr<Impl::BackingRecord>> newBackings;
+            std::size_t registeredBackings = 0;
+            std::size_t registeredLeases = 0;
+            const GraphicsLeaseId firstLeaseId = m_impl->nextLeaseId;
             try
             {
                 auto setRecord = std::make_unique<Impl::BufferSetRecord>();
@@ -4878,7 +4885,6 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                     setRecord->slots[i] = firstAllocationId + static_cast<GraphicsAllocationId>(i);
                 }
 
-                std::vector<std::unique_ptr<Impl::BackingRecord>> newBackings;
                 newBackings.reserve(spec.bufferCount);
                 created.grants.reserve(spec.bufferCount);
                 m_impl->backings.reserve(m_impl->backings.size() + spec.bufferCount);
@@ -4919,12 +4925,19 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                     raw->activeWriterLeaseId = leaseId;
                     raw->activeWriterPeerId = peerId;
                     raw->activeWriterEpoch = epoch;
-                    m_impl->linkLiveBackingLocked(raw);
+                    if (graphics_backend_detail::shouldForceRegistrationFailure()) throw std::bad_alloc();
                     m_impl->backings.emplace(firstAllocationId + static_cast<GraphicsAllocationId>(i),
                         std::move(newBackings[i]));
+                    ++registeredBackings;
+                    // Link live only once the map owns the record: a failed
+                    // insertion then destroys an unlinked local record instead
+                    // of leaving a dangling live-list entry behind.
+                    m_impl->linkLiveBackingLocked(raw);
+                    if (graphics_backend_detail::shouldForceRegistrationFailure()) throw std::bad_alloc();
                     m_impl->leases.emplace(leaseId, Impl::LeaseRecord{
                         leaseId, firstAllocationId + static_cast<GraphicsAllocationId>(i), raw->generation,
                         peerId, epoch, GraphicsLeaseRole::Writer, Impl::LeaseStatus::Active});
+                    ++registeredLeases;
 
                     GraphicsWriterGrant grant;
                     grant.allocationId = firstAllocationId + static_cast<GraphicsAllocationId>(i);
@@ -4940,33 +4953,49 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                     grant.newBacking = true;
                     created.grants.push_back(GraphicsBufferSetSlotGrant{static_cast<std::uint32_t>(i), grant});
                 }
+                if (graphics_backend_detail::shouldForceRegistrationFailure()) throw std::bad_alloc();
                 m_impl->bufferSets.emplace(setId, std::move(setRecord));
             }
             catch (const std::bad_alloc&)
             {
+                // Roll back only this batch's registrations, in reverse order:
+                // every counted backing is in the map and linked live, so it is
+                // unlinked and erased here. Unlinking and erasure allocate
+                // nothing, so the rollback itself cannot fail under the same
+                // memory pressure.
+                for (std::size_t j = registeredBackings; j-- > 0U;)
+                {
+                    if (j < registeredLeases)
+                    {
+                        m_impl->leases.erase(firstLeaseId + static_cast<GraphicsLeaseId>(j));
+                    }
+                    const GraphicsAllocationId allocId =
+                        firstAllocationId + static_cast<GraphicsAllocationId>(j);
+                    const auto backingIt = m_impl->backings.find(allocId);
+                    if (backingIt != m_impl->backings.end())
+                    {
+                        m_impl->unlinkLiveBackingLocked(backingIt->second.get());
+                        m_impl->backings.erase(backingIt);
+                    }
+                }
                 failError = GraphicsLeaseError::Allocation;
             }
         }
+    }
 
-        if (failError != GraphicsLeaseError::None)
+    if (failError != GraphicsLeaseError::None)
+    {
+        // Release every admitted backing one at a time outside the lock. The
+        // single-sync path needs no count-scaled batch storage, so cleanup
+        // cannot be lost to a failed reserve under memory pressure.
+        for (std::size_t i = 0; i < batch.allocations.size(); ++i)
         {
-            if (cleanupSyncs.reserve(batch.allocations.size()))
-            {
-                for (std::size_t i = 0; i < batch.allocations.size(); ++i)
-                {
-                    cleanupSyncs.push(Impl::PendingPinSync{
-                        firstAllocationId + static_cast<GraphicsAllocationId>(i), 2U, false, false, true,
-                        std::move(batch.allocations[i])});
-                }
-            }
+            Impl::PendingPinSync sync{firstAllocationId + static_cast<GraphicsAllocationId>(i), 2U,
+                false, false, true, std::move(batch.allocations[i])};
+            m_impl->syncSinglePinOutsideLock(lockedArena, sync, freedBatch);
         }
     }
-
     batch.allocations.clear();
-    if (!cleanupSyncs.empty())
-    {
-        m_impl->syncPinsOutsideLock(lockedArena, cleanupSyncs);
-    }
     m_impl->flushCreditAdjustments(lockedArena, freedBatch);
     if (failError != GraphicsLeaseError::None) return failError;
     return created;
