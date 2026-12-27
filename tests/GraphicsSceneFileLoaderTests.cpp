@@ -1194,6 +1194,7 @@ private slots:
     void standardRgb8a32AliasKeepsThreeOriginalCodes();
     void standardRgbPlanarDerivedViewKeepsOriginalParts_data();
     void standardRgbPlanarDerivedViewKeepsOriginalParts();
+    void viewerFileServiceProjectsOnlySingleRawPlanarSource();
     void standardEncodedJpegAliasRetainsPixelsAndSource();
     void gfdRefusesDamagedCaptureInformation();
     void projectedRangeKeepsItsCapture();
@@ -4318,6 +4319,140 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
     const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, context);
     QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
     check(restored.frame);
+}
+
+void GraphicsSceneFileLoaderTests::viewerFileServiceProjectsOnlySingleRawPlanarSource()
+{
+    using namespace GraphicsStandardRgbPlanarSourceFixture;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto context = GraphicsFrameContext::local();
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto saveAndOpen = [&](const QString& name, const GraphicsFrame& frame) {
+        const auto path = directory.filePath(name + QStringLiteral(".gfd"));
+        const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, path);
+        if (!saved.success)
+        {
+            GraphicsSceneFileLoadResult failed;
+            failed.error = GraphicsSceneFileError::OpenFailed;
+            failed.diagnostic = saved.error;
+            return failed;
+        }
+        return service->load(path, context);
+    };
+    for (int i = -1; i < 3; ++i)
+    {
+        const WordCase* spec = i < 0 ? nullptr : &wordCases[i];
+        const auto original = spec ? wordBytes(*spec) : bytes();
+        const auto declared = spec ? wordLayout(*spec) : layout();
+        const auto source = sourceFrame(context, original, declared);
+        QVERIFY(source && !source.value().hasImage());
+        const auto path = directory.filePath(QStringLiteral("original-%1.gfd").arg(i));
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(source.value(), path).success);
+        QFile input(path);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto contents = input.readAll();
+        QVERIFY(!contents.isEmpty());
+        input.close();
+        // The general codec still returns the original, not an implicit projection.
+        const auto generic = GraphicsSceneFileIO::loadGraphicsFrame(path, context);
+        QVERIFY(generic.succeeded() && !generic.frame.hasImage());
+        const auto opened = service->load(path, context);
+        QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+        QCOMPARE(opened.sources.size(), std::size_t(1));
+        const auto& root = *opened.sources.front().root;
+        QCOMPARE(root.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(root.images().size(), std::size_t(1));
+        const auto& image = *root.firstImage();
+        const auto& raw = *root.firstSourceComponent();
+        QVERIFY(image.descriptor.sampleAliases.empty());
+        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, raw.descriptor.id);
+        QVERIFY(!image.descriptor.derivedFromSources.front().partIndex);
+        QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture, source.value().firstSourceComponent()->descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, raw.descriptor.capture));
+        QVERIFY(root.metadata().frameIndex == source.value().metadata().frameIndex);
+        QVERIFY(GraphicsFrameAccess::fileOrigin(root).loaded);
+        QCOMPARE(image.payload.pixelFormat, spec ? spec->output : GraphicsImagePixelFormat::RGB24);
+        QCOMPARE(image.payload.packing, spec ? spec->packing : GraphicsImagePacking::Packed);
+        for (std::size_t p = 0; p < original.size(); ++p)
+        {
+            QVERIFY(raw.payload.layout.parts[p].format == declared.parts[p].format);
+            QCOMPARE(raw.payload.layout.parts[p].raster->rowStrideBits.value(), declared.parts[p].raster->rowStrideBits.value());
+            QCOMPARE(raw.payload.partBytes[p].size(), original[p].size());
+            QVERIFY(std::equal(original[p].begin(), original[p].end(), raw.payload.partBytes[p].begin()));
+        }
+        const auto expected = interleavedCodes(original, spec ? wordStrides : strides, spec ? 2 : 1);
+        QCOMPARE(image.payload.pixels.size(), expected.size());
+        QVERIFY(std::equal(expected.begin(), expected.end(), image.payload.pixels.begin()));
+        const auto plan = ImageDisplayPlan::resolve(image.payload, {});
+        const auto code = [&](std::size_t ch) {
+            return spec ? wordCode(*spec, 2, 1, ch) : std::uint16_t(colors[1][2][ch]);
+        };
+        QCOMPARE(ImageHoverSampler::nativeHoverText(image.payload, plan, QPoint(2,1)),
+            QStringLiteral("X2 Y1 | RGB %1 %2 %3").arg(code(0)).arg(code(1)).arg(code(2)));
+        // Opening does not write the file or alter its generic raw-only meaning.
+        const auto originalAfterOpen = GraphicsSceneFileIO::loadGraphicsFrame(path, context);
+        QVERIFY(originalAfterOpen.succeeded() && !originalAfterOpen.frame.hasImage());
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        QCOMPARE(input.readAll(), contents);
+        input.close();
+
+        // A producer-projected resource remains exactly one existing view, with its ID.
+        const auto already = GraphicsCpu::deriveRgbPlanarView(context, source.value(), "rgb-source", "producer-view");
+        QVERIFY(already);
+        const auto untouched = saveAndOpen(QStringLiteral("already-%1").arg(i), already.value());
+        QVERIFY(untouched.succeeded());
+        QCOMPARE(untouched.sources.size(), std::size_t(1));
+        QCOMPARE(untouched.sources.front().root->images().size(), std::size_t(1));
+        QCOMPARE(untouched.sources.front().root->firstImage()->descriptor.id, std::string("producer-view"));
+    }
+
+    // Ordinary direct alias opens unchanged and never turns into a derived copy.
+    const auto aligned = GraphicsStandardRgbAlignedSourceFixture::bytes();
+    GraphicsFrameBuilder directBuilder(context);
+    directBuilder.addSourceComponent("direct", GraphicsStandardRgbAlignedSourceFixture::layout(), {{aligned.data(), aligned.size()}});
+    directBuilder.addSourceImageView("direct-view", "direct", 0U);
+    const auto direct = directBuilder.publish();
+    QVERIFY(direct);
+    const auto openedDirect = saveAndOpen(QStringLiteral("direct"), direct.value());
+    QVERIFY(openedDirect.succeeded());
+    QCOMPARE(openedDirect.sources.size(), std::size_t(1));
+    const auto& directRoot = *openedDirect.sources.front().root;
+    QCOMPARE(directRoot.images().size(), std::size_t(1));
+    QCOMPARE(directRoot.firstImage()->descriptor.id, std::string("direct-view"));
+    QCOMPARE(directRoot.firstImage()->payload.data(), directRoot.firstSourceComponent()->payload.partBytes[0].data());
+    QVERIFY(directRoot.firstImage()->descriptor.derivedFromSources.empty());
+
+    const auto unknown = sourceFrame(context, bytes(), false, false);
+    QVERIFY(unknown);
+    const auto openedUnknown = saveAndOpen(QStringLiteral("ambiguous"), unknown.value());
+    QVERIFY(openedUnknown.succeeded());
+    QCOMPARE(openedUnknown.sources.size(), std::size_t(1));
+    QVERIFY(!openedUnknown.sources.front().root->hasImage());
+    const auto first = sourceFrame(context, bytes());
+    const auto second = sourceFrame(context, bytes(true), true);
+    QVERIFY(first && second);
+    GraphicsFrameAssembler multiple(context);
+    multiple.revise(first.value());
+    multiple.content().addSourceComponent("other-rgb", second.value().firstSourceComponent()->payload);
+    const auto multipleFrame = multiple.publish();
+    QVERIFY(multipleFrame);
+    const auto openedMultiple = saveAndOpen(QStringLiteral("multiple"), multipleFrame.value());
+    QVERIFY(openedMultiple.succeeded());
+    QCOMPARE(openedMultiple.sources.size(), std::size_t(1));
+    QCOMPARE(openedMultiple.sources.front().root->sourceComponents().size(), std::size_t(2));
+    QVERIFY(!openedMultiple.sources.front().root->hasImage());
+    const auto scenePath = directory.filePath(QStringLiteral("two-sources.gfd"));
+    const std::vector<GraphicsSceneFileSource> sources{
+        {GraphicsSourceDescriptor{1U, "left", "Left"}, std::make_shared<const GraphicsFrame>(first.value())},
+        {GraphicsSourceDescriptor{2U, "right", "Right"}, std::make_shared<const GraphicsFrame>(second.value())}};
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsScene(sources, scenePath).success);
+    const auto openedScene = service->load(scenePath, context);
+    QVERIFY(openedScene.succeeded());
+    QCOMPARE(openedScene.sources.size(), std::size_t(2));
+    QVERIFY(!openedScene.sources[0].root->hasImage() && !openedScene.sources[1].root->hasImage());
 }
 
 void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()
