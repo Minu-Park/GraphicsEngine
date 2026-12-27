@@ -16,6 +16,7 @@ namespace {
 struct RangeProjectionAxes
 {
     detail::RangePhysicalPoint center, horizontal, vertical;
+    int column, row;
 };
 
 [[nodiscard]] std::optional<RangeProjectionAxes> rangeProjectionAxes(
@@ -45,6 +46,13 @@ struct RangeProjectionAxes
         return std::nullopt;
     };
     const auto direction = [&](detail::RangePhysicalPoint pixel) {
+        if (frame.hasAffinePhysicalXY()) {
+            const auto delta = GraphicsRangeGeometry::detail::RangeCoordinateAccess::affineXYDelta(
+                frame, pixel.x, pixel.y, outputUnit);
+            const double length = std::hypot(delta[0], delta[1]);
+            if (std::isfinite(length) && length > 0.0)
+                return detail::RangePhysicalPoint{delta[0] / length, delta[1] / length};
+        }
         if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical
             && frame.xValues.empty() && frame.yValues.empty()) {
             // A uniform calibration knows the continuous physical grid
@@ -76,7 +84,7 @@ struct RangeProjectionAxes
     const double angle = detail::normalizedRectangleAngle(roi.angleDegrees) * (pi / 180.0);
     const double cosine = std::cos(angle);
     const double sine = std::sin(angle);
-    return RangeProjectionAxes{*center, direction({cosine, sine}), direction({-sine, cosine})};
+    return RangeProjectionAxes{*center, direction({cosine, sine}), direction({-sine, cosine}), cx, cy};
 }
 } // namespace
 
@@ -85,15 +93,24 @@ std::optional<RectangleProjection> projectRectangle(const RangeFrame& frame,
 {
     if (!frame.isValid()) return std::nullopt;
     const auto axes = rangeProjectionAxes(frame, roi, outputUnit);
+    const bool affine = frame.hasAffinePhysicalXY();
     return detail::projectRectangleSamples(roi, frame.width, frame.height,
         [&](int x, int y) {
             return detail::rangeValueAt(frame, field, x, y, outputUnit).value_or(detail::missingProjectionValue());
         },
         axes ? std::optional(outputUnit) : std::nullopt,
         [&](int x, int y) -> std::pair<double, double> {
+            const auto& [center, horizontal, vertical, column, row] = *axes;
+            if (affine) {
+                // The bin reducer normalizes to a relative axis. Adding the
+                // absolute origin only to subtract it again loses precision.
+                const auto delta = GraphicsRangeGeometry::detail::RangeCoordinateAccess::affineXYDelta(
+                    frame, x - column, y - row, outputUnit);
+                return {delta[0] * horizontal.x + delta[1] * horizontal.y,
+                        delta[0] * vertical.x + delta[1] * vertical.y};
+            }
             const auto sample = detail::rangePhysicalXYAt(frame, x, y, outputUnit);
             if (!sample) return {detail::missingProjectionValue(), detail::missingProjectionValue()};
-            const auto& [center, horizontal, vertical] = *axes;
             const double dx = sample->x - center.x;
             const double dy = sample->y - center.y;
             return {center.x + dx * horizontal.x + dy * horizontal.y,

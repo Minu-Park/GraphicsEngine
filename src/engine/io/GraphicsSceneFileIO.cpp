@@ -437,8 +437,11 @@ bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame, const bool al
     }
     stream << frame.xScale << frame.yScale << frame.zScale
            << frame.xOffset << frame.yOffset << frame.zOffset;
-    if (!writeEnum(stream, frame.xyCoordinateMode, RangeFrameXYCoordinateMode::ExplicitXY)
-        || !writeVector(stream, aliasedZ ? GraphicsSpan<float>{} : frame.zValues, expected)
+    if (!writeEnum(stream, frame.xyCoordinateMode, RangeFrameXYCoordinateMode::AffinePhysical))
+        return false;
+    if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
+        stream << frame.xRowStep << frame.yColumnStep;
+    if (!writeVector(stream, aliasedZ ? GraphicsSpan<float>{} : frame.zValues, expected)
         || !writeVector(stream, frame.xValues, expected)
         || !writeVector(stream, frame.yValues, expected)
         || !writeVector(stream, frame.validMask, expected)
@@ -477,9 +480,14 @@ GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameAssembler& b
            >> coordinateMode;
     if (stream.status() != QDataStream::Ok
         || lengthUnit > static_cast<quint8>(GraphicsLengthUnit::Unspecified)
-        || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::ExplicitXY))
+        || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::AffinePhysical))
     {
         return GraphicsFrameError::InvalidInput;
+    }
+    if (coordinateMode == static_cast<quint8>(RangeFrameXYCoordinateMode::AffinePhysical))
+    {
+        stream >> frame.xRowStep >> frame.yColumnStep;
+        if (stream.status() != QDataStream::Ok) return GraphicsFrameError::InvalidInput;
     }
     std::size_t expected = 0;
     if (!rangeSampleCount(width, height, expected))

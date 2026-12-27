@@ -22,15 +22,25 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
     const bool calibrated = frame.hasPhysicalXY();
     bool physical = calibrated;
     std::optional<detail::RangePhysicalPoint> previousPhysical;
+    detail::PixelPoint previousPixel;
+    const bool affine = frame.hasAffinePhysicalXY();
     detail::PixelPathDistance pixelDistance;
     double distance = 0.0;
     detail::visitLine(path.sampled, [&](int i, detail::PixelPoint point) {
         if (physical) {
             const auto xy = detail::rangePhysicalXYAt(frame, point.x, point.y, outputUnit);
-            if (xy && previousPhysical)
-                distance += std::hypot(xy->x - previousPhysical->x, xy->y - previousPhysical->y);
+            if (xy && previousPhysical) {
+                if (affine) {
+                    const auto delta = GraphicsRangeGeometry::detail::RangeCoordinateAccess::affineXYDelta(
+                        frame, point.x - previousPixel.x, point.y - previousPixel.y, outputUnit);
+                    distance += std::hypot(delta[0], delta[1]);
+                } else {
+                    distance += std::hypot(xy->x - previousPhysical->x, xy->y - previousPhysical->y);
+                }
+            }
             physical = xy.has_value();
             previousPhysical = xy;
+            previousPixel = point;
         } else if (!calibrated) {
             distance = pixelDistance.append(i, point);
         }

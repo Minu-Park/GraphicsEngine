@@ -374,6 +374,8 @@ void describeRange(Io& io, Range& range, const bool aliasedZ)
     io.samples(43U, range.intensityRaw);
     io.samples(44U, range.confidenceRaw);
     io.samples(45U, range.rgb);
+    io.value(46U, range.xRowStep);
+    io.value(47U, range.yColumnStep);
 }
 
 /** The fields that point clouds and surfaces share. */

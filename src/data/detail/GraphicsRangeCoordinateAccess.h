@@ -23,6 +23,17 @@ struct RangeCoordinateAccess
                 frame.precisePhysicalZAt(sample, unit)};
     }
 
+    // Relative XY for an affine grid, without subtracting rounded absolute
+    // world coordinates. The caller supplies the row/column displacement.
+    [[nodiscard]] static std::array<double, 2> affineXYDelta(
+        const RangeFrame& frame, double columns, double rows, GraphicsLengthUnit outputUnit) noexcept
+    {
+        return {convertGraphicsLength(columns * frame.xScale + rows * frame.xRowStep,
+                                      frame.lengthUnit, outputUnit),
+                convertGraphicsLength(columns * frame.yColumnStep + rows * frame.yScale,
+                                      frame.lengthUnit, outputUnit)};
+    }
+
     [[nodiscard]] static double xAt(const RangeFrame& frame, const std::size_t sample,
                                     const int x, const GraphicsLengthUnit outputUnit)
     {
