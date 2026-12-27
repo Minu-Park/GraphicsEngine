@@ -147,13 +147,40 @@ struct OffscreenTarget
                            QLatin1String(QRhi::backendName(requestedBackend)));
             return false;
         }
+        if (!createTarget(pixels, why)) return false;
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            const auto driver = rhi->driverInfo();
+            qInfo() << "GraphicsRhiDrawCoreTests backend" << rhi->backendName(rhi->backend())
+                    << "device" << driver.deviceName << "QPA" << QGuiApplication::platformName();
+        }
+        return true;
+    }
+
+    // Explicitly logical-only: the Null RHI records the real DrawCore command
+    // and submission sequence without producing pixels or opening a GPU device.
+    // This is a separate normal contract row, never a native-test fallback.
+    bool createLogical(const QSize& pixels, QString& why)
+    {
+        QRhiNullInitParams params;
+        rhi.reset(QRhi::create(QRhi::Null, &params));
+        if (!rhi || rhi->backend() != QRhi::Null) {
+            why = QStringLiteral("The Qt Null RHI is unavailable");
+            return false;
+        }
+        return createTarget(pixels, why);
+    }
+
+    bool createTarget(const QSize& pixels, QString& why)
+    {
         pixelSize = pixels;
         color.reset(rhi->newTexture(QRhiTexture::RGBA8, pixels, 1,
                                     QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
         depth.reset(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, pixels, 1));
         if (!color->create() || !depth->create()) {
             why = QStringLiteral("offscreen %1 texture/depth creation failed")
-                      .arg(QLatin1String(QRhi::backendName(requestedBackend)));
+                      .arg(QLatin1String(QRhi::backendName(rhi->backend())));
             return false;
         }
         target.reset(rhi->newTextureRenderTarget(
@@ -164,14 +191,20 @@ struct OffscreenTarget
             why = QStringLiteral("offscreen render target creation failed");
             return false;
         }
-        static bool logged = false;
-        if (!logged) {
-            logged = true;
-            const auto driver = rhi->driverInfo();
-            qInfo() << "GraphicsRhiDrawCoreTests backend" << rhi->backendName(rhi->backend())
-                    << "device" << driver.deviceName << "QPA" << QGuiApplication::platformName();
-        }
         return true;
+    }
+
+    bool recordLogical(ge::rhi::DrawCore& core, const QSize& logical, bool submit)
+    {
+        if (rhi->backend() != QRhi::Null) return false;
+        QRhiCommandBuffer* commands = nullptr;
+        if (rhi->beginOffscreenFrame(&commands) != QRhi::FrameOpSuccess || !commands)
+            return false;
+        const bool drawn = core.draw(*rhi, *target, *commands, logical);
+        const bool complete = rhi->endOffscreenFrame() == QRhi::FrameOpSuccess;
+        if (drawn && complete && submit)
+            core.didSubmit();
+        return drawn && complete;
     }
 
     // Draws through the production core and reads the color texture back.
@@ -742,6 +775,180 @@ private slots:
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
     }
 
+    void meshVertexPickUsesSubmittedColorField_data()
+    {
+        QTest::addColumn<bool>("logicalOnly");
+        QTest::newRow("logical-null-rhi") << true;
+        QTest::newRow("native-framebuffer") << false;
+    }
+
+    void meshVertexPickUsesSubmittedColorField()
+    {
+        QFETCH(bool, logicalOnly);
+        OffscreenTarget fixture;
+        QString why;
+        if (logicalOnly) {
+            QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+            QCOMPARE(fixture.rhi->backend(), QRhi::Null);
+        } else {
+            GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        }
+        const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence,
+                                   bool legacyScalar, float lastPrimary = 44.125f) {
+            GraphicsFrameAssembler builder;
+            SurfaceMeshData mesh;
+            mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
+            mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
+            mesh.triangles = own<std::uint32_t>(builder, {0,1,2,0,2,3});
+            mesh.rgb = own<std::uint8_t>(builder, {200,10,10, 10,200,10, 10,10,200, 250,220,10});
+            if (legacyScalar) mesh.scalars = own<float>(builder, {11.25f,22.5f,33.75f,lastPrimary});
+            mesh.scalarFields.push_back({"Intensity", own<float>(builder, {3+offset,4+offset,5+offset,6+offset}), {}});
+            if (confidence)
+                mesh.scalarFields.push_back({"Confidence", own<float>(builder, {.75f,.5f,.25f,.125f}), {}});
+            return ge::rhi::makeDrawPayload(mesh, revision);
+        };
+        ge::rhi::DrawCore core;
+        SurfaceRenderOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.scalarRangeMode = ScalarRangeMode::Fixed;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {3.,6.};
+        options.rainbowRanges.at(RainbowRangeKey::Confidence) = {.125,.75};
+        core.setSurfaceOptions(options);
+        QVERIFY(core.setCamera(makeCamera()));
+        auto first = payloadFor(41, 0.f, true, false);
+        QVERIFY(first);
+        QVERIFY(ge::rhi::selectScalars(*first, options, nullptr));
+        QVERIFY(first->scalars);
+        QCOMPARE(first->scalars->values, (std::vector<float>{3.f,4.f,5.f,6.f}));
+        core.setPayload(std::move(*first));
+        bool ok = false;
+        const auto draw = [&](bool submit) -> QImage {
+            if (logicalOnly) {
+                ok = fixture.recordLogical(core, logicalSize, submit);
+                return {};
+            }
+            return fixture.render(core, logicalSize, submit, ok);
+        };
+        const QPoint click(58,58); // Hand-derived: in the v0-v2-v3 face, nearest vertex v3.
+        const auto sample = [&] { return core.inspect(click, logicalSize); };
+        const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name,
+                               std::optional<float> legacy = std::nullopt) {
+            const auto pick = sample();
+            QVERIFY(pick);
+            const auto* vertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
+            QVERIFY(vertex);
+            QCOMPARE(vertex->revision, revision);
+            QCOMPARE(vertex->vertex, std::size_t(3));
+            QCOMPARE(vertex->position, (std::array<double,3>{-5.,5.,0.}));
+            QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{250,220,10}}));
+            QCOMPARE(vertex->scalar, expected);
+            QCOMPARE(vertex->scalarName, name);
+            QCOMPARE(vertex->legacyScalar, legacy);
+        };
+        const auto intensity = draw(true);
+        QVERIFY(ok);
+        if (!logicalOnly)
+            QVERIFY(intensity.pixelColor(click).red() > intensity.pixelColor(click).blue());
+        check(41, 6.f, QStringLiteral("Intensity"));
+        const auto firstUploadCount = core.geometryUploads();
+        QCOMPARE(firstUploadCount, std::size_t(1));
+        auto previous = sample();
+        QVERIFY(previous);
+
+        // A recolor is encoded but the authoritative source value remains that
+        // of the last submitted draw until the submission is acknowledged.
+        options.scalarSource = ScalarFieldSource::Confidence;
+        core.setSurfaceOptions(options);
+        const auto confidence = draw(false);
+        QVERIFY(ok);
+        if (!logicalOnly)
+            QVERIFY(confidence.pixelColor(click).blue() > confidence.pixelColor(click).red());
+        check(41, 6.f, QStringLiteral("Intensity"));
+        core.didSubmit();
+        check(41, .125f, QStringLiteral("Confidence"));
+        auto* picked = std::get_if<ge::rhi::PickedGeometryVertex>(&*previous);
+        QVERIFY(picked && core.updatePointScalar(*picked));
+        QCOMPARE(picked->scalar, std::optional<float>{.125f});
+        QCOMPARE(picked->scalarName, QStringLiteral("Confidence"));
+        QVERIFY(!picked->legacyScalar);
+        QCOMPARE(core.geometryUploads(), firstUploadCount);
+
+        // A newer source has a primary legacy scalar and a different measured
+        // Intensity; it does not have Confidence. No future values before submit.
+        auto second = payloadFor(42, 10.f, false, true);
+        QVERIFY(second);
+        core.setPayload(std::move(*second));
+        static_cast<void>(draw(false));
+        QVERIFY(ok);
+        check(41, .125f, QStringLiteral("Confidence"));
+        core.didSubmit();
+        check(42, 44.125f, QString{}); // Existing primary S; absent selected Confidence.
+        QVERIFY(!core.updatePointScalar(*picked)); // A direct pick cannot follow a different source revision.
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {13.,16.};
+        core.setSurfaceOptions(options);
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        check(42, 16.f, QStringLiteral("Intensity"), 44.125f);
+        auto secondPick = sample();
+        QVERIFY(secondPick);
+
+        options.scalarSource = ScalarFieldSource::Scalar;
+        options.rainbowRanges.at(RainbowRangeKey::Scalar) = {11.25,44.125};
+        core.setSurfaceOptions(options);
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        check(42, 44.125f, QString{}); // Explicit Scalar selects the legacy primary first.
+        auto* secondVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*secondPick);
+        QVERIFY(secondVertex && core.updatePointScalar(*secondVertex));
+        QCOMPARE(secondVertex->scalar, std::optional<float>{44.125f});
+        QVERIFY(secondVertex->scalarName.isEmpty() && !secondVertex->legacyScalar);
+        QCOMPARE(secondVertex->vertex, std::size_t(3));
+
+        options.colorMode = ColorMode::Original;
+        core.setSurfaceOptions(options);
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        check(42, 44.125f, QString{}); // Same legacy scalar, no selected named field.
+
+        // A missing primary measurement is represented by NaN on an otherwise
+        // valid mesh vertex. Keep that original value and its displayed meaning,
+        // but do not report a changed readout on every unchanged submission.
+        auto missing = payloadFor(43, 20.f, false, true, std::numeric_limits<float>::quiet_NaN());
+        QVERIFY(missing);
+        core.setPayload(std::move(*missing));
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        auto missingPick = sample();
+        QVERIFY(missingPick);
+        auto* missingVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*missingPick);
+        QVERIFY(missingVertex);
+        QCOMPARE(missingVertex->vertex, std::size_t(3));
+        QVERIFY(missingVertex->scalar && std::isnan(*missingVertex->scalar));
+        QVERIFY(missingVertex->scalarName.isEmpty() && !missingVertex->legacyScalar);
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        const bool primaryChanged = core.updatePointScalar(*missingVertex);
+
+        // The same primary NaN can accompany a valid named measurement.
+        // Selecting that named field is a real readout change, repeating it is not.
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {23.,26.};
+        core.setSurfaceOptions(options);
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        QVERIFY(core.updatePointScalar(*missingVertex));
+        QCOMPARE(missingVertex->scalar, std::optional<float>{26.f});
+        QCOMPARE(missingVertex->scalarName, QStringLiteral("Intensity"));
+        QVERIFY(missingVertex->legacyScalar && std::isnan(*missingVertex->legacyScalar));
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        const bool namedChanged = core.updatePointScalar(*missingVertex);
+        QCOMPARE((std::array<bool,2>{primaryChanged, namedChanged}), (std::array<bool,2>{false, false}));
+    }
+
     void pointCloudPickReturnsOriginalSample()
     {
         OffscreenTarget fixture;
@@ -777,11 +984,24 @@ private slots:
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
     }
 
+    void pointCloudPickUsesSubmittedColorField_data()
+    {
+        QTest::addColumn<bool>("logicalOnly");
+        QTest::newRow("logical-null-rhi") << true;
+        QTest::newRow("native-framebuffer") << false;
+    }
+
     void pointCloudPickUsesSubmittedColorField()
     {
+        QFETCH(bool, logicalOnly);
         OffscreenTarget fixture;
         QString why;
-        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        if (logicalOnly) {
+            QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+            QCOMPARE(fixture.rhi->backend(), QRhi::Null);
+        } else {
+            GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        }
         const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence) {
             GraphicsFrameAssembler builder;
             PointCloudData cloud;
@@ -806,6 +1026,13 @@ private slots:
         QVERIFY(first);
         core.setPayload(std::move(*first));
         bool ok = false;
+        const auto draw = [&](bool submit) -> QImage {
+            if (logicalOnly) {
+                ok = fixture.recordLogical(core, logicalSize, submit);
+                return {};
+            }
+            return fixture.render(core, logicalSize, submit, ok);
+        };
         const auto click = QPointF(130,120);
         const auto sample = [&] { return core.inspect(click,logicalSize); };
         const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name) {
@@ -819,17 +1046,20 @@ private slots:
             QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{12,34,220}}));
             QCOMPARE(vertex->scalar, expected);
             QCOMPARE(vertex->scalarName,name);
+            QVERIFY(!vertex->legacyScalar);
         };
-        auto image = fixture.render(core,logicalSize,true,ok);
-        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
+        auto image = draw(true);
+        QVERIFY(ok);
+        if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
         check(42, 6.f, QStringLiteral("Intensity"));
         // Recoloring the same geometry changes the point's quantitative field
         // only when its new draw is actually submitted.
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
         check(42, 6.f, QStringLiteral("Intensity"));
-        image = fixture.render(core,logicalSize,false,ok);
-        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
+        image = draw(false);
+        QVERIFY(ok);
+        if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
         check(42, 6.f, QStringLiteral("Intensity"));
         core.didSubmit();
         check(42, .75f, QStringLiteral("Confidence"));
@@ -840,7 +1070,7 @@ private slots:
         auto second = payloadFor(43, 10.f, false);
         QVERIFY(second);
         core.setPayload(std::move(*second));
-        static_cast<void>(fixture.render(core,logicalSize,false,ok));
+        static_cast<void>(draw(false));
         QVERIFY(ok);
         check(42, .75f, QStringLiteral("Confidence"));
         core.didSubmit();
@@ -848,8 +1078,9 @@ private slots:
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
         check(43, 16.f, QStringLiteral("Intensity"));
-        image = fixture.render(core,logicalSize,true,ok);
-        QVERIFY(ok && colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
+        image = draw(true);
+        QVERIFY(ok);
+        if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
         check(43, std::nullopt, {});
     }
 

@@ -397,26 +397,25 @@ std::array<double, 3> geometryOrigin(const GraphicsSpan<float>& xyz, GraphicsLen
     return origin;
 }
 
-// Shared by coloring and direct point inspection, so well-named source fields
-// are resolved in exactly the same way.
-const ScalarField* namedField(const GeometryVertexSource& geometry, ScalarFieldSource source)
+// Coloring and direct vertex inspection resolve the same original span.
+// A primary mesh scalar takes precedence over named fields for Scalar.
+struct GeometryScalarSelection
+{
+    const GraphicsSpan<float>* values = nullptr;
+    const ScalarField* named = nullptr;
+};
+
+GeometryScalarSelection geometryScalars(const GeometryVertexSource& geometry, ScalarFieldSource source)
 {
     const auto count = geometry.xyz.size() / 3U;
-    if (source == ScalarFieldSource::Height) return nullptr;
+    if (source == ScalarFieldSource::Height) return {};
+    if (source == ScalarFieldSource::Scalar && !geometry.scalar.empty() && geometry.scalar.size() == count)
+        return {&geometry.scalar, nullptr};
     const char* name = source == ScalarFieldSource::Intensity ? "Intensity"
         : source == ScalarFieldSource::Confidence ? "Confidence" : nullptr;
     for (const auto& field : geometry.scalarFields)
-        if ((!name || field.name == name) && field.isValidFor(count)) return &field;
-    return nullptr;
-}
-
-// Scalar may also name the active non-field scalar of a mesh.
-const GraphicsSpan<float>* namedScalars(const GeometryVertexSource& geometry, ScalarFieldSource source)
-{
-    if (source == ScalarFieldSource::Scalar && !geometry.scalar.empty() && geometry.scalar.size() == geometry.xyz.size() / 3U)
-        return &geometry.scalar;
-    const auto* field = namedField(geometry, source);
-    return field ? &field->values : nullptr;
+        if ((!name || field.name == name) && field.isValidFor(count)) return {&field.values, &field};
+    return {};
 }
 
 // The range channel that `source` shows on organized geometry. An organized
@@ -443,7 +442,7 @@ bool hasScalarSource(const DrawPayload& payload, ScalarFieldSource source)
 {
     if (!payload.source) return false;
     if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source))
-        return namedScalars(*geometry, source) != nullptr;
+        return geometryScalars(*geometry, source).values != nullptr;
     if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
         return rangeChannel(*organized, source).has_value();
     return true;
@@ -484,7 +483,7 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarField
     };
     bool complete = false;
     if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
-        const auto& values = *namedScalars(*geometry, source);
+        const auto& values = *geometryScalars(*geometry, source).values;
         complete = fill([&](std::size_t vertex) { return values[vertex]; });
     } else {
         const auto& organized = std::get<OrganizedSource>(*payload.source);
@@ -1325,24 +1324,35 @@ RangePickUpdate DrawCore::followRangePick(const RangePickAnchor& anchor) const
 
 bool DrawCore::updatePointScalar(PickedGeometryVertex& pick) const
 {
-    if (!m_submitted || !m_submitted->payload->indices.empty()) return false;
+    if (!m_submitted) return false;
     const auto* source = std::get_if<GeometryVertexSource>(&*m_submitted->payload->source);
     if (!source || source->revision != pick.revision || pick.vertex >= source->xyz.size() / 3U) return false;
 
     QString name;
     std::optional<float> value;
+    if (!source->scalar.empty()) value = source->scalar[pick.vertex];
+    std::optional<float> legacy;
     if (m_submitted->scalarSource) {
-        if (const auto* field = namedField(*source, *m_submitted->scalarSource)) {
-            const float original = field->values[pick.vertex];
+        const auto selected = geometryScalars(*source, *m_submitted->scalarSource);
+        if (selected.named) {
+            const float original = (*selected.values)[pick.vertex];
             if (!std::isnan(original)) {
-                name = QString::fromStdString(field->name);
+                legacy = value; // Keep the independent primary S alongside a named measurement.
+                name = QString::fromStdString(selected.named->name);
                 value = original;
             }
         }
     }
-    if (name == pick.scalarName && value == pick.scalar) return false;
+    // Repeated missing measurements have the same readout even though NaN is
+    // not numerically equal to itself. Presence and every actual value remain distinct.
+    const auto sameReadoutValue = [](const std::optional<float>& a, const std::optional<float>& b) {
+        return a == b || (a && b && std::isnan(*a) && std::isnan(*b));
+    };
+    if (name == pick.scalarName && sameReadoutValue(value, pick.scalar)
+        && sameReadoutValue(legacy, pick.legacyScalar)) return false;
     pick.scalarName = std::move(name);
     pick.scalar = value;
+    pick.legacyScalar = legacy;
     return true;
 }
 
@@ -1376,13 +1386,12 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
                                  : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize, draw.roundPoints);
         if (!vertex) return std::nullopt;
         PickedGeometryVertex result{source->revision, *vertex, {},
-            source->coordinateUnit, std::nullopt, std::nullopt, {}};
+            source->coordinateUnit, std::nullopt, std::nullopt, {}, std::nullopt};
         const auto first = 3U * (*vertex);
         for (std::size_t axis = 0; axis < 3U; ++axis)
             result.position[axis] = convertGraphicsLength(source->xyz[first + axis],
                 source->coordinateUnit, GraphicsLengthUnit::Millimeter);
-        if (!source->scalar.empty()) result.scalar = source->scalar[*vertex];
-        if (!mesh) updatePointScalar(result);
+        updatePointScalar(result);
         if (!source->rgb.empty()) result.rgb = std::array<std::uint8_t, 3>{
             source->rgb[first], source->rgb[first + 1U], source->rgb[first + 2U]};
         return result;
