@@ -4969,8 +4969,16 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
 
+    auto calibratedRange = makeRange();
+    calibratedRange.lengthUnit = GraphicsLengthUnit::Micrometer;
+    calibratedRange.xScale = 25.0;
+    calibratedRange.yScale = 50.0;
+    calibratedRange.xOffset = 2000.0;
+    calibratedRange.yOffset = -3000.0;
+    calibratedRange.zScale = 0.5;
+    calibratedRange.zOffset = 10.0;
     GraphicsFrameAssembler rangeBuilder;
-    rangeBuilder.addRange("range", makeRange(), "Range");
+    rangeBuilder.addRange("range", calibratedRange, "Range");
     const GraphicsFrame rangeFrame = std::move(rangeBuilder).publish().value();
     const auto vti = GraphicsSceneFileIO::saveVti(
         rangeFrame, directory.filePath(QStringLiteral("range.vti")));
@@ -4979,7 +4987,15 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
     QVERIFY(loadedVti.succeeded());
     QCOMPARE(loadedVti.kind, GraphicsSceneFileKind::DepthRaster);
     QVERIFY(loadedVti.frame.hasRangeFrame());
-    QVERIFY(sameSpan(loadedVti.frame.ranges().front().payload.zValues, rangeFrame.ranges().front().payload.zValues));
+    const auto& restoredRange = loadedVti.frame.firstRange()->payload;
+    QCOMPARE(restoredRange.lengthUnit, calibratedRange.lengthUnit);
+    QCOMPARE(restoredRange.xScale, calibratedRange.xScale);
+    QCOMPARE(restoredRange.yScale, calibratedRange.yScale);
+    QCOMPARE(restoredRange.xOffset, calibratedRange.xOffset);
+    QCOMPARE(restoredRange.yOffset, calibratedRange.yOffset);
+    QCOMPARE(restoredRange.zScale, calibratedRange.zScale);
+    QCOMPARE(restoredRange.zOffset, calibratedRange.zOffset);
+    QVERIFY(sameSpan(restoredRange.zValues, calibratedRange.zValues));
 
     const auto vts = GraphicsSceneFileIO::saveVts(
         rangeFrame, directory.filePath(QStringLiteral("range.vts")));
