@@ -155,7 +155,8 @@ identities.
   Mono32 and Mono32f in explicitly reported native-endian word layout
   (Float32 requires an IEC 60559 binary32 host), Mono10/12/14p,
   all four Bayer CFA patterns in the equivalent depths and
-  packings, RGB/BGR8/16, RGBa/BGRa8/16, unpacked RGB/BGR and RGBa/BGRa
+  packings, RGB/BGR8/16, RGB8a32 (RGBX32; a padding byte, not alpha),
+  RGBa/BGRa8/16, unpacked RGB/BGR and RGBa/BGRa
   10/12/14 (low-bit words, named component order with alpha last), and their
   10p/12p forms in explicitly line-padded contiguous LSB rows,
   BiColorRGBG/BGRG8/10/12 in the stated packed/word layouts, generic full-scale
