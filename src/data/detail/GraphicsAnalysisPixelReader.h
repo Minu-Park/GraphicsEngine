@@ -42,19 +42,11 @@ public:
 
         const auto info = graphicsImagePixelFormatInfo(image.pixelFormat);
         if (info.family == Family::YCbCr422) {
+            cbFirst_ = info.cbFirst;
             switch (channel) {
-            case Channel::Luma:
-                component_ = info.cbFirst ? 1U : 0U;
-                sample_ = ycbcrLuma;
-                break;
-            case Channel::ChromaBlue:
-                component_ = info.cbFirst ? 0U : 1U;
-                sample_ = ycbcrChroma;
-                break;
-            case Channel::ChromaRed:
-                component_ = info.cbFirst ? 2U : 3U;
-                sample_ = ycbcrChroma;
-                break;
+            case Channel::Luma: sample_ = ycbcrCode<&Ycbcr422Codes::y>; break;
+            case Channel::ChromaBlue: sample_ = ycbcrCode<&Ycbcr422Codes::cb>; break;
+            case Channel::ChromaRed: sample_ = ycbcrCode<&Ycbcr422Codes::cr>; break;
             default: break;
             }
             return;
@@ -112,16 +104,13 @@ private:
         return static_cast<double>(value);
     }
 
-    [[nodiscard]] static double ycbcrLuma(const AnalysisPixelReader& reader, const std::uint8_t* row,
+    template<int Ycbcr422Codes::*Component>
+    [[nodiscard]] static double ycbcrCode(const AnalysisPixelReader& reader, const std::uint8_t* row,
                                           std::size_t x) noexcept
     {
-        return row[2U * x + reader.component_];
-    }
-
-    [[nodiscard]] static double ycbcrChroma(const AnalysisPixelReader& reader, const std::uint8_t* row,
-                                            std::size_t x) noexcept
-    {
-        return row[2U * (x & ~std::size_t{1}) + reader.component_];
+        // The same original per-pair reader used by native conversion and hover;
+        // choose the measured channel once, outside each analysis pixel loop.
+        return readYcbcr422Codes(row, x, reader.cbFirst_).*Component;
     }
 
     template<int Bits>
@@ -149,6 +138,7 @@ private:
     int bits_ = 0;
     int components_ = 0;
     GraphicsImagePacking packing_ = GraphicsImagePacking::Packed;
+    bool cbFirst_ = false;
 };
 
 } // namespace

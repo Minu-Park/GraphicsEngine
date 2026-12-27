@@ -53,11 +53,11 @@ namespace
 }
 
 /** Reads the measured luma and shared original chroma codes, not RGB conversion. */
-[[nodiscard]] graphics::detail::Ycbcr422Codes rawYcbcrCodes(
+[[nodiscard]] GraphicsCpu::detail::Ycbcr422Codes rawYcbcrCodes(
     const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
 {
     const auto* row = image.data() + static_cast<std::size_t>(pixel.y()) * image.stride;
-    return graphics::detail::readYcbcr422Codes(row, static_cast<std::size_t>(pixel.x()), plan.cbFirst);
+    return GraphicsCpu::detail::readYcbcr422Codes(row, static_cast<std::size_t>(pixel.x()), plan.cbFirst);
 }
 
 /** Reads one original CFA sample; never demosaics or maps it to display depth. */

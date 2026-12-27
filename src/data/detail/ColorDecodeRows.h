@@ -306,20 +306,6 @@ inline void writeYcbcrPixel(std::uint8_t* destination, int y, int cb, int cr,
     destination[3] = 255;
 }
 
-/** Original luma for this column and original chroma shared by its two-pixel group. */
-struct Ycbcr422Codes
-{
-    int y, cb, cr;
-};
-
-[[nodiscard]] inline Ycbcr422Codes readYcbcr422Codes(
-    const std::uint8_t* row, const std::size_t x, const bool cbFirst) noexcept
-{
-    const auto* pair = row + 2U * (x & ~std::size_t{1});
-    const unsigned first = cbFirst ? 1U : 0U;
-    return {pair[first + ((x & 1U) ? 2U : 0U)], pair[1U - first], pair[3U - first]};
-}
-
 class Ycbcr422Rows
 {
 public:
@@ -334,7 +320,7 @@ public:
         for (int x = 0; x < raster_.outputWidth; ++x)
         {
             const int sx = raster_.sourceX(x);
-            const auto codes = readYcbcr422Codes(row, static_cast<std::size_t>(sx), cbFirst_);
+            const auto codes = GraphicsCpu::detail::readYcbcr422Codes(row, static_cast<std::size_t>(sx), cbFirst_);
             writeYcbcrPixel(out + static_cast<std::size_t>(x) * 4U, codes.y,
                 codes.cb, codes.cr, lookup_, raster_.mask);
         }
