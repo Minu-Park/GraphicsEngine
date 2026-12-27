@@ -1,4 +1,5 @@
 #include "RangeFrameImageConverter.h"
+#include "data/detail/GraphicsRangeCoordinateAccess.h"
 
 #include <QSize>
 #include <omp.h>
@@ -141,10 +142,18 @@ struct ScalarSamples
     const GraphicsSpan<std::uint16_t>* raw = nullptr;
     bool height = false;
 
-    float at(const std::size_t index) const noexcept
+    double at(const std::size_t index) const noexcept
     {
-        if (height) return static_cast<float>(frame->physicalZAt(index, GraphicsLengthUnit::Millimeter));
-        return values != nullptr ? (*values)[index] : static_cast<float>((*raw)[index]);
+        if (height)
+        {
+            const double calibrated = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
+                *frame, index, GraphicsLengthUnit::Millimeter);
+            // Preserve the existing Float32 display-domain finite predicate,
+            // but not its rounding of ordinary calibrated heights.
+            const float displayValue = static_cast<float>(calibrated);
+            return std::isfinite(displayValue) ? calibrated : static_cast<double>(displayValue);
+        }
+        return values != nullptr ? static_cast<double>((*values)[index]) : static_cast<double>((*raw)[index]);
     }
 };
 
@@ -157,8 +166,8 @@ struct ScalarSamples
                                   const GraphicsSpan<std::uint8_t>* validMask,
                                   const int width,
                                   const int height,
-                                  std::vector<float>& rowMin,
-                                  std::vector<float>& rowMax,
+                                  std::vector<double>& rowMin,
+                                  std::vector<double>& rowMax,
                                   std::vector<std::uint8_t>& rowFound,
                                   double& outMin,
                                   double& outMax,
@@ -182,8 +191,8 @@ struct ScalarSamples
 #pragma omp parallel for schedule(static) if(partitions > 1)
     for (int partition = 0; partition < partitions; ++partition)
     {
-        float minimum = std::numeric_limits<float>::max();
-        float maximum = std::numeric_limits<float>::lowest();
+        double minimum = std::numeric_limits<double>::max();
+        double maximum = std::numeric_limits<double>::lowest();
         bool found = false;
         const int firstRow = static_cast<int>(static_cast<std::int64_t>(height) * partition / partitions);
         const int lastRow = static_cast<int>(static_cast<std::int64_t>(height) * (partition + 1) / partitions);
@@ -196,7 +205,7 @@ struct ScalarSamples
                 if ((x & 4095) == 0 && cancelled && cancelled->load(std::memory_order_relaxed)) break;
                 const std::size_t index = rowOffset + static_cast<std::size_t>(x);
                 if (hasValidMask && (index >= validMask->size() || (*validMask)[index] == 0U)) continue;
-                const float value = values.at(index);
+                const double value = values.at(index);
                 if (!std::isfinite(value)) continue;
                 minimum = std::min(minimum, value);
                 maximum = std::max(maximum, value);
@@ -215,9 +224,8 @@ struct ScalarSamples
         {
             continue;
         }
-        // Float min/max are exact, so widening afterwards matches a double scan.
-        outMin = std::min(outMin, static_cast<double>(rowMin[y]));
-        outMax = std::max(outMax, static_cast<double>(rowMax[y]));
+        outMin = std::min(outMin, rowMin[y]);
+        outMax = std::max(outMax, rowMax[y]);
         foundValue = true;
     }
     return foundValue;
@@ -297,7 +305,7 @@ using RgbBytes = std::array<uchar, 3>;
 }
 
 [[nodiscard]] bool isInvalidSample(const std::size_t index,
-                                   const float value,
+                                   const double value,
                                    const GraphicsSpan<std::uint8_t>* validMask) noexcept
 {
     return (validMask != nullptr
@@ -468,12 +476,12 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         for (int x = 0; x < outputSize.width(); ++x)
         {
             const std::size_t index = rowOffset + static_cast<std::size_t>(sourceX(x));
-            const float value = mappedValues.at(index);
+            const double value = mappedValues.at(index);
             RgbBytes color = invalidColor;
             if (!isInvalidSample(index, value, mappedValidityMask))
             {
                 // `!(p > 0)` also maps a NaN from 0 * inf (degenerate span) to the first entry.
-                const double scaled = (static_cast<double>(value) - displayMin) * lutScale;
+                const double scaled = (value - displayMin) * lutScale;
                 const double position = !(scaled > 0.0) ? 0.0 : std::min(scaled, lutMax);
                 color = lut[static_cast<std::size_t>(position + 0.5)];
             }
