@@ -1084,6 +1084,87 @@ private slots:
         check(43, std::nullopt, {});
     }
 
+    void affineRangeUsesOriginalGridForLogicalDrawAndPick()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        QCOMPARE(fixture.rhi->backend(), QRhi::Null);
+        GraphicsFrameAssembler builder;
+        auto frame = std::make_shared<RangeFrame>();
+        frame->width = 3; frame->height = 2;
+        frame->lengthUnit = GraphicsLengthUnit::Millimeter;
+        frame->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+        frame->xOffset = 1.500000125; frame->yOffset = -0.25;
+        frame->xScale = 0.; frame->yScale = 0.;
+        frame->xRowStep = -1.5; frame->yColumnStep = 0.25;
+        frame->zValues = own<float>(builder, {0,0,0,0,0,0});
+        frame->intensity = own<float>(builder, {20,22,24,26,28,30});
+        QVERIFY(frame->isValid());
+
+        const auto checkPacked = [&](const ge::rhi::DrawPayload& payload) {
+            QCOMPARE(payload.vertices.size(), std::size_t(6));
+            QCOMPARE(payload.vertices[0].position[0], 0.F);
+            QCOMPARE(payload.vertices[0].position[1], 0.F);
+            QCOMPARE(payload.vertices[4].position[0], -1.5F);
+            QCOMPARE(payload.vertices[4].position[1], 0.25F);
+            const auto& source = std::get<ge::rhi::OrganizedSource>(*payload.source);
+            QCOMPARE(source.renderOrigin[0], 1.500000125);
+            QCOMPARE(source.renderOrigin[1], -0.25);
+            QCOMPARE(source.renderOriginSample, std::size_t(0));
+        };
+        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
+        QVERIFY(prepared);
+        const auto surface = ge::rhi::makeDrawPayload(*prepared, frame, 40);
+        QVERIFY(surface);
+        checkPacked(*surface);
+
+        const auto payloadFor = [](std::shared_ptr<const RangeFrame> source, std::uint64_t revision) {
+            auto payload = ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{
+                std::move(source), ge::rhi::OrganizedSource::RowStarts{0,3,6}, revision,
+                {}, QStringLiteral("affine")});
+            return payload;
+        };
+        auto first = payloadFor(frame, 41);
+        QVERIFY(first);
+        checkPacked(*first);
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*first));
+        core.setPointCloudOptions(pointOptions(7));
+        QVERIFY(core.setCamera(makeCamera(false, 2.0)));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        const QPointF pixel(logicalSize.width() * 0.5, logicalSize.height() * 0.5);
+        const auto check = [&](std::uint64_t revision, float intensity) {
+            const auto hit = core.inspect(pixel, logicalSize);
+            QVERIFY(hit);
+            const auto* sample = std::get_if<ge::rhi::PickedRangeSample>(&*hit);
+            QVERIFY(sample);
+            QCOMPARE(sample->sample, std::size_t(4));
+            QCOMPARE(sample->revision, revision);
+            QCOMPARE(sample->anchor.column, 1);
+            QCOMPARE(sample->anchor.row, 1);
+            QCOMPARE(sample->position[0], 1.500000125 - 1.5);
+            QCOMPARE(sample->position[1], 0.0);
+            QCOMPARE(sample->position[2], 0.0);
+            QCOMPARE(sample->intensity, std::optional<float>(intensity));
+            const auto marker = core.submittedMarkerPosition(*hit, logicalSize);
+            QVERIFY(marker);
+            QVERIFY(std::abs(marker->x() - pixel.x()) < 1.e-3);
+            QVERIFY(std::abs(marker->y() - pixel.y()) < 1.e-3);
+        };
+        check(41, 28.F);
+        auto secondFrame = std::make_shared<RangeFrame>(*frame);
+        secondFrame->intensity = own<float>(builder, {120,122,124,126,128,130});
+        auto second = payloadFor(secondFrame, 42);
+        QVERIFY(second);
+        core.setPayload(std::move(*second));
+        check(41, 28.F);
+        QVERIFY(fixture.recordLogical(core, logicalSize, false));
+        check(41, 28.F);
+        core.didSubmit();
+        check(42, 128.F);
+    }
+
     void calibratedRangeSurfacePickReturnsOriginalSample()
     {
         OffscreenTarget fixture;

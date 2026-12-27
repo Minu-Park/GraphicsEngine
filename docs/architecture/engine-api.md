@@ -219,8 +219,16 @@ existing optional frame-field metadata contract. Declare all fields before acces
   `frameIndex` is optional, so a counter that starts at 0 differs from no counter.
 - **A Range claims no distances by itself.** Its mode is `PixelGrid` until the producer
   sets `UniformPhysical` with the X/Y scales and offsets, or adds the `XY` channel, which
-  selects `ExplicitXY`. `publish()` refuses scales, offsets or X/Y values without their
-  mode, because a view would silently ignore them.
+  selects `ExplicitXY`. A regular oriented physical grid can instead select
+  `AffinePhysical` without adding XY planes. Its double-precision origin is
+  `(xOffset, yOffset)`, column step `(xScale, yColumnStep)`, and row step
+  `(xRowStep, yScale)`, all in `lengthUnit`. The independent basis vectors
+  must be finite and non-degenerate; the two new cross terms default to zero.
+  The existing float coordinate accessors keep their signatures;
+  `precisePhysicalXYAt(sample, unit)` returns the double physical pair and
+  does not depend on whether the Z observation is valid. `PixelGrid` still
+  claims no physical XY. `publish()` refuses calibration or X/Y values without
+  their mode, because a view would silently ignore them.
 - **An image source is read when the memory is obtained**, so it must stay valid until
   `publish()` returns. `bytes` limits what is read: missing bytes become zero. The source
   also states byte order, bit shift and narrowing to 8 bits. A null data pointer is an

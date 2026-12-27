@@ -157,6 +157,13 @@ struct CameraBasis
         return {0.0, true};
     }
 
+    if (range.hasAffinePhysicalXY())
+    {
+        const double cross = range.xScale * range.yScale - range.xRowStep * range.yColumnStep;
+        return {-std::atan2(range.yColumnStep, range.xScale) * 180.0 / 3.14159265358979323846,
+                cross > 0.0};
+    }
+
     if (range.xValues.empty() || range.yValues.empty())
     {
         if (!std::isfinite(range.xScale) || !std::isfinite(range.yScale)

@@ -8924,7 +8924,12 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
     // screen-down mapping, exactly as the reflection does on the unhinted path.
     std::array<double, 3> columnDirection{1.0, 0.0, 0.0};
     std::array<double, 3> rowDirection{0.0, 1.0, 0.0};
-    if (range->usesPixelGridXY() || range->xValues.empty() || range->yValues.empty())
+    if (range->hasAffinePhysicalXY())
+    {
+        columnDirection = {range->xScale, range->yColumnStep, 0.0};
+        rowDirection = {range->xRowStep, range->yScale, 0.0};
+    }
+    else if (range->usesPixelGridXY() || range->xValues.empty() || range->yValues.empty())
     {
         // Uniform grid: scale signs only flip the axes. A pixel grid ignores
         // xScale/yScale because its coordinates are indices.

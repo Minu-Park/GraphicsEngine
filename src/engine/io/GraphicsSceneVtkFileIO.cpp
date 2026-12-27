@@ -23,6 +23,7 @@
 #include <vtkFieldData.h>
 #include <vtkFloatArray.h>
 #include <vtkImageData.h>
+#include <vtkMatrix3x3.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
@@ -122,6 +123,11 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
     addVtkDoubleField(fieldData, "PlaygroundXOffset", frame.xOffset);
     addVtkDoubleField(fieldData, "PlaygroundYOffset", frame.yOffset);
     addVtkDoubleField(fieldData, "PlaygroundZOffset", frame.zOffset);
+    if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
+    {
+        addVtkDoubleField(fieldData, "PlaygroundXRowStep", frame.xRowStep);
+        addVtkDoubleField(fieldData, "PlaygroundYColumnStep", frame.yColumnStep);
+    }
 }
 
 template <typename Values>
@@ -544,6 +550,12 @@ GraphicsFrameError readVtkRgbChannel(GraphicsFrameAssembler& builder,
     return GraphicsFrameError::None;
 }
 
+// VTI can describe a regular in-plane grid without providing per-sample XY.
+struct AffineGridXY
+{
+    double xOrigin, yOrigin, xColumn, yColumn, xRow, yRow;
+};
+
 GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                                                 const int width,
                                                 const int height,
@@ -551,6 +563,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                                                 const double fallbackYScale,
                                                 const double fallbackXOffset,
                                                 const double fallbackYOffset,
+                                                const std::optional<AffineGridXY>& affineFallback,
                                                 const bool readCoordinates,
                                                 const QString& filePath,
                                                 GraphicsFrameContext& context)
@@ -586,16 +599,33 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     bool validCoordinateMode = false;
     const int coordinateMode = vtkStringField(data->GetFieldData(), kVtkCoordinateModeField)
         .value_or(QString()).toInt(&validCoordinateMode);
+    const auto xScale = vtkDoubleField(data->GetFieldData(), "PlaygroundXScale");
+    const auto yScale = vtkDoubleField(data->GetFieldData(), "PlaygroundYScale");
+    const auto xOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundXOffset");
+    const auto yOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundYOffset");
+    // Preserve explicitly supplied GE XY calibration. The direction-derived
+    // fallback belongs only to an ordinary VTI that does not supply it.
+    const bool useAffineFallback = affineFallback
+        && !validCoordinateMode && !xScale && !yScale && !xOffset && !yOffset;
     frame.xyCoordinateMode = validCoordinateMode
         && coordinateMode >= static_cast<int>(RangeFrameXYCoordinateMode::PixelGrid)
-        && coordinateMode <= static_cast<int>(RangeFrameXYCoordinateMode::ExplicitXY)
-        ? static_cast<RangeFrameXYCoordinateMode>(coordinateMode) : RangeFrameXYCoordinateMode::UniformPhysical;
-    frame.xScale = vtkDoubleField(data->GetFieldData(), "PlaygroundXScale").value_or(fallbackXScale);
-    frame.yScale = vtkDoubleField(data->GetFieldData(), "PlaygroundYScale").value_or(fallbackYScale);
+        && coordinateMode <= static_cast<int>(RangeFrameXYCoordinateMode::AffinePhysical)
+        ? static_cast<RangeFrameXYCoordinateMode>(coordinateMode)
+        : (useAffineFallback ? RangeFrameXYCoordinateMode::AffinePhysical
+                             : RangeFrameXYCoordinateMode::UniformPhysical);
+    frame.xScale = xScale.value_or(useAffineFallback ? affineFallback->xColumn : fallbackXScale);
+    frame.yScale = yScale.value_or(useAffineFallback ? affineFallback->yRow : fallbackYScale);
     frame.zScale = vtkDoubleField(data->GetFieldData(), "PlaygroundZScale").value_or(1.0);
-    frame.xOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundXOffset").value_or(fallbackXOffset);
-    frame.yOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundYOffset").value_or(fallbackYOffset);
+    frame.xOffset = xOffset.value_or(useAffineFallback ? affineFallback->xOrigin : fallbackXOffset);
+    frame.yOffset = yOffset.value_or(useAffineFallback ? affineFallback->yOrigin : fallbackYOffset);
     frame.zOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundZOffset").value_or(0.0);
+    if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
+    {
+        frame.xRowStep = vtkDoubleField(data->GetFieldData(), "PlaygroundXRowStep")
+            .value_or(useAffineFallback ? affineFallback->xRow : 0.0);
+        frame.yColumnStep = vtkDoubleField(data->GetFieldData(), "PlaygroundYColumnStep")
+            .value_or(useAffineFallback ? affineFallback->yColumn : 0.0);
+    }
 
     GraphicsFrameError err = readVtkScalarChannel(builder, pointData, "Range", count, frame.zValues);
     if (err != GraphicsFrameError::None)
@@ -1124,8 +1154,23 @@ GraphicsFrameFileLoadResult loadVti(const QString& filePath, GraphicsFrameContex
     const int* extent = image->GetExtent();
     const double firstX = origin[0] + static_cast<double>(extent[0]) * spacing[0];
     const double firstY = origin[1] + static_cast<double>(extent[2]) * spacing[1];
+    std::optional<AffineGridXY> affine;
+    const auto* direction = image->GetDirectionMatrix();
+    // Do not change the existing axis-aligned path. For an oriented grid lying
+    // in the XY plane, VTK's first point includes extent and direction; its
+    // columns give the basis, not the diagonal entries of the spacing alone.
+    if (direction && direction->GetElement(2, 0) == 0.0 && direction->GetElement(2, 1) == 0.0
+        && (direction->GetElement(0, 0) != 1.0 || direction->GetElement(1, 1) != 1.0
+            || direction->GetElement(0, 1) != 0.0 || direction->GetElement(1, 0) != 0.0))
+    {
+        double first[3]{};
+        image->GetPoint(0, first);
+        affine = AffineGridXY{first[0], first[1],
+            spacing[0] * direction->GetElement(0, 0), spacing[0] * direction->GetElement(1, 0),
+            spacing[1] * direction->GetElement(0, 1), spacing[1] * direction->GetElement(1, 1)};
+    }
     return loadStructuredRange(image, dimensions[0], dimensions[1],
-                               spacing[0], spacing[1], firstX, firstY, false, filePath, context);
+                               spacing[0], spacing[1], firstX, firstY, affine, false, filePath, context);
 }
 
 GraphicsFrameFileLoadResult loadVts(const QString& filePath, GraphicsFrameContext& context)
@@ -1166,7 +1211,7 @@ GraphicsFrameFileLoadResult loadVts(const QString& filePath, GraphicsFrameContex
                            GraphicsSceneFileKind::DepthRaster);
     }
     return loadStructuredRange(grid, dimensions[0], dimensions[1],
-                               1.0, 1.0, 0.0, 0.0, true, filePath, context);
+                               1.0, 1.0, 0.0, 0.0, std::nullopt, true, filePath, context);
 }
 
 } // namespace GraphicsSceneFileIO

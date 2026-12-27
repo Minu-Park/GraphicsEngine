@@ -530,6 +530,20 @@ std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::ui
 
 namespace
 {
+// Affine vertices use the exact grid displacement from the origin sample
+// before narrowing to float, instead of subtracting absolute rounded XY.
+std::array<double, 3> organizedPackingPosition(const RangeFrame& frame, std::size_t sample,
+                                                std::size_t originSample, bool affine)
+{
+    using GraphicsRangeGeometry::detail::RangeCoordinateAccess;
+    if (!affine) return RangeCoordinateAccess::at(frame, sample);
+    const auto width = static_cast<std::size_t>(frame.width);
+    const auto xy = RangeCoordinateAccess::affineXYDelta(frame,
+        double(sample % width) - double(originSample % width),
+        double(sample / width) - double(originSample / width), GraphicsLengthUnit::Millimeter);
+    return {xy[0], xy[1], RangeCoordinateAccess::zAt(frame, sample, GraphicsLengthUnit::Millimeter)};
+}
+
 std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
     const GraphicsSpan<std::uint8_t>* compactColors, const std::atomic<bool>* cancelled)
 {
@@ -544,7 +558,11 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
     const auto first = sourceSampleForPoint(range, *rows, 0);
     if (!first) return std::nullopt;
     source.renderOrigin = RangeCoordinateAccess::at(range, *first);
+    source.renderOriginSample = *first;
     if (!validOrigin(source.renderOrigin)) return std::nullopt;
+    const bool affine = range.hasAffinePhysicalXY();
+    auto packingOrigin = source.renderOrigin;
+    if (affine) packingOrigin[0] = packingOrigin[1] = 0.0;
 
     // Original row-order samples supply both the position and RGB. Compact
     // coordinates and scalar arrays are unnecessary for the renderer.
@@ -557,13 +575,13 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
             ++nextSample;
         if (nextSample < range.zValues.size()) {
             sample = nextSample++;
-            return RangeCoordinateAccess::at(range, sample);
+            return organizedPackingPosition(range, sample, *first, affine);
         }
         return std::array<double,3>{std::numeric_limits<double>::quiet_NaN(),0,0};
     }, hasRgb, [&](std::size_t point, std::size_t axis) {
         return compactColors ? (*compactColors)[point * 3U + axis]
             : range.rgb[sample * 3U + axis];
-    }, source.renderOrigin, InvalidPosition::Refuse, cancelled);
+    }, packingOrigin, InvalidPosition::Refuse, cancelled);
     if (!result) return std::nullopt;
     result->source = std::move(source);
     return result;
@@ -629,11 +647,15 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
             || topology->pointIds[sample] < 0 || static_cast<std::size_t>(topology->pointIds[sample]) != i)
             return std::nullopt;
     }
-    const auto origin = RangeCoordinateAccess::at(*range, topology->validIndices.front());
+    const auto first = topology->validIndices.front();
+    const auto origin = RangeCoordinateAccess::at(*range, first);
     if (!validOrigin(origin)) return std::nullopt;
+    const bool affine = range->hasAffinePhysicalXY();
+    auto packingOrigin = origin;
+    if (affine) packingOrigin[0] = packingOrigin[1] = 0.0;
     auto out = packVertices(count, [&](std::size_t point) {
-        return RangeCoordinateAccess::at(*range, topology->validIndices[point]);
-    },prepared.rgb,origin,InvalidPosition::Refuse,cancelled);
+        return organizedPackingPosition(*range, topology->validIndices[point], first, affine);
+    },prepared.rgb,packingOrigin,InvalidPosition::Refuse,cancelled);
     if (!out) return std::nullopt;
     const bool haveTriangles = std::visit([&](const auto& cells) {
         const auto& indices = cells.connectivity;
@@ -651,7 +673,7 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
     }, topology->cells);
     if (!haveTriangles) return std::nullopt;
 
-    out->source = OrganizedSource{std::move(range), OrganizedSource::SurfaceTopology{topology}, revision, origin};
+    out->source = OrganizedSource{std::move(range), OrganizedSource::SurfaceTopology{topology}, revision, origin, {}, first};
     if (!accumulateSurfaceNormals(*out, cancelled)) return std::nullopt;
     return out;
 }
@@ -1265,7 +1287,13 @@ std::optional<QPointF> DrawCore::submittedMarkerPosition(const InspectionSample&
         const auto& source = std::get<OrganizedSource>(*draw.payload->source);
         // The organized draw repacks exactly these original calibrated values
         // relative to the same origin. No inverse row scan or second ID map.
-        local = relative(range->position, source.renderOrigin);
+        if (source.range->hasAffinePhysicalXY()) {
+            const auto position = organizedPackingPosition(*source.range, range->sample,
+                                                           source.renderOriginSample, true);
+            local = relative(position, {0.0, 0.0, source.renderOrigin[2]});
+        } else {
+            local = relative(range->position, source.renderOrigin);
+        }
     } else if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&hit)) {
         const auto& source = std::get<ScalarImageSource>(*draw.payload->source);
         local = {float(scalar->pixel.x), float(scalar->pixel.y),

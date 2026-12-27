@@ -58,6 +58,15 @@ include for the frame types. The rules that a producer sees are in [the API desi
   the same sample conversions.
 - A shape-only Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels
   have the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
+  A regular grid in `AffinePhysical` mode has metadata only: the six double
+  origin/basis coefficients on `RangeFrame` give physical XY of every original
+  row-major sample, with no extra X/Y spans, sample allocation or copy. Z,
+  validity, auxiliary fields, source relationships and storage accounting keep
+  their existing meaning. Its FrameRecord mode is the appended value 3, with
+  off-diagonal double fields 46 and 47; absent zero-valued fields in the older
+  modes retain their original record bytes. Producers and consumers of the
+  new mode must use the coordinated source SDK and understand its basis rather
+  than treat it as a diagonal grid.
 - `GraphicsRangeSource` describes existing dense, native-endian Float32 Z, X, Y, intensity and
   confidence planes. They have exactly `width * height` samples, with no interleaving or row padding.
   A supplied X or Y implies the explicit XY pair; the other coordinate can be filled by the producer.

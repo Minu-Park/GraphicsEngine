@@ -57,6 +57,7 @@ struct OrganizedSource
     std::uint64_t revision = 0;
     std::array<double, 3> renderOrigin{}; // Draw coordinates; does not change source values.
     QString inspectionResource; // Empty for a draw without an active Viewer Range page.
+    std::size_t renderOriginSample = 0U; // Exact original sample for affine XY deltas.
 };
 
 struct ScalarImageSource

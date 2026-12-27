@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Organized Range can retain a double-precision affine physical XY grid without allocating per-sample X/Y arrays. Ordinary in-plane oriented VTI imports preserve the world grid and original measurements; GFD and VTS retain the affine basis. Source-coordinate readout and analysis follow that basis.
+
 - The 2D ROI context menu opens asynchronously and cancels unselected actions when dismissed or when the view is hidden. Reopening keeps the normal region selection behavior.
 
 - Native image and organized Range tile hover no longer reports a future source value over an earlier displayed tile. An unconfirmed original is explicitly unavailable; the accepted current tile refreshes the stationary pointer readout.

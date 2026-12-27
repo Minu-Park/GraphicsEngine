@@ -610,8 +610,9 @@ void ImageViewBackend::setRangeFrame(
     });
 
     // Apply physical aspect ratio (yScale / xScale)
-    const qreal aspect = frame.hasUniformPhysicalXY()
-        ? (frame.yScale / frame.xScale) : 1.0;
+    const qreal aspect = frame.hasAffinePhysicalXY()
+        ? std::hypot(frame.xRowStep, frame.yScale) / std::hypot(frame.xScale, frame.yColumnStep)
+        : (frame.hasUniformPhysicalXY() ? (frame.yScale / frame.xScale) : 1.0);
     m_widget->setPixelAspectRatio(aspect);
 
     if (!m_nativeTilesActive) activateNativeTiles();

@@ -24,6 +24,8 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "data/GraphicsCpuRangeProfile.h"
+#include "data/GraphicsCpuProjection.h"
+#include "graphics/data/ScreenProjection.h"
 #include "data/GraphicsCpuColorDecode.h"
 #include "data/GraphicsCpuUnpack.h"
 #include <QtEndian>
@@ -56,6 +58,9 @@
 #include <tiffio.h>
 #include <vtkCellArray.h>
 #include <vtkFloatArray.h>
+#include <vtkDoubleArray.h>
+#include <vtkFieldData.h>
+#include <vtkStringArray.h>
 #include <vtkImageData.h>
 #include <vtkPointData.h>
 #include <vtkPoints.h>
@@ -1187,6 +1192,7 @@ private slots:
     void multiSourceGfdRoundTripsOriginalIdentities();
     void gfdForeignVersionIsRefusedWithReason();
     void gfdCoordinateUnitsRoundTripThroughFileAndBorrowedBuffer();
+    void gfdAffineRangeRoundTrip();
     void builderPointScalarFieldsRoundTripThroughGfd();
     void gfdInvalidCoordinateUnitByteIsRefused();
     void gfdVertexChannelsAreBoundedByTheVertexCount_data();
@@ -1681,6 +1687,12 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     QCOMPARE(range.width, 3);
     QCOMPARE(range.height, 2);
     QCOMPARE(range.lengthUnit, GraphicsLengthUnit::Unspecified);
+    QCOMPARE(range.xyCoordinateMode, RangeFrameXYCoordinateMode::AffinePhysical);
+    QVERIFY(range.hasAffinePhysicalXY() && range.xValues.empty() && range.yValues.empty());
+    QCOMPARE(range.xScale, 0.0);
+    QCOMPARE(range.yScale, 0.0);
+    QCOMPARE(range.xRowStep, -1.5);
+    QCOMPARE(range.yColumnStep, 0.25);
     QCOMPARE(range.zValues.size(), samples.size());
     QCOMPARE(range.intensity.size(), samples.size());
     for (std::size_t sample = 0; sample < samples.size(); ++sample)
@@ -1694,11 +1706,73 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     {
         double coordinates[3]{};
         reader->GetOutput()->GetPoint(sample, coordinates);
-        QCOMPARE(range.physicalXAt(std::size_t(sample), int(sample % 3), GraphicsLengthUnit::Unspecified),
-                 static_cast<float>(coordinates[0]));
-        QCOMPARE(range.physicalYAt(std::size_t(sample), int(sample / 3), GraphicsLengthUnit::Unspecified),
-                 static_cast<float>(coordinates[1]));
+        const auto xy = range.precisePhysicalXYAt(std::size_t(sample), GraphicsLengthUnit::Unspecified);
+        QCOMPARE(xy[0], coordinates[0]);
+        QCOMPARE(xy[1], coordinates[1]);
     }
+    const auto transform = GraphicsScreenProjection::sourceGridTransform(range);
+    QCOMPARE(transform.rotationDegrees, -90.0);
+    QVERIFY(transform.reflected);
+    const auto profile = GraphicsCpu::profileRangeLine(range, RangeFrameChannel::Intensity,
+        GraphicsLengthUnit::Unspecified, {0, 1, 2, 1});
+    QVERIFY(profile && profile->endpoints);
+    QCOMPARE(profile->distanceUnit, std::optional(GraphicsLengthUnit::Unspecified));
+    QCOMPARE(profile->distance, (std::vector<double>{0.0, 0.25, 0.5}));
+    QCOMPARE(profile->values, (std::vector<double>{26.0, 28.0, 30.0}));
+    QCOMPARE(profile->endpoints->x1, 15.5);
+    QCOMPARE(profile->endpoints->y1, -6.25);
+    QCOMPARE(profile->endpoints->x2, 15.5);
+    QCOMPARE(profile->endpoints->y2, -5.75);
+    const auto projection = GraphicsCpu::projectRectangle(range, RangeFrameChannel::Intensity,
+        GraphicsLengthUnit::Unspecified, {1, 0.5, 3, 2, 0});
+    QVERIFY(projection && projection->coordinateUnit == GraphicsLengthUnit::Unspecified);
+    QCOMPARE(projection->horizontal.bins.size(), std::size_t(3));
+    QCOMPARE(projection->vertical.bins.size(), std::size_t(2));
+    QCOMPARE(projection->horizontal.bins[0].position, 0.125);
+    QCOMPARE(projection->horizontal.bins[2].position, 0.625);
+    QCOMPARE(projection->vertical.bins[0].position, 0.75);
+    QCOMPARE(projection->vertical.bins[1].position, 2.25);
+
+    const auto vts = GraphicsSceneFileIO::saveVts(*root, directory.filePath("affine.vts"));
+    QVERIFY2(vts.success, qPrintable(vts.error));
+    const auto reopened = GraphicsSceneFileLoader::load(vts.filePath, context);
+    QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
+    const auto& roundtrip = reopened.frame.firstRange()->payload;
+    QCOMPARE(roundtrip.xyCoordinateMode, RangeFrameXYCoordinateMode::AffinePhysical);
+    QCOMPARE(roundtrip.lengthUnit, GraphicsLengthUnit::Unspecified);
+    QVERIFY(roundtrip.xValues.empty() && roundtrip.yValues.empty());
+    for (std::size_t sample = 0; sample < samples.size(); ++sample)
+    {
+        QCOMPARE(roundtrip.precisePhysicalXYAt(sample), range.precisePhysicalXYAt(sample));
+        QCOMPARE(roundtrip.zValues[sample], range.zValues[sample]);
+        QCOMPARE(roundtrip.intensity[sample], range.intensity[sample]);
+    }
+
+    // Explicit authored calibration remains authoritative over VTI direction.
+    auto mode = vtkSmartPointer<vtkStringArray>::New();
+    mode->SetName("PlaygroundCoordinateMode");
+    mode->InsertNextValue("1");
+    image->GetFieldData()->AddArray(mode);
+    const auto calibration = [&](const char* name, double value) {
+        auto data = vtkSmartPointer<vtkDoubleArray>::New();
+        data->SetName(name);
+        data->InsertNextValue(value);
+        image->GetFieldData()->AddArray(data);
+    };
+    calibration("PlaygroundXScale", 2.0);
+    calibration("PlaygroundYScale", 3.0);
+    calibration("PlaygroundXOffset", 10.0);
+    calibration("PlaygroundYOffset", 20.0);
+    const auto overridePath = directory.filePath("authored.vti");
+    writer->SetFileName(QFile::encodeName(overridePath).constData());
+    QCOMPARE(writer->Write(), 1);
+    const auto authored = GraphicsSceneFileLoader::load(overridePath, context);
+    QVERIFY2(authored.succeeded(), qPrintable(authored.diagnostic));
+    const auto& legacy = authored.frame.firstRange()->payload;
+    QCOMPARE(legacy.xyCoordinateMode, RangeFrameXYCoordinateMode::UniformPhysical);
+    const auto lastAuthored = legacy.precisePhysicalXYAt(5U);
+    QCOMPARE(lastAuthored[0], 14.0);
+    QCOMPARE(lastAuthored[1], 23.0);
 }
 
 void GraphicsSceneFileLoaderTests::structuredGridRejectsUndefinedIntegerSamplesAndModes()
@@ -3008,6 +3082,65 @@ void GraphicsSceneFileLoaderTests::gfdCoordinateUnitsRoundTripThroughFileAndBorr
         QVERIFY(borrowed.frame.pointClouds().front().payload.coordinateUnit == unit);
         QVERIFY(borrowed.frame.surfaces().front().payload.coordinateUnit == unit);
     }
+}
+
+void GraphicsSceneFileLoaderTests::gfdAffineRangeRoundTrip()
+{
+    GraphicsFrameBuilder builder;
+    auto range = builder.addRange("affine", 3, 2, GraphicsRangeChannel::Intensity);
+    QVERIFY(range);
+    range->lengthUnit = GraphicsLengthUnit::Unspecified;
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+    range->xOffset = 17.000000125; range->yOffset = -6.25;
+    range->xScale = 0.0; range->yScale = 0.0;
+    range->xRowStep = -1.5; range->yColumnStep = 0.25;
+    for (std::size_t sample = 0; sample < 6U; ++sample)
+    {
+        range.z()[sample] = static_cast<float>(10U + sample);
+        range.intensity()[sample] = static_cast<float>(20U + sample * 2U);
+    }
+    const auto source = std::move(builder).publish();
+    QVERIFY(source);
+    const auto check = [&](const GraphicsFrame& frame) {
+        QVERIFY(frame.hasRangeFrame());
+        const RangeFrame& payload = frame.firstRange()->payload;
+        QCOMPARE(payload.lengthUnit, GraphicsLengthUnit::Unspecified);
+        QCOMPARE(payload.xyCoordinateMode, RangeFrameXYCoordinateMode::AffinePhysical);
+        QVERIFY(payload.isValid() && payload.hasAffinePhysicalXY());
+        QCOMPARE(payload.xOffset, 17.000000125);
+        QCOMPARE(payload.yOffset, -6.25);
+        QCOMPARE(payload.xScale, 0.0);
+        QCOMPARE(payload.yScale, 0.0);
+        QCOMPARE(payload.xRowStep, -1.5);
+        QCOMPARE(payload.yColumnStep, 0.25);
+        QVERIFY(payload.xValues.empty() && payload.yValues.empty());
+        const auto first = payload.precisePhysicalXYAt(0U);
+        const auto last = payload.precisePhysicalXYAt(5U);
+        QVERIFY(first[0] == 17.000000125 && first[1] == -6.25);
+        QVERIFY(last[0] == 17.000000125 - 1.5 && last[1] == -5.75);
+        QCOMPARE(payload.zValues[5], 15.F);
+        QCOMPARE(payload.intensity[5], 30.F);
+    };
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(source.value(), directory.filePath("affine.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    check(loaded.frame);
+
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(source.value(), output).success);
+    output.close();
+    auto owner = std::make_shared<QByteArray>(encoded);
+    auto span = QByteArray::fromRawData(owner->constData(), encoded.size());
+    QBuffer input(&span);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto borrowed = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local(), owner);
+    QVERIFY2(borrowed.succeeded(), qPrintable(borrowed.diagnostic));
+    check(borrowed.frame);
 }
 
 void GraphicsSceneFileLoaderTests::builderPointScalarFieldsRoundTripThroughGfd()
