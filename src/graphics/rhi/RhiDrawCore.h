@@ -127,6 +127,7 @@ struct PickedRangeSample
     float depthSample;
     std::optional<std::uint16_t> rawSensorDepth;
     std::optional<float> intensity;
+    std::optional<float> confidence;
     std::optional<std::array<std::uint8_t, 3>> rgb;
     RangePickAnchor anchor;
 };

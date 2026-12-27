@@ -35,7 +35,7 @@ struct SourceViewShape
     }
 };
 
-enum class SourceImageOrder { Bytes, LittleEndianWords, LsbPacked, GevPackedPairs };
+enum class SourceImageOrder { Bytes, LittleEndianWords, NativeWords, LsbPacked, GevPackedPairs };
 struct SourceImageInterpretation
 {
     std::string_view standardName;
@@ -52,6 +52,11 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"Mono12", GraphicsImagePixelFormat::Mono12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"Mono14", GraphicsImagePixelFormat::Mono14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"Mono16", GraphicsImagePixelFormat::Mono16, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    // These existing wide-scalar readers consume native 32-bit words.
+    // PFNC 2.5 §§1.4,5 leaves byte order to the transport; the ID is
+    // not sufficient to establish it.
+    {"Mono32", GraphicsImagePixelFormat::Mono32, GraphicsImagePacking::Packed, SourceImageOrder::NativeWords},
+    {"Mono32f", GraphicsImagePixelFormat::Mono32Float, GraphicsImagePacking::Packed, SourceImageOrder::NativeWords},
     {"Mono10p", GraphicsImagePixelFormat::Mono10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"Mono12p", GraphicsImagePixelFormat::Mono12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"Mono14p", GraphicsImagePixelFormat::Mono14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
@@ -107,6 +112,16 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"BGRa14", GraphicsImagePixelFormat::BGRA14, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"RGBa16", GraphicsImagePixelFormat::RGBA64, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
     {"BGRa16", GraphicsImagePixelFormat::BGRA64, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    // PFNC 2.5 §§6.3.1, 6.6, 6.7: no per-pixel gap in these p layouts.
+    // The common qualifier requires an actual declared byte-strided line.
+    {"RGB10p", GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGR10p", GraphicsImagePixelFormat::BGR10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"RGB12p", GraphicsImagePixelFormat::RGB12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGR12p", GraphicsImagePixelFormat::BGR12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"RGBa10p", GraphicsImagePixelFormat::RGBA10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGRa10p", GraphicsImagePixelFormat::BGRA10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"RGBa12p", GraphicsImagePixelFormat::RGBA12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
+    {"BGRa12p", GraphicsImagePixelFormat::BGRA12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"BiColorRGBG8", GraphicsImagePixelFormat::BiColorRGBG8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BiColorRGBG10", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"BiColorRGBG10p", GraphicsImagePixelFormat::BiColorRGBG10, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
@@ -252,6 +267,9 @@ struct SourceLayoutResolution
         return std::nullopt;
     const auto bytes = static_cast<std::size_t>(stride * height);
     const auto w = static_cast<int>(width), h = static_cast<int>(height), row = static_cast<int>(stride);
+    const std::uint16_t one = 1U;
+    const auto nativeOrder = *reinterpret_cast<const std::uint8_t*>(&one) == 1U
+        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
     if (format->kind == GraphicsRegisteredFormatKind::Image)
     {
         for (const auto& interpretation : kSourceImageViews)
@@ -259,6 +277,10 @@ struct SourceLayoutResolution
             if (interpretation.standardName != format->name) continue;
             if (interpretation.order == SourceImageOrder::LittleEndianWords
                 && part.byteOrder != GraphicsSampleByteOrder::LittleEndian) return std::nullopt;
+            if (interpretation.order == SourceImageOrder::NativeWords
+                && (part.byteOrder != nativeOrder
+                    || (interpretation.pixelFormat == GraphicsImagePixelFormat::Mono32Float
+                        && (sizeof(float) != 4U || !std::numeric_limits<float>::is_iec559)))) return std::nullopt;
             // PFNC p defines the low-bit-first packed code sequence; do not
             // project an explicitly conflicting source order. Unknown source
             // word order is not inferred for the word formats above.
@@ -288,9 +310,6 @@ struct SourceLayoutResolution
 
     // C32f is a single coordinate plane. Range retains the source float codes
     // and interprets its own calibrated values and validity mask separately.
-    const std::uint16_t one = 1U;
-    const auto nativeOrder = *reinterpret_cast<const std::uint8_t*>(&one) == 1U
-        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
     if (format->name == "Coord3D_C32f" && sizeof(float) == 4U && std::numeric_limits<float>::is_iec559
         && stride == width * sizeof(float) && part.byteOrder == nativeOrder && width * height <= maxInt)
         return SourceViewShape{SourceViewKind::RangeZFloat32, w, h, row, bytes, alignof(float)};

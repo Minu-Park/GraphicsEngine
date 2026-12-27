@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <cstddef>
 #include <cstdint>
 
@@ -352,8 +353,10 @@ QString rangeHoverText(const RangeFrame* frame,
                  lengthUnitSuffix(displayUnit));
     }
 
+    const int digits = channel == RangeFrameChannel::Confidence
+        ? std::numeric_limits<float>::max_digits10 : 6;
     return tr("%1 | %2 %3")
-        .arg(coordinateText, channelName, QString::number(*value, 'g', 6));
+        .arg(coordinateText, channelName, QString::number(*value, 'g', digits));
 }
 
 std::optional<double> rangeChannelValueAt(const RangeFrame* frame,

@@ -149,20 +149,30 @@ identities.
   the final allocation. No conversion, row clearing or endian swap modifies
   original source bytes.
 - `addSourceImageView()` and `addSourceRangeView()` create exact typed
-  sample aliases of previously declared source components. The first supported
+  sample aliases of previously declared source components. The supported
   projections are byte-strided single-part standard PFNC Mono8/10/12/14/16,
-  Mono10/12/14p, all four Bayer CFA patterns in the equivalent depths and
-  packings, RGB/BGR8/16, RGBa/BGRa8/16, and unpacked RGB/BGR and RGBa/BGRa
-  10/12/14 (low-bit words, named component order with alpha last), BiColorRGBG/BGRG8/10/12 in the stated packed/word
-  layouts, plus dense native-endian Coord3D_C32f. BiColor retains two measured
+  Mono32 and Mono32f in explicitly reported native-endian word layout
+  (Float32 requires an IEC 60559 binary32 host), Mono10/12/14p,
+  all four Bayer CFA patterns in the equivalent depths and
+  packings, RGB/BGR8/16, RGBa/BGRa8/16, unpacked RGB/BGR and RGBa/BGRa
+  10/12/14 (low-bit words, named component order with alpha last), and their
+  10p/12p forms in explicitly line-padded contiguous LSB rows,
+  BiColorRGBG/BGRG8/10/12 in the stated packed/word layouts, plus dense
+  native-endian Coord3D_C32f. RGB10p32 and image-continuous packing are not
+  interpreted as the contiguous byte-strided color rows. BiColor retains two measured
   components per logical pixel in the original horizontal phase.
   Ten additional GigE Vision Mono/Bayer 10/12-bit packed-pair IDs use their
   own standard namespace and the existing grouped-pair reader, restricted
   to complete two-pixel groups in byte-strided rows. The table is keyed by
   exact PFNC or GigE Vision identities (or the corresponding GenTL
   PFNC32/GEV namespace), not source-reported labels; word images require known
-  little-endian layout, and an incompatible reported packed bit order is not
-  silently changed. A single encoded JPEG source part can also reference the
+  little-endian layout for 16-bit sample readers, native-endian layout for
+  Mono32/Mono32f and dense C32f, and an incompatible reported packed bit order
+  is not silently changed. PFNC does not establish word byte order from the
+  ID alone; an opposite or unknown order remains an original source without
+  an exact native wide-scalar view. The full Float32 hover and numeric
+  analysis/pick read the original sample; the existing compact zoom
+  text intentionally uses fewer display digits. A single encoded JPEG source part can also reference the
   existing JPEG image decoder without copying the stream: the actual encoding
   is the standard GenTL payload type 5 or part data type 10, with independently
   reported positive width and height. Its compressed byte span is authoritative;

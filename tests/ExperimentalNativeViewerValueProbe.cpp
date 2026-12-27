@@ -1911,7 +1911,8 @@ private slots:
         QFETCH(bool, pointCloud);
         using Rgb = std::array<std::uint8_t, 3>;
         constexpr Rgb rgbA{201,30,10}, rgbB{35,56,187};
-        const auto makeFrame = [](float depth, std::uint16_t raw, std::optional<Rgb> firstColor) {
+        const auto makeFrame = [](float depth, std::uint16_t raw, std::optional<Rgb> firstColor,
+                                  std::optional<float> confidence, bool confidenceValid = true) {
             RangeFrame range;
             range.width = range.height = 2;
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
@@ -1933,6 +1934,14 @@ private slots:
                 if (!rgb) return GraphicsFrame{};
                 range.rgb = std::move(rgb).value();
             }
+            if (confidence) {
+                auto samples = builder.adopt(std::vector<float>{*confidence, .25f, .75f, 1.f});
+                auto valid = builder.adopt(std::vector<std::uint8_t>{
+                    static_cast<std::uint8_t>(confidenceValid),1,1,1});
+                if (!samples || !valid) return GraphicsFrame{};
+                range.confidence = std::move(samples).value();
+                range.confidenceValidMask = std::move(valid).value();
+            }
             builder.addRange("primary",std::move(range));
             auto frame = std::move(builder).publish();
             return frame ? std::move(frame).value() : GraphicsFrame{};
@@ -1948,7 +1957,7 @@ private slots:
         QVERIFY(native && readout && backend);
         QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
         QVERIFY(values.isValid());
-        QCOMPARE(viewer.setFrame(makeFrame(1,101,rgbA)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(1,101,rgbA,.5f)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(pointCloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
         const auto pixels = native->grabFramebuffer().size();
@@ -1979,8 +1988,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),graphics_test::hangLimitMs);
 
         const QString prefix = QStringLiteral("Sample 0  X 1000000.007  Y -999999.994 (mm)  Z ");
-        const QString textA = prefix + QStringLiteral("1000000.020 mm  Raw 101  RGB [201, 30, 10]");
-        const QString textB = prefix + QStringLiteral("1000000.029 mm  Raw 202  RGB [35, 56, 187]");
+        const QString textA = prefix + QStringLiteral("1000000.020 mm  Raw 101  Confidence 0.5  RGB [201, 30, 10]");
+        const QString textB = prefix + QStringLiteral("1000000.029 mm  Raw 202  Confidence 0.50000006  RGB [35, 56, 187]");
         const auto pictureA = native->grabFramebuffer();
         QCOMPARE(pictureA.size(),pixels);
         if (pointCloud) QCOMPARE(pictureA.pixelColor(px,py).rgb(), QColor(201,30,10).rgb());
@@ -1990,7 +1999,7 @@ private slots:
 
         const auto revisionA = native->property("submittedInspectionRevision").toULongLong();
         native->setUpdatesEnabled(false);
-        QCOMPARE(viewer.setFrame(makeFrame(2,202,rgbB)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(2,202,rgbB,std::nextafter(.5f,1.f))).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong() > revisionA,graphics_test::hangLimitMs);
         QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),revisionA);
         // A fresh pick still reads A while B is queued. The busy overlay
@@ -2011,9 +2020,17 @@ private slots:
         else QVERIFY(pictureB.pixel(px,py) != pictureB.pixel(1,1));
 
         const auto revisionB = native->property("submittedInspectionRevision").toULongLong();
-        QCOMPARE(viewer.setFrame(makeFrame(3,303,std::nullopt)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(3,303,std::nullopt,.75f,false)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionB,graphics_test::hangLimitMs);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.038 mm  Raw 303"),graphics_test::hangLimitMs);
+        const auto revisionC = native->property("submittedInspectionRevision").toULongLong();
+        QCOMPARE(viewer.setFrame(makeFrame(4,404,std::nullopt,0.f)).status, GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionC,graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.047 mm  Raw 404  Confidence 0"),graphics_test::hangLimitMs);
+        const auto revisionD = native->property("submittedInspectionRevision").toULongLong();
+        QCOMPARE(viewer.setFrame(makeFrame(5,505,std::nullopt,std::nullopt)).status, GraphicsSubmitStatus::Accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionD,graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.056 mm  Raw 505"),graphics_test::hangLimitMs);
     }
 
     void orbitRefitsClipDepthForAFlatRange_data()
