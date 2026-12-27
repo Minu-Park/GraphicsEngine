@@ -971,8 +971,20 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
     }
     else
     {
-        addRgbArray(polyData->GetPointData(), cloud->rgb);
-        addScalarFields(polyData->GetPointData(), cloud->scalarFields);
+        auto* pointData = polyData->GetPointData();
+        addRgbArray(pointData, cloud->rgb);
+        addScalarFields(pointData, cloud->scalarFields);
+        if (const auto* surface = exportedCloud->surfaceAsPoints;
+            surface && !surface->scalars.empty())
+        {
+            // VTK replaces a point array with the same name. Refuse this
+            // representation rather than overwriting a separate measurement.
+            if (pointData->HasArray("Height"))
+            {
+                return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
+            }
+            addFloatArray(pointData, "Height", surface->scalars);
+        }
         addVtkStringField(polyData->GetFieldData(), kVtkFormatField, "PointCloud");
     }
     const auto unit = mesh ? mesh->coordinateUnit : cloud->coordinateUnit;
