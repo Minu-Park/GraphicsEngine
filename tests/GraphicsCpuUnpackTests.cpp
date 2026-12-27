@@ -3,6 +3,7 @@
 #endif
 
 #include "backend/GraphicsEngine.h"
+#include "GraphicsStandardLowBitMonoSourceFixture.h"
 #include "data/GraphicsCpuUnpack.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -210,4 +211,57 @@ void testUnpackImageCodes()
     expectImage(retained.value(), layouts[3], 5, 3, 0, 0, 5, 3);
     retained = GraphicsFrameError::InvalidInput;
     assert(engine.stats().managedBytes == 0);
+}
+
+
+void testLowBitMonoSource()
+{
+    using namespace GraphicsStandardLowBitMonoSourceFixture;
+    GraphicsEngine engine({4096});
+    auto producer = engine.registerProducer({"low-bit mono fixture"}).value();
+    auto& context = producer.context();
+    for (const auto& spec : formats)
+    {
+        const auto original = sourceFrame(context, spec);
+        assert(original && !original.value().hasImage());
+        const auto& before = *original.value().firstSourceComponent();
+        auto projected = GraphicsCpu::deriveLowBitMonoView(context, original.value(),
+            "mono-source", "mono-view");
+        assert(projected && !original.value().hasImage());
+        assert(projected.value().images().size() == 1U);
+        assert(projected.value().sourceComponents().size() == 1U);
+        const auto& after = *projected.value().firstSourceComponent();
+        const auto& output = *projected.value().firstImage();
+        assert(after.payload.layout.format == before.payload.layout.format);
+        assert(after.payload.layout.parts[0].source.partId == 3U);
+        assert(after.payload.partBytes[0].data() == before.payload.partBytes[0].data());
+        assert(after.payload.partBytes[0].size() == spec.bytes.size());
+        assert(std::equal(spec.bytes.begin(), spec.bytes.end(), after.payload.partBytes[0].begin()));
+        assert(output.descriptor.groupId == before.descriptor.groupId);
+        assert(output.descriptor.capture.attributes.size() == before.descriptor.capture.attributes.size());
+        assert(output.descriptor.sampleAliases.empty() && output.descriptor.derivedFromSources.size() == 1U);
+        assert(output.descriptor.derivedFromSources.front().sourceComponentId == before.descriptor.id);
+        assert(!output.descriptor.derivedFromSources.front().partIndex);
+        assert(projected.value().metadata().frameIndex == original.value().metadata().frameIndex);
+        const auto& image = output.payload;
+        assert(image.isValid() && image.pixelFormat == GraphicsImagePixelFormat::Mono16);
+        assert(image.width == width && image.height == height && image.stride == width * 2);
+        assert(image.packing == Packing::Packed && image.declaredMonoSourceBits == spec.bits);
+        assert(image.pixels.allocation() != after.payload.partBytes[0].allocation());
+        assert(image.pixels.size() == width * height * 2U);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const auto value = spec.samples[y * width + x];
+                assert(image.data()[y * image.stride + 2 * x] == value);
+                assert(image.data()[y * image.stride + 2 * x + 1] == 0U);
+                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, GraphicsCpu::AnalysisPixelChannel::Raw) == value);
+            }
+        std::size_t spans = 0U, bytes = 0U;
+        auto count = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty()) { ++spans; bytes += span.sizeBytes(); }
+        };
+        graphics_frame_detail::forEachSpan(projected.value(), count);
+        assert(spans == 2U && bytes == spec.bytes.size() + width * height * 2U);
+    }
 }

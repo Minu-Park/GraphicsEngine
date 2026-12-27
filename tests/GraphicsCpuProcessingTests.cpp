@@ -459,6 +459,7 @@ void measureLargeOffsetTinyRangeAndTightRectangle()
 }
 
 void testUnpackImageCodes();
+void testLowBitMonoSource();
 void testDemosaicBayer();
 void testDemosaicBayerPackings();
 
@@ -474,6 +475,11 @@ int main(int argc, char** argv)
         testCpuRgbWordPlanarSource();
         return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--standard-low-bit-mono")
+    {
+        testLowBitMonoSource();
+        return 0;
+    }
     prepareExactScalarSurfaceCoordinatesAndSamples();
     interpolatePrivateBayerRowsWithOddBorders();
     readsNativeAnalysisCodesWithoutDisplayScaling();
@@ -486,6 +492,7 @@ int main(int argc, char** argv)
     failCompositionWithoutAllocatingOrMutatingInputs();
     measureLargeOffsetTinyRangeAndTightRectangle();
     testUnpackImageCodes();
+    testLowBitMonoSource();
     testDemosaicBayer();
     testDemosaicBayerPackings();
 }

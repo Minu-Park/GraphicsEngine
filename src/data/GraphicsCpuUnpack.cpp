@@ -110,4 +110,10 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
     }
 }
 
+GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext&,
+    const GraphicsFrame&, std::string_view, std::string_view)
+{
+    return GraphicsFrameError::InvalidInput;
+}
+
 } // namespace GraphicsCpu

@@ -3,6 +3,7 @@
 #include "data/GraphicsCpuProcessing.h"
 
 #include <optional>
+#include <string_view>
 
 namespace GraphicsCpu {
 
@@ -45,5 +46,13 @@ struct UnpackImageOptions
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImage> unpackImageCodes(
     GraphicsFrameContext& context, const GraphicsImage& source, UnpackImageOptions options = {});
+
+/** Explicitly projects a qualified, line-padded PFNC Mono2p or Mono4p
+ * original into the existing LE Mono16 code container. The original source
+ * component stays immutable and the new image records its provenance and
+ * measured source depth. Not an implicit acquisition or Viewer conversion.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveLowBitMonoView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 } // namespace GraphicsCpu
