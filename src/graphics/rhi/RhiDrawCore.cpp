@@ -1343,7 +1343,13 @@ bool DrawCore::updatePointScalar(PickedGeometryVertex& pick) const
             }
         }
     }
-    if (name == pick.scalarName && value == pick.scalar && legacy == pick.legacyScalar) return false;
+    // Repeated missing measurements have the same readout even though NaN is
+    // not numerically equal to itself. Presence and every actual value remain distinct.
+    const auto sameReadoutValue = [](const std::optional<float>& a, const std::optional<float>& b) {
+        return a == b || (a && b && std::isnan(*a) && std::isnan(*b));
+    };
+    if (name == pick.scalarName && sameReadoutValue(value, pick.scalar)
+        && sameReadoutValue(legacy, pick.legacyScalar)) return false;
     pick.scalarName = std::move(name);
     pick.scalar = value;
     pick.legacyScalar = legacy;
