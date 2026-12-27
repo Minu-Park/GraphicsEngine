@@ -118,7 +118,7 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::PackedMono, QImage::Format_Grayscale16, H::Scalar, 4, 14}, // Mono 14
     {D::SourceView, QImage::Format_Grayscale16, H::Scalar, 1, 16}, // Mono 16
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32
-    {D::Binary, QImage::Format_Grayscale8, H::ConvertedSample, 8, 8}, // Binary
+    {D::Binary, QImage::Format_Grayscale8, H::Scalar, 8, 8}, // Binary
     {D::SourceView, QImage::Format_RGB888, H::PackedRgb8, 1}, // RGB 24
     {D::SourceView, QImage::Format_BGR888, H::PackedRgb8, 1}, // BGR 24
     {D::YCbCr422, QImage::Format_RGBA8888, H::YCbCr, 2}, // YCbCr 422 8

@@ -1,5 +1,6 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
+#include "GraphicsStandardMono1pSourceFixture.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -1589,6 +1590,57 @@ private slots:
             QCOMPARE(raster.pixelColor(1, 0), QColor(228, 3, 0, 255));
             QCOMPARE(accepted(pixel), QString("Y 20\nCb 0\nCr 255"));
         }
+    }
+
+    void mono1pTileLabelsKeepSubmittedOriginalCodes()
+    {
+        using namespace GraphicsStandardMono1pSourceFixture;
+        constexpr int stride = 3;
+        auto raw = bytes(stride);
+        const auto make = [&]() {
+            const GraphicsImageSource source{raw.data(), width, height, GraphicsImagePixelFormat::Binary, stride, raw.size()};
+            return GraphicsFrame::fromImage(source);
+        };
+        auto frame = make();
+        QVERIFY(frame);
+        const QPoint pixel(12, 1);
+        const auto source = frame.value().firstImage()->payload;
+        const auto plan = ImageDisplayPlan::resolve(source, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, pixel), QString("1"));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(source, plan, pixel), QString("X12 Y1 | Mono 1"));
+        QObject context;
+        NativeTileScheduler::PixelValues labels;
+        QImage raster;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
+                raster = image;
+                labels = std::move(values);
+                return true;
+            }, []() {}, []() {});
+        NativeTileScheduler::Request request;
+        request.source = source;
+        request.plan = plan;
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, QRect(pixel, QSize(1, 1)));
+        QCOMPARE(request.sourceRect, QRect(8, 1, 5, 1));
+        request.presentationSize = request.sourceRect.size();
+        request.capturePixelValues = true;
+        scheduler.request(request, request.sourceRect, false);
+        QTRY_VERIFY(bool(labels));
+        QCOMPARE(labels(QPoint(11, 1)), QString("0"));
+        QCOMPARE(labels(pixel), QString("1"));
+        QCOMPARE(raster.pixelColor(4, 0), QColor(255, 255, 255));
+        const auto accepted = labels;
+        raw[stride + 1] &= 0xEFU; // The last measured sample becomes zero; other bits are unchanged.
+        auto next = make();
+        QVERIFY(next);
+        request.source = next.value().firstImage()->payload;
+        request.plan = ImageDisplayPlan::resolve(request.source, {});
+        ++request.sourceSerial;
+        scheduler.request(request, request.sourceRect, false);
+        QCOMPARE(labels(pixel), QString("1"));
+        QTRY_COMPARE(labels(pixel), QString("0"));
+        QCOMPARE(raster.pixelColor(4, 0), QColor(0, 0, 0));
+        QCOMPARE(accepted(pixel), QString("1"));
     }
 
     void unitlessRangeLabelsShowBareNumbers()
