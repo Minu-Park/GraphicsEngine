@@ -572,6 +572,8 @@ QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) con
     if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
     if (point.rawSensorDepth) detail += tr("  Raw %1").arg(*point.rawSensorDepth);
     if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
+    if (point.confidence) detail += tr("  Confidence %1").arg(*point.confidence, 0, 'g',
+        std::numeric_limits<float>::max_digits10);
     if (point.rgb) detail += tr("  RGB [%1, %2, %3]")
         .arg((*point.rgb)[0]).arg((*point.rgb)[1]).arg((*point.rgb)[2]);
     if (m_rangeReference && m_rangeReference->resource == point.anchor.resource

@@ -6,6 +6,8 @@
 
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.
 
+- Organized Range picks in Surface3D and PointCloud3D now include the selected original Confidence sample when valid. Full Range2D Confidence hover preserves Float32 values; compact zoom labels remain unchanged.
+
 - PLY exports retain supported named point measurement values and surface Height instead of silently discarding them. Use GFD for full measurement metadata and fields whose names cannot be represented in PLY.
 
 - A pixel format now says only what the samples mean, and `GraphicsImagePacking` says how samples of 10, 12 and 14 bits lie in memory: without gaps (`Packed`, GenICam `Mono12p`), in the low or high bits of 16-bit words, or two in three bytes (`PackedPairs`, GigE Vision `Mono12Packed`, which is new). It replaces `GraphicsImageBitAlignment` and is part of `GraphicsImageSource` and `GraphicsFrameBuilder::addImage()`. The formats lose the suffix `Packed` (`Mono12Packed` is now `Mono12`), and `RGB30`, a second name of `RGB10`, is removed. See [pixel format and packing](docs/architecture/frame.md#pixel-format-and-packing).
