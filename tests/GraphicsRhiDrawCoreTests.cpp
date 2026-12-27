@@ -794,14 +794,14 @@ private slots:
             GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         }
         const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence,
-                                   bool legacyScalar) {
+                                   bool legacyScalar, float lastPrimary = 44.125f) {
             GraphicsFrameAssembler builder;
             SurfaceMeshData mesh;
             mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
             mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
             mesh.triangles = own<std::uint32_t>(builder, {0,1,2,0,2,3});
             mesh.rgb = own<std::uint8_t>(builder, {200,10,10, 10,200,10, 10,10,200, 250,220,10});
-            if (legacyScalar) mesh.scalars = own<float>(builder, {11.25f,22.5f,33.75f,44.125f});
+            if (legacyScalar) mesh.scalars = own<float>(builder, {11.25f,22.5f,33.75f,lastPrimary});
             mesh.scalarFields.push_back({"Intensity", own<float>(builder, {3+offset,4+offset,5+offset,6+offset}), {}});
             if (confidence)
                 mesh.scalarFields.push_back({"Confidence", own<float>(builder, {.75f,.5f,.25f,.125f}), {}});
@@ -911,6 +911,42 @@ private slots:
         static_cast<void>(draw(true));
         QVERIFY(ok);
         check(42, 44.125f, QString{}); // Same legacy scalar, no selected named field.
+
+        // A missing primary measurement is represented by NaN on an otherwise
+        // valid mesh vertex. Keep that original value and its displayed meaning,
+        // but do not report a changed readout on every unchanged submission.
+        auto missing = payloadFor(43, 20.f, false, true, std::numeric_limits<float>::quiet_NaN());
+        QVERIFY(missing);
+        core.setPayload(std::move(*missing));
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        auto missingPick = sample();
+        QVERIFY(missingPick);
+        auto* missingVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*missingPick);
+        QVERIFY(missingVertex);
+        QCOMPARE(missingVertex->vertex, std::size_t(3));
+        QVERIFY(missingVertex->scalar && std::isnan(*missingVertex->scalar));
+        QVERIFY(missingVertex->scalarName.isEmpty() && !missingVertex->legacyScalar);
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        const bool primaryChanged = core.updatePointScalar(*missingVertex);
+
+        // The same primary NaN can accompany a valid named measurement.
+        // Selecting that named field is a real readout change, repeating it is not.
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Intensity;
+        options.rainbowRanges.at(RainbowRangeKey::Intensity) = {23.,26.};
+        core.setSurfaceOptions(options);
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        QVERIFY(core.updatePointScalar(*missingVertex));
+        QCOMPARE(missingVertex->scalar, std::optional<float>{26.f});
+        QCOMPARE(missingVertex->scalarName, QStringLiteral("Intensity"));
+        QVERIFY(missingVertex->legacyScalar && std::isnan(*missingVertex->legacyScalar));
+        static_cast<void>(draw(true));
+        QVERIFY(ok);
+        const bool namedChanged = core.updatePointScalar(*missingVertex);
+        QCOMPARE((std::array<bool,2>{primaryChanged, namedChanged}), (std::array<bool,2>{false, false}));
     }
 
     void pointCloudPickReturnsOriginalSample()
