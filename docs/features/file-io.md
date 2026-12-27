@@ -79,8 +79,11 @@ column/row basis, instead of rounding a regular grid into per-sample Float32
 XY. Explicit GE-authored XY metadata still takes precedence and ordinary
 axis-aligned VTI behavior stays unchanged. The native GFD range record stores
 two additional double steps only for the appended affine mode; older modes
-keep their positional encoding. VTS writes Double world points and the
-affine calibration fields for reopening in GE. This is not a general
+keep their positional encoding. This pre-release affine extension keeps the
+existing file version; a reader that does not understand the affine mode is
+not an affine-compatible reader. This does not change the versioning and
+backward-reading policy for the released format. VTS writes Double world points
+and the affine calibration fields for reopening in GE. This is not a general
 tilted/irregular 3D surface or arbitrary precision guarantee.
 In VTS, a missing depth return does not erase separately known physical X/Y,
 so independent Intensity and Confidence measurements retain their calibrated locations.
