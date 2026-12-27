@@ -411,11 +411,9 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     }
 
     PointCloudData cloud;
-    // Affine grids may contain bare physical-coordinate numbers. The
-    // length converter leaves Unspecified unchanged; do not label those
-    // materialized coordinates as millimetres.
-    if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical
-        && frame.lengthUnit == GraphicsLengthUnit::Unspecified)
+    // The length converter leaves Unspecified physical coordinates
+    // unchanged; do not label their materialized values as millimetres.
+    if (frame.lengthUnit == GraphicsLengthUnit::Unspecified)
         cloud.coordinateUnit = GraphicsLengthUnit::Unspecified;
     cloud.xyz = builder.seal(std::move(xyzRegion));
     if (hasRgb) cloud.rgb = builder.seal(std::move(rgbRegion));
@@ -561,8 +559,7 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
     }
 
     SurfaceMeshData mesh;
-    if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical
-        && frame.lengthUnit == GraphicsLengthUnit::Unspecified)
+    if (frame.lengthUnit == GraphicsLengthUnit::Unspecified)
         mesh.coordinateUnit = GraphicsLengthUnit::Unspecified;
     mesh.xyz = builder.seal(std::move(xyzRegion));
     mesh.triangles = builder.seal(std::move(triRegion));
