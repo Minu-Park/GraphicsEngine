@@ -1625,14 +1625,15 @@ private slots:
     {
         constexpr int width = 2, height = 2, stride = 11;
         const std::array<std::int32_t, 4> expected{-16777217, -16777216, 0, 16777217};
-        std::vector<std::uint8_t> bytes(stride * height, 0xAD);
-        for (int y = 0; y < height; ++y)
-            std::memcpy(bytes.data() + y * stride, expected.data() + y * width, width * sizeof(std::int32_t));
-        const GraphicsImageSource source{bytes.data(), width, height, GraphicsImagePixelFormat::Mono32Signed,
-                                         stride, bytes.size()};
-        const auto frame = GraphicsFrame::fromImage(source);
-        QVERIFY(frame);
-        const auto& image = frame.value().firstImage()->payload;
+        // Use the existing reserved native image path: copied source ingress
+        // can compact the rows, while the readers must also handle padded rows.
+        const auto image = buildNativeImage(GraphicsImagePixelFormat::Mono32Signed, width, height, stride,
+            [&](std::uint8_t* bytes) {
+                std::memset(bytes, 0xAD, stride * height);
+                for (int y = 0; y < height; ++y)
+                    std::memcpy(bytes + y * stride, expected.data() + y * width, width * sizeof(std::int32_t));
+            });
+        QVERIFY(image.isValid());
         QCOMPARE(image.stride, stride);
         QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Mono32Signed);
         const auto plan = ImageDisplayPlan::resolve(image, {});
