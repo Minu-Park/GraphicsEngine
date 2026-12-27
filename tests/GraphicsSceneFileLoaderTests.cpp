@@ -3,6 +3,9 @@
 #include "GraphicsJpegSourceFixture.h"
 #include "GraphicsStandardHighDepthColorFixture.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
+#include "GraphicsStandardMono1pSourceFixture.h"
+#include "GraphicsStandardRgbAlignedSourceFixture.h"
+#include "GraphicsStandardYcbcr422SourceFixture.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/VtkPolyDataGeometry.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -16,6 +19,8 @@
 #include "engine/backends/NativeTileScheduler.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/GraphicsCpuColorDecode.h"
+#include "data/GraphicsCpuUnpack.h"
 #include <QtEndian>
 #include <cmath>
 #include <cstring>
@@ -1182,6 +1187,9 @@ private slots:
     void gfdDerivedSourceRelationsRoundTrip();
     void standardImageAliasesKeepCodesAndExistingDecode();
     void standardWideMonoAliasesKeepOriginalValues();
+    void standardYcbcr422AliasesKeepOriginalValues();
+    void standardMono1pAliasKeepsOriginalCodes();
+    void standardRgb8a32AliasKeepsThreeOriginalCodes();
     void standardEncodedJpegAliasRetainsPixelsAndSource();
     void gfdRefusesDamagedCaptureInformation();
     void projectedRangeKeepsItsCapture();
@@ -3887,6 +3895,276 @@ void GraphicsSceneFileLoaderTests::standardWideMonoAliasesKeepOriginalValues()
             QVERIFY(std::equal(otherBytes.begin(), otherBytes.end(), originalOnly.partBytes[0].begin()));
         }
     }
+}
+
+void GraphicsSceneFileLoaderTests::standardYcbcr422AliasesKeepOriginalValues()
+{
+    using namespace GraphicsStandardYcbcr422SourceFixture;
+    using C = GraphicsCpu::AnalysisPixelChannel;
+    for (const auto& fixture : cases)
+    {
+        const auto raw = bytes(fixture);
+        const auto reported = layout(fixture.code);
+        QVERIFY(graphicsSourceCanAliasImage(reported, 0U, raw.size()));
+        GraphicsFrameBuilder builder;
+        auto* original = builder.reserve(raw.size());
+        QVERIFY(original);
+        std::memcpy(original, raw.data(), raw.size());
+        builder.addSourceComponent("original", reported, {{original, raw.size()}});
+        builder.addSourceImageView("view", "original", 0U);
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        QCOMPARE(frame.value().firstImage()->payload.data(), static_cast<const std::uint8_t*>(original));
+        const auto check = [&](const GraphicsFrame& value) {
+            const auto& source = value.firstSourceComponent()->payload;
+            const auto& image = value.firstImage()->payload;
+            QVERIFY(source.layout.format == reported.format);
+            QCOMPARE(source.layout.parts[0].raster->rowStrideBits.value(), std::uint64_t(stride * 8));
+            QCOMPARE(image.pixelFormat, fixture.format);
+            QCOMPARE(image.packing, GraphicsImagePacking::Packed);
+            QCOMPARE(image.stride, stride);
+            QCOMPARE(image.data(), source.partBytes[0].data());
+            QVERIFY(std::equal(raw.begin(), raw.end(), source.partBytes[0].begin()));
+            QImage buffer;
+            const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize{}, 1);
+            QCOMPARE(raster.size(), QSize(width, height));
+            auto context = GraphicsFrameContext::local();
+            const auto decoded = GraphicsCpu::decodeYcbcr422(context, image);
+            QVERIFY(decoded);
+            QCOMPARE(decoded.value().pixelFormat, GraphicsImagePixelFormat::RGBA32);
+            QCOMPARE(decoded.value().stride, width * 4);
+            QVERIFY(decoded.value().pixels.allocation() != image.pixels.allocation());
+            const auto plan = ImageDisplayPlan::resolve(image, {});
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const auto expected = codes[y * width + x];
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Luma) == expected.y);
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::ChromaBlue) == expected.cb);
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::ChromaRed) == expected.cr);
+                    const auto& color = rgb[y * width + x];
+                    QCOMPARE(raster.pixelColor(x, y), QColor(color[0], color[1], color[2], 255));
+                    const auto* rgba = decoded.value().data() + y * decoded.value().stride + 4 * x;
+                    for (std::size_t ch = 0U; ch < 3U; ++ch) QCOMPARE(int(rgba[ch]), color[ch]);
+                    QCOMPARE(int(rgba[3]), 255);
+                    const auto hover = ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y));
+                    QCOMPARE(hover, QStringLiteral("X%1 Y%2 | YCbCr %3 %4 %5 | RGB %6 %7 %8")
+                        .arg(x).arg(y).arg(expected.y).arg(expected.cb).arg(expected.cr)
+                        .arg(color[0]).arg(color[1]).arg(color[2]));
+                    QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)),
+                        QStringLiteral("Y %1\nCb %2\nCr %3").arg(expected.y).arg(expected.cb).arg(expected.cr));
+                }
+            std::size_t spans = 0U, readable = 0U;
+            auto count = [&](const auto& span, std::size_t, std::size_t) {
+                if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
+            };
+            graphics_frame_detail::forEachSpan(value, count);
+            QCOMPARE(spans, std::size_t(1));
+            QCOMPARE(readable, raw.size());
+            QVERIFY(std::equal(raw.begin(), raw.end(), source.partBytes[0].begin()));
+        };
+        check(frame.value());
+
+        QByteArray encoded;
+        QBuffer output(&encoded);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame.value(), output).success);
+        output.close();
+        QBuffer input(&encoded);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+        QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+        check(restored.frame);
+    }
+
+    // Same group shape, different normative colorimetry. The limited-range
+    // identities must stay original-only rather than inherit full-scale RGB.
+    for (const auto code : {0x0210003EU, 0x02100041U, 0x02100044U, 0x02100045U})
+    {
+        auto raw = bytes(cases[0]);
+        raw[11] = 16; raw[13] = 235; raw[15] = 200; raw[16] = 16; raw[17] = 20; raw[18] = 240;
+        if (code == 0x02100044U || code == 0x02100045U)
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width * 2; x += 2)
+                    std::swap(raw[y * stride + x], raw[y * stride + x + 1]);
+        const auto reported = layout(code);
+        QVERIFY(!graphicsSourceCanAliasImage(reported, 0U, raw.size()));
+        GraphicsFrameBuilder builder;
+        builder.addSourceComponent("original", reported, {{raw.data(), raw.size()}});
+        const auto frame = builder.publish();
+        QVERIFY(frame && !frame.value().hasImage());
+        QVERIFY(frame.value().firstSourceComponent()->payload.layout.format == reported.format);
+        QVERIFY(std::equal(raw.begin(), raw.end(), frame.value().firstSourceComponent()->payload.partBytes[0].begin()));
+    }
+}
+
+void GraphicsSceneFileLoaderTests::standardMono1pAliasKeepsOriginalCodes()
+{
+    using namespace GraphicsStandardMono1pSourceFixture;
+    for (const int stride : strides)
+    {
+        const auto raw = bytes(stride);
+        const auto reported = layout(stride);
+        QVERIFY(graphicsSourceCanAliasImage(reported, 0U, raw.size()));
+        GraphicsFrameBuilder builder;
+        auto* original = builder.reserve(raw.size());
+        QVERIFY(original);
+        std::memcpy(original, raw.data(), raw.size());
+        builder.addSourceComponent("original", reported, {{original, raw.size()}});
+        builder.addSourceImageView("view", "original", 0U);
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        QCOMPARE(frame.value().firstImage()->payload.data(), static_cast<const std::uint8_t*>(original));
+        const auto check = [&](const GraphicsFrame& value) {
+            const auto& source = value.firstSourceComponent()->payload;
+            const auto& image = value.firstImage()->payload;
+            QVERIFY(source.layout.format == reported.format);
+            QCOMPARE(source.layout.parts[0].raster->rowStrideBits.value(), std::uint64_t(stride * 8));
+            QCOMPARE(source.layout.parts[0].bitOrder, GraphicsSampleBitOrder::LeastSignificantFirst);
+            QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Binary);
+            QCOMPARE(image.packing, GraphicsImagePacking::Packed);
+            QCOMPARE(image.width, width);
+            QCOMPARE(image.height, height);
+            QCOMPARE(image.stride, stride);
+            QCOMPARE(image.data(), source.partBytes[0].data());
+            QImage buffer;
+            const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize{}, 1);
+            QCOMPARE(raster.size(), QSize(width, height));
+            auto context = GraphicsFrameContext::local();
+            const auto unpacked = GraphicsCpu::unpackImageCodes(context, image);
+            QVERIFY(unpacked);
+            QCOMPARE(unpacked.value().pixelFormat, GraphicsImagePixelFormat::Mono16);
+            QCOMPARE(unpacked.value().declaredMonoSourceBits, std::uint8_t{1});
+            const auto plan = ImageDisplayPlan::resolve(image, {});
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const int expected = codes[y][x];
+                    QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, GraphicsCpu::AnalysisPixelChannel::Raw) == expected);
+                    QCOMPARE(int(qFromLittleEndian<quint16>(unpacked.value().data() + y * unpacked.value().stride + x * 2)), expected);
+                    QCOMPARE(raster.pixelColor(x, y), QColor(expected * 255, expected * 255, expected * 255));
+                    QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y)),
+                        QStringLiteral("X%1 Y%2 | Mono %3").arg(x).arg(y).arg(expected));
+                    QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)), QString::number(expected));
+                }
+            std::size_t spans = 0U, readable = 0U;
+            auto count = [&](const auto& span, std::size_t, std::size_t) {
+                if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
+            };
+            graphics_frame_detail::forEachSpan(value, count);
+            QCOMPARE(spans, std::size_t(1));
+            QCOMPARE(readable, raw.size());
+            QVERIFY(std::equal(raw.begin(), raw.end(), source.partBytes[0].begin()));
+        };
+        check(frame.value());
+        QByteArray encoded;
+        QBuffer output(&encoded);
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame.value(), output).success);
+        output.close();
+        QBuffer input(&encoded);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+        QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+        check(restored.frame);
+    }
+
+    // The same 26 measured bits packed continuously across the two rows are
+    // an ordinary alternative PFNC layout, but not the existing Binary view.
+    const std::array<std::uint8_t, 4> continuousBytes{0xA9, 0x4D, 0x4A, 0x02};
+    auto continuous = layout(2);
+    continuous.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::ImageContinuous, std::nullopt};
+    QVERIFY(!graphicsSourceCanAliasImage(continuous, 0U, continuousBytes.size()));
+    GraphicsFrameBuilder builder;
+    builder.addSourceComponent("original", continuous, {{continuousBytes.data(), continuousBytes.size()}});
+    const auto frame = builder.publish();
+    QVERIFY(frame && !frame.value().hasImage());
+    QVERIFY(frame.value().firstSourceComponent()->payload.layout.format == continuous.format);
+    QVERIFY(std::equal(continuousBytes.begin(), continuousBytes.end(), frame.value().firstSourceComponent()->payload.partBytes[0].begin()));
+}
+
+void GraphicsSceneFileLoaderTests::standardRgb8a32AliasKeepsThreeOriginalCodes()
+{
+    using namespace GraphicsStandardRgbAlignedSourceFixture;
+    using C = GraphicsCpu::AnalysisPixelChannel;
+    const auto raw = bytes();
+    const auto reported = layout();
+    QVERIFY(graphicsSourceCanAliasImage(reported, 0U, raw.size()));
+    GraphicsFrameBuilder builder;
+    auto* original = builder.reserve(raw.size());
+    QVERIFY(original);
+    std::memcpy(original, raw.data(), raw.size());
+    builder.addSourceComponent("original", reported, {{original, raw.size()}});
+    builder.addSourceImageView("view", "original", 0U);
+    const auto frame = builder.publish();
+    QVERIFY(frame);
+    QCOMPARE(frame.value().firstImage()->payload.data(), static_cast<const std::uint8_t*>(original));
+    const auto check = [&](const GraphicsFrame& value) {
+        const auto& source = value.firstSourceComponent()->payload;
+        const auto& image = value.firstImage()->payload;
+        QVERIFY(source.layout.format == reported.format);
+        QCOMPARE(source.layout.parts[0].raster->rowStrideBits.value(), std::uint64_t(stride * 8));
+        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::RGBX32);
+        QCOMPARE(image.packing, GraphicsImagePacking::Packed);
+        QCOMPARE(image.stride, stride);
+        QCOMPARE(image.data(), source.partBytes[0].data());
+        QImage buffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize{}, 1);
+        QCOMPARE(raster.size(), QSize(width, height));
+        auto context = GraphicsFrameContext::local();
+        const auto unpacked = GraphicsCpu::unpackImageCodes(context, image);
+        QVERIFY(unpacked);
+        QCOMPARE(unpacked.value().pixelFormat, GraphicsImagePixelFormat::RGB48);
+        const auto plan = ImageDisplayPlan::resolve(image, {});
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const auto r = colors[y][x][0], g = colors[y][x][1], b = colors[y][x][2];
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Red) == r);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Green) == g);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Blue) == b);
+                QVERIFY(!GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Alpha));
+                const auto* unpackedPixel = unpacked.value().data() + y * unpacked.value().stride + 6 * x;
+                for (int ch = 0; ch < 3; ++ch)
+                    QCOMPARE(int(qFromLittleEndian<quint16>(unpackedPixel + 2 * ch)), colors[y][x][ch]);
+                QCOMPARE(raster.pixelColor(x, y), QColor(r, g, b, 255));
+                QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y)),
+                    QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)),
+                    QStringLiteral("R %1\nG %2\nB %3").arg(r).arg(g).arg(b));
+            }
+        std::size_t spans = 0U, readable = 0U;
+        auto count = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
+        };
+        graphics_frame_detail::forEachSpan(value, count);
+        QCOMPARE(spans, std::size_t(1));
+        QCOMPARE(readable, raw.size());
+        QVERIFY(std::equal(raw.begin(), raw.end(), source.partBytes[0].begin()));
+    };
+    check(frame.value());
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame.value(), output).success);
+    output.close();
+    QBuffer input(&encoded);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, GraphicsFrameContext::local());
+    QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+    check(restored.frame);
+
+    // A valid BGR8a32 has different channel order and an alignment byte
+    // (not BGRA alpha). The existing typed RGBX layout cannot alias it.
+    const auto bgrBytes = bytes(true);
+    const auto bgrLayout = layout(bgrCode);
+    QVERIFY(!graphicsSourceCanAliasImage(bgrLayout, 0U, bgrBytes.size()));
+    GraphicsFrameBuilder sourceOnly;
+    sourceOnly.addSourceComponent("original", bgrLayout, {{bgrBytes.data(), bgrBytes.size()}});
+    const auto bgr = sourceOnly.publish();
+    QVERIFY(bgr && !bgr.value().hasImage());
+    QVERIFY(bgr.value().firstSourceComponent()->payload.layout.format == bgrLayout.format);
+    QVERIFY(std::equal(bgrBytes.begin(), bgrBytes.end(), bgr.value().firstSourceComponent()->payload.partBytes[0].begin()));
 }
 
 void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()

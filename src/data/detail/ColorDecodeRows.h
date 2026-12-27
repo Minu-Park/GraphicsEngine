@@ -125,13 +125,27 @@ inline void writeYcbcrPixel(std::uint8_t* destination, int y, int cb, int cr,
     destination[3] = 255;
 }
 
+/** Original luma for this column and original chroma shared by its two-pixel group. */
+struct Ycbcr422Codes
+{
+    int y, cb, cr;
+};
+
+[[nodiscard]] inline Ycbcr422Codes readYcbcr422Codes(
+    const std::uint8_t* row, const std::size_t x, const bool cbFirst) noexcept
+{
+    const auto* pair = row + 2U * (x & ~std::size_t{1});
+    const unsigned first = cbFirst ? 1U : 0U;
+    return {pair[first + ((x & 1U) ? 2U : 0U)], pair[1U - first], pair[3U - first]};
+}
+
 class Ycbcr422Rows
 {
 public:
     Ycbcr422Rows(const std::uint8_t* source, std::size_t stride, bool cbFirst,
                  ColorRaster raster) noexcept
         : source_(source), stride_(stride), raster_(raster),
-          first_(cbFirst ? 1U : 0U), lookup_(ycbcrLookup()) {}
+          cbFirst_(cbFirst), lookup_(ycbcrLookup()) {}
 
     void write(int y, std::uint8_t* out) const noexcept
     {
@@ -139,10 +153,9 @@ public:
         for (int x = 0; x < raster_.outputWidth; ++x)
         {
             const int sx = raster_.sourceX(x);
-            const auto* pair = row + static_cast<std::size_t>(sx & ~1) * 2U;
-            const auto luma = pair[first_ + ((sx & 1) ? 2U : 0U)];
-            writeYcbcrPixel(out + static_cast<std::size_t>(x) * 4U, luma,
-                pair[1U - first_], pair[3U - first_], lookup_, raster_.mask);
+            const auto codes = readYcbcr422Codes(row, static_cast<std::size_t>(sx), cbFirst_);
+            writeYcbcrPixel(out + static_cast<std::size_t>(x) * 4U, codes.y,
+                codes.cb, codes.cr, lookup_, raster_.mask);
         }
     }
 
@@ -150,7 +163,7 @@ private:
     const std::uint8_t* source_;
     std::size_t stride_;
     ColorRaster raster_;
-    unsigned first_;
+    bool cbFirst_;
     const YcbcrLookup& lookup_;
 };
 

@@ -47,6 +47,9 @@ struct SourceImageInterpretation
 // The names here are keys from the exact standard registry (not producer
 // labels or inferred bit widths). No new format identifier is defined.
 inline constexpr SourceImageInterpretation kSourceImageViews[] = {
+    // PFNC 2.5 §§6.3.1 and 6.7: default LSB-first bit sequence. Only
+    // the explicitly byte-strided, line-padded layout aliases Binary.
+    {"Mono1p", GraphicsImagePixelFormat::Binary, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"Mono8", GraphicsImagePixelFormat::Mono8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"Mono10", GraphicsImagePixelFormat::Mono10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
     {"Mono12", GraphicsImagePixelFormat::Mono12, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
@@ -93,9 +96,15 @@ inline constexpr SourceImageInterpretation kSourceImageViews[] = {
     {"BayerBG12p", GraphicsImagePixelFormat::BayerBG12, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"BayerBG14p", GraphicsImagePixelFormat::BayerBG14, GraphicsImagePacking::Packed, SourceImageOrder::LsbPacked},
     {"RGB8", GraphicsImagePixelFormat::RGB24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    // PFNC 2.5 §6.5: a fourth alignment byte, not an alpha component.
+    {"RGB8a32", GraphicsImagePixelFormat::RGBX32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"RGB16", GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
     {"BGR8", GraphicsImagePixelFormat::BGR24, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BGR16", GraphicsImagePixelFormat::BGR48, GraphicsImagePacking::Packed, SourceImageOrder::LittleEndianWords},
+    // PFNC 2.5 §§3.1.3 and 8.2.1: generic full-scale 4:2:2, not
+    // the limited-range YCbCr601/709 formats with the same group shape.
+    {"YCbCr422_8", GraphicsImagePixelFormat::YCbCr422_8, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
+    {"YCbCr422_8_CbYCrY", GraphicsImagePixelFormat::YCbCr422_8_CbYCrY, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"RGBa8", GraphicsImagePixelFormat::RGBA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"BGRa8", GraphicsImagePixelFormat::BGRA32, GraphicsImagePacking::Packed, SourceImageOrder::Bytes},
     {"RGB10", GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::LowBits, SourceImageOrder::LittleEndianWords},
@@ -262,8 +271,11 @@ struct SourceLayoutResolution
     const auto stride = *part.raster->rowStrideBits / 8U;
     if (layout.extent && (layout.extent->width != width || layout.extent->height != height)) return std::nullopt;
     constexpr auto maxInt = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
+    // Physical bytes per row can be fewer than logical columns (Mono1p).
+    // The selected image interpretation validates its exact minimum row
+    // bytes below; the separate dense Range Z rule still requires Float32.
     if (width == 0U || height == 0U || width > maxInt || height > maxInt || stride > maxInt
-        || stride < width || height > (std::numeric_limits<std::size_t>::max)() / stride)
+        || stride == 0U || height > (std::numeric_limits<std::size_t>::max)() / stride)
         return std::nullopt;
     const auto bytes = static_cast<std::size_t>(stride * height);
     const auto w = static_cast<int>(width), h = static_cast<int>(height), row = static_cast<int>(stride);
