@@ -106,6 +106,10 @@ analysis retain original codes 0–3 or 0–15, respectively. The display follow
 the existing left-shift window (maximum shade 192 or 240), not a change to
 the measured code. Its packed source bytes remain separate, and raw-only
 Open and live input do not automatically request this projection.
+An explicitly projected PFNC Mono8s resource instead uses the existing signed
+Mono32 scalar display and original integer readout. Signed values from -128 to
+127 are preserved; changing the grayscale window changes only the display,
+not those measurements or the original bytes.
 For native
 10-, 12-, 14- and 16-bit RGB/BGR, RGBA/BGRA and RGBX channels, hover and
 zoomed pixel labels report the original codes (including alpha when present),
