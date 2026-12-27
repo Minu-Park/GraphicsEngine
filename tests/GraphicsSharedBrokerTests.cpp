@@ -3473,6 +3473,47 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetRegistrationFailureRollsBack
         QCOMPARE(broker.leaseRecordCount(), leasesBefore);
         QCOMPARE(broker.globalArenaStats()->managedBytes, managedBefore);
     }
+
+    // A failed next batch leaves an already registered set untouched: its
+    // backings stay Granted under their writer leases and only its charge remains.
+    {
+        GraphicsEngine engine({1U << 20});
+        auto producer = engine.registerProducer({"broker-register-oom-kept", 0U, 1U << 20}).value();
+        GraphicsSharedBroker broker(engine);
+        const GraphicsConnectionEpoch epoch = 9922U;
+        QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, {}).hasValue());
+
+        const auto kept = broker.createBufferSet(kWriterPeer, epoch, {4096U, 4096U, 3U});
+        QVERIFY(kept.hasValue());
+        const std::size_t managedKept = broker.globalArenaStats()->managedBytes;
+        const std::size_t leasesKept = broker.leaseRecordCount();
+
+        const auto refused = [&] {
+            graphics_backend_testing::ScopedRegistrationFailure fail(4U);
+            return broker.createBufferSet(kWriterPeer, epoch, {4096U, 4096U, 3U});
+        }();
+        QVERIFY(!refused.hasValue());
+        QCOMPARE(refused.error(), GraphicsLeaseError::Allocation);
+
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{1U});
+        const auto stats = broker.bufferSetStats(kWriterPeer, epoch);
+        QCOMPARE(stats.size(), std::size_t{1U});
+        QCOMPARE(stats[0].setId, kept.value().setId);
+        QCOMPARE(broker.leaseRecordCount(), leasesKept);
+        QCOMPARE(broker.globalArenaStats()->managedBytes, managedKept);
+        for (const GraphicsBufferSetSlotGrant& slot : kept.value().grants)
+        {
+            QCOMPARE(broker.backingState(slot.grant.allocationId).value(), GraphicsBackingState::Granted);
+            QCOMPARE(broker.activeLeaseCount(slot.grant.allocationId), std::size_t{1U});
+        }
+
+        const auto legal = broker.createBufferSet(kWriterPeer, epoch, {4096U, 4096U, 2U});
+        QVERIFY(legal.hasValue());
+        releaseSet(broker, epoch, legal.value());
+        releaseSet(broker, epoch, kept.value());
+        QCOMPARE(broker.trackedBufferSetCount(), std::size_t{0U});
+        QCOMPARE(broker.leaseRecordCount(), std::size_t{0U});
+    }
 }
 
 QTEST_GUILESS_MAIN(GraphicsEngineSharedBrokerTests)

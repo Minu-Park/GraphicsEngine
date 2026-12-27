@@ -4863,11 +4863,10 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
         else
         {
             // Registration journal for the all-or-nothing rollback below: records
-            // are linked live in slot order, then entered into the backing and
-            // lease maps in the same order, so the counts name exactly the prefix
-            // this batch may have registered when a node allocation fails.
+            // are entered into the backing and lease maps in slot order and only
+            // then linked live, so the counts name exactly the prefix this batch
+            // may have registered when a node allocation fails.
             std::vector<std::unique_ptr<Impl::BackingRecord>> newBackings;
-            std::size_t linkedCount = 0;
             std::size_t registeredBackings = 0;
             std::size_t registeredLeases = 0;
             const GraphicsLeaseId firstLeaseId = m_impl->nextLeaseId;
@@ -4926,12 +4925,14 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                     raw->activeWriterLeaseId = leaseId;
                     raw->activeWriterPeerId = peerId;
                     raw->activeWriterEpoch = epoch;
-                    m_impl->linkLiveBackingLocked(raw);
-                    ++linkedCount;
                     if (graphics_backend_detail::shouldForceRegistrationFailure()) throw std::bad_alloc();
                     m_impl->backings.emplace(firstAllocationId + static_cast<GraphicsAllocationId>(i),
                         std::move(newBackings[i]));
                     ++registeredBackings;
+                    // Link live only once the map owns the record: a failed
+                    // insertion then destroys an unlinked local record instead
+                    // of leaving a dangling live-list entry behind.
+                    m_impl->linkLiveBackingLocked(raw);
                     if (graphics_backend_detail::shouldForceRegistrationFailure()) throw std::bad_alloc();
                     m_impl->leases.emplace(leaseId, Impl::LeaseRecord{
                         leaseId, firstAllocationId + static_cast<GraphicsAllocationId>(i), raw->generation,
@@ -4957,12 +4958,12 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
             }
             catch (const std::bad_alloc&)
             {
-                // Roll back only this batch's registrations, in reverse order,
-                // before the local records are destroyed: linked records are
-                // unlinked first, then their map entries are erased. Unlinking
-                // and erasure allocate nothing, so the rollback itself cannot
-                // fail under the same memory pressure.
-                for (std::size_t j = linkedCount; j-- > 0U;)
+                // Roll back only this batch's registrations, in reverse order:
+                // every counted backing is in the map and linked live, so it is
+                // unlinked and erased here. Unlinking and erasure allocate
+                // nothing, so the rollback itself cannot fail under the same
+                // memory pressure.
+                for (std::size_t j = registeredBackings; j-- > 0U;)
                 {
                     if (j < registeredLeases)
                     {
@@ -4975,10 +4976,6 @@ GraphicsBrokerResult<GraphicsCreatedBufferSet> GraphicsSharedBroker::createBuffe
                     {
                         m_impl->unlinkLiveBackingLocked(backingIt->second.get());
                         m_impl->backings.erase(backingIt);
-                    }
-                    else if (newBackings[j])
-                    {
-                        m_impl->unlinkLiveBackingLocked(newBackings[j].get());
                     }
                 }
                 failError = GraphicsLeaseError::Allocation;
