@@ -1192,6 +1192,7 @@ private slots:
     void standardYcbcr422AliasesKeepOriginalValues();
     void standardMono1pAliasKeepsOriginalCodes();
     void standardRgb8a32AliasKeepsThreeOriginalCodes();
+    void standardRgbPlanarDerivedViewKeepsOriginalParts_data();
     void standardRgbPlanarDerivedViewKeepsOriginalParts();
     void standardEncodedJpegAliasRetainsPixelsAndSource();
     void gfdRefusesDamagedCaptureInformation();
@@ -4170,12 +4171,28 @@ void GraphicsSceneFileLoaderTests::standardRgb8a32AliasKeepsThreeOriginalCodes()
     QVERIFY(std::equal(bgrBytes.begin(), bgrBytes.end(), bgr.value().firstSourceComponent()->payload.partBytes[0].begin()));
 }
 
+void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalParts_data()
+{
+    QTest::addColumn<int>("wordCase");
+    QTest::newRow("rgb8") << -1;
+    QTest::newRow("rgb10") << 0;
+    QTest::newRow("rgb12") << 1;
+    QTest::newRow("rgb16") << 2;
+}
+
 void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalParts()
 {
     using namespace GraphicsStandardRgbPlanarSourceFixture;
-    const auto original = bytes();
+    QFETCH(int, wordCase);
+    const WordCase* spec = wordCase < 0 ? nullptr : &wordCases[wordCase];
+    const auto original = spec ? wordBytes(*spec) : bytes();
+    const auto declared = spec ? wordLayout(*spec) : layout();
+    const auto rowStrides = spec ? wordStrides : strides;
+    const auto componentBytes = spec ? 2 : 1;
+    const auto format = spec ? spec->output : GraphicsImagePixelFormat::RGB24;
+    const auto packing = spec ? spec->packing : GraphicsImagePacking::Packed;
     auto context = GraphicsFrameContext::local();
-    const auto source = sourceFrame(context, original);
+    const auto source = sourceFrame(context, original, declared);
     QVERIFY(source && !source.value().hasImage());
     const auto projected = GraphicsCpu::deriveRgb8PlanarView(context, source.value(), "rgb-source", "rgb-view");
     QVERIFY(projected && !source.value().hasImage());
@@ -4190,7 +4207,7 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
         QCOMPARE(output.descriptor.derivedFromSources.size(), std::size_t(1));
         QVERIFY(output.descriptor.derivedFromSources.front().sourceComponentId == src.descriptor.id);
         QVERIFY(!output.descriptor.derivedFromSources.front().partIndex && output.descriptor.sampleAliases.empty());
-        QVERIFY(src.payload.layout.format == layout().format);
+        QVERIFY(src.payload.layout.format == declared.format);
         QVERIFY(GraphicsCaptureFixture::same(src.descriptor.capture, source.value().firstSourceComponent()->descriptor.capture));
         QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture, src.descriptor.capture));
         QVERIFY(value.metadata().frameIndex == source.value().metadata().frameIndex);
@@ -4198,13 +4215,15 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
         {
             QCOMPARE(src.payload.partBytes[p].size(), original[p].size());
             QVERIFY(std::equal(original[p].begin(), original[p].end(), src.payload.partBytes[p].begin()));
-            QVERIFY(src.payload.layout.parts[p].format == layout().parts[p].format);
-            QCOMPARE(src.payload.layout.parts[p].raster->rowStrideBits.value(), std::uint64_t(strides[p] * 8));
+            QVERIFY(src.payload.layout.parts[p].format == declared.parts[p].format);
+            QCOMPARE(src.payload.layout.parts[p].raster->rowStrideBits.value(), std::uint64_t(rowStrides[p] * 8));
+            QCOMPARE(src.payload.layout.parts[p].byteOrder, declared.parts[p].byteOrder);
         }
         const auto& image = output.payload;
-        const auto expected = interleavedCodes(original);
-        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::RGB24);
-        QCOMPARE(image.stride, width * 3);
+        const auto expected = interleavedCodes(original, rowStrides, componentBytes);
+        QCOMPARE(image.pixelFormat, format);
+        QCOMPARE(image.packing, packing);
+        QCOMPARE(image.stride, width * 3 * componentBytes);
         QCOMPARE(image.pixels.size(), expected.size());
         QVERIFY(std::equal(expected.begin(), expected.end(), image.pixels.begin()));
         QImage buffer;
@@ -4214,8 +4233,11 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < width; ++x)
             {
-                const auto r = colors[y][x][0], g = colors[y][x][1], b = colors[y][x][2];
-                QCOMPARE(raster.pixelColor(x, y), QColor(r, g, b, 255));
+                const auto code = [&](std::size_t ch) {
+                    return spec ? wordCode(*spec, x, y, ch) : std::uint16_t(colors[y][x][ch]);
+                };
+                const auto r = code(0), g = code(1), b = code(2);
+                QCOMPARE(raster.pixelColor(x, y), QColor(colors[y][x][0], colors[y][x][1], colors[y][x][2], 255));
                 QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y)),
                     QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b));
                 QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)),
@@ -4227,7 +4249,7 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
         };
         graphics_frame_detail::forEachSpan(value, count);
         QCOMPARE(spans, std::size_t(4));
-        QCOMPARE(readable, std::size_t(48));
+        QCOMPARE(readable, std::size_t(spec ? 86 : 48));
     };
     check(projected.value());
 

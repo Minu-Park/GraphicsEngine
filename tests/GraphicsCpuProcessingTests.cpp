@@ -22,6 +22,7 @@
 
 void testCpuColorDecode();
 void testCpuRgbPlanarSource();
+void testCpuRgbWordPlanarSource();
 
 namespace {
 template<class T>
@@ -466,6 +467,11 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string_view(argv[1]) == "--standard-rgb-planar")
     {
         testCpuRgbPlanarSource();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--standard-rgb-word-planar")
+    {
+        testCpuRgbWordPlanarSource();
         return 0;
     }
     prepareExactScalarSurfaceCoordinatesAndSamples();

@@ -1739,6 +1739,67 @@ private slots:
         QCOMPARE(accepted.pixelColor(pixel), QColor(8, 90, 170, 255));
     }
 
+    void rgbWordPlanarTileLabelsKeepSubmittedCodes_data()
+    {
+        QTest::addColumn<int>("wordCase");
+        QTest::newRow("rgb10") << 0;
+        QTest::newRow("rgb12") << 1;
+        QTest::newRow("rgb16") << 2;
+    }
+
+    void rgbWordPlanarTileLabelsKeepSubmittedCodes()
+    {
+        using namespace GraphicsStandardRgbPlanarSourceFixture;
+        QFETCH(int, wordCase);
+        const auto& spec = wordCases[wordCase];
+        auto frameContext = GraphicsFrameContext::local();
+        const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
+            const auto source = sourceFrame(frameContext, wordBytes(spec, next), wordLayout(spec), next);
+            if (!source) return source.error();
+            return GraphicsCpu::deriveRgb8PlanarView(frameContext, source.value(), "rgb-source", "rgb-view");
+        };
+        const auto frame = make(false);
+        QVERIFY(frame);
+        const QPoint pixel(2, 1);
+        const auto expected = [&](bool next) {
+            return QStringLiteral("R %1\nG %2\nB %3")
+                .arg(wordCode(spec, pixel.x(), pixel.y(), 0, next))
+                .arg(wordCode(spec, pixel.x(), pixel.y(), 1, next))
+                .arg(wordCode(spec, pixel.x(), pixel.y(), 2, next));
+        };
+        QObject context;
+        NativeTileScheduler::PixelValues labels;
+        QImage raster;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
+                raster = image;
+                labels = std::move(values);
+                return true;
+            }, []() {}, []() {});
+        NativeTileScheduler::Request request;
+        request.source = frame.value().firstImage()->payload;
+        request.plan = ImageDisplayPlan::resolve(request.source, {});
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(request.source, request.plan, QRect(pixel, QSize(1, 1)));
+        QCOMPARE(request.sourceRect, QRect(2, 1, 1, 1));
+        request.presentationSize = request.sourceRect.size();
+        request.capturePixelValues = true;
+        scheduler.request(request, request.sourceRect, false);
+        QTRY_VERIFY(bool(labels));
+        QCOMPARE(labels(pixel), expected(false));
+        const auto accepted = labels;
+        const auto acceptedColor = raster.pixelColor(0, 0);
+        const auto next = make(true);
+        QVERIFY(next);
+        request.source = next.value().firstImage()->payload;
+        request.plan = ImageDisplayPlan::resolve(request.source, {});
+        ++request.sourceSerial;
+        scheduler.request(request, request.sourceRect, false);
+        QCOMPARE(labels(pixel), expected(false));
+        QTRY_COMPARE(labels(pixel), expected(true));
+        QCOMPARE(raster.pixelColor(0, 0), acceptedColor);
+        QCOMPARE(accepted(pixel), expected(false));
+    }
+
     void unitlessRangeLabelsShowBareNumbers()
     {
         RangeFrame range;

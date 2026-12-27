@@ -67,29 +67,103 @@ inline PlaneBytes bytes(bool nextFrame = false)
     return result;
 }
 
-inline std::vector<std::uint8_t> interleavedCodes(const PlaneBytes& original)
+inline std::vector<std::uint8_t> interleavedCodes(const PlaneBytes& original,
+    const std::array<int, 3>& rowStrides = strides, int componentBytes = 1)
 {
     std::vector<std::uint8_t> codes;
-    codes.reserve(std::size_t(width * height * 3));
+    codes.reserve(std::size_t(width * height * 3 * componentBytes));
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)
             for (std::size_t i = 0; i < original.size(); ++i)
-                codes.push_back(original[i][std::size_t(y * strides[i] + x)]);
+                for (int byte = 0; byte < componentBytes; ++byte)
+                    codes.push_back(original[i][std::size_t(y * rowStrides[i] + x * componentBytes + byte)]);
     return codes;
 }
 
-inline GraphicsResult<GraphicsFrame> sourceFrame(graphics_frame_detail::GraphicsFrameContext& context, const PlaneBytes& original, bool nextFrame = false, bool declaredPlaneIdentities = true)
+inline GraphicsResult<GraphicsFrame> sourceFrame(
+    graphics_frame_detail::GraphicsFrameContext& context, const PlaneBytes& original,
+    const GraphicsSampleComponentLayout& declared, bool nextFrame = false)
 {
     GraphicsFrameBuilder builder(context);
     builder.metadata().frameIndex = nextFrame ? 12U : 11U;
     std::array<GraphicsSamplePartSource, 3> parts{};
     for (std::size_t i = 0; i < parts.size(); ++i)
         parts[i] = {original[i].data(), original[i].size()};
-    auto declared = layout();
-    if (!declaredPlaneIdentities)
-        for (auto& part : declared.parts) part.format.reset();
     auto source = builder.addSourceComponent("rgb-source", declared, parts.data(), parts.size(), "RGB planes", "capture");
     source.capture().attributes.setReal("ExposureTime", 32.5, "us");
     return builder.publish();
+}
+inline GraphicsResult<GraphicsFrame> sourceFrame(
+    graphics_frame_detail::GraphicsFrameContext& context, const PlaneBytes& original,
+    bool nextFrame = false, bool declaredPlaneIdentities = true)
+{
+    auto declared = layout();
+    if (!declaredPlaneIdentities)
+        for (auto& part : declared.parts) part.format.reset();
+    return sourceFrame(context, original, declared, nextFrame);
+}
+
+// Independent official PFNC value-list fixture for unpacked word planes.
+struct WordCase
+{
+    std::uint32_t code;
+    std::array<std::uint32_t, 3> roles;
+    int bits;
+    GraphicsImagePixelFormat output;
+    GraphicsImagePacking packing;
+};
+inline constexpr WordCase wordCases[]{
+    {0x02300022U, {0x01100120U, 0x01100122U, 0x01100124U}, 10,
+        GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::LowBits},
+    {0x02300023U, {0x01100121U, 0x01100123U, 0x01100125U}, 12,
+        GraphicsImagePixelFormat::RGB12, GraphicsImagePacking::LowBits},
+    {0x02300024U, {0x011000CCU, 0x011000D0U, 0x011000D4U}, 16,
+        GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed},
+};
+inline constexpr std::array<int, 3> wordStrides{7, 8, 10};
+inline GraphicsSampleComponentLayout wordLayout(const WordCase& spec,
+    GraphicsSampleByteOrder order = GraphicsSampleByteOrder::LittleEndian)
+{
+    auto result = layout();
+    result.format->code = spec.code;
+    for (std::size_t i = 0; i < result.parts.size(); ++i)
+    {
+        auto& part = result.parts[i];
+        part.format->code = spec.roles[i];
+        part.raster->rowStrideBits = std::uint64_t(wordStrides[i] * 8);
+        part.byteOrder = order;
+    }
+    return result;
+}
+inline std::uint16_t wordCode(const WordCase& spec, int x, int y, std::size_t channel,
+    bool nextFrame = false)
+{
+    // Same displayed code at the last pixel, but distinct original word values.
+    const unsigned upper = unsigned(colors[y][x][channel]) << (spec.bits - 8);
+    const unsigned low = nextFrame && x == 2 && y == 1 ? 1U : 0U;
+    return std::uint16_t(upper + low);
+}
+inline PlaneBytes wordBytes(const WordCase& spec, bool nextFrame = false,
+    GraphicsSampleByteOrder order = GraphicsSampleByteOrder::LittleEndian)
+{
+    PlaneBytes result;
+    for (std::size_t p = 0; p < result.size(); ++p)
+    {
+        result[p].resize(std::size_t(wordStrides[p] * height));
+        for (int y = 0; y < height; ++y)
+        {
+            auto* row = result[p].data() + y * wordStrides[p];
+            for (int x = 0; x < width; ++x)
+            {
+                const auto code = wordCode(spec, x, y, p, nextFrame);
+                const bool big = order == GraphicsSampleByteOrder::BigEndian;
+                row[x * 2 + big] = std::uint8_t(code);
+                row[x * 2 + !big] = std::uint8_t(code >> 8);
+            }
+            for (int i = width * 2; i < wordStrides[p]; ++i)
+                row[i] = std::uint8_t(170 + p * 20 + i + y);
+        }
+    }
+    return result;
 }
 }
