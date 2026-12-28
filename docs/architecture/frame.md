@@ -397,7 +397,8 @@ nonempty rectangular regions in the initial contract; edge-touching rectangles
 are disjoint. Each region is Measured,
 Unavailable or Unknown; unreported cells in a region description are Unknown.
 The report does not fabricate measurement coverage from sample values or
-transport lengths.
+transport lengths. A frame whose report breaks these region rules is refused
+when it is published, as it is when a record or a file is read.
 
 The original source resource owns its explicit report. An optional ordered
 source part index identifies that part's explicitly declared grid; index
