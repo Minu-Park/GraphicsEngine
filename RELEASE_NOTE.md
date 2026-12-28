@@ -67,6 +67,8 @@
 
 - Qualified byte-strided Confidence8 and known little-endian Confidence16 originals can open as standalone Confidence diagnostic code images, preserving original values/coverage and explicit readout labels, not inferring a Range or its validity.
 
+- Qualified Coord3D_C16 originals with explicitly reported Range or Disparity content can open as labelled original-code diagnostics, without guessing calibration or validity. Unreported role remains raw-only and producer typed views are not duplicated.
+
 - The native CPU layer can explicitly project PFNC Mono8s into the existing native Mono32Signed code container with eight declared source bits, preserving signed values -128 to 127 rather than reinterpreting the original as unsigned Mono8. The original bytes, row padding, capture and provenance remain intact; existing signed grayscale windows and exact numeric readout operate on the derived values.
 
 - Explicit single-original raster GFD Open can add an existing exact canonical image alias without allocating another sample array when the loaded original already satisfies the declared layout, readable extent and alignment. Original bytes, padding and capture remain intact; producer typed views are unchanged. No repacking, realignment, encoded or Range auto-presentation is added.

@@ -122,6 +122,7 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
         const char* viewId;
         const char* alternateId;
         const char* failure;
+        bool (*acceptsContent)(GraphicsContentKind) noexcept = nullptr;
     };
     // Each candidate supplies the same exact row description used by its CPU
     // projection; do not guess eligibility from the source format code here.
@@ -136,6 +137,9 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "bayer-continuous-view", "bayer-continuous-image", "The original continuous Bayer view could not be prepared."},
         {GraphicsCpu::canDeriveConfidenceView, GraphicsCpu::deriveConfidenceView,
             "confidence-view", "confidence-image", "The original Confidence diagnostic view could not be prepared."},
+        {GraphicsCpu::canDeriveC16DiagnosticView, GraphicsCpu::deriveC16DiagnosticView,
+            "coordinate-code-view", "coordinate-code-image", "The original C16 diagnostic view could not be prepared.",
+            GraphicsCpu::hasC16DiagnosticContent},
         {GraphicsCpu::canDeriveSignedMonoView, GraphicsCpu::deriveSignedMonoView,
             "mono-signed-view", "mono-signed-image", "The original signed Mono view could not be prepared."},
         {GraphicsCpu::canDeriveBgrAlignedView, GraphicsCpu::deriveBgrAlignedView,
@@ -143,7 +147,8 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
     };
     const Projection* projection = nullptr;
     for (const auto& candidate : projections)
-        if (candidate.qualifies(original.payload))
+        if ((!candidate.acceptsContent || candidate.acceptsContent(original.descriptor.capture.content))
+            && candidate.qualifies(original.payload))
         {
             projection = &candidate;
             break;

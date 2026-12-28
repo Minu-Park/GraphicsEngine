@@ -52,6 +52,14 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidenceView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveC16DiagnosticView(const GraphicsSampleComponent&) noexcept;
+
+/** Only an explicitly reported semantic role, not the coordinate ID itself,
+ * identifies this manufacturer's source as Range code vs Disparity code. */
+[[nodiscard]] inline constexpr bool hasC16DiagnosticContent(GraphicsContentKind content) noexcept
+{
+    return content == GraphicsContentKind::Range || content == GraphicsContentKind::Disparity;
+}
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveSignedMonoView(const GraphicsSampleComponent&) noexcept;
 
 /** Explicitly projects a qualified PFNC Mono2p or Mono4p original with
@@ -86,6 +94,12 @@ struct UnpackImageOptions
  * independent raster to a Range or infer missing measurement coverage.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidenceView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** A qualified little-endian Coord3D_C16 grid with explicit Range or
+ * Disparity source content produces a standalone unsigned code image, not
+ * calibrated Range geometry. Unknown role stays original-source-only. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveC16DiagnosticView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project a qualified PFNC Mono8s original into the existing

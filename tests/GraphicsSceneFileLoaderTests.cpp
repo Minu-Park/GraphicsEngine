@@ -9,6 +9,7 @@
 #include "GraphicsStandardContinuousHighMonoSourceFixture.h"
 #include "GraphicsStandardContinuousBayerSourceFixture.h"
 #include "GraphicsStandardConfidenceSourceFixture.h"
+#include "GraphicsStandardC16DiagnosticSourceFixture.h"
 #include "GraphicsStandardSignedMonoSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
@@ -1232,6 +1233,8 @@ private slots:
     void standardContinuousBayerDerivedViewKeepsCfaCodes();
     void standardConfidenceDiagnosticGfdRoundTrip_data();
     void standardConfidenceDiagnosticGfdRoundTrip();
+    void standardC16DiagnosticGfdKeepsExplicitRole_data();
+    void standardC16DiagnosticGfdKeepsExplicitRole();
     void standardLowBitContinuousOriginalRoundTrip_data();
     void standardLowBitContinuousOriginalRoundTrip();
     void viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder_data();
@@ -5690,6 +5693,119 @@ void GraphicsSceneFileLoaderTests::standardConfidenceDiagnosticGfdRoundTrip()
     const auto restored=GraphicsSceneFileIO::readGraphicsFrame(input,context);
     QVERIFY2(restored.succeeded(),qPrintable(restored.diagnostic));
     check(restored.frame);
+}
+
+void GraphicsSceneFileLoaderTests::standardC16DiagnosticGfdKeepsExplicitRole_data()
+{
+    using namespace GraphicsStandardC16DiagnosticSourceFixture;
+    QTest::addColumn<int>("caseIndex");
+    for(int i=0;i<int(std::size(cases));++i) QTest::newRow(cases[i].name)<<i;
+}
+
+void GraphicsSceneFileLoaderTests::standardC16DiagnosticGfdKeepsExplicitRole()
+{
+    using namespace GraphicsStandardC16DiagnosticSourceFixture;
+    QFETCH(int,caseIndex);
+    const auto& spec=cases[caseIndex];
+    auto context=GraphicsFrameContext::local();
+    const auto original=sourceFrame(context,spec);
+    QVERIFY(original && !original.value().hasImage());
+    const auto& source=*original.value().firstSourceComponent();
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path=dir.filePath(QStringLiteral("coordinate.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(),path).success);
+    const auto* service=configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto ordinary=GraphicsSceneFileIO::loadGraphicsFrame(path,context);
+    QVERIFY(ordinary.succeeded() && !ordinary.frame.hasImage());
+    const auto opened=service->load(path,context);
+    QVERIFY(opened.succeeded() && opened.sources.size()==1U);
+    const auto& projected=*opened.sources.front().root;
+    QCOMPARE(projected.sourceComponents().size(),std::size_t(1));
+    QVERIFY(projected.ranges().empty() && projected.pointClouds().empty() && projected.surfaces().empty());
+    if(spec.kind==Kind::Unspecified)
+    {
+        QVERIFY(!projected.hasImage());
+        const auto& raw=*projected.firstSourceComponent();
+        QVERIFY(raw.payload.layout.format==source.payload.layout.format);
+        QCOMPARE(raw.descriptor.capture.content,Kind::Unspecified);
+        QCOMPARE(raw.payload.partBytes[0].size(),bytes.size());
+        QVERIFY(std::equal(bytes.begin(),bytes.end(),raw.payload.partBytes[0].begin()));
+        return;
+    }
+    QCOMPARE(projected.images().size(),std::size_t(1));
+    const auto expected=words();
+    const auto check=[&](const GraphicsFrame& frame) {
+        QCOMPARE(frame.images().size(),std::size_t(1));
+        QVERIFY(frame.ranges().empty() && frame.pointClouds().empty() && frame.surfaces().empty());
+        const auto& raw=*frame.firstSourceComponent();
+        const auto& image=*frame.firstImage();
+        QVERIFY(raw.payload.layout.format==source.payload.layout.format);
+        QCOMPARE(raw.payload.layout.parts[0].byteOrder,GraphicsSampleByteOrder::LittleEndian);
+        QCOMPARE(raw.payload.layout.parts[0].source.partId.value(),std::uint64_t(4));
+        QCOMPARE(raw.payload.partBytes[0].size(),bytes.size());
+        QVERIFY(std::equal(bytes.begin(),bytes.end(),raw.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture,source.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture,raw.descriptor.capture));
+        QCOMPARE(image.descriptor.capture.content,spec.kind);
+        const std::string label=spec.kind==Kind::Range ? "Range code" : "Disparity code";
+        QVERIFY(image.descriptor.displayName.find(label)!=std::string::npos);
+        QCOMPARE(image.descriptor.derivedFromSources.size(),std::size_t(1));
+        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId,raw.descriptor.id);
+        QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
+        QCOMPARE(image.payload.pixelFormat,GraphicsImagePixelFormat::Mono16);
+        QCOMPARE(image.payload.declaredMonoSourceBits,std::uint8_t(16));
+        QCOMPARE(image.payload.pixels.size(),expected.size());
+        QVERIFY(std::equal(expected.begin(),expected.end(),image.payload.pixels.begin()));
+        const auto coverage=frame.imageRasterCoverage(image.descriptor.id);
+        QCOMPARE(coverage.has_value(),spec.coverage);
+        if(coverage) QVERIFY(!coverage->report->sourcePartIndex);
+        for(int y=0;y<height;++y)
+            for(int x=0;x<width;++x)
+            {
+                const auto value=samples[y*width+x];
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image.payload,x,y,GraphicsCpu::AnalysisPixelChannel::Raw)==value);
+                if(coverage) QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage,x,y),coverageAt(spec,x,y));
+            }
+    };
+    check(projected);
+    checkRelocatedSourceFrame(projected,context,2U,check);
+    const auto typedPath=dir.filePath(QStringLiteral("existing-typed.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(projected,typedPath).success);
+    const auto reopened=service->load(typedPath,context);
+    QVERIFY(reopened.succeeded() && reopened.sources.size()==1U);
+    check(*reopened.sources.front().root);
+    QCOMPARE(reopened.sources.front().root->firstImage()->descriptor.id,projected.firstImage()->descriptor.id);
+    if(spec.kind==Kind::Range && !spec.coverage)
+    {
+        // A producer-authored typed Range is a complete existing view, not
+        // a request to derive another image or infer geometry from C16.
+        // Its independent declared Z samples are not converted by Open.
+        GraphicsFrameAssembler builder(context);
+        builder.revise(original.value());
+        const std::array<float,width*height> authoredZ{1.F,2.F,3.F,4.F,5.F,6.F};
+        const auto values=builder.copy<float>(authoredZ.data(),authoredZ.size());
+        QVERIFY(values);
+        RangeFrame range;
+        range.width=width;
+        range.height=height;
+        range.xyCoordinateMode=RangeFrameXYCoordinateMode::PixelGrid;
+        range.zValues=values.value();
+        builder.addRange("producer-range",std::move(range));
+        builder.content().ranges.back().descriptor.derivedFromSources.push_back({source.descriptor.id,0U});
+        const auto typed=std::move(builder).publish();
+        QVERIFY(typed);
+        const auto producerPath=dir.filePath(QStringLiteral("producer-range.gfd"));
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(typed.value(),producerPath).success);
+        const auto producer=service->load(producerPath,context);
+        QVERIFY(producer.succeeded() && producer.sources.size()==1U);
+        const auto& root=*producer.sources.front().root;
+        QVERIFY(root.images().empty());
+        QCOMPARE(root.ranges().size(),std::size_t(1));
+        QCOMPARE(root.firstRange()->descriptor.id,std::string("producer-range"));
+        QVERIFY(std::equal(authoredZ.begin(),authoredZ.end(),root.firstRange()->payload.zValues.begin()));
+    }
 }
 
 void GraphicsSceneFileLoaderTests::standardLowBitContinuousOriginalRoundTrip_data()
