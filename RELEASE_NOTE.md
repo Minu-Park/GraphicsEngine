@@ -20,6 +20,8 @@
 
 - Fixed-buffer images that share bytes with a canonical original no longer erase its declared row padding at publication. Independent image padding still clears.
 
+- An image with fewer bytes than its rows need no longer erases another original, Range plane or image that lies behind its delivered bytes in the same buffer. It becomes a separate copy whose missing samples are zero. Two images side by side in one buffer no longer erase each other's samples as row padding.
+
 - Saving under a name without a suffix asks before it replaces an existing file with the final name, for example `result.png` for `result`. The progress text names the final file. A host can supply this question as `question` in `GraphicsEngineMessageBox::Presenter`.
 
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
