@@ -296,7 +296,7 @@ private:
     [[nodiscard]] bool isXAxisHistogramControlHit(const QPointF& position, const LayoutMetrics& layout) const;
     /** @brief Opens or closes the compact Histogram bin editor beside the X-axis title. */
     void toggleHistogramBinPopup();
-    /** @brief Synchronizes the Histogram bin popup with the current result and unit. */
+    /** @brief Synchronizes the Histogram bin popup with the current result and unit; keeps an unconfirmed edit. */
     void updateHistogramBinPopupControls();
     /** @brief Enables only the controls for the selected Histogram bin mode. */
     void updateHistogramBinModeControls();
@@ -482,6 +482,9 @@ private:
     QComboBox* m_histogramBinModeComboBox = nullptr;
     QDoubleSpinBox* m_histogramBinWidthSpinBox = nullptr;
     QSpinBox* m_histogramBinCountSpinBox = nullptr;
+    /** Field texts as last shown from a result or requested by the user; another text is an unconfirmed edit. */
+    QString m_confirmedHistogramBinWidthText;
+    QString m_confirmedHistogramBinCountText;
     QLabel* m_histogramBinSummaryLabel = nullptr;
     bool m_updatingHistogramBinControls = false;
     bool m_updatingLineControls = false;

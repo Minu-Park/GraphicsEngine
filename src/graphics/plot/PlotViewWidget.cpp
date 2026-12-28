@@ -617,6 +617,8 @@ PlotViewWidget::PlotViewWidget(QWidget* parent)
         spinBox->setSingleStep(1.0);
         spinBox->setAlignment(Qt::AlignRight);
         spinBox->setFixedWidth(132);
+        // An applied value is written back to the field, so apply a number only once it is typed completely.
+        spinBox->setKeyboardTracking(false);
     };
     m_yRangeMinimumSpinBox = new QDoubleSpinBox(m_yRangePopup);
     configureYRangeSpinBox(m_yRangeMinimumSpinBox,
@@ -2199,14 +2201,24 @@ void PlotViewWidget::updateHistogramBinPopupControls()
         }
         break;
     }
-    if (binCount > 0)
+    // A Live result must not replace a number that the user is still editing in the open popup.
+    const bool popupVisible = m_histogramBinPopup->isVisible();
+    if (!popupVisible || m_histogramBinCountSpinBox->cleanText() == m_confirmedHistogramBinCountText)
     {
-        m_histogramBinCountSpinBox->setValue(binCount);
+        if (binCount > 0)
+        {
+            m_histogramBinCountSpinBox->setValue(binCount);
+        }
+        m_confirmedHistogramBinCountText = m_histogramBinCountSpinBox->cleanText();
     }
-    if (std::isfinite(binWidth) && binWidth > 0.0)
+    if (!popupVisible || m_histogramBinWidthSpinBox->cleanText() == m_confirmedHistogramBinWidthText)
     {
-        m_histogramBinWidthSpinBox->setDecimals(precisionForMagnitude(binWidth, 6));
-        m_histogramBinWidthSpinBox->setValue(binWidth);
+        if (std::isfinite(binWidth) && binWidth > 0.0)
+        {
+            m_histogramBinWidthSpinBox->setDecimals(precisionForMagnitude(binWidth, 6));
+            m_histogramBinWidthSpinBox->setValue(binWidth);
+        }
+        m_confirmedHistogramBinWidthText = m_histogramBinWidthSpinBox->cleanText();
     }
 
     updateHistogramBinModeControls();
@@ -2284,6 +2296,8 @@ void PlotViewWidget::commitHistogramBinSettings()
         request.bins = m_histogramBinCountSpinBox->value();
     }
 
+    m_confirmedHistogramBinWidthText = m_histogramBinWidthSpinBox->cleanText();
+    m_confirmedHistogramBinCountText = m_histogramBinCountSpinBox->cleanText();
     emit histogramBinSettingsRequested(std::move(request));
 }
 

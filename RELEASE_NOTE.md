@@ -24,6 +24,8 @@
 
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
 
+- The Y-axis range editor of a plot takes a complete number such as `1.5` before it applies it. A Live histogram no longer replaces a bin width or bin count while it is being edited.
+
 - Rectangle ROI Projection on uniform calibrated Range grids now uses the actual rotated angle for physical profile distances instead of rounding the local directions to integer grid steps.
 
 - Opening 8-bit contiguous MINISBLACK grayscale TIFF images with associated alpha now preserves their intended translucent color, matching equivalent straight-alpha images.
