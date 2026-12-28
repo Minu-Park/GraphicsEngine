@@ -129,8 +129,8 @@ public:
 private:
     [[nodiscard]] static constexpr std::array<std::uint8_t,3> rgb(int y, int cb, int cr, bool bt709) noexcept
     {
-        constexpr int denominator = 100000;
         const auto out = [](int value) {
+            constexpr int denominator = 100000;
             return static_cast<std::uint8_t>((std::clamp(value,0,255 * denominator) + denominator/2) / denominator);
         };
         const int luma = 116438 * (y - 16);
