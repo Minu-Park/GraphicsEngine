@@ -1,6 +1,7 @@
 // Local design proof, not a registered runtime integration test.
 #include "GraphicsEngine/GraphicsFrame.h"
 #include "data/detail/GraphicsRasterCoverageReadout.h"
+#include "framerecord/GraphicsFrameRecord.h"
 
 #include <array>
 #include <cassert>
@@ -165,5 +166,40 @@ int main()
     assert(nonfiniteMeasurement.coverage == State::Measured && !nonfiniteMeasurement.decodedValueValid
         && !nonfiniteMeasurement.measuredValue);
     assert(unavailableZero.decodedValueValid && unknownZero.decodedValueValid);
+    assert(pixels == original);
+
+    // Standalone metadata roundtrip via GE's actual bounded tagged codec.
+    // No frame-record field or GFD schema is activated by this proof.
+    const auto roundTrip = [](const std::optional<GraphicsRasterCoverageReport>& report) {
+        std::vector<std::uint8_t> encoded;
+        const auto written = writeGraphicsRasterCoverageRecord(report, encoded);
+        assert(written && written.value() == encoded.size());
+        const auto read = readGraphicsRasterCoverageRecord(encoded.data(), encoded.size());
+        assert(read);
+        std::vector<std::uint8_t> encodedAgain;
+        assert(writeGraphicsRasterCoverageRecord(read.value(), encodedAgain));
+        assert(encoded == encodedAgain);
+        return read.value();
+    };
+    assert(!roundTrip(std::nullopt));
+    const auto decodedRegions = roundTrip(frame.firstSourceComponent()->descriptor.rasterCoverage);
+    assert(decodedRegions && decodedRegions->sourcePartIndex == 0U);
+    const auto& decodedRectangles = std::get<Regions>(decodedRegions->coverage);
+    assert(decodedRectangles.size() == 3U);
+    assert(decodedRectangles[0].column == 0U && decodedRectangles[0].row == 0U
+        && decodedRectangles[0].width == 2U && decodedRectangles[0].height == 2U
+        && decodedRectangles[0].state == State::Measured);
+    assert(decodedRectangles[1].column == 2U && decodedRectangles[1].row == 0U
+        && decodedRectangles[1].width == 1U && decodedRectangles[1].height == 2U
+        && decodedRectangles[1].state == State::Unavailable);
+    assert(decodedRectangles[2].column == 3U && decodedRectangles[2].row == 0U
+        && decodedRectangles[2].width == 1U && decodedRectangles[2].height == 1U
+        && decodedRectangles[2].state == State::Unknown);
+    const auto decodedComplete = roundTrip(*derivedCoverage->report);
+    assert(decodedComplete && !decodedComplete->sourcePartIndex
+        && std::holds_alternative<GraphicsCompleteRasterCoverage>(decodedComplete->coverage));
+    const auto decodedUnknown = roundTrip(GraphicsRasterCoverageReport{});
+    assert(decodedUnknown && !decodedUnknown->sourcePartIndex
+        && std::get<Regions>(decodedUnknown->coverage).empty());
     assert(pixels == original);
 }

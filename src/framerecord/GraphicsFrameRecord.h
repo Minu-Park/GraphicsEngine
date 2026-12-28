@@ -88,3 +88,11 @@ struct GraphicsSourceRelationsRecord
     const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output);
 [[nodiscard]] GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
     const void* data, std::size_t size);
+
+/** Standalone optional coverage record; no sample locations or bytes. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsRasterCoverageRecord(
+    const std::optional<GraphicsRasterCoverageReport>& coverage, std::vector<std::uint8_t>& output);
+
+/** Reads the same value. Absence is retained and is not explicit complete coverage. */
+[[nodiscard]] GraphicsResult<std::optional<GraphicsRasterCoverageReport>> readGraphicsRasterCoverageRecord(
+    const void* data, std::size_t size);
