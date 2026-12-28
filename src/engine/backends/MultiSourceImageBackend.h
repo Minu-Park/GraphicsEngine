@@ -52,7 +52,8 @@ public:
                   const QString& sourceId,
                   const QString& sourceTitle,
                   const QString& sourcePixelText = QString(),
-                  const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
+                  const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt,
+                  GraphicsContentKind content = GraphicsContentKind::Unspecified);
     /** Completes after selected visible payloads convert/paint, or their display is cancelled. */
     void whenPresented(std::function<void()> completion);
     [[nodiscard]] std::uint64_t targetSerial(const QString& pageId) const;
@@ -81,6 +82,7 @@ public:
         ImageViewBackend* backend = nullptr;
         std::optional<GraphicsImage> latestNativeImage;
         ImageHoverSampler::RasterCoverageSnapshotPtr latestRasterCoverage;
+        GraphicsContentKind latestImageContent = GraphicsContentKind::Unspecified;
         std::optional<ImageColorView> colorView;
         std::shared_ptr<const RangeFrame> latestRangeFrame;
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
@@ -100,6 +102,7 @@ public:
               backend(other.backend),
               latestNativeImage(std::move(other.latestNativeImage)),
               latestRasterCoverage(std::move(other.latestRasterCoverage)),
+              latestImageContent(other.latestImageContent),
               colorView(other.colorView),
               latestRangeFrame(std::move(other.latestRangeFrame)),
               latestRangeChannel(other.latestRangeChannel),
@@ -127,6 +130,7 @@ public:
                 backend = other.backend;
                 latestNativeImage = std::move(other.latestNativeImage);
                 latestRasterCoverage = std::move(other.latestRasterCoverage);
+                latestImageContent = other.latestImageContent;
                 colorView = other.colorView;
                 latestRangeFrame = std::move(other.latestRangeFrame);
                 latestRangeChannel = other.latestRangeChannel;
@@ -417,6 +421,7 @@ private:
         QPointer<QWidget> backendGuard;
         std::optional<GraphicsImage> latestNativeImage;
         ImageHoverSampler::RasterCoverageSnapshotPtr latestRasterCoverage;
+        GraphicsContentKind latestImageContent = GraphicsContentKind::Unspecified;
         // Source-local display preferences survive inactive-backend payload release.
         std::optional<ImageColorView> colorView;
         // Shared with the source backend so a QVector reallocation or entry

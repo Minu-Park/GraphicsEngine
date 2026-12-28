@@ -4303,7 +4303,7 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
         if (resource != root.images().end())
         {
             m_imageBackend->setImage(resource->payload, pageId, title, {},
-                                     root.imageRasterCoverage(resource->descriptor.id));
+                                     root.imageRasterCoverage(resource->descriptor.id), resource->descriptor.capture.content);
         }
         return;
     }
@@ -4339,7 +4339,7 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
                 return;
             }
             m_imageBackend->setImage(resource->payload, pageId, title, {},
-                                     root.imageRasterCoverage(resource->descriptor.id));
+                                     root.imageRasterCoverage(resource->descriptor.id), resource->descriptor.capture.content);
             return;
         }
     }
@@ -6082,7 +6082,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
         const QString pageId = page->pageId;
         const QString title = page->title;
         m_imageBackend->setImage(resource.payload, pageId, title, {},
-                                 root.imageRasterCoverage(resource.descriptor.id));
+                                 root.imageRasterCoverage(resource.descriptor.id), resource.descriptor.capture.content);
         if (!self)
         {
             return;
@@ -6157,7 +6157,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
                 if (findTabEntry(*afterGridPage, pageId) != nullptr)
                 {
                     m_imageBackend->setImage(resource->payload, pageId, title, {},
-                                             root.imageRasterCoverage(resource->descriptor.id));
+                                             root.imageRasterCoverage(resource->descriptor.id), resource->descriptor.capture.content);
                     if (!self)
                     {
                         return;

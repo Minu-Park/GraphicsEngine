@@ -75,7 +75,8 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  */
 [[nodiscard]] QString nativeHoverText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
                                       const QPoint& pixel, const QImage& jpegRaster = {},
-                                      const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
+                                      const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt,
+                                      GraphicsContentKind content = GraphicsContentKind::Unspecified);
 
 /**
  * @brief Formats the readout of one RangeFrame sample.

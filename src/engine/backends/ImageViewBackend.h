@@ -58,7 +58,8 @@ public:
     void setImage(
         const GraphicsImage& image,
         const QString& sourcePixelText = QString(),
-        ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage = {});
+        ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage = {},
+        GraphicsContentKind content = GraphicsContentKind::Unspecified);
     /** Completes after the active image content has been converted and painted. */
     void whenPresented(std::function<void()> completion);
     /**
@@ -247,6 +248,7 @@ private:
     QImage m_nativeConversionBuffer;
     std::optional<GraphicsImage> m_nativeSourceImage;
     ImageHoverSampler::RasterCoverageSnapshotPtr m_nativeRasterCoverage;
+    GraphicsContentKind m_nativeImageContent = GraphicsContentKind::Unspecified;
     ImageDisplayPlan::Plan m_sourcePlan;
     mutable QImage m_nativeFullResolutionBuffer;
     QSize m_displayLogicalSize;

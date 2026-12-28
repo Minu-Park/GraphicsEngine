@@ -51,6 +51,7 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveLowBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidenceView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveSignedMonoView(const GraphicsSampleComponent&) noexcept;
 
 /** Explicitly projects a qualified PFNC Mono2p or Mono4p original with
@@ -77,6 +78,14 @@ struct UnpackImageOptions
  * line-padded alias or demosaic policy change.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveContinuousBayerView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Explicit diagnostic view of a qualified PFNC Confidence8 or Confidence16
+ * original, using the existing unsigned LE Mono16 code container. The
+ * derived descriptor has the Confidence content kind: never attach this
+ * independent raster to a Range or infer missing measurement coverage.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidenceView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project a qualified PFNC Mono8s original into the existing

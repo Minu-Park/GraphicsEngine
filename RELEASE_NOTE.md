@@ -64,6 +64,8 @@
 
 - Complete explicitly LSB-first image-continuous standard BayerGR/RG/GB/BG 10p, 12p and 14p originals can now present a separate same-phase, low-bit-word Bayer view on qualified GFD Open, preserving native CFA codes, source identity/bytes, provenance and applicable same-grid coverage. The existing demosaic and native line-padded aliases are unchanged.
 
+- Qualified byte-strided Confidence8 and known little-endian Confidence16 originals can open as standalone Confidence diagnostic code images, preserving original values/coverage and explicit readout labels, not inferring a Range or its validity.
+
 - The native CPU layer can explicitly project PFNC Mono8s into the existing native Mono32Signed code container with eight declared source bits, preserving signed values -128 to 127 rather than reinterpreting the original as unsigned Mono8. The original bytes, row padding, capture and provenance remain intact; existing signed grayscale windows and exact numeric readout operate on the derived values.
 
 - Explicit single-original raster GFD Open can add an existing exact canonical image alias without allocating another sample array when the loaded original already satisfies the declared layout, readable extent and alignment. Original bytes, padding and capture remain intact; producer typed views are unchanged. No repacking, realignment, encoded or Range auto-presentation is added.

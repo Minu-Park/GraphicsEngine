@@ -270,6 +270,14 @@ identities.
   not additional measured color components. Line-padded Bayer native aliases
   remain unchanged. Other image-continuous layouts remain original-source-only
   in this operation.
+- A complete byte-strided PFNC Confidence8 or explicitly little-endian
+  Confidence16 source can produce a standalone diagnostic code image on
+  explicit single-source GFD Open. The existing Mono16 storage retains the
+  exact 8- or 16-bit confidence codes; the derived descriptor identifies
+  Confidence content, with original identity, bytes, padding, capture and
+  provenance retained. Same-grid coverage remains independent of numeric
+  confidence zero. It is not an intensity image, a Range validity mask, a
+  direct alias or an inferred association with another component.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared
