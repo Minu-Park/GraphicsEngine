@@ -1,4 +1,6 @@
 #include "AnalysisCalculator.h"
+#include "MeasurementSnapshot.h"
+#include "data/detail/GraphicsRasterCoverageReadout.h"
 #include "data/GraphicsCpuHistogram.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "data/detail/GraphicsAnalysisPixelReader.h"
@@ -741,6 +743,7 @@ struct ImageAnalysisSource
 {
     std::variant<QImage, GraphicsImage> payload;
     QVector<SampleChannel> channels;
+    std::optional<GraphicsRasterCoverageView> coverage;
 
     /** @brief Reports whether this source has a valid payload and measurable channels. */
     [[nodiscard]] bool isValid() const noexcept
@@ -786,8 +789,13 @@ struct ImageAnalysisSource
             if (const auto sample = nativeChannel(channel))
                 native = GraphicsCpu::detail::AnalysisPixelReader(std::get<GraphicsImage>(payload), *sample);
         }
-        return [decoded, native, &channel](int x, int y) {
-            return decoded ? ::valueAt(*decoded, x, y, channel) : native.sampleInBounds(x, y);
+        return [decoded, native, &channel, coverage = coverage](int x, int y) {
+            const double value = decoded ? ::valueAt(*decoded, x, y, channel) : native.sampleInBounds(x, y);
+            if (!coverage) return value;
+            const auto result = graphicsRasterScalarReadout(coverage,
+                static_cast<std::uint64_t>(x), static_cast<std::uint64_t>(y),
+                std::isfinite(value) ? std::optional<double>(value) : std::nullopt);
+            return result.measuredValue.value_or(std::numeric_limits<double>::quiet_NaN());
         };
     }
 
@@ -981,7 +989,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     }
     data.yLabel = QString::fromStdString(data.yField.displayName);
     if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
-        image && graphicsImageHasScalar(image->pixelFormat) && channels.size() == 1
+        !source.coverage && image && graphicsImageHasScalar(image->pixelFormat) && channels.size() == 1
         && channels.front().kind == SampleChannel::Kind::Raw)
     {
         if (const auto profile = GraphicsCpu::profileImageLine(*image, requested))
@@ -1179,7 +1187,8 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
         planInput.requestedBins = request.bins;
         planInput.requestedWidth = request.histogramBinWidth;
 
-        if (request.region.shape == AnalysisRegionShape::Rectangle && channel.kind == SampleChannel::Kind::Raw)
+        if (!source.coverage && request.region.shape == AnalysisRegionShape::Rectangle
+            && channel.kind == SampleChannel::Kind::Raw)
         {
             if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
                 image && graphicsImageHasScalar(image->pixelFormat))
@@ -1298,7 +1307,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     {
         // Channels and decoding remain a presentation/source decision.
         const auto readPixel = source.pixelReader(channel);
-        const auto projection = native && graphicsImageHasScalar(native->pixelFormat)
+        const auto projection = !source.coverage && native && graphicsImageHasScalar(native->pixelFormat)
             && channel.kind == SampleChannel::Kind::Raw
             ? GraphicsCpu::projectRectangle(*native, roi)
             : std::optional(GraphicsCpu::detail::projectRectangleSamples(
@@ -1371,7 +1380,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     const QVector<SampleChannel>& channels = source.channels;
     // The native single-plane reducer does not choose UI channels or
     // decode compressed, packed or derived-color data.
-    if (request.region.shape == AnalysisRegionShape::Rectangle && channels.size() == 1
+    if (!source.coverage && request.region.shape == AnalysisRegionShape::Rectangle && channels.size() == 1
         && channels.front().kind == SampleChannel::Kind::Raw)
     {
         if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
@@ -1488,7 +1497,8 @@ AnalysisDataset dispatchAnalysis(const AnalysisRequest& request, const Line& lin
 namespace {
 /** @brief Applies one image-source dispatch to decoded and native scalar accessors. */
 template <typename Image>
-AnalysisDataset calculateImage(const Image& image, const AnalysisRequest& request)
+AnalysisDataset calculateImage(const Image& image, const AnalysisRequest& request,
+                               const std::optional<GraphicsRasterCoverageView> coverage = std::nullopt)
 {
     if (!AnalysisCalculator::unsupportedReason(request).isEmpty())
     {
@@ -1496,7 +1506,8 @@ AnalysisDataset calculateImage(const Image& image, const AnalysisRequest& reques
         data.mode = request.mode;
         return data;
     }
-    const ImageAnalysisSource source = makeImageAnalysisSource(image, request.colorView);
+    ImageAnalysisSource source = makeImageAnalysisSource(image, request.colorView);
+    source.coverage = coverage;
     if (!source.isValid())
     {
         AnalysisDataset data;
@@ -1522,6 +1533,16 @@ AnalysisDataset AnalysisCalculator::fromGraphicsImage(const GraphicsImage& image
 {
     return calculateImage(image, request);
 }
+AnalysisDataset AnalysisCalculator::fromSnapshotImage(
+    const MeasurementSnapshot& snapshot, const AnalysisRequest& request)
+{
+    if (snapshot.kind == MeasurementSnapshotKind::Image && snapshot.nativeImage)
+        return calculateImage(*snapshot.nativeImage, request, snapshot.imageRasterCoverage());
+    AnalysisDataset data;
+    data.mode = request.mode;
+    return data;
+}
+
 AnalysisDataset AnalysisCalculator::fromRangeFrame(const RangeFrame& frame,
                                            const RangeFrameChannel channel,
                                            const AnalysisRequest& request,

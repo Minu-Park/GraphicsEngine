@@ -29,6 +29,7 @@
 namespace
 {
 constexpr char kMagic[] = "GFR2\0";
+constexpr char kCoverageMagic[] = "GFR3\0";
 // The header carries the GraphicsEngine version that wrote the file. Sample arrays
 // remain aligned for borrowed typed spans.
 #if !defined(GRAPHICSENGINE_FILE_VERSION_MAJOR) || !defined(GRAPHICSENGINE_FILE_VERSION_MINOR) \
@@ -1063,6 +1064,30 @@ bool readSizedRecord(QDataStream& stream, std::vector<std::uint8_t>& bytes)
     return readBytes(stream, bytes.data(), bytes.size());
 }
 
+// GFR3 adds one bounded canonical metadata record per resource descriptor.
+// The ordinary GFR2 sized records and every sample transfer remain unchanged.
+bool writeRasterCoverageRecord(QDataStream& stream, const GraphicsResourceDescriptor& descriptor)
+{
+    std::vector<std::uint8_t> encoded;
+    return writeGraphicsRasterCoverageRecord(descriptor.rasterCoverage, encoded)
+        && encoded.size() <= kGraphicsRasterCoverageRecordMaximumBytes
+        && writeSizedRecord(stream, encoded);
+}
+
+bool readRasterCoverageRecord(QDataStream& stream, GraphicsResourceDescriptor& descriptor)
+{
+    quint64 size = 0U;
+    stream >> size;
+    if (stream.status() != QDataStream::Ok || size > kGraphicsRasterCoverageRecordMaximumBytes
+        || !holdsElements(stream, 0U, size, 1U)) return false;
+    std::vector<std::uint8_t> encoded(static_cast<std::size_t>(size));
+    if (!readBytes(stream, encoded.data(), encoded.size())) return false;
+    auto coverage = readGraphicsRasterCoverageRecord(encoded.data(), encoded.size());
+    if (!coverage) return false;
+    descriptor.rasterCoverage = std::move(coverage).value();
+    return true;
+}
+
 bool writeSourceComponent(QDataStream& stream, const GraphicsSampleComponent& source)
 {
     std::vector<std::uint8_t> layout;
@@ -1171,7 +1196,8 @@ GraphicsFrameFileLoadResult readFrameRecord(
     const bool loadedFromFile,
     const std::shared_ptr<const void>& storageOwner,
     const GraphicsSceneFileIO::StorageResolver& storageResolver,
-    const FileVersion& fileVersion)
+    const FileVersion& fileVersion,
+    const bool coverageSchema)
 {
     GraphicsFrameAssembler builder(context);
     if (!readFrameMetadata(stream, builder.content().metadata))
@@ -1181,7 +1207,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
     }
     builder.content().fileOrigin.loaded = loadedFromFile;
     GraphicsFrameError resourceError = GraphicsFrameError::None;
-    const auto readResources = [&stream, &resourceError](auto& resources, const auto& readPayload)
+    const auto readResources = [&stream, &resourceError, coverageSchema](auto& resources, const auto& readPayload)
     {
         quint32 count = 0;
         stream >> count;
@@ -1195,6 +1221,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
         {
             typename std::decay_t<decltype(resources)>::value_type resource;
             if (!readResourceDescriptor(stream, resource.descriptor)
+                || (coverageSchema && !readRasterCoverageRecord(stream, resource.descriptor))
                 || !readView(stream, resource.initialView))
             {
                 resourceError = GraphicsFrameError::InvalidInput;
@@ -1280,8 +1307,13 @@ GraphicsSceneFileLoadResult readSceneImpl(
     stream.setVersion(QDataStream::Qt_6_4);
     stream.setByteOrder(QDataStream::LittleEndian);
     char magic[sizeof(kMagic) - 1U]{};
-    if (stream.readRawData(magic, static_cast<int>(sizeof(magic))) != static_cast<int>(sizeof(magic))
-        || std::equal(std::begin(magic), std::end(magic), std::begin(kMagic)) == false)
+    if (stream.readRawData(magic, static_cast<int>(sizeof(magic))) != static_cast<int>(sizeof(magic)))
+    {
+        return sceneFailure(GraphicsSceneFileError::DecodeFailed,
+                            QStringLiteral("The file is not a GraphicsFrame file."));
+    }
+    const bool coverageSchema = std::equal(std::begin(magic), std::end(magic), std::begin(kCoverageMagic));
+    if (!coverageSchema && !std::equal(std::begin(magic), std::end(magic), std::begin(kMagic)))
     {
         return sceneFailure(GraphicsSceneFileError::DecodeFailed,
                             QStringLiteral("The file is not a GraphicsFrame file."));
@@ -1340,7 +1372,7 @@ GraphicsSceneFileLoadResult readSceneImpl(
                                 QStringLiteral("The GraphicsFrame scene repeats a source ID."));
         }
         GraphicsFrameFileLoadResult record =
-            readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver, fileVersion);
+            readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver, fileVersion, coverageSchema);
         if (!record.succeeded())
         {
             GraphicsSceneFileLoadResult failed = sceneFailure(record.error, record.diagnostic, record.frameError);
@@ -1390,15 +1422,16 @@ GraphicsFrameFileLoadResult readGraphicsFrameImpl(
 }
 
 /** Writes one aligned frame record at the stream's absolute device offset. */
-GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame& frame)
+GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame& frame, const bool coverageSchema)
 {
-    const auto writeResources = [&stream](const auto& resources, const auto& writePayload)
+    const auto writeResources = [&stream, coverageSchema](const auto& resources, const auto& writePayload)
     {
         if (resources.size() > (std::numeric_limits<quint32>::max)()) return false;
         stream << static_cast<quint32>(resources.size());
         for (const auto& resource : resources)
         {
             if (!writeResourceDescriptor(stream, resource.descriptor)
+                || (coverageSchema && !writeRasterCoverageRecord(stream, resource.descriptor))
                 || !writeView(stream, resource.initialView)
                 || !writePayload(stream, resource))
             {
@@ -1431,7 +1464,8 @@ GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame
 
 /** Writes the whole-scene container after the header: count, then descriptor, length and record per source. */
 GraphicsFileSaveResult writeSceneRecords(
-    QDataStream& stream, QIODevice& device, const std::vector<GraphicsSceneFileSource>& sources)
+    QDataStream& stream, QIODevice& device, const std::vector<GraphicsSceneFileSource>& sources,
+    const bool coverageSchema)
 {
     if (sources.empty() || sources.size() > (std::numeric_limits<quint32>::max)())
         return failure(QStringLiteral("The scene source count is outside the supported range."));
@@ -1453,7 +1487,7 @@ GraphicsFileSaveResult writeSceneRecords(
         const qint64 lengthPosition = device.pos();
         stream << static_cast<quint64>(0);
         const qint64 start = device.pos();
-        const GraphicsFileSaveResult record = writeFrameRecord(stream, *source.root);
+        const GraphicsFileSaveResult record = writeFrameRecord(stream, *source.root, coverageSchema);
         if (!record.success) return record;
         const qint64 end = device.pos();
         if (lengthPosition < 0 || start < 0 || end < start || !device.seek(lengthPosition))
@@ -1467,6 +1501,16 @@ GraphicsFileSaveResult writeSceneRecords(
     return result;
 }
 
+bool hasRasterCoverage(const GraphicsFrame& frame)
+{
+    const auto hasReport = [](const auto& resources) {
+        return std::any_of(resources.begin(), resources.end(),
+            [](const auto& resource) { return resource.descriptor.rasterCoverage.has_value(); });
+    };
+    return hasReport(frame.images()) || hasReport(frame.ranges()) || hasReport(frame.pointClouds())
+        || hasReport(frame.surfaces()) || hasReport(frame.sourceComponents());
+}
+
 GraphicsFileSaveResult writeSceneImpl(const std::vector<GraphicsSceneFileSource>& sources, QIODevice& device)
 {
     if (!device.isWritable() || device.isSequential() || device.openMode().testFlag(QIODevice::Text))
@@ -1474,10 +1518,13 @@ GraphicsFileSaveResult writeSceneImpl(const std::vector<GraphicsSceneFileSource>
     QDataStream stream(&device);
     stream.setVersion(QDataStream::Qt_6_4);
     stream.setByteOrder(QDataStream::LittleEndian);
-    if (stream.writeRawData(kMagic, static_cast<int>(sizeof(kMagic) - 1U)) != static_cast<int>(sizeof(kMagic) - 1U))
+    const bool coverageSchema = std::any_of(sources.begin(), sources.end(),
+        [](const auto& source) { return source.root && hasRasterCoverage(*source.root); });
+    const auto* magic = coverageSchema ? kCoverageMagic : kMagic;
+    if (stream.writeRawData(magic, static_cast<int>(sizeof(kMagic) - 1U)) != static_cast<int>(sizeof(kMagic) - 1U))
         return failure(QStringLiteral("Could not write the GraphicsFrame header."));
     stream << kRunningFileVersion.major << kRunningFileVersion.minor << kRunningFileVersion.patch;
-    return writeSceneRecords(stream, device, sources);
+    return writeSceneRecords(stream, device, sources, coverageSchema);
 }
 
 /** Borrows one frame as an unnamed single-source scene without copying its payload. */

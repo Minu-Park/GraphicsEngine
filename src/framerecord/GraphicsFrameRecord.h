@@ -88,3 +88,18 @@ struct GraphicsSourceRelationsRecord
     const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output);
 [[nodiscard]] GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
     const void* data, std::size_t size);
+
+/** Maximum canonical coverage record size, including optional wrapper and nested fields.
+ * A tagged field header is 8 bytes and a numeric field is 16 bytes including its header.
+ * Reserve the wrapper, schema, optional part, complete flag and five fields per region.
+ */
+inline constexpr std::size_t kGraphicsRasterCoverageRecordMaximumBytes =
+    8U + 16U + 24U + 16U + (8U + 5U * 16U) * GraphicsRasterCoverageReport::kMaximumRegions;
+
+/** Standalone optional coverage record; no sample locations or bytes. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsRasterCoverageRecord(
+    const std::optional<GraphicsRasterCoverageReport>& coverage, std::vector<std::uint8_t>& output);
+
+/** Reads the same value. Absence is retained and is not explicit complete coverage. */
+[[nodiscard]] GraphicsResult<std::optional<GraphicsRasterCoverageReport>> readGraphicsRasterCoverageRecord(
+    const void* data, std::size_t size);

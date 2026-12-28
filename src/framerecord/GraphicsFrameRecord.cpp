@@ -192,6 +192,43 @@ void describeDerivedSources(Io& io, const FieldId id, References& sources)
     });
 }
 
+// One canonical bounded optional coverage metadata encoding for the
+// frame resource and file coverage record. The region budget follows the
+// existing documented resource metadata budget.
+template <typename Io, typename Report>
+[[nodiscard]] bool describeRasterCoverageReport(Io& io, Report& report)
+{
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    constexpr auto budget = GraphicsRasterCoverageReport::kMaximumRegions;
+    std::uint32_t schema = 1U;
+    bool complete = std::holds_alternative<GraphicsCompleteRasterCoverage>(report.coverage);
+    io.value(1U, schema);
+    io.optional(2U, report.sourcePartIndex, [&io](auto& index) { io.value(1U, index); });
+    io.value(3U, complete);
+    const auto describeRegion = [&io](auto& region) {
+        io.value(1U, region.column);
+        io.value(2U, region.row);
+        io.value(3U, region.width);
+        io.value(4U, region.height);
+        io.value(5U, region.state);
+    };
+    if constexpr (std::is_const_v<Report>)
+    {
+        const Regions empty;
+        const auto* regions = std::get_if<Regions>(&report.coverage);
+        io.list(4U, regions ? *regions : empty, budget, describeRegion);
+    }
+    else
+    {
+        Regions regions;
+        io.list(4U, regions, budget, describeRegion);
+        if (complete && !regions.empty()) return false;
+        if (complete) report.coverage = GraphicsCompleteRasterCoverage{};
+        else report.coverage = std::move(regions);
+    }
+    return schema == 1U && graphicsRasterCoverageIsValid(report.coverage);
+}
+
 /** The fields 1 to 15 of every resource; the payload follows from 16. */
 template <typename Io, typename Resource>
 void describeResource(Io& io, Resource& resource)
@@ -212,6 +249,9 @@ void describeResource(Io& io, Resource& resource)
     });
     describeSampleAliases(io, 9U, descriptor.sampleAliases);
     describeDerivedSources(io, 10U, descriptor.derivedFromSources);
+    io.optional(11U, descriptor.rasterCoverage, [&io](auto& coverage) {
+        if (!describeRasterCoverageReport(io, coverage)) io.invalidLayout();
+    });
 }
 
 template <typename Io, typename Image>
@@ -533,4 +573,32 @@ GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
     if (const Problem problem = reader.finish(); problem != Problem::None)
         return {errorOf(problem), textOf(problem)};
     return relations;
+}
+
+GraphicsResult<std::size_t> writeGraphicsRasterCoverageRecord(
+    const std::optional<GraphicsRasterCoverageReport>& coverage, std::vector<std::uint8_t>& output)
+{
+    TaggedRecord::RecordWriter writer(output);
+    bool supported = true;
+    writer.optional(1U, coverage, [&writer, &supported](const auto& report) {
+        supported = describeRasterCoverageReport(writer, report);
+    });
+    if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
+    if (!supported) return {GraphicsFrameError::InvalidInput, "The raster coverage record is not supported."};
+    return writer.size();
+}
+
+GraphicsResult<std::optional<GraphicsRasterCoverageReport>> readGraphicsRasterCoverageRecord(
+    const void* const data, const std::size_t size)
+{
+    TaggedRecord::RecordReader reader(data, size);
+    std::optional<GraphicsRasterCoverageReport> coverage;
+    bool supported = true;
+    reader.optional(1U, coverage, [&reader, &supported](auto& report) {
+        supported = describeRasterCoverageReport(reader, report);
+    });
+    if (const Problem problem = reader.finish(); problem != Problem::None)
+        return {errorOf(problem), textOf(problem)};
+    if (!supported) return {GraphicsFrameError::InvalidInput, "The raster coverage record is not supported."};
+    return coverage;
 }

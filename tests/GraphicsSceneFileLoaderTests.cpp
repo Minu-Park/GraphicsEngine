@@ -1209,6 +1209,7 @@ private slots:
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
+    void gfdRasterCoverageRoundTrip();
     void sharedOriginalImageBytesRoundTrip_data();
     void sharedOriginalImageBytesRoundTrip();
     void gfdReportedAndStandardLayoutIdentitiesRoundTrip();
@@ -1277,6 +1278,7 @@ private slots:
     void bmpStatedPayloadToleranceIsApplied();
     void everyCompressedVtkBlockNeedsAPossibleRatio_data();
     void everyCompressedVtkBlockNeedsAPossibleRatio();
+
 };
 
 // GE-36: every retained sample must sit on the uniform offset/scale grid.
@@ -3746,6 +3748,147 @@ void GraphicsSceneFileLoaderTests::sharedOriginalImageBytesRoundTrip()
     const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, context);
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     check(loaded.frame);
+}
+
+void GraphicsSceneFileLoaderTests::gfdRasterCoverageRoundTrip()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{5U, 2U};
+    layout.source.sourceId = 0U;
+    layout.parts.resize(1U);
+    layout.parts[0].kind = GraphicsSampleStorageKind::Raster;
+    layout.parts[0].extent = layout.extent;
+    layout.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+    layout.parts[0].byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    layout.parts[0].source.partId = 0U;
+    constexpr std::array<std::uint8_t, 12> raw{0, 42, 0, 0, 5, 0xA1, 6, 7, 255, 9, 10, 0xB2};
+    constexpr std::array<std::uint8_t, 10> derived{0, 42, 0, 0, 5, 6, 7, 255, 9, 10};
+    const GraphicsRasterCoverage reported = Regions{
+        {0, 0, 2, 2, State::Measured},
+        {2, 0, 1, 2, State::Unavailable},
+        {3, 0, 1, 1, State::Unknown}
+    };
+    GraphicsFrameBuilder builder;
+    const auto source = builder.addSourceComponent("native", layout, {{raw.data(), raw.size()}});
+    source.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, reported};
+    builder.addSourceImageView("image", "native", 0U);
+    const GraphicsImageSource ownSamples{derived.data(), 5, 2, GraphicsImagePixelFormat::Mono8};
+    const auto own = builder.addImage("derived", ownSamples);
+    own.descriptor().derivedFromSources.push_back({"native", 0U});
+    own.descriptor().rasterCoverage = GraphicsRasterCoverageReport{
+        std::nullopt, GraphicsCompleteRasterCoverage{}};
+    const auto unknown = builder.addImage("unknown", ownSamples);
+    unknown.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
+    builder.addImage("plain", ownSamples);
+    const auto result = builder.publish();
+    QVERIFY(result);
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(result.value(), directory.filePath("coverage.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    QFile coverageFile(saved.filePath);
+    QVERIFY(coverageFile.open(QIODevice::ReadOnly));
+    QCOMPARE(coverageFile.read(5), QByteArray("GFR3\0", 5));
+    coverageFile.close();
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& frame = loaded.frame;
+    QVERIFY(frame.isValid());
+    QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+    QCOMPARE(frame.images().size(), std::size_t(4));
+    const auto& original = *frame.firstSourceComponent();
+    QVERIFY(original.payload.layout.format == layout.format);
+    QVERIFY(original.payload.layout.source.sourceId == 0U);
+    QVERIFY(original.payload.layout.parts[0].source.partId == 0U);
+    QVERIFY(std::equal(raw.begin(), raw.end(), original.payload.partBytes[0].begin()));
+    QCOMPARE(frame.firstImage()->payload.pixels.data(), original.payload.partBytes[0].data());
+    QVERIFY(frame.firstImage()->payload.pixels.allocation() == original.payload.partBytes[0].allocation());
+    QVERIFY(!frame.firstImage()->descriptor.rasterCoverage);
+    const auto imageCoverage = frame.imageRasterCoverage("image");
+    QVERIFY(imageCoverage);
+    QVERIFY(imageCoverage->resourceId == "native");
+    QVERIFY(imageCoverage->report == &*original.descriptor.rasterCoverage);
+    QVERIFY(imageCoverage->report->sourcePartIndex == 0U);
+    const auto& regions = std::get<Regions>(imageCoverage->report->coverage);
+    QCOMPARE(regions.size(), std::size_t(3));
+    QVERIFY(regions[0].column == 0U && regions[0].row == 0U && regions[0].width == 2U
+        && regions[0].height == 2U && regions[0].state == State::Measured);
+    QVERIFY(regions[1].column == 2U && regions[1].row == 0U && regions[1].width == 1U
+        && regions[1].height == 2U && regions[1].state == State::Unavailable);
+    QVERIFY(regions[2].column == 3U && regions[2].row == 0U && regions[2].width == 1U
+        && regions[2].height == 1U && regions[2].state == State::Unknown);
+    QVERIFY(graphicsRasterCoverageAt(imageCoverage->report->coverage, 0, 0) == State::Measured);
+    QVERIFY(graphicsRasterCoverageAt(imageCoverage->report->coverage, 2, 0) == State::Unavailable);
+    QVERIFY(graphicsRasterCoverageAt(imageCoverage->report->coverage, 3, 0) == State::Unknown);
+
+    const auto ownCoverage = frame.imageRasterCoverage("derived");
+    QVERIFY(ownCoverage && ownCoverage->resourceId == "derived" && !ownCoverage->report->sourcePartIndex);
+    QVERIFY(std::holds_alternative<GraphicsCompleteRasterCoverage>(ownCoverage->report->coverage));
+    const auto unknownCoverage = frame.imageRasterCoverage("unknown");
+    QVERIFY(unknownCoverage && unknownCoverage->resourceId == "unknown");
+    QVERIFY(std::get<Regions>(unknownCoverage->report->coverage).empty());
+    QVERIFY(graphicsRasterCoverageAt(unknownCoverage->report->coverage, 2, 0) == State::Unknown);
+    QVERIFY(!frame.imageRasterCoverage("plain"));
+
+    // No report retains the existing GFR2 encoding and behavior; an explicit
+    // empty report is Unknown, so it must select GFR3 even when no regions exist.
+    for (const bool explicitUnknown : {false, true})
+    {
+        GraphicsFrameBuilder singleBuilder;
+        const auto single = singleBuilder.addImage("single", ownSamples);
+        if (explicitUnknown) single.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
+        const auto singleFrame = singleBuilder.publish();
+        QVERIFY(singleFrame);
+        const auto singleSaved = GraphicsSceneFileIO::saveGraphicsFrame(singleFrame.value(),
+            directory.filePath(explicitUnknown ? "unknown.gfd" : "legacy.gfd"));
+        QVERIFY2(singleSaved.success, qPrintable(singleSaved.error));
+        QFile singleFile(singleSaved.filePath);
+        QVERIFY(singleFile.open(QIODevice::ReadOnly));
+        QCOMPARE(singleFile.read(5), QByteArray(explicitUnknown ? "GFR3\0" : "GFR2\0", 5));
+        singleFile.close();
+        const auto readSingle = GraphicsSceneFileLoader::load(singleSaved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(readSingle.succeeded(), qPrintable(readSingle.diagnostic));
+        const auto& singleImage = *readSingle.frame.firstImage();
+        QVERIFY(std::equal(derived.begin(), derived.end(), singleImage.payload.pixels.begin()));
+        const auto singleCoverage = readSingle.frame.imageRasterCoverage("single");
+        QCOMPARE(singleCoverage.has_value(), explicitUnknown);
+        if (explicitUnknown)
+            QVERIFY(graphicsRasterCoverageAt(singleCoverage->report->coverage, 0, 0) == State::Unknown);
+    }
+
+    // All 256 ordinary one-pixel rectangles fit the documented metadata scope;
+    // the entire source grid is present and no report entry may be lost.
+    constexpr std::size_t width = 16U;
+    constexpr std::size_t height = 16U;
+    static_assert(width * height == GraphicsRasterCoverageReport::kMaximumRegions);
+    const std::array<std::uint8_t, width * height> completeSamples{};
+    Regions maximumReport;
+    for (std::size_t row = 0; row < height; ++row)
+        for (std::size_t column = 0; column < width; ++column)
+            maximumReport.push_back({column, row, 1U, 1U, State::Measured});
+    GraphicsFrameBuilder maxBuilder;
+    const auto maximum = maxBuilder.addImage("maximum", {completeSamples.data(), static_cast<int>(width),
+        static_cast<int>(height), GraphicsImagePixelFormat::Mono8});
+    maximum.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, maximumReport};
+    const auto maxFrame = maxBuilder.publish();
+    QVERIFY(maxFrame);
+    const auto maxSaved = GraphicsSceneFileIO::saveGraphicsFrame(maxFrame.value(), directory.filePath("maximum.gfd"));
+    QVERIFY2(maxSaved.success, qPrintable(maxSaved.error));
+    const auto maxLoaded = GraphicsSceneFileLoader::load(maxSaved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(maxLoaded.succeeded(), qPrintable(maxLoaded.diagnostic));
+    const auto maxCoverage = maxLoaded.frame.imageRasterCoverage("maximum");
+    QVERIFY(maxCoverage);
+    const auto& maxRegions = std::get<Regions>(maxCoverage->report->coverage);
+    QCOMPARE(maxRegions.size(), maximumReport.size());
+    for (std::size_t index = 0; index < maxRegions.size(); ++index)
+        QVERIFY(maxRegions[index].column == maximumReport[index].column
+            && maxRegions[index].row == maximumReport[index].row
+            && maxRegions[index].width == 1U && maxRegions[index].height == 1U
+            && maxRegions[index].state == State::Measured);
 }
 
 void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()

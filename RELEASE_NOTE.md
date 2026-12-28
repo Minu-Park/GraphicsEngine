@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The frame data contract can retain explicit measured, unavailable and unknown raster regions separately from original bytes and numerical validity. Coverage-bearing files preserve the report in GFR3; no-report files keep the existing GFR2 layout. Selected-image data-only analysis respects explicit coverage without replacing samples. FramePlane generation 10 carries the same metadata contract.
+
 - The interactive Float32 scalar viewer distinguishes unavailable non-finite values from valid black samples without changing the measured source or saved raster.
 
 - Physical Range point-cloud and surface derivation now retains an unspecified source length unit instead of labeling bare coordinates as millimetres. PLY and VTP preserve that unitless meaning when reopened.

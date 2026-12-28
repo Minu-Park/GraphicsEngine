@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 // The header keeps its implementation out of the global namespace, so a consumer can use these names.
 struct GraphicsAllocation {};
@@ -182,6 +183,60 @@ bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
     std::copy_n(confidence, 4, range.confidence());
     std::copy_n(confidenceValidity, 4, range.confidenceValidMask());
     std::copy_n(raw, 4, range.rangeRaw());
+    auto result = builder.publish();
+    if (!result) return false;
+    output = std::move(result).value();
+    return true;
+}
+
+// A separately compiled source-SDK producer returns complete ordinary raster
+// storage; absence and the explicitly reported coverage states are metadata,
+// never inferred from the sample bytes.
+bool produceCoverageSourceImages(GraphicsFrame& output)
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const std::uint8_t rows[]{0, 42, 0, 0, 5, 0xA1, 6, 7, 255, 9, 10, 0xB2};
+    const std::uint8_t crop[]{0, 42, 6, 7};
+    const std::uint8_t unknownSamples[]{0, 12, 3, 4};
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, 0x01080001U, 4U, {}};
+    layout.extent = GraphicsSampleExtent{5U, 2U};
+    layout.source.sourceId = 0U;
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    part.source.partId = 0U;
+    part.source.reportedXOffset = 0U;
+    part.source.reportedXPadding = 1U;
+
+    GraphicsFrameBuilder builder;
+    const auto original = builder.addSourceComponent("reported", layout, {{rows, sizeof(rows)}});
+    original.capture().attributes.setInteger("Synthetic.CoverageSource", 0);
+    original.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
+        {0, 0, 2, 2, State::Measured},
+        {2, 0, 1, 2, State::Unavailable},
+        {3, 0, 1, 1, State::Unknown}}};
+    builder.addSourceImageView("reported-alias", "reported", 0U);
+
+    // A crop of the two measured columns has its own explicit complete grid.
+    // It is not an alias of the original five-column raster.
+    const auto derived = builder.addImage("measured-crop",
+        GraphicsImageSource{crop, 2, 2, GraphicsImagePixelFormat::Mono8, 2, sizeof(crop)});
+    derived.descriptor().derivedFromSources.push_back({"reported", 0U});
+    derived.descriptor().rasterCoverage =
+        GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}};
+
+    const auto unknown = builder.addImage("explicit-unknown",
+        GraphicsImageSource{unknownSamples, 2, 2, GraphicsImagePixelFormat::Mono8, 2, sizeof(unknownSamples)});
+    unknown.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
+
+    // Same complete source shape and ordinary bytes, but no coverage report.
+    builder.addSourceComponent("unreported", layout, {{rows, sizeof(rows)}});
+    builder.addSourceImageView("unreported-alias", "unreported", 0U);
     auto result = builder.publish();
     if (!result) return false;
     output = std::move(result).value();

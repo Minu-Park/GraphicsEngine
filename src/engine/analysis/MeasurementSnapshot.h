@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 using MeasurementSnapshotKind = AnalysisSourceKind;
 
@@ -41,6 +42,20 @@ struct MeasurementSnapshot
     std::optional<QImage> image;
     std::optional<GraphicsImage> nativeImage;
     std::shared_ptr<const RangeFrame> rangeFrame;
+
+    /** Exact selected image's explicit coverage, owned as metadata only. */
+    struct OwnedRasterCoverage
+    {
+        std::string authorityResourceId;
+        GraphicsRasterCoverageReport report;
+    };
+    std::optional<OwnedRasterCoverage> rasterCoverage;
+
+    [[nodiscard]] std::optional<GraphicsRasterCoverageView> imageRasterCoverage() const noexcept
+    {
+        if (!rasterCoverage) return std::nullopt;
+        return GraphicsRasterCoverageView{rasterCoverage->authorityResourceId, &rasterCoverage->report};
+    }
 
     /**
      * @brief Captures a QImage source by value.

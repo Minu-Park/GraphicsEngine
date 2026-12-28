@@ -385,6 +385,38 @@ resource the file held. A Viewer uses it to choose the first view. It is no meta
 frame, so a consumer does not see it; GraphicsEngine code reads it with
 `GraphicsFrameAccess::fileOrigin()`. A frame record carries it and a GFD file does not.
 
+## Raster coverage metadata
+
+A producer may attach an explicit `GraphicsRasterCoverageReport` to the existing
+resource descriptor. It describes measurement coverage of one known logical
+raster grid in pixel row/column units, not physical calibration, numerical
+validity, raw byte extent or padding. No report is no coverage assertion.
+An explicit Complete report covers the grid; an explicit reported-region
+list with no entries is all Unknown. Reports have at most 256 disjoint
+nonempty rectangular regions in the initial contract; edge-touching rectangles
+are disjoint. Each region is Measured,
+Unavailable or Unknown; unreported cells in a region description are Unknown.
+The report does not fabricate measurement coverage from sample values or
+transport lengths.
+
+The original source resource owns its explicit report. An optional ordered
+source part index identifies that part's explicitly declared grid; index
+zero is distinct from no index. An exact image alias reads the same
+authoritative original report for its matching logical grid, rather than
+storing a second report. An independently derived or standalone image may
+supply a separate explicit report of its own grid. Derived source references
+alone do not establish coverage. `GraphicsFrame::imageRasterCoverage(id)`
+returns the borrowed applicable report and its authoritative resource ID
+from the same immutable frame; keep that frame while using the borrowed view.
+An absent result is not implicit Complete.
+
+[FrameRecord](frame-record.md) and [GFR3](../features/file-io.md) retain the
+same metadata without changing the original sample arrays. The data-only
+selected-image analysis path excludes explicit unavailable/unknown cells from
+measured statistics after existing numerical decoding; no-report behavior
+and numerical validity remain independent. Viewer presentation and provider
+measurement reports require their own normal acceptance.
+
 ## Native resource contracts
 
 - `GraphicsImage`: shared storage plus validated dimensions, stride, bit depth, and pixel format for native 2D input.

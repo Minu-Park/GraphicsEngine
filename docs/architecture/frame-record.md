@@ -44,7 +44,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | --- | --- |
 | Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list), 20 source component (list) |
 | Frame number | 1 number; without this record the source gave none |
-| Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 original sample alias (list), 10 derived source reference (list) |
+| Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 original sample alias (list), 10 derived source reference (list), 11 raster coverage (optional) |
 | Image | 16 width, 17 height, 18 stride, 19 pixel format, 20 packing, 21 bits per pixel, 22 declared mono source bits, 23 source format, 24 frame sequence, 25 pixels |
 | Range | 16 width, 17 height, 18 length unit, 19 X/Y coordinate mode, 20–22 X, Y and Z scale, 23–25 X, Y and Z offset, 26 range bits, 27 intensity bits, 28 confidence bits, 29 range field, 30 intensity field, 31 confidence field, 32 sensor type, 33 frame id, 34 Z, 35 X, 36 Y, 37 valid mask, 38 intensity valid mask, 39 confidence valid mask, 40 intensity, 41 confidence, 42 raw range, 43 raw intensity, 44 raw confidence, 45 RGB, 46 X row step, 47 Y column step |
 | Point cloud | 16 coordinate unit, 17 XYZ, 18 RGB, 19 scalar field (list) |
@@ -56,6 +56,8 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Calibration | 1 focal length, 2 principal point, 3 distortion model, 4 distortion, 5 stereo baseline |
 | Attribute | 1 name, 2 unit, 3 type, 4 integer, 5 real, 6 text |
 | Initial view | 1 look direction, 2 view up, 3 distance scale, 4 parallel projection |
+| Raster coverage | 1 schema (1), 2 ordered source part index (optional number), 3 explicit complete, 4 reported region (list) |
+| Reported region | 1 column, 2 row, 3 width, 4 height (logical pixels), 5 state (0 Unknown, 1 Measured, 2 Unavailable) |
 | Original sample alias | 1 typed sample channel (1 image pixels, 2 Range Z), 2 source component resource ID, 3 ordered part index |
 | Derived source reference | 1 source component resource ID, 2 ordered part index (optional number; absent means entire component) |
 | Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
@@ -78,7 +80,10 @@ Older modes keep the zero defaults and their original record bytes. An affine pr
 understand that complete basis.
 
 A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource, 65535 ordered parts of a source
-component and 256 attributes in a list. The layout contains no pointer or storage address. The ordered sample span
+component and 256 attributes in a list. A raster coverage report has at most 256 regions; absent report is distinct from
+an explicit complete report or an explicit empty region list (all Unknown). A reported region describes measurement
+coverage, not numerical validity or raw sample extent. A matching coverage-aware reader is required to preserve the
+new semantics; pre-release integration must not silently drop the optional field. The layout contains no pointer or storage address. The ordered sample span
 length, not the format code or reported geometry, is the actual readable byte extent. Source identifiers and
 reported zero values remain distinct from absent facts, including optional
 reported pixel-format identity. A documented standard physical layout is a
@@ -118,5 +123,6 @@ descriptors. A refused record publishes nothing and returns its content.
 GFD files use their own aligned, streamed container for frame resources (without transport-wide typed-resource limits).
 Source component layout records and source relation records use the same descriptor codec as FrameRecord, so their meaning
 does not depend on the container. The original-layout/typed-relation shape is introduced in the coordinated pre-release
-FramePlane protocol generation 8. The accepted current [FramePlane](frame-plane.md) generation is 9, which
-adds class retirement; the existing exact Hello-version rule remains. See [file I/O](../features/file-io.md).
+FramePlane protocol generation 8 and class retirement in generation 9. Generation 10 adds explicit raster
+coverage metadata; the same exact Hello-version rule keeps it from silently disappearing on older readers.
+See [FramePlane](frame-plane.md) and [file I/O](../features/file-io.md).
