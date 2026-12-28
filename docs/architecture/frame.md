@@ -377,6 +377,8 @@ by authority and unsigned code; changing the pinned values edition requires
 updating the reference hashes and the inventory test from the new official
 list. No independent vendor-specific format-name table is needed for these
 published standard IDs.
+The [per-identity PFNC/GEV coverage matrix](../features/pfnc-coverage.md)
+separates recognition, qualified interpretation and ordinary test evidence.
 
 ## Installed frame types
 
