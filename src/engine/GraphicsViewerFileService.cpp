@@ -2,6 +2,7 @@
 
 #include "data/GraphicsCpuColorDecode.h"
 #include "data/GraphicsCpuUnpack.h"
+#include "data/GraphicsRangeGeometry.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include "io/GraphicsInputFileLoader.h"
@@ -112,6 +113,17 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             return wrapSingleSource(GraphicsFrameFileLoadResult::frameFailure(alias->error(),
                 QStringLiteral("The original raster image view could not be prepared."), scene.kind));
         scene.sources.front().root = std::make_shared<const GraphicsFrame>(std::move(*alias).value());
+        return scene;
+    }
+    if (GraphicsRangeGeometry::canDeriveCartesianAbcView(original))
+    {
+        const char* rangeId = original.descriptor.id == "cartesian-abc-view"
+            ? "cartesian-abc-range" : "cartesian-abc-view";
+        auto projected = GraphicsRangeGeometry::deriveCartesianAbcView(context,root,original.descriptor.id,rangeId);
+        if (!projected)
+            return wrapSingleSource(GraphicsFrameFileLoadResult::frameFailure(projected.error(),
+                QStringLiteral("The original calibrated Cartesian range view could not be prepared."),scene.kind));
+        scene.sources.front().root = std::make_shared<const GraphicsFrame>(std::move(projected).value());
         return scene;
     }
     struct Projection

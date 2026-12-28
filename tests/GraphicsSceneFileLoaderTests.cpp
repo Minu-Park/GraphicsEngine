@@ -33,6 +33,7 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "data/GraphicsCpuRangeProfile.h"
+#include "data/GraphicsRangeGeometry.h"
 #include "data/GraphicsCpuProjection.h"
 #include "graphics/data/ScreenProjection.h"
 #include "data/GraphicsCpuColorDecode.h"
@@ -1262,6 +1263,8 @@ private slots:
     void standardBgr8a32NativeAliasKeepsPadding_data();
     void standardBgr8a32NativeAliasKeepsPadding();
     void dartESemiplanarGfdProjectsOriginalColorCodes();
+    void standardCartesianAbcGfdKeepsCalibratedCoordinates_data();
+    void standardCartesianAbcGfdKeepsCalibratedCoordinates();
     void standardRgbPlanarDerivedViewKeepsOriginalParts_data();
     void standardRgbPlanarDerivedViewKeepsOriginalParts();
     void standardColorProjectionKeepsApplicableCoverage_data();
@@ -6837,6 +6840,203 @@ void GraphicsSceneFileLoaderTests::dartESemiplanarGfdProjectsOriginalColorCodes(
     QCOMPARE(restoredView.descriptor.derivedFromSources.size(), std::size_t(1));
     QVERIFY(restoredView.descriptor.derivedFromSources.front().sourceComponentId == restoredSource.descriptor.id);
     QVERIFY(!restoredView.descriptor.derivedFromSources.front().partIndex && restoredView.descriptor.sampleAliases.empty());
+}
+
+void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordinates_data()
+{
+    QTest::addColumn<bool>("planar");
+    QTest::addColumn<int>("report");
+    QTest::addColumn<int>("calibration");
+    QTest::addColumn<bool>("expectRange");
+    QTest::newRow("interleaved") << false << 0 << 0 << true;
+    QTest::newRow("interleaved-complete-part") << false << 1 << 0 << true;
+    QTest::newRow("planar") << true << 0 << 0 << true;
+    QTest::newRow("planar-complete") << true << 2 << 0 << true;
+    QTest::newRow("other-calibration") << false << 0 << 1 << false;
+    QTest::newRow("unreported-scale") << false << 0 << 2 << false;
+    QTest::newRow("configured-invalid-marker") << false << 0 << 3 << false;
+    QTest::newRow("coverage-unknown") << true << 3 << 0 << false;
+    QTest::newRow("single-plane-report") << true << 1 << 0 << false;
+}
+
+void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordinates()
+{
+    QFETCH(bool, planar);
+    QFETCH(int, report);
+    QFETCH(int, calibration);
+    QFETCH(bool, expectRange);
+    constexpr std::array<std::array<float,4>,3> values{{
+        {-1.25F,-0.5F,-1.F,-0.25F}, {2.F,2.25F,3.F,3.5F}, {0.F,3.25F,4.F,9.5F}}};
+    constexpr std::array<std::uint32_t,3> codes{0x012000BDU,0x012000BEU,0x012000BFU};
+    constexpr int width = 2, height = 2;
+    const auto partCount = planar ? 3U : 1U;
+    const auto stride = planar ? 12U : 28U;
+    const auto byteOrder = QSysInfo::ByteOrder == QSysInfo::LittleEndian
+        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc,
+        planar ? 0x026000C1U : 0x026000C0U, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{width,height};
+    layout.parts.resize(partCount);
+    std::vector<std::vector<std::uint8_t>> original;
+    for (std::size_t p = 0; p < partCount; ++p)
+    {
+        auto& part = layout.parts[p];
+        if (planar)
+            part.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc,codes[p],std::nullopt,{}};
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,stride * 8U};
+        part.byteOrder = byteOrder;
+        part.bitOrder = GraphicsSampleBitOrder::NotApplicable;
+        part.source.partId = 10U + p;
+        auto& bytes = original.emplace_back(stride * height, static_cast<std::uint8_t>(0xA1U + p));
+        for (std::size_t i = 0; i < 4U; ++i)
+            if (planar)
+                std::memcpy(bytes.data() + i / width * stride + i % width * sizeof(float),
+                            &values[p][i],sizeof(float));
+            else
+                for (std::size_t a = 0; a < 3U; ++a)
+                    std::memcpy(bytes.data() + i / width * stride + (i % width * 3U + a) * sizeof(float),
+                                &values[a][i],sizeof(float));
+    }
+    std::vector<GraphicsSamplePartSource> parts;
+    for (const auto& plane : original) parts.push_back({plane.data(),plane.size()});
+    auto context = GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex = 92U;
+    auto source = builder.addSourceComponent("original-abc",layout,parts,"Cartesian sensor grid","capture");
+    auto& capture = source.capture();
+    capture.content = GraphicsContentKind::Range;
+    auto& attrs = capture.attributes;
+    attrs.setText("Scan3dOutputMode","CalibratedABC_Grid");
+    attrs.setText("Scan3dCoordinateSystem","Cartesian");
+    attrs.setText("Scan3dDistanceUnit","Millimeter");
+    for (const char axis : {'A','B','C'})
+    {
+        const auto suffix = std::string("[Coordinate") + axis + "]";
+        if (calibration != 2 || axis != 'B')
+            attrs.setReal("Scan3dCoordinateScale" + suffix,calibration == 1 ? 2.0 : 1.0,
+                planar ? "mm" : "");
+        attrs.setReal("Scan3dCoordinateOffset" + suffix,0.0,"mm");
+        attrs.setBoolean("Scan3dInvalidDataFlag" + suffix,calibration == 3);
+        if (calibration == 3)
+            attrs.setReal("Scan3dInvalidDataValue" + suffix,-999.0);
+    }
+    if (report == 1 || report == 2)
+        source.descriptor().rasterCoverage = GraphicsRasterCoverageReport{
+            report == 1 ? std::optional<std::uint32_t>(0U) : std::nullopt,GraphicsCompleteRasterCoverage{}};
+    if (report == 3)
+        source.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt,
+            std::vector<GraphicsRasterCoverageRegion>{{0U,0U,1U,2U,GraphicsRasterSampleCoverage::Measured},
+                                                      {1U,0U,1U,2U,GraphicsRasterSampleCoverage::Unknown}}};
+    const auto published = builder.publish();
+    QVERIFY(published && !published.value().firstRange());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("cartesian.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(published.value(),path).success);
+    const auto generic = GraphicsSceneFileIO::loadGraphicsFrame(path,context);
+    QVERIFY(generic.succeeded() && !generic.frame.firstRange());
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened = service->load(path,context);
+    QVERIFY2(opened.succeeded(),qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(),std::size_t(1));
+    const auto check = [&](const GraphicsFrame& frame) {
+        QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
+        QCOMPARE(frame.ranges().size(),expectRange ? std::size_t(1) : std::size_t(0));
+        QVERIFY(frame.images().empty());
+        const auto& raw = *frame.firstSourceComponent();
+        QVERIFY(raw.payload.layout.format == layout.format);
+        QCOMPARE(frame.metadata().frameIndex.value(),std::uint64_t(92));
+        QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture,published.value().firstSourceComponent()->descriptor.capture));
+        QCOMPARE(raw.payload.partBytes.size(),original.size());
+        for (std::size_t p = 0; p < partCount; ++p)
+        {
+            QVERIFY(raw.payload.layout.parts[p].format == layout.parts[p].format);
+            QCOMPARE(raw.payload.layout.parts[p].source.partId,layout.parts[p].source.partId);
+            QCOMPARE(raw.payload.layout.parts[p].raster->rowStrideBits,layout.parts[p].raster->rowStrideBits);
+            QCOMPARE(raw.payload.partBytes[p].size(),original[p].size());
+            QVERIFY(std::equal(raw.payload.partBytes[p].begin(),raw.payload.partBytes[p].end(),original[p].begin()));
+        }
+        QCOMPARE(raw.descriptor.rasterCoverage.has_value(),report != 0);
+        if (report)
+        {
+            const auto& expected = *published.value().firstSourceComponent()->descriptor.rasterCoverage;
+            QVERIFY(raw.descriptor.rasterCoverage->sourcePartIndex == expected.sourcePartIndex);
+            QCOMPARE(raw.descriptor.rasterCoverage->coverage.index(),expected.coverage.index());
+            for (std::uint64_t y = 0; y < 2U; ++y)
+                for (std::uint64_t x = 0; x < 2U; ++x)
+                    QCOMPARE(graphicsRasterCoverageAt(raw.descriptor.rasterCoverage->coverage,x,y),
+                             graphicsRasterCoverageAt(expected.coverage,x,y));
+        }
+        if (!expectRange) return;
+        const auto& view = *frame.firstRange();
+        const auto& range = view.payload;
+        for (const auto& bytes : raw.payload.partBytes)
+            for (const auto* coordinates : {&range.xValues,&range.yValues,&range.zValues})
+                QVERIFY(static_cast<const void*>(coordinates->data()) != static_cast<const void*>(bytes.data()));
+        QCOMPARE(range.xyCoordinateMode,RangeFrameXYCoordinateMode::ExplicitXY);
+        QCOMPARE(range.lengthUnit,GraphicsLengthUnit::Millimeter);
+        QCOMPARE(range.width,width);
+        QCOMPARE(range.height,height);
+        QVERIFY(range.validMask.empty() && range.intensity.empty() && range.confidence.empty());
+        QVERIFY(view.descriptor.sampleAliases.empty());
+        QCOMPARE(view.descriptor.derivedFromSources.size(),std::size_t(1));
+        QVERIFY(view.descriptor.derivedFromSources[0].sourceComponentId == raw.descriptor.id);
+        QVERIFY(!view.descriptor.derivedFromSources[0].partIndex);
+        QVERIFY(GraphicsCaptureFixture::same(view.descriptor.capture,raw.descriptor.capture));
+        QCOMPARE(view.descriptor.rasterCoverage.has_value(),report != 0);
+        if (report)
+            QVERIFY(std::holds_alternative<GraphicsCompleteRasterCoverage>(view.descriptor.rasterCoverage->coverage)
+                && !view.descriptor.rasterCoverage->sourcePartIndex);
+        for (std::size_t i = 0; i < 4U; ++i)
+        {
+            QCOMPARE(range.xValues[i],values[0][i]);
+            QCOMPARE(range.yValues[i],values[1][i]);
+            QCOMPARE(range.zValues[i],values[2][i]);
+            const auto xy = range.precisePhysicalXYAt(i,GraphicsLengthUnit::Millimeter);
+            QCOMPARE(xy[0],double(values[0][i]));
+            QCOMPARE(xy[1],double(values[1][i]));
+            QCOMPARE(range.physicalZAt(i,GraphicsLengthUnit::Millimeter),values[2][i]);
+        }
+        QCOMPARE(ImageHoverSampler::rangeHoverText(&range,RangeFrameChannel::Range,
+            GraphicsLengthDisplayUnit::Millimeter,QPoint(0,0)),QStringLiteral("X-1.25 mm Y2 mm | Range 0 mm"));
+        GraphicsFrameAssembler cloudBuilder, meshBuilder;
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder,range);
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(meshBuilder,range);
+        QVERIFY(cloud && mesh);
+        QCOMPARE(cloud.value().coordinateUnit,GraphicsLengthUnit::Millimeter);
+        QCOMPARE(mesh.value().coordinateUnit,GraphicsLengthUnit::Millimeter);
+        for (const auto* xyz : {&cloud.value().xyz,&mesh.value().xyz})
+        {
+            QCOMPARE(xyz->size(),std::size_t(12));
+            for (std::size_t i = 0; i < 4U; ++i)
+                for (std::size_t a = 0; a < 3U; ++a)
+                    QCOMPARE((*xyz)[i*3U+a],values[a][i]);
+        }
+    };
+    const auto& root = *opened.sources.front().root;
+    check(root);
+    if (QTest::currentTestFailed()) return;
+    if (expectRange)
+    {
+        const auto projected = GraphicsRangeGeometry::deriveCartesianAbcView(
+            context,published.value(),"original-abc","derived-abc");
+        QVERIFY(projected);
+        for (std::size_t p = 0; p < partCount; ++p)
+            QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[p].data(),
+                     published.value().firstSourceComponent()->payload.partBytes[p].data());
+        QVERIFY(!published.value().firstRange());
+        check(projected.value());
+        checkRelocatedSourceFrame(projected.value(),context,partCount + 3U,check);
+    }
+    const auto viewPath = directory.filePath(QStringLiteral("cartesian-view.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(root,viewPath).success);
+    const auto restored = service->load(viewPath,context);
+    QVERIFY2(restored.succeeded(),qPrintable(restored.diagnostic));
+    check(*restored.sources.front().root);
 }
 
 void GraphicsSceneFileLoaderTests::standardBgr8a32DerivedViewKeepsThreeOriginalCodes()

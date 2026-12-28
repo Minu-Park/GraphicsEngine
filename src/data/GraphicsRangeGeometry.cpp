@@ -1,4 +1,6 @@
 #include "GraphicsRangeGeometry.h"
+#include "data/detail/CartesianAbcRows.h"
+#include "graphics/data/GraphicsRangeFrameWriter.h"
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "detail/GraphicsObservedCancellation.h"
 #include "detail/GraphicsRangePointIdentity.h"
@@ -13,6 +15,7 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <new>
 #include <vector>
 
 #if defined(GRAPHICSENGINE_TEST_POINT_CLOUD_WRITE_CANCEL)
@@ -719,4 +722,51 @@ GraphicsResult<RangeFrame> GraphicsRangeGeometry::project(
     range.zValues = builder.seal(std::move(raster.zValues));
     range.validMask = builder.seal(std::move(raster.validMask));
     return range;
+}
+
+
+bool GraphicsRangeGeometry::canDeriveCartesianAbcView(const GraphicsSampleComponentResource& source) noexcept
+{
+    return bool(graphics::detail::CartesianAbcRows::describe(source));
+}
+
+GraphicsResult<GraphicsFrame> GraphicsRangeGeometry::deriveCartesianAbcView(
+    GraphicsFrameContext& context, const GraphicsFrame& frame, std::string_view sourceId, std::string_view rangeId)
+{
+    const auto sources = frame.sourceComponents();
+    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& value) {
+        return value.descriptor.id == sourceId;
+    });
+    if (source == sources.end()) return GraphicsFrameError::InvalidInput;
+    const auto rows = graphics::detail::CartesianAbcRows::describe(*source);
+    if (!rows) return GraphicsFrameError::InvalidInput;
+    try
+    {
+        GraphicsFrameAssembler builder(context);
+        builder.revise(frame);
+        GraphicsRangeFrameLayout layout{rows->width,rows->height,{}};
+        layout.channels.x = layout.channels.y = true;
+        GraphicsRangeFrameWriter output(builder,layout);
+        if (!output.isValid())
+            return output.failure() == GraphicsRangeFrameWriterFailure::SizeLimitExceeded
+                ? GraphicsFrameError::Capacity : GraphicsFrameError::Allocation;
+        for (int y = 0; y < rows->height; ++y)
+        {
+            const auto start = static_cast<std::size_t>(y) * static_cast<std::size_t>(rows->width);
+            rows->write(y,output.xData() + start,output.yData() + start,output.zData() + start);
+        }
+        auto range = output.takeFrame();
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        builder.addRange(rangeId,std::move(range),source->descriptor.displayName,source->descriptor.groupId);
+        auto& descriptor = builder.content().ranges.back().descriptor;
+        descriptor.capture = source->descriptor.capture;
+        descriptor.derivedFromSources.push_back({source->descriptor.id,std::nullopt});
+        if (source->descriptor.rasterCoverage)
+            descriptor.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt,GraphicsCompleteRasterCoverage{}};
+        return builder.publish();
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsFrameError::Allocation;
+    }
 }

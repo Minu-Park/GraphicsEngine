@@ -333,6 +333,37 @@ identities.
   exact 422 storage alias or additional independent chroma measurements.
   Distinct BT.601/709 interpretations and other group layouts remain raw-only;
   no Live projection or change to the original source contract.
+- Complete PFNC Coord3D_ABC32f and Coord3D_ABC32f_Planar originals can
+  explicitly open one independent organized ExplicitXY Range when the
+  source-local calibration establishes Cartesian millimetre XYZ with identity
+  calibration. The interleaved form has one A/B/C raster; the planar form
+  declares three ordered, equal-grid Coord3D_A32f/B32f/C32f raster parts.
+  Both require explicitly reported native IEEE Float32 byte order and
+  line-padded rows. PFNC describes the encoding, not the physical coordinates.
+  [SFNC 2.8 §21.4](https://www.emva.org/wp-content/uploads/GenICam_SFNC_v2_8.pdf#page=413)
+  specifies selected-axis physical coordinate = code × scale + offset.
+  This first qualified native subset uses existing source capture attributes
+  with the following exact source-local convention (all facts describe the
+  selected source/extraction, not guessed device defaults):
+  - Range capture content; text `Scan3dOutputMode=CalibratedABC_Grid`,
+    `Scan3dCoordinateSystem=Cartesian`, `Scan3dDistanceUnit=Millimeter`.
+  - For each of CoordinateA, CoordinateB and CoordinateC, Real
+    `Scan3dCoordinateScale[CoordinateA]` = 1,
+    `Scan3dCoordinateOffset[CoordinateA]` = 0, and Boolean
+    `Scan3dInvalidDataFlag[CoordinateA]` = false (substitute the corresponding
+    coordinate selector in each attribute name). The Real attribute unit
+    is empty or explicitly `mm`. Other scales, offsets, invalid-marker policies,
+    coordinate systems and missing required facts remain original-only.
+  The original source bytes, actual row padding, part identities and complete
+  capture remain unchanged. The Range uses the existing XYZ planes,
+  millimetre unit, numerical validity and whole-component provenance, not
+  a storage alias, inferred transform or invented confidence/validity mask.
+  An absent coverage report asserts nothing. An explicit Complete whole-grid
+  report (also part zero in the single interleaved source) is copied to the
+  same-grid Range. Noncomplete coverage or coverage for only one coordinate
+  plane is not projected because existing Range consumers do not interpret
+  those reports. This is an ordinary authored GFD qualification; actual
+  producer calibration/invalid-data metadata and Live acceptance are separate.
 - An explicitly requested, internal CPU projection of standard PFNC
   RGB8/10/12/16_Planar can add one derived RGB24, RGB10/12 low-bit or RGB48 image
   to a revised frame. It requires three separately described R, G, and B
