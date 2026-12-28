@@ -10,6 +10,7 @@
  */
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -50,6 +51,13 @@ struct GraphicsRasterCoverageReport
 {
     std::optional<std::uint32_t> sourcePartIndex;
     GraphicsRasterCoverage coverage;
+};
+
+/** Borrowed coverage and its authoritative resource identity within a retained frame. */
+struct GraphicsRasterCoverageView
+{
+    std::string_view resourceId;
+    const GraphicsRasterCoverageReport* report = nullptr;
 };
 
 /**

@@ -858,6 +858,58 @@ public:
         return m_content ? m_content->sourceComponents.view() : GraphicsResourceView<GraphicsSampleComponentResource>();
     }
 
+    /**
+     * Explicit coverage of the selected image's own logical grid.
+     * Borrowed from this frame; absent means no applicable report, not complete.
+     * Exact aliases use only the named original report. Independently derived
+     * and standalone images use their own explicit report.
+     */
+    [[nodiscard]] std::optional<GraphicsRasterCoverageView> imageRasterCoverage(
+        const std::string_view imageResourceId) const noexcept
+    {
+        for (const auto& image : images())
+        {
+            if (image.descriptor.id != imageResourceId) continue;
+            for (const auto& alias : image.descriptor.sampleAliases)
+            {
+                if (alias.sample != GraphicsAliasedSample::ImagePixels) continue;
+                for (const auto& source : sourceComponents())
+                {
+                    if (source.descriptor.id != alias.sourceComponentId) continue;
+                    const auto& report = source.descriptor.rasterCoverage;
+                    if (!report) return std::nullopt;
+                    const auto& layout = source.payload.layout;
+                    // Only the explicitly matching logical grid supplies coverage.
+                    // This is a metadata association, not a sample storage check.
+                    const auto matchesGrid = [&image](const std::optional<GraphicsSampleExtent>& extent) {
+                        return extent && extent->height
+                            && extent->width == static_cast<std::uint64_t>(image.payload.width)
+                            && *extent->height == static_cast<std::uint64_t>(image.payload.height);
+                    };
+                    if (report->sourcePartIndex)
+                    {
+                        if (*report->sourcePartIndex != alias.partIndex) return std::nullopt;
+                        std::uint32_t index = 0;
+                        bool matchingGrid = false;
+                        for (const auto& part : layout.parts)
+                        {
+                            if (index++ == alias.partIndex) matchingGrid = matchesGrid(part.extent);
+                        }
+                        if (!matchingGrid) return std::nullopt;
+                    }
+                    else if (layout.parts.size() != 1U || !matchesGrid(layout.extent))
+                        return std::nullopt;
+                    return GraphicsRasterCoverageView{source.descriptor.id, &*report};
+                }
+                return std::nullopt;
+            }
+            const auto& report = image.descriptor.rasterCoverage;
+            if (!report || report->sourcePartIndex) return std::nullopt;
+            return GraphicsRasterCoverageView{image.descriptor.id, &*report};
+        }
+        return std::nullopt;
+    }
+
     [[nodiscard]] const GraphicsFrameMetadata& metadata() const noexcept
     {
         return m_content ? m_content->metadata : graphics_frame_detail::defaultValue<GraphicsFrameMetadata>();

@@ -1,5 +1,5 @@
 // Local design proof, not a registered runtime integration test.
-#include "GraphicsEngine/frame/GraphicsFrameTypes.h"
+#include "GraphicsEngine/GraphicsFrame.h"
 
 #include <array>
 #include <cassert>
@@ -79,4 +79,54 @@ int main()
     assert(graphicsRasterCoverageAt(copiedSource.rasterCoverage->coverage, 2, 1) == State::Unavailable);
     const GraphicsRasterCoverageReport defaultReport{};
     assert(graphicsRasterCoverageAt(defaultReport.coverage, 0, 0) == State::Unknown);
+
+    // Actual normal local frame: exact Mono8 alias and independently derived
+    // image have complete ordinary storage. The metadata query uses one
+    // authoritative resource and never modifies or interprets sample bytes.
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{5U, 2U};
+    layout.parts.resize(1U);
+    layout.parts[0].kind = GraphicsSampleStorageKind::Raster;
+    layout.parts[0].extent = layout.extent;
+    layout.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 40U};
+    layout.parts[0].byteOrder = GraphicsSampleByteOrder::NotApplicable;
+
+    GraphicsFrameBuilder builder;
+    const auto raw = builder.addSourceComponent("original", layout, {{pixels.data(), pixels.size()}});
+    raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, coverage};
+    builder.addSourceImageView("alias", "original", 0U);
+    const GraphicsImageSource imageSource{pixels.data(), 5, 2, GraphicsImagePixelFormat::Mono8};
+    const auto shown = builder.addImage("derived", imageSource);
+    shown.descriptor().derivedFromSources.push_back({"original", 0U});
+    shown.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, complete};
+    builder.addImage("plain", imageSource);
+    const auto whole = builder.addSourceComponent("whole", layout, {{pixels.data(), pixels.size()}});
+    whole.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, complete};
+    builder.addSourceImageView("whole-alias", "whole", 0U);
+    auto result = builder.publish();
+    assert(result && result.value().isValid());
+    const auto frame = result.value();
+
+    const auto aliasCoverage = frame.imageRasterCoverage("alias");
+    assert(aliasCoverage && aliasCoverage->resourceId == "original");
+    assert(aliasCoverage->report == &*frame.firstSourceComponent()->descriptor.rasterCoverage);
+    assert(aliasCoverage->report->sourcePartIndex == 0U);
+    assert(graphicsRasterCoverageAt(aliasCoverage->report->coverage, 0, 0) == State::Measured);
+    assert(graphicsRasterCoverageAt(aliasCoverage->report->coverage, 2, 0) == State::Unavailable);
+    assert(graphicsRasterCoverageAt(aliasCoverage->report->coverage, 3, 0) == State::Unknown);
+    assert(!frame.firstImage()->descriptor.rasterCoverage);
+    const auto derivedCoverage = frame.imageRasterCoverage("derived");
+    assert(derivedCoverage && derivedCoverage->resourceId == "derived");
+    assert(graphicsRasterCoverageAt(derivedCoverage->report->coverage, 2, 0) == State::Measured);
+    assert(!frame.imageRasterCoverage("plain"));
+    const auto wholeCoverage = frame.imageRasterCoverage("whole-alias");
+    assert(wholeCoverage && wholeCoverage->resourceId == "whole");
+    assert(!wholeCoverage->report->sourcePartIndex);
+    assert(graphicsRasterCoverageAt(wholeCoverage->report->coverage, 2, 0) == State::Measured);
+
+    const auto& part = frame.firstSourceComponent()->payload.partBytes[0];
+    assert(part.data() == frame.firstImage()->payload.pixels.data());
+    assert(std::equal(original.begin(), original.end(), part.begin()));
+    assert(pixels == original);
 }
