@@ -54,6 +54,14 @@ open in this repository, each PR declares the one it targets with
 below it. When a prerequisite changes, integrate it into the dependent branch
 before a new dispatch.
 
+A landed prerequisite is one squash commit on `main` but still its original
+commits in the heads above it, so Git can report a conflict between identical
+changes. For a PR that is still stacked, the run then compares from the newest
+commit of the stack that `main` provably holds: squashing it onto the parent of
+a `main` commit gives exactly the tree of that commit. The tested tree is `main`
+plus the part that has not landed. A conflict with any other change on `main`
+still stops admission. This needs Git 2.40+ where it applies.
+
 A pass shows that this stack works on that `main`. It does not say which PR of
 the stack caused a failure, does not validate a prerequisite on its own, and is
 no permission to merge: the merge tool only takes a PR that targets `main`.
@@ -61,7 +69,10 @@ After the prerequisites land, the run counts for the unchanged PR head under the
 rules for an earlier base below, provided that it included each declared
 prerequisite as it landed. The run did so when the PR head contains the final
 head of the prerequisite, or when the tested base contains its merge commit.
-Otherwise dispatch a new run on current `main`.
+Otherwise dispatch a new run on current `main`. A PR that targets `main` and
+the merge tool always use the ordinary squash, as GitHub does. When that
+conflicts after a landing, merge `main` into the branch of that PR; its new head
+needs a new review and run.
 
 ### Merge evidence
 

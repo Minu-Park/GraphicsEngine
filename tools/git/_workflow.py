@@ -65,6 +65,10 @@ class Refused(RuntimeError):
     """An input, precondition or remote check could not be verified."""
 
 
+class SquashConflict(Refused):
+    """Git could not combine the two revisions cleanly."""
+
+
 class IndependentApprovalMissing(Refused):
     """A clean independent approval was absent, not vetoed."""
 
@@ -775,20 +779,67 @@ def prospective_squash(pr: dict, *, fetch: bool = True) -> SquashPreview:
     return SquashPreview(merge, tree)
 
 
-def local_squash(base: str, head: str) -> str:
+def local_squash(base: str, head: str, *options: str) -> str:
     """Compute the clean current result without a GitHub preview ref or checkout."""
     if git("replace", "--list").strip():
         raise Refused("local Git replacement objects prevent an exact squash preview")
     try:
-        output = git("merge-tree", "--write-tree", base, head).splitlines()
+        output = git("merge-tree", "--write-tree", *options, base, head).splitlines()
     except Refused as exc:
-        raise Refused(f"cannot compute a clean prospective squash: {exc}") from exc
+        raise SquashConflict(f"cannot compute a clean prospective squash: {exc}") from exc
     if len(output) != 1:
         raise Refused("cannot identify one clean prospective squash tree")
     tree = sha(output[0], "prospective squash tree")
     if tree == git("rev-parse", f"{base}^{{tree}}").strip():
         raise Refused("the prospective squash has no changes")
     return tree
+
+
+def landed_stack_part(base: str, head: str) -> str | None:
+    """Return the newest commit of head whose changes main already holds as squashes.
+
+    Git alone proves each landing: squashing the commit onto the parent of a main
+    commit, from the part that landed before, gives exactly the tree of that main commit.
+    """
+    fork = git("merge-base", "--all", base, head).split()
+    if len(fork) != 1:
+        return None
+
+    def paths(older: str, newer: str) -> set[str]:
+        return set(git("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", older, newer, "--").split("\0"))
+
+    own = [(commit, paths(fork[0], commit)) for commit in git("rev-list", f"{fork[0]}..{head}").split()]
+    landed = None
+    for landing in git("rev-list", "--first-parent", "--reverse", f"{fork[0]}..{base}").split():
+        parent, tree = f"{landing}^", git("rev-parse", f"{landing}^{{tree}}").strip()
+        changed = paths(parent, landing)
+        for commit, touched in own:
+            if not changed <= touched:
+                continue
+            try:
+                if local_squash(parent, commit, f"--merge-base={landed or fork[0]}") == tree:
+                    landed = commit
+                    break
+            except Refused:
+                continue  # This commit is not what landed here.
+    return landed
+
+
+def stack_squash(base: str, head: str) -> str:
+    """Combine main with a stacked head, also after a lower part of the stack landed.
+
+    A landed prerequisite is a squash on main but still its original commits in
+    the head. Git then sees both as separate edits and can report a conflict
+    between identical changes. Only in that case, compare from the landed commit,
+    so that the result is main plus the part of the stack that has not landed.
+    """
+    try:
+        return local_squash(base, head)
+    except SquashConflict:
+        landed = landed_stack_part(base, head)
+        if landed is None:
+            raise
+        return local_squash(base, head, f"--merge-base={landed}")
 
 
 def check_landed_policy(base: str, tree: str, *, use_base_copy: bool = False) -> str:
@@ -1008,7 +1059,8 @@ def validation_tree(pr: dict) -> str:
     """Fetch canonical PR inputs as objects only, then compute the squash tree."""
     base, head = pr["base"]["sha"], pr["head"]["sha"]
     fetch_objects(f"refs/heads/{MAIN}", f"refs/pull/{pr['number']}/head")
-    return local_squash(base, head)
+    # A PR that targets main has to combine as GitHub will merge it.
+    return local_squash(base, head) if pr["base"]["ref"] == MAIN else stack_squash(base, head)
 
 
 def verify_actions_context(base: str) -> None:
@@ -1036,7 +1088,8 @@ def materialize_validation_tree(base: str, head: str, expected_tree: str | None,
     # A base/head advance after admission cannot change what this lane builds.
     # Fetch the already-admitted immutable inputs, never a new branch tip.
     fetch_objects(base, head)
-    tree = local_squash(base, head)
+    # Admission already refused a conflict of a PR that targets main.
+    tree = stack_squash(base, head)
     if expected_tree is not None and tree != expected_tree:
         raise Refused("lane recomputation does not match the admitted validation tree")
     if destination.exists() or destination.is_symlink():
