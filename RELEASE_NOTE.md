@@ -48,6 +48,8 @@
 
 - The native CPU layer can explicitly project standard PFNC Mono2p and Mono4p from a declared LSB-first byte-strided, line-padded source into the existing Mono16 code container. The original packed bytes, capture metadata, and source relationship remain in the frame; source depth, numeric analysis, hover, and zoom labels preserve the measured 2- or 4-bit codes. The qualified explicit GFD Open path can request this view; live input does not automatically project it.
 
+- The existing Mono2p/4p projection also accepts a complete explicitly LSB-first PFNC ImageContinuous original with no row stride. Codes crossing row boundaries keep their original numeric values in the same separate Mono16 view, with immutable source bytes and capture provenance. Eligible single-original GFD Open uses that view; live ingress and GF source admission remain unchanged.
+
 - The native CPU layer can explicitly project PFNC Mono8s into the existing native Mono32Signed code container with eight declared source bits, preserving signed values -128 to 127 rather than reinterpreting the original as unsigned Mono8. The original bytes, row padding, capture and provenance remain intact; existing signed grayscale windows and exact numeric readout operate on the derived values.
 
 - Explicit GFD Open can prepare an existing Mono2p/4p, Mono8s or BGR8a32 CPU view when the scene has one qualified original component and no typed resources. The raw bytes, source identity, measured codes and capture provenance are preserved; an existing producer view is not duplicated. The same single-source file route still supports RGB planar, and live ingress is unchanged.
