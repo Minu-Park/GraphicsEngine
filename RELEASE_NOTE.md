@@ -36,6 +36,8 @@
 
 - A producer can add existing dense Float32 Range planes using `GraphicsRangeSource`. Aligned planes in the fixed frame buffer stay in place when all other resources fit; calibration, masks and original measurements keep their meaning. The existing writable Range construction path remains available for converted data.
 
+- A frame that waits for a place in the display queue is always refused when its route ends. Before, it could rarely be accepted under the LatestOnly policy and take the place of a newer frame of the same source.
+
 - Pack organized Range point clouds for the Viewer directly from the retained original grid, without allocating and filling a second cloud's XYZ, RGB and measurement fields. Keep the original sample identities and calibrated coordinates for picking.
 
 - Organized Range surfaces now prepare topology and pack vertices directly from the retained original grid, without materializing compact XYZ, duplicate Height, Intensity, Confidence and RGB arrays before the RHI draw payload. Original sample IDs, calibrated coordinates, masks, colors and normals retain their meaning.
