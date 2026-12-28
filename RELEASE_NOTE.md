@@ -62,6 +62,8 @@
 
 - Complete explicitly LSB-first image-continuous PFNC Mono10p, Mono12p and Mono14p originals can be presented through the existing separate Mono16 code view on qualified GFD Open. Full original code depth, immutable packed source bytes, capture and source provenance are preserved, along with applicable explicit same-grid coverage. Native line-padded aliases and live ingress are unchanged.
 
+- Complete explicitly LSB-first image-continuous standard BayerGR/RG/GB/BG 10p, 12p and 14p originals can now present a separate same-phase, low-bit-word Bayer view on qualified GFD Open, preserving native CFA codes, source identity/bytes, provenance and applicable same-grid coverage. The existing demosaic and native line-padded aliases are unchanged.
+
 - The native CPU layer can explicitly project PFNC Mono8s into the existing native Mono32Signed code container with eight declared source bits, preserving signed values -128 to 127 rather than reinterpreting the original as unsigned Mono8. The original bytes, row padding, capture and provenance remain intact; existing signed grayscale windows and exact numeric readout operate on the derived values.
 
 - Explicit single-original raster GFD Open can add an existing exact canonical image alias without allocating another sample array when the loaded original already satisfies the declared layout, readable extent and alignment. Original bytes, padding and capture remain intact; producer typed views are unchanged. No repacking, realignment, encoded or Range auto-presentation is added.

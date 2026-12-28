@@ -132,6 +132,8 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "mono-lowbit-view", "mono-lowbit-image", "The original low-bit Mono view could not be prepared."},
         {GraphicsCpu::canDeriveContinuousHighBitMonoView, GraphicsCpu::deriveContinuousHighBitMonoView,
             "mono-highbit-view", "mono-highbit-image", "The original continuous high-bit Mono view could not be prepared."},
+        {GraphicsCpu::canDeriveContinuousBayerView, GraphicsCpu::deriveContinuousBayerView,
+            "bayer-continuous-view", "bayer-continuous-image", "The original continuous Bayer view could not be prepared."},
         {GraphicsCpu::canDeriveSignedMonoView, GraphicsCpu::deriveSignedMonoView,
             "mono-signed-view", "mono-signed-image", "The original signed Mono view could not be prepared."},
         {GraphicsCpu::canDeriveBgrAlignedView, GraphicsCpu::deriveBgrAlignedView,

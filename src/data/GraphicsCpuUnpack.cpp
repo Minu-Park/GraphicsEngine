@@ -114,24 +114,47 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
 }
 
 namespace {
-struct MonoSourceRows
+struct SingleSampleSourceRows
 {
     std::uint64_t width, height, stride;
     std::size_t outputStride;
     int bits;
     bool continuous = false;
+    GraphicsImagePixelFormat outputFormat = GraphicsImagePixelFormat::Unknown;
 };
 
-template<bool Signed, bool ContinuousHighBit = false>
-GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleComponent& original) noexcept
+template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false>
+GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const GraphicsSampleComponent& original) noexcept
 {
-    static_assert(!Signed || !ContinuousHighBit);
+    static_assert(!Signed || (!ContinuousHighBit && !ContinuousBayer));
+    static_assert(!ContinuousHighBit || !ContinuousBayer);
     if (!original.isValid() || original.layout.parts.size() != 1U)
         return GraphicsFrameError::InvalidInput;
     const auto& part = original.layout.parts.front();
     const auto* format = graphics_frame_detail::sourceRasterFormat(original.layout, part);
     if (!format || format->authority != GraphicsFormatAuthority::Pfnc)
         return GraphicsFrameError::InvalidInput;
+    const graphics_frame_detail::SourceImageInterpretation* bayer = nullptr;
+    if constexpr (ContinuousBayer)
+    {
+        // Reuse the established exact standard alias table's CFA phase and
+        // component depth, not a guessed mapping from bit count or label.
+        // The line-padded inputs continue to use that native alias directly.
+        if (part.raster && part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous)
+            for (const auto& interpretation : graphics_frame_detail::kSourceImageViews)
+            {
+                if (interpretation.standardName != format->name
+                    || interpretation.order != graphics_frame_detail::SourceImageOrder::LsbPacked)
+                    continue;
+                const auto& info = graphicsImagePixelFormatInfo(interpretation.pixelFormat);
+                if (info.family == GraphicsImagePixelFamily::Bayer
+                    && (info.componentBits == 10 || info.componentBits == 12 || info.componentBits == 14))
+                {
+                    bayer = &interpretation;
+                    break;
+                }
+            }
+    }
     // PFNC 2.5 §§6.3.1, 6.7: a p format is an LSB-first code sequence.
     // Preserve the existing byte-strided case. Complete low-bit Mono can
     // also be explicitly described as a contiguous image-wide code sequence.
@@ -146,8 +169,12 @@ GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleCompon
             return format->name == "Mono10p" ? 10 : format->name == "Mono12p" ? 12
                 : format->name == "Mono14p" ? 14 : 0;
         }
+        else if constexpr (ContinuousBayer)
+            return bayer ? int(graphicsImagePixelFormatInfo(bayer->pixelFormat).componentBits) : 0;
         else return format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
     }();
+    const auto outputFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed
+        : bayer ? bayer->pixelFormat : GraphicsImagePixelFormat::Mono16;
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
     const bool linePadded = part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
         && part.raster->rowStrideBits && *part.raster->rowStrideBits % 8U == 0U;
@@ -181,7 +208,7 @@ GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleCompon
         const auto sampleBits = samples * static_cast<std::size_t>(bits);
         const auto readable = sampleBits / 8U + (sampleBits % 8U != 0U ? 1U : 0U);
         if (original.partBytes.front().size() != readable) return GraphicsFrameError::InvalidInput;
-        return MonoSourceRows{width, height, 0U, outputStride, bits, true};
+        return SingleSampleSourceRows{width, height, 0U, outputStride, bits, true, outputFormat};
     }
     const auto stride = *part.raster->rowStrideBits / 8U;
     const auto rowBytes = (width * bits + 7U) / 8U;
@@ -194,11 +221,11 @@ GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleCompon
     if (height > (std::numeric_limits<std::size_t>::max)() / outputStride)
         return GraphicsFrameError::Capacity;
 
-    return MonoSourceRows{width, height, stride, outputStride, bits};
+    return SingleSampleSourceRows{width, height, stride, outputStride, bits, false, outputFormat};
 }
 
-template<bool Signed, bool ContinuousHighBit = false>
-GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context,
+template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false>
+GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     const auto sources = frame.sourceComponents();
@@ -216,16 +243,16 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
         return GraphicsFrameError::InvalidInput;
 
     const auto& original = source->payload;
-    const auto rows = describeMonoSourceRows<Signed, ContinuousHighBit>(original);
+    const auto rows = describeSingleSampleSourceRows<Signed, ContinuousHighBit, ContinuousBayer>(original);
     if (!rows) return rows.error();
-    const auto [width, height, stride, outputStride, bits, continuous] = rows.value();
+    const auto [width, height, stride, outputStride, bits, continuous, outputFormat] = rows.value();
     const auto& bytes = original.partBytes.front();
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
 
     try
     {
-        // Use the existing lossless unpacked Mono16 or Mono32Signed code
-        // representation. The input is retained unchanged; one destination
+        // Use the existing lossless unpacked Mono16, Mono32Signed or native
+        // CFA word-code representation. The input is unchanged; one destination
         // holds the complete measured code, not its 8-bit display shade.
         GraphicsFrameAssembler builder(context);
         builder.revise(frame);
@@ -266,14 +293,17 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
         image.width = static_cast<int>(width);
         image.height = static_cast<int>(height);
         image.stride = static_cast<int>(outputStride);
-        image.pixelFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed : GraphicsImagePixelFormat::Mono16;
+        image.pixelFormat = outputFormat;
         image.bitsPerPixel = static_cast<int>(outputBytes * 8U);
-        image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
+        if constexpr (ContinuousBayer)
+            image.packing = GraphicsImagePacking::LowBits;
+        else
+            image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
         builder.addImage(imageId, std::move(image), source->descriptor.displayName, source->descriptor.groupId);
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = source->descriptor.capture;
         descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
-        if constexpr (ContinuousHighBit)
+        if constexpr (ContinuousHighBit || ContinuousBayer)
         {
             // The projection has exactly the original's selected single-part
             // grid. An applicable original report describes the same logical
@@ -299,35 +329,46 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
 
 bool canDeriveLowBitMonoView(const GraphicsSampleComponent& original) noexcept
 {
-    return static_cast<bool>(describeMonoSourceRows<false>(original));
+    return static_cast<bool>(describeSingleSampleSourceRows<false>(original));
 }
 
 bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent& original) noexcept
 {
-    return static_cast<bool>(describeMonoSourceRows<false, true>(original));
+    return static_cast<bool>(describeSingleSampleSourceRows<false, true>(original));
+}
+
+bool canDeriveContinuousBayerView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeSingleSampleSourceRows<false, false, true>(original));
 }
 
 bool canDeriveSignedMonoView(const GraphicsSampleComponent& original) noexcept
 {
-    return static_cast<bool>(describeMonoSourceRows<true>(original));
+    return static_cast<bool>(describeSingleSampleSourceRows<true>(original));
 }
 
 GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
-    return deriveMonoSourceRows<false>(context, frame, sourceId, imageId);
+    return deriveSingleSampleSourceRows<false>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveContinuousHighBitMonoView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
-    return deriveMonoSourceRows<false, true>(context, frame, sourceId, imageId);
+    return deriveSingleSampleSourceRows<false, true>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveContinuousBayerView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSingleSampleSourceRows<false, false, true>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveSignedMonoView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
-    return deriveMonoSourceRows<true>(context, frame, sourceId, imageId);
+    return deriveSingleSampleSourceRows<true>(context, frame, sourceId, imageId);
 }
 
 } // namespace GraphicsCpu

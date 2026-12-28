@@ -50,6 +50,7 @@ struct UnpackImageOptions
 /** Tests the same described source rows that the corresponding projection consumes. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveLowBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveSignedMonoView(const GraphicsSampleComponent&) noexcept;
 
 /** Explicitly projects a qualified PFNC Mono2p or Mono4p original with
@@ -67,6 +68,15 @@ struct UnpackImageOptions
  * original bytes/provenance, and applicable same-grid coverage metadata.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveContinuousHighBitMonoView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Explicitly project a complete, explicitly LSB-first image-continuous
+ * standard packed 10-, 12- or 14-bit Bayer source into its existing
+ * same-phase little-endian low-bit-word Bayer image. Preserves original
+ * measured CFA codes, lineage and applicable same-grid coverage; no native
+ * line-padded alias or demosaic policy change.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveContinuousBayerView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project a qualified PFNC Mono8s original into the existing
