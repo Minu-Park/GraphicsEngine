@@ -9951,6 +9951,11 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
             {
                 snapshot = MeasurementSnapshot::fromGraphicsImage(
                     canonicalSource, generation, resource.payload);
+                if (const auto coverage = frame->imageRasterCoverage(resource.descriptor.id))
+                {
+                    snapshot->rasterCoverage = MeasurementSnapshot::OwnedRasterCoverage{
+                        std::string(coverage->resourceId), *coverage->report};
+                }
                 const GraphicsFrame* const sourceFrame = sourceProvenanceFrame(canonicalSource);
                 if (sourceFrame != nullptr)
                 {
