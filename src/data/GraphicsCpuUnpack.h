@@ -51,6 +51,7 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveLowBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBinaryView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidence1pView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidence1View(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidenceView(const GraphicsSampleComponent&) noexcept;
@@ -88,6 +89,13 @@ struct UnpackImageOptions
  * Range or change other measured data or coverage from a zero code.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidence1pView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Complete byte-strided PFNC Confidence1 has one unpacked, LSB-aligned
+ * confidence bit in each byte. Use the same native Binary code presentation
+ * as Confidence1p, without changing the original unpacked source bytes.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidence1View(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project complete image-continuous, explicitly LSB-first PFNC

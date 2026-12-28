@@ -295,6 +295,9 @@ identities.
   existing row-packed Binary code image. Its descriptor names Confidence;
   preserve original 0/1 codes, bytes, capture, provenance and applicable
   same-grid coverage without inferring a separate Range or validity mask.
+  Complete byte-strided unpacked PFNC Confidence1 shares this diagnostic
+  representation; its one measured LSB-aligned bit occupies a whole original
+  byte, unlike Confidence1p. The original byte-aligned source remains intact.
 - A complete, explicitly little-endian, byte-strided Coord3D_C16 source
   qualifies for a separate diagnostic code image only with explicit
   Range or Disparity capture content. The same PFNC ID can describe those
