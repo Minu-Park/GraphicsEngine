@@ -513,6 +513,7 @@ struct GraphicsFrameContent
         case ValidationError::InvalidSourceGrid: message = "the source grid must be a range of the same group, resource="; break;
         case ValidationError::InvalidSourceReference: message = "the derived source reference must name an original component or part, resource="; break;
         case ValidationError::InvalidCapture: message = " has invalid capture information"; break;
+        case ValidationError::InvalidRasterCoverage: message = " has an invalid raster coverage report"; break;
         case ValidationError::PoseOnPixelGrid: message = " has a pose but no physical X/Y coordinates"; break;
         case ValidationError::InvalidFrameAttributes: message = "frame has invalid attributes"; break;
         }
@@ -531,7 +532,8 @@ private:
     {
         None, EmptyId, InvalidPayload, InvalidView, DuplicateId, EmptyFrame, UnsupportedRegistration,
         UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
-        InvalidSourceGrid, InvalidSourceReference, InvalidCapture, PoseOnPixelGrid, InvalidFrameAttributes
+        InvalidSourceGrid, InvalidSourceReference, InvalidCapture, InvalidRasterCoverage, PoseOnPixelGrid,
+        InvalidFrameAttributes
     };
     struct ValidationFailure
     {
@@ -606,6 +608,8 @@ private:
                 if (resource.initialView && !isUsable(*resource.initialView))
                     return {ValidationError::InvalidView, &descriptor, kind};
                 if (!descriptor.capture.isValid()) return {ValidationError::InvalidCapture, &descriptor, kind};
+                if (descriptor.rasterCoverage && !graphicsRasterCoverageIsValid(descriptor.rasterCoverage->coverage))
+                    return {ValidationError::InvalidRasterCoverage, &descriptor, kind};
                 if (duplicateBefore(descriptor)) return {ValidationError::DuplicateId, &descriptor};
             }
             return {};

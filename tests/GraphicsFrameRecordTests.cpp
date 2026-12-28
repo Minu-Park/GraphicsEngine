@@ -626,6 +626,44 @@ void damagedRasterCoverageIsRefused()
     }
 }
 
+/** A producer that reports coverage outside the region contract learns it when it publishes, not from a reader. */
+void publishRefusesInvalidRasterCoverage()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const Storage storage;
+    const auto publishes = [&storage](const Regions& regions, const std::string& reason) {
+        const GraphicsRasterCoverageReport report{std::nullopt, regions};
+        GraphicsFrameAssembler builder;
+        GraphicsImage image;
+        image.width = image.stride = 4;
+        image.height = 2;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        image.pixels = storage.put<std::uint8_t>(0U, 0U, std::vector<std::uint8_t>(8U));
+        auto descriptor = named("image");
+        descriptor.rasterCoverage = report;
+        builder.content().images.push_back({descriptor, image, std::nullopt});
+        assert(builder.content().validationFailureReason() == reason);
+        assert(builder.content().hasValidStructure() == reason.empty());
+        const auto published = std::move(builder).publish();
+        assert(static_cast<bool>(published) == reason.empty());
+        assert(published || published.error() == GraphicsFrameError::InvalidInput);
+    };
+    const std::string refused = "image resource=image has an invalid raster coverage report";
+    const GraphicsRasterCoverageRegion left{0, 0, 2, 2, State::Measured};
+    publishes({left, {2, 0, 2, 2, State::Unavailable}}, {});
+    publishes({}, {});
+    publishes({left, {1, 1, 2, 1, State::Unavailable}}, refused);
+    publishes({left, {2, 0, 0, 2, State::Unavailable}}, refused);
+    publishes({{0, 0, 2, 2, static_cast<State>(9)}}, refused);
+    Regions rows;
+    for (std::uint32_t row = 0; row <= GraphicsRasterCoverageReport::kMaximumRegions; ++row)
+        rows.push_back({0, row, 1, 1, State::Measured});
+    publishes(rows, refused);
+    rows.pop_back();
+    publishes(rows, {});
+}
+
 /** Explicit normal coverage retains the same authority and physical sample spans. */
 void rasterCoverageRoundTrip()
 {
@@ -1645,6 +1683,7 @@ int main(int argc, char** argv)
         rasterCoverageValueGeometry();
         rasterCoverageStandaloneContract();
         damagedRasterCoverageIsRefused();
+        publishRefusesInvalidRasterCoverage();
         rasterCoverageRoundTrip();
         return 0;
     }
@@ -1691,6 +1730,7 @@ int main(int argc, char** argv)
     rasterCoverageValueGeometry();
     rasterCoverageStandaloneContract();
     damagedRasterCoverageIsRefused();
+    publishRefusesInvalidRasterCoverage();
     rasterCoverageRoundTrip();
     affineRangeRoundTrip();
     sourceLayoutsAndPhysicalPartsRoundTrip();
