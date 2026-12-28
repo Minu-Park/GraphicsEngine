@@ -52,8 +52,10 @@ public:
     {
         /** Native source; shares the caller's pixel storage. */
         GraphicsImage source;
-        /** Bounded explicit report metadata for the same source's captured labels. */
-        std::optional<ImageHoverSampler::RasterCoverageSnapshot> rasterCoverage;
+        /** Shared immutable report metadata of the same source's captured
+         * labels; owns no frame or pixel storage.
+         */
+        ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage;
         /** Organized source alternative; source measurements remain immutable. */
         std::shared_ptr<const RangeFrame> rangeSource;
         RangeFrameChannel rangeChannel = RangeFrameChannel::Range;

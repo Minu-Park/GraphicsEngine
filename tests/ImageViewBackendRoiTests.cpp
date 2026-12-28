@@ -3668,6 +3668,84 @@ private slots:
         QVERIFY(std::equal(original.begin(), original.end(), std::begin(aBytes)));
     }
 
+    void declaredCoverageReachesZoomedBackendTileLabels()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        const auto a = makeSolidRgba32(64, 64, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
+        const auto b = makeSolidRgba32(64, 64, 30, 60, 90, GraphicsImagePixelFormat::RGBX32);
+        QVERIFY(a.isValid() && b.isValid());
+        const GraphicsRasterCoverageReport report{std::nullopt, Regions{
+            {0, 0, 31, 64, State::Measured}, {31, 0, 1, 64, State::Unavailable},
+            {32, 0, 32, 64, State::Unknown}}};
+        const auto coverage = std::optional<GraphicsRasterCoverageView>{GraphicsRasterCoverageView{"image", &report}};
+
+        ImageViewBackend backend;
+        backend.resize(480, 320);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.setImage(a, {}, coverage);
+        QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+        const auto revisionCoverage = backend.m_nativeRasterCoverage;
+        QVERIFY(revisionCoverage);
+        backend.widget()->setZoomFactor(96.0);
+        QVERIFY(backend.widget()->setViewportCenter(QPointF(31.5, 31.5)));
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        const auto rendered = [&]() {
+            QImage result(view->viewport()->size(), QImage::Format_RGB32);
+            result.fill(Qt::white);
+            QPainter painter(&result);
+            view->viewport()->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+            return result;
+        };
+        const auto currentLabels = [&]() {
+            const auto& displayed = backend.m_tileScheduler.m_displayed;
+            return displayed && displayed->request.sourceSerial == backend.m_nativeSourceSerial
+                && displayed->request.capturePixelValues && !backend.conversionBusy();
+        };
+        QTRY_VERIFY(currentLabels());
+        QCOMPARE(backend.m_nativeRasterCoverage.get(), revisionCoverage.get());
+        const auto visible = backend.widget()->visibleLogicalRect();
+        QVERIFY(visible.contains(QPoint(31, 31)) && visible.contains(QPoint(32, 31)));
+        const auto rect = backend.displayedNativeTileRect();
+        QVERIFY(rect.contains(QPoint(31, 31)) && rect.contains(QPoint(32, 31)));
+        const QImage actualA = rendered();
+        // Compare the actual backend-installed provider's rendered labels
+        // with an independent expected provider, using the same viewport.
+        const auto expectedProvider = [rect](const QPoint& p) {
+            if (!rect.contains(p)) return QString();
+            if (p.x() == 31) return QStringLiteral("Unavailable");
+            if (p.x() >= 32) return QStringLiteral("Unknown");
+            return QStringLiteral("R 8\nG 90\nB 170");
+        };
+        backend.widget()->setPixelValueProvider(expectedProvider);
+        const QImage expectedA = rendered();
+        QCOMPARE(actualA, expectedA);
+        backend.widget()->setPixelValueProvider([rect, expectedProvider](const QPoint& p) {
+            if (rect.contains(p) && p.x() == 31) return QStringLiteral("R 8\nG 90\nB 170");
+            return expectedProvider(p);
+        });
+        QVERIFY(expectedA != rendered());
+        backend.widget()->setPixelValueProvider([rect, expectedProvider](const QPoint& p) {
+            if (rect.contains(p) && p.x() >= 32) return QStringLiteral("R 8\nG 90\nB 170");
+            return expectedProvider(p);
+        });
+        QVERIFY(expectedA != rendered());
+
+        // New complete source, no report; actual accepted tile labels return
+        // to the ordinary measured values and do not inherit the metadata.
+        backend.setImage(b);
+        QTRY_VERIFY(currentLabels());
+        QVERIFY(!backend.m_nativeRasterCoverage);
+        const auto rectB = backend.displayedNativeTileRect();
+        const QImage actualB = rendered();
+        backend.widget()->setPixelValueProvider([rectB](const QPoint& p) {
+            return rectB.contains(p) ? QStringLiteral("R 30\nG 60\nB 90") : QString();
+        });
+        QCOMPARE(actualB, rendered());
+    }
+
     void declaredCoverageFollowsCapturedTileLabels()
     {
         using State = GraphicsRasterSampleCoverage;

@@ -246,7 +246,7 @@ private:
     ImageDisplayTransform m_viewTransform;
     QImage m_nativeConversionBuffer;
     std::optional<GraphicsImage> m_nativeSourceImage;
-    std::optional<ImageHoverSampler::RasterCoverageSnapshot> m_nativeRasterCoverage;
+    ImageHoverSampler::RasterCoverageSnapshotPtr m_nativeRasterCoverage;
     ImageDisplayPlan::Plan m_sourcePlan;
     mutable QImage m_nativeFullResolutionBuffer;
     QSize m_displayLogicalSize;

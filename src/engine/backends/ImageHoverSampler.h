@@ -16,13 +16,16 @@
 #include <QPoint>
 #include <QString>
 
+#include <memory>
 #include <optional>
 #include <string>
 
 namespace ImageHoverSampler
 {
-/** Copies only explicit raster readout metadata, never a frame or sample span.
- * The report remains the one selected by the caller's exact resource lookup.
+/** Immutable snapshot of explicit raster readout metadata, never a frame or
+ * sample span. The report remains the one selected by the caller's exact
+ * resource lookup. Captured-label requests share this source revision's
+ * snapshot rather than copying the report for each viewport change.
  */
 struct RasterCoverageSnapshot
 {
@@ -30,15 +33,18 @@ struct RasterCoverageSnapshot
     GraphicsRasterCoverageReport report;
 };
 
-[[nodiscard]] inline std::optional<RasterCoverageSnapshot> captureRasterCoverage(
+using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
+
+[[nodiscard]] inline RasterCoverageSnapshotPtr captureRasterCoverage(
     const std::optional<GraphicsRasterCoverageView>& coverage)
 {
-    if (!coverage || !coverage->report) return std::nullopt;
-    return RasterCoverageSnapshot{std::string(coverage->resourceId), *coverage->report};
+    if (!coverage || !coverage->report) return {};
+    return std::make_shared<const RasterCoverageSnapshot>(
+        RasterCoverageSnapshot{std::string(coverage->resourceId), *coverage->report});
 }
 
 [[nodiscard]] inline std::optional<GraphicsRasterCoverageView> rasterCoverageView(
-    const std::optional<RasterCoverageSnapshot>& snapshot) noexcept
+    const RasterCoverageSnapshotPtr& snapshot) noexcept
 {
     if (!snapshot) return std::nullopt;
     return GraphicsRasterCoverageView{snapshot->authorityResourceId, &snapshot->report};
