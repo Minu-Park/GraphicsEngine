@@ -346,8 +346,10 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString
 void MultiSourceImageBackend::setImage(const GraphicsImage& image,
                                        const QString& sourceId,
                                        const QString& sourceTitle,
-                                       const QString& sourcePixelText)
+                                       const QString& sourcePixelText,
+                                       const std::optional<GraphicsRasterCoverageView>& coverage)
 {
+    auto rasterCoverage = ImageHoverSampler::captureRasterCoverage(coverage);
     SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
     const bool valid = image.isValid();
@@ -361,6 +363,7 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
         else backend->cancelTargetObservations();
     }
     entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
+    entry.latestRasterCoverage = valid ? std::move(rasterCoverage) : nullptr;
     entry.latestRangeFrame.reset();
     entry.latestSourcePixelText = valid ? sourcePixelText : QString();
     entry.presentationDirty = true;
@@ -511,6 +514,7 @@ MultiSourceImageBackend::takeSourcePage(const QString& sourceId, TakenPageSettle
     detached.titleLabel = entry.liveTitleLabel();
     detached.backend = backend;
     detached.latestNativeImage = std::move(entry.latestNativeImage);
+    detached.latestRasterCoverage = std::move(entry.latestRasterCoverage);
     detached.colorView = entry.colorView;
     detached.latestRangeFrame = std::move(entry.latestRangeFrame);
     detached.latestRangeChannel = entry.latestRangeChannel;
@@ -772,6 +776,7 @@ bool MultiSourceImageBackend::attachSourcePage(DetachedImagePage&& detached)
     entry.backend = backendGuard.data();
     entry.backendGuard = backendGuard.data();
     entry.latestNativeImage = std::move(detached.latestNativeImage);
+    entry.latestRasterCoverage = std::move(detached.latestRasterCoverage);
     entry.colorView = detached.colorView;
     entry.latestRangeFrame = std::move(detached.latestRangeFrame);
     entry.latestRangeChannel = detached.latestRangeChannel;
@@ -2161,6 +2166,7 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
         else backend->cancelTargetObservations();
     }
     entry.latestNativeImage.reset();
+    entry.latestRasterCoverage.reset();
     entry.latestRangeFrame = valid ? std::move(sharedFrame) : nullptr;
     entry.latestRangeChannel = channel;
     entry.latestSourcePixelText.clear();
@@ -2845,6 +2851,7 @@ void MultiSourceImageBackend::settleRetiredPages(std::vector<RetiredPage>& retir
 void MultiSourceImageBackend::resetSourcePayload(SourceEntry& entry)
 {
     entry.latestNativeImage.reset();
+    entry.latestRasterCoverage.reset();
     entry.latestRangeFrame.reset();
     entry.latestSourcePixelText.clear();
     entry.presentationDirty = false;
@@ -2978,6 +2985,7 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     const std::uint64_t expectedEntryGeneration = entry.entryGeneration;
     const std::uint64_t expectedPayloadGeneration = entry.payloadGeneration;
     const std::optional<GraphicsImage> nativeImage = entry.latestNativeImage;
+    const auto rasterCoverage = entry.latestRasterCoverage;
     const QString sourcePixelText = entry.latestSourcePixelText;
     const std::optional<ImageColorView> colorView = entry.colorView;
     const std::shared_ptr<const RangeFrame> rangeFrame = entry.latestRangeFrame;
@@ -3001,7 +3009,7 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     {
         if (backendGuard != nullptr)
         {
-            backendGuard->setImage(*nativeImage, sourcePixelText);
+            backendGuard->setImage(*nativeImage, sourcePixelText, rasterCoverage);
         }
         if (colorView.has_value() && backendGuard != nullptr)
         {
