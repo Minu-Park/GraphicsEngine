@@ -3779,6 +3779,115 @@ private slots:
         QVERIFY(std::equal(original.begin(), original.end(), std::begin(aBytes)));
     }
 
+    void declaredCoveragePaintsOnlyInteractivePresentation_data()
+    {
+        QTest::addColumn<int>("path");
+        QTest::newRow("direct") << 0;
+        QTest::newRow("full") << 1;
+        QTest::newRow("fit") << 2;
+        QTest::newRow("tile") << 3;
+    }
+
+    void declaredCoveragePaintsOnlyInteractivePresentation()
+    {
+        QFETCH(int, path);
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        const int width = path == 2 ? 512 : 96;
+        const int height = width / 2;
+        const auto source = path == 0
+            ? makeNativeImage(GraphicsImagePixelFormat::Mono8, width, height)
+            : makeSolidRgba32(width, height, 0, 0, 0, GraphicsImagePixelFormat::RGBX32);
+        QVERIFY(source.isValid());
+        const std::vector<std::uint8_t> original(source.pixels.begin(), source.pixels.end());
+        const auto quarter = static_cast<std::uint64_t>(width / 4);
+        const auto rows = static_cast<std::uint64_t>(height);
+        const GraphicsRasterCoverageReport report{std::nullopt, Regions{
+            {0, 0, quarter, rows, State::Measured},
+            {quarter, 0, quarter, rows, State::Unavailable},
+            {quarter * 2, 0, quarter, rows, State::Unknown}}};
+        const GraphicsRasterCoverageReport complete{std::nullopt, GraphicsCompleteRasterCoverage{}};
+
+        ImageViewBackend backend;
+        backend.resize(320, 200);
+        backend.show();
+        backend.widget()->setFitMode(path == 1 || path == 2);
+        if (path == 0 || path == 3) backend.widget()->setZoomFactor(2.0);
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        const auto apply = [&](const GraphicsRasterCoverageReport* value) {
+            const auto metadata = value == nullptr ? std::nullopt
+                : std::optional<GraphicsRasterCoverageView>{GraphicsRasterCoverageView{"image", value}};
+            backend.setImage(source, {}, ImageHoverSampler::captureRasterCoverage(metadata));
+            if (path == 3)
+            {
+                QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+                QTRY_VERIFY(backend.m_tileScheduler.m_displayed
+                    && backend.m_tileScheduler.m_displayed->request.sourceSerial == backend.m_nativeSourceSerial);
+            }
+            else QTRY_VERIFY(!backend.conversionBusy() && !backend.widget()->image().isNull());
+        };
+        const auto render = [&]() {
+            QImage result(view->viewport()->size(), QImage::Format_RGB32);
+            result.fill(Qt::white);
+            QPainter painter(&result);
+            view->viewport()->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+            return result;
+        };
+        apply(nullptr);
+        QCOMPARE(backend.selectNativeRenderingPath(), path == 0 ? ImageRenderingPolicy::Path::DirectView
+            : path == 1 ? ImageRenderingPolicy::Path::FullFrame
+            : path == 2 ? ImageRenderingPolicy::Path::FitSampling : ImageRenderingPolicy::Path::NativeTile);
+        if (path == 2) QVERIFY(backend.fitSamplingDisplayed());
+        if (path == 3) QVERIFY(backend.nativeTileDisplayed());
+        const QImage plain = render();
+        const QImage plainRaster = backend.widget()->image();
+        const QImage plainSave = backend.renderedSourceImage();
+        QVERIFY(!plainRaster.isNull() && !plainSave.isNull());
+
+        std::array<QRect, 4> areas;
+        for (int index = 0; index != 4; ++index)
+        {
+            const QRectF interior(width * (index + 0.15) / 4.0, height * 0.2,
+                                  width * 0.7 / 4.0, height * 0.6);
+            areas[static_cast<std::size_t>(index)] = view->mapFromScene(interior).boundingRect();
+            QVERIFY(plain.rect().contains(areas[static_cast<std::size_t>(index)]));
+        }
+
+        apply(&report);
+        const QImage painted = render();
+        QCOMPARE(backend.widget()->image(), plainRaster);
+        QCOMPARE(backend.renderedSourceImage(), plainSave);
+        QVERIFY(std::equal(original.begin(), original.end(), source.pixels.begin()));
+        QCOMPARE(painted.copy(areas[0]), plain.copy(areas[0]));
+
+        const auto unavailable = painted.copy(areas[1]);
+        const auto unknown = painted.copy(areas[2]);
+        const auto unreported = painted.copy(areas[3]);
+        QVERIFY(unavailable != plain.copy(areas[1]));
+        QVERIFY(unknown != plain.copy(areas[2]));
+        QVERIFY(unreported != plain.copy(areas[3]));
+        const auto hasWarmPattern = [](const QImage& image) {
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                {
+                    const QColor c = image.pixelColor(x, y);
+                    if (c.red() > c.green() && c.green() > c.blue()) return true;
+                }
+            return false;
+        };
+        QVERIFY(hasWarmPattern(unavailable));
+        QVERIFY(!hasWarmPattern(unknown) && !hasWarmPattern(unreported));
+
+        apply(&complete);
+        QCOMPARE(render(), plain);
+        apply(nullptr);
+        QCOMPARE(render(), plain);
+        QCOMPARE(backend.widget()->image(), plainRaster);
+        QCOMPARE(backend.renderedSourceImage(), plainSave);
+        QVERIFY(std::equal(original.begin(), original.end(), source.pixels.begin()));
+    }
+
     void declaredCoverageReachesZoomedBackendTileLabels()
     {
         using State = GraphicsRasterSampleCoverage;
