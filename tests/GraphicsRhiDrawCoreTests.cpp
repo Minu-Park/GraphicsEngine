@@ -3,6 +3,9 @@
 #include "GraphicsStandardWideMonoSourceFixture.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/View3DBackend.h"
+#include "engine/backends/ImageHoverSampler.h"
+#include "engine/analysis/AnalysisCalculator.h"
+#include "engine/io/GraphicsSceneFileIO.h"
 #include "engine/presentation/DerivedBuildPipeline.h"
 #include "engine/range/GraphicsViewerPreparedDraw.h"
 #include "engine/range/GraphicsViewerPreparedRange.h"
@@ -11,6 +14,7 @@
 #include "graphics/rhi/RhiDrawCore.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QImage>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -1163,6 +1167,197 @@ private slots:
         check(41, 28.F);
         core.didSubmit();
         check(42, 128.F);
+    }
+
+    void affineRangeConsumersAgreeOnSubmittedOriginalSamples_data()
+    {
+        QTest::addColumn<bool>("surface");
+        QTest::addColumn<bool>("unitless");
+        QTest::newRow("micrometres-surface") << true << false;
+        QTest::newRow("micrometres-cloud") << false << false;
+        QTest::newRow("unitless-surface") << true << true;
+        QTest::newRow("unitless-cloud") << false << true;
+    }
+
+    void affineRangeConsumersAgreeOnSubmittedOriginalSamples()
+    {
+        QFETCH(bool, surface);
+        QFETCH(bool, unitless);
+        // Same ordinary affine grid used by the 2D readout/measurement
+        // contract: one missing height, independent auxiliary observations,
+        // independent stored sensor codes, and a known or undeclared unit.
+        GraphicsFrameAssembler builder;
+        RangeFrame range;
+        range.width = range.height = 2;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+        range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
+        range.xOffset = 100; range.yOffset = -20;
+        range.xScale = range.yScale = 0;
+        range.xRowStep = -5; range.yColumnStep = 3;
+        range.zScale = 2.5; range.zOffset = -5.;
+        range.zValues = own<float>(builder, {10, 20, 30, 40});
+        range.rangeRaw = own<std::uint16_t>(builder, {100, 200, 300, 400});
+        range.validMask = own<std::uint8_t>(builder, {1, 0, 1, 1});
+        range.intensity = own<float>(builder, {12.5F, 0.F, 20.25F, 33.F});
+        range.intensityValidMask = own<std::uint8_t>(builder, {1, 1, 0, 1});
+        range.intensityField.displayName = "Reflectance";
+        range.confidence = own<float>(builder, {0.25F, 0.5F, 0.75F, 1.F});
+        range.confidenceValidMask = own<std::uint8_t>(builder, {0, 1, 1, 1});
+        range.confidenceField.displayName = "Quality";
+        range.rgb = own<std::uint8_t>(builder, {1, 11, 21, 2, 12, 22, 3, 13, 23, 4, 14, 24});
+        builder.addRange("affine", range);
+        const auto published = std::move(builder).publish();
+        QVERIFY(published);
+        auto frame = std::make_shared<const GraphicsFrame>(published.value());
+        const auto source = std::shared_ptr<const RangeFrame>(frame, &frame->firstRange()->payload);
+
+        // Independent positions and values in the source's declared domain.
+        // Only physical lengths with a known unit become canonical mm.
+        const std::array<std::array<double, 3>, 4> positions{{
+            {100, -20, 20}, {100, -17, 45}, {95, -20, 70}, {95, -17, 95}}};
+        const double factor = unitless ? 1. : .001;
+        const std::array<std::optional<float>, 4> intensities{12.5F, 0.F, std::nullopt, 33.F};
+        const std::array<std::optional<float>, 4> confidences{std::nullopt, 0.5F, 0.75F, 1.F};
+        const std::array<bool, 4> depths{true, false, true, true};
+        const auto near = [](double actual, double expected) {
+            return std::abs(actual - expected) < 1.e-10;
+        };
+
+        // Native GFD is naturally part of the Viewer target even without VTK;
+        // test the actual ordinary stream roundtrip, not an interchange codec.
+        // This needs only one roundtrip for each source unit.
+        if (surface) {
+            QBuffer buffer;
+            QVERIFY(buffer.open(QIODevice::ReadWrite));
+            QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(*frame, buffer).success);
+            QVERIFY(buffer.seek(0));
+            GraphicsFrameContext context = GraphicsFrameContext::local();
+            const auto loaded = GraphicsSceneFileIO::readGraphicsFrame(buffer, context);
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            const auto* resource = loaded.frame.firstRange();
+            QVERIFY(resource);
+            const auto& restored = resource->payload;
+            QCOMPARE(restored.lengthUnit, source->lengthUnit);
+            QCOMPARE(restored.xyCoordinateMode, source->xyCoordinateMode);
+            QCOMPARE(restored.xOffset, 100.); QCOMPARE(restored.yOffset, -20.);
+            QCOMPARE(restored.xScale, 0.); QCOMPARE(restored.yScale, 0.);
+            QCOMPARE(restored.xRowStep, -5.); QCOMPARE(restored.yColumnStep, 3.);
+            QCOMPARE(restored.zScale, 2.5); QCOMPARE(restored.zOffset, -5.);
+            QCOMPARE(restored.intensityField.displayName, std::string("Reflectance"));
+            QCOMPARE(restored.confidenceField.displayName, std::string("Quality"));
+            const auto same = [](const auto& actual, const auto& original) {
+                QCOMPARE(actual.size(), original.size());
+                QVERIFY(std::equal(actual.begin(), actual.end(), original.begin()));
+            };
+            same(restored.zValues, source->zValues);
+            same(restored.rangeRaw, source->rangeRaw);
+            same(restored.validMask, source->validMask);
+            same(restored.intensity, source->intensity);
+            same(restored.intensityValidMask, source->intensityValidMask);
+            same(restored.confidence, source->confidence);
+            same(restored.confidenceValidMask, source->confidenceValidMask);
+            same(restored.rgb, source->rgb);
+        }
+
+        using namespace graphics::presentation;
+        DerivedBuildRequest request;
+        request.kind = surface ? DerivedBuildKind::Surface : DerivedBuildKind::PointCloud;
+        request.source = source;
+        const auto built = buildDerivedGeometry(request, nullptr);
+        QVERIFY(built.drawPayload && built.drawPayload->payload);
+        auto payload = std::move(*built.drawPayload->payload);
+        QCOMPARE(payload.vertices.size(), std::size_t(3));
+        QCOMPARE(payload.indices.size(), surface ? std::size_t(3) : std::size_t(0));
+        auto& organized = std::get<ge::rhi::OrganizedSource>(*payload.source);
+        QCOMPARE(organized.range.get(), source.get());
+        organized.inspectionResource = QStringLiteral("affine");
+        organized.revision = 73;
+
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        QCOMPARE(fixture.rhi->backend(), QRhi::Null);
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(payload));
+        core.setPointCloudOptions(pointOptions(7));
+        auto camera = makeCamera(false, 10. * factor);
+        camera.focalPoint = {95. * factor, -17. * factor, 95. * factor};
+        camera.position = {95. * factor, -17. * factor, 295. * factor};
+        camera.clippingRange = {.1 * factor, 500. * factor};
+        QVERIFY(core.setCamera(camera));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        const auto calibrated = core.submittedCalibratedRange();
+        QCOMPARE(calibrated.has_value(), !unitless);
+        if (calibrated) {
+            QCOMPARE(calibrated->resource, QStringLiteral("affine"));
+            QCOMPARE(calibrated->revision, std::uint64_t(73));
+        }
+
+        const auto checkPick = [&](const ge::rhi::PickedRangeSample& pick, std::size_t sample) {
+            QCOMPARE(pick.revision, std::uint64_t(73));
+            QCOMPARE(pick.sample, sample);
+            QCOMPARE(pick.anchor.resource, QStringLiteral("affine"));
+            QCOMPARE(pick.anchor.column, int(sample % 2));
+            QCOMPARE(pick.anchor.row, int(sample / 2));
+            QVERIFY(!pick.pixelGridXY);
+            QCOMPARE(pick.lengthUnit, source->lengthUnit);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                QVERIFY(near(pick.position[axis], positions[sample][axis] * factor));
+            QCOMPARE(pick.depthSample, float(10 * (sample + 1)));
+            QCOMPARE(pick.rawSensorDepth, std::optional<std::uint16_t>(100 * (sample + 1)));
+            QCOMPARE(pick.intensity, intensities[sample]);
+            QCOMPARE(pick.confidence, confidences[sample]);
+            const auto n = std::uint8_t(sample + 1);
+            QCOMPARE(pick.rgb, (std::optional<std::array<std::uint8_t, 3>>{{n, std::uint8_t(n + 10), std::uint8_t(n + 20)}}));
+        };
+        // Camera is centred on source sample 3. For the triangular surface,
+        // choose a nearby interior pixel on its only valid face; cloud picks
+        // that original point itself. Null is logical submission, not pixels.
+        const auto hit = core.inspect(surface ? QPointF(102, 104) : QPointF(100, 100), logicalSize);
+        QVERIFY(hit);
+        const auto* picked = std::get_if<ge::rhi::PickedRangeSample>(&*hit);
+        QVERIFY(picked);
+        checkPick(*picked, 3);
+
+        for (std::size_t sample = 0; sample < positions.size(); ++sample) {
+            const QPoint pixel(int(sample % 2), int(sample / 2));
+            const auto followed = core.followRangePick({QStringLiteral("affine"), pixel.x(), pixel.y()});
+            QVERIFY(followed.sameResource);
+            QCOMPARE(followed.sample.has_value(), depths[sample]);
+            if (followed.sample) checkPick(*followed.sample, sample);
+
+            const std::array<std::pair<RangeFrameChannel, std::optional<double>>, 3> expected{{
+                {RangeFrameChannel::Range, depths[sample] ? std::optional<double>(positions[sample][2] * factor) : std::nullopt},
+                {RangeFrameChannel::Intensity, intensities[sample]},
+                {RangeFrameChannel::Confidence, confidences[sample]}}};
+            AnalysisRequest measure;
+            measure.mode = AnalysisMode::Measure;
+            measure.region.shape = AnalysisRegionShape::Rectangle;
+            measure.region.center = pixel;
+            measure.region.width = measure.region.height = 1.;
+            for (const auto& [channel, value] : expected) {
+                // CPU numeric hover and the actual Measure entry both consume
+                // the same immutable source. A missing Z is not a missing
+                // auxiliary observation in 2D.
+                const auto hover = ImageHoverSampler::rangeChannelValueAt(source.get(), channel, pixel);
+                const auto measured = AnalysisCalculator::fromRangeFrame(*source, channel, measure,
+                                                                         GraphicsLengthDisplayUnit::Millimeter);
+                QCOMPARE(hover.has_value(), value.has_value());
+                QCOMPARE(measured.statistics.size(), 1);
+                const auto& stats = measured.statistics.front();
+                QCOMPARE(stats.total, std::uint64_t(1));
+                QCOMPARE(stats.count, value ? std::uint64_t(1) : std::uint64_t(0));
+                if (channel == RangeFrameChannel::Range)
+                    QCOMPARE(measured.statisticsUnit, std::optional<GraphicsLengthUnit>(
+                        unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Millimeter));
+                else
+                    QVERIFY(!measured.statisticsUnit);
+                if (value) {
+                    QVERIFY(hover && near(*hover, *value));
+                    QVERIFY(near(stats.mean, *value));
+                }
+            }
+        }
     }
 
     void affineRangePackingIsTranslationInvariant()
