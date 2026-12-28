@@ -52,13 +52,13 @@ public:
     /** Static/compatibility import; native layout metadata is unavailable. */
     void setImage(const QImage& image, const QString& sourcePixelText = QString());
     /** Native source path; preserves layout metadata for validation and ROI tiles.
-     * Optional explicitly resolved coverage is copied only as metadata for this
-     * source revision, alongside the existing sample view.
+     * Optional explicitly resolved coverage shares only the immutable metadata
+     * snapshot for this source revision, alongside the existing sample view.
      */
     void setImage(
         const GraphicsImage& image,
         const QString& sourcePixelText = QString(),
-        const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
+        ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage = {});
     /** Completes after the active image content has been converted and painted. */
     void whenPresented(std::function<void()> completion);
     /**

@@ -4,6 +4,7 @@
 
 #include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsSceneTypes.h"
+#include "engine/backends/ImageHoverSampler.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -43,11 +44,15 @@ public:
     explicit MultiSourceImageBackend(QWidget* parent = nullptr);
 
     void setImage(const GraphicsImage& image, const QString& sourcePixelText = QString());
-    /** Adds or replaces one named image source for the multi-source preview. */
+    /** Adds or replaces one named image source for the multi-source preview.
+     * Copies only the exact image's resolved coverage metadata, if supplied,
+     * alongside its existing payload revision.
+     */
     void setImage(const GraphicsImage& image,
                   const QString& sourceId,
                   const QString& sourceTitle,
-                  const QString& sourcePixelText = QString());
+                  const QString& sourcePixelText = QString(),
+                  const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
     /** Completes after selected visible payloads convert/paint, or their display is cancelled. */
     void whenPresented(std::function<void()> completion);
     [[nodiscard]] std::uint64_t targetSerial(const QString& pageId) const;
@@ -75,6 +80,7 @@ public:
         QLabel* titleLabel = nullptr;
         ImageViewBackend* backend = nullptr;
         std::optional<GraphicsImage> latestNativeImage;
+        ImageHoverSampler::RasterCoverageSnapshotPtr latestRasterCoverage;
         std::optional<ImageColorView> colorView;
         std::shared_ptr<const RangeFrame> latestRangeFrame;
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
@@ -93,6 +99,7 @@ public:
               titleLabel(other.titleLabel),
               backend(other.backend),
               latestNativeImage(std::move(other.latestNativeImage)),
+              latestRasterCoverage(std::move(other.latestRasterCoverage)),
               colorView(other.colorView),
               latestRangeFrame(std::move(other.latestRangeFrame)),
               latestRangeChannel(other.latestRangeChannel),
@@ -119,6 +126,7 @@ public:
                 titleLabel = other.titleLabel;
                 backend = other.backend;
                 latestNativeImage = std::move(other.latestNativeImage);
+                latestRasterCoverage = std::move(other.latestRasterCoverage);
                 colorView = other.colorView;
                 latestRangeFrame = std::move(other.latestRangeFrame);
                 latestRangeChannel = other.latestRangeChannel;
@@ -408,6 +416,7 @@ private:
         ImageViewBackend* backend = nullptr;
         QPointer<QWidget> backendGuard;
         std::optional<GraphicsImage> latestNativeImage;
+        ImageHoverSampler::RasterCoverageSnapshotPtr latestRasterCoverage;
         // Source-local display preferences survive inactive-backend payload release.
         std::optional<ImageColorView> colorView;
         // Shared with the source backend so a QVector reallocation or entry

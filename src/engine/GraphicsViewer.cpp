@@ -4302,7 +4302,8 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
             [&resourceId](const GraphicsImageResource& r) { return r.descriptor.id == resourceId; });
         if (resource != root.images().end())
         {
-            m_imageBackend->setImage(resource->payload, pageId, title);
+            m_imageBackend->setImage(resource->payload, pageId, title, {},
+                                     root.imageRasterCoverage(resource->descriptor.id));
         }
         return;
     }
@@ -4337,7 +4338,8 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
             {
                 return;
             }
-            m_imageBackend->setImage(resource->payload, pageId, title);
+            m_imageBackend->setImage(resource->payload, pageId, title, {},
+                                     root.imageRasterCoverage(resource->descriptor.id));
             return;
         }
     }
@@ -6079,7 +6081,8 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
         }
         const QString pageId = page->pageId;
         const QString title = page->title;
-        m_imageBackend->setImage(resource.payload, pageId, title);
+        m_imageBackend->setImage(resource.payload, pageId, title, {},
+                                 root.imageRasterCoverage(resource.descriptor.id));
         if (!self)
         {
             return;
@@ -6153,7 +6156,8 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
                 }
                 if (findTabEntry(*afterGridPage, pageId) != nullptr)
                 {
-                    m_imageBackend->setImage(resource->payload, pageId, title);
+                    m_imageBackend->setImage(resource->payload, pageId, title, {},
+                                             root.imageRasterCoverage(resource->descriptor.id));
                     if (!self)
                     {
                         return;

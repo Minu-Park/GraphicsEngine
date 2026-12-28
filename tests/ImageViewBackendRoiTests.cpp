@@ -3613,6 +3613,117 @@ private slots:
         QCOMPARE(backend.colorView().monoShift, quint8{12});
     }
 
+    void viewerReadoutUsesSelectedImageCoverage()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        const auto makeFrame = [](bool withReport) {
+            // Complete ordinary padded original, with a separate explicit
+            // source report only in the first acquisition.
+            const std::uint8_t originalBytes[]{0, 42, 23, 24, 5, 0xA1,
+                                               6, 7, 25, 26, 10, 0xB2};
+            const std::uint8_t independentBytes[]{11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+            const std::uint8_t plainBytes[]{31, 32, 33, 34, 35, 36, 37, 38, 39, 40};
+            GraphicsSampleComponentLayout layout;
+            layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+            layout.extent = GraphicsSampleExtent{5U, 2U};
+            layout.parts.resize(1U);
+            auto& part = layout.parts.front();
+            part.kind = GraphicsSampleStorageKind::Raster;
+            part.extent = layout.extent;
+            part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+            part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+
+            GraphicsFrameBuilder builder;
+            auto raw = builder.addSourceComponent("original", layout, {{originalBytes, sizeof(originalBytes)}});
+            if (withReport)
+                raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
+                    {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable},
+                    {3, 0, 1, 1, State::Unknown}}};
+            builder.addSourceImageView("alias", "original", 0U, "Reported");
+            auto independent = builder.addImage("independent", GraphicsImageSource{
+                independentBytes, 5, 2, GraphicsImagePixelFormat::Mono8, 5, sizeof(independentBytes)},
+                "Independent");
+            independent.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
+            builder.addImage("plain", GraphicsImageSource{
+                plainBytes, 5, 2, GraphicsImagePixelFormat::Mono8, 5, sizeof(plainBytes)}, "Plain");
+            return builder.publish();
+        };
+        const auto first = makeFrame(true);
+        const auto replacement = makeFrame(false);
+        QVERIFY(first && replacement);
+        const auto aliasCoverage = first.value().imageRasterCoverage("alias");
+        QVERIFY(aliasCoverage && aliasCoverage->resourceId == "original");
+        const auto independentCoverage = first.value().imageRasterCoverage("independent");
+        QVERIFY(independentCoverage && independentCoverage->resourceId == "independent");
+        QVERIFY(!first.value().imageRasterCoverage("plain"));
+        QVERIFY(!replacement.value().imageRasterCoverage("alias"));
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.resize(400, 300);
+        viewer.show();
+        QVERIFY(viewer.setFrame(first.value()).admitted());
+        QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Image2D);
+        QTRY_COMPARE(viewer.viewState().pages.size(), std::size_t(3));
+        if (viewer.viewState().sourceLayout != GraphicsSourceLayout::Tabs)
+            QVERIFY(viewer.setSourceLayout(GraphicsSourceLayout::Tabs));
+
+        const auto pageFor = [&viewer](const std::string& title) -> QString {
+            for (const auto& page : viewer.viewState().pages)
+                if (page.title == title) return QString::fromStdString(page.id);
+            return {};
+        };
+        const QString reportedPage = pageFor("Reported");
+        const QString independentPage = pageFor("Independent");
+        const QString plainPage = pageFor("Plain");
+        QVERIFY(!reportedPage.isEmpty() && !independentPage.isEmpty() && !plainPage.isEmpty());
+        QVERIFY(reportedPage != independentPage && reportedPage != plainPage && independentPage != plainPage);
+        const auto backendFor = [&viewer](const QString& id) -> ImageViewBackend* {
+            for (auto* backend : viewer.findChildren<ImageViewBackend*>())
+                if (backend->property("graphicsSourceId").toString() == id) return backend;
+            return nullptr;
+        };
+
+        QVERIFY(viewer.setActive2DSource(reportedPage));
+        auto* reportedBackend = backendFor(reportedPage);
+        QVERIFY(reportedBackend);
+        QTRY_VERIFY(!reportedBackend->widget()->image().isNull());
+        QCOMPARE(reportedBackend->nativeHoverText(QPoint(0, 0)), QStringLiteral("X0 Y0 | Mono 0"));
+        QCOMPARE(reportedBackend->nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Unavailable"));
+        QCOMPARE(reportedBackend->nativeHoverText(QPoint(3, 0)), QStringLiteral("X3 Y0 | Unknown coverage"));
+        QCOMPARE(reportedBackend->widget()->image().pixelColor(2, 0), QColor(23, 23, 23));
+
+        // The real offscreen widget's hover provider forwards the declared
+        // readout text, not a synthetic measured pixel at the same coordinate.
+        auto* view = reportedBackend->widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        QSignalSpy hover(reportedBackend, &ImageViewBackend::hoverInfoChanged);
+        sendMouseMove(view->viewport(), view->mapFromScene(QPointF(2.5, 0.5)));
+        QTRY_VERIFY(std::any_of(hover.cbegin(), hover.cend(), [](const auto& emission) {
+            return emission.at(0).toString() == QStringLiteral("X2 Y0 | Unavailable");
+        }));
+
+        QVERIFY(viewer.setActive2DSource(independentPage));
+        auto* independentBackend = backendFor(independentPage);
+        QVERIFY(independentBackend);
+        QTRY_VERIFY(!independentBackend->widget()->image().isNull());
+        QCOMPARE(independentBackend->nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Unknown coverage"));
+
+        QVERIFY(viewer.setActive2DSource(plainPage));
+        auto* plainBackend = backendFor(plainPage);
+        QVERIFY(plainBackend);
+        QTRY_VERIFY(!plainBackend->widget()->image().isNull());
+        QCOMPARE(plainBackend->nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Mono 33"));
+
+        // Reapplying the existing page uses its own pending payload's report.
+        QVERIFY(viewer.setActive2DSource(reportedPage));
+        QTRY_COMPARE(reportedBackend->nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Unavailable"));
+        QVERIFY(viewer.setFrame(replacement.value()).admitted());
+        QTRY_COMPARE(reportedBackend->nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Mono 23"));
+        QCOMPARE(reportedBackend->nativeHoverText(QPoint(3, 0)), QStringLiteral("X3 Y0 | Mono 24"));
+        QCOMPARE(reportedBackend->widget()->image().pixelColor(2, 0), QColor(23, 23, 23));
+    }
+
     void declaredCoverageFollowsAppliedNativeImage()
     {
         using State = GraphicsRasterSampleCoverage;
@@ -3650,7 +3761,7 @@ private slots:
         QVERIFY(!b.value().imageRasterCoverage("image"));
 
         ImageViewBackend backend;
-        backend.setImage(a.value().firstImage()->payload, {}, coverage);
+        backend.setImage(a.value().firstImage()->payload, {}, ImageHoverSampler::captureRasterCoverage(coverage));
         QVERIFY(!backend.widget()->image().isNull());
         QVERIFY(!backend.nativeTileDisplayed());
         QCOMPARE(backend.nativeHoverText(QPoint(0, 0)), QStringLiteral("X0 Y0 | Mono 0"));
@@ -3684,7 +3795,7 @@ private slots:
         backend.resize(480, 320);
         backend.show();
         backend.widget()->setFitMode(false);
-        backend.setImage(a, {}, coverage);
+        backend.setImage(a, {}, ImageHoverSampler::captureRasterCoverage(coverage));
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         const auto revisionCoverage = backend.m_nativeRasterCoverage;
         QVERIFY(revisionCoverage);

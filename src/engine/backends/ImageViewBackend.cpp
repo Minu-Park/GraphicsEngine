@@ -218,9 +218,8 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
 void ImageViewBackend::setImage(
     const GraphicsImage& image,
     const QString& sourcePixelText,
-    const std::optional<GraphicsRasterCoverageView>& coverage)
+    ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage)
 {
-    auto rasterCoverage = ImageHoverSampler::captureRasterCoverage(coverage);
     const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
     if (!image.isValid())
