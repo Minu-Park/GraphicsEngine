@@ -48,6 +48,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <optional>
@@ -3610,6 +3611,195 @@ private slots:
 
         QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), graphics_test::hangLimitMs);
         QCOMPARE(backend.colorView().monoShift, quint8{12});
+    }
+
+    void declaredCoverageFollowsAppliedNativeImage()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        // Complete ordinary padded source pixels, with an explicit logical
+        // coverage report; the report is not derived from the numeric codes.
+        const std::uint8_t aBytes[]{0, 42, 0, 0, 5, 0xA1, 6, 7, 255, 9, 10, 0xB2};
+        GraphicsSampleComponentLayout layout;
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{5U, 2U};
+        layout.parts.resize(1U);
+        layout.parts[0].kind = GraphicsSampleStorageKind::Raster;
+        layout.parts[0].extent = layout.extent;
+        layout.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+        layout.parts[0].byteOrder = GraphicsSampleByteOrder::NotApplicable;
+
+        GraphicsFrameBuilder aBuilder;
+        auto raw = aBuilder.addSourceComponent("original", layout, {{aBytes, sizeof(aBytes)}});
+        raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
+            {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable},
+            {3, 0, 1, 1, State::Unknown}}};
+        aBuilder.addSourceImageView("image", "original", 0U);
+        const auto a = aBuilder.publish();
+        QVERIFY(a);
+        const auto coverage = a.value().imageRasterCoverage("image");
+        QVERIFY(coverage && coverage->resourceId == "original");
+
+        // An independent ordinary replacement with no report.
+        const std::uint8_t bBytes[]{11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+        GraphicsFrameBuilder bBuilder;
+        bBuilder.addImage("image", GraphicsImageSource{bBytes, 5, 2,
+            GraphicsImagePixelFormat::Mono8, 5, sizeof(bBytes)});
+        const auto b = bBuilder.publish();
+        QVERIFY(b);
+        QVERIFY(!b.value().imageRasterCoverage("image"));
+
+        ImageViewBackend backend;
+        backend.setImage(a.value().firstImage()->payload, {}, coverage);
+        QVERIFY(!backend.widget()->image().isNull());
+        QVERIFY(!backend.nativeTileDisplayed());
+        QCOMPARE(backend.nativeHoverText(QPoint(0, 0)), QStringLiteral("X0 Y0 | Mono 0"));
+        QCOMPARE(backend.nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Unavailable"));
+        QCOMPARE(backend.nativeHoverText(QPoint(3, 0)), QStringLiteral("X3 Y0 | Unknown coverage"));
+        QCOMPARE(backend.widget()->image().pixelColor(2, 0), QColor(0, 0, 0));
+
+        backend.setImage(b.value().firstImage()->payload);
+        QVERIFY(!backend.widget()->image().isNull());
+        QCOMPARE(backend.nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Mono 13"));
+        QCOMPARE(backend.nativeHoverText(QPoint(3, 0)), QStringLiteral("X3 Y0 | Mono 14"));
+        QCOMPARE(backend.widget()->image().pixelColor(2, 0), QColor(13, 13, 13));
+        const auto& original = a.value().firstSourceComponent()->payload.partBytes.front();
+        QCOMPARE(original.size(), sizeof(aBytes));
+        QVERIFY(std::equal(original.begin(), original.end(), std::begin(aBytes)));
+    }
+
+    void declaredCoverageReachesZoomedBackendTileLabels()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        const auto a = makeSolidRgba32(64, 64, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
+        const auto b = makeSolidRgba32(64, 64, 30, 60, 90, GraphicsImagePixelFormat::RGBX32);
+        QVERIFY(a.isValid() && b.isValid());
+        const GraphicsRasterCoverageReport report{std::nullopt, Regions{
+            {0, 0, 31, 64, State::Measured}, {31, 0, 1, 64, State::Unavailable},
+            {32, 0, 32, 64, State::Unknown}}};
+        const auto coverage = std::optional<GraphicsRasterCoverageView>{GraphicsRasterCoverageView{"image", &report}};
+
+        ImageViewBackend backend;
+        backend.resize(480, 320);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.setImage(a, {}, coverage);
+        QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
+        const auto revisionCoverage = backend.m_nativeRasterCoverage;
+        QVERIFY(revisionCoverage);
+        backend.widget()->setZoomFactor(96.0);
+        QVERIFY(backend.widget()->setViewportCenter(QPointF(31.5, 31.5)));
+        auto* view = backend.widget()->findChild<QGraphicsView*>();
+        QVERIFY(view);
+        const auto rendered = [&]() {
+            QImage result(view->viewport()->size(), QImage::Format_RGB32);
+            result.fill(Qt::white);
+            QPainter painter(&result);
+            view->viewport()->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+            return result;
+        };
+        const auto currentLabels = [&]() {
+            const auto& displayed = backend.m_tileScheduler.m_displayed;
+            return displayed && displayed->request.sourceSerial == backend.m_nativeSourceSerial
+                && displayed->request.capturePixelValues && !backend.conversionBusy();
+        };
+        QTRY_VERIFY(currentLabels());
+        QCOMPARE(backend.m_nativeRasterCoverage.get(), revisionCoverage.get());
+        const auto visible = backend.widget()->visibleLogicalRect();
+        QVERIFY(visible.contains(QPoint(31, 31)) && visible.contains(QPoint(32, 31)));
+        const auto rect = backend.displayedNativeTileRect();
+        QVERIFY(rect.contains(QPoint(31, 31)) && rect.contains(QPoint(32, 31)));
+        const QImage actualA = rendered();
+        // Compare the actual backend-installed provider's rendered labels
+        // with an independent expected provider, using the same viewport.
+        const auto expectedProvider = [rect](const QPoint& p) {
+            if (!rect.contains(p)) return QString();
+            if (p.x() == 31) return QStringLiteral("Unavailable");
+            if (p.x() >= 32) return QStringLiteral("Unknown");
+            return QStringLiteral("R 8\nG 90\nB 170");
+        };
+        backend.widget()->setPixelValueProvider(expectedProvider);
+        const QImage expectedA = rendered();
+        QCOMPARE(actualA, expectedA);
+        backend.widget()->setPixelValueProvider([rect, expectedProvider](const QPoint& p) {
+            if (rect.contains(p) && p.x() == 31) return QStringLiteral("R 8\nG 90\nB 170");
+            return expectedProvider(p);
+        });
+        QVERIFY(expectedA != rendered());
+        backend.widget()->setPixelValueProvider([rect, expectedProvider](const QPoint& p) {
+            if (rect.contains(p) && p.x() >= 32) return QStringLiteral("R 8\nG 90\nB 170");
+            return expectedProvider(p);
+        });
+        QVERIFY(expectedA != rendered());
+
+        // New complete source, no report; actual accepted tile labels return
+        // to the ordinary measured values and do not inherit the metadata.
+        backend.setImage(b);
+        QTRY_VERIFY(currentLabels());
+        QVERIFY(!backend.m_nativeRasterCoverage);
+        const auto rectB = backend.displayedNativeTileRect();
+        const QImage actualB = rendered();
+        backend.widget()->setPixelValueProvider([rectB](const QPoint& p) {
+            return rectB.contains(p) ? QStringLiteral("R 30\nG 60\nB 90") : QString();
+        });
+        QCOMPARE(actualB, rendered());
+    }
+
+    void declaredCoverageFollowsCapturedTileLabels()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        // A complete ordinary RGBX raster: measured colors are unchanged;
+        // coverage is supplied independently of the stored channel values.
+        const auto a = makeSolidRgba32(8, 4, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
+        const auto b = makeSolidRgba32(8, 4, 30, 60, 90, GraphicsImagePixelFormat::RGBX32);
+        QVERIFY(a.isValid() && b.isValid());
+
+        const auto report = GraphicsRasterCoverageReport{std::nullopt, Regions{
+            {0, 0, 2, 4, State::Measured},
+            {2, 0, 1, 4, State::Unavailable},
+            {3, 0, 1, 4, State::Unknown}}};
+        const auto coverage = std::optional<GraphicsRasterCoverageView>{GraphicsRasterCoverageView{"image", &report}};
+
+        QObject context;
+        NativeTileScheduler::PixelValues labels;
+        QImage raster;
+        NativeTileScheduler scheduler(&context,
+            [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
+                raster = image;
+                labels = std::move(values);
+                return true;
+            }, []() {}, []() {});
+        NativeTileScheduler::Request request;
+        request.source = a;
+        request.plan = ImageDisplayPlan::resolve(a, {});
+        request.colorView = request.plan.view;
+        request.sourceRect = QRect(0, 0, a.width, a.height);
+        request.presentationSize = request.sourceRect.size();
+        request.capturePixelValues = true;
+        request.sourceSerial = 1U;
+        request.rasterCoverage = ImageHoverSampler::captureRasterCoverage(coverage);
+        QVERIFY(scheduler.request(request, request.sourceRect, false));
+        QTRY_VERIFY(bool(labels) && !scheduler.busy());
+        QCOMPARE(labels(QPoint(0, 0)), QStringLiteral("R 8\nG 90\nB 170"));
+        QCOMPARE(labels(QPoint(2, 0)), QStringLiteral("Unavailable"));
+        QCOMPARE(labels(QPoint(3, 0)), QStringLiteral("Unknown"));
+        QCOMPARE(raster.pixelColor(2, 0), QColor(8, 90, 170));
+        const auto acceptedLabels = labels;
+
+        request.source = b;
+        request.plan = ImageDisplayPlan::resolve(b, {});
+        request.colorView = request.plan.view;
+        request.rasterCoverage.reset();
+        ++request.sourceSerial;
+        QVERIFY(scheduler.request(request, request.sourceRect, false));
+        QTRY_VERIFY(!scheduler.busy());
+        QCOMPARE(labels(QPoint(2, 0)), QStringLiteral("R 30\nG 60\nB 90"));
+        QCOMPARE(labels(QPoint(3, 0)), QStringLiteral("R 30\nG 60\nB 90"));
+        QCOMPARE(acceptedLabels(QPoint(2, 0)), QStringLiteral("Unavailable"));
+        QCOMPARE(acceptedLabels(QPoint(3, 0)), QStringLiteral("Unknown"));
+        QCOMPARE(raster.pixelColor(2, 0), QColor(30, 60, 90));
     }
 
     void nativeTileHoverWaitsForAcceptedSource_data()

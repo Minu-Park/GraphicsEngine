@@ -16,10 +16,40 @@
 #include <QPoint>
 #include <QString>
 
+#include <memory>
 #include <optional>
+#include <string>
 
 namespace ImageHoverSampler
 {
+/** Immutable snapshot of explicit raster readout metadata, never a frame or
+ * sample span. The report remains the one selected by the caller's exact
+ * resource lookup. Captured-label requests share this source revision's
+ * snapshot rather than copying the report for each viewport change.
+ */
+struct RasterCoverageSnapshot
+{
+    std::string authorityResourceId;
+    GraphicsRasterCoverageReport report;
+};
+
+using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
+
+[[nodiscard]] inline RasterCoverageSnapshotPtr captureRasterCoverage(
+    const std::optional<GraphicsRasterCoverageView>& coverage)
+{
+    if (!coverage || !coverage->report) return {};
+    return std::make_shared<const RasterCoverageSnapshot>(
+        RasterCoverageSnapshot{std::string(coverage->resourceId), *coverage->report});
+}
+
+[[nodiscard]] inline std::optional<GraphicsRasterCoverageView> rasterCoverageView(
+    const RasterCoverageSnapshotPtr& snapshot) noexcept
+{
+    if (!snapshot) return std::nullopt;
+    return GraphicsRasterCoverageView{snapshot->authorityResourceId, &snapshot->report};
+}
+
 /**
  * @brief Formats compact source values for a zoomed pixel cell without display mapping.
  * @details Bayer values are Raw R/G/B CFA codes in the original stored bit depth.
