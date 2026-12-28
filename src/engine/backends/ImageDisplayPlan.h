@@ -65,6 +65,7 @@ struct Plan
     bool cbFirst = false;
     bool rgba32 = false;
     bool floatingScalar = false;
+    bool markUnavailableSamples = false; // Interactive Float32 presentation only.
     NativePixelDecoding::BayerPattern bayerPattern = NativePixelDecoding::BayerPattern::GR;
     NativePixelDecoding::BiColorPattern biColorPattern = NativePixelDecoding::BiColorPattern::RGBG;
 };

@@ -1538,6 +1538,109 @@ private slots:
         QCOMPARE(acceptedRaster, reference.copy(request.sourceRect));
     }
 
+    void floatingScalarUnavailableIsDistinctFromValidBlack()
+    {
+        const auto source = [](const bool unavailable) {
+            auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{
+                0.0F, unavailable ? std::numeric_limits<float>::quiet_NaN() : 0.0F,
+                1.0F, 0.5F});
+            GraphicsFrameAssembler builder;
+            GraphicsImage image;
+            image.pixels = builder.borrow<std::uint8_t>(values,
+                reinterpret_cast<const std::uint8_t*>(values->data()),
+                values->size() * sizeof(float), GraphicsBorrow::Immutable).value();
+            image.width = image.height = 2;
+            image.stride = 2 * sizeof(float);
+            image.bitsPerPixel = 32;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+            return image;
+        };
+        ImageViewBackend backend;
+        backend.resize(320, 240);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        const auto image = source(true);
+        QVERIFY(image.isValid());
+        backend.setImage(image);
+        QTRY_VERIFY(!backend.conversionBusy());
+        const auto displayed = backend.widget()->image();
+        QCOMPARE(displayed.size(), QSize(2, 2));
+        QCOMPARE(displayed.pixelColor(0, 0), QColor(Qt::black));
+        const auto missing = displayed.pixelColor(1, 0);
+        QVERIFY(missing != QColor(Qt::black));
+        QVERIFY(missing.red() != missing.green() || missing.green() != missing.blue());
+        QCOMPARE(displayed.pixelColor(0, 1), QColor(Qt::white));
+        const auto plan = ImageDisplayPlan::resolve(image, {});
+        auto tilePlan = plan;
+        tilePlan.markUnavailableSamples = true;
+        const auto tile = NativeImageConversion::convertNativeTile(
+            image, tilePlan, QRect(0, 0, 2, 2), QSize(2, 2), {}, 1);
+        QVERIFY(!tile.isNull());
+        QCOMPARE(tile.pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(tile.pixelColor(1, 0), missing);
+        QCOMPARE(tile.pixelColor(0, 1), QColor(Qt::white));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0)), QStringLiteral("0"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)), QString::fromUtf8("—"));
+        const auto measured = GraphicsCpu::measureRectangle(image, {1., 0., 1., 1., 0.});
+        QVERIFY(measured);
+        QCOMPARE(measured.value().count, std::uint64_t(0));
+        const auto measuredZero = GraphicsCpu::measureRectangle(image, {0., 0., 1., 1., 0.});
+        QVERIFY(measuredZero);
+        QCOMPARE(measuredZero.value().count, std::uint64_t(1));
+        QCOMPARE(measuredZero.value().mean, 0.0);
+        QCOMPARE(graphicsImageScalarAt(image, 0, 0), 0.0);
+        QVERIFY(std::isnan(graphicsImageScalarAt(image, 1, 0)));
+        // The distinct marker is the interactive presentation, not the saved
+        // raster or the measured native samples.
+        const auto exported = backend.renderedSourceImage();
+        QCOMPARE(exported.pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(exported.pixelColor(1, 0), QColor(Qt::black));
+
+        const auto finite = source(false);
+        backend.setImage(finite);
+        QTRY_VERIFY(!backend.conversionBusy());
+        QCOMPARE(backend.widget()->image().format(), QImage::Format_Grayscale8);
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(backend.widget()->image().pixelColor(1, 0), QColor(Qt::black));
+        QCOMPARE(backend.widget()->image().pixelColor(0, 1), QColor(Qt::white));
+    }
+
+    void floatingScalarUnavailablePositionsAcrossRows()
+    {
+        const float unavailable = std::numeric_limits<float>::quiet_NaN();
+        auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{
+            unavailable, 0.0F, unavailable, 0.5F, 1.0F, unavailable,
+            0.0F, 1.0F, 0.5F, unavailable, 0.0F, unavailable});
+        GraphicsFrameAssembler builder;
+        GraphicsImage image;
+        image.pixels = builder.borrow<std::uint8_t>(values,
+            reinterpret_cast<const std::uint8_t*>(values->data()),
+            values->size() * sizeof(float), GraphicsBorrow::Immutable).value();
+        image.width = 4;
+        image.height = 3;
+        image.stride = 4 * sizeof(float);
+        image.bitsPerPixel = 32;
+        image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+        QVERIFY(image.isValid());
+        auto plan = ImageDisplayPlan::resolve(image, {});
+        plan.markUnavailableSamples = true;
+        const auto full = NativeImageConversion::convertNativeTile(
+            image, plan, QRect(0, 0, 4, 3), QSize(4, 3), {}, 1);
+        QCOMPARE(full.size(), QSize(4, 3));
+        const QColor expected[] = {Qt::magenta, Qt::black, Qt::magenta, QColor(128, 128, 128),
+            Qt::white, Qt::magenta, Qt::black, Qt::white,
+            QColor(128, 128, 128), Qt::magenta, Qt::black, Qt::magenta};
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 4; ++x)
+                QCOMPARE(full.pixelColor(x, y), expected[y * 4 + x]);
+        const auto crop = NativeImageConversion::convertNativeTile(
+            image, plan, QRect(1, 0, 2, 3), QSize(2, 3), {}, 1);
+        QCOMPARE(crop.size(), QSize(2, 3));
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 2; ++x)
+                QCOMPARE(crop.pixelColor(x, y), expected[y * 4 + x + 1]);
+    }
+
     void pixelLabelsReadRawCodesAndPhysicalRange()
     {
         auto mono = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2);
