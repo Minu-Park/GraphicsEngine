@@ -535,6 +535,99 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
     assert(spans == 4U);
 }
 
+/** Explicit normal coverage retains the same authority and physical sample spans. */
+void rasterCoverageRoundTrip()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const Storage storage;
+    const std::vector<std::uint8_t> rawBytes{0, 42, 0, 0, 5, 0xA1, 6, 7, 255, 9, 10, 0xB2};
+    const std::vector<std::uint8_t> imageBytes{0, 42, 0, 0, 5, 6, 7, 255, 9, 10};
+    GraphicsSampleComponent source;
+    source.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    source.layout.extent = GraphicsSampleExtent{5U, 2U};
+    source.layout.source.sourceId = 0U;
+    source.layout.parts.resize(1U);
+    auto& part = source.layout.parts[0];
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = source.layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    part.source.partId = 0U;
+    source.partBytes.push_back(storage.put<std::uint8_t>(0U, 0U, rawBytes));
+    auto original = named("native");
+    original.rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
+        {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable},
+        {3, 0, 1, 1, State::Unknown}}};
+
+    GraphicsFrameAssembler builder;
+    auto& content = builder.content();
+    content.sourceComponents.push_back({original, source, std::nullopt});
+    GraphicsImage image;
+    image.width = 5; image.height = 2; image.stride = 6;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    auto alias = named("image");
+    alias.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, "native", 0U});
+    content.images.push_back({alias, image, std::nullopt});
+
+    auto own = image;
+    own.stride = 5;
+    own.pixels = storage.put<std::uint8_t>(0U, 32U, imageBytes);
+    auto derived = named("derived");
+    derived.derivedFromSources.push_back({"native", 0U});
+    derived.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}};
+    content.images.push_back({derived, own, std::nullopt});
+
+    own.pixels = storage.put<std::uint8_t>(0U, 64U, imageBytes);
+    auto unknown = named("unknown");
+    unknown.rasterCoverage = GraphicsRasterCoverageReport{};
+    content.images.push_back({unknown, own, std::nullopt});
+    own.pixels = storage.put<std::uint8_t>(0U, 96U, imageBytes);
+    content.images.push_back({named("plain"), own, std::nullopt});
+
+    const auto built = builder.publish();
+    assert(built && built.value().isValid());
+    const auto encoded = write(built.value(), storage);
+    const auto restored = read(encoded, storage);
+    assert(restored && restored.value().isValid());
+    const auto& frame = restored.value();
+    assert(write(frame, storage) == encoded);
+    assert(frame.sourceComponents().size() == 1U && frame.images().size() == 4U);
+    const auto& raw = *frame.firstSourceComponent();
+    assert(raw.payload.layout.format == source.layout.format);
+    assert(raw.payload.layout.source.sourceId == 0U && raw.payload.layout.parts[0].source.partId == 0U);
+    assert(std::equal(rawBytes.begin(), rawBytes.end(), raw.payload.partBytes[0].begin()));
+    assert(raw.payload.partBytes[0].data() == frame.firstImage()->payload.pixels.data());
+    assert(raw.payload.partBytes[0].allocation() == frame.firstImage()->payload.pixels.allocation());
+    assert(!frame.firstImage()->descriptor.rasterCoverage);
+    const auto coverage = frame.imageRasterCoverage("image");
+    assert(coverage && coverage->resourceId == "native");
+    assert(coverage->report == &*raw.descriptor.rasterCoverage && coverage->report->sourcePartIndex == 0U);
+    const auto& regions = std::get<Regions>(coverage->report->coverage);
+    assert(regions.size() == 3U);
+    assert(regions[0].column == 0U && regions[0].row == 0U && regions[0].width == 2U
+        && regions[0].height == 2U && regions[0].state == State::Measured);
+    assert(regions[1].column == 2U && regions[1].row == 0U && regions[1].width == 1U
+        && regions[1].height == 2U && regions[1].state == State::Unavailable);
+    assert(regions[2].column == 3U && regions[2].row == 0U && regions[2].width == 1U
+        && regions[2].height == 1U && regions[2].state == State::Unknown);
+    const auto complete = frame.imageRasterCoverage("derived");
+    assert(complete && complete->resourceId == "derived" && !complete->report->sourcePartIndex);
+    assert(std::holds_alternative<GraphicsCompleteRasterCoverage>(complete->report->coverage));
+    const auto empty = frame.imageRasterCoverage("unknown");
+    assert(empty && empty->resourceId == "unknown" && !empty->report->sourcePartIndex);
+    assert(std::get<Regions>(empty->report->coverage).empty());
+    assert(!frame.imageRasterCoverage("plain"));
+    for (std::size_t index = 1U; index < frame.images().size(); ++index)
+        assert(std::equal(imageBytes.begin(), imageBytes.end(), frame.images()[index].payload.pixels.begin()));
+    std::size_t spans = 0U, bytes = 0U;
+    auto count = [&](const auto& span, std::size_t, std::size_t) {
+        if (!span.empty()) { ++spans; bytes += span.sizeBytes(); }
+    };
+    graphics_frame_detail::forEachSpan(frame, count);
+    assert(spans == 4U && bytes == 42U);
+}
+
 /** The report and an evidenced standard layout are independent facts, including absence versus zero. */
 void reportedAndStandardLayoutIdentitiesRoundTrip()
 {
@@ -1439,6 +1532,11 @@ static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--raster-coverage")
+    {
+        rasterCoverageRoundTrip();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--affine-range")
     {
         affineRangeRoundTrip();
@@ -1479,6 +1577,7 @@ int main(int argc, char** argv)
         laterFieldsAreSkipped();
         return 0;
     }
+    rasterCoverageRoundTrip();
     affineRangeRoundTrip();
     sourceLayoutsAndPhysicalPartsRoundTrip();
     reportedAndStandardLayoutIdentitiesRoundTrip();

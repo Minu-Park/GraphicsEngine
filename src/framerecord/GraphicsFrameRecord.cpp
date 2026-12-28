@@ -250,6 +250,9 @@ void describeResource(Io& io, Resource& resource)
     });
     describeSampleAliases(io, 9U, descriptor.sampleAliases);
     describeDerivedSources(io, 10U, descriptor.derivedFromSources);
+    io.optional(11U, descriptor.rasterCoverage, [&io](auto& coverage) {
+        if (!describeRasterCoverageReport(io, coverage)) io.invalidLayout();
+    });
 }
 
 template <typename Io, typename Image>
