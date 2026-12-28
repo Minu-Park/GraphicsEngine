@@ -227,6 +227,13 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
                     .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
             return tr("X%1 Y%2 | Confidence %3").arg(pixel.x()).arg(pixel.y()).arg(code);
         }
+        if (content == GraphicsContentKind::Intensity)
+        {
+            if (plan.sampleFormat == QImage::Format_Grayscale16)
+                return tr("X%1 Y%2 | Intensity %3 (%4)").arg(pixel.x()).arg(pixel.y()).arg(code)
+                    .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+            return tr("X%1 Y%2 | Intensity %3").arg(pixel.x()).arg(pixel.y()).arg(code);
+        }
         if (content == GraphicsContentKind::Range || content == GraphicsContentKind::Disparity)
         {
             const auto label = content == GraphicsContentKind::Range ? tr("Range code") : tr("Disparity code");
