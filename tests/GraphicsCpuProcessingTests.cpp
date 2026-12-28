@@ -461,6 +461,7 @@ void measureLargeOffsetTinyRangeAndTightRectangle()
 
 void testUnpackImageCodes();
 void testLowBitMonoSource();
+void testSignedMonoSource();
 void testDemosaicBayer();
 void testDemosaicBayerPackings();
 
@@ -481,6 +482,11 @@ int main(int argc, char** argv)
         testCpuRgbWordPlanarSource();
         return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--standard-signed-mono")
+    {
+        testSignedMonoSource();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--standard-low-bit-mono")
     {
         testLowBitMonoSource();
@@ -499,6 +505,7 @@ int main(int argc, char** argv)
     measureLargeOffsetTinyRangeAndTightRectangle();
     testUnpackImageCodes();
     testLowBitMonoSource();
+    testSignedMonoSource();
     testDemosaicBayer();
     testDemosaicBayerPackings();
 }

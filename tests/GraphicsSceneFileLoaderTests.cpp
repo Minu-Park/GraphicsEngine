@@ -6,6 +6,7 @@
 #include "GraphicsStandardWideMonoSourceFixture.h"
 #include "GraphicsStandardMono1pSourceFixture.h"
 #include "GraphicsStandardLowBitMonoSourceFixture.h"
+#include "GraphicsStandardSignedMonoSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
@@ -1218,6 +1219,7 @@ private slots:
     void standardMono1pAliasKeepsOriginalCodes();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes_data();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes();
+    void standardSignedMonoDerivedViewKeepsOriginalCodes();
     void standardRgb8a32AliasKeepsThreeOriginalCodes();
     void standardBgr8a32DerivedViewKeepsThreeOriginalCodes();
     void standardRgbPlanarDerivedViewKeepsOriginalParts_data();
@@ -4790,6 +4792,70 @@ void GraphicsSceneFileLoaderTests::standardYcbcr422AliasesKeepOriginalValues()
     }
 }
 
+namespace
+{
+void checkMonoSourceContainers(const GraphicsFrame& frame, GraphicsFrameContext& context,
+    const std::function<void(const GraphicsFrame&)>& check)
+{
+    // Both original and derived physical sample spans are transported once.
+    struct RelocatedSpans final : GraphicsSampleLocator, GraphicsSampleProvider
+    {
+        std::array<GraphicsSpan<std::uint8_t>, 2> source, destination;
+        mutable std::size_t located = 0U, provided = 0U;
+        GraphicsResult<GraphicsStoragePlace> locate(const void* data, std::size_t size, std::size_t) const noexcept override
+        {
+            for (std::uint32_t i = 0U; i < source.size(); ++i)
+                if (source[i].data() == data && source[i].size() == size)
+                {
+                    ++located;
+                    return GraphicsStoragePlace{i, 0U};
+                }
+            return GraphicsFrameError::InvalidInput;
+        }
+        GraphicsResult<GraphicsSpan<std::uint8_t>> samples(const GraphicsStoragePlace& place, std::uint64_t size,
+            std::size_t) const noexcept override
+        {
+            if (place.storage >= destination.size() || place.offset != 0U || destination[place.storage].size() != size)
+                return GraphicsFrameError::InvalidInput;
+            ++provided;
+            return destination[place.storage];
+        }
+    } relocation;
+    relocation.source = {frame.firstSourceComponent()->payload.partBytes[0],
+                         frame.firstImage()->payload.pixels};
+    GraphicsSampleComponentLayout rawLayout;
+    rawLayout.parts.resize(relocation.source.size());
+    GraphicsFrameBuilder storage(context);
+    storage.addSourceComponent("record-storage", rawLayout,
+        {{relocation.source[0].data(), relocation.source[0].size()},
+         {relocation.source[1].data(), relocation.source[1].size()}});
+    const auto copied = storage.publish();
+    QVERIFY(copied);
+    std::copy_n(copied.value().firstSourceComponent()->payload.partBytes.begin(),
+        relocation.destination.size(), relocation.destination.begin());
+    std::vector<std::uint8_t> record;
+    QVERIFY(writeGraphicsFrameRecord(frame, relocation, record));
+    QCOMPARE(relocation.located, std::size_t(2));
+    const auto transported = readGraphicsFrameRecord(record.data(), record.size(), relocation, context);
+    QVERIFY(transported);
+    QCOMPARE(relocation.provided, std::size_t(2));
+    check(transported.value());
+    QVERIFY(transported.value().firstSourceComponent()->payload.partBytes[0].data() != relocation.source[0].data());
+    QVERIFY(transported.value().firstImage()->payload.data() != relocation.source[1].data());
+
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame, output).success);
+    output.close();
+    QBuffer input(&encoded);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, context);
+    QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+    check(restored.frame);
+}
+} // namespace
+
 void GraphicsSceneFileLoaderTests::standardLowBitMonoDerivedViewKeepsOriginalCodes_data()
 {
     QTest::addColumn<int>("formatIndex");
@@ -4856,63 +4922,63 @@ void GraphicsSceneFileLoaderTests::standardLowBitMonoDerivedViewKeepsOriginalCod
     };
     check(projected.value());
 
-    // Both normal physical sample spans are transported once. The original
-    // retains its independent identity, while the Mono16 codes are derived.
-    struct RelocatedSpans final : GraphicsSampleLocator, GraphicsSampleProvider
-    {
-        std::array<GraphicsSpan<std::uint8_t>, 2> source, destination;
-        mutable std::size_t located = 0U, provided = 0U;
-        GraphicsResult<GraphicsStoragePlace> locate(const void* data, std::size_t size, std::size_t) const noexcept override
-        {
-            for (std::uint32_t i = 0U; i < source.size(); ++i)
-                if (source[i].data() == data && source[i].size() == size)
-                {
-                    ++located;
-                    return GraphicsStoragePlace{i, 0U};
-                }
-            return GraphicsFrameError::InvalidInput;
-        }
-        GraphicsResult<GraphicsSpan<std::uint8_t>> samples(const GraphicsStoragePlace& place, std::uint64_t size,
-            std::size_t) const noexcept override
-        {
-            if (place.storage >= destination.size() || place.offset != 0U || destination[place.storage].size() != size)
-                return GraphicsFrameError::InvalidInput;
-            ++provided;
-            return destination[place.storage];
-        }
-    } relocation;
-    relocation.source = {projected.value().firstSourceComponent()->payload.partBytes[0],
-                         projected.value().firstImage()->payload.pixels};
-    GraphicsSampleComponentLayout rawLayout;
-    rawLayout.parts.resize(relocation.source.size());
-    GraphicsFrameBuilder storage(context);
-    storage.addSourceComponent("record-storage", rawLayout,
-        {{relocation.source[0].data(), relocation.source[0].size()},
-         {relocation.source[1].data(), relocation.source[1].size()}});
-    const auto copied = storage.publish();
-    QVERIFY(copied);
-    std::copy_n(copied.value().firstSourceComponent()->payload.partBytes.begin(),
-        relocation.destination.size(), relocation.destination.begin());
-    std::vector<std::uint8_t> record;
-    QVERIFY(writeGraphicsFrameRecord(projected.value(), relocation, record));
-    QCOMPARE(relocation.located, std::size_t(2));
-    const auto transported = readGraphicsFrameRecord(record.data(), record.size(), relocation, context);
-    QVERIFY(transported);
-    QCOMPARE(relocation.provided, std::size_t(2));
-    check(transported.value());
-    QVERIFY(transported.value().firstSourceComponent()->payload.partBytes[0].data() != relocation.source[0].data());
-    QVERIFY(transported.value().firstImage()->payload.data() != relocation.source[1].data());
+    checkMonoSourceContainers(projected.value(), context, check);
+}
 
-    QByteArray encoded;
-    QBuffer output(&encoded);
-    QVERIFY(output.open(QIODevice::WriteOnly));
-    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(projected.value(), output).success);
-    output.close();
-    QBuffer input(&encoded);
-    QVERIFY(input.open(QIODevice::ReadOnly));
-    const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, context);
-    QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
-    check(restored.frame);
+void GraphicsSceneFileLoaderTests::standardSignedMonoDerivedViewKeepsOriginalCodes()
+{
+    using namespace GraphicsStandardSignedMonoSourceFixture;
+    const auto declared = layout();
+    auto context = GraphicsFrameContext::local();
+    const auto original = sourceFrame(context);
+    QVERIFY(original && !original.value().hasImage());
+    const auto projected = GraphicsCpu::deriveSignedMonoView(context, original.value(), "signed-source", "signed-view");
+    QVERIFY(projected && !original.value().hasImage());
+    QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[0].data(),
+        original.value().firstSourceComponent()->payload.partBytes[0].data());
+    const auto check = [&](const GraphicsFrame& frame) {
+        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(frame.images().size(), std::size_t(1));
+        const auto& src = *frame.firstSourceComponent();
+        const auto& output = *frame.firstImage();
+        QVERIFY(src.payload.layout.format == declared.format);
+        QCOMPARE(src.payload.layout.parts[0].raster->rowStrideBits.value(), std::uint64_t(stride * 8));
+        QCOMPARE(src.payload.partBytes[0].size(), bytes.size());
+        QVERIFY(std::equal(bytes.begin(), bytes.end(), src.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(src.descriptor.capture, original.value().firstSourceComponent()->descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture, src.descriptor.capture));
+        QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(51));
+        QCOMPARE(output.descriptor.derivedFromSources.size(), std::size_t(1));
+        QVERIFY(output.descriptor.derivedFromSources.front().sourceComponentId == src.descriptor.id);
+        QVERIFY(!output.descriptor.derivedFromSources.front().partIndex && output.descriptor.sampleAliases.empty());
+        const auto& image = output.payload;
+        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Mono32Signed);
+        QCOMPARE(image.stride, width * 4);
+        QCOMPARE(image.declaredMonoSourceBits, std::uint8_t(8));
+        QCOMPARE(image.pixels.size(), std::size_t(width * height * 4));
+        QVERIFY(image.data() != src.payload.partBytes[0].data());
+        QImage scratch;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image, scratch, {}, 1);
+        QCOMPARE(raster.size(), QSize(width, height));
+        const auto plan = ImageDisplayPlan::resolve(image, {});
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const auto value = samples[y * width + x];
+                std::int32_t stored;
+                std::memcpy(&stored, image.data() + y * image.stride + x * 4, sizeof(stored));
+                QCOMPARE(stored, value);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, GraphicsCpu::AnalysisPixelChannel::Raw) == value);
+                QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y)),
+                    QStringLiteral("X%1 Y%2 | Mono %3").arg(x).arg(y).arg(value));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)), QString::number(value));
+                // Auto grayscale uses the observed min/max; this normal
+                // fixture contains both signed extrema, hence shade = code+128.
+                QCOMPARE(raster.pixelColor(x, y), QColor(value + 128, value + 128, value + 128));
+            }
+    };
+    check(projected.value());
+    checkMonoSourceContainers(projected.value(), context, check);
 }
 
 void GraphicsSceneFileLoaderTests::standardMono1pAliasKeepsOriginalCodes()
