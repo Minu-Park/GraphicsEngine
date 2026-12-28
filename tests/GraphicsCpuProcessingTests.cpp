@@ -22,6 +22,7 @@
 
 void testCpuColorDecode();
 void testCpuBgrAlignedSource();
+void testCpuYcbcr420Source();
 void testCpuRgbPlanarSource();
 void testCpuRgbWordPlanarSource();
 
@@ -467,6 +468,11 @@ void testDemosaicBayerPackings();
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--standard-ycbcr420")
+    {
+        testCpuYcbcr420Source();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--standard-bgr-aligned")
     {
         testCpuBgrAlignedSource();

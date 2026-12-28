@@ -14,6 +14,7 @@
 #include "GraphicsStandardC16DiagnosticSourceFixture.h"
 #include "GraphicsStandardSignedMonoSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
+#include "GraphicsStandardYcbcr420SourceFixture.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardColorCoverageSourceFixture.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
@@ -1258,6 +1259,7 @@ private slots:
     void standardSignedMonoDerivedViewKeepsOriginalCodes();
     void standardRgb8a32AliasKeepsThreeOriginalCodes();
     void standardBgr8a32DerivedViewKeepsThreeOriginalCodes();
+    void dartESemiplanarGfdProjectsOriginalColorCodes();
     void standardRgbPlanarDerivedViewKeepsOriginalParts_data();
     void standardRgbPlanarDerivedViewKeepsOriginalParts();
     void standardColorProjectionKeepsApplicableCoverage_data();
@@ -6630,6 +6632,96 @@ void GraphicsSceneFileLoaderTests::viewerFileServiceRetainsCompleteContinuousOri
     QVERIFY(std::equal(bytes.begin(), bytes.end(), retained.payload.partBytes[0].begin()));
     QVERIFY(GraphicsCaptureFixture::same(retained.descriptor.capture,
         original.value().firstSourceComponent()->descriptor.capture));
+}
+
+void GraphicsSceneFileLoaderTests::dartESemiplanarGfdProjectsOriginalColorCodes()
+{
+    using namespace GraphicsStandardYcbcr420SourceFixture;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto context = GraphicsFrameContext::local();
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const std::array<int,2> strides{6,8};
+    const auto original = bytes(strides);
+    const auto declared = layout(strides);
+    const auto source = sourceFrame(context, original, declared, true);
+    QVERIFY(source && !source.value().hasImage());
+    const auto path = directory.filePath(QStringLiteral("dart-e-420.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(source.value(), path).success);
+    const auto generic = GraphicsSceneFileIO::loadGraphicsFrame(path, context);
+    QVERIFY(generic.succeeded() && !generic.frame.hasImage());
+    const auto opened = service->load(path, context);
+    QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(), std::size_t(1));
+    const auto& root = *opened.sources.front().root;
+    QCOMPARE(root.sourceComponents().size(), std::size_t(1));
+    QCOMPARE(root.images().size(), std::size_t(1));
+    const auto& raw = *root.firstSourceComponent();
+    const auto& output = *root.firstImage();
+    QVERIFY(raw.payload.layout.format == declared.format);
+    QCOMPARE(raw.payload.partBytes.size(), original.size());
+    for (std::size_t p = 0; p < original.size(); ++p)
+    {
+        QCOMPARE(raw.payload.layout.parts[p].raster->rowStrideBits.value(), declared.parts[p].raster->rowStrideBits.value());
+        QCOMPARE(raw.payload.partBytes[p].size(), original[p].size());
+        QVERIFY(std::equal(original[p].begin(), original[p].end(), raw.payload.partBytes[p].begin()));
+        QVERIFY(output.payload.data() != raw.payload.partBytes[p].data());
+    }
+    QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture, source.value().firstSourceComponent()->descriptor.capture));
+    QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture, raw.descriptor.capture));
+    QCOMPARE(root.metadata().frameIndex.value(), std::uint64_t(42));
+    QVERIFY(output.descriptor.sampleAliases.empty());
+    QCOMPARE(output.descriptor.derivedFromSources.size(), std::size_t(1));
+    QVERIFY(output.descriptor.derivedFromSources.front().sourceComponentId == raw.descriptor.id);
+    QVERIFY(!output.descriptor.derivedFromSources.front().partIndex);
+    QVERIFY(output.descriptor.rasterCoverage &&
+        std::holds_alternative<GraphicsCompleteRasterCoverage>(output.descriptor.rasterCoverage->coverage));
+    const auto& image = output.payload;
+    QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::YCbCr422_8);
+    QCOMPARE(image.width, width);
+    QCOMPARE(image.height, height);
+    QCOMPARE(image.stride, width * 2);
+    QCOMPARE(image.pixels.size(), derivedCodes.size());
+    QVERIFY(std::equal(derivedCodes.begin(), derivedCodes.end(), image.pixels.begin()));
+    QImage buffer;
+    const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, {}, 1);
+    QCOMPARE(raster.size(), QSize(width,height));
+    const auto plan = ImageDisplayPlan::resolve(image, {});
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            const auto& rgbValue = rgb[y][x];
+            const auto cb = chroma[y/2][(x/2)*2], cr = chroma[y/2][(x/2)*2+1];
+            QCOMPARE(raster.pixelColor(x,y), QColor(rgbValue[0],rgbValue[1],rgbValue[2],255));
+            QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(x,y)),
+                QStringLiteral("X%1 Y%2 | YCbCr %3 %4 %5 | RGB %6 %7 %8")
+                .arg(x).arg(y).arg(luma[y][x]).arg(cb).arg(cr).arg(rgbValue[0]).arg(rgbValue[1]).arg(rgbValue[2]));
+            QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x,y)),
+                QStringLiteral("Y %1\nCb %2\nCr %3").arg(luma[y][x]).arg(cb).arg(cr));
+        }
+    // A saved interpreted frame keeps the original two planes, the separate
+    // derived code raster, and the whole-component reference on normal reopen.
+    const auto derivedPath = directory.filePath(QStringLiteral("dart-e-view.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(root, derivedPath).success);
+    const auto restored = GraphicsSceneFileIO::loadGraphicsFrame(derivedPath, context);
+    QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+    QCOMPARE(restored.frame.sourceComponents().size(), std::size_t(1));
+    QCOMPARE(restored.frame.images().size(), std::size_t(1));
+    const auto& restoredSource = *restored.frame.firstSourceComponent();
+    const auto& restoredView = *restored.frame.firstImage();
+    QVERIFY(restoredSource.payload.layout.format == declared.format);
+    QCOMPARE(restoredSource.payload.partBytes.size(), original.size());
+    for (std::size_t p = 0; p < original.size(); ++p)
+    {
+        QCOMPARE(restoredSource.payload.partBytes[p].size(), original[p].size());
+        QVERIFY(std::equal(original[p].begin(), original[p].end(), restoredSource.payload.partBytes[p].begin()));
+    }
+    QCOMPARE(restoredView.payload.pixels.size(), derivedCodes.size());
+    QVERIFY(std::equal(derivedCodes.begin(), derivedCodes.end(), restoredView.payload.pixels.begin()));
+    QCOMPARE(restoredView.descriptor.derivedFromSources.size(), std::size_t(1));
+    QVERIFY(restoredView.descriptor.derivedFromSources.front().sourceComponentId == restoredSource.descriptor.id);
+    QVERIFY(!restoredView.descriptor.derivedFromSources.front().partIndex && restoredView.descriptor.sampleAliases.empty());
 }
 
 void GraphicsSceneFileLoaderTests::standardBgr8a32DerivedViewKeepsThreeOriginalCodes()
