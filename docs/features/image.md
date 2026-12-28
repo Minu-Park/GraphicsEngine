@@ -122,6 +122,11 @@ CPU projections (Mono2p/4p, Mono8s, BGR8a32, and RGB planar) for one original
 component with no existing typed resources. The original remains linked to
 one derived image; existing views are not duplicated. Live input and
 ambiguous or other raw-only layouts are not automatically projected.
+For a single original raster already qualifying for an exact canonical image
+alias, explicit GFD Open can present that same byte span instead of allocating
+converted samples. The source's actual layout, readable extent and required
+alignment must already match; no GFD read realignment or sample conversion is
+requested, and encoded and Range parts are not auto-presented by this path.
 BiColor hover and zoom labels report the two measured original codes
 (G plus the actual R or B component at that column), never the interpolated
 missing color. Generic full-scale YCbCr 4:2:2 reports original luma and the

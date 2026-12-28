@@ -2,9 +2,14 @@
 
 #include "data/GraphicsCpuColorDecode.h"
 #include "data/GraphicsCpuUnpack.h"
+#include "engine/GraphicsFrameInternals.h"
 
 #include "io/GraphicsInputFileLoader.h"
 #include "io/GraphicsLoadFormatPlan.h"
+
+#include <cstdint>
+#include <new>
+#include <optional>
 
 namespace
 {
@@ -39,6 +44,50 @@ GraphicsViewerFileService::OpenPatterns openPatterns()
             GraphicsLoadFormatPlan::patterns(Context::File, Group::Scene)};
 }
 
+// A missing result means the original does not already qualify for an exact
+// raster image alias. Keep it original-only; never arrange different sample
+// storage just to make a file displayable. The assembler still performs its
+// normal structural, alias and publication-domain checks on any added view.
+[[nodiscard]] std::optional<GraphicsResult<GraphicsFrame>> aliasOriginalRaster(
+    GraphicsFrameContext& context, const GraphicsFrame& root, const GraphicsSampleComponentResource& original)
+{
+    const auto& source = original.payload;
+    if (source.layout.parts.size() != 1U || source.partBytes.size() != 1U
+        || source.layout.parts.front().kind != GraphicsSampleStorageKind::Raster)
+        return std::nullopt;
+    const auto shape = graphics_frame_detail::sourceViewShape(source.layout, 0U);
+    const auto& bytes = source.partBytes.front();
+    if (!shape || shape->kind != graphics_frame_detail::SourceViewKind::Image
+        || !shape->matchesReadableBytes(bytes.size())
+        || reinterpret_cast<std::uintptr_t>(bytes.data()) % shape->alignment != 0U)
+        return std::nullopt;
+
+    try
+    {
+        GraphicsFrameAssembler builder(context);
+        builder.revise(root);
+        // The same layout fields as the producer's addSourceImageView. No
+        // sample reservation: resolveSourceAliases installs the original span.
+        GraphicsImage image;
+        image.width = shape->width;
+        image.height = shape->height;
+        image.stride = shape->stride;
+        image.pixelFormat = shape->pixelFormat;
+        image.packing = shape->packing;
+        const char* imageId = original.descriptor.id == "source-raster-view"
+            ? "source-raster-image" : "source-raster-view";
+        builder.addImage(imageId, std::move(image), original.descriptor.displayName, original.descriptor.groupId);
+        auto& descriptor = builder.content().images.back().descriptor;
+        descriptor.capture = original.descriptor.capture;
+        descriptor.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, original.descriptor.id, 0U});
+        return builder.publish();
+    }
+    catch (const std::bad_alloc&)
+    {
+        return GraphicsResult<GraphicsFrame>(GraphicsFrameError::Allocation);
+    }
+}
+
 GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& context)
 {
     const auto route = GraphicsLoadFormatPlan::routeForPath(path, Context::File);
@@ -57,6 +106,14 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
         || !root.ranges().empty() || !root.pointClouds().empty() || !root.surfaces().empty())
         return scene;
     const auto& original = *root.firstSourceComponent();
+    if (auto alias = aliasOriginalRaster(context, root, original))
+    {
+        if (!*alias)
+            return wrapSingleSource(GraphicsFrameFileLoadResult::frameFailure(alias->error(),
+                QStringLiteral("The original raster image view could not be prepared."), scene.kind));
+        scene.sources.front().root = std::make_shared<const GraphicsFrame>(std::move(*alias).value());
+        return scene;
+    }
     struct Projection
     {
         bool (*qualifies)(const GraphicsSampleComponent&) noexcept;
