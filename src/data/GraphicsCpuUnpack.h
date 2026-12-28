@@ -50,6 +50,7 @@ struct UnpackImageOptions
 /** Tests the same described source rows that the corresponding projection consumes. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveLowBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBinaryView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidence1pView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidenceView(const GraphicsSampleComponent&) noexcept;
@@ -79,6 +80,14 @@ struct UnpackImageOptions
  * line-padded Binary aliases do not require this projection.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveContinuousBinaryView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Project a complete explicitly LSB-first PFNC Confidence1p original,
+ * whether line-padded or image-continuous, into the existing Binary code
+ * image with Confidence content. This does not infer association with a
+ * Range or change other measured data or coverage from a zero code.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidence1pView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project complete image-continuous, explicitly LSB-first PFNC

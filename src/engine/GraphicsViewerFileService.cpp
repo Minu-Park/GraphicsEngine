@@ -133,6 +133,8 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "mono-lowbit-view", "mono-lowbit-image", "The original low-bit Mono view could not be prepared."},
         {GraphicsCpu::canDeriveContinuousBinaryView, GraphicsCpu::deriveContinuousBinaryView,
             "mono-binary-view", "mono-binary-image", "The original continuous Mono1p Binary view could not be prepared."},
+        {GraphicsCpu::canDeriveConfidence1pView, GraphicsCpu::deriveConfidence1pView,
+            "confidence-binary-view", "confidence-binary-image", "The original packed Confidence1p view could not be prepared."},
         {GraphicsCpu::canDeriveContinuousHighBitMonoView, GraphicsCpu::deriveContinuousHighBitMonoView,
             "mono-highbit-view", "mono-highbit-image", "The original continuous high-bit Mono view could not be prepared."},
         {GraphicsCpu::canDeriveContinuousBayerView, GraphicsCpu::deriveContinuousBayerView,

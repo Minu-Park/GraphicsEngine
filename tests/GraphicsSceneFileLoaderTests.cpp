@@ -5862,6 +5862,10 @@ void GraphicsSceneFileLoaderTests::standardConfidence1pKeepsBinaryCodes()
             }
     };
     check(projected);
+    const auto direct = GraphicsCpu::deriveConfidence1pView(context, original.value(), source.descriptor.id, "confidence-view");
+    QVERIFY(direct);
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(), source.payload.partBytes[0].data());
+    check(direct.value());
     checkRelocatedSourceFrame(projected, context, 2U, check);
     const auto typedPath = dir.filePath(QStringLiteral("confidence-view.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(projected, typedPath).success);
