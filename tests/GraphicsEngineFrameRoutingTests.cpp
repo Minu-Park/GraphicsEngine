@@ -1,5 +1,6 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "GraphicsStandardColorCoverageSourceFixture.h"
 #include "GraphicsStandardLowBitMonoSourceFixture.h"
 #include "GraphicsStandardContinuousHighMonoSourceFixture.h"
 #include "GraphicsStandardContinuousBayerSourceFixture.h"
@@ -3493,6 +3494,8 @@ private slots:
     void derivedRenderTargetWaitsForDerivedGeometry();
     void failedFileOpenPreservesCommittedScene();
     void overlappingOpenAndClearFenceOldDecode();
+    void rawColorGfdOpenKeepsApplicableCoverage_data();
+    void rawColorGfdOpenKeepsApplicableCoverage();
     void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data();
     void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame();
     void rawPackedAndSignedGfdOpenPreservesOriginalCodes_data();
@@ -12269,6 +12272,97 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
     const auto snapshot = viewer.sourceSnapshot(*binding);
     QVERIFY(snapshot.has_value());
     QVERIFY(snapshot->revision.revision > before.sources.front().revision.revision);
+}
+
+void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage_data()
+{
+    using namespace GraphicsStandardColorCoverageSourceFixture;
+    QTest::addColumn<int>("caseIndex");
+    for (int i = 0; i < int(std::size(cases)); ++i) QTest::newRow(cases[i].name) << i;
+}
+
+void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
+{
+    using namespace GraphicsStandardColorCoverageSourceFixture;
+    QFETCH(int, caseIndex);
+    const auto& spec = cases[caseIndex];
+    auto local = GraphicsFrameContext::local();
+    const auto original = sourceFrame(local, spec);
+    QVERIFY(original && !original.value().hasImage());
+    const auto& originalSource = *original.value().firstSourceComponent();
+    const auto expected = imageCodes(spec);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("color-original.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(), path).success);
+
+    GraphicsViewer viewer(local);
+    viewer.resize(320, 240);
+    viewer.show();
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    viewer.loadFile(path);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(), 1);
+    const auto opened = viewer.activeSourceSnapshot();
+    QVERIFY(opened && opened->root);
+    const auto& frame = *opened->root;
+    QCOMPARE(frame.images().size(), std::size_t(1));
+    QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+    const auto& source = *frame.firstSourceComponent();
+    const auto& image = *frame.firstImage();
+    QVERIFY(source.payload.layout.format == originalSource.payload.layout.format);
+    QCOMPARE(source.payload.partBytes.size(), originalSource.payload.partBytes.size());
+    for (std::size_t p = 0; p < source.payload.partBytes.size(); ++p)
+    {
+        const auto& bytes = originalSource.payload.partBytes[p];
+        QCOMPARE(source.payload.partBytes[p].size(), bytes.size());
+        QVERIFY(std::equal(bytes.begin(), bytes.end(), source.payload.partBytes[p].begin()));
+    }
+    QCOMPARE(source.descriptor.rasterCoverage.has_value(), spec.report != Report::Absent);
+    if (source.descriptor.rasterCoverage)
+        QVERIFY(source.descriptor.rasterCoverage->sourcePartIndex == originalSource.descriptor.rasterCoverage->sourcePartIndex);
+    QCOMPARE(image.payload.pixelFormat, pixelFormat(spec));
+    QCOMPARE(image.payload.pixels.size(), expected.size());
+    QVERIFY(std::equal(expected.begin(), expected.end(), image.payload.pixels.begin()));
+    QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+    QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+    QVERIFY(image.descriptor.sampleAliases.empty());
+    const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
+    QCOMPARE(coverage.has_value(), projectsCoverage(spec));
+    if (coverage) QVERIFY(!coverage->report->sourcePartIndex);
+
+    ImageViewBackend* active = nullptr;
+    const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
+    for (auto* backend : viewer.findChildren<ImageViewBackend*>())
+        if (backend->property("graphicsSourceId").toString() == activeId) active = backend;
+    QVERIFY(active);
+    QTRY_COMPARE(active->widget()->image().size(), QSize(width, height));
+    QVERIFY(viewer.set2DZoom(400.0));
+    QTRY_COMPARE(active->zoomPercent(), 400.0);
+    QTRY_VERIFY(!active->conversionBusy());
+    auto* view = active->findChild<QGraphicsView*>();
+    auto* pointer = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+    QVERIFY(view && view->isVisible() && pointer);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            const auto& rgb = Planar::colors[y][x];
+            QCOMPARE(active->widget()->image().pixelColor(x,y), QColor(rgb[0], rgb[1], rgb[2]));
+            const auto pos = view->mapFromScene(QPointF(x + 0.5, y + 0.5));
+            const auto mapped = view->mapToScene(pos);
+            QVERIFY(mapped.x() >= x && mapped.x() < x+1 && mapped.y() >= y && mapped.y() < y+1);
+            auto* viewport = view->viewport();
+            QVERIFY(viewport->rect().contains(pos));
+            QMouseEvent move(QEvent::MouseMove, QPointF(pos), viewport->mapToGlobal(pos),
+                Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(viewport, &move);
+            const auto state = expectedCoverage(spec, x, y);
+            const auto label = state == State::Unavailable ? QStringLiteral("X%1 Y%2 | Unavailable").arg(x).arg(y)
+                : state == State::Unknown ? QStringLiteral("X%1 Y%2 | Unknown coverage").arg(x).arg(y)
+                : QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y)
+                    .arg(code(spec,x,y,0)).arg(code(spec,x,y,1)).arg(code(spec,x,y,2));
+            QTRY_COMPARE(pointer->toolTip(), label);
+        }
 }
 
 void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data()

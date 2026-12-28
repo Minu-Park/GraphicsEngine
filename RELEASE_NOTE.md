@@ -53,6 +53,7 @@
 - PFNC RGB8a32 source components share the existing RGBX32 view without treating the fourth alignment byte as alpha. RGBX hover and zoomed labels now read the three original color codes, including their full depth for existing higher-bit RGBX formats.
 
 - Standard PFNC BGR8a32 can be explicitly projected into the existing BGR24 CPU view. The fourth alignment byte and row padding remain in the original source; a single derived allocation carries the three exact B/G/R codes and capture provenance, with no fabricated alpha. The qualified explicit GFD Open path can request this view; live acquisition does not automatically project it.
+- Explicit RGB8/10/12/16 planar and BGR8a32 projections retain applicable whole-pixel raster coverage, including the single-part BGR report, for the derived view. Original plane-only reports and original bytes stay separate.
 
 - PFNC Mono1p source components can share the existing Binary view in declared LSB-first byte-strided rows, including widths not divisible by eight. Hover and zoom labels report the original bit code (0 or 1); display pixels remain black or white.
 
