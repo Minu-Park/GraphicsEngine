@@ -358,7 +358,9 @@ public:
         const QSize& logicalImageSize,
         const QRect& logicalTileRect = QRect(),
         const QImage& previousTileImage = QImage(),
-        const QRect& previousTileRect = QRect())
+        const QRect& previousTileRect = QRect(),
+        std::shared_ptr<const GraphicsRasterCoverageReport> coverage = {},
+        std::shared_ptr<const GraphicsRasterCoverageReport> previousCoverage = {})
     {
         const QRectF nextBounds(QPointF(), logicalImageSize);
         if (nextBounds != m_bounds)
@@ -369,6 +371,8 @@ public:
 
         m_image = image;
         m_previousImage = previousTileImage;
+        m_coverage = std::move(coverage);
+        m_previousCoverage = std::move(previousCoverage);
         m_previousTileRect = previousTileRect.isValid()
             ? QRectF(previousTileRect)
             : QRectF();
@@ -397,16 +401,66 @@ public:
             currentArea.addRect(m_tileRect);
             painter->setClipPath(previousArea.subtracted(currentArea), Qt::IntersectClip);
             painter->drawImage(m_previousTileRect, m_previousImage);
+            paintRasterCoverage(painter, option->exposedRect.intersected(m_previousTileRect),
+                                m_previousCoverage);
             painter->restore();
         }
         if (!m_image.isNull() && m_tileRect.isValid())
         {
             painter->drawImage(m_tileRect, m_image);
+            paintRasterCoverage(painter, option->exposedRect.intersected(m_tileRect), m_coverage);
             paintPixelOverlay(painter, option->exposedRect);
         }
     }
 
 private:
+    /** Coverage is a view-only source-coordinate overlay. A missing report or
+     * an explicit complete report draws nothing. Unreported cells of a region
+     * report are Unknown. Rectangular paths scale with the source grid without
+     * constructing a source-sized mask or changing either displayed QImage.
+     */
+    static void paintRasterCoverage(QPainter* painter, const QRectF& visible,
+        const std::shared_ptr<const GraphicsRasterCoverageReport>& coverage)
+    {
+        if (!coverage || visible.isEmpty()) return;
+        const auto* regions = std::get_if<std::vector<GraphicsRasterCoverageRegion>>(&coverage->coverage);
+        if (!regions) return;
+
+        QPainterPath classified;
+        QPainterPath unavailable;
+        for (const auto& region : *regions)
+        {
+            const QRectF area = QRectF(qreal(region.column), qreal(region.row),
+                qreal(region.width), qreal(region.height)).intersected(visible);
+            if (area.isEmpty()) continue;
+            if (region.state == GraphicsRasterSampleCoverage::Measured)
+                classified.addRect(area);
+            else if (region.state == GraphicsRasterSampleCoverage::Unavailable)
+            {
+                classified.addRect(area);
+                unavailable.addRect(area);
+            }
+        }
+        QPainterPath whole;
+        whole.addRect(visible);
+        const QPainterPath unknown = classified.isEmpty() ? whole : whole.subtracted(classified);
+
+        painter->save();
+        painter->setClipRect(visible, Qt::IntersectClip);
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        if (!unknown.isEmpty())
+        {
+            painter->fillPath(unknown, QColor(0, 0, 0, 40));
+            painter->fillPath(unknown, QBrush(QColor(235, 235, 235, 185), Qt::Dense6Pattern));
+        }
+        if (!unavailable.isEmpty())
+        {
+            painter->fillPath(unavailable, QColor(0, 0, 0, 40));
+            painter->fillPath(unavailable, QBrush(QColor(240, 150, 64, 205), Qt::BDiagPattern));
+        }
+        painter->restore();
+    }
+
     /** Paints only exposed source cells, below scene-owned measurement overlays. */
     void paintPixelOverlay(QPainter* painter, const QRectF& exposed)
     {
@@ -453,6 +507,8 @@ private:
     }
     QImage m_image;
     QImage m_previousImage;
+    std::shared_ptr<const GraphicsRasterCoverageReport> m_coverage;
+    std::shared_ptr<const GraphicsRasterCoverageReport> m_previousCoverage;
     QRectF m_bounds;
     QRectF m_tileRect;
     QRectF m_previousTileRect;
@@ -709,6 +765,13 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
 void ImageViewWidget::setImage(
     const QImage& image, QSize logicalImageSize, const std::uint64_t conversionRevision)
 {
+    setImageWithRasterCoverage(image, logicalImageSize, conversionRevision, {});
+}
+
+void ImageViewWidget::setImageWithRasterCoverage(
+    const QImage& image, QSize logicalImageSize, const std::uint64_t conversionRevision,
+    std::shared_ptr<const GraphicsRasterCoverageReport> coverage)
+{
     const QPointer<ImageViewWidget> self(this);
     const auto flush = qScopeGuard([self] { if (self) self->flushTargetObservations(); });
     if (!logicalImageSize.isValid())
@@ -725,6 +788,8 @@ void ImageViewWidget::setImage(
 
     m_image = image;
     m_previousTileImage = QImage();
+    m_rasterCoverage = image.isNull() ? nullptr : std::move(coverage);
+    m_previousRasterCoverage.reset();
     m_logicalTileRect = image.isNull() ? QRect() : QRect(QPoint(), logicalImageSize);
     m_previousLogicalTileRect = QRect();
     m_logicalImageSize = logicalImageSize;
@@ -781,6 +846,8 @@ void ImageViewWidget::releaseDisplayBuffers()
     }
     m_image = QImage();
     m_previousTileImage = QImage();
+    m_rasterCoverage.reset();
+    m_previousRasterCoverage.reset();
     m_hoverSourceImage = QImage();
     m_logicalTileRect = QRect();
     m_previousLogicalTileRect = QRect();
@@ -904,6 +971,7 @@ void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)
     }
     m_pendingTiledImageSize.reset();
     m_previousTileImage = QImage();
+    m_previousRasterCoverage.reset();
     if (m_image.isNull()) m_logicalTileRect = QRect();
     m_previousLogicalTileRect = QRect();
     m_pendingScrollBarValues.reset();
@@ -925,6 +993,13 @@ void ImageViewWidget::beginTiledContent(const QSize logicalImageSize)
 
 bool ImageViewWidget::setTileImage(
     const QImage& image, const QRect& logicalTileRect, const std::uint64_t conversionRevision)
+{
+    return setTileImageWithRasterCoverage(image, logicalTileRect, conversionRevision, {});
+}
+
+bool ImageViewWidget::setTileImageWithRasterCoverage(
+    const QImage& image, const QRect& logicalTileRect, const std::uint64_t conversionRevision,
+    std::shared_ptr<const GraphicsRasterCoverageReport> coverage)
 {
     const QPointer<ImageViewWidget> self(this);
     const auto flush = qScopeGuard([self] { if (self) self->flushTargetObservations(); });
@@ -950,6 +1025,7 @@ bool ImageViewWidget::setTileImage(
         m_logicalImageSize = *m_pendingTiledImageSize;
         m_pendingTiledImageSize.reset();
         m_previousTileImage = QImage();
+        m_previousRasterCoverage.reset();
         m_previousLogicalTileRect = QRect();
         m_lastHoverX = -1;
         m_lastHoverY = -1;
@@ -957,9 +1033,11 @@ bool ImageViewWidget::setTileImage(
     else if (!m_image.isNull() && m_logicalTileRect != acceptedRect)
     {
         m_previousTileImage = m_image;
+        m_previousRasterCoverage = m_rasterCoverage;
         m_previousLogicalTileRect = m_logicalTileRect;
     }
     m_image = image;
+    m_rasterCoverage = image.isNull() ? nullptr : std::move(coverage);
     m_logicalTileRect = acceptedRect;
     updateSceneContent();
     // A viewport tile is installed for each new revision and also after a pan or zoom, so an
@@ -1502,7 +1580,9 @@ void ImageViewWidget::updateSceneContent()
         m_logicalImageSize,
         m_logicalTileRect,
         m_tiledContent ? m_previousTileImage : QImage(),
-        m_tiledContent ? m_previousLogicalTileRect : QRect());
+        m_tiledContent ? m_previousLogicalTileRect : QRect(),
+        m_rasterCoverage,
+        m_tiledContent ? m_previousRasterCoverage : nullptr);
     QRectF sceneRect = imageItem->boundingRect();
     sceneRect.adjust(0.0, 0.0, -kSceneEdgeEpsilon, -kSceneEdgeEpsilon);
     m_scene->setSceneRect(sceneRect);

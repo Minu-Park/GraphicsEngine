@@ -3887,6 +3887,78 @@ private slots:
         QVERIFY(std::equal(original.begin(), original.end(), source.pixels.begin()));
     }
 
+    void declaredCoveragePaintsEachInstalledRasterOwnRegion()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        const QSize sourceSize(400, 200);
+        QImage full(sourceSize, QImage::Format_RGB32);
+        full.fill(Qt::black);
+        const auto unavailable = std::make_shared<const GraphicsRasterCoverageReport>(
+            GraphicsRasterCoverageReport{std::nullopt, Regions{{0, 0, 400, 200, State::Unavailable}}});
+        const auto unknown = std::make_shared<const GraphicsRasterCoverageReport>(
+            GraphicsRasterCoverageReport{std::nullopt, Regions{}});
+        const auto complete = std::make_shared<const GraphicsRasterCoverageReport>(
+            GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}});
+
+        ImageViewWidget widget;
+        widget.resize(160, 100);
+        widget.show();
+        widget.setFitMode(false);
+        widget.setZoomFactor(1.0);
+        widget.setImageWithRasterCoverage(full, sourceSize, 0, unavailable);
+        QVERIFY(widget.setViewportCenter(QPointF(200, 100)));
+        widget.beginTiledContent(sourceSize);
+        const QRect rect = widget.visibleLogicalRect();
+        QVERIFY(rect.isValid() && rect.left() > 20 && rect.width() < sourceSize.width());
+        QImage tile(rect.size(), QImage::Format_RGB32);
+        tile.fill(Qt::black);
+        QVERIFY(widget.setTileImageWithRasterCoverage(tile, rect, 0, unknown));
+        QCOMPARE(widget.image(), tile);
+
+        // Render ordinary installed scene content, including the existing
+        // non-overlapped previous full raster, without moving the viewport
+        // or relying on a pending conversion or timing-sensitive state.
+        auto* view = widget.findChild<QGraphicsView*>();
+        QVERIFY(view && view->scene());
+        const auto render = [&]() {
+            QImage result(sourceSize, QImage::Format_RGB32);
+            result.fill(Qt::white);
+            QPainter painter(&result);
+            view->scene()->render(&painter, QRectF(QPointF(), sourceSize), QRectF(QPointF(), sourceSize));
+            return result;
+        };
+        const QRect previousArea(5, 20, rect.left() - 10, 40);
+        const QRect currentArea = rect.adjusted(4, 4, -4, -4);
+        QVERIFY(currentArea.isValid());
+        const auto warm = [](const QImage& image) {
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                {
+                    const QColor c = image.pixelColor(x, y);
+                    if (c.red() > c.green() && c.green() > c.blue()) return true;
+                }
+            return false;
+        };
+        const QImage first = render();
+        QVERIFY(warm(first.copy(previousArea)));
+        QVERIFY(!warm(first.copy(currentArea)));
+        QVERIFY(first.copy(currentArea) != full.copy(currentArea));
+
+        // A normal replacement of the same current tile must not replace the
+        // still-displayed previous region's distinct report.
+        QVERIFY(widget.setTileImageWithRasterCoverage(tile, rect, 0, complete));
+        const QImage second = render();
+        QCOMPARE(second.copy(previousArea), first.copy(previousArea));
+        QCOMPARE(second.copy(currentArea), full.copy(currentArea));
+
+        widget.setImage(full);
+        const QImage plain = render();
+        QCOMPARE(plain.copy(previousArea), full.copy(previousArea));
+        QCOMPARE(plain.copy(currentArea), full.copy(currentArea));
+        QCOMPARE(widget.image(), full);
+    }
+
     void declaredCoverageReachesZoomedBackendTileLabels()
     {
         using State = GraphicsRasterSampleCoverage;

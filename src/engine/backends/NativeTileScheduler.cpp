@@ -242,7 +242,7 @@ void NativeTileScheduler::start(Job job)
         // The result keeps no reference to the source frame's storage.
         job.request.source = {};
         job.request.rangeSource.reset();
-        job.request.rasterCoverage.reset();
+        result.rasterCoverage = std::move(job.request.rasterCoverage);
         result.job = std::move(job);
         return result;
     }));
@@ -263,8 +263,10 @@ void NativeTileScheduler::handleFinished()
     if (current && !result.image.isNull())
     {
         m_acceptingRevision = result.job.request.conversionRevision;
+        m_acceptingRasterCoverage = std::move(result.rasterCoverage);
         accepted = m_accept(
             result.image, result.job.request.sourceRect, std::move(result.pixelValues));
+        m_acceptingRasterCoverage.reset();
         m_acceptingRevision = 0;
     }
     if (accepted)

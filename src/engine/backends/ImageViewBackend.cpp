@@ -36,6 +36,15 @@ using ImageDisplayPlan::Plan;
 
 namespace {
 using DiagnosticClock = std::chrono::steady_clock;
+
+// Share only the already-owned immutable report metadata with the widget.
+// The pointer aliases that small metadata snapshot, never the source pixels.
+[[nodiscard]] std::shared_ptr<const GraphicsRasterCoverageReport> presentationCoverage(
+    const ImageHoverSampler::RasterCoverageSnapshotPtr& snapshot)
+{
+    if (!snapshot) return {};
+    return {snapshot, &snapshot->report};
+}
 // Keep the measured/source plan unchanged for save and analysis. Only the
 // interactive viewer asks for a distinct indication of unavailable samples.
 [[nodiscard]] Plan interactivePresentationPlan(Plan plan)
@@ -113,8 +122,9 @@ ImageViewBackend::ImageViewBackend(QWidget* parent)
           [this](const QImage& image, const QRect& sourceRect, NativeTileScheduler::PixelValues pixelValues)
           {
               if (!m_nativeTilesActive
-                  || !m_widget->setTileImage(
-                      image, sourceRect, m_tileScheduler.acceptingConversionRevision()))
+                  || !m_widget->setTileImageWithRasterCoverage(
+                      image, sourceRect, m_tileScheduler.acceptingConversionRevision(),
+                      presentationCoverage(m_tileScheduler.acceptingRasterCoverage())))
               {
                   return false;
               }
@@ -561,7 +571,7 @@ void ImageViewBackend::requestNativeTile(
     const auto viewport = m_widget->viewportState();
     request.capturePixelValues = std::min(std::abs(viewport.sourceToViewport[0]),
         std::abs(viewport.sourceToViewport[4])) >= ImageViewWidget::kPixelLabelMinimumCellPixels;
-    if (request.capturePixelValues && m_sourcePlan.decoder != Decoder::Range)
+    if (m_sourcePlan.decoder != Decoder::Range)
         request.rasterCoverage = m_nativeRasterCoverage;
     if (!request.sourceRect.isValid())
     {
@@ -1219,7 +1229,10 @@ void ImageViewBackend::installDisplayedWidgetImage(const QImage& displayImage, c
     const bool wasFitSampled = fitSamplingDisplayed();
     const std::uint64_t revision = takeTarget();
     const QPointer<ImageViewBackend> self(this);
-    m_widget->setImage(displayImage, logicalSize, revision);
+    m_widget->setImageWithRasterCoverage(displayImage, logicalSize, revision,
+        m_nativeSourceImage && m_sourcePlan.decoder != Decoder::Jpeg
+            && m_sourcePlan.decoder != Decoder::Range
+            ? presentationCoverage(m_nativeRasterCoverage) : nullptr);
     if (self && wasFitSampled != fitSamplingDisplayed())
         emit fitSamplingDisplayedChanged();
 }
