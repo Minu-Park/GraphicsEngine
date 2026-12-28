@@ -51,8 +51,9 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveLowBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveSignedMonoView(const GraphicsSampleComponent&) noexcept;
 
-/** Explicitly projects a qualified, line-padded PFNC Mono2p or Mono4p
- * original into the existing LE Mono16 code container. The original source
+/** Explicitly projects a qualified PFNC Mono2p or Mono4p original with
+ * byte-strided line packing or a complete explicitly LSB-first image-continuous
+ * sequence into the existing LE Mono16 code container. The original source
  * component stays immutable and the new image records its provenance and
  * measured source depth. The Viewer invokes this only for explicit eligible GFD Open.
  */

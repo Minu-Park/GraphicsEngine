@@ -12294,10 +12294,13 @@ void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleF
 void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginalCodes_data()
 {
     QTest::addColumn<int>("formatIndex");
-    QTest::newRow("mono2p") << 0;
-    QTest::newRow("mono4p") << 1;
-    QTest::newRow("mono8s") << 2;
-    QTest::newRow("bgr8a32") << 3;
+    QTest::addColumn<bool>("continuous");
+    QTest::newRow("mono2p") << 0 << false;
+    QTest::newRow("mono4p") << 1 << false;
+    QTest::newRow("mono8s") << 2 << false;
+    QTest::newRow("bgr8a32") << 3 << false;
+    QTest::newRow("mono2p-continuous") << 0 << true;
+    QTest::newRow("mono4p-continuous") << 1 << true;
 }
 
 void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginalCodes()
@@ -12306,9 +12309,10 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     namespace Signed = GraphicsStandardSignedMonoSourceFixture;
     namespace Bgr = GraphicsStandardRgbAlignedSourceFixture;
     QFETCH(int, formatIndex);
+    QFETCH(bool, continuous);
     auto local = GraphicsFrameContext::local();
     const auto original = [&]() -> GraphicsResult<GraphicsFrame> {
-        if (formatIndex < 2) return Low::sourceFrame(local, Low::formats[formatIndex]);
+        if (formatIndex < 2) return Low::sourceFrame(local, Low::formats[formatIndex], continuous);
         if (formatIndex == 2) return Signed::sourceFrame(local);
         const auto bytes = Bgr::bytes(true);
         GraphicsFrameBuilder builder(local);
@@ -12391,8 +12395,10 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
         QCOMPARE(frame.metadata().frameIndex.value(), original.value().metadata().frameIndex.value());
         QCOMPARE(source.descriptor.id, originalSource.descriptor.id);
         QVERIFY(source.payload.layout.format == originalSource.payload.layout.format);
-        QCOMPARE(source.payload.layout.parts.at(0).raster->rowStrideBits.value(),
-            originalSource.payload.layout.parts.at(0).raster->rowStrideBits.value());
+        QCOMPARE(source.payload.layout.parts.at(0).raster->boundary,
+            originalSource.payload.layout.parts.at(0).raster->boundary);
+        QVERIFY(source.payload.layout.parts.at(0).raster->rowStrideBits ==
+            originalSource.payload.layout.parts.at(0).raster->rowStrideBits);
         QCOMPARE(source.payload.partBytes.at(0).size(), originalSource.payload.partBytes.at(0).size());
         QVERIFY(std::equal(source.payload.partBytes.at(0).begin(), source.payload.partBytes.at(0).end(),
             originalSource.payload.partBytes.at(0).begin()));

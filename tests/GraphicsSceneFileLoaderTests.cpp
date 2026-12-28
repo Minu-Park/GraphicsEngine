@@ -1219,6 +1219,10 @@ private slots:
     void standardMono1pAliasKeepsOriginalCodes();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes_data();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes();
+    void standardLowBitContinuousOriginalRoundTrip_data();
+    void standardLowBitContinuousOriginalRoundTrip();
+    void viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder_data();
+    void viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder();
     void standardSignedMonoDerivedViewKeepsOriginalCodes();
     void standardRgb8a32AliasKeepsThreeOriginalCodes();
     void standardBgr8a32DerivedViewKeepsThreeOriginalCodes();
@@ -4859,8 +4863,11 @@ void checkMonoSourceContainers(const GraphicsFrame& frame, GraphicsFrameContext&
 void GraphicsSceneFileLoaderTests::standardLowBitMonoDerivedViewKeepsOriginalCodes_data()
 {
     QTest::addColumn<int>("formatIndex");
-    QTest::newRow("mono2p") << 0;
-    QTest::newRow("mono4p") << 1;
+    QTest::addColumn<bool>("continuous");
+    QTest::newRow("mono2p") << 0 << false;
+    QTest::newRow("mono4p") << 1 << false;
+    QTest::newRow("mono2p-continuous") << 0 << true;
+    QTest::newRow("mono4p-continuous") << 1 << true;
 }
 
 void GraphicsSceneFileLoaderTests::standardLowBitMonoDerivedViewKeepsOriginalCodes()
@@ -4868,10 +4875,16 @@ void GraphicsSceneFileLoaderTests::standardLowBitMonoDerivedViewKeepsOriginalCod
     using namespace GraphicsStandardLowBitMonoSourceFixture;
     QFETCH(int, formatIndex);
     const auto& spec = formats[formatIndex];
-    const auto declared = layout(spec);
+    QFETCH(bool, continuous);
+    const auto declared = continuous ? continuousLayout(spec) : layout(spec);
+    const auto raw = continuous ? continuousBytes(spec)
+        : std::vector<std::uint8_t>(spec.bytes.begin(), spec.bytes.end());
     auto context = GraphicsFrameContext::local();
-    const auto original = sourceFrame(context, spec);
+    const auto original = sourceFrame(context, spec, continuous);
     QVERIFY(original && !original.value().hasImage());
+    // Both the direct projection and the file-open qualifier accept the
+    // documented complete ordinary source (including its last partial byte).
+    QVERIFY(GraphicsCpu::canDeriveLowBitMonoView(original.value().firstSourceComponent()->payload));
     const auto projected = GraphicsCpu::deriveLowBitMonoView(context, original.value(), "mono-source", "mono-view");
     QVERIFY(projected && !original.value().hasImage());
     QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[0].data(),
@@ -4886,10 +4899,11 @@ void GraphicsSceneFileLoaderTests::standardLowBitMonoDerivedViewKeepsOriginalCod
         QVERIFY(!output.descriptor.derivedFromSources.front().partIndex && output.descriptor.sampleAliases.empty());
         QVERIFY(source.payload.layout.format == declared.format);
         QCOMPARE(source.payload.layout.parts[0].source.partId.value(), std::uint64_t(3));
-        QCOMPARE(source.payload.layout.parts[0].raster->rowStrideBits.value(), std::uint64_t(stride * 8));
+        QCOMPARE(source.payload.layout.parts[0].raster->boundary, declared.parts[0].raster->boundary);
+        QVERIFY(source.payload.layout.parts[0].raster->rowStrideBits == declared.parts[0].raster->rowStrideBits);
         QCOMPARE(source.payload.layout.parts[0].bitOrder, GraphicsSampleBitOrder::LeastSignificantFirst);
-        QCOMPARE(source.payload.partBytes[0].size(), spec.bytes.size());
-        QVERIFY(std::equal(spec.bytes.begin(), spec.bytes.end(), source.payload.partBytes[0].begin()));
+        QCOMPARE(source.payload.partBytes[0].size(), raw.size());
+        QVERIFY(std::equal(raw.begin(), raw.end(), source.payload.partBytes[0].begin()));
         QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, original.value().firstSourceComponent()->descriptor.capture));
         QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture, source.descriptor.capture));
         QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(31));
@@ -5214,6 +5228,127 @@ void checkRelocatedSourceFrame(const GraphicsFrame& frame, GraphicsFrameContext&
         QVERIFY(received[i].data() != storage.source[i].data());
 }
 } // namespace
+
+void GraphicsSceneFileLoaderTests::standardLowBitContinuousOriginalRoundTrip_data()
+{
+    QTest::addColumn<int>("formatIndex");
+    QTest::newRow("mono2p-continuous") << 0;
+    QTest::newRow("mono4p-continuous") << 1;
+}
+
+void GraphicsSceneFileLoaderTests::standardLowBitContinuousOriginalRoundTrip()
+{
+    using namespace GraphicsStandardLowBitMonoSourceFixture;
+    QFETCH(int, formatIndex);
+    const auto& spec = formats[formatIndex];
+    const auto declared = continuousLayout(spec);
+    const auto raw = continuousBytes(spec);
+    QCOMPARE(raw.size(), std::size_t((width * height * spec.bits + 7) / 8));
+    // A complete legal original need not have a byte-strided typed alias.
+    QVERIFY(!graphicsSourceCanAliasImage(declared, 0U, raw.size()));
+    auto context = GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex = 61U;
+    auto original = builder.addSourceComponent("continuous-mono", declared,
+        {{raw.data(), raw.size()}}, "Original continuous Mono", "capture");
+    original.capture().attributes.setReal("ExposureTime", 32.5, "us");
+    const auto frame = builder.publish();
+    QVERIFY(frame && frame.value().isValid());
+    const auto check = [&](const GraphicsFrame& value) {
+        QVERIFY(!value.hasImage());
+        QCOMPARE(value.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(value.metadata().frameIndex.value(), std::uint64_t(61));
+        const auto& source = *value.firstSourceComponent();
+        QVERIFY(source.payload.isValid());
+        QVERIFY(source.payload.layout.format == declared.format);
+        QVERIFY(source.payload.layout.extent);
+        QCOMPARE(source.payload.layout.extent->width, std::uint64_t(width));
+        QCOMPARE(source.payload.layout.extent->height.value(), std::uint64_t(height));
+        QCOMPARE(source.payload.layout.parts.size(), std::size_t(1));
+        const auto& part = source.payload.layout.parts.front();
+        QVERIFY(part.extent && part.raster);
+        QCOMPARE(part.extent->width, std::uint64_t(width));
+        QCOMPARE(part.extent->height.value(), std::uint64_t(height));
+        QCOMPARE(part.raster->boundary, GraphicsSampleRowBoundary::ImageContinuous);
+        QVERIFY(!part.raster->rowStrideBits && !part.rowStartBit(1U));
+        QCOMPARE(part.firstBitOffset, std::uint8_t(0));
+        QCOMPARE(part.bitOrder, GraphicsSampleBitOrder::LeastSignificantFirst);
+        QCOMPARE(part.byteOrder, GraphicsSampleByteOrder::NotApplicable);
+        QCOMPARE(part.source.partId.value(), std::uint64_t(3));
+        QCOMPARE(source.payload.partBytes[0].size(), raw.size());
+        QVERIFY(std::equal(raw.begin(), raw.end(), source.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture,
+            frame.value().firstSourceComponent()->descriptor.capture));
+    };
+    check(frame.value());
+    checkRelocatedSourceFrame(frame.value(), context, 1U, check);
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(frame.value(), output).success);
+    output.close();
+    QBuffer input(&encoded);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, context);
+    QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+    check(restored.frame);
+}
+
+void GraphicsSceneFileLoaderTests::viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder_data()
+{
+    QTest::addColumn<int>("formatIndex");
+    QTest::newRow("mono2p-unreported-order") << 0;
+    QTest::newRow("mono4p-unreported-order") << 1;
+}
+
+void GraphicsSceneFileLoaderTests::viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder()
+{
+    using namespace GraphicsStandardLowBitMonoSourceFixture;
+    QFETCH(int, formatIndex);
+    const auto& spec = formats[formatIndex];
+    const auto bytes = continuousBytes(spec);
+    auto declared = continuousLayout(spec);
+    // An ordinary complete original may not report a bit order. This is a
+    // valid raw source, not an invitation to invent an interpreted view.
+    declared.parts[0].bitOrder = GraphicsSampleBitOrder::Unspecified;
+    auto context = GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex = 62U;
+    auto source = builder.addSourceComponent("unreported-order", declared,
+        {{bytes.data(), bytes.size()}}, "Original Mono", "capture");
+    source.capture().attributes.setReal("ExposureTime", 32.5, "us");
+    const auto original = builder.publish();
+    QVERIFY(original && !original.value().hasImage());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("unreported-order.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(), path).success);
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened = service->load(path, context);
+    QVERIFY(opened.succeeded());
+    QCOMPARE(opened.sources.size(), std::size_t(1));
+    QVERIFY(opened.sources.front().root);
+    const auto& frame = *opened.sources.front().root;
+    QVERIFY(frame.isValid());
+    QVERIFY(!frame.hasImage());
+    QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+    QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(62));
+    const auto& retained = *frame.firstSourceComponent();
+    QCOMPARE(retained.descriptor.id, std::string("unreported-order"));
+    QVERIFY(retained.payload.layout.format == declared.format);
+    QVERIFY(retained.payload.layout.extent && retained.payload.layout.parts[0].raster);
+    QCOMPARE(retained.payload.layout.extent->width, std::uint64_t(width));
+    QCOMPARE(retained.payload.layout.extent->height.value(), std::uint64_t(height));
+    QCOMPARE(retained.payload.layout.parts[0].raster->boundary, GraphicsSampleRowBoundary::ImageContinuous);
+    QVERIFY(!retained.payload.layout.parts[0].raster->rowStrideBits);
+    QCOMPARE(retained.payload.layout.parts[0].bitOrder, GraphicsSampleBitOrder::Unspecified);
+    QCOMPARE(retained.payload.layout.parts[0].source.partId.value(), std::uint64_t(3));
+    QCOMPARE(retained.payload.partBytes[0].size(), bytes.size());
+    QVERIFY(std::equal(bytes.begin(), bytes.end(), retained.payload.partBytes[0].begin()));
+    QVERIFY(GraphicsCaptureFixture::same(retained.descriptor.capture,
+        original.value().firstSourceComponent()->descriptor.capture));
+}
 
 void GraphicsSceneFileLoaderTests::standardBgr8a32DerivedViewKeepsThreeOriginalCodes()
 {

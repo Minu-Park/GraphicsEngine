@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace GraphicsStandardLowBitMonoSourceFixture
 {
@@ -41,13 +42,31 @@ inline GraphicsSampleComponentLayout layout(const Format& spec)
     return result;
 }
 
-inline GraphicsResult<GraphicsFrame> sourceFrame(
-    graphics_frame_detail::GraphicsFrameContext& context, const Format& spec)
+// The same measured 5x2 sample sequences using PFNC 2.5 §6.7
+// image-continuous packing: row 1 begins inside a byte. These are independent
+// literal LSB-first golden bytes, not a production repacker's output.
+inline std::vector<std::uint8_t> continuousBytes(const Format& spec)
 {
+    return spec.bits == 2 ? std::vector<std::uint8_t>{0xE4, 0x6E, 0x04}
+                          : std::vector<std::uint8_t>{0x10, 0xFE, 0xF5, 0x78, 0xB0};
+}
+
+inline GraphicsSampleComponentLayout continuousLayout(const Format& spec)
+{
+    auto result = layout(spec);
+    result.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::ImageContinuous, std::nullopt};
+    return result;
+}
+
+inline GraphicsResult<GraphicsFrame> sourceFrame(
+    graphics_frame_detail::GraphicsFrameContext& context, const Format& spec, bool continuous = false)
+{
+    const auto raw = continuous ? continuousBytes(spec) : std::vector<std::uint8_t>{};
     GraphicsFrameBuilder builder(context);
     builder.metadata().frameIndex = 31U;
-    auto source = builder.addSourceComponent("mono-source", layout(spec),
-        {{spec.bytes.data(), spec.bytes.size()}}, "Original mono", "capture");
+    auto source = builder.addSourceComponent("mono-source", continuous ? continuousLayout(spec) : layout(spec),
+        {{continuous ? raw.data() : spec.bytes.data(), continuous ? raw.size() : spec.bytes.size()}},
+        "Original mono", "capture");
     source.capture().attributes.setReal("ExposureTime", 32.5, "us");
     return builder.publish();
 }

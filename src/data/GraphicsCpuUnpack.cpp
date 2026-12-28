@@ -119,6 +119,7 @@ struct MonoSourceRows
     std::uint64_t width, height, stride;
     std::size_t outputStride;
     int bits;
+    bool continuous = false;
 };
 
 template<bool Signed>
@@ -131,14 +132,18 @@ GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleCompon
     if (!format || format->authority != GraphicsFormatAuthority::Pfnc)
         return GraphicsFrameError::InvalidInput;
     // PFNC 2.5 §§6.3.1, 6.7: a p format is an LSB-first code sequence.
-    // This projection accepts the explicitly line-padded, byte-strided case.
+    // Preserve the existing byte-strided case. Complete low-bit Mono can
+    // also be explicitly described as a contiguous image-wide code sequence.
     const int bits = Signed ? (format->name == "Mono8s" ? 8 : 0)
         : (format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0);
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
+    const bool linePadded = part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
+        && part.raster->rowStrideBits && *part.raster->rowStrideBits % 8U == 0U;
+    const bool continuous = !Signed && part.raster && part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous
+        && !part.raster->rowStrideBits && part.bitOrder == GraphicsSampleBitOrder::LeastSignificantFirst;
     if (bits == 0 || part.kind != GraphicsSampleStorageKind::Raster || part.encoding
         || part.firstBitOffset != 0U || !part.extent || !part.extent->height
-        || !part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
-        || !part.raster->rowStrideBits || *part.raster->rowStrideBits % 8U != 0U
+        || (!linePadded && !continuous)
         || (!Signed && ((part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
             && part.bitOrder != GraphicsSampleBitOrder::Unspecified)
             || (part.byteOrder != GraphicsSampleByteOrder::NotApplicable
@@ -151,6 +156,21 @@ GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleCompon
     constexpr auto maxInt = std::uint64_t((std::numeric_limits<int>::max)());
     if (!width || !height) return GraphicsFrameError::InvalidInput;
     if (width > maxInt / outputBytes || height > maxInt) return GraphicsFrameError::Capacity;
+    if (continuous)
+    {
+        // Interpretation is limited to the complete declared tight bitstream;
+        // the original's admission and raw-byte extent are not changed.
+        const auto outputStride = static_cast<std::size_t>(width) * outputBytes;
+        if (height > (std::numeric_limits<std::size_t>::max)() / outputStride)
+            return GraphicsFrameError::Capacity;
+        const auto samples = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        if (samples > (std::numeric_limits<std::size_t>::max)() / static_cast<std::size_t>(bits))
+            return GraphicsFrameError::Capacity;
+        const auto sampleBits = samples * static_cast<std::size_t>(bits);
+        const auto readable = sampleBits / 8U + (sampleBits % 8U != 0U ? 1U : 0U);
+        if (original.partBytes.front().size() != readable) return GraphicsFrameError::InvalidInput;
+        return MonoSourceRows{width, height, 0U, outputStride, bits, true};
+    }
     const auto stride = *part.raster->rowStrideBits / 8U;
     const auto rowBytes = (width * bits + 7U) / 8U;
     const auto lastRow = part.rowStartBit(height - 1U);
@@ -186,7 +206,7 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
     const auto& original = source->payload;
     const auto rows = describeMonoSourceRows<Signed>(original);
     if (!rows) return rows.error();
-    const auto [width, height, stride, outputStride, bits] = rows.value();
+    const auto [width, height, stride, outputStride, bits, continuous] = rows.value();
     const auto& bytes = original.partBytes.front();
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
 
@@ -215,6 +235,15 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
                     const auto code = static_cast<std::int32_t>(input[x]);
                     const std::int32_t value = code < 128 ? code : code - 256;
                     std::memcpy(destination, &value, sizeof(value));
+                }
+                else if (continuous)
+                {
+                    // The same scalar reader, with image-wide logical sample
+                    // indices instead of inventing byte-strided row starts.
+                    const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+                        + static_cast<std::size_t>(x);
+                    writeCode(destination, static_cast<std::uint16_t>(detail::readComponent(
+                        bytes.data(), index, bits, GraphicsImagePacking::Packed)));
                 }
                 else
                     writeCode(destination, detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
