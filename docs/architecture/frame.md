@@ -235,6 +235,9 @@ identities.
   component; a single separately allocated derived image retains the exact
   measured codes and capture facts, with whole-component provenance. No new
   direct alias, SDK format or live conversion is implied.
+  An ordinary complete original with unreported bit order still retains its
+  data and metadata as a raw-only source; the new continuous file-open
+  interpretation does not guess a presentation from an unreported fact.
   Other image-continuous layouts remain original-source-only in this operation;
   no change to GF source admission or original storage is needed.
 - The same explicit CPU projection path supports a separately declared

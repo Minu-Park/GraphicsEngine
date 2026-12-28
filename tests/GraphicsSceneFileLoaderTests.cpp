@@ -1221,6 +1221,8 @@ private slots:
     void standardLowBitMonoDerivedViewKeepsOriginalCodes();
     void standardLowBitContinuousOriginalRoundTrip_data();
     void standardLowBitContinuousOriginalRoundTrip();
+    void viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder_data();
+    void viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder();
     void standardSignedMonoDerivedViewKeepsOriginalCodes();
     void standardRgb8a32AliasKeepsThreeOriginalCodes();
     void standardBgr8a32DerivedViewKeepsThreeOriginalCodes();
@@ -5290,6 +5292,62 @@ void GraphicsSceneFileLoaderTests::standardLowBitContinuousOriginalRoundTrip()
     const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, context);
     QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
     check(restored.frame);
+}
+
+void GraphicsSceneFileLoaderTests::viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder_data()
+{
+    QTest::addColumn<int>("formatIndex");
+    QTest::newRow("mono2p-unreported-order") << 0;
+    QTest::newRow("mono4p-unreported-order") << 1;
+}
+
+void GraphicsSceneFileLoaderTests::viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder()
+{
+    using namespace GraphicsStandardLowBitMonoSourceFixture;
+    QFETCH(int, formatIndex);
+    const auto& spec = formats[formatIndex];
+    const auto bytes = continuousBytes(spec);
+    auto declared = continuousLayout(spec);
+    // An ordinary complete original may not report a bit order. This is a
+    // valid raw source, not an invitation to invent an interpreted view.
+    declared.parts[0].bitOrder = GraphicsSampleBitOrder::Unspecified;
+    auto context = GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex = 62U;
+    auto source = builder.addSourceComponent("unreported-order", declared,
+        {{bytes.data(), bytes.size()}}, "Original Mono", "capture");
+    source.capture().attributes.setReal("ExposureTime", 32.5, "us");
+    const auto original = builder.publish();
+    QVERIFY(original && !original.value().hasImage());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("unreported-order.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(), path).success);
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened = service->load(path, context);
+    QVERIFY(opened.succeeded());
+    QCOMPARE(opened.sources.size(), std::size_t(1));
+    QVERIFY(opened.sources.front().root);
+    const auto& frame = *opened.sources.front().root;
+    QVERIFY(frame.isValid());
+    QVERIFY(!frame.hasImage());
+    QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+    QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(62));
+    const auto& retained = *frame.firstSourceComponent();
+    QCOMPARE(retained.descriptor.id, std::string("unreported-order"));
+    QVERIFY(retained.payload.layout.format == declared.format);
+    QVERIFY(retained.payload.layout.extent && retained.payload.layout.parts[0].raster);
+    QCOMPARE(retained.payload.layout.extent->width, std::uint64_t(width));
+    QCOMPARE(retained.payload.layout.extent->height.value(), std::uint64_t(height));
+    QCOMPARE(retained.payload.layout.parts[0].raster->boundary, GraphicsSampleRowBoundary::ImageContinuous);
+    QVERIFY(!retained.payload.layout.parts[0].raster->rowStrideBits);
+    QCOMPARE(retained.payload.layout.parts[0].bitOrder, GraphicsSampleBitOrder::Unspecified);
+    QCOMPARE(retained.payload.layout.parts[0].source.partId.value(), std::uint64_t(3));
+    QCOMPARE(retained.payload.partBytes[0].size(), bytes.size());
+    QVERIFY(std::equal(bytes.begin(), bytes.end(), retained.payload.partBytes[0].begin()));
+    QVERIFY(GraphicsCaptureFixture::same(retained.descriptor.capture,
+        original.value().firstSourceComponent()->descriptor.capture));
 }
 
 void GraphicsSceneFileLoaderTests::standardBgr8a32DerivedViewKeepsThreeOriginalCodes()
