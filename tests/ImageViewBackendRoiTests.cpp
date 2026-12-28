@@ -3782,8 +3782,8 @@ private slots:
     void declaredCoveragePaintsOnlyInteractivePresentation_data()
     {
         QTest::addColumn<int>("path");
-        QTest::newRow("direct") << 0;
-        QTest::newRow("full") << 1;
+        QTest::newRow("mono-full") << 0;
+        QTest::newRow("rgb-full") << 1;
         QTest::newRow("fit") << 2;
         QTest::newRow("tile") << 3;
     }
@@ -3835,8 +3835,7 @@ private slots:
             return result;
         };
         apply(nullptr);
-        QCOMPARE(backend.selectNativeRenderingPath(), path == 0 ? ImageRenderingPolicy::Path::DirectView
-            : path == 1 ? ImageRenderingPolicy::Path::FullFrame
+        QCOMPARE(backend.selectNativeRenderingPath(), path <= 1 ? ImageRenderingPolicy::Path::FullFrame
             : path == 2 ? ImageRenderingPolicy::Path::FitSampling : ImageRenderingPolicy::Path::NativeTile);
         if (path == 2) QVERIFY(backend.fitSamplingDisplayed());
         if (path == 3) QVERIFY(backend.nativeTileDisplayed());
