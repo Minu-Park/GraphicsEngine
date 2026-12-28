@@ -5,6 +5,7 @@
 #include "data/GraphicsCpuColorDecode.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
+#include "GraphicsStandardYcbcr420SourceFixture.h"
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -445,6 +446,67 @@ void testCpuBgrAlignedSource()
     assert(spans == 2U && readable == 48U);
 }
 
+void testCpuYcbcr420Source()
+{
+    using namespace GraphicsStandardYcbcr420SourceFixture;
+    GraphicsEngine engine({4096});
+    auto producer = engine.registerProducer({"Dart E semiplanar fixture"}).value();
+    auto& context = producer.context();
+    for (const auto& strides : {std::array<int,2>{4,4}, std::array<int,2>{6,8}})
+        for (const bool completeReport : {false, true})
+        {
+            const auto originalBytes = bytes(strides);
+            const auto declared = layout(strides);
+            const auto source = sourceFrame(context, originalBytes, declared, completeReport);
+            assert(source && !source.value().hasImage());
+            const auto& before = *source.value().firstSourceComponent();
+            assert(GraphicsCpu::canDeriveYcbcr420View(before.payload));
+            const auto derived = GraphicsCpu::deriveYcbcr420View(context, source.value(), before.descriptor.id, "view");
+            assert(derived && !source.value().hasImage());
+            assert(derived.value().sourceComponents().size() == 1U && derived.value().images().size() == 1U);
+            const auto& after = *derived.value().firstSourceComponent();
+            const auto& output = *derived.value().firstImage();
+            assert(after.payload.layout.format == declared.format && after.payload.partBytes.size() == 2U);
+            for (std::size_t p = 0; p < originalBytes.size(); ++p)
+            {
+                assert(after.payload.layout.parts[p].extent->width == declared.parts[p].extent->width);
+                assert(after.payload.layout.parts[p].extent->height == declared.parts[p].extent->height);
+                assert(after.payload.layout.parts[p].raster->rowStrideBits == declared.parts[p].raster->rowStrideBits);
+                assert(after.payload.partBytes[p].allocation() == before.payload.partBytes[p].allocation());
+                assert(after.payload.partBytes[p].data() == before.payload.partBytes[p].data());
+                assert(after.payload.partBytes[p].size() == originalBytes[p].size());
+                assert(std::equal(originalBytes[p].begin(), originalBytes[p].end(), after.payload.partBytes[p].begin()));
+                assert(output.payload.data() != after.payload.partBytes[p].data());
+            }
+            assert(output.descriptor.sampleAliases.empty() && output.descriptor.derivedFromSources.size() == 1U);
+            assert(output.descriptor.derivedFromSources.front().sourceComponentId == before.descriptor.id);
+            assert(!output.descriptor.derivedFromSources.front().partIndex);
+            assert(output.descriptor.groupId == before.descriptor.groupId);
+            assert(output.descriptor.capture.attributes.size() == before.descriptor.capture.attributes.size());
+            assert(derived.value().metadata().frameIndex == source.value().metadata().frameIndex);
+            assert(output.descriptor.rasterCoverage.has_value() == completeReport);
+            if (completeReport)
+                assert(std::holds_alternative<GraphicsCompleteRasterCoverage>(output.descriptor.rasterCoverage->coverage));
+            const auto& image = output.payload;
+            assert(image.isValid() && image.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8);
+            assert(image.width == width && image.height == height && image.stride == width * 2);
+            assert(image.pixels.size() == derivedCodes.size());
+            assert(std::equal(derivedCodes.begin(), derivedCodes.end(), image.pixels.begin()));
+            // The existing full-range typed presenter converts the derived
+            // exact code pairs, including distinct chroma groups in the grid.
+            const auto color = GraphicsCpu::decodeYcbcr422(context, image);
+            assert(color && color.value().pixelFormat == GraphicsImagePixelFormat::RGBA32);
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    const auto i = std::size_t(y * color.value().stride + x * 4);
+                    for (std::size_t c = 0; c < 3; ++c)
+                        assert(color.value().pixels.at(i + c) == rgb[y][x][c]);
+                    assert(color.value().pixels.at(i + 3) == 255U);
+                }
+        }
+}
+
 void testCpuColorDecode()
 {
     bicolorCases();
@@ -452,4 +514,5 @@ void testCpuColorDecode()
     testCpuRgbPlanarSource();
     testCpuRgbWordPlanarSource();
     testCpuBgrAlignedSource();
+    testCpuYcbcr420Source();
 }

@@ -56,6 +56,17 @@ struct ColorDecodeOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveRgbPlanarView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
+/** Qualifies the exact two-plane PFNC YCbCr420_8_YY_CbCr_Semiplanar declaration. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveYcbcr420View(const GraphicsSampleComponent&) noexcept;
+
+/** Explicitly project the full-resolution Y and half-resolution Cb/Cr pair
+ * planes into a derived YCbCr422_8 image, replicating co-sited chroma across
+ * the two rows of each logical group. No original code conversion, alias or
+ * new source format is claimed; both source spans and capture facts remain.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveYcbcr420View(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
 /** Qualifies the exact BGR aligned layout used by the projection below. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveBgrAlignedView(const GraphicsSampleComponent&) noexcept;
 
