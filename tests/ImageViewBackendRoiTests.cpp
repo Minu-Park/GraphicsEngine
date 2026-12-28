@@ -1538,6 +1538,60 @@ private slots:
         QCOMPARE(acceptedRaster, reference.copy(request.sourceRect));
     }
 
+    void floatingScalarUnavailableIsDistinctFromValidBlack()
+    {
+        const auto source = [](const bool unavailable) {
+            auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{
+                0.0F, unavailable ? std::numeric_limits<float>::quiet_NaN() : 0.0F,
+                1.0F, 0.5F});
+            GraphicsFrameAssembler builder;
+            GraphicsImage image;
+            image.pixels = builder.borrow<std::uint8_t>(values,
+                reinterpret_cast<const std::uint8_t*>(values->data()),
+                values->size() * sizeof(float), GraphicsBorrow::Immutable).value();
+            image.width = image.height = 2;
+            image.stride = 2 * sizeof(float);
+            image.bitsPerPixel = 32;
+            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+            return image;
+        };
+        ImageViewBackend backend;
+        backend.resize(320, 240);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        const auto image = source(true);
+        QVERIFY(image.isValid());
+        backend.setImage(image);
+        QTRY_VERIFY(!backend.conversionBusy());
+        const auto displayed = backend.widget()->image();
+        QCOMPARE(displayed.size(), QSize(2, 2));
+        QCOMPARE(displayed.pixelColor(0, 0), QColor(Qt::black));
+        const auto missing = displayed.pixelColor(1, 0);
+        QVERIFY(missing != QColor(Qt::black));
+        QVERIFY(missing.red() != missing.green() || missing.green() != missing.blue());
+        QCOMPARE(displayed.pixelColor(0, 1), QColor(Qt::white));
+        const auto plan = ImageDisplayPlan::resolve(image, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0)), QStringLiteral("0"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)), QString::fromUtf8("—"));
+        const auto measured = GraphicsCpu::measureRectangle(image, {1., 0., 1., 1., 0.});
+        QVERIFY(measured);
+        QCOMPARE(measured.value().count, std::uint64_t(0));
+        QCOMPARE(graphicsImageScalarAt(image, 0, 0), 0.0);
+        QVERIFY(std::isnan(graphicsImageScalarAt(image, 1, 0)));
+        // The distinct marker is the interactive presentation, not the saved
+        // raster or the measured native samples.
+        const auto exported = backend.renderedSourceImage();
+        QCOMPARE(exported.pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(exported.pixelColor(1, 0), QColor(Qt::black));
+
+        const auto finite = source(false);
+        backend.setImage(finite);
+        QTRY_VERIFY(!backend.conversionBusy());
+        QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(backend.widget()->image().pixelColor(1, 0), QColor(Qt::black));
+        QCOMPARE(backend.widget()->image().pixelColor(0, 1), QColor(Qt::white));
+    }
+
     void pixelLabelsReadRawCodesAndPhysicalRange()
     {
         auto mono = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2);
