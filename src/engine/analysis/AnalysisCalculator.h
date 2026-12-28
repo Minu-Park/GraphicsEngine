@@ -18,6 +18,8 @@
 
 #include <QImage>
 
+struct MeasurementSnapshot;
+
 class GRAPHICSENGINE_EXPORT AnalysisCalculator final
 {
 public:
@@ -47,6 +49,10 @@ public:
     [[nodiscard]] static AnalysisDataset fromGraphicsImage(
         const GraphicsImage& image,
         const AnalysisRequest& request);
+
+    /** Data-only analysis of an exact native image snapshot and its explicit coverage, if present. */
+    [[nodiscard]] static AnalysisDataset fromSnapshotImage(
+        const MeasurementSnapshot& snapshot, const AnalysisRequest& request);
 
     /**
      * @brief Builds calibrated RangeFrame analysis data for the requested mode and region.

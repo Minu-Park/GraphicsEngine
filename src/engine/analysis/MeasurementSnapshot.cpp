@@ -72,6 +72,11 @@ std::optional<MeasurementSnapshot> MeasurementSnapshot::fromGraphicsFrame(
     if (kind == AnalysisSourceKind::Image) {
         for (const auto& item : frame->images()) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()) {
             result = fromGraphicsImage(sourceId, 0, item.payload);
+            if (const auto coverage = frame->imageRasterCoverage(item.descriptor.id))
+            {
+                result->rasterCoverage = OwnedRasterCoverage{
+                    std::string(coverage->resourceId), *coverage->report};
+            }
             break;
         }
     } else {
