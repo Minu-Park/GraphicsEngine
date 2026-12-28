@@ -132,6 +132,8 @@ image-continuous packing also use the native row-packed Binary diagnostic
 display. The full readout names Confidence and retains the original 0/1 code;
 the image presentation remains black/white and declared missing coverage is
 still independent of a reported zero confidence code.
+The distinct unpacked PFNC Confidence1 source (one LSB-aligned measured bit
+per byte) uses the same independent Binary diagnostic presentation.
 A qualified little-endian Coord3D_C16 original with explicitly reported
 Range or Disparity content can likewise open as a standalone raw code
 raster with the corresponding Range code or Disparity code label. No
