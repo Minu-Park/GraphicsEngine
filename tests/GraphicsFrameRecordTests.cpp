@@ -595,6 +595,37 @@ void rasterCoverageStandaloneContract()
     assert(!roundTrip(std::nullopt));
 }
 
+/** Stored coverage that breaks the region contract is refused, in the standalone record and in a frame. */
+void damagedRasterCoverageIsRefused()
+{
+    const Storage storage;
+    const auto region = [](const std::int64_t column, const std::int64_t state) {
+        return record(4U, {number(1U, column), number(3U, 2), number(4U, 1), number(5U, state)});
+    };
+    const auto report = [](const std::uint32_t id, const Bytes& regions) {
+        return record(id, {number(1U, 1), regions});
+    };
+    const auto standaloneError = [&report](const Bytes& regions) {
+        const Bytes bytes = report(1U, regions);
+        return readGraphicsRasterCoverageRecord(bytes.data(), bytes.size()).error();
+    };
+    const auto frameError = [&report, &storage](const Bytes& regions) {
+        return errorOf(record(16U, {text(1U, "i"), report(11U, regions), number(16U, 4), number(17U, 1),
+                                    number(18U, 4), number(19U, 1), place(25U, 0, 0, 4)}), storage);
+    };
+
+    // The refused records differ from this one only in a state or a column.
+    const Bytes valid = join({region(0, 1), region(2, 2)});
+    assert(standaloneError(valid) == GraphicsFrameError::None);
+    assert(frameError(valid) == GraphicsFrameError::None);
+    for (const Bytes& damaged : {join({region(0, 1), region(2, 3)}),   // an unknown state
+                                 join({region(0, 1), region(1, 2)})})  // overlapping regions
+    {
+        assert(standaloneError(damaged) == GraphicsFrameError::InvalidInput);
+        assert(frameError(damaged) == GraphicsFrameError::InvalidInput);
+    }
+}
+
 /** Explicit normal coverage retains the same authority and physical sample spans. */
 void rasterCoverageRoundTrip()
 {
@@ -1613,6 +1644,7 @@ int main(int argc, char** argv)
     {
         rasterCoverageValueGeometry();
         rasterCoverageStandaloneContract();
+        damagedRasterCoverageIsRefused();
         rasterCoverageRoundTrip();
         return 0;
     }
@@ -1658,6 +1690,7 @@ int main(int argc, char** argv)
     }
     rasterCoverageValueGeometry();
     rasterCoverageStandaloneContract();
+    damagedRasterCoverageIsRefused();
     rasterCoverageRoundTrip();
     affineRangeRoundTrip();
     sourceLayoutsAndPhysicalPartsRoundTrip();
