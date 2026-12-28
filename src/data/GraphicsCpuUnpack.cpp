@@ -190,10 +190,10 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
                 && part.bitOrder == GraphicsSampleBitOrder::LeastSignificantFirst ? 1 : 0;
         else if constexpr (Semantic != CodeSemantic::Mono)
         {
-            // Confidence and raw C16 are unsigned scalar code diagnostics,
-            // not calibrated coordinates, intensity or validity of this grid.
-            // Only the declared byte-strided formats and known little-endian
-            // word representation qualify as in the Basler blaze example.
+            // Standalone Confidence and raw C16 diagnostics are not
+            // calibrated coordinates, intensity or this grid's validity mask.
+            // The existing integer forms require their qualified little-endian
+            // words; floating Confidence requires native IEEE binary32 words.
             if (!part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
                 || (part.bitOrder != GraphicsSampleBitOrder::NotApplicable
                     && part.bitOrder != GraphicsSampleBitOrder::Unspecified)) return 0;
@@ -354,9 +354,9 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         }
         else
         {
-            // Use the existing lossless unpacked Mono16, Mono32Signed or native
-            // CFA word-code representation. The input is unchanged; one destination
-            // holds the complete measured code, not its 8-bit display shade.
+            // Use the existing lossless Mono16, Mono32Signed, Mono32Float or
+            // native CFA representation. The input is unchanged; one destination
+            // holds the complete measured value, not its 8-bit display shade.
             auto reservation = builder.reserve<std::uint8_t>(outputStride * static_cast<std::size_t>(height));
             if (!reservation) return reservation.error();
             auto output = std::move(reservation).value();
