@@ -42,9 +42,12 @@ include for the frame types. The rules that a producer sees are in [the API desi
   producer session does.
 - A source whose private `fixedBufferBytes()` is not zero already owns the buffer of this
   frame. The builder binds it at construction. An image inside the buffer that needs no
-  conversion stays where it is; its unused tail follows the existing clearing rule.
-  Row padding is cleared at publication except for readable bytes held by a
-  canonical original part of the same fixed allocation.
+  conversion stays where it is. Its row padding and its missing samples, those behind
+  `GraphicsImageSource::bytes`, are cleared at publication, but never a byte that a resource
+  of the frame holds: any byte of an original part, a sample of a Range plane, or a delivered
+  sample of another image. An image whose missing samples lie in such bytes would show them
+  as its own, so it becomes a copy like a further resource; the original keeps its place
+  while the copy fits into free bytes.
   Further resources are written to zeroed scratch memory and placed into free parts of the
   buffer at `publish()`. A conversion, a misaligned image or a resource that does not fit
   moves the whole frame to `beginFallbackFrame()` with one copy, and an image that lies
@@ -54,7 +57,8 @@ include for the frame types. The rules that a producer sees are in [the API desi
   display and frames in ordinary or elastic shared memory are not copied.
 - `GraphicsImageSource` rows that are copied or converted are stored without padding,
   except for `Raw`, whose rows are known only from the stride. Samples in the memory of `reserve(bytes)` that need no conversion are used in place and
-  keep the source stride. `writeGraphicsImage()` always keeps the source stride. Both use
+  keep the source stride. Missing samples there follow the rule of the fixed buffer; a copy
+  takes new memory, which a host source does not give, so that frame is refused. `writeGraphicsImage()` always keeps the source stride. Both use
   the same sample conversions.
 - A shape-only Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels
   have the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
