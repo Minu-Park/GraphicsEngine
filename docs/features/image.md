@@ -100,6 +100,10 @@ view pans using its installed raster. Native hover reads the logical pixel
 from the source in every presentation, including downsampled Fit. Native Binary
 (standard line-padded Mono1p) reports the original bit code 0 or 1 in hover
 and zoom labels while display pixels remain black or white (0 or 255).
+A complete explicitly LSB-first image-continuous PFNC Mono1p original can
+also open as a separate row-packed Binary image. Its 0/1 codes and black/white
+presentation match the native Binary view; the original image-continuous bytes
+and identity remain separate, and applicable coverage describes the same grid.
 An explicitly CPU-projected PFNC Mono2p or Mono4p (byte-strided lines or a
 complete declared LSB-first image-continuous sequence) uses the existing Mono16
 low-bit window with declared 2- or 4-bit source depth. Hover, zoom labels and

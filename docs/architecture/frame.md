@@ -246,6 +246,13 @@ identities.
   Such a relationship is provenance, not a sample alias: converted samples
   retain their own actual layout. A byte-compatible alias already identifies
   its source and need not repeat that reference.
+- A complete explicitly LSB-first image-continuous PFNC Mono1p original
+  qualifies for a separate existing row-packed Binary image on explicit
+  single-original GFD Open. It uses the established complete-source code
+  interpretation and native typed Binary row representation; original bytes,
+  identity, capture, provenance and applicable same-grid report are retained.
+  Measured codes stay 0/1; display remains black/white. Existing byte-strided
+  Mono1p aliases, source admission and live producer views are unchanged.
 - Explicit internal CPU projection of standard PFNC Mono2p and Mono4p
   uses the existing little-endian Mono16 code container with the original
   `declaredMonoSourceBits` of 2 or 4. It requires one described raster part
