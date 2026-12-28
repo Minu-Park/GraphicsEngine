@@ -9,6 +9,7 @@
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
 
+#include <QBitArray>
 #include <QThread>
 
 #include <algorithm>
@@ -473,32 +474,39 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     const QSize size=conversionSizeFor(frame,presentationSize);
     QImage output(size, sampleFormat);
     if(output.isNull()) return {};
-    bool hasUnavailableSamples = false;
+    // Allocate only when an interactive presentation actually contains missing values.
+    QBitArray unavailable;
+    qsizetype position = 0;
     for(int y=0;y<size.height();++y) {
         auto* row=output.scanLine(y);
         const int sy=sourceCoordinate(y,size.height(),frame.height);
-        for(int x=0;x<size.width();++x) {
+        for(int x=0;x<size.width();++x,++position) {
             const double value=graphicsImageScalarAt(frame,sourceCoordinate(x,size.width(),frame.width),sy);
             double level=0.0;
-            if (markUnavailableSamples && !std::isfinite(value))
-                hasUnavailableSamples = true;
-            if(std::isfinite(value) && std::isfinite(bounds.first) && std::isfinite(bounds.second)) {
+            const bool finite = std::isfinite(value);
+            if (markUnavailableSamples && !finite) {
+                if (unavailable.isEmpty())
+                    unavailable.resize(static_cast<qsizetype>(size.width()) * size.height());
+                unavailable.setBit(position);
+            }
+            if(finite && std::isfinite(bounds.first) && std::isfinite(bounds.second)) {
                 if(bounds.second>bounds.first) level=std::clamp((value-bounds.first)/(bounds.second-bounds.first),0.0,1.0)*255.0;
                 else level=127.0;
             }
             row[x]=static_cast<uchar>(std::lround(level));
         }
     }
-    if (!hasUnavailableSamples) return output;
+    if (unavailable.isEmpty()) return output;
     // Grayscale has no spare code distinct from a valid measured shade.
     // Only a presentation containing unavailable values needs a color raster.
     QImage marked = output.convertToFormat(QImage::Format_RGB888);
     if (marked.isNull()) return {};
+    // Reuse the presentation positions observed during grayscale conversion.
+    // No second pass over the original source samples is needed.
+    position = 0;
     for (int y = 0; y < size.height(); ++y) {
-        const int sy = sourceCoordinate(y, size.height(), frame.height);
-        for (int x = 0; x < size.width(); ++x) {
-            const double value = graphicsImageScalarAt(frame, sourceCoordinate(x, size.width(), frame.width), sy);
-            if (!std::isfinite(value))
+        for (int x = 0; x < size.width(); ++x, ++position) {
+            if (unavailable.testBit(position))
                 marked.setPixelColor(x, y, QColor(Qt::magenta));
         }
     }
