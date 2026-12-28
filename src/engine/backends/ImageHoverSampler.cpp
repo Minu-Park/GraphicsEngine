@@ -27,6 +27,24 @@ namespace
     return QCoreApplication::translate("ImageViewBackend", text);
 }
 
+/** Explicit coverage is independent of the numeric sample. Absent and measured
+ * reports keep the existing formatter; unconfirmed observations have no value
+ * label. The caller supplies the report of this exact logical raster grid.
+ */
+[[nodiscard]] QString rasterCoverageText(const std::optional<GraphicsRasterCoverageView>& coverage,
+                                         const QPoint& pixel, bool compact)
+{
+    if (!coverage || !coverage->report)
+        return {};
+    const auto state = graphicsRasterCoverageAt(coverage->report->coverage,
+        static_cast<std::uint64_t>(pixel.x()), static_cast<std::uint64_t>(pixel.y()));
+    if (state == GraphicsRasterSampleCoverage::Unavailable)
+        return tr("Unavailable");
+    if (state == GraphicsRasterSampleCoverage::Unknown)
+        return compact ? tr("Unknown") : tr("Unknown coverage");
+    return {};
+}
+
 /** A leading-space unit for an annotated readout, or nothing for a unitless source. */
 [[nodiscard]] QString lengthUnitSuffix(const GraphicsLengthUnit unit)
 {
@@ -92,11 +110,21 @@ namespace
 
 namespace ImageHoverSampler
 {
-QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel)
+QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel,
+                             const std::optional<GraphicsRasterCoverageView>& coverage)
 {
     if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
         || pixel.x() >= image.width || pixel.y() >= image.height)
         return {};
+
+    // The existing compact native raster formats have measured-value labels.
+    // Do not introduce labels for plans which never had a compact readout.
+    if (plan.hover != Hover::None && plan.hover != Hover::JpegRaster
+        && plan.hover != Hover::Range && plan.hover != Hover::ConvertedSample)
+    {
+        const auto label = rasterCoverageText(coverage, pixel, true);
+        if (!label.isEmpty()) return label;
+    }
 
     switch (plan.hover)
     {
@@ -161,7 +189,7 @@ QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel cha
 }
 
 QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel,
-                        const QImage& jpegRaster)
+                        const QImage& jpegRaster, const std::optional<GraphicsRasterCoverageView>& coverage)
 {
     if (plan.hover == Hover::JpegRaster)
     {
@@ -176,6 +204,15 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
     if (!image.isValid() || pixel.x() < 0 || pixel.y() < 0
         || pixel.x() >= image.width || pixel.y() >= image.height)
         return {};
+
+    // Encoded JPEG is handled above; coverage here applies to the supplied
+    // native raster grid. Preserve the existing coordinate/readout behavior.
+    if (plan.hover != Hover::None && plan.hover != Hover::Range)
+    {
+        const auto label = rasterCoverageText(coverage, pixel, false);
+        if (!label.isEmpty())
+            return tr("X%1 Y%2 | %3").arg(pixel.x()).arg(pixel.y()).arg(label);
+    }
 
     switch (plan.hover)
     {
