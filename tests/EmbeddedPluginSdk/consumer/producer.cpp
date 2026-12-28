@@ -1,6 +1,8 @@
 #include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
+#include <cstring>
+#include <utility>
 
 // The header keeps its implementation out of the global namespace, so a consumer can use these names.
 struct GraphicsAllocation {};
@@ -115,4 +117,73 @@ bool canPublishStandardSourceView()
     return !sources[0].payload.layout.format && !sources[0].payload.layout.standardLayoutFormat
         && sources[1].payload.layout.format == reported && sources[1].payload.layout.standardLayoutFormat == standard
         && result.value().firstImage()->payload.data() == sources[1].payload.partBytes[0].data();
+}
+
+
+// This consumer is built from the relocated public source SDK, not GE's
+// internal assembler headers. Return an ordinary physical Range whose Z view
+// shares a canonical native Float32 original owned by the published frame.
+bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
+{
+    const float z[]{10.F, 20.F, 30.F, 40.F};
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTL, 0x012000BFU, 4U, {}};
+    layout.extent = GraphicsSampleExtent{2U, 2U};
+    layout.source.sourceId = 0U;
+    layout.source.regionId = 7U;
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 64U};
+    part.source.partId = 0U;
+    part.source.reportedXOffset = 0U;
+    const std::uint16_t one = 1U;
+    std::uint8_t firstByte = 0U;
+    std::memcpy(&firstByte, &one, sizeof(firstByte));
+    part.byteOrder = firstByte == 1U ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    if (!graphicsSourceCanAliasRangeZ(layout, 0U, sizeof(z))) return false;
+
+    GraphicsFrameBuilder builder;
+    const auto original = builder.addSourceComponent("height", layout, {{z, sizeof(z)}});
+    original.capture().attributes.setReal("Synthetic.CalibrationOffset", -5.,
+        unit == GraphicsLengthUnit::Micrometer ? "um" : "");
+    original.capture().attributes.setInteger("Synthetic.ComponentId", 0);
+    original.capture().attributes.setBoolean("Synthetic.Calibrated", true);
+    original.capture().attributes.setText("Synthetic.Source", "native height");
+
+    const auto range = builder.addSourceRangeView("affine", "height", 0U,
+        GraphicsRangeChannel::ValidMask | GraphicsRangeChannel::Intensity
+        | GraphicsRangeChannel::IntensityValidMask | GraphicsRangeChannel::Confidence
+        | GraphicsRangeChannel::ConfidenceValidMask | GraphicsRangeChannel::RangeRaw);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+    range->lengthUnit = unit;
+    range->xOffset = 100.000001;
+    range->yOffset = -20.25;
+    // Two orthogonal, oriented basis vectors with length 5 and 10.
+    range->xScale = 3.; range->yColumnStep = 4.;
+    range->xRowStep = -8.; range->yScale = 6.;
+    range->zScale = 2.5; range->zOffset = -5.;
+    range->intensityField = {"reflectance", "Reflectance", "count", MeasurementValueDomain::Native,
+                             MeasurementSampleKind::GridSample, 16};
+    range->confidenceField.displayName = "Quality";
+    if (range.z() != nullptr || !range) return false;
+    const std::uint8_t validity[]{1, 0, 1, 1};
+    const float intensity[]{12.5F, 0.F, 20.25F, 33.F};
+    const std::uint8_t intensityValidity[]{1, 1, 0, 1};
+    const float confidence[]{.25F, .5F, .75F, 1.F};
+    const std::uint8_t confidenceValidity[]{0, 1, 1, 1};
+    const std::uint16_t raw[]{100, 200, 300, 400};
+    if (!range.validMask() || !range.intensity() || !range.intensityValidMask()
+        || !range.confidence() || !range.confidenceValidMask() || !range.rangeRaw()) return false;
+    std::copy_n(validity, 4, range.validMask());
+    std::copy_n(intensity, 4, range.intensity());
+    std::copy_n(intensityValidity, 4, range.intensityValidMask());
+    std::copy_n(confidence, 4, range.confidence());
+    std::copy_n(confidenceValidity, 4, range.confidenceValidMask());
+    std::copy_n(raw, 4, range.rangeRaw());
+    auto result = builder.publish();
+    if (!result) return false;
+    output = std::move(result).value();
+    return true;
 }
