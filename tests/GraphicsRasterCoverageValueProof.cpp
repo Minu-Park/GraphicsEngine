@@ -1,5 +1,5 @@
 // Local design proof, not a registered runtime integration test.
-#include "GraphicsEngine/frame/GraphicsRasterCoverage.h"
+#include "GraphicsEngine/frame/GraphicsFrameTypes.h"
 
 #include <array>
 #include <cassert>
@@ -48,4 +48,35 @@ int main()
     const GraphicsRasterCoverage entirelyUnknown = Regions{};
     assert(graphicsRasterCoverageAt(entirelyUnknown, 0, 0) == State::Unknown);
     assert(graphicsRasterCoverageAt(complete, 2, 0) == State::Measured);
+
+    // The actual common resource descriptor owns the report. Aliases keep the
+    // original resource/part identity and do not duplicate coverage metadata.
+    GraphicsResourceDescriptor source;
+    source.id = "original";
+    assert(!source.rasterCoverage.has_value());
+    source.rasterCoverage = GraphicsRasterCoverageReport{0U, coverage};
+
+    GraphicsResourceDescriptor alias;
+    alias.id = "image";
+    alias.sampleAliases.push_back({GraphicsAliasedSample::ImagePixels, source.id, 0U});
+    assert(!alias.rasterCoverage.has_value());
+    assert(alias.sampleAliases.front().sourceComponentId == source.id);
+    assert(source.rasterCoverage->sourcePartIndex == 0U);
+    assert(alias.sampleAliases.front().partIndex == *source.rasterCoverage->sourcePartIndex);
+
+    GraphicsResourceDescriptor transformed;
+    transformed.id = "derived";
+    transformed.derivedFromSources.push_back({source.id, 0U});
+    assert(!transformed.rasterCoverage.has_value());
+    transformed.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, complete};
+    assert(!transformed.rasterCoverage->sourcePartIndex.has_value());
+    assert(graphicsRasterCoverageAt(transformed.rasterCoverage->coverage, 2, 0) == State::Measured);
+    assert(graphicsRasterCoverageAt(source.rasterCoverage->coverage, 2, 0) == State::Unavailable);
+
+    const auto copiedSource = source;
+    assert(copiedSource.id == source.id);
+    assert(copiedSource.rasterCoverage->sourcePartIndex == 0U);
+    assert(graphicsRasterCoverageAt(copiedSource.rasterCoverage->coverage, 2, 1) == State::Unavailable);
+    const GraphicsRasterCoverageReport defaultReport{};
+    assert(graphicsRasterCoverageAt(defaultReport.coverage, 0, 0) == State::Unknown);
 }

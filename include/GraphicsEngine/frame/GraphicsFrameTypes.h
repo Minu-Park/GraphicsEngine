@@ -8,6 +8,7 @@
 #include "GraphicsCaptureInfo.h"
 #include "GraphicsData.h"
 #include "GraphicsImage.h"
+#include "GraphicsRasterCoverage.h"
 #include "GraphicsSampleComponent.h"
 #include "GraphicsSourceView.h"
 
@@ -61,6 +62,12 @@ struct GraphicsResourceDescriptor
     std::vector<GraphicsSampleAlias> sampleAliases;
     /** Source identities of interpreted data that may require different physical storage. */
     std::vector<GraphicsSourceReference> derivedFromSources;
+    /** Explicit raster sample coverage of this resource's own declared grid.
+     * Absence is not an assertion of complete coverage. Exact image aliases
+     * use the report on the named original, not a second authoritative report.
+     * This value does not change numerical validity or physical sample storage.
+     */
+    std::optional<GraphicsRasterCoverageReport> rasterCoverage;
 };
 
 /** One independently selectable resource owned by a GraphicsFrame revision. */

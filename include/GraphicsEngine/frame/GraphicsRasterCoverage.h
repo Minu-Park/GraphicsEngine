@@ -9,6 +9,7 @@
  * No coverage value means no coverage assertion, not explicit completeness.
  */
 #include <cstdint>
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -33,8 +34,23 @@ struct GraphicsRasterCoverageRegion
 };
 
 /** Unreported cells of a region description remain Unknown. */
-using GraphicsRasterCoverage = std::variant<GraphicsCompleteRasterCoverage,
-                                            std::vector<GraphicsRasterCoverageRegion>>;
+using GraphicsRasterCoverage = std::variant<std::vector<GraphicsRasterCoverageRegion>,
+                                            GraphicsCompleteRasterCoverage>;
+
+/**
+ * Explicit coverage of the owning resource's raster grid. On an original source
+ * component, an optional ordered part index identifies that part's declared
+ * grid (zero is a real index). Without a part index, the value applies to the
+ * owning component's declared grid, or the standalone / independently derived
+ * image's own grid. Exact image aliases refer to the original coverage report
+ * rather than storing a second report. Dimensions and source identity remain
+ * on the owning resource; they are not repeated in this value.
+ */
+struct GraphicsRasterCoverageReport
+{
+    std::optional<std::uint32_t> sourcePartIndex;
+    GraphicsRasterCoverage coverage;
+};
 
 /**
  * @brief Return coverage at a logical cell of the associated grid.
