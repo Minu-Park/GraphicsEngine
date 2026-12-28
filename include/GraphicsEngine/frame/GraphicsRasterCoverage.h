@@ -1,0 +1,57 @@
+#pragma once
+
+/**
+ * @file GraphicsRasterCoverage.h
+ * @brief Proposed semantic coverage of a single known logical raster grid.
+ *
+ * A coverage value does not describe physical bytes, numerical validity,
+ * admission, or a decoder. The owning resource supplies the grid and identity.
+ * No coverage value means no coverage assertion, not explicit completeness.
+ */
+#include <cstdint>
+#include <variant>
+#include <vector>
+
+enum class GraphicsRasterSampleCoverage : std::uint8_t
+{
+    Unknown = 0,
+    Measured = 1,
+    Unavailable = 2
+};
+
+/** All samples in the associated grid have explicitly reported measurement coverage. */
+struct GraphicsCompleteRasterCoverage {};
+
+/** A reported rectangle in logical pixels. Regions describe disjoint areas of the same grid. */
+struct GraphicsRasterCoverageRegion
+{
+    std::uint64_t column = 0;
+    std::uint64_t row = 0;
+    std::uint64_t width = 0;
+    std::uint64_t height = 0;
+    GraphicsRasterSampleCoverage state = GraphicsRasterSampleCoverage::Unknown;
+};
+
+/** Unreported cells of a region description remain Unknown. */
+using GraphicsRasterCoverage = std::variant<GraphicsCompleteRasterCoverage,
+                                            std::vector<GraphicsRasterCoverageRegion>>;
+
+/**
+ * @brief Return coverage at a logical cell of the associated grid.
+ *
+ * This pure value operation depends only on explicitly supplied coverage, not
+ * on the pixels or their storage. Call only for cells of the associated grid.
+ * Numerical validity (for example nonfinite Float32) is a separate fact.
+ */
+[[nodiscard]] inline GraphicsRasterSampleCoverage graphicsRasterCoverageAt(
+    const GraphicsRasterCoverage& coverage, std::uint64_t column, std::uint64_t row)
+{
+    if (std::holds_alternative<GraphicsCompleteRasterCoverage>(coverage))
+        return GraphicsRasterSampleCoverage::Measured;
+
+    for (const auto& region : std::get<std::vector<GraphicsRasterCoverageRegion>>(coverage))
+        if (column >= region.column && row >= region.row
+            && column - region.column < region.width && row - region.row < region.height)
+            return region.state;
+    return GraphicsRasterSampleCoverage::Unknown;
+}
