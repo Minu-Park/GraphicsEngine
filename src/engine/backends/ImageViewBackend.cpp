@@ -205,6 +205,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     m_rangeHoverFrame = nullptr;
     clearHoverProvider();
     m_nativeSourceImage.reset();
+    m_nativeRasterCoverage.reset();
     m_sourcePlan = {};
     m_widget->setPixelValueProvider({});
     m_viewTransform.setSourceImage(image);
@@ -216,8 +217,10 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
 
 void ImageViewBackend::setImage(
     const GraphicsImage& image,
-    const QString& sourcePixelText)
+    const QString& sourcePixelText,
+    const std::optional<GraphicsRasterCoverageView>& coverage)
 {
+    auto rasterCoverage = ImageHoverSampler::captureRasterCoverage(coverage);
     const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
     if (!image.isValid())
@@ -234,6 +237,7 @@ void ImageViewBackend::setImage(
         || previousDisplayLogicalSize != QSize(image.width, image.height))
         m_adaptiveFullFrame = false;
     m_nativeSourceImage = image;
+    m_nativeRasterCoverage = std::move(rasterCoverage);
     m_sourcePlan = ImageDisplayPlan::resolveNewSource(image, m_colorView, m_scalarWindow);
     ++m_nativeSourceSerial;
     m_tileScheduler.dropPending(NativeTileScheduler::DropReason::Superseded);
@@ -558,6 +562,8 @@ void ImageViewBackend::requestNativeTile(
     const auto viewport = m_widget->viewportState();
     request.capturePixelValues = std::min(std::abs(viewport.sourceToViewport[0]),
         std::abs(viewport.sourceToViewport[4])) >= ImageViewWidget::kPixelLabelMinimumCellPixels;
+    if (request.capturePixelValues && m_sourcePlan.decoder != Decoder::Range)
+        request.rasterCoverage = m_nativeRasterCoverage;
     if (!request.sourceRect.isValid())
     {
         return;
@@ -589,6 +595,7 @@ void ImageViewBackend::setRangeFrame(
     const bool wasRange = bool(m_rangeHoverFrame);
     const QSize previousSize = m_displayLogicalSize;
     m_nativeSourceImage.reset();
+    m_nativeRasterCoverage.reset();
     m_sourcePixelText.clear();
     m_displayLogicalSize = frame.isValid() ? QSize(frame.width, frame.height) : QSize();
     if (!frame.isValid()) { clearData(); return; }
@@ -751,6 +758,7 @@ void ImageViewBackend::clearData()
     m_sourcePlan = {};
     m_colorView = {};
     m_nativeSourceImage.reset();
+    m_nativeRasterCoverage.reset();
     m_nativeFullResolutionBuffer = QImage();
     m_displayLogicalSize = QSize();
     clearHoverProvider();
@@ -883,7 +891,7 @@ QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
     if (!canReadDisplayedSourceAt(pixel))
         return tr("X%1 Y%2 | Unavailable").arg(pixel.x()).arg(pixel.y());
     return ImageHoverSampler::nativeHoverText(*m_nativeSourceImage, m_sourcePlan, pixel,
-                                             m_viewTransform.sourceImage());
+        m_viewTransform.sourceImage(), ImageHoverSampler::rasterCoverageView(m_nativeRasterCoverage));
 }
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const
@@ -1185,7 +1193,9 @@ void ImageViewBackend::refreshImageView()
     {
         installNativeHoverProvider();
         m_widget->setPixelValueProvider([this](const QPoint& pixel) {
-            return m_nativeSourceImage ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, m_sourcePlan, pixel) : QString();
+            return m_nativeSourceImage
+                ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, m_sourcePlan, pixel,
+                    ImageHoverSampler::rasterCoverageView(m_nativeRasterCoverage)) : QString();
         });
     }
     else

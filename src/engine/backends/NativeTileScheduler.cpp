@@ -209,6 +209,7 @@ void NativeTileScheduler::start(Job job)
             if (job.request.capturePixelValues && !result.image.isNull())
             {
                 const QRect rect = job.request.sourceRect;
+                const auto coverage = ImageHoverSampler::rasterCoverageView(job.request.rasterCoverage);
                 QStringList values;
                 values.reserve(rect.width() * rect.height());
                 for (int y = rect.top(); y <= rect.bottom(); ++y)
@@ -216,7 +217,8 @@ void NativeTileScheduler::start(Job job)
                         values.push_back(job.request.plan.hover == ImageDisplayPlan::Hover::Range
                             ? ImageHoverSampler::rangePixelValueText(job.request.rangeSource.get(),
                                 job.request.rangeChannel, job.request.lengthUnit, QPoint(x, y))
-                            : ImageHoverSampler::nativePixelValueText(job.request.source, job.request.plan, QPoint(x, y)));
+                            : ImageHoverSampler::nativePixelValueText(job.request.source, job.request.plan,
+                                QPoint(x, y), coverage));
                 result.pixelValues = [rect, values = std::move(values)](const QPoint& pixel)
                 {
                     return rect.contains(pixel)
@@ -240,6 +242,7 @@ void NativeTileScheduler::start(Job job)
         // The result keeps no reference to the source frame's storage.
         job.request.source = {};
         job.request.rangeSource.reset();
+        job.request.rasterCoverage.reset();
         result.job = std::move(job);
         return result;
     }));

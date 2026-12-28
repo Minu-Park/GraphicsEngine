@@ -17,9 +17,33 @@
 #include <QString>
 
 #include <optional>
+#include <string>
 
 namespace ImageHoverSampler
 {
+/** Copies only explicit raster readout metadata, never a frame or sample span.
+ * The report remains the one selected by the caller's exact resource lookup.
+ */
+struct RasterCoverageSnapshot
+{
+    std::string authorityResourceId;
+    GraphicsRasterCoverageReport report;
+};
+
+[[nodiscard]] inline std::optional<RasterCoverageSnapshot> captureRasterCoverage(
+    const std::optional<GraphicsRasterCoverageView>& coverage)
+{
+    if (!coverage || !coverage->report) return std::nullopt;
+    return RasterCoverageSnapshot{std::string(coverage->resourceId), *coverage->report};
+}
+
+[[nodiscard]] inline std::optional<GraphicsRasterCoverageView> rasterCoverageView(
+    const std::optional<RasterCoverageSnapshot>& snapshot) noexcept
+{
+    if (!snapshot) return std::nullopt;
+    return GraphicsRasterCoverageView{snapshot->authorityResourceId, &snapshot->report};
+}
+
 /**
  * @brief Formats compact source values for a zoomed pixel cell without display mapping.
  * @details Bayer values are Raw R/G/B CFA codes in the original stored bit depth.

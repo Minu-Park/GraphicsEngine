@@ -8,6 +8,7 @@
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/backends/ImageDisplayPlan.h"
+#include "engine/backends/ImageHoverSampler.h"
 #include "engine/GraphicsDiagnostics.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
@@ -51,6 +52,8 @@ public:
     {
         /** Native source; shares the caller's pixel storage. */
         GraphicsImage source;
+        /** Bounded explicit report metadata for the same source's captured labels. */
+        std::optional<ImageHoverSampler::RasterCoverageSnapshot> rasterCoverage;
         /** Organized source alternative; source measurements remain immutable. */
         std::shared_ptr<const RangeFrame> rangeSource;
         RangeFrameChannel rangeChannel = RangeFrameChannel::Range;
