@@ -44,7 +44,8 @@ def open_head(number: int, head: str) -> dict | None:
             not all(isinstance(pr.get(side), dict) and
                     flow.repo_name(pr[side].get("repo")) == flow.REPO.casefold()
                     for side in ("head", "base")) or
-            pr["base"].get("ref") != flow.MAIN or
+            # Admission verified the target: main, or the branch of another open PR.
+            not isinstance(pr["base"].get("ref"), str) or not pr["base"]["ref"] or
             not re.fullmatch(r"[0-9a-f]{40}", str(pr["base"].get("sha", ""))) or
             not isinstance(pr["head"].get("ref"), str) or not pr["head"]["ref"] or
             pr["head"]["ref"] == flow.MAIN or pr["head"].get("sha") != head):
