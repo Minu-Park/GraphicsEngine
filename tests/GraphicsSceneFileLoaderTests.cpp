@@ -4880,6 +4880,9 @@ void GraphicsSceneFileLoaderTests::standardLowBitMonoDerivedViewKeepsOriginalCod
     auto context = GraphicsFrameContext::local();
     const auto original = sourceFrame(context, spec, continuous);
     QVERIFY(original && !original.value().hasImage());
+    // Both the direct projection and the file-open qualifier accept the
+    // documented complete ordinary source (including its last partial byte).
+    QVERIFY(GraphicsCpu::canDeriveLowBitMonoView(original.value().firstSourceComponent()->payload));
     const auto projected = GraphicsCpu::deriveLowBitMonoView(context, original.value(), "mono-source", "mono-view");
     QVERIFY(projected && !original.value().hasImage());
     QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[0].data(),

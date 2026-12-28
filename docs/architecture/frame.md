@@ -228,8 +228,10 @@ identities.
   `declaredMonoSourceBits` of 2 or 4. It requires one described raster part
   with the standard LSB-first packing order, using either an existing line-padded
   byte stride or an explicit LSB-first complete image-continuous sequence
-  without a row stride. The latter reads logical sample indices through the
-  row boundary. The packed bytes and any declared padding stay immutable in the original source
+  without a row stride. The new continuous interpretation requires the tight
+  logical sample stream rounded to whole bytes, including the final partial
+  byte when present; the established line-padded interpretation is unchanged.
+  The continuous view reads logical sample indices through the row boundary. The packed bytes and any declared padding stay immutable in the original source
   component; a single separately allocated derived image retains the exact
   measured codes and capture facts, with whole-component provenance. No new
   direct alias, SDK format or live conversion is implied.
