@@ -5955,6 +5955,11 @@ void GraphicsSceneFileLoaderTests::standardConfidence32fGfdKeepsOriginalValues()
     };
     check(frame);
     if(QTest::currentTestFailed()) return;
+    QVERIFY(GraphicsCpu::canDeriveConfidence32fView(originalResource.payload));
+    const auto direct=GraphicsCpu::deriveConfidence32fView(context,published.value(),originalResource.descriptor.id,"confidence32f-direct");
+    QVERIFY(direct && !published.value().hasImage());
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(),originalResource.payload.partBytes[0].data());
+    check(direct.value());
     checkRelocatedSourceFrame(frame,context,2U,check);
     const auto typedPath=directory.filePath(QStringLiteral("confidence32f-derived.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);

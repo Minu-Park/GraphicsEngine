@@ -55,6 +55,13 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidenceView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidence32fView(const GraphicsSampleComponent&) noexcept;
+/** Exact Confidence identity provides a standalone role; do not relabel a
+ * separately reported conflicting content category. */
+[[nodiscard]] inline constexpr bool hasConfidence32fContent(GraphicsContentKind content) noexcept
+{
+    return content == GraphicsContentKind::Unspecified || content == GraphicsContentKind::Confidence;
+}
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveC16DiagnosticView(const GraphicsSampleComponent&) noexcept;
 
 /** Only an explicitly reported semantic role, not the coordinate ID itself,
@@ -130,6 +137,12 @@ struct UnpackImageOptions
  * independent raster to a Range or infer missing measurement coverage.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidenceView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Keep complete native-order PFNC Confidence32f IEEE words in a separate
+ * existing Mono32Float image with explicit Confidence content. No
+ * normalization, Range association, or new source alias is inferred. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidence32fView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** A qualified little-endian Coord3D_C16 grid with explicit Range or

@@ -10,9 +10,9 @@ presentation and physical acquisition acceptance are different facts.
 
 ## Snapshot and counts
 
-Source baseline GE `b75030cd18ed7ba0b395b338de40b80a0c071380` (including
-the accepted generic YCbCr411, YCbCr420 and qualified Cartesian ABC32f
-projections), plus the exact native BGRX32 alias for PFNC BGR8a32.
+Source baseline GE `8c9129ce1f8d5cfbd354d22d5c4e50915d84de0d` (including
+the accepted generic YCbCr411, YCbCr420, qualified Cartesian ABC32f and
+BGRX32 projections), plus the qualified standalone Confidence32f view.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -29,18 +29,18 @@ names and numbers, not a separately invented format schema.
 | Active imaging / coordinate / confidence | 272 |
 | Exact native raster alias only | 78 |
 | Exact raster alias and separate qualified derived layout | 17 |
-| Derived raster only | 15 |
+| Derived raster only | 16 |
 | Exact Range Z alias (not a raster or automatic raw Open) | 1 |
 | Derived calibrated Cartesian Range only | 2 |
-| Active identities with no independent standardized GE interpretation established | 159 |
+| Active identities with no independent standardized GE interpretation established | 158 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
-Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **32**
+Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **33**
 derived raster IDs, with 17 IDs in both sets because their byte-strided and
 continuous layouts can have different interpretations or an explicit
 separate three-channel derived view remains available. The distinct raster union is
-110; adding the single Range Z alias and two derived organized Range IDs
-makes **113 of 272 active IDs with at least one specific implemented
+111; adding the single Range Z alias and two derived organized Range IDs
+makes **114 of 272 active IDs with at least one specific implemented
 interpretation**. This is not complete PFNC
 support, all-layout conformance, performance or physical model certification.
 
@@ -166,6 +166,7 @@ must not be inferred to have run from this inventory.
 | BC | `standardContinuousBayerDerivedViewKeepsCfaCodes` and `rawContinuousBayerGfdOpenPreservesCfaCodes`: all twelve CFA phase/depth IDs, code labels, typed word-view raster comparison, GFD and record. |
 | S | `standardSignedMonoDerivedViewKeepsOriginalCodes` and `rawPackedAndSignedGfdOpenPreservesOriginalCodes`: Mono8s signed container, original values and separate presentation. |
 | CF | `standardConfidenceDiagnosticGfdRoundTrip` and `rawConfidenceGfdOpenShowsOriginalDiagnosticCodes`: Confidence8 and Confidence16, exact unsigned codes, explicit label, coverage and original + derived file/record. |
+| CF32 | `standardConfidence32fGfdKeepsOriginalValues`: native IEEE Float32 original values, separate explicit Confidence descriptor, exact adjacent values, measured zero and independent coverage, GFD/Record and existing typed raster comparison. No normalization or inferred Range association. |
 | CFP | `standardConfidence1pKeepsBinaryCodes` and `rawConfidence1pGfdOpenShowsBinaryCodes`: packed line/continuous Confidence1p. |
 | CF1 | `standardConfidence1KeepsBinaryCodes`, `confidence1ScalarCodeClassification` and `rawConfidence1GfdOpenShowsBinaryCodes`: distinct complete unpacked Confidence1; ordinary defined codes. |
 | C16 | `standardC16DiagnosticGfdKeepsExplicitRole` and `rawC16GfdOpenShowsExplicitDiagnosticRole`: Range/Disparity code image, no physical inference, explicit role required. |
@@ -341,7 +342,7 @@ it is unsupported, generic data or deprecated.
 | `0x012000BD` | `Coord3D_A32f` | C | — | — | — | — | P | — | ABC-part | — |
 | `0x012000BE` | `Coord3D_B32f` | C | — | — | — | — | P | — | ABC-part | — |
 | `0x012000BF` | `Coord3D_C32f` | C | Range Z native | — | Z | Range* | T | — | Z | — |
-| `0x012000C8` | `Confidence32f` | Q | — | — | — | — | ? | — | — | — |
+| `0x012000C8` | `Confidence32f` | Q | — | Mono32Float L (native, role) | V+H | 2D | T | D+ | CF32 | — |
 | `0x01200111` | `Mono32` | I | Mono32 native | — | V+H | 2D | T | A+ | W, AO | — |
 | `0x0120011A` | `Data32` | D | — | — | — | — | ? | — | — | — |
 | `0x0120011B` | `Data32s` | D | — | — | — | — | ? | — | — | — |

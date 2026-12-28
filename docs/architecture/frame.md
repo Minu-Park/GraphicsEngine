@@ -299,6 +299,16 @@ identities.
   provenance retained. Same-grid coverage remains independent of numeric
   confidence zero. It is not an intensity image, a Range validity mask, a
   direct alias or an inferred association with another component.
+- A complete PFNC Confidence32f (0x012000C8) raster with explicitly
+  native-order IEEE binary32 words can explicitly open one separate
+  Mono32Float diagnostic code image. The exact Confidence identity
+  supplies this standalone role; an independently reported conflicting
+  content role is not re-labelled. The original typed words, padding,
+  capture and applicable same-grid coverage remain untouched. The
+  existing full-precision Confidence hover retains the measured floating
+  value while compact text remains intentionally short. No normalized
+  confidence scale, Range association, validity inference, physical
+  measurement or automatic storage alias is introduced.
 - A complete explicitly LSB-first PFNC Confidence1p original with byte-strided
   lines or image-continuous packing can similarly open as an independent
   existing row-packed Binary code image. Its descriptor names Confidence;
