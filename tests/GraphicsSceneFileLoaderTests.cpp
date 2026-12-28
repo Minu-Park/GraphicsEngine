@@ -1223,6 +1223,8 @@ private slots:
     void standardLowBitMonoDerivedViewKeepsOriginalCodes();
     void standardHighBitContinuousDerivedViewKeepsOriginalCodes_data();
     void standardHighBitContinuousDerivedViewKeepsOriginalCodes();
+    void standardHighBitLinePaddedAliasesStayNative_data();
+    void standardHighBitLinePaddedAliasesStayNative();
     void standardLowBitContinuousOriginalRoundTrip_data();
     void standardLowBitContinuousOriginalRoundTrip();
     void viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder_data();
@@ -5178,6 +5180,45 @@ void GraphicsSceneFileLoaderTests::standardHighBitContinuousDerivedViewKeepsOrig
     };
     check(projected.value());
     checkMonoSourceContainers(projected.value(), context, check);
+}
+
+void GraphicsSceneFileLoaderTests::standardHighBitLinePaddedAliasesStayNative_data()
+{
+    QTest::addColumn<int>("formatIndex");
+    QTest::newRow("mono10p-line") << 0;
+    QTest::newRow("mono12p-line") << 1;
+    QTest::newRow("mono14p-line") << 2;
+}
+
+void GraphicsSceneFileLoaderTests::standardHighBitLinePaddedAliasesStayNative()
+{
+    namespace High = GraphicsStandardContinuousHighMonoSourceFixture;
+    QFETCH(int, formatIndex);
+    const auto& spec = High::cases[formatIndex];
+    const auto& bytes = High::lineBytes[formatIndex];
+    auto layout = High::layout(spec);
+    const auto stride = (High::width * spec.bits + 7) / 8;
+    layout.parts.front().raster = GraphicsRasterLayout{
+        GraphicsSampleRowBoundary::LinePadded, static_cast<std::uint64_t>(stride * 8)};
+    QVERIFY(graphicsSourceCanAliasImage(layout, 0U, bytes.size()));
+    GraphicsFrameBuilder builder;
+    builder.addSourceComponent("highbit-line", layout, {{bytes.data(), bytes.size()}});
+    builder.addSourceImageView("native", "highbit-line", 0U);
+    const auto frame = builder.publish();
+    QVERIFY(frame && frame.value().hasImage());
+    const auto& source = *frame.value().firstSourceComponent();
+    const auto& output = *frame.value().firstImage();
+    QCOMPARE(output.payload.pixelFormat, spec.wordView);
+    QCOMPARE(output.payload.packing, GraphicsImagePacking::Packed);
+    QCOMPARE(output.payload.stride, stride);
+    QCOMPARE(output.payload.data(), source.payload.partBytes.front().data());
+    QVERIFY(output.descriptor.derivedFromSources.empty());
+    QCOMPARE(output.descriptor.sampleAliases.size(), std::size_t(1));
+    QVERIFY(std::equal(bytes.begin(), bytes.end(), source.payload.partBytes.front().begin()));
+    for (int y = 0; y < High::height; ++y)
+        for (int x = 0; x < High::width; ++x)
+            QVERIFY(GraphicsCpu::sampleAnalysisPixel(output.payload, x, y, GraphicsCpu::AnalysisPixelChannel::Raw)
+                == spec.samples[y * High::width + x]);
 }
 
 void GraphicsSceneFileLoaderTests::standardSignedMonoDerivedViewKeepsOriginalCodes()
