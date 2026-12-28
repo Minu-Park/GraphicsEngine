@@ -211,6 +211,15 @@ identities.
   the published frame. Range calibration and other writable channels remain
   independent. A normal fixed slot that cannot hold every extra channel still
   takes the existing whole-frame fallback.
+  The explicit single-source GFD Open path may add an existing exact raster
+  image alias for one otherwise unpresented original component, using the
+  same source view shape and actual readable extent and storage alignment.
+  It revises the loaded frame without allocating another sample array; the
+  assembler still resolves the alias and validates the normal publication.
+  If the original cannot already be aliased, this operation does not repack,
+  realign, change its interpretation or invent another view. Encoded payloads
+  and Range Z are not added by this route. Existing typed resources, the
+  general GFD reader and live ingress are unchanged.
 - Standard PFNC BGR8a32 has an explicit internal CPU projection to BGR24
   for a single byte-strided, line-padded raster part. The fourth alignment
   byte is not alpha. The original B/G/R and alignment bytes, row padding,

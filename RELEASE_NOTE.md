@@ -50,6 +50,8 @@
 
 - The native CPU layer can explicitly project PFNC Mono8s into the existing native Mono32Signed code container with eight declared source bits, preserving signed values -128 to 127 rather than reinterpreting the original as unsigned Mono8. The original bytes, row padding, capture and provenance remain intact; existing signed grayscale windows and exact numeric readout operate on the derived values.
 
+- Explicit single-original raster GFD Open can add an existing exact canonical image alias without allocating another sample array when the loaded original already satisfies the declared layout, readable extent and alignment. Original bytes, padding and capture remain intact; producer typed views are unchanged. No repacking, realignment, encoded or Range auto-presentation is added.
+
 - Explicit GFD Open can prepare an existing Mono2p/4p, Mono8s or BGR8a32 CPU view when the scene has one qualified original component and no typed resources. The raw bytes, source identity, measured codes and capture provenance are preserved; an existing producer view is not duplicated. The same single-source file route still supports RGB planar, and live ingress is unchanged.
 
 - Generic full-scale PFNC YCbCr422_8 and YCbCr422_8_CbYCrY source components can share their exact original bytes with the existing image view. Hover and zoomed labels now report original Y, Cb and Cr codes, while full hover also includes the existing converted RGB. Limited-range YCbCr601/709 are not reinterpreted as generic full-scale color.
