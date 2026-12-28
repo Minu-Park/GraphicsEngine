@@ -1,5 +1,6 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "GraphicsStandardConfidenceSourceFixture.h"
 #include "GraphicsStandardLowBitMonoSourceFixture.h"
 #include "GraphicsStandardContinuousHighMonoSourceFixture.h"
 #include "GraphicsStandardContinuousBayerSourceFixture.h"
@@ -3491,6 +3492,8 @@ private slots:
     void derivedRenderTargetWaitsForDerivedGeometry();
     void failedFileOpenPreservesCommittedScene();
     void overlappingOpenAndClearFenceOldDecode();
+    void rawConfidenceGfdOpenShowsOriginalDiagnosticCodes_data();
+    void rawConfidenceGfdOpenShowsOriginalDiagnosticCodes();
     void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data();
     void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame();
     void rawPackedAndSignedGfdOpenPreservesOriginalCodes_data();
@@ -12263,6 +12266,90 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
     const auto snapshot = viewer.sourceSnapshot(*binding);
     QVERIFY(snapshot.has_value());
     QVERIFY(snapshot->revision.revision > before.sources.front().revision.revision);
+}
+
+void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosticCodes_data()
+{
+    using namespace GraphicsStandardConfidenceSourceFixture;
+    QTest::addColumn<int>("caseIndex");
+    for (int i=0; i<int(std::size(cases)); ++i) QTest::newRow(cases[i].name)<<i;
+}
+
+void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosticCodes()
+{
+    using namespace GraphicsStandardConfidenceSourceFixture;
+    QFETCH(int, caseIndex);
+    const auto& spec=cases[caseIndex];
+    auto local=GraphicsFrameContext::local();
+    const auto original=sourceFrame(local,spec);
+    QVERIFY(original && !original.value().hasImage());
+    const auto& originalSource=*original.value().firstSourceComponent();
+    const auto expected=words(spec);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path=dir.filePath(QStringLiteral("confidence.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(),path).success);
+    GraphicsViewer viewer(local);
+    viewer.resize(320,240);
+    viewer.show();
+    QSignalSpy displayed(&viewer,&GraphicsViewer::fileFrameDisplayed);
+    viewer.loadFile(path);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(),1);
+    const auto opened=viewer.activeSourceSnapshot();
+    QVERIFY(opened && opened->root);
+    const auto& frame=*opened->root;
+    QCOMPARE(frame.images().size(),std::size_t(1));
+    QVERIFY(frame.ranges().empty());
+    const auto& raw=*frame.firstSourceComponent();
+    const auto& image=*frame.firstImage();
+    QCOMPARE(image.descriptor.capture.content,GraphicsContentKind::Confidence);
+    QVERIFY(image.descriptor.displayName.find("Confidence")!=std::string::npos);
+    QVERIFY(raw.payload.layout.format==originalSource.payload.layout.format);
+    QCOMPARE(raw.payload.partBytes[0].size(),spec.bytes.size());
+    QVERIFY(std::equal(spec.bytes.begin(),spec.bytes.end(),raw.payload.partBytes[0].begin()));
+    QCOMPARE(image.payload.pixels.size(),expected.size());
+    QVERIFY(std::equal(expected.begin(),expected.end(),image.payload.pixels.begin()));
+    QCOMPARE(frame.imageRasterCoverage(image.descriptor.id).has_value(),spec.reportMode!=0);
+    ImageViewBackend* active=nullptr;
+    const auto activeId=QString::fromStdString(viewer.viewState().active2DSourceId);
+    for (auto* backend:viewer.findChildren<ImageViewBackend*>())
+        if(backend->property("graphicsSourceId").toString()==activeId) active=backend;
+    QVERIFY(active);
+    QTRY_COMPARE(active->widget()->image().size(),QSize(width,height));
+    if(spec.bits==16)
+    {
+        auto window=active->colorView();
+        QCOMPARE(window.monoSourceBits,std::uint8_t(16));
+        window.monoShift=8;
+        viewer.setColorView(window);
+    }
+    QVERIFY(viewer.set2DZoom(400.0));
+    QTRY_COMPARE(active->zoomPercent(),400.0);
+    QTRY_VERIFY(!active->conversionBusy());
+    auto* view=active->findChild<QGraphicsView*>();
+    auto* pointer=viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+    QVERIFY(view && view->isVisible() && pointer);
+    for(int y=0; y<height; ++y)
+        for(int x=0; x<width; ++x)
+        {
+            const auto value=spec.samples[y*width+x];
+            const auto shade=int(value>>(spec.bits-8));
+            QCOMPARE(active->widget()->image().pixelColor(x,y),QColor(shade,shade,shade));
+            const auto pos=view->mapFromScene(QPointF(x+0.5,y+0.5));
+            const auto mapped=view->mapToScene(pos);
+            QVERIFY(mapped.x()>=x && mapped.x()<x+1 && mapped.y()>=y && mapped.y()<y+1);
+            auto* viewport=view->viewport();
+            QVERIFY(viewport->rect().contains(pos));
+            QMouseEvent move(QEvent::MouseMove,QPointF(pos),viewport->mapToGlobal(pos),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(viewport,&move);
+            const auto state=expectedCoverage(spec,x,y);
+            const auto label=state==State::Unavailable ? QStringLiteral("X%1 Y%2 | Unavailable").arg(x).arg(y)
+                : state==State::Unknown ? QStringLiteral("X%1 Y%2 | Unknown coverage").arg(x).arg(y)
+                : QStringLiteral("X%1 Y%2 | Confidence %3 (%4)").arg(x).arg(y).arg(value)
+                    .arg(QString::number(value,16).rightJustified(4,QLatin1Char('0')).toUpper());
+            QTRY_COMPARE(pointer->toolTip(),label);
+        }
 }
 
 void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data()
