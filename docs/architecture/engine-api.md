@@ -70,8 +70,11 @@ Contracts is the exception: its headers can be installed, because a consumer may
 them in its own SDK for separately built plugins. The installed CMake package is named
 `GraphicsEngine`, so later parts can join it without a new package. Such a plugin and its
 host exchange [frame records](frame-record.md) and shared samples, never GF objects, so
-each can contain another version of the types. [Frame types](frame.md#installed-frame-types)
-says what stays within a major version. Between processes only the Bridge protocol has to match.
+the C++ object layout is not the wire interface. [Frame types](frame.md#installed-frame-types)
+says what stays within a major version. Separately built consumers still need compatible
+frame-record semantics and the matching Bridge protocol; a protocol match by itself does not
+make a reader understand a new resource mode. The pre-release affine Range contract uses the
+exact matched source SDK and engine core, as described in [frame creation](frame.md#creating-frames).
 
 GraphicsEngine SDK 1.0.0 promises the GF types only. The other parts keep changing in
 source until a later version adds them.
@@ -88,8 +91,9 @@ several cameras. A later version can add members to it.
 - **Display is unchanged in 1.0.0.** The Viewer does not apply pose, distortion or
   region.
 - **Later data gets a member and a field number.** Normals, mesh textures and other new
-  data can come in any 1.x. An older reader of a frame record skips the field and still
-  shows the rest of the frame.
+  data can come in any 1.x. An older reader can skip an unknown optional field when the
+  remaining resource retains its meaning. For a new mode requiring additional semantic
+  information, tagged-field skipping is not semantic compatibility; see [frame record](frame-record.md#tagged-records).
 
 ## Creating a frame
 
@@ -138,8 +142,9 @@ if (image)
     camera.read(image.data(), image->pixels.size());
 ```
 
-A source component preserves the original standard encoding and every declared
-readable part (including reported row padding). For an exact supported image or
+A source component preserves the actual reported encoding identity, when available, and every declared
+readable part (including reported row padding). A source with an unrecognized or unreported encoding
+can retain its bytes without a typed interpretation. For an exact supported image or
 coordinate layout, an interpreted resource can reference that source without
 allocating its samples again:
 
