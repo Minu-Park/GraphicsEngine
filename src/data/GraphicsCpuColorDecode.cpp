@@ -1,6 +1,7 @@
 #include "data/GraphicsCpuColorDecode.h"
 
 #include "data/detail/ColorDecodeRows.h"
+#include "data/detail/Ycbcr411Rows.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <limits>
@@ -181,5 +182,15 @@ GraphicsResult<GraphicsFrame> deriveBgrAlignedView(GraphicsFrameContext& context
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSourceRows<graphics::detail::BgrAlignedRows>(context, frame, sourceId, imageId);
+}
+bool canDeriveYcbcr411View(const GraphicsSampleComponent& original) noexcept
+{
+    return graphics::detail::Ycbcr411Rows::describe(original).has_value();
+}
+
+GraphicsResult<GraphicsFrame> deriveYcbcr411View(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSourceRows<graphics::detail::Ycbcr411Rows>(context, frame, sourceId, imageId);
 }
 } // namespace GraphicsCpu

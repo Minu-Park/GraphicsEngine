@@ -318,6 +318,16 @@ identities.
   signed code in existing native-endian Mono32Signed storage, with declared
   source depth eight. Original bytes and padding remain unchanged and linked
   by whole-component provenance. This is not an unsigned Mono8 alias.
+- Complete line-padded generic PFNC YCbCr411_8 or
+  YCbCr411_8_CbYYCrYY originals can explicitly project a separate
+  YCbCr422_8 display-code image on single-original GFD Open. Each qualified
+  four-column 411 group retains the four exact luma codes and associates its
+  original shared Cb/Cr with both 422 presentation pairs. The original
+  identity, full bytes, row padding, capture and applicable same-grid
+  coverage remain intact with whole-component provenance. This is not an
+  exact 422 storage alias or additional independent chroma measurements.
+  Distinct BT.601/709 interpretations and other group layouts remain raw-only;
+  no Live projection or change to the original source contract.
 - An explicitly requested, internal CPU projection of standard PFNC
   RGB8/10/12/16_Planar can add one derived RGB24, RGB10/12 low-bit or RGB48 image
   to a revised frame. It requires three separately described R, G, and B
@@ -329,7 +339,7 @@ identities.
   allocated, with a whole-component source reference instead of a sample alias.
   An opaque or ambiguously described plane arrangement remains original-source-only.
   The Viewer file service may explicitly request one of these qualified CPU
-  projections (RGB planar, Mono2p/4p, Mono8s, or BGR8a32) when a GFD Open
+  projections (for example RGB planar, Mono2p/4p, Mono8s, BGR8a32 or generic YCbCr411) when a GFD Open
   contains one source with exactly one original component and no existing
   typed resources. It uses the corresponding decoder's exact row qualification,
   not the format ID alone. The original data remain in the committed root
