@@ -535,6 +535,29 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
     assert(spans == 4U);
 }
 
+/** The logical rectangle contract is independent of frames and encoded records. */
+void rasterCoverageValueGeometry()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+
+    assert(graphicsRasterCoverageIsValid(GraphicsCompleteRasterCoverage{}));
+    assert(graphicsRasterCoverageIsValid(Regions{}));
+    // A nonempty rectangle is a report, but a zero-area rectangle is not.
+    assert(graphicsRasterCoverageIsValid(Regions{{2, 1, 3, 2, State::Measured}}));
+    assert(!graphicsRasterCoverageIsValid(Regions{{2, 1, 0, 2, State::Measured}}));
+    assert(!graphicsRasterCoverageIsValid(Regions{{2, 1, 3, 0, State::Measured}}));
+
+    const GraphicsRasterCoverageRegion left{0, 0, 2, 2, State::Measured};
+    const GraphicsRasterCoverageRegion right{2, 0, 2, 2, State::Unavailable};
+    const GraphicsRasterCoverageRegion below{0, 2, 2, 2, State::Unknown};
+    const GraphicsRasterCoverageRegion crossing{1, 1, 2, 2, State::Measured};
+    assert(graphicsRasterCoverageIsValid(Regions{left, right, below}));
+    assert(graphicsRasterCoverageIsValid(Regions{below, right, left}));
+    assert(!graphicsRasterCoverageIsValid(Regions{left, crossing}));
+    assert(!graphicsRasterCoverageIsValid(Regions{crossing, left}));
+}
+
 /** Explicit normal coverage retains the same authority and physical sample spans. */
 void rasterCoverageRoundTrip()
 {
@@ -1551,6 +1574,7 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--raster-coverage")
     {
+        rasterCoverageValueGeometry();
         rasterCoverageRoundTrip();
         return 0;
     }
@@ -1594,6 +1618,7 @@ int main(int argc, char** argv)
         laterFieldsAreSkipped();
         return 0;
     }
+    rasterCoverageValueGeometry();
     rasterCoverageRoundTrip();
     affineRangeRoundTrip();
     sourceLayoutsAndPhysicalPartsRoundTrip();
