@@ -39,7 +39,9 @@ public:
         std::vector<std::size_t>* rowPointStarts = nullptr,
         const std::atomic<bool>* cancelled = nullptr,
         bool includeScalarFields = true);
-    /** Builds a physical XYZ triangle mesh when `RangeFrame::canDerivePointCloud()`. */
+    /** Builds a physical XYZ triangle mesh when `RangeFrame::canDerivePointCloud()`.
+     * Retains RGB, calibrated Height and independent Intensity/Confidence point fields.
+     */
     [[nodiscard]] static GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
         GraphicsFrameAssembler& builder,
         const RangeFrame& frame);

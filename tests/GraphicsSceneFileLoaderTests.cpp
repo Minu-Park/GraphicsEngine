@@ -8009,6 +8009,9 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
             QVERIFY(cloud.hasValue());
             auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(outBuilder, srcRange);
             QVERIFY(mesh.hasValue());
+            QCOMPARE(mesh.value().scalarFields.size(), std::size_t(1));
+            QCOMPARE(mesh.value().scalarFields.front().name, std::string("Intensity"));
+            QVERIFY(sameSpan(mesh.value().scalarFields.front().values, srcRange.intensity));
             outBuilder.addPointCloud("cloud", std::move(cloud).value(), "Cloud")
                 .addSurface("surface", std::move(mesh).value(), "Surface");
             const GraphicsFrame derivedFrame = std::move(outBuilder).publish().value();
@@ -8025,7 +8028,9 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
             QVERIFY(RangeFrameGeometryBuilder::buildPointCloud(countBuilder, srcRange).hasValue());
             QVERIFY(RangeFrameGeometryBuilder::buildSurfaceMesh(countBuilder, srcRange).hasValue());
             QCOMPARE(counting->admitExternalCalls, std::size_t(0));
-            QCOMPARE(counting->allocateCalls, std::size_t(7)); // cloud: xyz, rgb, intensity; mesh: xyz, tri, scalars, rgb
+            // Exactly one direct destination reservation per output array:
+            // cloud xyz/rgb/intensity; mesh xyz/tri/height/rgb/intensity.
+            QCOMPARE(counting->allocateCalls, std::size_t(8));
         }
     }
     QCOMPARE(allocator->managedBytes(), std::size_t(0));

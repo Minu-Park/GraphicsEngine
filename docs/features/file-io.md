@@ -57,6 +57,10 @@ silently omitting the field. PLY does not retain the full GE measurement
 descriptors. VTP surface and mesh-as-points exports retain the primary Height
 and named measurements. If a separate named point array already uses Height,
 either export recommends GFD rather than replacing either measurement.
+A physical Range exported as a mesh keeps its calibrated primary Height and
+the same independent Intensity and Confidence point fields as a point-cloud
+export. Missing auxiliary observations become NaN without removing valid
+geometry; complete original field descriptors and masks remain in GFD.
 GFD remains the native format for complete resource metadata.
 
 Geometry exported from a Range writes the calibrated Float64 coordinates of the
