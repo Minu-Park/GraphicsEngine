@@ -233,7 +233,8 @@ enum class GraphicsClassControlOutcome : std::uint8_t
     Invalid,
     Stale,
     Closed,
-    Deactivated
+    Deactivated,
+    Retired
 };
 
 /** The decision reported by a frame resource observation. */

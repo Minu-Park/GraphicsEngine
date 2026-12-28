@@ -13,8 +13,8 @@
 namespace GraphicsFramePlane {
 
 inline constexpr std::uint32_t kProtocolMagic = 0x47454650u; // "GEFP"
-/** Both ends need the same version; others are rejected at Hello. Version 8 carries canonical source components and typed source relations. */
-inline constexpr std::uint32_t kProtocolVersion = 8u;
+/** Both ends need the same version; others are rejected at Hello. Version 9 adds class retirement. */
+inline constexpr std::uint32_t kProtocolVersion = 9u;
 inline constexpr std::size_t kNonceBytes = 16u;
 inline constexpr std::size_t kMaxBackingClasses = 256u;
 /** Highest aggregate effective writer-slot target one producer epoch may reach across all of its classes. */
@@ -93,7 +93,9 @@ enum class MessageType : std::uint16_t
     CreateBufferSet = 17,
     BufferSetCreated = 18,
     BufferSetGrant = 19,
-    ReleaseBufferSet = 20
+    ReleaseBufferSet = 20,
+    ClassRetire = 21,
+    ClassRetired = 22
 };
 
 struct HelloMessage
@@ -260,6 +262,23 @@ struct ClassRefusedMessage
     std::uint64_t bytes = 0;
     std::uint64_t alignment = 0;
     std::string reason;
+};
+
+/** Host to producer: ask the peer to forget one exact inactive class unless it still has local admission state. */
+struct ClassRetireMessage
+{
+    std::uint64_t bytes = 0;
+    std::uint64_t alignment = 0;
+    std::uint64_t revision = 0;
+};
+
+/** Producer to host: the class was forgotten, or kept because it still has local state. */
+struct ClassRetiredMessage
+{
+    std::uint64_t bytes = 0;
+    std::uint64_t alignment = 0;
+    std::uint64_t revision = 0;
+    bool forgotten = false;
 };
 
 struct ReleaseMessage
@@ -461,6 +480,12 @@ GRAPHICSENGINEFRAMEPLANE_EXPORT void encodeFrameFromTail(
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassRefused(const ClassRefusedMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRefused(PlaneBytesView payload, ClassRefusedMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassRetire(const ClassRetireMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRetire(PlaneBytesView payload, ClassRetireMessage* out);
+
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeClassRetired(const ClassRetiredMessage& msg);
+[[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeClassRetired(PlaneBytesView payload, ClassRetiredMessage* out);
 
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT PlaneBytes encodeCreateBufferSet(const CreateBufferSetMessage& msg);
 [[nodiscard]] GRAPHICSENGINEFRAMEPLANE_EXPORT bool decodeCreateBufferSet(PlaneBytesView payload, CreateBufferSetMessage* out);

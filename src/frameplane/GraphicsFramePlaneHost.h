@@ -128,11 +128,11 @@ struct GraphicsMaterializedBacking
 /** An operation on one exact backing class, serialized with demand and grant processing. */
 struct GraphicsClassControlOp
 {
-    enum class Kind : std::uint8_t { SetTarget, Raise, Deactivate };
+    enum class Kind : std::uint8_t { SetTarget, Raise, Deactivate, Retire };
     std::size_t bytes = 0;
     std::size_t alignment = 0;
     Kind kind = Kind::SetTarget;
-    /** Positive baseline for SetTarget/Raise, zero for Deactivate. */
+    /** Positive baseline for SetTarget/Raise, zero for Deactivate and Retire. */
     std::size_t slotCount = 0;
     /** Inclusive Peer admission fence. Reactivation must cover sequences the host had received by deactivation. */
     std::uint64_t demandCutoff = 0;
@@ -148,7 +148,9 @@ enum class GraphicsClassControlReason : std::uint8_t
     InvalidOperation,
     Refused,
     Inactive,
-    EpochClosed
+    EpochClosed,
+    /** The class cannot be retired now: it still has live state or a newer target. */
+    InUse
 };
 
 /** One operation's result, delivered in submission and batch order. */
@@ -258,7 +260,8 @@ public:
     /**
      * Queues a batch on the producer I/O thread and returns its nonzero session-local revision.
      * Zero means the batch was not accepted. Each accepted operation completes via onClassControl,
-     * including pending operations when the session closes. A positive SetTarget can reactivate a class.
+     * including pending operations when the session closes. A positive SetTarget can reactivate a class;
+     * Retire forgets an inactive class once the peer and broker hold no state for it.
      */
     [[nodiscard]] std::uint64_t submitClassControl(Span<const GraphicsClassControlOp> ops);
 

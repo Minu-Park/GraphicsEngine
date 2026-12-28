@@ -832,6 +832,39 @@ bool GraphicsSharedCreditWallet::prepareClasses(const GraphicsBackingClass* cons
     return true;
 }
 
+bool GraphicsSharedCreditWallet::forgetClass(const std::size_t bytes, const std::size_t alignment)
+{
+    if (!m_impl || bytes == 0U || !isPowerOfTwo(alignment)) return false;
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return true;
+    std::size_t index = m_impl->buckets.size();
+    for (std::size_t i = 0; i < m_impl->buckets.size(); ++i)
+    {
+        if (m_impl->buckets[i].spec.bytes == bytes && m_impl->buckets[i].spec.alignment == alignment)
+        {
+            index = i;
+            break;
+        }
+    }
+    if (index == m_impl->buckets.size()) return true;
+    const Impl::ClassBucket& bucket = m_impl->buckets[index];
+    if (!bucket.freeCredits.empty() || bucket.reservedCount != 0U) return false;
+
+    m_impl->buckets.erase(m_impl->buckets.begin() + static_cast<std::ptrdiff_t>(index));
+    for (std::size_t bi = index; bi < m_impl->buckets.size(); ++bi)
+    {
+        for (Impl::CreditSlot* const slot : m_impl->buckets[bi].freeCredits)
+        {
+            slot->bucketIndex = bi;
+        }
+    }
+    for (Impl::CreditSlot* cur = m_impl->reservedHead; cur != nullptr; cur = cur->nextReserved)
+    {
+        if (cur->bucketIndex > index) --cur->bucketIndex;
+    }
+    return true;
+}
+
 void GraphicsSharedCreditWallet::setBorrowAuthority(std::weak_ptr<GraphicsBorrowAuthority> authority)
 {
     if (!m_impl) return;
@@ -2504,6 +2537,45 @@ GraphicsBrokerResult<void> GraphicsSharedBroker::setClassTargets(
     std::vector<GraphicsBackingClass> classes)
 {
     return applyClassTargets(peerId, epoch, std::move(classes), true);
+}
+
+GraphicsBrokerResult<void> GraphicsSharedBroker::forgetClass(
+    const GraphicsPeerId peerId,
+    const GraphicsConnectionEpoch epoch,
+    const std::size_t bytes,
+    const std::size_t alignment)
+{
+    if (peerId == 0U || epoch == 0U || bytes == 0U || alignment == 0U
+        || (alignment & (alignment - 1U)) != 0U)
+    {
+        return GraphicsLeaseError::InvalidInput;
+    }
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->shuttingDown) return GraphicsLeaseError::Disconnected;
+    const auto epIt = m_impl->epochs.find(epoch);
+    if (epIt == m_impl->epochs.end()) return GraphicsLeaseError::WrongEpoch;
+    Impl::PeerEpochSession& session = epIt->second;
+    if (session.peerId != peerId) return GraphicsLeaseError::WrongPeer;
+    if (!session.isWriter) return GraphicsLeaseError::InvalidInput;
+    if (session.status != Impl::EpochStatus::Active) return GraphicsLeaseError::Disconnected;
+    const std::size_t index = m_impl->findClassIndexLocked(session, bytes, alignment, true);
+    if (index == session.classes.size()) return {};
+    const Impl::ClassSlotState& cls = session.classes[index];
+    if (cls.spec.slotCount != 0U) return GraphicsLeaseError::InvalidState;
+    if (cls.heldCredits != 0U || cls.inFlightSlots != 0U) return GraphicsLeaseError::OutstandingHolders;
+    for (const auto& [id, backing] : m_impl->backings)
+    {
+        (void)id;
+        if (!backing->exactGrant && backing->bufferSetId == 0U
+            && backing->slotOwnerPeerId == peerId && backing->slotOwnerEpoch == epoch
+            && backing->classBytes == bytes && backing->classAlignment == alignment
+            && backing->state != GraphicsBackingState::Freed)
+        {
+            return GraphicsLeaseError::OutstandingHolders;
+        }
+    }
+    session.classes.erase(session.classes.begin() + static_cast<std::ptrdiff_t>(index));
+    return {};
 }
 
 GraphicsBrokerResult<void> GraphicsSharedBroker::applyClassTargets(
