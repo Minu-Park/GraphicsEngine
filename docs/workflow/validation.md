@@ -181,6 +181,14 @@ the offscreen registry and its image/surface pixel probes run explicitly. WARP i
 software rasterization, not hardware GPU qualification. Earlier successful v4 runs
 verify their original scope, but only a run with this RHI configuration attests it.
 
+When either Windows CTest invocation fails, the lane copies its existing JUnit and
+CTest log text and the identified failed QtTest report into the downloadable job log
+before temporary reports disappear. Each report is bounded to 256 KiB of content
+(with explicit truncation or unavailable markers); only registered test report names
+are selected. This is diagnostic evidence, not a retry or a new validation result.
+The original CTest failure propagates unchanged, and the test set and success checks
+remain unchanged. Separate downloadable report artifacts are not added by this path.
+
 Hosted lanes build with `CMAKE_BUILD_PARALLEL_LEVEL=4` (4-way parallelism on the public hosted
 runners). To keep Windows RHI build times bounded without exposing GitHub Actions cache writes to
 pull requests, [GE main compiler cache warm](../../.github/workflows/main-cache-warm.yml) runs once a

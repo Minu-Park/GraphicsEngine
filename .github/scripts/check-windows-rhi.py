@@ -50,6 +50,79 @@ def run(*args, capture=False, env=None, timeout=None):
     return lane.run(*args, capture=capture, env=env, timeout=timeout)
 
 
+# Keep failure diagnostics in the downloadable job log even if CTest returns
+# before the normal QtTest witness-reading stage. This is not result evidence.
+DIAGNOSTIC_BYTES = 256 * 1024
+
+
+def read_diagnostic(path):
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(DIAGNOSTIC_BYTES + 1)
+            if len(data) <= DIAGNOSTIC_BYTES:
+                return data.decode("utf-8", errors="replace"), False
+            # Keep both the start and end of a long report, including totals.
+            stream.seek(-(DIAGNOSTIC_BYTES // 2), os.SEEK_END)
+            tail = stream.read(DIAGNOSTIC_BYTES // 2)
+            return (
+                data[:DIAGNOSTIC_BYTES // 2].decode("utf-8", errors="replace")
+                + "\n[report truncated]\n" + tail.decode("utf-8", errors="replace"),
+                True,
+            )
+    except OSError:
+        return None, False
+
+
+def print_diagnostic(label, text):
+    print(f"Failure diagnostic: {label}", flush=True)
+    if text is None:
+        print("  [report unavailable]", flush=True)
+        return
+    for line in text.splitlines():
+        print("  | " + "".join(char if char.isprintable() else " " for char in line), flush=True)
+
+
+def report_ctest_failure(build, report, registered):
+    """Copy existing bounded CTest and failed QtTest reports, without rerunning tests."""
+    junit, truncated = read_diagnostic(report)
+    print_diagnostic("CTest JUnit", junit)
+    temporary = build / "Testing" / "Temporary"
+    last_test, _ = read_diagnostic(temporary / "LastTest.log")
+    print_diagnostic("CTest LastTest.log", last_test)
+    failed_list, _ = read_diagnostic(temporary / "LastTestsFailed.log")
+    print_diagnostic("CTest LastTestsFailed.log", failed_list)
+
+    failed = set()
+    if junit is not None and not truncated:
+        try:
+            for case in ET.fromstring(junit).iter("testcase"):
+                if case.find("failure") is not None or case.find("error") is not None:
+                    failed.add(case.get("name"))
+        except ET.ParseError:
+            print("Failure diagnostic: JUnit XML unavailable for test-name lookup", flush=True)
+    if not failed and failed_list is not None:
+        failed.update(line.partition(":")[2] for line in failed_list.splitlines() if ":" in line)
+    # Reports are named after registered executable names in this one directory.
+    names = [name for name in registered if name in failed and re.fullmatch(r"[A-Za-z0-9_.-]+", name)]
+    if not names:
+        print("Failure diagnostic: no failed registered QtTest name was available", flush=True)
+    for name in names:
+        text, _ = read_diagnostic(build / "Testing" / "QtTest" / f"{name}.txt")
+        print_diagnostic(f"QtTest {name}", text)
+
+
+def run_ctest_with_diagnostics(build, report, registered, *args, env=None):
+    try:
+        run(*args, env=env)
+    except subprocess.CalledProcessError:
+        try:
+            report_ctest_failure(build, report, registered)
+        except Exception as error:
+            # Reporting must not mask or replace the original CTest failure.
+            print(f"Failure diagnostic collection unavailable: {type(error).__name__}", flush=True)
+        raise
+
+
 def verify_tree(source, base, head, tree):
     revisions = (base, head, tree)
     if not all(re.fullmatch("[0-9a-f]{40}", value) for value in revisions):
@@ -264,7 +337,8 @@ def main(argv=None):
         stage_probe_runtime(build, qt)
         with tempfile.TemporaryDirectory(prefix="ge-windows-rhi-", dir=os.environ["RUNNER_TEMP"]) as temporary:
             report = Path(temporary) / "ctest.xml"
-            run(
+            run_ctest_with_diagnostics(
+                build, report, registered,
                 "ctest", "--test-dir", build, "--parallel", "1", "--no-tests=error",
                 "--stop-on-failure", "--output-on-failure", "--output-junit", report,
                 "-E", "^GeWorkbench", "-LE", "native-display", env=env,
@@ -280,7 +354,8 @@ def main(argv=None):
 
         with tempfile.TemporaryDirectory(prefix="ge-windows-probe-", dir=os.environ["RUNNER_TEMP"]) as temporary:
             native_report = Path(temporary) / "native-display.xml"
-            run(
+            run_ctest_with_diagnostics(
+                build, native_report, [PROBE],
                 "ctest", "--test-dir", build, "-R", f"^{PROBE}$", "--no-tests=error",
                 "--output-on-failure", "--output-junit", native_report, env=env,
             )
