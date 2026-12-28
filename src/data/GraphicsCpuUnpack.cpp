@@ -123,11 +123,12 @@ struct SingleSampleSourceRows
     GraphicsImagePixelFormat outputFormat = GraphicsImagePixelFormat::Unknown;
 };
 
-template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false>
+template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false, bool Confidence = false>
 GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const GraphicsSampleComponent& original) noexcept
 {
-    static_assert(!Signed || (!ContinuousHighBit && !ContinuousBayer));
-    static_assert(!ContinuousHighBit || !ContinuousBayer);
+    static_assert(!Signed || (!ContinuousHighBit && !ContinuousBayer && !Confidence));
+    static_assert(!ContinuousHighBit || (!ContinuousBayer && !Confidence));
+    static_assert(!ContinuousBayer || !Confidence);
     if (!original.isValid() || original.layout.parts.size() != 1U)
         return GraphicsFrameError::InvalidInput;
     const auto& part = original.layout.parts.front();
@@ -171,6 +172,20 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         }
         else if constexpr (ContinuousBayer)
             return bayer ? int(graphicsImagePixelFormatInfo(bayer->pixelFormat).componentBits) : 0;
+        else if constexpr (Confidence)
+        {
+            // PFNC's Confidence8/16 are unsigned scalar measurements of
+            // confidence, not intensity or validity of this raster itself.
+            // Use only the declared byte-strided layouts. The 16-bit word
+            // representation requires known little-endian order (as blaze).
+            if (format->kind != GraphicsRegisteredFormatKind::Confidence || !part.raster
+                || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
+                || (part.bitOrder != GraphicsSampleBitOrder::NotApplicable
+                    && part.bitOrder != GraphicsSampleBitOrder::Unspecified)) return 0;
+            if (format->name == "Confidence8") return 8;
+            if (format->name == "Confidence16" && part.byteOrder == GraphicsSampleByteOrder::LittleEndian) return 16;
+            return 0;
+        }
         else return format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
     }();
     const auto outputFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed
@@ -183,7 +198,7 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
     if (bits == 0 || part.kind != GraphicsSampleStorageKind::Raster || part.encoding
         || part.firstBitOffset != 0U || !part.extent || !part.extent->height
         || (!linePadded && !continuous)
-        || (!Signed && ((part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
+        || (!Signed && !Confidence && ((part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
             && part.bitOrder != GraphicsSampleBitOrder::Unspecified)
             || (part.byteOrder != GraphicsSampleByteOrder::NotApplicable
                 && part.byteOrder != GraphicsSampleByteOrder::Unspecified
@@ -224,7 +239,7 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
     return SingleSampleSourceRows{width, height, stride, outputStride, bits, false, outputFormat};
 }
 
-template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false>
+template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false, bool Confidence = false>
 GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
@@ -243,7 +258,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         return GraphicsFrameError::InvalidInput;
 
     const auto& original = source->payload;
-    const auto rows = describeSingleSampleSourceRows<Signed, ContinuousHighBit, ContinuousBayer>(original);
+    const auto rows = describeSingleSampleSourceRows<Signed, ContinuousHighBit, ContinuousBayer, Confidence>(original);
     if (!rows) return rows.error();
     const auto [width, height, stride, outputStride, bits, continuous, outputFormat] = rows.value();
     const auto& bytes = original.partBytes.front();
@@ -299,11 +314,16 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
             image.packing = GraphicsImagePacking::LowBits;
         else
             image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
-        builder.addImage(imageId, std::move(image), source->descriptor.displayName, source->descriptor.groupId);
+        const auto displayName = [&]() -> std::string_view {
+            if constexpr (Confidence) return bits == 8 ? "Confidence8" : "Confidence16";
+            else return source->descriptor.displayName;
+        }();
+        builder.addImage(imageId, std::move(image), displayName, source->descriptor.groupId);
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = source->descriptor.capture;
+        if constexpr (Confidence) descriptor.capture.content = GraphicsContentKind::Confidence;
         descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
-        if constexpr (ContinuousHighBit || ContinuousBayer)
+        if constexpr (ContinuousHighBit || ContinuousBayer || Confidence)
         {
             // The projection has exactly the original's selected single-part
             // grid. An applicable original report describes the same logical
@@ -342,6 +362,11 @@ bool canDeriveContinuousBayerView(const GraphicsSampleComponent& original) noexc
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, true>(original));
 }
 
+bool canDeriveConfidenceView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, true>(original));
+}
+
 bool canDeriveSignedMonoView(const GraphicsSampleComponent& original) noexcept
 {
     return static_cast<bool>(describeSingleSampleSourceRows<true>(original));
@@ -363,6 +388,12 @@ GraphicsResult<GraphicsFrame> deriveContinuousBayerView(GraphicsFrameContext& co
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSingleSampleSourceRows<false, false, true>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveConfidenceView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSingleSampleSourceRows<false, false, false, true>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveSignedMonoView(GraphicsFrameContext& context,

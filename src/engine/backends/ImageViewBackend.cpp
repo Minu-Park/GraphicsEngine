@@ -216,6 +216,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     clearHoverProvider();
     m_nativeSourceImage.reset();
     m_nativeRasterCoverage.reset();
+    m_nativeImageContent = GraphicsContentKind::Unspecified;
     m_sourcePlan = {};
     m_widget->setPixelValueProvider({});
     m_viewTransform.setSourceImage(image);
@@ -228,7 +229,8 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
 void ImageViewBackend::setImage(
     const GraphicsImage& image,
     const QString& sourcePixelText,
-    ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage)
+    ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage,
+    const GraphicsContentKind content)
 {
     const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
@@ -247,6 +249,7 @@ void ImageViewBackend::setImage(
         m_adaptiveFullFrame = false;
     m_nativeSourceImage = image;
     m_nativeRasterCoverage = std::move(rasterCoverage);
+    m_nativeImageContent = content;
     m_sourcePlan = ImageDisplayPlan::resolveNewSource(image, m_colorView, m_scalarWindow);
     ++m_nativeSourceSerial;
     m_tileScheduler.dropPending(NativeTileScheduler::DropReason::Superseded);
@@ -605,6 +608,7 @@ void ImageViewBackend::setRangeFrame(
     const QSize previousSize = m_displayLogicalSize;
     m_nativeSourceImage.reset();
     m_nativeRasterCoverage.reset();
+    m_nativeImageContent = GraphicsContentKind::Unspecified;
     m_sourcePixelText.clear();
     m_displayLogicalSize = frame.isValid() ? QSize(frame.width, frame.height) : QSize();
     if (!frame.isValid()) { clearData(); return; }
@@ -768,6 +772,7 @@ void ImageViewBackend::clearData()
     m_colorView = {};
     m_nativeSourceImage.reset();
     m_nativeRasterCoverage.reset();
+    m_nativeImageContent = GraphicsContentKind::Unspecified;
     m_nativeFullResolutionBuffer = QImage();
     m_displayLogicalSize = QSize();
     clearHoverProvider();
@@ -900,7 +905,8 @@ QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
     if (!canReadDisplayedSourceAt(pixel))
         return tr("X%1 Y%2 | Unavailable").arg(pixel.x()).arg(pixel.y());
     return ImageHoverSampler::nativeHoverText(*m_nativeSourceImage, m_sourcePlan, pixel,
-        m_viewTransform.sourceImage(), ImageHoverSampler::rasterCoverageView(m_nativeRasterCoverage));
+        m_viewTransform.sourceImage(), ImageHoverSampler::rasterCoverageView(m_nativeRasterCoverage),
+        m_nativeImageContent);
 }
 
 ColorLayerModel ImageViewBackend::colorLayerModel() const

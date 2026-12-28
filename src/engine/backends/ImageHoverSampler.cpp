@@ -189,7 +189,8 @@ QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel cha
 }
 
 QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoint& pixel,
-                        const QImage& jpegRaster, const std::optional<GraphicsRasterCoverageView>& coverage)
+                        const QImage& jpegRaster, const std::optional<GraphicsRasterCoverageView>& coverage,
+                        const GraphicsContentKind content)
 {
     if (plan.hover == Hover::JpegRaster)
     {
@@ -219,6 +220,13 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
     case Hover::Scalar:
     {
         const unsigned code = nativeMonoCode(image, plan, pixel);
+        if (content == GraphicsContentKind::Confidence)
+        {
+            if (plan.sampleFormat == QImage::Format_Grayscale16)
+                return tr("X%1 Y%2 | Confidence %3 (%4)").arg(pixel.x()).arg(pixel.y()).arg(code)
+                    .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+            return tr("X%1 Y%2 | Confidence %3").arg(pixel.x()).arg(pixel.y()).arg(code);
+        }
         if (plan.sampleFormat == QImage::Format_Grayscale16)
             return tr("X%1 Y%2 | Mono %3 (%4)").arg(pixel.x()).arg(pixel.y()).arg(code)
                 .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());

@@ -117,6 +117,12 @@ The complete explicitly LSB-first image-continuous standard BayerGR/RG/GB/BG
 same-phase, low-bit-word Bayer code storage. Hover preserves the raw CFA
 channel and code; the displayed RGB is still the existing interpolated
 presentation. Applicable coverage describes the same raw CFA sample grid.
+Qualified Confidence8 or known little-endian Confidence16 originals can open
+as independently labelled Confidence diagnostic rasters. The source confidence
+codes, including measured zero, remain distinct from explicit raster coverage.
+The full readout names Confidence; the existing numeric zoom labels and mono
+code-container display window remain unchanged. This does not infer a paired
+Range, intensity measurement or a Range validity mask.
 An explicitly projected PFNC Mono8s resource instead uses the existing signed
 Mono32 scalar display and original integer readout. Signed values from -128 to
 127 are preserved; changing the grayscale window changes only the display,
