@@ -13,6 +13,7 @@
 #include <array>
 #include <cstring>
 #include <iterator>
+#include <limits>
 
 namespace
 {
@@ -269,6 +270,126 @@ class ImageDisplayPlanTests final : public QObject
     Q_OBJECT
 
 private slots:
+    void declaredRasterCoverageReadout()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        using Regions = std::vector<GraphicsRasterCoverageRegion>;
+        // The same zero means three different things only because the producer
+        // explicitly reported coverage. Every row, including padding, is present.
+        const std::uint8_t rows[]{0, 42, 0, 0, 5, 0xA1, 6, 7, 255, 9, 10, 0xB2};
+        const std::uint8_t crop[]{0, 42, 6, 7};
+        GraphicsSampleComponentLayout layout;
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{5U, 2U};
+        layout.parts.resize(1U);
+        auto& part = layout.parts.front();
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+        part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+
+        GraphicsFrameBuilder builder;
+        auto original = builder.addSourceComponent("original", layout, {{rows, sizeof(rows)}});
+        original.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
+            {0, 0, 2, 2, State::Measured},
+            {2, 0, 1, 2, State::Unavailable},
+            {3, 0, 1, 1, State::Unknown}}};
+        builder.addSourceImageView("alias", "original", 0U);
+        const GraphicsImageSource cropSource{crop, 2, 2, Format::Mono8, 2, sizeof(crop)};
+        auto derived = builder.addImage("crop", cropSource);
+        derived.descriptor().derivedFromSources.push_back({"original", 0U});
+        derived.descriptor().rasterCoverage =
+            GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}};
+        auto unknown = builder.addImage("unknown", cropSource);
+        unknown.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
+        builder.addSourceComponent("legacy", layout, {{rows, sizeof(rows)}});
+        builder.addSourceImageView("legacy-alias", "legacy", 0U);
+
+        const auto published = builder.publish();
+        QVERIFY(published);
+        const auto& frame = published.value();
+        QCOMPARE(frame.images().size(), std::size_t(4));
+        const auto view = frame.imageRasterCoverage("alias");
+        QVERIFY(view && view->resourceId == "original");
+        const auto& image = frame.images()[0].payload;
+        const auto plan = resolve(image, {});
+        const std::array<const char*, 10> full{
+            "Mono 0", "Mono 42", "Unavailable", "Unknown coverage", "Unknown coverage",
+            "Mono 6", "Mono 7", "Unavailable", "Unknown coverage", "Unknown coverage"};
+        const std::array<const char*, 10> compact{
+            "0", "42", "Unavailable", "Unknown", "Unknown",
+            "6", "7", "Unavailable", "Unknown", "Unknown"};
+        for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 5; ++x)
+            {
+                const QPoint p(x, y);
+                QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, p, {}, view),
+                    QStringLiteral("X%1 Y%2 | %3").arg(x).arg(y).arg(QString::fromLatin1(full[y * 5 + x])));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, p, view),
+                    QString::fromLatin1(compact[y * 5 + x]));
+            }
+
+        // An independent measured crop uses its own coverage, not the original
+        // grid; explicit unknown and an unreported alias remain distinct.
+        const auto complete = frame.imageRasterCoverage("crop");
+        QVERIFY(complete && complete->resourceId == "crop");
+        const auto& cropped = frame.images()[1].payload;
+        const auto croppedPlan = resolve(cropped, {});
+        QCOMPARE(ImageHoverSampler::nativeHoverText(cropped, croppedPlan, QPoint(0, 0), {}, complete),
+                 QStringLiteral("X0 Y0 | Mono 0"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(cropped, croppedPlan, QPoint(1, 1), complete),
+                 QStringLiteral("7"));
+        const auto unconfirmed = frame.imageRasterCoverage("unknown");
+        QVERIFY(unconfirmed && unconfirmed->resourceId == "unknown");
+        const auto& unknownImage = frame.images()[2].payload;
+        const auto unknownPlan = resolve(unknownImage, {});
+        QCOMPARE(ImageHoverSampler::nativeHoverText(unknownImage, unknownPlan, QPoint(0, 0), {}, unconfirmed),
+                 QStringLiteral("X0 Y0 | Unknown coverage"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(unknownImage, unknownPlan, QPoint(0, 0), unconfirmed),
+                 QStringLiteral("Unknown"));
+        const auto legacy = frame.imageRasterCoverage("legacy-alias");
+        QVERIFY(!legacy);
+        const auto& legacyImage = frame.images()[3].payload;
+        const auto legacyPlan = resolve(legacyImage, {});
+        QCOMPARE(ImageHoverSampler::nativeHoverText(legacyImage, legacyPlan, QPoint(2, 0), {}, legacy),
+                 QStringLiteral("X2 Y0 | Mono 0"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(legacyImage, legacyPlan, QPoint(2, 0), legacy),
+                 QStringLiteral("0"));
+        const auto& bytes = frame.firstSourceComponent()->payload.partBytes.front();
+        QCOMPARE(bytes.size(), sizeof(rows));
+        QVERIFY(std::equal(bytes.begin(), bytes.end(), std::begin(rows)));
+        QCOMPARE(image.data(), bytes.data());
+    }
+
+    void measuredCoverageKeepsNumericValidityIndependent()
+    {
+        const float values[]{0.0F, std::numeric_limits<float>::quiet_NaN(), 12.25F, 9.0F};
+        GraphicsFrameBuilder builder;
+        const GraphicsImageSource source{values, 2, 2, Format::Mono32Float, 8, sizeof(values)};
+        auto image = builder.addImage("complete", source);
+        image.descriptor().rasterCoverage =
+            GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}};
+        const auto published = builder.publish();
+        QVERIFY(published);
+        const auto& frame = published.value();
+        const auto coverage = frame.imageRasterCoverage("complete");
+        QVERIFY(coverage && coverage->resourceId == "complete");
+        const auto& payload = frame.firstImage()->payload;
+        const auto plan = resolve(payload, {});
+        QCOMPARE(ImageHoverSampler::nativeHoverText(payload, plan, QPoint(0, 0), {}, coverage),
+                 QStringLiteral("X0 Y0 | Mono 0"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(payload, plan, QPoint(0, 0), coverage),
+                 QStringLiteral("0"));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(payload, plan, QPoint(1, 0), {}, coverage),
+                 QStringLiteral("X1 Y0 | Mono --"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(payload, plan, QPoint(1, 0), coverage),
+                 QStringLiteral("\u2014"));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(payload, plan, QPoint(1, 0), {}, coverage),
+                 ImageHoverSampler::nativeHoverText(payload, plan, QPoint(1, 0)));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(payload, plan, QPoint(0, 1), coverage),
+                 ImageHoverSampler::nativePixelValueText(payload, plan, QPoint(0, 1)));
+    }
+
     void nativeRasterIdentity_data() { addNativeRows(); }
 
     void nativeRasterIdentity()

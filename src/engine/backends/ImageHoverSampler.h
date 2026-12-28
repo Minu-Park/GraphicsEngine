@@ -23,9 +23,13 @@ namespace ImageHoverSampler
 /**
  * @brief Formats compact source values for a zoomed pixel cell without display mapping.
  * @details Bayer values are Raw R/G/B CFA codes in the original stored bit depth.
+ * @param coverage Borrowed, explicitly resolved coverage of this exact image
+ * grid (if reported). Unavailable/unknown cells have distinct nonnumeric
+ * labels; absent or measured coverage retains the existing formatting.
  */
 [[nodiscard]] QString nativePixelValueText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
-                                          const QPoint& pixel);
+                                          const QPoint& pixel,
+                                          const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
 /** @brief Formats a valid range field in the selected unit, or an em dash for missing data. */
 [[nodiscard]] QString rangePixelValueText(const RangeFrame* frame, RangeFrameChannel channel,
                                          GraphicsLengthDisplayUnit unit, const QPoint& pixel);
@@ -35,10 +39,13 @@ namespace ImageHoverSampler
  *          demosaiced RGB (D5); BiColor reports exactly its two measured raw
  *          codes; mono sources report the code, color sources RGB.
  * @param jpegRaster Decoded source for compressed JPEG, which has no addressable rows.
+ * @param coverage Borrowed, explicitly resolved coverage for the native raster
+ * grid. It does not change numerical validity or the existing encoded readout.
  * @return Empty text for an invalid image or a pixel outside it.
  */
 [[nodiscard]] QString nativeHoverText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
-                                      const QPoint& pixel, const QImage& jpegRaster = {});
+                                      const QPoint& pixel, const QImage& jpegRaster = {},
+                                      const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
 
 /**
  * @brief Formats the readout of one RangeFrame sample.
