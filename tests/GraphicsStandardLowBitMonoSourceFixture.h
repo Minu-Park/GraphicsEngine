@@ -59,12 +59,14 @@ inline GraphicsSampleComponentLayout continuousLayout(const Format& spec)
 }
 
 inline GraphicsResult<GraphicsFrame> sourceFrame(
-    graphics_frame_detail::GraphicsFrameContext& context, const Format& spec)
+    graphics_frame_detail::GraphicsFrameContext& context, const Format& spec, bool continuous = false)
 {
+    const auto raw = continuous ? continuousBytes(spec) : std::vector<std::uint8_t>{};
     GraphicsFrameBuilder builder(context);
     builder.metadata().frameIndex = 31U;
-    auto source = builder.addSourceComponent("mono-source", layout(spec),
-        {{spec.bytes.data(), spec.bytes.size()}}, "Original mono", "capture");
+    auto source = builder.addSourceComponent("mono-source", continuous ? continuousLayout(spec) : layout(spec),
+        {{continuous ? raw.data() : spec.bytes.data(), continuous ? raw.size() : spec.bytes.size()}},
+        "Original mono", "capture");
     source.capture().attributes.setReal("ExposureTime", 32.5, "us");
     return builder.publish();
 }

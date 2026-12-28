@@ -222,9 +222,12 @@ void testLowBitMonoSource()
     GraphicsEngine engine({4096});
     auto producer = engine.registerProducer({"low-bit mono fixture"}).value();
     auto& context = producer.context();
+    for (const bool continuous : {false, true})
     for (const auto& spec : formats)
     {
-        const auto original = sourceFrame(context, spec);
+        const auto raw = continuous ? continuousBytes(spec)
+            : std::vector<std::uint8_t>(spec.bytes.begin(), spec.bytes.end());
+        const auto original = sourceFrame(context, spec, continuous);
         assert(original && !original.value().hasImage());
         const auto& before = *original.value().firstSourceComponent();
         auto projected = GraphicsCpu::deriveLowBitMonoView(context, original.value(),
@@ -237,8 +240,10 @@ void testLowBitMonoSource()
         assert(after.payload.layout.format == before.payload.layout.format);
         assert(after.payload.layout.parts[0].source.partId == 3U);
         assert(after.payload.partBytes[0].data() == before.payload.partBytes[0].data());
-        assert(after.payload.partBytes[0].size() == spec.bytes.size());
-        assert(std::equal(spec.bytes.begin(), spec.bytes.end(), after.payload.partBytes[0].begin()));
+        assert(after.payload.layout.parts[0].raster->boundary == (continuous
+            ? GraphicsSampleRowBoundary::ImageContinuous : GraphicsSampleRowBoundary::LinePadded));
+        assert(after.payload.partBytes[0].size() == raw.size());
+        assert(std::equal(raw.begin(), raw.end(), after.payload.partBytes[0].begin()));
         assert(output.descriptor.groupId == before.descriptor.groupId);
         assert(output.descriptor.capture.attributes.size() == before.descriptor.capture.attributes.size());
         assert(output.descriptor.sampleAliases.empty() && output.descriptor.derivedFromSources.size() == 1U);
@@ -264,7 +269,7 @@ void testLowBitMonoSource()
             if (!span.empty()) { ++spans; bytes += span.sizeBytes(); }
         };
         graphics_frame_detail::forEachSpan(projected.value(), count);
-        assert(spans == 2U && bytes == spec.bytes.size() + width * height * 2U);
+        assert(spans == 2U && bytes == raw.size() + width * height * 2U);
     }
 }
 
