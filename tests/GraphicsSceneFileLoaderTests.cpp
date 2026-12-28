@@ -10,6 +10,7 @@
 #include "GraphicsStandardSignedMonoSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "GraphicsStandardColorCoverageSourceFixture.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "engine/io/VtkPolyDataGeometry.h"
@@ -1234,6 +1235,8 @@ private slots:
     void standardBgr8a32DerivedViewKeepsThreeOriginalCodes();
     void standardRgbPlanarDerivedViewKeepsOriginalParts_data();
     void standardRgbPlanarDerivedViewKeepsOriginalParts();
+    void standardColorProjectionKeepsApplicableCoverage_data();
+    void standardColorProjectionKeepsApplicableCoverage();
     void viewerFileServiceProjectsOnlySingleRawPlanarSource();
     void standardEncodedJpegAliasRetainsPixelsAndSource();
     void gfdRefusesDamagedCaptureInformation();
@@ -5788,6 +5791,86 @@ void GraphicsSceneFileLoaderTests::standardRgbPlanarDerivedViewKeepsOriginalPart
 
     checkRelocatedSourceFrame(projected.value(), context, 4U, check);
 
+    QByteArray encoded;
+    QBuffer output(&encoded);
+    QVERIFY(output.open(QIODevice::WriteOnly));
+    QVERIFY(GraphicsSceneFileIO::writeGraphicsFrame(projected.value(), output).success);
+    output.close();
+    QBuffer input(&encoded);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const auto restored = GraphicsSceneFileIO::readGraphicsFrame(input, context);
+    QVERIFY2(restored.succeeded(), qPrintable(restored.diagnostic));
+    check(restored.frame);
+}
+
+void GraphicsSceneFileLoaderTests::standardColorProjectionKeepsApplicableCoverage_data()
+{
+    using namespace GraphicsStandardColorCoverageSourceFixture;
+    QTest::addColumn<int>("caseIndex");
+    for (int i = 0; i < int(std::size(cases)); ++i) QTest::newRow(cases[i].name) << i;
+}
+
+void GraphicsSceneFileLoaderTests::standardColorProjectionKeepsApplicableCoverage()
+{
+    using namespace GraphicsStandardColorCoverageSourceFixture;
+    QFETCH(int, caseIndex);
+    const auto& spec = cases[caseIndex];
+    auto context = GraphicsFrameContext::local();
+    const auto source = sourceFrame(context, spec);
+    QVERIFY(source && !source.value().hasImage());
+    const auto& original = *source.value().firstSourceComponent();
+    const auto projected = isAligned(spec)
+        ? GraphicsCpu::deriveBgrAlignedView(context, source.value(), original.descriptor.id, "view")
+        : GraphicsCpu::deriveRgbPlanarView(context, source.value(), original.descriptor.id, "view");
+    QVERIFY(projected && projected.value().hasImage());
+    for (std::size_t p = 0; p < original.payload.partBytes.size(); ++p)
+        QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[p].data(),
+            original.payload.partBytes[p].data());
+    const auto expected = imageCodes(spec);
+    const auto check = [&](const GraphicsFrame& frame) {
+        const auto& raw = *frame.firstSourceComponent();
+        const auto& image = *frame.firstImage();
+        QVERIFY(raw.payload.layout.format == original.payload.layout.format);
+        QCOMPARE(raw.payload.partBytes.size(), original.payload.partBytes.size());
+        for (std::size_t p = 0; p < raw.payload.partBytes.size(); ++p)
+        {
+            const auto& bytes = original.payload.partBytes[p];
+            QCOMPARE(raw.payload.partBytes[p].size(), bytes.size());
+            QVERIFY(std::equal(bytes.begin(), bytes.end(), raw.payload.partBytes[p].begin()));
+            QVERIFY(raw.payload.layout.parts[p].format == original.payload.layout.parts[p].format);
+        }
+        QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture, original.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, raw.descriptor.capture));
+        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(image.descriptor.derivedFromSources[0].sourceComponentId, raw.descriptor.id);
+        QVERIFY(!image.descriptor.derivedFromSources[0].partIndex && image.descriptor.sampleAliases.empty());
+        QCOMPARE(image.payload.pixelFormat, pixelFormat(spec));
+        QCOMPARE(image.payload.packing, packing(spec));
+        QCOMPARE(image.payload.pixels.size(), expected.size());
+        QVERIFY(std::equal(expected.begin(), expected.end(), image.payload.pixels.begin()));
+        QCOMPARE(raw.descriptor.rasterCoverage.has_value(), spec.report != Report::Absent);
+        if (raw.descriptor.rasterCoverage)
+        {
+            QVERIFY(raw.descriptor.rasterCoverage->sourcePartIndex == original.descriptor.rasterCoverage->sourcePartIndex);
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                    QCOMPARE(graphicsRasterCoverageAt(raw.descriptor.rasterCoverage->coverage, x, y),
+                        graphicsRasterCoverageAt(original.descriptor.rasterCoverage->coverage, x, y));
+        }
+        const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
+        QCOMPARE(coverage.has_value(), projectsCoverage(spec));
+        if (coverage)
+        {
+            QVERIFY(!coverage->report->sourcePartIndex);
+            QCOMPARE(coverage->resourceId, std::string_view(image.descriptor.id));
+            QCOMPARE(coverage->report->coverage.index(), raw.descriptor.rasterCoverage->coverage.index());
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage, x, y), expectedCoverage(spec, x, y));
+        }
+    };
+    check(projected.value());
+    checkRelocatedSourceFrame(projected.value(), context, original.payload.partBytes.size() + 1U, check);
     QByteArray encoded;
     QBuffer output(&encoded);
     QVERIFY(output.open(QIODevice::WriteOnly));
