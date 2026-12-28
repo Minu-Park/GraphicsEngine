@@ -7000,6 +7000,15 @@ void GraphicsSceneFileLoaderTests::standardYcbcrSemiplanarVariantsKeepOriginalCo
     };
     check(frame);
     if(QTest::currentTestFailed()) return;
+    QVERIFY(subsampledVertically?GraphicsCpu::canDeriveYcbcr420View(originalResource.payload)
+        :GraphicsCpu::canDeriveYcbcr422SemiplanarView(originalResource.payload));
+    const auto direct=subsampledVertically
+        ?GraphicsCpu::deriveYcbcr420View(context,published.value(),originalResource.descriptor.id,"semiplanar-direct")
+        :GraphicsCpu::deriveYcbcr422SemiplanarView(context,published.value(),originalResource.descriptor.id,"semiplanar-direct");
+    QVERIFY(direct && !published.value().hasImage());
+    for(std::size_t p=0;p<2;++p)
+        QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[p].data(),originalResource.payload.partBytes[p].data());
+    check(direct.value());
     checkRelocatedSourceFrame(frame,context,3U,check);
     const auto typedPath=directory.filePath(QStringLiteral("semiplanar-derived.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);

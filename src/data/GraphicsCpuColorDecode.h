@@ -56,15 +56,24 @@ struct ColorDecodeOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveRgbPlanarView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
-/** Qualifies the exact two-plane PFNC YCbCr420_8_YY_CbCr_Semiplanar declaration. */
+/** Qualifies either exact two-plane PFNC YCbCr420_8 semiplanar order. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveYcbcr420View(const GraphicsSampleComponent&) noexcept;
 
 /** Explicitly project the full-resolution Y and half-resolution Cb/Cr pair
- * planes into a derived YCbCr422_8 image, replicating co-sited chroma across
+ * planes (CbCr or CrCb) into a derived YCbCr422_8 image, associating co-sited chroma across
  * the two rows of each logical group. No original code conversion, alias or
  * new source format is claimed; both source spans and capture facts remain.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveYcbcr420View(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Qualifies either exact generic PFNC YCbCr422_8 semiplanar order. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveYcbcr422SemiplanarView(
+    const GraphicsSampleComponent&) noexcept;
+
+/** Project separate full-height Y and ordered CbCr/CrCb planes into the existing
+ * YCbCr422_8 code view, without vertical replication or changed original codes. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveYcbcr422SemiplanarView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Qualifies the exact BGR aligned layout used by the projection below. */
