@@ -852,6 +852,7 @@ private slots:
     void oldTokenAfterRetirementCancelsAfterEntryReuse();
     void waiterBlockedDuringRetirementReturnsCancelled();
     void setTargetDuringPendingRetirementWinsAndReportsStale();
+    void setTargetDuringPendingRetirementDeliversFromRealPeer();
     void activeClassLimitStillRefusesThe257thShape();
     void classRetireCodecMalformedAndProtocolVersion();
     void classRetiredProtocolErrors();
@@ -4761,6 +4762,69 @@ void GraphicsFramePlaneTests::setTargetDuringPendingRetirementWinsAndReportsStal
     QCOMPARE(snapshot->appliedSlots, std::size_t{1U});
     QCOMPARE(snapshot->effectiveSlots, std::size_t{1U});
     QVERIFY(!session.hasEnded());
+}
+
+void GraphicsFramePlaneTests::setTargetDuringPendingRetirementDeliversFromRealPeer()
+{
+    using Kind = GraphicsClassControlOp::Kind;
+    using Outcome = GraphicsClassControlOutcome;
+    GraphicsEngine engine({2U * 1024U * 1024U});
+    auto producer = engine.registerProducer({"fp-retire-target-peer", 0U, 2U * 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver frames;
+    ClassControlObserver controls;
+    auto callbacks = frames.callbacks();
+    callbacks.onClassControl = [&](const GraphicsClassControlResult& result) { controls.add(result); };
+    auto host = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(host.hasValue());
+    std::string error;
+    auto invitation = host.value()->createProducerInvitation(2311U, producer, {{256U, 64U, 1U}}, &error);
+    QVERIFY2(invitation != nullptr, error.c_str());
+    auto peer = connectPeer(*host.value(), *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(peer.acc && peer.conn);
+    auto& session = *peer.acc.session;
+    auto& worker = *peer.conn.session;
+    QVERIFY(waitUntil([&] { return worker.availableCreditsFor(256U, 64U) == 1U; }));
+
+    const auto cutoff = worker.fenceClassDemand(256U, 64U);
+    QVERIFY(cutoff.has_value());
+    const GraphicsClassControlOp stopOp{256U, 64U, Kind::Deactivate, 0U, *cutoff};
+    const auto stopRevision = session.submitClassControl({&stopOp, 1U});
+    QVERIFY(stopRevision != 0U);
+    std::vector<GraphicsClassControlResult> results;
+    QVERIFY(waitForControlResults(controls, stopRevision, 1U, &results));
+    QCOMPARE(results[0].outcome, Outcome::Deactivated);
+    QVERIFY(waitUntil([&] {
+        const auto snapshot = session.classSnapshot(256U, 64U);
+        return snapshot && snapshot->allocatedBackings == 0U && worker.availableCreditsFor(256U, 64U) == 0U;
+    }));
+
+    // One batch: the I/O thread applies both operations before it can read the reply of the peer, so the target
+    // always arrives while the retirement is pending, and the peer forgets the class before it is declared again.
+    const auto freshCutoff = worker.fenceClassDemand(256U, 64U);
+    QVERIFY(freshCutoff.has_value());
+    const std::array<GraphicsClassControlOp, 2U> ops{{
+        {256U, 64U, Kind::Retire, 0U, 0U},
+        {256U, 64U, Kind::SetTarget, 1U, *freshCutoff}}};
+    const auto revision = session.submitClassControl({ops.data(), ops.size()});
+    QVERIFY(revision != 0U);
+    QVERIFY(waitForControlResults(controls, revision, 2U, &results));
+    QCOMPARE(results[0].outcome, Outcome::Applied);
+    QCOMPARE(results[0].appliedSlots, std::size_t{1U});
+    QCOMPARE(results[1].outcome, Outcome::Stale);
+    QCOMPARE(results[1].reason, GraphicsClassControlReason::InUse);
+
+    QVERIFY(waitUntil([&] { return worker.availableCreditsFor(256U, 64U) == 1U; }));
+    GraphicsFrame frame = makeFilledImageFrame(*worker.context(), 0x5AU, 256U);
+    QVERIFY(frame.isValid());
+    QCOMPARE(worker.publish(frame), GraphicsPublishResult::Sent);
+    QVERIFY(waitUntil([&] { return frames.frameCount() == 1U; }));
+    const auto snapshot = session.classSnapshot(256U, 64U);
+    QVERIFY(snapshot);
+    QVERIFY(snapshot->active);
+    QCOMPARE(snapshot->appliedSlots, std::size_t{1U});
+    QVERIFY(!session.hasEnded());
+    QVERIFY(!worker.isClosed());
 }
 
 void GraphicsFramePlaneTests::activeClassLimitStillRefusesThe257thShape()
