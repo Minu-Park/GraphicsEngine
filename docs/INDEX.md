@@ -27,6 +27,7 @@ Apply [AGENTS.md](../AGENTS.md) once. Consult [MEMORY.md](../MEMORY.md) only for
 | Peer process sessions, credits and publication | [frame-plane](architecture/frame-plane.md) | [frame-broker](architecture/frame-broker.md), [ipc](architecture/ipc.md), [frame-record](architecture/frame-record.md) |
 | Frames as bytes, tagged records | [frame-record](architecture/frame-record.md) | [frame](architecture/frame.md) |
 | 2D image, Bayer, native tiles, pixel labels | [image](features/image.md) | [image-validation](operations/image-validation.md), [frame](architecture/frame.md) |
+| Frozen PFNC/GEV format identity and interpretation coverage | [PFNC coverage](features/pfnc-coverage.md) | [frame](architecture/frame.md#registry-reference-snapshot), [image](features/image.md) |
 | Range2D, calibration, range-derived geometry | [range](features/range.md) | [rendering](features/rendering.md), [frame](architecture/frame.md) |
 | VTK, Surface3D, PointCloud3D | [rendering](features/rendering.md) | [presentation](architecture/presentation.md), [validation](operations/validation.md) |
 | ROI, analysis results, Live/Static bindings | [analysis](features/analysis.md) | [presentation](architecture/presentation.md), [live-harness](operations/live-harness.md) |
