@@ -802,6 +802,10 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
                                      "source-reregistered-during-ordered-wait");
                         break;
                     }
+                    // The route can end at any time, without this lock. Read what it forces
+                    // before the check below: a route that ends in between is refused there
+                    // and is not mistaken for a frame that the LatestOnly policy may take.
+                    const bool forcedOrdered = forcesOrderedLocked(request);
                     if (!request.isRouteCurrent())
                     {
                         popTicketLocked(ticket);
@@ -817,7 +821,7 @@ PresentationScheduler::WorkerResult PresentationScheduler::submitWorker(
                                      "revision-conflict-during-ordered-wait");
                         break;
                     }
-                    if (mode == Mode::Configured && !forcesOrderedLocked(request)
+                    if (mode == Mode::Configured && !forcedOrdered
                         && m_configRequested.policy == GraphicsDisplayQueuePolicy::LatestOnly)
                     {
                         // The configured policy changed while this worker waited:
