@@ -122,9 +122,10 @@ struct MonoSourceRows
     bool continuous = false;
 };
 
-template<bool Signed>
+template<bool Signed, bool ContinuousHighBit = false>
 GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleComponent& original) noexcept
 {
+    static_assert(!Signed || !ContinuousHighBit);
     if (!original.isValid() || original.layout.parts.size() != 1U)
         return GraphicsFrameError::InvalidInput;
     const auto& part = original.layout.parts.front();
@@ -134,8 +135,19 @@ GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleCompon
     // PFNC 2.5 §§6.3.1, 6.7: a p format is an LSB-first code sequence.
     // Preserve the existing byte-strided case. Complete low-bit Mono can
     // also be explicitly described as a contiguous image-wide code sequence.
-    const int bits = Signed ? (format->name == "Mono8s" ? 8 : 0)
-        : (format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0);
+    const int bits = [&]() {
+        if constexpr (Signed) return format->name == "Mono8s" ? 8 : 0;
+        else if constexpr (ContinuousHighBit)
+        {
+            // The line-padded high-bit identities already have exact native
+            // aliases. Only the separately declared image-continuous family
+            // needs this existing code-container projection.
+            if (!part.raster || part.raster->boundary != GraphicsSampleRowBoundary::ImageContinuous) return 0;
+            return format->name == "Mono10p" ? 10 : format->name == "Mono12p" ? 12
+                : format->name == "Mono14p" ? 14 : 0;
+        }
+        else return format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
+    }();
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
     const bool linePadded = part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
         && part.raster->rowStrideBits && *part.raster->rowStrideBits % 8U == 0U;
@@ -185,7 +197,7 @@ GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleCompon
     return MonoSourceRows{width, height, stride, outputStride, bits};
 }
 
-template<bool Signed>
+template<bool Signed, bool ContinuousHighBit = false>
 GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
@@ -204,7 +216,7 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
         return GraphicsFrameError::InvalidInput;
 
     const auto& original = source->payload;
-    const auto rows = describeMonoSourceRows<Signed>(original);
+    const auto rows = describeMonoSourceRows<Signed, ContinuousHighBit>(original);
     if (!rows) return rows.error();
     const auto [width, height, stride, outputStride, bits, continuous] = rows.value();
     const auto& bytes = original.partBytes.front();
@@ -261,6 +273,20 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = source->descriptor.capture;
         descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
+        if constexpr (ContinuousHighBit)
+        {
+            // The projection has exactly the original's selected single-part
+            // grid. An applicable original report describes the same logical
+            // samples; keep it on the new independent image as its own report.
+            if (const auto& report = source->descriptor.rasterCoverage; report)
+            {
+                const bool matchingPart = report->sourcePartIndex == 0U;
+                const bool matchingComponent = !report->sourcePartIndex && original.layout.extent
+                    && original.layout.extent->width == width && original.layout.extent->height == height;
+                if (matchingPart || matchingComponent)
+                    descriptor.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, report->coverage};
+            }
+        }
         return builder.publish();
     }
     catch (const std::bad_alloc&)
@@ -276,6 +302,11 @@ bool canDeriveLowBitMonoView(const GraphicsSampleComponent& original) noexcept
     return static_cast<bool>(describeMonoSourceRows<false>(original));
 }
 
+bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeMonoSourceRows<false, true>(original));
+}
+
 bool canDeriveSignedMonoView(const GraphicsSampleComponent& original) noexcept
 {
     return static_cast<bool>(describeMonoSourceRows<true>(original));
@@ -285,6 +316,12 @@ GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveMonoSourceRows<false>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveContinuousHighBitMonoView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveMonoSourceRows<false, true>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveSignedMonoView(GraphicsFrameContext& context,

@@ -49,6 +49,7 @@ struct UnpackImageOptions
 
 /** Tests the same described source rows that the corresponding projection consumes. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveLowBitMonoView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveSignedMonoView(const GraphicsSampleComponent&) noexcept;
 
 /** Explicitly projects a qualified PFNC Mono2p or Mono4p original with
@@ -58,6 +59,14 @@ struct UnpackImageOptions
  * measured source depth. The Viewer invokes this only for explicit eligible GFD Open.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveLowBitMonoView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Explicitly project complete image-continuous, explicitly LSB-first PFNC
+ * Mono10p, Mono12p or Mono14p into the existing LE Mono16 code container.
+ * Line-padded source aliases are unchanged. Preserves the measured depth,
+ * original bytes/provenance, and applicable same-grid coverage metadata.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveContinuousHighBitMonoView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project a qualified PFNC Mono8s original into the existing

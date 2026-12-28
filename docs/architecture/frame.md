@@ -252,8 +252,16 @@ identities.
   An ordinary complete original with unreported bit order still retains its
   data and metadata as a raw-only source; the new continuous file-open
   interpretation does not guess a presentation from an unreported fact.
-  Other image-continuous layouts remain original-source-only in this operation;
-  no change to GF source admission or original storage is needed.
+  No change to GF source admission or original storage is needed.
+- The same complete, explicitly LSB-first image-continuous interpretation
+  also supports standard PFNC Mono10p, Mono12p and Mono14p with no row stride,
+  using the existing little-endian Mono16 code container and original 10-,
+  12- or 14-bit source depth. Their already-supported byte-strided, line-padded
+  native aliases are unchanged. A separately projected image has the same
+  logical grid and retains any applicable exact original part or component-grid
+  coverage as its own explicit report. The original reported identity,
+  bitstream, capture and provenance remain unchanged. Other image-continuous
+  layouts remain original-source-only in this operation.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared

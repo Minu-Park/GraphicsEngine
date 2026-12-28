@@ -12685,6 +12685,16 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
         const auto native = active->analysisSourceNativeImage();
         QVERIFY(native);
         QCOMPARE(native->data(), image.payload.data());
+        // Native acquisition preserves the current display bit window. Select
+        // the high eight bits explicitly through the ordinary Viewer control
+        // rather than assuming a particular initial/retained window.
+        auto window = active->colorView();
+        QCOMPARE(window.monoSourceBits, static_cast<std::uint8_t>(spec.bits));
+        window.model = ColorLayerModel::Mono;
+        window.monoWindowBits = 8U;
+        window.monoShift = static_cast<std::uint8_t>(spec.bits - 8);
+        viewer.setColorView(window);
+        QTRY_COMPARE(active->colorView().monoShift, window.monoShift);
         QVERIFY(viewer.set2DZoom(400.0));
         QTRY_COMPARE(active->zoomPercent(), 400.0);
         QTRY_VERIFY(!active->conversionBusy());
