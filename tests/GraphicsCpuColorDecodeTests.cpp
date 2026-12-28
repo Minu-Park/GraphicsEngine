@@ -382,7 +382,32 @@ void testCpuBgrAlignedSource()
     const auto source = builder.publish();
     assert(source && !source.value().hasImage());
     const auto& before = *source.value().firstSourceComponent();
-    assert(!graphicsSourceCanAliasImage(before.payload.layout, 0U, raw.size()));
+    assert(graphicsSourceCanAliasImage(before.payload.layout, 0U, raw.size()));
+
+    // The exact BGR8a32 layout now supports a native, opaque BGRX view.
+    // Explicitly requesting BGR24 below must still produce a separate raster.
+    GraphicsFrameBuilder direct(context);
+    direct.addSourceComponent("aligned-bgr", layout(bgrCode), {{raw.data(), raw.size()}});
+    direct.addSourceImageView("bgr-view", "aligned-bgr", 0U);
+    const auto aliased = direct.publish();
+    assert(aliased && aliased.value().sourceComponents().size() == 1U && aliased.value().images().size() == 1U);
+    const auto& aliasSource = *aliased.value().firstSourceComponent();
+    const auto& aliasOutput = *aliased.value().firstImage();
+    const auto& native = aliasOutput.payload;
+    assert(native.pixelFormat == GraphicsImagePixelFormat::BGRX32 && native.stride == stride);
+    assert(native.data() == aliasSource.payload.partBytes[0].data() && native.pixels.size() == raw.size());
+    assert(std::equal(raw.begin(), raw.end(), native.pixels.begin()));
+    assert(aliasOutput.descriptor.sampleAliases.size() == 1U && aliasOutput.descriptor.derivedFromSources.empty());
+    assert(aliasOutput.descriptor.sampleAliases.front().sourceComponentId == aliasSource.descriptor.id);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            assert(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Red) == colors[y][x][0]);
+            assert(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Green) == colors[y][x][1]);
+            assert(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Blue) == colors[y][x][2]);
+            assert(!GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Alpha));
+        }
+
     const auto derived = GraphicsCpu::deriveBgrAlignedView(context, source.value(), "aligned-bgr", "bgr-view");
     assert(derived && !source.value().hasImage());
     assert(derived.value().sourceComponents().size() == 1U && derived.value().images().size() == 1U);
