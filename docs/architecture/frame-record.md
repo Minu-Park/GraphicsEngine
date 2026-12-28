@@ -123,5 +123,6 @@ descriptors. A refused record publishes nothing and returns its content.
 GFD files use their own aligned, streamed container for frame resources (without transport-wide typed-resource limits).
 Source component layout records and source relation records use the same descriptor codec as FrameRecord, so their meaning
 does not depend on the container. The original-layout/typed-relation shape is introduced in the coordinated pre-release
-FramePlane protocol generation 8. The accepted current [FramePlane](frame-plane.md) generation is 9, which
-adds class retirement; the existing exact Hello-version rule remains. See [file I/O](../features/file-io.md).
+FramePlane protocol generation 8 and class retirement in generation 9. Generation 10 adds explicit raster
+coverage metadata; the same exact Hello-version rule keeps it from silently disappearing on older readers.
+See [FramePlane](frame-plane.md) and [file I/O](../features/file-io.md).

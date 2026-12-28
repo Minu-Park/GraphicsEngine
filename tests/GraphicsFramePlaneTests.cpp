@@ -4866,7 +4866,7 @@ void GraphicsFramePlaneTests::activeClassLimitStillRefusesThe257thShape()
 
 void GraphicsFramePlaneTests::classRetireCodecMalformedAndProtocolVersion()
 {
-    QCOMPARE(kProtocolVersion, std::uint32_t{9U});
+    QCOMPARE(kProtocolVersion, std::uint32_t{10U});
     const ClassRetireMessage retire{256U, 64U, 7U};
     const PlaneBytes retireBytes = encodeClassRetire(retire);
     QVERIFY(!retireBytes.empty());
@@ -10564,7 +10564,7 @@ void GraphicsFramePlaneTests::hostRefusesHostileTransactionsBeforeSealingAnythin
 
 void GraphicsFramePlaneTests::previousProtocolVersionIsRefusedWithATypedRejectAndNoLegacyPath()
 {
-    QCOMPARE(kProtocolVersion, std::uint32_t{9U});
+    QCOMPARE(kProtocolVersion, std::uint32_t{10U});
     GraphicsEngine engine({1024U * 1024U});
     auto producer = engine.registerProducer({"fp-version", 0U, 1024U * 1024U}).value();
     GraphicsSharedBroker broker(engine);
