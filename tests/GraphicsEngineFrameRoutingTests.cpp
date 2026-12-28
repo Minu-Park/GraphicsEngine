@@ -1,5 +1,9 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "GraphicsStandardLowBitMonoSourceFixture.h"
+#include "GraphicsStandardSignedMonoSourceFixture.h"
+#include "GraphicsStandardRgbAlignedSourceFixture.h"
+#include "GraphicsCaptureFixture.h"
 #include <QEventLoop>
 #include <QTimer>
 #include "engine/backends/View3DBackend.h"
@@ -3412,6 +3416,8 @@ private slots:
     void overlappingOpenAndClearFenceOldDecode();
     void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data();
     void rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame();
+    void rawPackedAndSignedGfdOpenPreservesOriginalCodes_data();
+    void rawPackedAndSignedGfdOpenPreservesOriginalCodes();
     void openFromLoadingSignalReplacesTheWaitingOne();
     void terminalHandlerCanDestroyViewer();
     void orderedShutdownDeliversTypedCancelledTerminal();
@@ -12279,6 +12285,207 @@ void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleF
     const auto kept = viewer.activeSourceSnapshot();
     QVERIFY(kept && kept->root == latest->root);
     verify(true, *kept->root);
+}
+
+void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginalCodes_data()
+{
+    QTest::addColumn<int>("formatIndex");
+    QTest::newRow("mono2p") << 0;
+    QTest::newRow("mono4p") << 1;
+    QTest::newRow("mono8s") << 2;
+    QTest::newRow("bgr8a32") << 3;
+}
+
+void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginalCodes()
+{
+    namespace Low = GraphicsStandardLowBitMonoSourceFixture;
+    namespace Signed = GraphicsStandardSignedMonoSourceFixture;
+    namespace Bgr = GraphicsStandardRgbAlignedSourceFixture;
+    QFETCH(int, formatIndex);
+    auto local = GraphicsFrameContext::local();
+    const auto original = [&]() -> GraphicsResult<GraphicsFrame> {
+        if (formatIndex < 2) return Low::sourceFrame(local, Low::formats[formatIndex]);
+        if (formatIndex == 2) return Signed::sourceFrame(local);
+        const auto bytes = Bgr::bytes(true);
+        GraphicsFrameBuilder builder(local);
+        builder.metadata().frameIndex = 42U;
+        auto source = builder.addSourceComponent("aligned-bgr", Bgr::layout(Bgr::bgrCode),
+            {{bytes.data(), bytes.size()}}, "BGR aligned", "capture");
+        source.capture().attributes.setReal("ExposureTime", 18.5, "us");
+        return builder.publish();
+    }();
+    QVERIFY(original && !original.value().hasImage());
+    const auto& originalSource = *original.value().firstSourceComponent();
+    // Build an independent producer-provided typed presentation from the
+    // known original code goldens, not from the converter under test.
+    const auto projected = [&]() -> GraphicsResult<GraphicsFrame> {
+        GraphicsFrameAssembler builder(local);
+        builder.revise(original.value());
+        GraphicsImage image;
+        const int pixelBytes = formatIndex < 2 ? 2 : formatIndex == 2 ? 4 : 3;
+        image.width = formatIndex < 2 ? Low::width : formatIndex == 2 ? Signed::width : Bgr::width;
+        image.height = formatIndex < 2 ? Low::height : formatIndex == 2 ? Signed::height : Bgr::height;
+        image.stride = image.width * pixelBytes;
+        image.bitsPerPixel = pixelBytes * 8;
+        image.pixelFormat = formatIndex < 2 ? GraphicsImagePixelFormat::Mono16
+            : formatIndex == 2 ? GraphicsImagePixelFormat::Mono32Signed : GraphicsImagePixelFormat::BGR24;
+        if (formatIndex < 2) image.declaredMonoSourceBits = static_cast<std::uint8_t>(Low::formats[formatIndex].bits);
+        else if (formatIndex == 2) image.declaredMonoSourceBits = 8U;
+        auto reservation = builder.reserve<std::uint8_t>(std::size_t(image.stride * image.height));
+        if (!reservation) return reservation.error();
+        auto output = std::move(reservation).value();
+        for (int y = 0; y < image.height; ++y)
+            for (int x = 0; x < image.width; ++x)
+            {
+                auto* pixel = output.data() + y * image.stride + x * pixelBytes;
+                if (formatIndex < 2)
+                {
+                    pixel[0] = static_cast<std::uint8_t>(Low::formats[formatIndex].samples[y * Low::width + x]);
+                    pixel[1] = 0;
+                }
+                else if (formatIndex == 2)
+                {
+                    const auto value = Signed::samples[y * Signed::width + x];
+                    std::memcpy(pixel, &value, sizeof(value));
+                }
+                else
+                {
+                    const auto& rgb = Bgr::colors[y][x];
+                    for (int c = 0; c < 3; ++c) pixel[c] = static_cast<std::uint8_t>(rgb[2-c]);
+                }
+            }
+        image.pixels = builder.seal(std::move(output));
+        builder.addImage("producer-view", std::move(image), originalSource.descriptor.displayName,
+            originalSource.descriptor.groupId);
+        auto& descriptor = builder.content().images.back().descriptor;
+        descriptor.capture = originalSource.descriptor.capture;
+        descriptor.derivedFromSources.push_back({originalSource.descriptor.id, std::nullopt});
+        return builder.publish();
+    }();
+    QVERIFY(projected && projected.value().hasImage());
+    const auto& expected = projected.value().firstImage()->payload;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto rawPath = directory.filePath(QStringLiteral("original.gfd"));
+    const auto typedPath = directory.filePath(QStringLiteral("producer-view.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(), rawPath).success);
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(projected.value(), typedPath).success);
+
+    GraphicsEngine backend({1024U * 1024U});
+    auto producer = backend.registerProducer({"viewer-derived-open"}).value();
+    GraphicsViewer viewer(producer.context());
+    viewer.resize(320, 240);
+    viewer.show();
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    bool verified = false;
+    const auto verify = [&](const GraphicsFrame& frame) {
+        verified = false;
+        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(frame.images().size(), std::size_t(1));
+        const auto& source = *frame.firstSourceComponent();
+        const auto& image = *frame.firstImage();
+        QCOMPARE(frame.metadata().frameIndex.value(), original.value().metadata().frameIndex.value());
+        QCOMPARE(source.descriptor.id, originalSource.descriptor.id);
+        QVERIFY(source.payload.layout.format == originalSource.payload.layout.format);
+        QCOMPARE(source.payload.layout.parts.at(0).raster->rowStrideBits.value(),
+            originalSource.payload.layout.parts.at(0).raster->rowStrideBits.value());
+        QCOMPARE(source.payload.partBytes.at(0).size(), originalSource.payload.partBytes.at(0).size());
+        QVERIFY(std::equal(source.payload.partBytes.at(0).begin(), source.payload.partBytes.at(0).end(),
+            originalSource.payload.partBytes.at(0).begin()));
+        QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, originalSource.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, source.descriptor.capture));
+        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+        QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
+        QVERIFY(image.descriptor.id != source.descriptor.id);
+        QCOMPARE(image.payload.pixelFormat, expected.pixelFormat);
+        QCOMPARE(image.payload.declaredMonoSourceBits, expected.declaredMonoSourceBits);
+        QCOMPARE(image.payload.width, expected.width);
+        QCOMPARE(image.payload.height, expected.height);
+        QCOMPARE(image.payload.stride, expected.stride);
+        QCOMPARE(image.payload.pixels.size(), expected.pixels.size());
+        QVERIFY(std::equal(image.payload.pixels.begin(), image.payload.pixels.end(), expected.pixels.begin()));
+        QVERIFY(image.payload.data() != source.payload.partBytes.at(0).data());
+        QCOMPARE(image.payload.pixels.allocation()->domainId(), producer.context().domainId());
+        QCOMPARE(source.payload.partBytes.at(0).allocation()->domainId(), producer.context().domainId());
+
+        const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
+        ImageViewBackend* active = nullptr;
+        for (auto* view : viewer.findChildren<ImageViewBackend*>())
+            if (view->property("graphicsSourceId").toString() == activeId) active = view;
+        QVERIFY(active);
+        QTRY_COMPARE(active->widget()->image().size(), QSize(expected.width, expected.height));
+        const auto analysis = active->analysisSourceNativeImage();
+        QVERIFY(analysis);
+        QCOMPARE(analysis->data(), image.payload.data());
+        // A 1:1 tiny image has integer viewport coordinates: rounding
+        // the half-pixel center can select its neighbor. Zoom as a normal
+        // user would, then independently verify each mapped sample.
+        QVERIFY(viewer.set2DZoom(400.0));
+        QTRY_COMPARE(active->zoomPercent(), 400.0);
+        QTRY_VERIFY(!active->conversionBusy());
+        auto* view = active->findChild<QGraphicsView*>();
+        QVERIFY(view && view->isVisible());
+        auto* pointer = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+        QVERIFY(pointer);
+        for (int y = 0; y < expected.height; ++y)
+            for (int x = 0; x < expected.width; ++x)
+            {
+                QColor color;
+                QString hover;
+                if (formatIndex < 2)
+                {
+                    const auto& spec = Low::formats[formatIndex];
+                    const auto code = spec.samples[y * Low::width + x];
+                    const auto shade = int(code) << (8 - spec.bits);
+                    color = QColor(shade, shade, shade);
+                    hover = QStringLiteral("X%1 Y%2 | Mono %3 (%4)").arg(x).arg(y).arg(code)
+                        .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+                }
+                else if (formatIndex == 2)
+                {
+                    const auto code = Signed::samples[y * Signed::width + x];
+                    color = QColor(code + 128, code + 128, code + 128);
+                    hover = QStringLiteral("X%1 Y%2 | Mono %3").arg(x).arg(y).arg(code);
+                }
+                else
+                {
+                    const auto& rgb = Bgr::colors[y][x];
+                    color = QColor(rgb[0], rgb[1], rgb[2]);
+                    hover = QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
+                }
+                QCOMPARE(active->widget()->image().pixelColor(x, y), color);
+                const QPoint pos = view->mapFromScene(QPointF(x + 0.5, y + 0.5));
+                const QPointF mapped = view->mapToScene(pos);
+                QVERIFY(mapped.x() >= x && mapped.x() < x + 1 && mapped.y() >= y && mapped.y() < y + 1);
+                auto* viewport = view->viewport();
+                QVERIFY(viewport->rect().contains(pos));
+                QMouseEvent move(QEvent::MouseMove, QPointF(pos), viewport->mapToGlobal(pos),
+                                 Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(viewport, &move);
+                QTRY_COMPARE(pointer->toolTip(), hover);
+            }
+        verified = true;
+    };
+
+    viewer.loadFile(rawPath);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(), 1);
+    const auto first = viewer.activeSourceSnapshot();
+    QVERIFY(first && first->root && first->root->hasImage());
+    verify(*first->root);
+    QVERIFY(verified);
+    // A producer's explicit presentation must not be projected a second time.
+    viewer.loadFile(typedPath);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(), 2);
+    const auto latest = viewer.activeSourceSnapshot();
+    QVERIFY(latest && latest->root && latest->root->hasImage());
+    verify(*latest->root);
+    QVERIFY(verified);
+    QCOMPARE(latest->root->firstImage()->descriptor.id, std::string("producer-view"));
+    QVERIFY(std::equal(first->root->firstImage()->payload.pixels.begin(),
+        first->root->firstImage()->payload.pixels.end(), expected.pixels.begin()));
 }
 
 void GraphicsEngineFrameRoutingTests::overlappingOpenAndClearFenceOldDecode()

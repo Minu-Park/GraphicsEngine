@@ -114,25 +114,16 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
 }
 
 namespace {
-template<bool Signed>
-GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context,
-    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+struct MonoSourceRows
 {
-    const auto sources = frame.sourceComponents();
-    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& resource) {
-        return resource.descriptor.id == sourceId;
-    });
-    if (source == sources.end() || imageId.empty()) return GraphicsFrameError::InvalidInput;
-    const auto alreadyNamed = [&](const auto& resources) {
-        return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
-            return resource.descriptor.id == imageId;
-        });
-    };
-    if (alreadyNamed(frame.images()) || alreadyNamed(frame.ranges())
-        || alreadyNamed(frame.pointClouds()) || alreadyNamed(frame.surfaces()) || alreadyNamed(sources))
-        return GraphicsFrameError::InvalidInput;
+    std::uint64_t width, height, stride;
+    std::size_t outputStride;
+    int bits;
+};
 
-    const auto& original = source->payload;
+template<bool Signed>
+GraphicsResult<MonoSourceRows> describeMonoSourceRows(const GraphicsSampleComponent& original) noexcept
+{
     if (!original.isValid() || original.layout.parts.size() != 1U)
         return GraphicsFrameError::InvalidInput;
     const auto& part = original.layout.parts.front();
@@ -170,6 +161,34 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
     const auto outputStride = static_cast<std::size_t>(width) * outputBytes;
     if (height > (std::numeric_limits<std::size_t>::max)() / outputStride)
         return GraphicsFrameError::Capacity;
+
+    return MonoSourceRows{width, height, stride, outputStride, bits};
+}
+
+template<bool Signed>
+GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    const auto sources = frame.sourceComponents();
+    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& resource) {
+        return resource.descriptor.id == sourceId;
+    });
+    if (source == sources.end() || imageId.empty()) return GraphicsFrameError::InvalidInput;
+    const auto alreadyNamed = [&](const auto& resources) {
+        return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
+            return resource.descriptor.id == imageId;
+        });
+    };
+    if (alreadyNamed(frame.images()) || alreadyNamed(frame.ranges())
+        || alreadyNamed(frame.pointClouds()) || alreadyNamed(frame.surfaces()) || alreadyNamed(sources))
+        return GraphicsFrameError::InvalidInput;
+
+    const auto& original = source->payload;
+    const auto rows = describeMonoSourceRows<Signed>(original);
+    if (!rows) return rows.error();
+    const auto [width, height, stride, outputStride, bits] = rows.value();
+    const auto& bytes = original.partBytes.front();
+    constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
 
     try
     {
@@ -222,6 +241,16 @@ GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context
 }
 
 } // namespace
+
+bool canDeriveLowBitMonoView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeMonoSourceRows<false>(original));
+}
+
+bool canDeriveSignedMonoView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeMonoSourceRows<true>(original));
+}
 
 GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
