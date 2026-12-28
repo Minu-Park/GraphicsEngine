@@ -80,11 +80,14 @@ static int verifyAffineSourceRange()
             EXPECT(geometry.confidenceSampleIsValid(i) == confidenceValid[i]);
             const auto xy = geometry.precisePhysicalXYAt(i, GraphicsLengthUnit::Millimeter);
             EXPECT(near(xy[0], x[i] * factor) && near(xy[1], y[i] * factor));
-            // The public Z compatibility accessor remains Float32. The
-            // original source sample and double Z coefficients are retained
-            // independently for precise GE-internal measurement.
-            const auto height = geometry.physicalZAt(i, GraphicsLengthUnit::Millimeter);
-            EXPECT(valid[i] ? height == static_cast<float>(calibratedZ[i] * factor) : std::isnan(height));
+            // The public indexed Z accessor calibrates the stored sample,
+            // while the coordinate overload explicitly observes validity.
+            // Both remain Float32 compatibility views; raw samples and double
+            // coefficients above retain their precise original meaning.
+            const auto expectedHeight = static_cast<float>(calibratedZ[i] * factor);
+            EXPECT(geometry.physicalZAt(i, GraphicsLengthUnit::Millimeter) == expectedHeight);
+            const auto validHeight = geometry.physicalZAt(static_cast<int>(i % 2), static_cast<int>(i / 2));
+            EXPECT(valid[i] ? validHeight == expectedHeight : std::isnan(validHeight));
         }
         EXPECT(geometry.intensityField.id == "reflectance"
             && geometry.intensityField.displayName == "Reflectance"
