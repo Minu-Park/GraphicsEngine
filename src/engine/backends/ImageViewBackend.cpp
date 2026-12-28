@@ -36,6 +36,14 @@ using ImageDisplayPlan::Plan;
 
 namespace {
 using DiagnosticClock = std::chrono::steady_clock;
+// Keep the measured/source plan unchanged for save and analysis. Only the
+// interactive viewer asks for a distinct indication of unavailable samples.
+[[nodiscard]] Plan interactivePresentationPlan(Plan plan)
+{
+    plan.markUnavailableSamples = plan.floatingScalar;
+    return plan;
+}
+
 [[nodiscard]] quint64 elapsedUs(const DiagnosticClock::time_point from, const DiagnosticClock::time_point to)
 {
     return static_cast<quint64>((std::max)(std::int64_t{0},
@@ -276,7 +284,7 @@ void ImageViewBackend::setImage(
     const auto conversionStarted = DiagnosticClock::now();
     const QSize previewSize = path == ImageRenderingPolicy::Path::FitSampling
         ? m_widget->fitPresentationSize(declaredSize) : QSize();
-    m_viewTransform.setNativeSourceImage(image, m_sourcePlan, m_nativeConversionBuffer,
+    m_viewTransform.setNativeSourceImage(image, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
                                          previewSize, 0, m_scalarWindow);
     if (m_diagnostics->enabled.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
@@ -503,7 +511,7 @@ void ImageViewBackend::refreshNativePreview()
     const auto conversionStarted = DiagnosticClock::now();
     const QSize previewSize = m_widget->fitPresentationSize(m_displayLogicalSize);
     // Keep the source and color window while the preview raster size changes.
-    m_viewTransform.setNativeSourceImage(*m_nativeSourceImage, m_sourcePlan, m_nativeConversionBuffer,
+    m_viewTransform.setNativeSourceImage(*m_nativeSourceImage, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
                                          previewSize, 0, m_scalarWindow);
     if (m_diagnostics->enabled.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
@@ -526,7 +534,7 @@ void ImageViewBackend::requestNativeTile(
     }
 
     NativeTileScheduler::Request request;
-    request.plan = m_sourcePlan;
+    request.plan = interactivePresentationPlan(m_sourcePlan);
     if (m_sourcePlan.decoder == Decoder::Range) {
         request.rangeSource = m_rangeHoverFrame;
         request.rangeChannel = m_rangeHoverChannel;
@@ -681,7 +689,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     }
 
     if (nativeMonoWindow)
-        m_viewTransform.setNativeSourceImage(*m_nativeSourceImage, m_sourcePlan, m_nativeConversionBuffer,
+        m_viewTransform.setNativeSourceImage(*m_nativeSourceImage, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
                                              m_viewTransform.sourceImage().size(), 0, m_scalarWindow);
 
     if (m_rangeHoverFrame != nullptr)

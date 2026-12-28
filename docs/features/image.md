@@ -144,3 +144,5 @@ existing producer-projected views are not implicitly converted.
 - Preserve the source stride and storage lifetime through ROI and zoom paths.
 - Do not convert a live native frame to `QImage` merely to enter the renderer.
 - Test malformed sizes, overflow, padding, and retained-frame lifetime.
+
+The interactive Float32 scalar image viewer marks explicit non-finite values in magenta, distinct from any valid grayscale shade. Numeric readout and finite-only measurements keep their existing unavailable-value semantics; the marker is not part of the original data or saved scalar raster. Fully finite images keep the unchanged grayscale presentation.

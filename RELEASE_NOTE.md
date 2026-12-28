@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Writer classes can be retired after deactivation, returning their class and writer-slot metadata so more than 256 shapes and more than 4096 slots can be used over one epoch. A frame, grant, demand, credit or captured admission token keeps its class; a retained frame stays readable until released. Deactivation still preserves the class until retirement. The frame plane protocol generation is 9, adding `ClassRetire` and `ClassRetired`; older peers are refused as before.
+- The interactive Float32 scalar viewer distinguishes unavailable non-finite values from valid black samples without changing the measured source or saved raster.
 
 - Physical Range point-cloud and surface derivation now retains an unspecified source length unit instead of labeling bare coordinates as millimetres. PLY and VTP preserve that unitless meaning when reopened.
 
@@ -67,6 +67,7 @@
 - Bayer images of 10, 12 and 14 bits are converted for display two to four times faster. Images without gaps between the samples now take as long as images in 16-bit words, so a camera image needs no unpacking before it is shown.
 - A BiColor pixel now has two components, as GenICam counts it: green, and red or blue in turn along each row. Previously each of the two samples counted as a pixel, so the image was twice as wide as the camera said, and every second row was taken to start with the other color, so the colors were wrong. Analysis shows the two stored codes as `G` and `R/B`; native hover and zoom labels show the exact original green and actual red or blue code without presenting the interpolated missing color as a measurement.
 - A frame that crosses a process border is now a record of numbered fields (`GraphicsEngine::FrameRecord`, which replaces `GraphicsEngine::FrameWire`). A reader skips fields that it does not know, so later versions can add information to frames without breaking earlier readers. The frame plane protocol generation is 9, carrying original source components, typed sample aliases and class retirement. See [frame record](docs/architecture/frame-record.md).
+- Writer classes can be retired after deactivation, returning their class and writer-slot metadata so more than 256 shapes and more than 4096 slots can be used over one epoch. A frame, grant, demand, credit or captured admission token keeps its class; a retained frame stays readable until released. Deactivation still preserves the class until retirement. The frame plane protocol generation is 9, adding `ClassRetire` and `ClassRetired`; older peers are refused as before.
 - A surface that a peer publishes in one transaction together with a frame that it received no longer crashes the host. The host checked the triangles before their memory was mapped.
 - Files of different C++ language modes can use the frame types in one program, for example an SDK built as C++17 and its user as C++20. Such a program could crash when a frame was released.
 - The reason of a refused frame names the resource whose source grid is wrong in a readable sentence.
