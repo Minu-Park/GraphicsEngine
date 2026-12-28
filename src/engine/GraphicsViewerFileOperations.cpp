@@ -226,13 +226,20 @@ void GraphicsViewerFileOperations::save(const bool currentImageOnly)
             &selectedFilter);
     }
     if (!self || selectedPath.isEmpty()) return;
-    saveProfile.setDestination(selectedPath);
-    const QString resultSummary = saveResultSummary(snapshot, selectedPath);
+    // The dialog asked only about the name as typed; the added suffix can name another existing file.
+    const QString destination = GraphicsSaveFormatPlan::resolvedDestination(prepared, selectedPath, selectedFilter);
+    if (destination != selectedPath && QFileInfo(destination).isFile())
+    {
+        const bool replace = GraphicsEngineMessageBox::confirmReplace(&m_dialogParent, destination);
+        if (!self || !replace) return;
+    }
+    saveProfile.setDestination(destination);
+    const QString resultSummary = saveResultSummary(snapshot, destination);
 
     GraphicsSaveFormatPlan::Request request;
     request.plan = std::move(prepared);
     request.snapshot = std::move(snapshot);
-    request.destination = selectedPath;
+    request.destination = destination;
     request.selectedFilter = selectedFilter;
 
     GraphicsSaveCoordinator::Submission submission;
@@ -246,9 +253,9 @@ void GraphicsViewerFileOperations::save(const bool currentImageOnly)
     // snapshot is immutable, so clearing or replacing the frame from here
     // on does not change what the worker writes.
     m_saveResultSummary = resultSummary;
-    m_saveDestination = selectedPath;
-    m_saveProgressText = tr("Saving %1…").arg(QFileInfo(selectedPath).fileName());
-    m_callbacks.saveStarted(submission.jobId, selectedPath);
+    m_saveDestination = destination;
+    m_saveProgressText = tr("Saving %1…").arg(QFileInfo(destination).fileName());
+    m_callbacks.saveStarted(submission.jobId, destination);
 }
 
 void GraphicsViewerFileOperations::finishSave(const quint64 jobId, const QString& filePath, const bool success,

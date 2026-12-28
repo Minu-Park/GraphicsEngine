@@ -18,6 +18,8 @@
 
 - Fixed-buffer images that share bytes with a canonical original no longer erase its declared row padding at publication. Independent image padding still clears.
 
+- Saving under a name without a suffix asks before it replaces an existing file with the final name, for example `result.png` for `result`. The progress text names the final file. A host can supply this question as `question` in `GraphicsEngineMessageBox::Presenter`.
+
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
 
 - Rectangle ROI Projection on uniform calibrated Range grids now uses the actual rotated angle for physical profile distances instead of rounding the local directions to integer grid steps.

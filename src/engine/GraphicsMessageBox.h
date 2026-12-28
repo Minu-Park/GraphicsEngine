@@ -21,11 +21,13 @@ struct Presenter
 {
     std::function<void(QWidget*, const QString&, const QString&)> information;
     std::function<void(QWidget*, const QString&, const QString&, const QString&)> critical;
+    /** Asks a yes-or-no question; returns true for yes. */
+    std::function<bool(QWidget*, const QString&, const QString&)> question{};
 };
 
 /**
  * @brief Installs host callbacks for GraphicsViewer message presentation.
- * @param presenter Host-owned information and critical message callbacks.
+ * @param presenter Host-owned information, critical and question message callbacks.
  * @return The previous presenter, for callers that temporarily override it.
  */
 Presenter setPresenter(Presenter presenter);
@@ -46,6 +48,14 @@ void information(QWidget* parent, const QString& title, const QString& text);
  * @param detail Optional diagnostic detail shown separately from the body.
  */
 void critical(QWidget* parent, const QString& title, const QString& text, const QString& detail = {});
+
+/**
+ * @brief Asks through the installed presenter whether an existing file may be replaced.
+ * @param parent Parent widget for the message.
+ * @param filePath Existing file that the save would replace.
+ * @return True when the user agrees; closing the message is a refusal.
+ */
+[[nodiscard]] bool confirmReplace(QWidget* parent, const QString& filePath);
 
 /**
  * @brief Reports a failed save through the installed critical-message presenter.
