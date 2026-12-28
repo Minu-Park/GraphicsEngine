@@ -10,6 +10,7 @@
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "GraphicsStandardMono1pSourceFixture.h"
 #include "GraphicsStandardConfidence1pSourceFixture.h"
+#include "GraphicsStandardConfidence1SourceFixture.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
 #include "GraphicsCaptureFixture.h"
 #include <QEventLoop>
@@ -3513,6 +3514,8 @@ private slots:
     void rawContinuousMono1pGfdOpenShowsBinaryCodes();
     void rawConfidence1pGfdOpenShowsBinaryCodes_data();
     void rawConfidence1pGfdOpenShowsBinaryCodes();
+    void rawConfidence1GfdOpenShowsBinaryCodes_data();
+    void rawConfidence1GfdOpenShowsBinaryCodes();
     void rawCanonicalImageGfdOpenKeepsExactAlias_data();
     void rawCanonicalImageGfdOpenKeepsExactAlias();
     void openFromLoadingSignalReplacesTheWaitingOne();
@@ -13342,6 +13345,82 @@ void GraphicsEngineFrameRoutingTests::rawConfidence1pGfdOpenShowsBinaryCodes()
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const auto path = dir.filePath(QStringLiteral("confidence1p.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(), path).success);
+    GraphicsViewer viewer(local);
+    viewer.resize(640, 320);
+    viewer.show();
+    QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    viewer.loadFile(path);
+    QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
+    QCOMPARE(displayed.size(), 1);
+    const auto opened = viewer.activeSourceSnapshot();
+    QVERIFY(opened && opened->root);
+    const auto& frame = *opened->root;
+    QCOMPARE(frame.images().size(), std::size_t(1));
+    QVERIFY(frame.ranges().empty());
+    const auto& raw = *frame.firstSourceComponent();
+    const auto& image = *frame.firstImage();
+    QVERIFY(raw.payload.layout.format == original.value().firstSourceComponent()->payload.layout.format);
+    QCOMPARE(raw.payload.partBytes[0].size(), expected.size());
+    QVERIFY(std::equal(expected.begin(), expected.end(), raw.payload.partBytes[0].begin()));
+    QCOMPARE(image.descriptor.capture.content, GraphicsContentKind::Confidence);
+    QCOMPARE(image.payload.pixelFormat, GraphicsImagePixelFormat::Binary);
+    QCOMPARE(image.payload.pixels.size(), Binary::binaryRows.size());
+    QVERIFY(std::equal(Binary::binaryRows.begin(), Binary::binaryRows.end(), image.payload.pixels.begin()));
+    QCOMPARE(frame.imageRasterCoverage(image.descriptor.id).has_value(), spec.reportMode != 0);
+    const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
+    ImageViewBackend* active = nullptr;
+    for (auto* backend : viewer.findChildren<ImageViewBackend*>())
+        if (backend->property("graphicsSourceId").toString() == activeId) active = backend;
+    QVERIFY(active);
+    QTRY_COMPARE(active->widget()->image().size(), QSize(width, height));
+    QVERIFY(viewer.set2DZoom(400.0));
+    QTRY_COMPARE(active->zoomPercent(), 400.0);
+    QTRY_VERIFY(!active->conversionBusy());
+    auto* view = active->findChild<QGraphicsView*>();
+    auto* pointer = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+    QVERIFY(view && view->isVisible() && pointer);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+        {
+            const auto value = Binary::codes[y][x];
+            QCOMPARE(active->widget()->image().pixelColor(x, y), QColor(value*255, value*255, value*255));
+            const auto pos = view->mapFromScene(QPointF(x+0.5, y+0.5));
+            const auto mapped = view->mapToScene(pos);
+            QVERIFY(mapped.x() >= x && mapped.x() < x+1 && mapped.y() >= y && mapped.y() < y+1);
+            auto* viewport = view->viewport();
+            QVERIFY(viewport->rect().contains(pos));
+            QMouseEvent move(QEvent::MouseMove, QPointF(pos), viewport->mapToGlobal(pos),
+                Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(viewport, &move);
+            const auto state = coverageAt(spec, x, y);
+            const auto label = state == State::Unavailable ? QStringLiteral("X%1 Y%2 | Unavailable").arg(x).arg(y)
+                : state == State::Unknown ? QStringLiteral("X%1 Y%2 | Unknown coverage").arg(x).arg(y)
+                : QStringLiteral("X%1 Y%2 | Confidence %3").arg(x).arg(y).arg(value);
+            QTRY_COMPARE(pointer->toolTip(), label);
+        }
+}
+
+void GraphicsEngineFrameRoutingTests::rawConfidence1GfdOpenShowsBinaryCodes_data()
+{
+    using namespace GraphicsStandardConfidence1SourceFixture;
+    QTest::addColumn<int>("caseIndex");
+    for (int i = 0; i < int(std::size(cases)); ++i)
+        QTest::newRow(cases[i].name) << i;
+}
+
+void GraphicsEngineFrameRoutingTests::rawConfidence1GfdOpenShowsBinaryCodes()
+{
+    using namespace GraphicsStandardConfidence1SourceFixture;
+    QFETCH(int, caseIndex);
+    const auto& spec = cases[caseIndex];
+    const auto expected = bytes(spec);
+    auto local = GraphicsFrameContext::local();
+    const auto original = sourceFrame(local, spec);
+    QVERIFY(original && !original.value().hasImage());
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(QStringLiteral("confidence1.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(), path).success);
     GraphicsViewer viewer(local);
     viewer.resize(640, 320);
