@@ -52,8 +52,8 @@ public:
     {
         /** Native source; shares the caller's pixel storage. */
         GraphicsImage source;
-        /** Shared immutable report metadata of the same source's captured
-         * labels; owns no frame or pixel storage.
+        /** Shared immutable report metadata of the same source's displayed
+         * raster and captured labels; owns no frame or pixel storage.
          */
         ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage;
         /** Organized source alternative; source measurements remain immutable. */
@@ -117,6 +117,11 @@ public:
 
     void setDropRevisionCallback(DropRevision callback) { m_dropRevision = std::move(callback); }
     [[nodiscard]] std::uint64_t acceptingConversionRevision() const noexcept { return m_acceptingRevision; }
+    /** Metadata of the exact converted tile during its existing acceptance callback. */
+    [[nodiscard]] const ImageHoverSampler::RasterCoverageSnapshotPtr& acceptingRasterCoverage() const noexcept
+    {
+        return m_acceptingRasterCoverage;
+    }
 
     /** @brief Makes every earlier request stale and drops the pending one. */
     void invalidate(DropReason reason = DropReason::Cancelled);
@@ -148,6 +153,7 @@ private:
     {
         QImage image;
         PixelValues pixelValues;
+        ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage;
         Job job;
         RangeImageDisplayOptions rangeOptions;
         bool convertedRange = false;
@@ -165,6 +171,7 @@ private:
     DropRevision m_dropRevision;
     DropReason m_invalidationReason = DropReason::Cancelled;
     std::uint64_t m_acceptingRevision = 0;
+    ImageHoverSampler::RasterCoverageSnapshotPtr m_acceptingRasterCoverage;
     /** Runs on the worker before a conversion; only a test sets it. */
     std::function<void()> m_beforeConversionForTest;
     struct RangeState

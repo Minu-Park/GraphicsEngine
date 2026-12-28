@@ -15,6 +15,7 @@
 #include "engine/GraphicsDiagnostics.h"
 
 #include "graphics/PresentationPaintCounters.h"
+#include <GraphicsEngine/frame/GraphicsRasterCoverage.h>
 
 #include <QImage>
 #include <QElapsedTimer>
@@ -69,6 +70,10 @@ public:
     void setImage(const QImage& image,
                   QSize logicalImageSize = QSize(),
                   std::uint64_t conversionRevision = 0);
+    /** Internal interactive install: report belongs to the exact displayed raster, not its source storage. */
+    void setImageWithRasterCoverage(const QImage& image, QSize logicalImageSize,
+                                    std::uint64_t conversionRevision,
+                                    std::shared_ptr<const GraphicsRasterCoverageReport> coverage);
     /**
      * @brief Drops displayed pixmap/tile backing images without losing logical view state.
      * @details Fit mode, manual zoom, viewport center, scrollbars, logical scene
@@ -104,6 +109,10 @@ public:
     [[nodiscard]] bool setTileImage(const QImage& image,
                                     const QRect& logicalTileRect,
                                     std::uint64_t conversionRevision = 0);
+    /** Internal interactive tile install: carry report with the same accepted tile value. */
+    [[nodiscard]] bool setTileImageWithRasterCoverage(const QImage& image,
+        const QRect& logicalTileRect, std::uint64_t conversionRevision,
+        std::shared_ptr<const GraphicsRasterCoverageReport> coverage);
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     /** Supplies compact raw pixel labels; empty labels suppress unsupported source formats. */
@@ -295,6 +304,8 @@ private:
 
     QImage m_image;
     QImage m_previousTileImage;
+    std::shared_ptr<const GraphicsRasterCoverageReport> m_rasterCoverage;
+    std::shared_ptr<const GraphicsRasterCoverageReport> m_previousRasterCoverage;
     QImage m_hoverSourceImage;
     QSize m_logicalImageSize;
     /** Geometry waiting for its first converted tile; the current presentation stays intact. */
