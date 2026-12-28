@@ -1186,6 +1186,40 @@ private:
         return result;
     }
 
+    /** Calls @p visit with the bounds of every original part and Range plane in @p allocation. */
+    template <typename Visit>
+    void forEachPartAndPlane(const graphics_frame_detail::GraphicsAllocation* const allocation, Visit&& visit) noexcept
+    {
+        const auto visitSpan = [&](const auto& span, std::size_t, std::size_t) {
+            if (!span.empty() && span.allocation().get() == allocation)
+                visit(span.byteOffset(), span.byteOffset() + span.sizeBytes());
+        };
+        auto& content = m_assembler.content();
+        for (const auto& source : content.sourceComponents)
+            for (const auto& part : source.payload.partBytes) visitSpan(part, 0U, 0U);
+        for (const auto& range : content.ranges) graphics_frame_detail::forEachSpan(range.payload, visitSpan);
+    }
+
+    /** Whether another resource has bytes between the first and the last byte of @p image. */
+    [[nodiscard]] bool sharesBytes(const GraphicsImage& image) noexcept
+    {
+        const auto* const allocation = image.pixels.allocation().get();
+        const std::size_t begin = image.pixels.byteOffset();
+        const std::size_t end = begin + image.pixels.sizeBytes();
+        bool shares = false;
+        const auto check = [&](const std::size_t first, const std::size_t last) {
+            shares |= first < end && last > begin;
+        };
+        forEachPartAndPlane(allocation, check);
+        for (const auto& other : m_assembler.content().images)
+        {
+            const auto& pixels = other.payload.pixels;
+            if (&other.payload != &image && !pixels.empty() && pixels.allocation().get() == allocation)
+                check(pixels.byteOffset(), pixels.byteOffset() + pixels.sizeBytes());
+        }
+        return shares;
+    }
+
     /**
      * The first bytes in [@p begin, @p end) of @p allocation that a resource holds: every byte of
      * an original part, the samples of a Range plane, and the delivered samples of an image.
@@ -1202,14 +1236,8 @@ private:
             if (first < found.begin) found = {first, last};
             else if (first == found.begin) found.end = (std::max)(found.end, last);
         };
-        const auto offerSpan = [&](const auto& span, std::size_t, std::size_t) {
-            if (!span.empty() && span.allocation().get() == allocation)
-                offer(span.byteOffset(), span.byteOffset() + span.sizeBytes());
-        };
-        auto& content = m_assembler.content();
-        for (const auto& source : content.sourceComponents)
-            for (const auto& part : source.payload.partBytes) offerSpan(part, 0U, 0U);
-        for (const auto& range : content.ranges) graphics_frame_detail::forEachSpan(range.payload, offerSpan);
+        forEachPartAndPlane(allocation, offer);
+        const auto& content = m_assembler.content();
         for (std::size_t index = 0U; index < content.images.size(); ++index)
         {
             const GraphicsImage& image = content.images[index].payload;
@@ -1246,6 +1274,13 @@ private:
     {
         const SampleRows samples = sampleRows(image);
         if (samples.rowBytes >= samples.stride) return;
+        if (!sharesBytes(image))
+        {
+            auto* const memory = const_cast<std::uint8_t*>(image.pixels.data());
+            for (std::size_t row = 0U; row < samples.rows; ++row)
+                std::memset(memory + row * samples.stride + samples.rowBytes, 0, samples.stride - samples.rowBytes);
+            return;
+        }
         // An original of the same rows holds all of their padding.
         const FixedRange held = nextHeld(image.pixels.allocation().get(), samples.begin, samples.end);
         if (held.begin == samples.begin && held.end == samples.end) return;
