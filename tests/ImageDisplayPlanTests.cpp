@@ -390,6 +390,57 @@ private slots:
                  ImageHoverSampler::nativePixelValueText(payload, plan, QPoint(0, 1)));
     }
 
+    void floatingConfidenceHoverKeepsExactValuesAndCoverage()
+    {
+        using State = GraphicsRasterSampleCoverage;
+        const float values[]{0.0F, 0.5F, 0x1.000002p-1F, 1.0F, 0.0F, 0.0F};
+        const GraphicsImageSource source{values, 6, 1, Format::Mono32Float,
+                                         static_cast<int>(sizeof(values)), sizeof(values)};
+        GraphicsFrameBuilder builder;
+        auto confidence = builder.addImage("confidence", source);
+        confidence.descriptor().capture.content = GraphicsContentKind::Confidence;
+        confidence.descriptor().rasterCoverage = GraphicsRasterCoverageReport{
+            std::nullopt, std::vector<GraphicsRasterCoverageRegion>{
+                {0, 0, 4, 1, State::Measured},
+                {4, 0, 1, 1, State::Unavailable},
+                {5, 0, 1, 1, State::Unknown}}};
+        auto unreported = builder.addImage("confidence-unreported", source);
+        unreported.descriptor().capture.content = GraphicsContentKind::Confidence;
+        builder.addImage("mono", source);
+
+        const auto published = builder.publish();
+        QVERIFY(published);
+        const auto& frame = published.value();
+        QCOMPARE(frame.images().size(), std::size_t(3));
+        const auto full = [&](const auto& resource, int x) {
+            return ImageHoverSampler::nativeHoverText(
+                resource.payload, resolve(resource.payload, {}), QPoint(x, 0), {},
+                frame.imageRasterCoverage(resource.descriptor.id), resource.descriptor.capture.content);
+        };
+        const auto compact = [&](const auto& resource, int x) {
+            return ImageHoverSampler::nativePixelValueText(
+                resource.payload, resolve(resource.payload, {}), QPoint(x, 0),
+                frame.imageRasterCoverage(resource.descriptor.id));
+        };
+        const auto& reported = frame.images()[0];
+        const auto& noReport = frame.images()[1];
+        const auto& mono = frame.images()[2];
+        QCOMPARE(full(reported, 0), QStringLiteral("X0 Y0 | Confidence 0"));
+        QCOMPARE(full(reported, 1), QStringLiteral("X1 Y0 | Confidence 0.5"));
+        QCOMPARE(full(reported, 2), QStringLiteral("X2 Y0 | Confidence 0.50000006"));
+        QCOMPARE(full(reported, 3), QStringLiteral("X3 Y0 | Confidence 1"));
+        QCOMPARE(full(reported, 4), QStringLiteral("X4 Y0 | Unavailable"));
+        QCOMPARE(full(reported, 5), QStringLiteral("X5 Y0 | Unknown coverage"));
+        QCOMPARE(full(noReport, 4), QStringLiteral("X4 Y0 | Confidence 0"));
+        QCOMPARE(full(mono, 2), QStringLiteral("X2 Y0 | Mono 0.50000006"));
+        QCOMPARE(full(mono, 4), QStringLiteral("X4 Y0 | Mono 0"));
+        QCOMPARE(compact(reported, 1), QStringLiteral("0.5"));
+        QCOMPARE(compact(reported, 2), QStringLiteral("0.5"));
+        QCOMPARE(compact(reported, 4), QStringLiteral("Unavailable"));
+        QCOMPARE(compact(reported, 5), QStringLiteral("Unknown"));
+        QCOMPARE(compact(noReport, 4), QStringLiteral("0"));
+    }
+
     void nativeRasterIdentity_data() { addNativeRows(); }
 
     void nativeRasterIdentity()
