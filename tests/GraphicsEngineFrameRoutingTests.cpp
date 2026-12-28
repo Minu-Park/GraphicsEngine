@@ -3350,6 +3350,7 @@ private slots:
     void closingActiveSinglePageSourceFallsBackToRemainingTab();
     void sourceScopedViewStateHostAndActivation();
     void sourceScopedAnalysisQueriesIsolateLiveSources();
+    void ordinaryImageAnalysisCaptureKeepsExactCoverage();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -21183,6 +21184,104 @@ void GraphicsEngineFrameRoutingTests::sourceScopedViewStateHostAndActivation()
     QVERIFY(!engine.viewStateForSource(*bindingB).has_value());
     QVERIFY(engine.hostViewerForSource(*bindingB) == nullptr);
     QVERIFY(engine.viewStateForSource(*bindingA).has_value());
+}
+
+void GraphicsEngineFrameRoutingTests::ordinaryImageAnalysisCaptureKeepsExactCoverage()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const auto makeFrame = [](bool reported) {
+        // Complete ordinary three-by-two images, with an independent report
+        // for the own-storage image and no report for the legacy image.
+        const std::array<std::uint8_t, 8> original{0, 10, 20, 0xA1, 30, 40, 50, 0xB2};
+        const std::array<std::uint8_t, 6> independent{60, 61, 62, 63, 64, 65};
+        const std::array<std::uint8_t, 6> plain{70, 71, 72, 73, 74, 75};
+        GraphicsSampleComponentLayout layout;
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{3U, 2U};
+        layout.parts.resize(1U);
+        auto& part = layout.parts.front();
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+        part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+        GraphicsFrameBuilder builder;
+        auto raw = builder.addSourceComponent("original", layout, {{original.data(), original.size()}});
+        if (reported)
+            raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
+                {0, 0, 1, 2, State::Measured}, {1, 0, 1, 2, State::Unavailable},
+                {2, 0, 1, 1, State::Unknown}}};
+        builder.addSourceImageView("alias", "original", 0U, "Reported");
+        auto own = builder.addImage("independent", GraphicsImageSource{
+            independent.data(), 3, 2, GraphicsImagePixelFormat::Mono8, 3, independent.size()}, "Independent");
+        own.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, Regions{
+            {2, 0, 1, 2, State::Measured}}};
+        builder.addImage("plain", GraphicsImageSource{
+            plain.data(), 3, 2, GraphicsImagePixelFormat::Mono8, 3, plain.size()}, "Plain");
+        return builder.publish();
+    };
+
+    const auto first = makeFrame(true);
+    const auto next = makeFrame(false);
+    QVERIFY(first && next);
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(400, 300);
+    viewer.show();
+    QVERIFY(viewer.setFrame(first.value()).admitted());
+    QTRY_COMPARE(viewer.viewState().pages.size(), std::size_t(3));
+    if (viewer.viewState().sourceLayout != GraphicsSourceLayout::Tabs)
+        QVERIFY(viewer.setSourceLayout(GraphicsSourceLayout::Tabs));
+
+    const auto pageFor = [&viewer](const std::string& title) -> QString {
+        for (const auto& page : viewer.viewState().pages)
+            if (page.title == title) return QString::fromStdString(page.id);
+        return {};
+    };
+    const QString reported = pageFor("Reported");
+    const QString independent = pageFor("Independent");
+    const QString plain = pageFor("Plain");
+    QVERIFY(!reported.isEmpty() && !independent.isEmpty() && !plain.isEmpty());
+    QVERIFY(reported != independent && reported != plain && independent != plain);
+    QVERIFY(viewer.setActive2DSource(reported));
+
+    const auto verify = [&viewer](const QString& page, std::string_view authority,
+                                  std::optional<std::uint32_t> partIndex,
+                                  std::uint64_t measuredCount, double minimum, double mean) {
+        // Exercise only the existing synchronous capture method for a
+        // normally accepted page, not live scheduling or worker execution.
+        const auto snapshot = viewer.captureLiveSnapshot(page, AnalysisSourceKind::Image, std::nullopt);
+        QVERIFY(snapshot && snapshot->nativeImage.has_value());
+        QCOMPARE(snapshot->sourceId, page);
+        const auto coverage = snapshot->imageRasterCoverage();
+        QCOMPARE(coverage.has_value(), !authority.empty());
+        if (coverage)
+        {
+            QCOMPARE(coverage->resourceId, authority);
+            QCOMPARE(coverage->report->sourcePartIndex, partIndex);
+        }
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        request.sourceKind = AnalysisSourceKind::Image;
+        request.region.sourceId = page;
+        request.region.shape = AnalysisRegionShape::Rectangle;
+        request.region.center = QPointF(1.0, 0.5);
+        request.region.width = 3;
+        request.region.height = 2;
+        const auto result = GraphicsViewer::calculateSnapshotAnalysis(request, *snapshot);
+        QVERIFY2(result.isReady(), qPrintable(result.diagnostic));
+        QVERIFY(!result.dataset->statistics.empty());
+        const auto& row = result.dataset->statistics.front();
+        QCOMPARE(row.total, std::uint64_t(6));
+        QCOMPARE(row.count, measuredCount);
+        QCOMPARE(row.minimum, minimum);
+        QCOMPARE(row.mean, mean);
+    };
+    verify(reported, "original", 0U, 2, 0.0, 15.0);
+    verify(independent, "independent", std::nullopt, 2, 62.0, 63.5);
+    verify(plain, "", std::nullopt, 6, 70.0, 72.5);
+    QVERIFY(viewer.setFrame(next.value()).admitted());
+    verify(reported, "", std::nullopt, 6, 0.0, 25.0);
+    verify(independent, "independent", std::nullopt, 2, 62.0, 63.5);
 }
 
 void GraphicsEngineFrameRoutingTests::sourceScopedAnalysisQueriesIsolateLiveSources()
