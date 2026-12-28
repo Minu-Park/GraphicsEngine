@@ -81,7 +81,7 @@ class RealSquashTreeTests(unittest.TestCase):
             self.git(self.source, "push", str(self.server), f"{merge}:refs/pull/42/merge")
         self.git(self.source.parent, "clone", "--no-tags", "--single-branch", "-b", "main",
                  str(self.server), str(self.client))
-        return {"number": 42, "base": {"sha": base}, "head": {"sha": self.head},
+        return {"number": 42, "base": {"sha": base, "ref": "main"}, "head": {"sha": self.head},
                 "merge_commit_sha": merge}
 
     def check_success(self, *, overlap=False):
@@ -214,6 +214,106 @@ class RealSquashTreeTests(unittest.TestCase):
         )
         self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
         self.assertEqual(output.read_text().splitlines(), ["scope=full", f"head_sha={local}", f"base_sha={base}"])
+
+    def test_stacked_head_is_tested_as_main_with_its_whole_stack(self):
+        self.git(self.source, "switch", "-c", "upper", "topic")
+        (self.source / "upper.cpp").write_text("int upper;\n", encoding="utf-8")
+        upper = self.commit("Dependent change")
+        self.git(self.source, "switch", "main")
+        base = self.build_current()["base"]["sha"]
+        self.git(self.source, "push", str(self.server), f"{upper}:refs/heads/upper", f"{upper}:refs/pull/43/head")
+        repo = {"full_name": flow.REPO}
+
+        def pr(number, tip, ref, target, body):
+            return {"number": number, "state": "open", "draft": False, "mergeable": None, "body": body,
+                    "html_url": f"https://github.com/{flow.REPO}/pull/{number}",
+                    "base": {"sha": self.fork, "ref": target, "repo": repo},
+                    "head": {"sha": tip, "ref": ref, "repo": repo}}
+
+        rows = {"pulls/42": pr(42, self.head, "topic", "main", ""),
+                "pulls/43": pr(43, upper, "upper", "topic", "Merges after: #42")}
+
+        def api(path, *, pages=False, query=()):
+            return [[row for row in rows.values() if f"head=Minu-Park:{row['head']['ref']}" in query]] \
+                if pages else rows[path]
+
+        with (patch.object(flow, "ROOT", self.client), patch.object(flow, "verify_origin"),
+              patch.object(flow, "api", api)):
+            admitted = flow.validation_admission(43, upper)
+            tree = flow.validation_tree(admitted)
+            self.assertEqual(admitted["base"]["sha"], base)
+            self.assertEqual(self.git(self.client, "show", f"{tree}:main.cpp"), "int current_main;")
+            self.assertIn("changed by topic", self.git(self.client, "show", f"{tree}:shared.txt"))
+            self.assertEqual(self.git(self.client, "show", f"{tree}:upper.cpp"), "int upper;")
+
+            # A fix lands on the prerequisite branch; the dependent PR has not integrated it.
+            self.git(self.source, "switch", "topic")
+            (self.source / "fix.cpp").write_text("int fix;\n", encoding="utf-8")
+            rows["pulls/42"]["head"]["sha"] = fixed = self.commit("Review fix")
+            self.git(self.source, "push", str(self.server), f"{fixed}:refs/heads/topic", f"{fixed}:refs/pull/42/head")
+            with self.assertRaisesRegex(flow.Refused, "does not contain the current head of its prerequisite #42"):
+                flow.validation_admission(43, upper)
+
+    def test_stacked_head_stays_testable_after_its_prerequisites_landed_as_squashes(self):
+        # topic <- middle <- upper; each edits the line next to the previous edit.
+        self.git(self.source, "switch", "-c", "middle", "topic")
+        self.shared.write_text("changed by topic\nmiddle\n\n\nomega\n", encoding="utf-8")
+        middle = self.commit("Middle change")
+        self.git(self.source, "switch", "-c", "upper")
+        self.shared.write_text("changed by topic\nmiddle\nupper\n\nomega\n", encoding="utf-8")
+        upper = self.commit("Upper change")
+        self.git(self.source, "switch", "main")
+        bases = []
+        for branch in ("topic", "middle"):
+            (self.source / f"before-{branch}.cpp").write_text("int unrelated;\n", encoding="utf-8")
+            self.commit("Unrelated main change")
+            self.git(self.source, "checkout", branch, "--", "shared.txt")
+            bases.append(self.commit(f"Squash of {branch}"))
+        self.shared.write_text("changed by topic\nmiddle\non main\n\nomega\n", encoding="utf-8")
+        overlapping = self.commit("Main edits the line of the upper change")
+        self.git(self.source, "push", str(self.server), "main", f"{upper}:refs/pull/43/head")
+        self.git(self.source.parent, "clone", "--no-tags", "--single-branch", "-b", "main",
+                 str(self.server), str(self.client))
+
+        def pr(base, target):
+            return {"number": 43, "base": {"sha": base, "ref": target}, "head": {"sha": upper}}
+
+        lane_tree = None
+        with patch.object(flow, "ROOT", self.client), patch.object(flow, "verify_origin"):
+            for base, landed, files in ((bases[0], self.head, {"before-topic.cpp"}),
+                                        (bases[1], middle, {"before-topic.cpp", "before-middle.cpp"})):
+                with self.subTest(landed=landed):
+                    # The merge tool and a PR on main still see what GitHub sees.
+                    with self.assertRaises(flow.SquashConflict):
+                        flow.validation_tree(pr(base, "main"))
+                    with self.assertRaises(flow.SquashConflict):
+                        flow.local_squash(base, upper)
+                    lane_tree = flow.validation_tree(pr(base, "middle"))
+                    self.assertEqual(flow.landed_stack_part(base, upper), landed)
+                    self.assertEqual(self.git(self.client, "show", f"{lane_tree}:shared.txt"),
+                                     "changed by topic\nmiddle\nupper\n\nomega")
+                    self.assertLessEqual(files, set(self.git(self.client, "ls-tree", "--name-only",
+                                                             lane_tree).splitlines()))
+            with self.assertRaises(flow.SquashConflict):
+                flow.validation_tree(pr(overlapping, "middle"))
+
+        # Another runner reproduces the tree from the two commits alone.
+        lane = self.client.parent / "lane"
+        self.git(self.client.parent, "clone", "--no-tags", "--single-branch", "-b", "main",
+                 str(self.server), str(lane))
+        self.git(lane, "reset", "--hard", bases[1])
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_SHA": bases[1], "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ATTEMPT": "1"}
+        with (patch.object(flow, "ROOT", lane), patch.object(flow, "verify_origin"), patch.dict(os.environ, env)):
+            _, tree = flow.materialize_validation_tree(bases[1], upper, lane_tree, lane.with_name("candidate"))
+        self.assertEqual(tree, lane_tree)
+
+    def test_conflict_without_a_landed_stack_part_is_still_refused(self):
+        pr = self.build_current(conflict=True)
+        with patch.object(flow, "ROOT", self.client), patch.object(flow, "verify_origin"):
+            with self.assertRaises(flow.SquashConflict):
+                flow.validation_tree({**pr, "base": {**pr["base"], "ref": "another-topic"}})
+            self.assertIsNone(flow.landed_stack_part(pr["base"]["sha"], self.head))
 
     def test_ci_tool_ownership_and_version_changes_are_validated_like_any_other_change(self):
         self.git(self.source, "switch", "topic")

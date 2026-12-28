@@ -19,7 +19,8 @@ dispatch from the trusted workflow on `main`. Opening, reopening, making
 ready or pushing a PR does not start hosted CI. An authorized coordinator
 arranges validation; explicit authorization to dispatch is separate from code
 review. A verified repository writer can dispatch for a ready, mergeable
-same-repository PR targeting current `main`, without updating its branch.
+same-repository PR that targets current `main` or is [stacked](#stacked-prs) on
+another open PR, without updating its branch to a newer `main`.
 A dispatch names only the PR and its exact head, which must match both the
 live branch and the PR head ref. The run takes the `main` commit it was
 dispatched on as its base, not the PR API's potentially stale base SHA or
@@ -39,6 +40,41 @@ tests that source. The local checkout commit is not a GitHub commit or a
 published ref. A later branch advance does not change which inputs a lane
 tests; failures to fetch the exact commits or reconstruct the recorded tree
 fail the lane.
+
+### Stacked PRs
+
+A PR whose target is the branch of another open PR can be validated before its
+prerequisite lands. Its base is still the `main` commit of the dispatch, so the
+run tests the squash of `main` and the PR head: `main` with every prerequisite
+below the PR and the PR itself. The scope comes from that whole difference.
+
+Admission follows the targets down to `main` and stops unless every PR below is
+open in this repository, each PR declares the one it targets with
+`Merges after: #<number>`, and each head contains the current head of the PR
+below it. When a prerequisite changes, integrate it into the dependent branch
+before a new dispatch.
+
+A landed prerequisite is one squash commit on `main` but still its original
+commits in the heads above it, so Git can report a conflict between identical
+changes. For a PR that is still stacked, the run then compares from the newest
+commit of the stack that `main` provably holds: squashing it onto the parent of
+a `main` commit gives exactly the tree of that commit. The tested tree is `main`
+plus the part that has not landed. A conflict with any other change on `main`
+still stops admission. This needs Git 2.40+ where it applies.
+
+A pass shows that this stack works on that `main`. It does not say which PR of
+the stack caused a failure, does not validate a prerequisite on its own, and is
+no permission to merge: the merge tool only takes a PR that targets `main`.
+After the prerequisites land, the run counts for the unchanged PR head under the
+rules for an earlier base below, provided that it included each declared
+prerequisite as it landed. The run did so when the PR head contains the final
+head of the prerequisite, or when the tested base contains its merge commit.
+Otherwise dispatch a new run on current `main`. A PR that targets `main` and
+the merge tool always use the ordinary squash, as GitHub does. When that
+conflicts after a landing, merge `main` into the branch of that PR; its new head
+needs a new review and run.
+
+### Merge evidence
 
 The trusted merge tool checks GitHub bindings, a clean current local squash and
 repository policy, qualifying exact-head review and successful official CI.
@@ -81,7 +117,8 @@ from that base and the exact PR head. The tested tree need not equal today's
 tree, but the original scope must cover the current landing scope. Reclassify
 the live base-to-squash delta with the trusted planner: an old docs-only run
 may cover a docs-only landing, never a full one. Do not ask for new CI solely
-because main advanced. A new current-base run, if present,
+because main advanced. A declared prerequisite that the run did not include as it
+landed does need new CI, as [stacked PRs](#stacked-prs) describes. A new current-base run, if present,
 must still pass rather than masking it with prior success. Current squash and
 repository policy are checked separately. `pr_status.py` reports tested base
 and tree alongside the current prospective tree; never imply that an older run

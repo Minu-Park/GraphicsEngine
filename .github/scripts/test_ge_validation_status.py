@@ -161,7 +161,7 @@ class StatusTests(unittest.TestCase):
 
     def test_stale_head_base_closed_draft_and_fork_are_ignored(self):
         for side, key, value in (
-            ("head", "sha", OTHER), ("base", "sha", "malformed"), ("base", "ref", "not-main"),
+            ("head", "sha", OTHER), ("base", "sha", "malformed"), ("base", "ref", ""),
             ("head", "repo", {"full_name": "someone/GraphicsEngine"}),
             (None, "state", "closed"), (None, "draft", True), (None, "number", 43),
         ):
@@ -170,6 +170,16 @@ class StatusTests(unittest.TestCase):
                 (self.pr[side] if side else self.pr)[key] = value
                 self.assertFalse(status.publish(ENV))
         self.assertEqual(self.posts, [])
+
+    def test_stacked_pr_shows_the_status_of_its_official_run(self):
+        self.pr["base"].update(ref="another-topic", sha=OTHER)
+        self.old_run = None
+        for env, state in ((ENV, "pending"), ({**ENV, "GE_STATUS_RESULT": "success"}, "success"),
+                           (PLAN_FAILURE, "failure")):
+            with self.subTest(state=state):
+                self.assertTrue(status.publish(env))
+                self.assertEqual((self.posts[-1]["state"], self.posts[-1]["description"][-19:]),
+                                 (state, f"(base {BASE[:12]})"))
 
     def test_run_whose_main_moved_still_shows_its_pending_status(self):
         def move_main():
@@ -543,7 +553,7 @@ class StatusTests(unittest.TestCase):
         for side, key, value in (
             (None, "state", "closed"), (None, "draft", True), ("head", "sha", OTHER),
             ("head", "repo", {"full_name": "fork/GraphicsEngine"}),
-            ("base", "ref", "not-main"), ("base", "sha", "malformed"),
+            ("base", "ref", ""), ("base", "sha", "malformed"),
         ):
             with self.subTest(side=side, key=key):
                 env = self.previous_main()
