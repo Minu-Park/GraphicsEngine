@@ -123,6 +123,11 @@ codes, including measured zero, remain distinct from explicit raster coverage.
 The full readout names Confidence; the existing numeric zoom labels and mono
 code-container display window remain unchanged. This does not infer a paired
 Range, intensity measurement or a Range validity mask.
+A qualified little-endian Coord3D_C16 original with explicitly reported
+Range or Disparity content can likewise open as a standalone raw code
+raster with the corresponding Range code or Disparity code label. No
+physical calibration, units or validity semantics are inferred. A C16
+original with no reported role remains raw-only.
 An explicitly projected PFNC Mono8s resource instead uses the existing signed
 Mono32 scalar display and original integer readout. Signed values from -128 to
 127 are preserved; changing the grayscale window changes only the display,

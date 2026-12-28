@@ -278,6 +278,15 @@ identities.
   provenance retained. Same-grid coverage remains independent of numeric
   confidence zero. It is not an intensity image, a Range validity mask, a
   direct alias or an inferred association with another component.
+- A complete, explicitly little-endian, byte-strided Coord3D_C16 source
+  qualifies for a separate diagnostic code image only with explicit
+  Range or Disparity capture content. The same PFNC ID can describe those
+  distinct producer roles (for example blaze Range and stereo Disparity).
+  The code image keeps original bits, the explicit responsibility label,
+  applicable coverage and original provenance. It does not interpret the
+  codes as millimetres, infer calibration or mark numeric zero invalid.
+  If the semantic role is unreported, an original-only C16 stays raw-only.
+  A preexisting producer typed image or Range is not duplicated.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared

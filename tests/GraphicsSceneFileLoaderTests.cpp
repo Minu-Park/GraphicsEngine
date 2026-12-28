@@ -5774,6 +5774,35 @@ void GraphicsSceneFileLoaderTests::standardC16DiagnosticGfdKeepsExplicitRole()
     QVERIFY(reopened.succeeded() && reopened.sources.size()==1U);
     check(*reopened.sources.front().root);
     QCOMPARE(reopened.sources.front().root->firstImage()->descriptor.id,projected.firstImage()->descriptor.id);
+    if(spec.kind==Kind::Range && !spec.coverage)
+    {
+        // A producer-authored typed Range is a complete existing view, not
+        // a request to derive another image or infer geometry from C16.
+        // Its independent declared Z samples are not converted by Open.
+        GraphicsFrameAssembler builder(context);
+        builder.revise(original.value());
+        const std::array<float,width*height> authoredZ{1.F,2.F,3.F,4.F,5.F,6.F};
+        const auto values=builder.copy<float>(authoredZ.data(),authoredZ.size());
+        QVERIFY(values);
+        RangeFrame range;
+        range.width=width;
+        range.height=height;
+        range.xyCoordinateMode=RangeFrameXYCoordinateMode::PixelGrid;
+        range.zValues=values.value();
+        builder.addRange("producer-range",std::move(range));
+        builder.content().ranges.back().descriptor.derivedFromSources.push_back({source.descriptor.id,0U});
+        const auto typed=std::move(builder).publish();
+        QVERIFY(typed);
+        const auto producerPath=dir.filePath(QStringLiteral("producer-range.gfd"));
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(typed.value(),producerPath).success);
+        const auto producer=service->load(producerPath,context);
+        QVERIFY(producer.succeeded() && producer.sources.size()==1U);
+        const auto& root=*producer.sources.front().root;
+        QVERIFY(root.images().empty());
+        QCOMPARE(root.ranges().size(),std::size_t(1));
+        QCOMPARE(root.firstRange()->descriptor.id,std::string("producer-range"));
+        QVERIFY(std::equal(authoredZ.begin(),authoredZ.end(),root.firstRange()->payload.zValues.begin()));
+    }
 }
 
 void GraphicsSceneFileLoaderTests::standardLowBitContinuousOriginalRoundTrip_data()
