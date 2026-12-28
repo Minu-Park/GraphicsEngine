@@ -49,6 +49,7 @@ struct UnpackImageOptions
 
 /** Tests the same described source rows that the corresponding projection consumes. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveLowBitMonoView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBinaryView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidenceView(const GraphicsSampleComponent&) noexcept;
@@ -69,6 +70,15 @@ struct UnpackImageOptions
  * measured source depth. The Viewer invokes this only for explicit eligible GFD Open.
  */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveLowBitMonoView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Project a complete explicitly LSB-first image-continuous PFNC Mono1p
+ * original into the existing row-packed Binary image. The measured codes
+ * remain 0/1, separately from black/white presentation. Preserve original
+ * source bytes/provenance and applicable same-grid coverage; existing
+ * line-padded Binary aliases do not require this projection.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveContinuousBinaryView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project complete image-continuous, explicitly LSB-first PFNC

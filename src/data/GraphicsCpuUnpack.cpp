@@ -2,6 +2,7 @@
 
 #include "data/detail/GraphicsImageCodeReaders.h"
 #include "engine/GraphicsFrameInternals.h"
+#include <GraphicsEngine/frame/GraphicsFrameBuilder.h>
 #include <GraphicsEngine/frame/GraphicsSourceView.h>
 
 #include <algorithm>
@@ -126,12 +127,13 @@ struct SingleSampleSourceRows
 enum class CodeSemantic { Mono, Confidence, CoordinateC16 };
 
 template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false,
-    CodeSemantic Semantic = CodeSemantic::Mono>
+    CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false>
 GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const GraphicsSampleComponent& original) noexcept
 {
     static_assert(!Signed || (!ContinuousHighBit && !ContinuousBayer && Semantic == CodeSemantic::Mono));
     static_assert(!ContinuousHighBit || (!ContinuousBayer && Semantic == CodeSemantic::Mono));
     static_assert(!ContinuousBayer || Semantic == CodeSemantic::Mono);
+    static_assert(!ContinuousBinary || (!Signed && !ContinuousHighBit && !ContinuousBayer && Semantic == CodeSemantic::Mono));
     if (!original.isValid() || original.layout.parts.size() != 1U)
         return GraphicsFrameError::InvalidInput;
     const auto& part = original.layout.parts.front();
@@ -175,6 +177,9 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         }
         else if constexpr (ContinuousBayer)
             return bayer ? int(graphicsImagePixelFormatInfo(bayer->pixelFormat).componentBits) : 0;
+        else if constexpr (ContinuousBinary)
+            return format->name == "Mono1p" && part.raster
+                && part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous ? 1 : 0;
         else if constexpr (Semantic != CodeSemantic::Mono)
         {
             // Confidence and raw C16 are unsigned scalar code diagnostics,
@@ -197,6 +202,7 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         else return format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
     }();
     const auto outputFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed
+        : ContinuousBinary ? GraphicsImagePixelFormat::Binary
         : bayer ? bayer->pixelFormat : GraphicsImagePixelFormat::Mono16;
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
     const bool linePadded = part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
@@ -248,7 +254,7 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
 }
 
 template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false,
-    CodeSemantic Semantic = CodeSemantic::Mono>
+    CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false>
 GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
@@ -269,7 +275,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         return GraphicsFrameError::InvalidInput;
 
     const auto& original = source->payload;
-    const auto rows = describeSingleSampleSourceRows<Signed, ContinuousHighBit, ContinuousBayer, Semantic>(original);
+    const auto rows = describeSingleSampleSourceRows<Signed, ContinuousHighBit, ContinuousBayer, Semantic, ContinuousBinary>(original);
     if (!rows) return rows.error();
     const auto [width, height, stride, outputStride, bits, continuous, outputFormat] = rows.value();
     const auto& bytes = original.partBytes.front();
@@ -277,54 +283,83 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
 
     try
     {
-        // Use the existing lossless unpacked Mono16, Mono32Signed or native
-        // CFA word-code representation. The input is unchanged; one destination
-        // holds the complete measured code, not its 8-bit display shade.
         GraphicsFrameAssembler builder(context);
         builder.revise(frame);
-        auto reservation = builder.reserve<std::uint8_t>(outputStride * static_cast<std::size_t>(height));
-        if (!reservation) return reservation.error();
-        auto output = std::move(reservation).value();
-        for (int y = 0; y < static_cast<int>(height); ++y)
+        GraphicsImage image;
+        if constexpr (ContinuousBinary)
         {
-            const auto* input = bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
-            auto* row = output.data() + static_cast<std::size_t>(y) * outputStride;
-            for (int x = 0; x < static_cast<int>(width); ++x)
+            // The common complete-source qualification and existing code
+            // reader are unchanged. The existing typed Binary builder owns
+            // the derived row plan; compose measured 0/1 values, not shades.
+            GraphicsFrameBuilder typed(context);
+            auto binary = typed.addImage("binary", static_cast<int>(width), static_cast<int>(height), outputFormat);
+            if (!binary) return typed.publish().error();
+            auto* pixels = binary.data();
+            if (!pixels) return GraphicsFrameError::Allocation;
+            for (int y = 0; y < static_cast<int>(height); ++y)
             {
-                auto* destination = row + static_cast<std::size_t>(x) * outputBytes;
-                if constexpr (Signed)
+                auto* row = pixels + static_cast<std::size_t>(y) * binary->stride;
+                std::fill_n(row, binary->stride, std::uint8_t{0});
+                for (int x = 0; x < static_cast<int>(width); ++x)
                 {
-                    // PFNC 2.5 §5: s is two's complement, not an unsigned
-                    // Mono8 code. Preserve the signed value in the existing
-                    // host-endian scalar container without platform char casts.
-                    const auto code = static_cast<std::int32_t>(input[x]);
-                    const std::int32_t value = code < 128 ? code : code - 256;
-                    std::memcpy(destination, &value, sizeof(value));
-                }
-                else if (continuous)
-                {
-                    // The same scalar reader, with image-wide logical sample
-                    // indices instead of inventing byte-strided row starts.
                     const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
                         + static_cast<std::size_t>(x);
-                    writeCode(destination, static_cast<std::uint16_t>(detail::readComponent(
-                        bytes.data(), index, bits, GraphicsImagePacking::Packed)));
+                    const auto code = detail::readComponent(bytes.data(), index, bits, GraphicsImagePacking::Packed);
+                    row[x / 8] |= static_cast<std::uint8_t>(code << (x % 8));
                 }
-                else
-                    writeCode(destination, detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
             }
+            auto packed = typed.publish();
+            if (!packed) return packed.error();
+            image = packed.value().images().front().payload;
         }
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(output));
-        image.width = static_cast<int>(width);
-        image.height = static_cast<int>(height);
-        image.stride = static_cast<int>(outputStride);
-        image.pixelFormat = outputFormat;
-        image.bitsPerPixel = static_cast<int>(outputBytes * 8U);
-        if constexpr (ContinuousBayer)
-            image.packing = GraphicsImagePacking::LowBits;
         else
-            image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
+        {
+            // Use the existing lossless unpacked Mono16, Mono32Signed or native
+            // CFA word-code representation. The input is unchanged; one destination
+            // holds the complete measured code, not its 8-bit display shade.
+            auto reservation = builder.reserve<std::uint8_t>(outputStride * static_cast<std::size_t>(height));
+            if (!reservation) return reservation.error();
+            auto output = std::move(reservation).value();
+            for (int y = 0; y < static_cast<int>(height); ++y)
+            {
+                const auto* input = bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+                auto* row = output.data() + static_cast<std::size_t>(y) * outputStride;
+                for (int x = 0; x < static_cast<int>(width); ++x)
+                {
+                    auto* destination = row + static_cast<std::size_t>(x) * outputBytes;
+                    if constexpr (Signed)
+                    {
+                        // PFNC 2.5 §5: s is two's complement, not an unsigned
+                        // Mono8 code. Preserve the signed value in the existing
+                        // host-endian scalar container without platform char casts.
+                        const auto code = static_cast<std::int32_t>(input[x]);
+                        const std::int32_t value = code < 128 ? code : code - 256;
+                        std::memcpy(destination, &value, sizeof(value));
+                    }
+                    else if (continuous)
+                    {
+                        // The same scalar reader, with image-wide logical sample
+                        // indices instead of inventing byte-strided row starts.
+                        const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+                            + static_cast<std::size_t>(x);
+                        writeCode(destination, static_cast<std::uint16_t>(detail::readComponent(
+                            bytes.data(), index, bits, GraphicsImagePacking::Packed)));
+                    }
+                    else
+                        writeCode(destination, detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
+                }
+            }
+            image.pixels = builder.seal(std::move(output));
+            image.width = static_cast<int>(width);
+            image.height = static_cast<int>(height);
+            image.stride = static_cast<int>(outputStride);
+            image.pixelFormat = outputFormat;
+            image.bitsPerPixel = static_cast<int>(outputBytes * 8U);
+            if constexpr (ContinuousBayer)
+                image.packing = GraphicsImagePacking::LowBits;
+            else
+                image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
+        }
         const auto displayName = [&]() -> std::string_view {
             if constexpr (Semantic == CodeSemantic::Confidence) return bits == 8 ? "Confidence8" : "Confidence16";
             else if constexpr (Semantic == CodeSemantic::CoordinateC16)
@@ -337,7 +372,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         descriptor.capture = source->descriptor.capture;
         if constexpr (Semantic == CodeSemantic::Confidence) descriptor.capture.content = GraphicsContentKind::Confidence;
         descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
-        if constexpr (ContinuousHighBit || ContinuousBayer || Semantic != CodeSemantic::Mono)
+        if constexpr (ContinuousHighBit || ContinuousBayer || ContinuousBinary || Semantic != CodeSemantic::Mono)
         {
             // The projection has exactly the original's selected single-part
             // grid. An applicable original report describes the same logical
@@ -371,6 +406,11 @@ bool canDeriveContinuousHighBitMonoView(const GraphicsSampleComponent& original)
     return static_cast<bool>(describeSingleSampleSourceRows<false, true>(original));
 }
 
+bool canDeriveContinuousBinaryView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::Mono, true>(original));
+}
+
 bool canDeriveContinuousBayerView(const GraphicsSampleComponent& original) noexcept
 {
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, true>(original));
@@ -401,6 +441,12 @@ GraphicsResult<GraphicsFrame> deriveContinuousHighBitMonoView(GraphicsFrameConte
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSingleSampleSourceRows<false, true>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveContinuousBinaryView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::Mono, true>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveContinuousBayerView(GraphicsFrameContext& context,
