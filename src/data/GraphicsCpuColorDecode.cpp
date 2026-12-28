@@ -2,6 +2,7 @@
 
 #include "data/detail/ColorDecodeRows.h"
 #include "data/detail/Ycbcr411Rows.h"
+#include "data/detail/Ycbcr420Rows.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <limits>
@@ -171,6 +172,17 @@ GraphicsResult<GraphicsFrame> deriveRgbPlanarView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSourceRows<graphics::detail::RgbPlanarRows>(context, frame, sourceId, imageId);
+}
+
+bool canDeriveYcbcr420View(const GraphicsSampleComponent& original) noexcept
+{
+    return graphics::detail::Ycbcr420Rows::describe(original).has_value();
+}
+
+GraphicsResult<GraphicsFrame> deriveYcbcr420View(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSourceRows<graphics::detail::Ycbcr420Rows>(context, frame, sourceId, imageId);
 }
 
 bool canDeriveBgrAlignedView(const GraphicsSampleComponent& original) noexcept

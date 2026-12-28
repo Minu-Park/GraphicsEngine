@@ -148,6 +148,8 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             GraphicsCpu::hasC16DiagnosticContent},
         {GraphicsCpu::canDeriveSignedMonoView, GraphicsCpu::deriveSignedMonoView,
             "mono-signed-view", "mono-signed-image", "The original signed Mono view could not be prepared."},
+        {GraphicsCpu::canDeriveYcbcr420View, GraphicsCpu::deriveYcbcr420View,
+            "ycbcr420-view", "ycbcr420-image", "The original YCbCr420 view could not be prepared."},
         {GraphicsCpu::canDeriveBgrAlignedView, GraphicsCpu::deriveBgrAlignedView,
             "bgr-aligned-view", "bgr-aligned-image", "The original BGR aligned view could not be prepared."},
         {GraphicsCpu::canDeriveYcbcr411View, GraphicsCpu::deriveYcbcr411View,
