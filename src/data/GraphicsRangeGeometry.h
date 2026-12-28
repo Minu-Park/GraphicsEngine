@@ -54,6 +54,8 @@ struct ProjectionOptions
     bool includeScalarFields = true);
 
 /** Derives a physical mesh, taking each complete triangle of a grid cell.
+ *  Retains independent Intensity and Confidence as named point fields with
+ *  their validity and measurement descriptors, in addition to calibrated Height.
  *  Shares the builder and calibration contract of buildPointCloud; grid-height
  *  display surfaces with pixel-only X/Y do not produce physical meshes here.
  */

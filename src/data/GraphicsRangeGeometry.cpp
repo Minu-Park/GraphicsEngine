@@ -53,6 +53,58 @@ namespace
                  : std::numeric_limits<float>::quiet_NaN();
 }
 
+// Materialized point and mesh geometry carry the same independent measured
+// fields. Only their retained source row indices and output topology differ.
+struct RangeAuxiliaryFields
+{
+    GraphicsWriteRegion<float> intensity;
+    GraphicsWriteRegion<float> confidence;
+    MeasurementFieldDescriptor intensityDesc;
+    MeasurementFieldDescriptor confidenceDesc;
+
+    GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const RangeFrame& frame,
+                               const std::size_t sampleCount, const std::size_t pointCount)
+    {
+        const auto reserveField = [&](const bool isIntensity, const GraphicsSpan<float>& source,
+                                      const MeasurementFieldDescriptor& sourceDesc,
+                                      GraphicsWriteRegion<float>& region,
+                                      MeasurementFieldDescriptor& descriptor) {
+            if (source.size() != sampleCount) return GraphicsFrameError::None;
+            descriptor = sourceDesc;
+            if (!descriptor.isValid())
+            {
+                descriptor = {isIntensity ? "intensity" : "confidence",
+                              isIntensity ? "Intensity" : "Confidence",
+                              "", MeasurementValueDomain::Native, MeasurementSampleKind::Point, 0U};
+            }
+            descriptor.sampleKind = MeasurementSampleKind::Point;
+            auto reserved = builder.reserve<float>(pointCount);
+            if (!reserved) return reserved.error();
+            region = std::move(reserved).value();
+            return GraphicsFrameError::None;
+        };
+        const auto intensityError = reserveField(true, frame.intensity, frame.intensityField,
+                                                 intensity, intensityDesc);
+        if (intensityError != GraphicsFrameError::None) return intensityError;
+        return reserveField(false, frame.confidence, frame.confidenceField,
+                            confidence, confidenceDesc);
+    }
+
+    void write(const RangeFrame& frame, const std::size_t source, const std::size_t point) const noexcept
+    {
+        if (intensity.isOpen()) intensity[point] = auxiliaryColorValue(frame, source, true);
+        if (confidence.isOpen()) confidence[point] = auxiliaryColorValue(frame, source, false);
+    }
+
+    void seal(GraphicsFrameAssembler& builder, std::vector<ScalarField>& fields)
+    {
+        if (intensity.isOpen())
+            fields.push_back({"Intensity", builder.seal(std::move(intensity)), std::move(intensityDesc)});
+        if (confidence.isOpen())
+            fields.push_back({"Confidence", builder.seal(std::move(confidence)), std::move(confidenceDesc)});
+    }
+};
+
 struct GridAxis
 {
     std::vector<float> coordinates;
@@ -270,10 +322,6 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     const auto height = static_cast<std::size_t>(frame.height);
     const std::size_t pixelCount = width * height;
     const bool hasRgb = includeColors && frame.rgb.size() == pixelCount * 3U;
-    const bool hasIntensity = includeColors && includeScalarFields
-        && frame.intensity.size() == pixelCount;
-    const bool hasConfidence = includeColors && includeScalarFields
-        && frame.confidence.size() == pixelCount;
 
     auto xyzRes = builder.reserve<float>(validPointCount * 3U);
     if (!xyzRes)
@@ -291,41 +339,11 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         }
         rgbRegion = std::move(rgbRes).value();
     }
-    GraphicsWriteRegion<float> intensityRegion;
-    MeasurementFieldDescriptor intensityDesc;
-    if (hasIntensity)
+    RangeAuxiliaryFields auxiliary;
+    if (includeColors && includeScalarFields)
     {
-        intensityDesc = frame.intensityField;
-        if (!intensityDesc.isValid())
-        {
-            intensityDesc = {"intensity", "Intensity", "", MeasurementValueDomain::Native,
-                             MeasurementSampleKind::Point, 0U};
-        }
-        intensityDesc.sampleKind = MeasurementSampleKind::Point;
-        auto res = builder.reserve<float>(validPointCount);
-        if (!res)
-        {
-            return res.error();
-        }
-        intensityRegion = std::move(res).value();
-    }
-    GraphicsWriteRegion<float> confidenceRegion;
-    MeasurementFieldDescriptor confidenceDesc;
-    if (hasConfidence)
-    {
-        confidenceDesc = frame.confidenceField;
-        if (!confidenceDesc.isValid())
-        {
-            confidenceDesc = {"confidence", "Confidence", "", MeasurementValueDomain::Native,
-                              MeasurementSampleKind::Point, 0U};
-        }
-        confidenceDesc.sampleKind = MeasurementSampleKind::Point;
-        auto res = builder.reserve<float>(validPointCount);
-        if (!res)
-        {
-            return res.error();
-        }
-        confidenceRegion = std::move(res).value();
+        const auto error = auxiliary.reserve(builder, frame, pixelCount, validPointCount);
+        if (error != GraphicsFrameError::None) return error;
     }
 
     if (stop.requested()) return GraphicsFrameError::InvalidInput;
@@ -352,14 +370,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
                     rgbRegion[tupleOffset + 1U] = frame.rgb[tupleOffset + 1U];
                     rgbRegion[tupleOffset + 2U] = frame.rgb[tupleOffset + 2U];
                 }
-                if (hasIntensity)
-                {
-                    intensityRegion[index] = auxiliaryColorValue(frame, index, true);
-                }
-                if (hasConfidence)
-                {
-                    confidenceRegion[index] = auxiliaryColorValue(frame, index, false);
-                }
+                auxiliary.write(frame, index, index);
             }
         }
     }
@@ -391,14 +402,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
                     rgbRegion[tupleOffset + 1U] = frame.rgb[sourceOffset + 1U];
                     rgbRegion[tupleOffset + 2U] = frame.rgb[sourceOffset + 2U];
                 }
-                if (hasIntensity)
-                {
-                    intensityRegion[out] = auxiliaryColorValue(frame, index, true);
-                }
-                if (hasConfidence)
-                {
-                    confidenceRegion[out] = auxiliaryColorValue(frame, index, false);
-                }
+                auxiliary.write(frame, index, out);
                 ++out;
             }
         }
@@ -417,8 +421,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         cloud.coordinateUnit = GraphicsLengthUnit::Unspecified;
     cloud.xyz = builder.seal(std::move(xyzRegion));
     if (hasRgb) cloud.rgb = builder.seal(std::move(rgbRegion));
-    if (hasIntensity) cloud.scalarFields.push_back({"Intensity", builder.seal(std::move(intensityRegion)), intensityDesc});
-    if (hasConfidence) cloud.scalarFields.push_back({"Confidence", builder.seal(std::move(confidenceRegion)), confidenceDesc});
+    auxiliary.seal(builder, cloud.scalarFields);
     if (!cloud.isValid())
     {
         if (rowPointStarts) rowPointStarts->clear();
@@ -509,6 +512,9 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
         if (!rgbRes) return rgbRes.error();
         rgbRegion = std::move(rgbRes).value();
     }
+    RangeAuxiliaryFields auxiliary;
+    const auto auxiliaryError = auxiliary.reserve(builder, frame, pointCount, validPointCount);
+    if (auxiliaryError != GraphicsFrameError::None) return auxiliaryError;
 
     for (int y = 0; y < frame.height; ++y)
     {
@@ -526,6 +532,7 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
             xyzRegion[tupleOffset + 1U] = frame.physicalYAt(index, y);
             xyzRegion[tupleOffset + 2U] = physicalZ;
             scalarRegion[dst] = physicalZ;
+            auxiliary.write(frame, index, dst);
             if (hasRgb)
             {
                 const std::size_t colorOffset = index * 3U;
@@ -568,6 +575,7 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
     {
         mesh.rgb = builder.seal(std::move(rgbRegion));
     }
+    auxiliary.seal(builder, mesh.scalarFields);
     if (!mesh.isValid())
     {
         return GraphicsFrameError::InvalidInput;
