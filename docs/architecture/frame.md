@@ -231,6 +231,11 @@ identities.
   and original layout stay in the source; one new BGR24 image retains exact
   measured channel codes with whole-component provenance. This is not a
   direct alias; the qualified explicit GFD Open path below may request it.
+  RGB8/10/12/16 planar and BGR8a32 projections keep an explicit report of
+  the same whole-component pixel grid on the derived image. For single-part
+  BGR8a32 a report of part zero describes the same grid. A report of an
+  individual RGB plane remains on the original and is not inferred to
+  describe coverage of all three channels. An absent report remains absent.
 - When a typed representation genuinely requires conversion, its descriptor
   may declare `derivedFromSources` referring to the original component ID and
   optionally its ordered part index (zero is distinct from the whole component).
