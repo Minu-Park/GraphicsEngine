@@ -12298,7 +12298,7 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
     const auto original = sourceFrame(local, spec);
     QVERIFY(original && !original.value().hasImage());
     const auto& originalSource = *original.value().firstSourceComponent();
-    const auto expected = imageCodes(spec);
+    const auto expected = isAligned(spec) ? Aligned::bytes(true) : imageCodes(spec);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto path = directory.filePath(QStringLiteral("color-original.gfd"));
@@ -12329,15 +12329,34 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
     QCOMPARE(source.descriptor.rasterCoverage.has_value(), spec.report != Report::Absent);
     if (source.descriptor.rasterCoverage)
         QVERIFY(source.descriptor.rasterCoverage->sourcePartIndex == originalSource.descriptor.rasterCoverage->sourcePartIndex);
-    QCOMPARE(image.payload.pixelFormat, pixelFormat(spec));
+    QCOMPARE(image.payload.pixelFormat, isAligned(spec) ? GraphicsImagePixelFormat::BGRX32 : pixelFormat(spec));
     QCOMPARE(image.payload.pixels.size(), expected.size());
     QVERIFY(std::equal(expected.begin(), expected.end(), image.payload.pixels.begin()));
-    QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
-    QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
-    QVERIFY(image.descriptor.sampleAliases.empty());
+    if (isAligned(spec))
+    {
+        QCOMPARE(image.descriptor.sampleAliases.size(),std::size_t(1));
+        QVERIFY(image.descriptor.sampleAliases[0].sourceComponentId == source.descriptor.id);
+        QVERIFY(image.descriptor.derivedFromSources.empty());
+        QCOMPARE(image.payload.data(),source.payload.partBytes[0].data());
+        QCOMPARE(image.payload.stride,Aligned::stride);
+    }
+    else
+    {
+        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+        QVERIFY(image.descriptor.sampleAliases.empty());
+    }
     const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
     QCOMPARE(coverage.has_value(), projectsCoverage(spec));
-    if (coverage) QVERIFY(!coverage->report->sourcePartIndex);
+    if (coverage)
+    {
+        if (isAligned(spec))
+        {
+            QCOMPARE(coverage->resourceId,std::string_view(source.descriptor.id));
+            QVERIFY(coverage->report->sourcePartIndex == source.descriptor.rasterCoverage->sourcePartIndex);
+        }
+        else QVERIFY(!coverage->report->sourcePartIndex);
+    }
 
     ImageViewBackend* active = nullptr;
     const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
@@ -12573,7 +12592,7 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     viewer.show();
     QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
     bool verified = false;
-    const auto verify = [&](const GraphicsFrame& frame) {
+    const auto verify = [&](const GraphicsFrame& frame, bool nativeBgrAlias) {
         verified = false;
         QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
         QCOMPARE(frame.images().size(), std::size_t(1));
@@ -12591,18 +12610,31 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
             originalSource.payload.partBytes.at(0).begin()));
         QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, originalSource.descriptor.capture));
         QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, source.descriptor.capture));
-        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
-        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
-        QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
         QVERIFY(image.descriptor.id != source.descriptor.id);
-        QCOMPARE(image.payload.pixelFormat, expected.pixelFormat);
         QCOMPARE(image.payload.declaredMonoSourceBits, expected.declaredMonoSourceBits);
         QCOMPARE(image.payload.width, expected.width);
         QCOMPARE(image.payload.height, expected.height);
-        QCOMPARE(image.payload.stride, expected.stride);
-        QCOMPARE(image.payload.pixels.size(), expected.pixels.size());
-        QVERIFY(std::equal(image.payload.pixels.begin(), image.payload.pixels.end(), expected.pixels.begin()));
-        QVERIFY(image.payload.data() != source.payload.partBytes.at(0).data());
+        if (nativeBgrAlias)
+        {
+            QCOMPARE(image.descriptor.sampleAliases.size(),std::size_t(1));
+            QVERIFY(image.descriptor.sampleAliases[0].sourceComponentId == source.descriptor.id);
+            QVERIFY(image.descriptor.derivedFromSources.empty());
+            QCOMPARE(image.payload.pixelFormat,GraphicsImagePixelFormat::BGRX32);
+            QCOMPARE(image.payload.stride,Bgr::stride);
+            QCOMPARE(image.payload.pixels.size(),source.payload.partBytes[0].size());
+            QCOMPARE(image.payload.data(),source.payload.partBytes[0].data());
+        }
+        else
+        {
+            QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+            QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+            QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
+            QCOMPARE(image.payload.pixelFormat, expected.pixelFormat);
+            QCOMPARE(image.payload.stride, expected.stride);
+            QCOMPARE(image.payload.pixels.size(), expected.pixels.size());
+            QVERIFY(std::equal(image.payload.pixels.begin(), image.payload.pixels.end(), expected.pixels.begin()));
+            QVERIFY(image.payload.data() != source.payload.partBytes.at(0).data());
+        }
         QCOMPARE(image.payload.pixels.allocation()->domainId(), producer.context().domainId());
         QCOMPARE(source.payload.partBytes.at(0).allocation()->domainId(), producer.context().domainId());
 
@@ -12670,7 +12702,7 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     QCOMPARE(displayed.size(), 1);
     const auto first = viewer.activeSourceSnapshot();
     QVERIFY(first && first->root && first->root->hasImage());
-    verify(*first->root);
+    verify(*first->root,formatIndex==3);
     QVERIFY(verified);
     // A producer's explicit presentation must not be projected a second time.
     viewer.loadFile(typedPath);
@@ -12678,11 +12710,13 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     QCOMPARE(displayed.size(), 2);
     const auto latest = viewer.activeSourceSnapshot();
     QVERIFY(latest && latest->root && latest->root->hasImage());
-    verify(*latest->root);
+    verify(*latest->root,false);
     QVERIFY(verified);
     QCOMPARE(latest->root->firstImage()->descriptor.id, std::string("producer-view"));
-    QVERIFY(std::equal(first->root->firstImage()->payload.pixels.begin(),
-        first->root->firstImage()->payload.pixels.end(), expected.pixels.begin()));
+    const auto& retained = first->root->firstImage()->payload.pixels;
+    const auto& firstExpected = formatIndex == 3 ? originalSource.payload.partBytes[0] : expected.pixels;
+    QCOMPARE(retained.size(),firstExpected.size());
+    QVERIFY(std::equal(retained.begin(),retained.end(),firstExpected.begin()));
 }
 
 void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOriginalCodes_data()

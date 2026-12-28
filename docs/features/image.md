@@ -162,12 +162,12 @@ not those measurements or the original bytes.
 For native
 10-, 12-, 14- and 16-bit RGB/BGR, RGBA/BGRA and RGBX channels, hover and
 zoomed pixel labels report the original codes (including alpha when present),
-even though the displayed colors use an 8-bit raster. RGBX (including the
-standard RGB8a32 source alias) reports the three measured color codes, never
-the fourth alignment component as alpha. An explicitly CPU-projected PFNC
-BGR8a32 image similarly reports three measured B/G/R codes in the existing
-BGR24 image; its alignment byte and row padding remain in the original source.
-It is not an alpha image. Explicit GFD Open may request these qualified
+even though the displayed colors use an 8-bit raster. RGBX and BGRX32 (including the standard RGB8a32 and BGR8a32 exact native
+source aliases) report the three measured color codes, never the fourth
+alignment component as alpha. The X byte and row padding remain in the native
+source, and the color presentation is opaque. Native BGRX32 accepts arbitrary
+non-sample X bytes; PFNC BGR8a32 specifies zero alignment bytes. A separately
+CPU-projected BGR24 view remains available. RGBA/BGRA retain actual alpha. Explicit GFD Open may request these qualified
 CPU projections (Mono2p/4p, complete continuous Mono10p/12p/14p or standard
 Bayer10p/12p/14p, Mono8s, BGR8a32, RGB planar, and generic YCbCr411) for one original
 component with no existing typed resources. The original remains linked to

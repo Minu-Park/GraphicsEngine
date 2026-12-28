@@ -183,7 +183,7 @@ identities.
   Mono32 and Mono32f in explicitly reported native-endian word layout
   (Float32 requires an IEC 60559 binary32 host), Mono10/12/14p,
   all four Bayer CFA patterns in the equivalent depths and
-  packings, RGB/BGR8/16, RGB8a32 (RGBX32; a padding byte, not alpha),
+  packings, RGB/BGR8/16, RGB8a32 (RGBX32) and BGR8a32 (BGRX32; alignment bytes, not alpha),
   RGBa/BGRa8/16, unpacked RGB/BGR and RGBa/BGRa
   10/12/14 (low-bit words, named component order with alpha last), and their
   10p/12p forms in explicitly line-padded contiguous LSB rows,
@@ -229,12 +229,17 @@ identities.
   realign, change its interpretation or invent another view. Encoded payloads
   and Range Z are not added by this route. Existing typed resources, the
   general GFD reader and live ingress are unchanged.
-- Standard PFNC BGR8a32 has an explicit internal CPU projection to BGR24
-  for a single byte-strided, line-padded raster part. The fourth alignment
-  byte is not alpha. The original B/G/R and alignment bytes, row padding,
-  and original layout stay in the source; one new BGR24 image retains exact
-  measured channel codes with whole-component provenance. This is not a
-  direct alias; the qualified explicit GFD Open path below may request it.
+- Standard PFNC BGR8a32 byte-strided, line-padded rows now have an exact
+  native BGRX32 alias. The fourth alignment byte is not alpha; PFNC 2.5
+  §6.5 specifies zero alignment bytes, and all physical bytes remain in
+  the original source. The native type also permits an arbitrary non-sample
+  X byte when a producer explicitly authors BGRX32, without relabeling that
+  original as PFNC BGR8a32. The existing explicit internal BGR24 CPU
+  projection remains available when a three-channel derived view is needed,
+  with whole-component provenance rather than an alias. Ordinary GFD Open
+  prefers a qualifying exact native alias. Vendor-declared RGBA/BGRA alpha
+  remains a distinct semantic; no FG vendor identity is changed to BGR8a32
+  merely because the fourth byte happens to be zero.
   RGB8/10/12/16 planar and BGR8a32 projections keep an explicit report of
   the same whole-component pixel grid on the derived image. For single-part
   BGR8a32 a report of part zero describes the same grid. A report of an

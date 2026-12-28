@@ -128,7 +128,7 @@ private slots:
     {
         using Family = GraphicsImagePixelFamily;
         QSet<QString> names;
-        for (int value = 0; value <= static_cast<int>(GraphicsImagePixelFormat::Mono32Float); ++value)
+        for (int value = 0; value <= static_cast<int>(GraphicsImagePixelFormat::BGRX32); ++value)
         {
             const auto format = static_cast<GraphicsImagePixelFormat>(value);
             const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
@@ -157,6 +157,7 @@ private slots:
         QCOMPARE(packed(GraphicsImagePixelFormat::YCbCr422_8), 16);
         QCOMPARE(packed(GraphicsImagePixelFormat::RGB10), 30);
         QCOMPARE(packed(GraphicsImagePixelFormat::RGBX12), 48);
+        QCOMPARE(packed(GraphicsImagePixelFormat::BGRX32), 32);
         QCOMPARE(packed(GraphicsImagePixelFormat::BayerBG14), 14);
         // A BiColor pixel has green, and red or blue (PFNC BiColorRGBG8: 16 bits per pixel).
         QCOMPARE(packed(GraphicsImagePixelFormat::BiColorRGBG8), 16);

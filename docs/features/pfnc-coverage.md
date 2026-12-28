@@ -10,9 +10,9 @@ presentation and physical acquisition acceptance are different facts.
 
 ## Snapshot and counts
 
-Source baseline GE `50a4bd67107a5e5858e0f09492c5d299bce07994`, including the
-explicit generic YCbCr411 and YCbCr420 projections and the qualified
-Cartesian ABC32f projections in the current stack.
+Source baseline GE `8c9129ce1f8d5cfbd354d22d5c4e50915d84de0d` (including
+the accepted generic YCbCr411, YCbCr420, qualified Cartesian ABC32f and
+BGRX32 projections), plus the explicit vendor DisparityError content role.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -28,16 +28,17 @@ names and numbers, not a separately invented format schema.
 | Registry recognition | 288 (276 PFNC, 12 GigE Vision) |
 | Active imaging / coordinate / confidence | 272 |
 | Exact native raster alias only | 78 |
-| Exact raster alias and separate qualified derived layout | 16 |
-| Derived raster only | 16 |
+| Exact raster alias and separate qualified derived layout | 17 |
+| Derived raster only | 15 |
 | Exact Range Z alias (not a raster or automatic raw Open) | 1 |
 | Derived calibrated Cartesian Range only | 2 |
 | Active identities with no independent standardized GE interpretation established | 159 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
-Thus there are **94** raster alias IDs (84 PFNC + 10 GigE Vision) and **32**
-derived raster IDs, with 16 IDs in both sets because their byte-strided and
-continuous layouts have different interpretations. The distinct raster union is
+Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **32**
+derived raster IDs, with 17 IDs in both sets because their byte-strided and
+continuous layouts can have different interpretations or an explicit
+separate three-channel derived view remains available. The distinct raster union is
 110; adding the single Range Z alias and two derived organized Range IDs
 makes **113 of 272 active IDs with at least one specific implemented
 interpretation**. This is not complete PFNC
@@ -124,7 +125,8 @@ formal standards certification or physical acquisition was run for this matrix.
   explicit GFD Open path, but this audit found no dedicated raw-only Open
   fixture for that ID. `A+`: such a fixture exists. `D+`: the stated
   derived layout has a dedicated ordinary GFD Open fixture (file service
-  or Viewer). `R+`: normal raw-only Open preserves the original without
+  or Viewer). `D`: explicit CPU-derived view exists, but raw-only Open now
+  uses the exact native alias in preference when qualified. `R+`: normal raw-only Open preserves the original without
   substituting a different color interpretation. A dash does not prohibit opening a file that already holds
   a producer-authored typed view. Explicit raw-only Open applies only to
   the supported single-component, otherwise unpresented source; generic
@@ -167,7 +169,8 @@ must not be inferred to have run from this inventory.
 | CFP | `standardConfidence1pKeepsBinaryCodes` and `rawConfidence1pGfdOpenShowsBinaryCodes`: packed line/continuous Confidence1p. |
 | CF1 | `standardConfidence1KeepsBinaryCodes`, `confidence1ScalarCodeClassification` and `rawConfidence1GfdOpenShowsBinaryCodes`: distinct complete unpacked Confidence1; ordinary defined codes. |
 | C16 | `standardC16DiagnosticGfdKeepsExplicitRole` and `rawC16GfdOpenShowsExplicitDiagnosticRole`: Range/Disparity code image, no physical inference, explicit role required. |
-| BX | `standardBgr8a32DerivedViewKeepsThreeOriginalCodes` and `rawPackedAndSignedGfdOpenPreservesOriginalCodes`: BGR24 derived code raster, original alignment byte preserved. |
+| BX | `standardBgr8a32DerivedViewKeepsThreeOriginalCodes`: explicit BGR24 derived code raster, original alignment byte preserved. |
+| BX-native | `standardBgr8a32NativeAliasKeepsPadding`, `bgrx32PreservesOpaqueColorWithoutAlpha` and normal BGR8a32 row in `rawPackedAndSignedGfdOpenPreservesOriginalCodes`: exact native source alias, original one-span GFD/Record, opaque B/G/R readout with non-sample X retained, true-alpha controls. |
 | PL | `standardRgbPlanarDerivedViewKeepsOriginalParts`, `viewerFileServiceProjectsOnlySingleRawPlanarSource`, `rawColorGfdOpenKeepsApplicableCoverage` and [planar fixture](../../tests/GraphicsStandardRgbPlanarSourceFixture.h): four independently specified planar RGB identities, exact components, ordered part bytes and same-grid coverage. |
 | PL-part | The same planar fixture declares individual 8/10/12/16-bit R/G/B plane identities and verifies the ordered plane layouts/bytes in the planar parent; no independent standalone plane interpreter is asserted. |
 | Z | `gfdCanonicalSourcesAndTypedAliasesRoundTrip`, [source SDK producer fixture](../../tests/EmbeddedPluginSdk/consumer/producer.cpp): exact dense C32f Z typed alias, original pointer/values, Range calibration and independent mask retained. |
@@ -445,7 +448,7 @@ it is unsupported, generic data or deprecated.
 | `0x02200100` | `YCbCr2020_422_12` | I | — | — | — | — | ? | — | — | — |
 | `0x02200101` | `YCbCr2020_422_12_CbYCrY` | I | — | — | — | — | ? | — | — | — |
 | `0x0220012D` | `RGB8a32` | I | RGBX32 byte | — | V+H | 2D | T | A+ | X, AO | — |
-| `0x0220012E` | `BGR8a32` | I | — | BGR24 L | V+H | 2D | T | D+ | BX | — |
+| `0x0220012E` | `BGR8a32` | I | BGRX32 byte | BGR24 L | V+H | 2D | T | A+ / D | BX-native, BX | — |
 | `0x02240049` | `BGR12p` | I | BGR12 LSB | — | V+H | 2D | T | A | A | F |
 | `0x0224005D` | `RGB12p` | I | RGB12 LSB | — | V+H | 2D | T | A | A | F |
 | `0x02240086` | `YCbCr12p_CbYCr` | I | — | — | — | — | ? | — | — | — |
