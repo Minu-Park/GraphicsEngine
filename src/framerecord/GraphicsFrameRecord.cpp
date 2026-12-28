@@ -192,15 +192,14 @@ void describeDerivedSources(Io& io, const FieldId id, References& sources)
     });
 }
 
-// Standalone pre-release coverage codec proof. The same bounded optional
-// metadata encoding is intended for a later common-resource field. Its
-// region budget provisionally reuses the existing resource metadata budget;
-// final SDK limits and activation are separate coordinated decisions.
+// One canonical bounded optional coverage metadata encoding for the
+// frame resource and file coverage record. The region budget follows the
+// existing documented resource metadata budget.
 template <typename Io, typename Report>
 [[nodiscard]] bool describeRasterCoverageReport(Io& io, Report& report)
 {
     using Regions = std::vector<GraphicsRasterCoverageRegion>;
-    constexpr auto budget = GraphicsAttributeList::kMaximumCount;
+    constexpr auto budget = GraphicsRasterCoverageReport::kMaximumRegions;
     std::uint32_t schema = 1U;
     bool complete = std::holds_alternative<GraphicsCompleteRasterCoverage>(report.coverage);
     io.value(1U, schema);

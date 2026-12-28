@@ -8,6 +8,7 @@
  * admission, or a decoder. The owning resource supplies the grid and identity.
  * No coverage value means no coverage assertion, not explicit completeness.
  */
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -49,6 +50,9 @@ using GraphicsRasterCoverage = std::variant<std::vector<GraphicsRasterCoverageRe
  */
 struct GraphicsRasterCoverageReport
 {
+    /** Initial SDK 1.0 rectangular metadata scope, not a per-pixel mask. */
+    static constexpr std::size_t kMaximumRegions = 256U;
+
     std::optional<std::uint32_t> sourcePartIndex;
     GraphicsRasterCoverage coverage;
 };
