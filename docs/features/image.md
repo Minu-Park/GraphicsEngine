@@ -134,6 +134,10 @@ the image presentation remains black/white and declared missing coverage is
 still independent of a reported zero confidence code.
 The distinct unpacked PFNC Confidence1 source (one LSB-aligned measured bit
 per byte) uses the same independent Binary diagnostic presentation.
+An already-typed native Mono32Float image explicitly described as Confidence
+also names Confidence in full hover while retaining its precise original
+Float32 value. Numeric zoom labels and missing-coverage text stay unchanged;
+this does not add a raw Confidence32f alias or infer a normalized range.
 A qualified little-endian Coord3D_C16 original with explicitly reported
 Range or Disparity content can likewise open as a standalone raw code
 raster with the corresponding Range code or Disparity code label. No
