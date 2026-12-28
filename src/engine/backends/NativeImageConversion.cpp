@@ -466,19 +466,22 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 /** Maps exact source scalars to a finite grayscale display window. */
 [[nodiscard]] QImage convertMono32Image(const GraphicsImage& frame, const QImage::Format sampleFormat,
                                        const QSize& presentationSize,
-                                       const ImageColorView& view)
+                                       const ImageColorView& view, const bool markUnavailableSamples)
 {
     const auto bounds=view.scalarAutoRange ? graphicsImageScalarRange(frame)
         : std::make_pair(view.scalarMinimum,view.scalarMaximum);
     const QSize size=conversionSizeFor(frame,presentationSize);
     QImage output(size, sampleFormat);
     if(output.isNull()) return {};
+    bool hasUnavailableSamples = false;
     for(int y=0;y<size.height();++y) {
         auto* row=output.scanLine(y);
         const int sy=sourceCoordinate(y,size.height(),frame.height);
         for(int x=0;x<size.width();++x) {
             const double value=graphicsImageScalarAt(frame,sourceCoordinate(x,size.width(),frame.width),sy);
             double level=0.0;
+            if (markUnavailableSamples && !std::isfinite(value))
+                hasUnavailableSamples = true;
             if(std::isfinite(value) && std::isfinite(bounds.first) && std::isfinite(bounds.second)) {
                 if(bounds.second>bounds.first) level=std::clamp((value-bounds.first)/(bounds.second-bounds.first),0.0,1.0)*255.0;
                 else level=127.0;
@@ -486,7 +489,20 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
             row[x]=static_cast<uchar>(std::lround(level));
         }
     }
-    return output;
+    if (!hasUnavailableSamples) return output;
+    // Grayscale has no spare code distinct from a valid measured shade.
+    // Only a presentation containing unavailable values needs a color raster.
+    QImage marked = output.convertToFormat(QImage::Format_RGB888);
+    if (marked.isNull()) return {};
+    for (int y = 0; y < size.height(); ++y) {
+        const int sy = sourceCoordinate(y, size.height(), frame.height);
+        for (int x = 0; x < size.width(); ++x) {
+            const double value = graphicsImageScalarAt(frame, sourceCoordinate(x, size.width(), frame.width), sy);
+            if (!std::isfinite(value))
+                marked.setPixelColor(x, y, QColor(Qt::magenta));
+        }
+    }
+    return marked;
 }
 
 [[nodiscard]] QImage convertBinaryImage(
@@ -867,7 +883,8 @@ QImage convertGraphicsImageToQImage(
     case Decoder::PackedMono:
         return convertPackedMonoImage(frame, plan, presentationSize, maxWorkerThreads);
     case Decoder::WideScalar:
-        return convertMono32Image(frame, plan.sampleFormat, presentationSize, scalarView);
+        return convertMono32Image(frame, plan.sampleFormat, presentationSize, scalarView,
+                                 plan.markUnavailableSamples && plan.floatingScalar);
     case Decoder::Binary:
         return convertBinaryImage(frame, plan.sampleFormat, presentationSize, maxWorkerThreads);
     case Decoder::InterleavedRgb:

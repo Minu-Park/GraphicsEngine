@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The interactive Float32 scalar viewer distinguishes unavailable non-finite values from valid black samples without changing the measured source or saved raster.
+
 - Physical Range point-cloud and surface derivation now retains an unspecified source length unit instead of labeling bare coordinates as millimetres. PLY and VTP preserve that unitless meaning when reopened.
 
 - Range2D Height Rainbow coloring and its resolved automatic range retain double-precision calibrated Z, so ordinary small height steps at nonzero offsets remain distinguishable. Masks and native auxiliary fields keep their existing meaning.

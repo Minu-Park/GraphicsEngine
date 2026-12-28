@@ -1571,11 +1571,23 @@ private slots:
         QVERIFY(missing.red() != missing.green() || missing.green() != missing.blue());
         QCOMPARE(displayed.pixelColor(0, 1), QColor(Qt::white));
         const auto plan = ImageDisplayPlan::resolve(image, {});
+        auto tilePlan = plan;
+        tilePlan.markUnavailableSamples = true;
+        const auto tile = NativeImageConversion::convertNativeTile(
+            image, tilePlan, QRect(0, 0, 2, 2), QSize(2, 2), {}, 1);
+        QVERIFY(!tile.isNull());
+        QCOMPARE(tile.pixelColor(0, 0), QColor(Qt::black));
+        QCOMPARE(tile.pixelColor(1, 0), missing);
+        QCOMPARE(tile.pixelColor(0, 1), QColor(Qt::white));
         QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0)), QStringLiteral("0"));
         QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)), QString::fromUtf8("—"));
         const auto measured = GraphicsCpu::measureRectangle(image, {1., 0., 1., 1., 0.});
         QVERIFY(measured);
         QCOMPARE(measured.value().count, std::uint64_t(0));
+        const auto measuredZero = GraphicsCpu::measureRectangle(image, {0., 0., 1., 1., 0.});
+        QVERIFY(measuredZero);
+        QCOMPARE(measuredZero.value().count, std::uint64_t(1));
+        QCOMPARE(measuredZero.value().mean, 0.0);
         QCOMPARE(graphicsImageScalarAt(image, 0, 0), 0.0);
         QVERIFY(std::isnan(graphicsImageScalarAt(image, 1, 0)));
         // The distinct marker is the interactive presentation, not the saved
@@ -1587,6 +1599,7 @@ private slots:
         const auto finite = source(false);
         backend.setImage(finite);
         QTRY_VERIFY(!backend.conversionBusy());
+        QCOMPARE(backend.widget()->image().format(), QImage::Format_Grayscale8);
         QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(Qt::black));
         QCOMPARE(backend.widget()->image().pixelColor(1, 0), QColor(Qt::black));
         QCOMPARE(backend.widget()->image().pixelColor(0, 1), QColor(Qt::white));
