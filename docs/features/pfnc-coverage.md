@@ -10,9 +10,9 @@ presentation and physical acquisition acceptance are different facts.
 
 ## Snapshot and counts
 
-Source baseline GE `b75030cd18ed7ba0b395b338de40b80a0c071380` (including
-the accepted generic YCbCr411, YCbCr420 and qualified Cartesian ABC32f
-projections), plus the exact native BGRX32 alias for PFNC BGR8a32.
+Source baseline GE `8c9129ce1f8d5cfbd354d22d5c4e50915d84de0d` (including
+the accepted generic YCbCr411, YCbCr420, qualified Cartesian ABC32f and
+BGRX32 projections), plus the three remaining generic semiplanar orders.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -29,18 +29,18 @@ names and numbers, not a separately invented format schema.
 | Active imaging / coordinate / confidence | 272 |
 | Exact native raster alias only | 78 |
 | Exact raster alias and separate qualified derived layout | 17 |
-| Derived raster only | 15 |
+| Derived raster only | 18 |
 | Exact Range Z alias (not a raster or automatic raw Open) | 1 |
 | Derived calibrated Cartesian Range only | 2 |
-| Active identities with no independent standardized GE interpretation established | 159 |
+| Active identities with no independent standardized GE interpretation established | 156 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
-Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **32**
+Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **35**
 derived raster IDs, with 17 IDs in both sets because their byte-strided and
 continuous layouts can have different interpretations or an explicit
 separate three-channel derived view remains available. The distinct raster union is
-110; adding the single Range Z alias and two derived organized Range IDs
-makes **113 of 272 active IDs with at least one specific implemented
+113; adding the single Range Z alias and two derived organized Range IDs
+makes **116 of 272 active IDs with at least one specific implemented
 interpretation**. This is not complete PFNC
 support, all-layout conformance, performance or physical model certification.
 
@@ -154,6 +154,7 @@ must not be inferred to have run from this inventory.
 | Y411 | `standardYcbcr411GfdKeepsSharedChroma`: both exact generic 4:1:1 orders, complete four-column line groups, actual direct CPU projection and GFD Open service, shared chroma associations, exact original bytes and coverage, typed reopen and relocated record. |
 | Y411-limit | `standardYcbcr411OtherColorimetryStaysOriginal`: complete normal BT.601 and BT.709 4:1:1 originals retain their actual identity and bytes on GFD Open without the generic color interpretation. |
 | Y420 | `dartESemiplanarGfdProjectsOriginalColorCodes`, `--standard-ycbcr420` and [semiplanar fixture](../../tests/GraphicsStandardYcbcr420SourceFixture.h): PFNC 2.5 §§7.2,9.1; complete two-plane dense/padded source, derived 4:2:2 shared chroma, RGB/readout and normal GFD Open/roundtrip. No Live or direct alias claim. |
+| YS | `standardYcbcrSemiplanarVariantsKeepOriginalCodes`: exact remaining 420 CrCb and 422 CbCr/CrCb orders, dense/padded complete independent plane grids, exact associated Y/Cb/Cr codes, full/compact hover and RGB, original bytes/coverage and separate GFD/Record. Prior 420 CbCr behavior retained. |
 | ABC | `standardCartesianAbcGfdKeepsCalibratedCoordinates`: exact native interleaved C0 / ordered planar C1, explicitly calibrated Cartesian identity subset, original bytes and per-part identities, Range XYZ/hover/cloud/mesh, typed GFD and relocated record; no-report and whole Complete remain independent of numeric validity. Other reported calibration, configured invalid marker, unreported scale and noncomplete or plane-only coverage stay original-only. |
 | ABC-part | The same planar parent fixture retains its exact individually identified A32f, B32f and C32f parts; A/B do not acquire independent interpreters. |
 | B1 | `standardMono1pAliasKeepsOriginalCodes`, [Binary fixture](../../tests/GraphicsStandardMono1pSourceFixture.h): complete byte-strided LSB Binary, codes 0/1 and black/white presentation. |
@@ -206,7 +207,11 @@ BT.601/709 are still distinct raw-only originals. Board-specific dart E
 YCbCr420 semiplanar now has an exact ordered two-plane projection for GFD Open;
 co-sited chroma replicates into the second row of each group in a distinct
 YCbCr422 view while original Y and CbCr codes, padding and provenance remain.
-This is not a Live or Direct acceptance claim.
+The other documented generic semiplanar orders (420 CrCb, 422 CbCr/CrCb)
+reuse the exact typed code presenter. Only the 420 layouts repeat co-sited
+chroma vertically; 422 has one chroma row per luma row. No vendor emission
+is asserted for these three additional IDs. This is not a Live or Direct
+acceptance claim.
 Bayer4p also needs a truthful CFA measured-depth/presentation contract rather
 than scaling the original codes into an unsupported alias. The C0/C1 derived Cartesian view is restricted to explicit source-local
 SFNC calibration and coverage facts: general calibrated, transformed,
@@ -360,7 +365,7 @@ it is unsupported, generic data or deprecated.
 | `0x020C005A` | `YCbCr411_8` | I | — | YCbCr422_8 L | V+H | 2D | T | D+ | Y411 | B/L |
 | `0x020C00F9` | `YCbCr2020_411_8_CbYYCrYY` | I | — | — | — | — | ? | — | — | — |
 | `0x020C0112` | `YCbCr420_8_YY_CbCr_Semiplanar` | I | — | YCbCr422_8 S | V+H | 2D | T | D+ | Y420 | B |
-| `0x020C0114` | `YCbCr420_8_YY_CrCb_Semiplanar` | I | — | — | — | — | ? | — | — | — |
+| `0x020C0114` | `YCbCr420_8_YY_CrCb_Semiplanar` | I | — | YCbCr422_8 S | V+H | 2D | T | D+ | YS | — |
 | `0x0210001F` | `YUV422_8_UYVY` | I | — | — | — | — | ? | — | — | B?/L |
 | `0x02100032` | `YUV422_8` | I | — | — | — | — | ? | — | — | B?/L |
 | `0x02100035` | `RGB565p` | I | — | — | — | — | ? | — | — | — |
@@ -377,8 +382,8 @@ it is unsupported, generic data or deprecated.
 | `0x021000B5` | `Coord3D_AC8_Planar` | C | — | — | — | — | ? | — | — | — |
 | `0x021000FA` | `YCbCr2020_422_8` | I | — | — | — | — | ? | — | — | — |
 | `0x021000FB` | `YCbCr2020_422_8_CbYCrY` | I | — | — | — | — | ? | — | — | — |
-| `0x02100113` | `YCbCr422_8_YY_CbCr_Semiplanar` | I | — | — | — | — | ? | — | — | — |
-| `0x02100115` | `YCbCr422_8_YY_CrCb_Semiplanar` | I | — | — | — | — | ? | — | — | — |
+| `0x02100113` | `YCbCr422_8_YY_CbCr_Semiplanar` | I | — | YCbCr422_8 S | V+H | 2D | T | D+ | YS | — |
+| `0x02100115` | `YCbCr422_8_YY_CrCb_Semiplanar` | I | — | YCbCr422_8 S | V+H | 2D | T | D+ | YS | — |
 | `0x02140087` | `YCbCr422_10p` | I | — | — | — | — | ? | — | — | — |
 | `0x0214008E` | `YCbCr601_422_10p` | I | — | — | — | — | ? | — | — | — |
 | `0x02140096` | `YCbCr709_422_10p` | I | — | — | — | — | ? | — | — | — |
