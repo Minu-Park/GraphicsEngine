@@ -57,6 +57,42 @@ struct GraphicsRasterCoverageReport
     GraphicsRasterCoverage coverage;
 };
 
+/**
+ * Validate the typed rectangular metadata contract, independently of sample
+ * storage or the owning resource's grid. Edge-touching regions are disjoint.
+ */
+[[nodiscard]] inline bool graphicsRasterCoverageIsValid(const GraphicsRasterCoverage& coverage) noexcept
+{
+    if (std::holds_alternative<GraphicsCompleteRasterCoverage>(coverage)) return true;
+    const auto* regions = std::get_if<std::vector<GraphicsRasterCoverageRegion>>(&coverage);
+    if (!regions || regions->size() > GraphicsRasterCoverageReport::kMaximumRegions) return false;
+
+    const auto overlaps = [](std::uint64_t startA, std::uint64_t lengthA,
+                             std::uint64_t startB, std::uint64_t lengthB) {
+        return startA <= startB ? startB - startA < lengthA : startA - startB < lengthB;
+    };
+    for (std::size_t index = 0; index < regions->size(); ++index)
+    {
+        const auto& region = (*regions)[index];
+        switch (region.state)
+        {
+        case GraphicsRasterSampleCoverage::Unknown:
+        case GraphicsRasterSampleCoverage::Measured:
+        case GraphicsRasterSampleCoverage::Unavailable: break;
+        default: return false;
+        }
+        if (region.width == 0 || region.height == 0) return false;
+        for (std::size_t previous = 0; previous < index; ++previous)
+        {
+            const auto& other = (*regions)[previous];
+            if (overlaps(region.column, region.width, other.column, other.width)
+                && overlaps(region.row, region.height, other.row, other.height))
+                return false;
+        }
+    }
+    return true;
+}
+
 /** Borrowed coverage and its authoritative resource identity within a retained frame. */
 struct GraphicsRasterCoverageView
 {
@@ -68,7 +104,7 @@ struct GraphicsRasterCoverageView
  * @brief Return coverage at a logical cell of the associated grid.
  *
  * This pure value operation depends only on explicitly supplied coverage, not
- * on the pixels or their storage. Call only for cells of the associated grid.
+ * on the pixels or their storage. Call only with valid coverage and for cells of the associated grid.
  * Numerical validity (for example nonfinite Float32) is a separate fact.
  */
 [[nodiscard]] inline GraphicsRasterSampleCoverage graphicsRasterCoverageAt(

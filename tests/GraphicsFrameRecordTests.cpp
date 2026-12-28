@@ -604,7 +604,22 @@ void rasterCoverageRoundTrip()
     assert(coverage && coverage->resourceId == "native");
     assert(coverage->report == &*raw.descriptor.rasterCoverage && coverage->report->sourcePartIndex == 0U);
     const auto& regions = std::get<Regions>(coverage->report->coverage);
+    std::vector<std::uint8_t> standalone;
+    const auto written = writeGraphicsRasterCoverageRecord(raw.descriptor.rasterCoverage, standalone);
+    assert(written && written.value() == standalone.size());
+    const auto decoded = readGraphicsRasterCoverageRecord(standalone.data(), standalone.size());
+    assert(decoded && decoded.value());
+    assert(decoded.value()->sourcePartIndex == 0U);
+    const auto& standaloneRegions = std::get<Regions>(decoded.value()->coverage);
+    assert(standaloneRegions.size() == regions.size());
+    assert(graphicsRasterCoverageAt(decoded.value()->coverage, 1, 1) == State::Measured);
+    assert(graphicsRasterCoverageAt(decoded.value()->coverage, 2, 1) == State::Unavailable);
     assert(regions.size() == 3U);
+    assert(graphicsRasterCoverageIsValid(coverage->report->coverage));
+    assert(graphicsRasterCoverageAt(coverage->report->coverage, 1, 1) == State::Measured);
+    assert(graphicsRasterCoverageAt(coverage->report->coverage, 2, 1) == State::Unavailable);
+    assert(graphicsRasterCoverageAt(coverage->report->coverage, 3, 0) == State::Unknown);
+    assert(graphicsRasterCoverageAt(coverage->report->coverage, 4, 1) == State::Unknown);
     assert(regions[0].column == 0U && regions[0].row == 0U && regions[0].width == 2U
         && regions[0].height == 2U && regions[0].state == State::Measured);
     assert(regions[1].column == 2U && regions[1].row == 0U && regions[1].width == 1U
@@ -614,9 +629,11 @@ void rasterCoverageRoundTrip()
     const auto complete = frame.imageRasterCoverage("derived");
     assert(complete && complete->resourceId == "derived" && !complete->report->sourcePartIndex);
     assert(std::holds_alternative<GraphicsCompleteRasterCoverage>(complete->report->coverage));
+    assert(graphicsRasterCoverageIsValid(complete->report->coverage));
     const auto empty = frame.imageRasterCoverage("unknown");
     assert(empty && empty->resourceId == "unknown" && !empty->report->sourcePartIndex);
     assert(std::get<Regions>(empty->report->coverage).empty());
+    assert(graphicsRasterCoverageIsValid(empty->report->coverage));
     assert(!frame.imageRasterCoverage("plain"));
     for (std::size_t index = 1U; index < frame.images().size(); ++index)
         assert(std::equal(imageBytes.begin(), imageBytes.end(), frame.images()[index].payload.pixels.begin()));

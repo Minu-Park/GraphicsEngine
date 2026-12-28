@@ -226,7 +226,7 @@ template <typename Io, typename Report>
         if (complete) report.coverage = GraphicsCompleteRasterCoverage{};
         else report.coverage = std::move(regions);
     }
-    return schema == 1U;
+    return schema == 1U && graphicsRasterCoverageIsValid(report.coverage);
 }
 
 /** The fields 1 to 15 of every resource; the payload follows from 16. */
@@ -579,10 +579,12 @@ GraphicsResult<std::size_t> writeGraphicsRasterCoverageRecord(
     const std::optional<GraphicsRasterCoverageReport>& coverage, std::vector<std::uint8_t>& output)
 {
     TaggedRecord::RecordWriter writer(output);
-    writer.optional(1U, coverage, [&writer](const auto& report) {
-        (void)describeRasterCoverageReport(writer, report);
+    bool supported = true;
+    writer.optional(1U, coverage, [&writer, &supported](const auto& report) {
+        supported = describeRasterCoverageReport(writer, report);
     });
     if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
+    if (!supported) return {GraphicsFrameError::InvalidInput, "The raster coverage record is not supported."};
     return writer.size();
 }
 

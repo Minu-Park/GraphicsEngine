@@ -393,7 +393,8 @@ raster grid in pixel row/column units, not physical calibration, numerical
 validity, raw byte extent or padding. No report is no coverage assertion.
 An explicit Complete report covers the grid; an explicit reported-region
 list with no entries is all Unknown. Reports have at most 256 disjoint
-rectangular regions in the initial contract. Each region is Measured,
+nonempty rectangular regions in the initial contract; edge-touching rectangles
+are disjoint. Each region is Measured,
 Unavailable or Unknown; unreported cells in a region description are Unknown.
 The report does not fabricate measurement coverage from sample values or
 transport lengths.
