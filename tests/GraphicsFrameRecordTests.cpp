@@ -1332,10 +1332,10 @@ void laterFieldsAreSkipped()
     const Storage storage;
     const auto later = [](const std::uint32_t id) { return record(id, {text(1U, "later"), number(9U, 1)}); };
     const Bytes image = record(16U, {
-        // Resource field 9 now carries an actual source sample alias. Use
-        // a still unassigned tag between the descriptor and payload fields,
+        // Resource fields 9 to 11 carry relations and coverage. Use a still
+        // unassigned tag between the descriptor and payload fields,
         // preserving the record's ascending tag order.
-        text(1U, "i"), record(7U, {number(3U, 1), later(14U)}), later(11U),
+        text(1U, "i"), record(7U, {number(3U, 1), later(14U)}), later(12U),
         number(16U, 1), number(17U, 1), number(18U, 1), number(19U, 1),
         record(25U, {number(3U, 1), number(4U, 77)}), later(26U)});
     const Bytes bytes = join({
