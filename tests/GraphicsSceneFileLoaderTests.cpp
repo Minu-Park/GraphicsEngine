@@ -6719,9 +6719,10 @@ void GraphicsSceneFileLoaderTests::standardBgr8a32NativeAliasKeepsPadding()
                 QCOMPARE(ImageHoverSampler::nativeHoverText(image,plan,QPoint(x,y),{},coverage),expected);
             }
         std::size_t spans=0U;
-        graphics_frame_detail::forEachSpan(frame,[&](const auto& span,std::size_t,std::size_t) {
+        auto count = [&](const auto& span,std::size_t,std::size_t) {
             if (!span.empty()) ++spans;
-        });
+        };
+        graphics_frame_detail::forEachSpan(frame,count);
         QCOMPARE(spans,std::size_t(1));
     };
     check(aliased.value());
