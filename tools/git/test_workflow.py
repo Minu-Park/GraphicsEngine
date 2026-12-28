@@ -108,6 +108,7 @@ class Fake:
         self.review_rows = [review()]
         self.comments = []
         self.prerequisites = {}
+        self.stack = {}  # open PRs below the tested one, by their work branch
         self.runs = [run()]
         self.active_run = run()
         self.jobs = [job()]
@@ -267,6 +268,9 @@ class Fake:
                 self.pr_exists = True
                 return pr_state(draft=fields["draft"])
             assert "--paginate" in args and "--slurp" in args
+            branch = next(part for part in args if part.startswith("head=")).split(":", 1)[1]
+            if branch != BRANCH:
+                return [self.stack.get(branch, [])]
             return [[self.pr] if self.pr_exists else []]
         if path == f"pulls/{PR}":
             self.pr_get_count += 1
@@ -1336,7 +1340,7 @@ class ToolTest(unittest.TestCase):
         self.fake.prerequisites["pulls/88"] = {"number": 88, "state": "closed", "base": target, "merged_at": None}
         self.assertIn("prerequisite PR #88", self.merge_dry(success=False))
         done = self.fake.prerequisites["pulls/88"]
-        done.update(merged_at="2026-12-17T22:00:00Z", merge_commit_sha=OTHER)
+        done.update(merged_at="2026-12-17T22:00:00Z", merge_commit_sha=OTHER, head={"sha": "8" * 40})
         self.fake.absent_ancestor_pairs.add((OTHER, BASE))
         self.assertIn("absent from validated main", self.merge_dry(success=False))
         self.fake.absent_ancestor_pairs.clear()
@@ -1345,6 +1349,135 @@ class ToolTest(unittest.TestCase):
         self.assertIn("same-repository", self.merge_dry(success=False))
         self.fake.pr["body"] = f"Depends on: #{PR}"
         self.assertIn("itself", self.merge_dry(success=False))
+
+    def stack_setup(self):
+        """PR 77 on PR 76 on PR 75, which targets main."""
+        def below(number, branch, tip, base, body):
+            self.fake.remote[branch] = tip
+            row = {**pr_state(head=tip), "number": number, "body": body,
+                   "html_url": f"https://github.com/{REPO}/pull/{number}"}
+            row["head"]["ref"], row["base"]["ref"] = branch, base
+            self.fake.stack[branch] = [row]
+            return row
+
+        self.fake.checkout_head = BASE
+        self.fake.pr["base"].update(ref="topic/middle", sha="6" * 40)
+        self.fake.pr["body"] = "Refs #4\nMerges after: #76"
+        bottom = below(75, "topic/bottom", "5" * 40, "main", "Bottom")
+        middle = below(76, "topic/middle", "6" * 40, "topic/bottom", "Merges after: #75")
+        return middle, bottom
+
+    def test_validation_accepts_a_stacked_pr_and_still_tests_it_on_main(self):
+        self.stack_setup()
+        args = (str(PR), "--expect-head", HEAD)
+        title = f"GE PR #{PR} head {HEAD} base {BASE} squash tree {TREE}"
+        self.assertIn(title, self.cli(validate_pr, *args, "--dry-run"))
+        self.assertEqual(self.fake.writes, [])
+        self.assertIn(title, self.cli(validate_pr, *args, "--dispatch"))
+        self.assertEqual(self.fake.writes, [("POST", "actions/workflows/8/dispatches",
+                                             {"ref": "main", "inputs": {"pr": str(PR), "head": HEAD}})])
+        with patch.dict(os.environ, actions_env(), clear=True):
+            self.assertIn(title, self.cli(validate_pr, *args, "--expect-base", BASE, "--admit"))
+        squashes = {call[3:5] for call in self.fake.calls if call[:2] == ("git", "merge-tree")}
+        self.assertEqual(squashes, {(BASE, HEAD)})
+
+    def test_validation_refuses_a_stack_it_cannot_verify_down_to_main(self):
+        args = (str(PR), "--expect-head", HEAD, "--dispatch")
+
+        def undeclared(middle, bottom):
+            self.fake.pr["body"] = "Merges after: #75"
+
+        def middle_undeclared(middle, bottom):
+            middle["body"] = None
+
+        def release_branch(middle, bottom):
+            self.fake.stack.clear()
+
+        def two_open_prs(middle, bottom):
+            self.fake.stack["topic/middle"].append(dict(middle))
+
+        def loop(middle, bottom):
+            bottom["base"]["ref"], bottom["body"] = "topic/middle", "Merges after: #76"
+
+        def fork(middle, bottom):
+            middle["head"]["repo"] = {"full_name": "someone/GraphicsEngine"}
+
+        def moved_prerequisite(middle, bottom):
+            self.fake.absent_ancestor_pairs.add((middle["head"]["sha"], HEAD))
+
+        def moved_bottom(middle, bottom):
+            self.fake.absent_ancestor_pairs.add((bottom["head"]["sha"], middle["head"]["sha"]))
+
+        def lagging_api(middle, bottom):
+            self.fake.remote["topic/middle"] = OTHER
+
+        for change, reason in (
+                (undeclared, "declare 'Merges after: #76'"),
+                (middle_undeclared, "declare 'Merges after: #75'"),
+                (release_branch, "neither main nor the branch of an open PR"),
+                (two_open_prs, "more than one open PR"),
+                (loop, "loops back to #76"),
+                (fork, "no fork"),
+                (moved_prerequisite, "PR #77 does not contain the current head of its prerequisite #76"),
+                (moved_bottom, "PR #76 does not contain the current head of its prerequisite #75"),
+                (lagging_api, "PR #76 and origin disagree")):
+            with self.subTest(change=change.__name__):
+                self.fake.__init__()
+                change(*self.stack_setup())
+                self.assertIn(reason, self.cli(validate_pr, *args, success=False))
+                self.assertEqual(self.fake.writes, [])
+
+    def test_retarget_during_validation_admission_is_refused(self):
+        self.stack_setup()
+        retargeted = {**self.fake.pr, "base": {**self.fake.pr["base"], "ref": "main"}}
+        normal_api = self.fake.api
+        for reads_before_retarget in (1, 2):
+            reads = []
+
+            def api(method, path, *rest):
+                if path == f"pulls/{PR}":
+                    reads.append(path)
+                    if len(reads) > reads_before_retarget:
+                        return retargeted
+                return normal_api(method, path, *rest)
+
+            with self.subTest(reads=reads_before_retarget), patch.object(self.fake, "api", side_effect=api):
+                self.assertIn("changed", self.cli(validate_pr, str(PR), "--expect-head", HEAD,
+                                                  "--dispatch", success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_stacked_pr_cannot_be_merged_pushed_or_overridden_even_with_green_ci(self):
+        self.stack_setup()
+        self.fake.checkout_head = HEAD
+        for module, args in ((merge_pr, (str(PR), "--expect-head", HEAD)),
+                             (merge_pr, (str(PR), "--expect-head", HEAD, "--owner-override", "--reason", "Test")),
+                             (push, (str(PR),))):
+            with self.subTest(args=args):
+                self.assertIn("must target main", self.cli(module, *args, success=False))
+        self.assertIn("must target main", self.ci_observation(success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_merge_needs_ci_that_included_each_prerequisite_as_it_landed(self):
+        landed, final = "7" * 40, "8" * 40
+        self.fake.pr["body"] = "Merges after: #76"
+        self.fake.prerequisites["pulls/76"] = {
+            "number": 76, "state": "closed", "merged_at": "2026-12-17T22:00:00Z", "merge_commit_sha": landed,
+            "base": {"ref": "main", "repo": {"full_name": REPO}}, "head": {"sha": final}}
+        self.fake.runs = [run(base=OTHER)]  # tested before the prerequisite landed
+        self.fake.jobs = [job(head=OTHER)]
+        before_landing, not_in_head = (landed, OTHER), (final, HEAD)
+        # The stacked head already carried the prerequisite exactly as it landed.
+        self.fake.absent_ancestor_pairs = {before_landing}
+        self.assertIn("CI run 20 attempt 1", self.merge_dry())
+        # A run on a main that includes the landing covers a head without it.
+        self.fake.absent_ancestor_pairs = {not_in_head}
+        self.assertIn("CI run 20 attempt 1", self.merge_dry())
+        # The prerequisite changed after the stacked run.
+        self.fake.absent_ancestor_pairs = {before_landing, not_in_head}
+        self.assertIn("did not include prerequisite PR #76 as it landed", self.merge_dry(success=False))
+        self.fake.prerequisites["pulls/76"]["head"] = None
+        self.assertIn("prerequisite PR head", self.merge_dry(success=False))
+        self.assertEqual(self.fake.writes, [])
 
     def test_self_red_native_review_still_blocks_others(self):
         note = review("COMMENTED", ident=3, reviewer="pr-author")

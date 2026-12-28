@@ -215,6 +215,45 @@ class RealSquashTreeTests(unittest.TestCase):
         self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
         self.assertEqual(output.read_text().splitlines(), ["scope=full", f"head_sha={local}", f"base_sha={base}"])
 
+    def test_stacked_head_is_tested_as_main_with_its_whole_stack(self):
+        self.git(self.source, "switch", "-c", "upper", "topic")
+        (self.source / "upper.cpp").write_text("int upper;\n", encoding="utf-8")
+        upper = self.commit("Dependent change")
+        self.git(self.source, "switch", "main")
+        base = self.build_current()["base"]["sha"]
+        self.git(self.source, "push", str(self.server), f"{upper}:refs/heads/upper", f"{upper}:refs/pull/43/head")
+        repo = {"full_name": flow.REPO}
+
+        def pr(number, tip, ref, target, body):
+            return {"number": number, "state": "open", "draft": False, "mergeable": None, "body": body,
+                    "html_url": f"https://github.com/{flow.REPO}/pull/{number}",
+                    "base": {"sha": self.fork, "ref": target, "repo": repo},
+                    "head": {"sha": tip, "ref": ref, "repo": repo}}
+
+        rows = {"pulls/42": pr(42, self.head, "topic", "main", ""),
+                "pulls/43": pr(43, upper, "upper", "topic", "Merges after: #42")}
+
+        def api(path, *, pages=False, query=()):
+            return [[row for row in rows.values() if f"head=Minu-Park:{row['head']['ref']}" in query]] \
+                if pages else rows[path]
+
+        with (patch.object(flow, "ROOT", self.client), patch.object(flow, "verify_origin"),
+              patch.object(flow, "api", api)):
+            admitted = flow.validation_admission(43, upper)
+            tree = flow.validation_tree(admitted)
+            self.assertEqual(admitted["base"]["sha"], base)
+            self.assertEqual(self.git(self.client, "show", f"{tree}:main.cpp"), "int current_main;")
+            self.assertIn("changed by topic", self.git(self.client, "show", f"{tree}:shared.txt"))
+            self.assertEqual(self.git(self.client, "show", f"{tree}:upper.cpp"), "int upper;")
+
+            # A fix lands on the prerequisite branch; the dependent PR has not integrated it.
+            self.git(self.source, "switch", "topic")
+            (self.source / "fix.cpp").write_text("int fix;\n", encoding="utf-8")
+            rows["pulls/42"]["head"]["sha"] = fixed = self.commit("Review fix")
+            self.git(self.source, "push", str(self.server), f"{fixed}:refs/heads/topic", f"{fixed}:refs/pull/42/head")
+            with self.assertRaisesRegex(flow.Refused, "does not contain the current head of its prerequisite #42"):
+                flow.validation_admission(43, upper)
+
     def test_ci_tool_ownership_and_version_changes_are_validated_like_any_other_change(self):
         self.git(self.source, "switch", "topic")
         changes = {".github/scripts/check.py": "print('checked')\n", "tools/git/extra.py": "VALUE = 1\n",
