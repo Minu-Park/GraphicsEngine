@@ -1,14 +1,19 @@
 #include <GraphicsEngine/GraphicsFrame.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <vector>
 
 GraphicsResult<GraphicsFrame> produceFrame();
 bool canDescribeStandardSampleLayout();
 bool canPublishStandardSourceView();
 bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output);
+bool produceCoverageSourceImages(GraphicsFrame& output);
 
 #define EXPECT(condition) \
     do { \
@@ -107,13 +112,103 @@ static int verifyAffineSourceRange()
     return EXIT_SUCCESS;
 }
 
+static int verifyCoverageSourceImages()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    GraphicsFrame frame;
+    // The producer's local arrays and builder are gone. Read only the
+    // published public frame and its explicit metadata.
+    EXPECT(produceCoverageSourceImages(frame));
+    EXPECT(frame.isValid() && frame.sourceComponents().size() == 2U && frame.images().size() == 4U);
+    const auto& reported = frame.sourceComponents()[0];
+    const auto& alias = frame.images()[0];
+    const auto& crop = frame.images()[1];
+    const auto& unknown = frame.images()[2];
+    const auto& unreported = frame.sourceComponents()[1];
+    const auto& unreportedAlias = frame.images()[3];
+
+    const GraphicsFormatIdentity expectedFormat{GraphicsFormatAuthority::GenTL, 0x01080001U, 4U, {}};
+    const std::uint8_t expectedRows[]{0, 42, 0, 0, 5, 0xA1, 6, 7, 255, 9, 10, 0xB2};
+    for (const auto* source : {&reported, &unreported})
+    {
+        EXPECT(source->payload.layout.format == expectedFormat && !source->payload.layout.standardLayoutFormat);
+        EXPECT(source->payload.layout.source.sourceId == 0U);
+        EXPECT(source->payload.layout.parts.size() == 1U && source->payload.partBytes.size() == 1U);
+        const auto& part = source->payload.layout.parts.front();
+        EXPECT(part.source.partId == 0U && part.source.reportedXOffset == 0U && !part.source.reportedYOffset);
+        EXPECT(part.source.reportedXPadding == 1U);
+        EXPECT(part.raster && part.raster->rowStrideBits == 48U);
+        const auto& bytes = source->payload.partBytes.front();
+        EXPECT(bytes.size() == sizeof(expectedRows));
+        EXPECT(std::equal(std::begin(expectedRows), std::end(expectedRows), bytes.begin()));
+    }
+    EXPECT(reported.descriptor.id == "reported" && alias.descriptor.id == "reported-alias");
+    EXPECT(unreported.descriptor.id == "unreported" && unreportedAlias.descriptor.id == "unreported-alias");
+    EXPECT(alias.payload.width == 5 && alias.payload.height == 2 && alias.payload.stride == 6);
+    EXPECT(alias.payload.pixelFormat == GraphicsImagePixelFormat::Mono8);
+    EXPECT(alias.payload.data() == reported.payload.partBytes.front().data());
+    EXPECT(unreportedAlias.payload.data() == unreported.payload.partBytes.front().data());
+    EXPECT(alias.descriptor.sampleAliases.size() == 1U && !alias.descriptor.rasterCoverage);
+    EXPECT(alias.descriptor.sampleAliases.front().sourceComponentId == reported.descriptor.id
+        && alias.descriptor.sampleAliases.front().partIndex == 0U);
+    const auto* attr = reported.descriptor.capture.attributes.find("Synthetic.CoverageSource");
+    EXPECT(attr && attr->type == GraphicsAttributeType::Integer && attr->integer == 0);
+
+    const auto declared = frame.imageRasterCoverage(alias.descriptor.id);
+    EXPECT(reported.descriptor.rasterCoverage && declared && declared->resourceId == reported.descriptor.id);
+    EXPECT(declared->report == &*reported.descriptor.rasterCoverage && declared->report->sourcePartIndex == 0U);
+    EXPECT(std::holds_alternative<Regions>(declared->report->coverage));
+    const auto& regions = std::get<Regions>(declared->report->coverage);
+    EXPECT(regions.size() == 3U);
+    const std::array<State, 10> expected{
+        State::Measured, State::Measured, State::Unavailable, State::Unknown, State::Unknown,
+        State::Measured, State::Measured, State::Unavailable, State::Unknown, State::Unknown};
+    for (std::uint64_t row = 0; row < 2U; ++row)
+        for (std::uint64_t col = 0; col < 5U; ++col)
+            EXPECT(graphicsRasterCoverageAt(declared->report->coverage, col, row) == expected[row * 5U + col]);
+
+    // A crop is independently owned and has an explicit complete report of
+    // its own smaller measured grid, not an implicit inheritance of raw coverage.
+    EXPECT(crop.descriptor.id == "measured-crop" && crop.payload.width == 2 && crop.payload.height == 2);
+    EXPECT(crop.descriptor.sampleAliases.empty() && crop.descriptor.derivedFromSources.size() == 1U);
+    EXPECT(crop.descriptor.derivedFromSources.front().sourceComponentId == reported.descriptor.id
+        && crop.descriptor.derivedFromSources.front().partIndex == 0U);
+    EXPECT(crop.payload.data() != reported.payload.partBytes.front().data());
+    const std::uint8_t expectedCrop[]{0, 42, 6, 7};
+    EXPECT(crop.payload.pixels.size() == sizeof(expectedCrop));
+    EXPECT(std::equal(std::begin(expectedCrop), std::end(expectedCrop), crop.payload.pixels.begin()));
+    const auto complete = frame.imageRasterCoverage(crop.descriptor.id);
+    EXPECT(crop.descriptor.rasterCoverage && complete && complete->resourceId == crop.descriptor.id);
+    EXPECT(complete->report == &*crop.descriptor.rasterCoverage && !complete->report->sourcePartIndex);
+    EXPECT(std::holds_alternative<GraphicsCompleteRasterCoverage>(complete->report->coverage));
+    for (std::uint64_t row = 0; row < 2U; ++row)
+        for (std::uint64_t col = 0; col < 2U; ++col)
+            EXPECT(graphicsRasterCoverageAt(complete->report->coverage, col, row) == State::Measured);
+
+    const auto unknownCoverage = frame.imageRasterCoverage(unknown.descriptor.id);
+    EXPECT(unknown.descriptor.id == "explicit-unknown" && unknownCoverage && unknown.descriptor.rasterCoverage);
+    EXPECT(unknownCoverage->resourceId == unknown.descriptor.id
+        && unknownCoverage->report == &*unknown.descriptor.rasterCoverage);
+    EXPECT(std::holds_alternative<Regions>(unknownCoverage->report->coverage));
+    EXPECT(std::get<Regions>(unknownCoverage->report->coverage).empty());
+    EXPECT(graphicsRasterCoverageAt(unknownCoverage->report->coverage, 0U, 0U) == State::Unknown);
+    EXPECT(!unreported.descriptor.rasterCoverage && !unreportedAlias.descriptor.rasterCoverage);
+    EXPECT(!frame.imageRasterCoverage(unreportedAlias.descriptor.id));
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char* argv[])
 {
     // Allow a focused positive installed-SDK preflight. The existing default
     // consumer still exercises every old case and this new fixture.
+    if (argc == 2 && std::strcmp(argv[1], "--coverage-positive") == 0)
+        return verifyCoverageSourceImages();
     const auto affine = verifyAffineSourceRange();
     if (affine != EXIT_SUCCESS || (argc == 2 && std::strcmp(argv[1], "--affine-positive") == 0))
         return affine;
+    const auto coverage = verifyCoverageSourceImages();
+    if (coverage != EXIT_SUCCESS) return coverage;
     EXPECT(canDescribeStandardSampleLayout());
     EXPECT(canPublishStandardSourceView());
     const auto result = produceFrame();
