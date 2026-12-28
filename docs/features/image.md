@@ -70,6 +70,11 @@ Manual all-channel display uses that view. Channel subsets and unaligned rows
 use the native tile converter in manual mode, and Fit can decode a smaller
 raster. Leaving sampled Fit restores full source resolution before using the
 direct view. The status follows the installed raster and accepted tile state.
+High-depth RGB/BGR and their existing alpha or alignment-component variants
+using the packed RGB decoder read the accepted, byte-aligned source rectangle
+directly from the original rows, including word-aligned packing. The tile
+raster is converted without first copying an intermediate compact source crop;
+source coordinates, nearest sampling, channel masks and alpha are unchanged.
 
 For 8-bit Bayer without a channel transform and packed Mono12 with an 8-bit
 display window, the manual path chooses between a full-frame conversion and

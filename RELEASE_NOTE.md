@@ -30,6 +30,8 @@
 
 - Organized Range surfaces now prepare topology and pack vertices directly from the retained original grid, without materializing compact XYZ, duplicate Height, Intensity, Confidence and RGB arrays before the RHI draw payload. Original sample IDs, calibrated coordinates, masks, colors and normals retain their meaning.
 
+- High-depth packed RGB/BGR tiles decode their accepted source rectangle directly from original rows rather than materializing a compact source crop before the required display raster. Existing packing, channel masks, alpha and source readout remain unchanged.
+
 - ROI context menu analysis and Delete stay bound to the originally selected region when another ROI is removed while the menu is open. A removed target is no longer replaced by a different ROI.
 
 - Opening a GFD containing one fully described RGB8/10/12/16_Planar original component and no typed presentation can display the existing RGB view, while retaining the original data and its capture metadata. Existing typed views are not duplicated; generic file loading and live frame ingress remain unchanged.
