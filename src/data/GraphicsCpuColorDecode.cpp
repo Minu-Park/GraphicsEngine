@@ -113,6 +113,20 @@ GraphicsResult<GraphicsFrame> deriveSourceRows(GraphicsFrameContext& context,
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = source->descriptor.capture;
         descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
+        // These projections retain the same logical pixels. An explicit
+        // whole-grid report belongs on the independent image; in a single
+        // part, part zero is that same grid. A report for just one RGB plane
+        // does not establish coverage of a complete color pixel.
+        if (const auto& report = source->descriptor.rasterCoverage; report)
+        {
+            const auto& layout = source->payload.layout;
+            const bool matchingComponent = !report->sourcePartIndex && layout.extent
+                && layout.extent->width == static_cast<std::uint64_t>(rows->width)
+                && layout.extent->height == static_cast<std::uint64_t>(rows->height);
+            const bool matchingSinglePart = layout.parts.size() == 1U && report->sourcePartIndex == 0U;
+            if (matchingComponent || matchingSinglePart)
+                descriptor.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, report->coverage};
+        }
         return builder.publish();
     }
     catch (const std::bad_alloc&)

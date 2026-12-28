@@ -12316,6 +12316,8 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
     QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
     QVERIFY(image.descriptor.sampleAliases.empty());
     const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
+    QCOMPARE(coverage.has_value(), projectsCoverage(spec));
+    if (coverage) QVERIFY(!coverage->report->sourcePartIndex);
 
     ImageViewBackend* active = nullptr;
     const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
@@ -12349,8 +12351,6 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
                     .arg(code(spec,x,y,0)).arg(code(spec,x,y,1)).arg(code(spec,x,y,2));
             QTRY_COMPARE(pointer->toolTip(), label);
         }
-    QCOMPARE(coverage.has_value(), projectsCoverage(spec));
-    if (coverage) QVERIFY(!coverage->report->sourcePartIndex);
 }
 
 void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleFrame_data()
