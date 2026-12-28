@@ -33,6 +33,7 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "data/GraphicsCpuProcessing.h"
 #include "data/GraphicsCpuRangeProfile.h"
+#include "data/GraphicsRangeGeometry.h"
 #include "data/GraphicsCpuProjection.h"
 #include "graphics/data/ScreenProjection.h"
 #include "data/GraphicsCpuColorDecode.h"
@@ -6730,22 +6731,24 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
 {
     QTest::addColumn<bool>("planar");
     QTest::addColumn<int>("report");
-    QTest::addColumn<bool>("identityCalibration");
+    QTest::addColumn<int>("calibration");
     QTest::addColumn<bool>("expectRange");
-    QTest::newRow("interleaved") << false << 0 << true << true;
-    QTest::newRow("interleaved-complete-part") << false << 1 << true << true;
-    QTest::newRow("planar") << true << 0 << true << true;
-    QTest::newRow("planar-complete") << true << 2 << true << true;
-    QTest::newRow("other-calibration") << false << 0 << false << false;
-    QTest::newRow("coverage-unknown") << true << 3 << true << false;
-    QTest::newRow("single-plane-report") << true << 1 << true << false;
+    QTest::newRow("interleaved") << false << 0 << 0 << true;
+    QTest::newRow("interleaved-complete-part") << false << 1 << 0 << true;
+    QTest::newRow("planar") << true << 0 << 0 << true;
+    QTest::newRow("planar-complete") << true << 2 << 0 << true;
+    QTest::newRow("other-calibration") << false << 0 << 1 << false;
+    QTest::newRow("unreported-scale") << false << 0 << 2 << false;
+    QTest::newRow("configured-invalid-marker") << false << 0 << 3 << false;
+    QTest::newRow("coverage-unknown") << true << 3 << 0 << false;
+    QTest::newRow("single-plane-report") << true << 1 << 0 << false;
 }
 
 void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordinates()
 {
     QFETCH(bool, planar);
     QFETCH(int, report);
-    QFETCH(bool, identityCalibration);
+    QFETCH(int, calibration);
     QFETCH(bool, expectRange);
     constexpr std::array<std::array<float,4>,3> values{{
         {-1.25F,-0.5F,-1.F,-0.25F}, {2.F,2.25F,3.F,3.5F}, {0.F,3.25F,4.F,9.5F}}};
@@ -6797,9 +6800,13 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
     for (const char axis : {'A','B','C'})
     {
         const auto suffix = std::string("[Coordinate") + axis + "]";
-        attrs.setReal("Scan3dCoordinateScale" + suffix,identityCalibration ? 1.0 : 2.0);
+        if (calibration != 2 || axis != 'B')
+            attrs.setReal("Scan3dCoordinateScale" + suffix,calibration == 1 ? 2.0 : 1.0,
+                planar ? "mm" : "");
         attrs.setReal("Scan3dCoordinateOffset" + suffix,0.0,"mm");
-        attrs.setBoolean("Scan3dInvalidDataFlag" + suffix,false);
+        attrs.setBoolean("Scan3dInvalidDataFlag" + suffix,calibration == 3);
+        if (calibration == 3)
+            attrs.setReal("Scan3dInvalidDataValue" + suffix,-999.0);
     }
     if (report == 1 || report == 2)
         source.descriptor().rasterCoverage = GraphicsRasterCoverageReport{
@@ -6827,6 +6834,7 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
         QVERIFY(frame.images().empty());
         const auto& raw = *frame.firstSourceComponent();
         QVERIFY(raw.payload.layout.format == layout.format);
+        QCOMPARE(frame.metadata().frameIndex.value(),std::uint64_t(92));
         QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture,published.value().firstSourceComponent()->descriptor.capture));
         QCOMPARE(raw.payload.partBytes.size(),original.size());
         for (std::size_t p = 0; p < partCount; ++p)
@@ -6851,6 +6859,9 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
         if (!expectRange) return;
         const auto& view = *frame.firstRange();
         const auto& range = view.payload;
+        for (const auto& bytes : raw.payload.partBytes)
+            for (const auto* coordinates : {&range.xValues,&range.yValues,&range.zValues})
+                QVERIFY(static_cast<const void*>(coordinates->data()) != static_cast<const void*>(bytes.data()));
         QCOMPARE(range.xyCoordinateMode,RangeFrameXYCoordinateMode::ExplicitXY);
         QCOMPARE(range.lengthUnit,GraphicsLengthUnit::Millimeter);
         QCOMPARE(range.width,width);
@@ -6894,6 +6905,18 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
     const auto& root = *opened.sources.front().root;
     check(root);
     if (QTest::currentTestFailed()) return;
+    if (expectRange)
+    {
+        const auto projected = GraphicsRangeGeometry::deriveCartesianAbcView(
+            context,published.value(),"original-abc","derived-abc");
+        QVERIFY(projected);
+        for (std::size_t p = 0; p < partCount; ++p)
+            QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[p].data(),
+                     published.value().firstSourceComponent()->payload.partBytes[p].data());
+        QVERIFY(!published.value().firstRange());
+        check(projected.value());
+        checkRelocatedSourceFrame(projected.value(),context,partCount + 3U,check);
+    }
     const auto viewPath = directory.filePath(QStringLiteral("cartesian-view.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(root,viewPath).success);
     const auto restored = service->load(viewPath,context);

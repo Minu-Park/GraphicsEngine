@@ -11,7 +11,8 @@ presentation and physical acquisition acceptance are different facts.
 ## Snapshot and counts
 
 Source baseline GE `50a4bd67107a5e5858e0f09492c5d299bce07994`, including the
-explicit generic YCbCr411 projection in this change.
+explicit generic YCbCr411 and YCbCr420 projections and the qualified
+Cartesian ABC32f projections in the current stack.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -30,14 +31,16 @@ names and numbers, not a separately invented format schema.
 | Exact raster alias and separate qualified derived layout | 16 |
 | Derived raster only | 16 |
 | Exact Range Z alias (not a raster or automatic raw Open) | 1 |
-| Active identities with no independent standardized GE interpretation established | 161 |
+| Derived calibrated Cartesian Range only | 2 |
+| Active identities with no independent standardized GE interpretation established | 159 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
 Thus there are **94** raster alias IDs (84 PFNC + 10 GigE Vision) and **32**
 derived raster IDs, with 16 IDs in both sets because their byte-strided and
 continuous layouts have different interpretations. The distinct raster union is
-110; adding the single Range Z alias makes **111 of 272 active IDs with at
-least one specific implemented interpretation**. This is not complete PFNC
+110; adding the single Range Z alias and two derived organized Range IDs
+makes **113 of 272 active IDs with at least one specific implemented
+interpretation**. This is not complete PFNC
 support, all-layout conformance, performance or physical model certification.
 
 ## How to use the matrix
@@ -51,7 +54,7 @@ queries and `addSourceImageView` / `addSourceRangeView` consume the exact
 declared layout contract, not a format capability boolean. See
 [GraphicsSourceView.h](../../include/GraphicsEngine/frame/GraphicsSourceView.h)
 and [frame](../architecture/frame.md). An alias shares original storage; a
-derived image has its own representation and `derivedFromSources` provenance.
+derived image or Range has its own representation and `derivedFromSources` provenance.
 Its display codes or colors do not replace the original. General GFD load and
 Live ingress do not automatically convert every original.
 
@@ -70,7 +73,11 @@ calibration and validity; the identifier alone is not a physical unit.
 The derived column describes the current explicit CPU interpretation, not a
 public decoder enum: `L` = qualified line-padded raster, `C` = complete
 explicitly LSB-first image-continuous sequence, `P` = three matching ordered
-R/G/B planes, `S` = exact ordered two-plane 4:2:0 semiplanar declaration. Packed derived layouts retain the specifically described LSB
+R/G/B planes, `S` = exact ordered two-plane 4:2:0 semiplanar declaration,
+`ABC` = qualified explicitly calibrated native Cartesian Range (interleaved
+A/B/C or three matching ordered individual Float32 coordinate planes).
+Its exact source-local SFNC identity-calibration requirements are described
+in [frame](../architecture/frame.md). Packed derived layouts retain the specifically described LSB
 order. Word planar inputs and 16-bit diagnostic originals require the
 reported little-endian order. `role` requires explicit Range or Disparity
 for C16. Only defined unpacked Confidence1 numeric codes become a measured
@@ -95,13 +102,17 @@ formal standards certification or physical acquisition was run for this matrix.
   view. `V+H`: also explicit full/compact readout or hover evidence for at least
   one stated interpretation of that identity. `Z`: original Float32 Z and
   independent Range scale/offset/mask tested; no inferred calibration.
+  `XYZ+H`: exact native XYZ and physical unit, independent source/derived
+  provenance and full physical-coordinate Range hover.
 - Render `2D`: per-ID ordinary raster/presentation or comparison against
   an independently authored corresponding typed view. Bayer and BiColor
   interpolate display colors, not new measured components. Generic 4:2:2
   hover reports original Y and associated shared chroma codes separately
   from derived RGB. `Range*`: existing typed Range consumer; the dedicated
   Z fixture establishes its values/metadata and typed publication rather
-  than a separate physical GPU rendering test.
+  than a separate physical GPU rendering test. `Range+`: exact native
+  coordinate hover and actual CPU point-cloud/surface construction; no
+  native GPU framebuffer or hardware claim.
 - GFD `T`: normal per-ID original + typed/derived representation roundtrip
   fixture, including applicable bytes and relationship; `P`: the named
   identifier is retained as an ordered plane of a tested planar parent,
@@ -141,6 +152,8 @@ must not be inferred to have run from this inventory.
 | Y411 | `standardYcbcr411GfdKeepsSharedChroma`: both exact generic 4:1:1 orders, complete four-column line groups, actual direct CPU projection and GFD Open service, shared chroma associations, exact original bytes and coverage, typed reopen and relocated record. |
 | Y411-limit | `standardYcbcr411OtherColorimetryStaysOriginal`: complete normal BT.601 and BT.709 4:1:1 originals retain their actual identity and bytes on GFD Open without the generic color interpretation. |
 | Y420 | `dartESemiplanarGfdProjectsOriginalColorCodes`, `--standard-ycbcr420` and [semiplanar fixture](../../tests/GraphicsStandardYcbcr420SourceFixture.h): PFNC 2.5 §§7.2,9.1; complete two-plane dense/padded source, derived 4:2:2 shared chroma, RGB/readout and normal GFD Open/roundtrip. No Live or direct alias claim. |
+| ABC | `standardCartesianAbcGfdKeepsCalibratedCoordinates`: exact native interleaved C0 / ordered planar C1, explicitly calibrated Cartesian identity subset, original bytes and per-part identities, Range XYZ/hover/cloud/mesh, typed GFD and relocated record; no-report and whole Complete remain independent of numeric validity. Other reported calibration, configured invalid marker, unreported scale and noncomplete or plane-only coverage stay original-only. |
+| ABC-part | The same planar parent fixture retains its exact individually identified A32f, B32f and C32f parts; A/B do not acquire independent interpreters. |
 | B1 | `standardMono1pAliasKeepsOriginalCodes`, [Binary fixture](../../tests/GraphicsStandardMono1pSourceFixture.h): complete byte-strided LSB Binary, codes 0/1 and black/white presentation. |
 | X | `standardRgb8a32AliasKeepsThreeOriginalCodes`, [aligned color fixture](../../tests/GraphicsStandardRgbAlignedSourceFixture.h): three measured codes and original alignment byte, GFD and record. |
 | AO | [GraphicsEngineFrameRoutingTests.cpp](../../tests/GraphicsEngineFrameRoutingTests.cpp), `rawCanonicalImageGfdOpenKeepsExactAlias`: four normal raw-only Mono8/Mono1p/RGB8a32/Mono32 cases; exact source pointer and existing producer view retained. |
@@ -176,7 +189,7 @@ registry rows. Producer integration and physical acceptance remain separate.
 
 | Priority | Established product/producer data | GE interpretation and remaining work |
 | --- | --- | --- |
-| 1: Basler Camera | [Area/line model list](https://docs.baslerweb.com/pixel-format): audited 440 model rows, 50 display labels after removing footnote markers (some spelling artifacts, not 50 distinct PFNC IDs). Actual Mono/Bayer depths, RGB/BGR, BiColor and generic YCbCr422 families; [blaze](https://docs.baslerweb.com/pixel-format-(blaze)) Mono16 Intensity, C16/ABC32f and Confidence16; [stereo ace](https://docs.baslerweb.com/pixel-format-(stereo-ace)) and [stereo mini](https://docs.baslerweb.com/pixel-format-(stereo-mini)) documented intensity, disparity, confidence or specialized coordinate resources. Camera owner [5712df89](https://github.com/Minu-Park/Camera/tree/5712df8997c91fe66601fcb7f7c079c63dcd7a48) retains explicitly reported original roles. | Qualified ordinary listed raster layouts and standalone C16/Confidence diagnostics as in the matrix. Do not infer coordinate calibration, paired Range validity or physical coverage. A model-listed Mono14 does not prove the producer can report that exact layout through the current pylon enum. [rc_cube](https://docs.baslerweb.com/stereovisard/rc_cube/pdf/rc_cube_manual_en.pdf#page=396) color Intensity/IntensityCombined YCbCr411_8 now has an explicit GFD Open projection for qualified complete line-padded four-column groups, retaining original and associated codes in the separate typed 422 image. Other group layouts and actual producer/physical acceptance remain separate. [dart E](https://docs.baslerweb.com/pixel-format-(dart-e)) documents YCbCr420 semiplanar on daA2500-60mci and daA4200-30mci with i.MX8M Mini. The exact two-plane GFD projection preserves original codes and replicates shared chroma vertically into a separate derived 4:2:2 view. Legacy YUV order/range and vendor Error8/BslMJPG, compound 3D and provider calibration require their own qualified evidence. |
+| 1: Basler Camera | [Area/line model list](https://docs.baslerweb.com/pixel-format): audited 440 model rows, 50 display labels after removing footnote markers (some spelling artifacts, not 50 distinct PFNC IDs). Actual Mono/Bayer depths, RGB/BGR, BiColor and generic YCbCr422 families; [blaze](https://docs.baslerweb.com/pixel-format-(blaze)) Mono16 Intensity, C16/ABC32f and Confidence16; [stereo ace](https://docs.baslerweb.com/pixel-format-(stereo-ace)) and [stereo mini](https://docs.baslerweb.com/pixel-format-(stereo-mini)) documented intensity, disparity, confidence or specialized coordinate resources. Camera owner [5712df89](https://github.com/Minu-Park/Camera/tree/5712df8997c91fe66601fcb7f7c079c63dcd7a48) retains explicitly reported original roles. | Qualified ordinary listed raster layouts and standalone C16/Confidence diagnostics as in the matrix. Do not infer coordinate calibration, paired Range validity or physical coverage. A model-listed Mono14 does not prove the producer can report that exact layout through the current pylon enum. [rc_cube](https://docs.baslerweb.com/stereovisard/rc_cube/pdf/rc_cube_manual_en.pdf#page=396) color Intensity/IntensityCombined YCbCr411_8 now has an explicit GFD Open projection for qualified complete line-padded four-column groups, retaining original and associated codes in the separate typed 422 image. Other group layouts and actual producer/physical acceptance remain separate. [dart E](https://docs.baslerweb.com/pixel-format-(dart-e)) documents YCbCr420 semiplanar on daA2500-60mci and daA4200-30mci with i.MX8M Mini. The exact two-plane GFD projection preserves original codes and replicates shared chroma vertically into a separate derived 4:2:2 view. Legacy YUV order/range and vendor Error8/BslMJPG, compound 3D and provider calibration require their own qualified evidence. The organized C0/C1 Cartesian identity subset now has an explicitly authored native Float32 Range projection in GE; Camera already interprets blaze interleaved data independently, but PFNC identity and the manufacturer’s [millimetre XYZ description](https://docs.baslerweb.com/processing-measurement-results) alone do not establish all selected A/B/C calibration and invalid-data facts for generic raw-only Open. Do not infer Stereo mini units or claim physical activation. |
 | 1: Basler Framegrabber | [CXP area applet](https://docs.baslerweb.com/pdf/cxp12-ic-2c/Acq_SingleCXP12Area_fglib.pdf#page=101) and [line applet](https://ja.docs.baslerweb.com/frame-grabbers/pdf/if-cxp12-p/Acq_PentaCXP12Line_fglib.pdf#page=117) document 38 and 24 nominal DMA output entries (44 distinct names together). Accepted adapter [d05fc77b](https://github.com/Minu-Park/Framegrabber/tree/d05fc77b5cddea02088d1dfdcb2fb338a0e81b63) names 44 conditional canonical identity candidates including alternate word/packed RGB choices. These counts are different objects, not a physical acceptance count. | Existing exact Mono/Bayer/RGB/BGR/alpha/BiColor interpretation when actual advertised layout and bit alignment qualify. Actual 42-bit RGB/BGR14p is a vendor-derived output, not a new invented standard ID; a 48-bit alternative is distinct. FG YUV byte order and matrix/range cannot be established from the applet display label alone. |
 | 2: Heliotis C4 plugin | Official [H8](https://www.heliotis.com/en/h8/) and [H8/H9 documentation](https://www.heliotis.com/en/dl_documentation/) establish WLI height; accepted plugin [f49dbd3d](https://github.com/Minu-Park/HeliotisC4/tree/f49dbd3dabcf1d0283aa0b41cba68b0d5cf6b341) describes H8 normal Range/Reflectance with actual C4Hdl UInt16/Float64 host arrays and reported vendor facts. The separate [heliCam C4](https://www.heliotis.com/en/c4/) I/Q, amplitude and phase capabilities are not proof of H8 wire formats. | Existing calibrated Range/native integer Intensity, floating auxiliary measurements as Range channels. No per-ID PFNC priority flag: native host arrays and vendor identities must not be relabelled as standard wire packing. Obtain the actual model/part/getter contract and reported calibration, not assumed Phase/Confidence or standalone Float64 semantics. Manufacturer [programming documentation](https://www.heliotis.com/en/tutorial/getting-started-with-the-heliotis-gen4-sdk-part-2-programming-examples-and-documentation/) identifies installed feature documents; exact standalone part formats are unverified here. |
 | 3: LMI Gocator | [GoPxL intensity output](https://em.lmi3d.com/manuals/gopxl/gopxl-1.0/G5/Content/WebInterface/Acquire/DataViewer/IntensityOutput.htm) documents ordinary per-point 8-bit data; [G2520 example](https://support.lmi3d.com/hc/en-us/articles/360033663351-Maximum-number-of-frames-that-can-be-stored-on-a-Gocator-sensor) distinguishes uniform height and nonuniform XYZ plus intensity. Accepted native GDP adapter [b940d49a](https://github.com/Minu-Park/Gocator/tree/b940d49a17fe4161698df6695ab0d5e10c9ed378) handles image, range/surface/profile data and vendor-native tuples; SDK GoGdpPixelFormat.h has 74 distinct numeric standard ID candidates. Model-family support and enum values do not prove actual data output. | Native typed GE Mono/RGB/Range, calibrated Float32 physical Z and independent intensity when produced. Preserve the actual SDK-reported original IntensityPixelFormat metadata when available; a producer-owner task, not a new synthetic PFNC alias. SDK includes both generic 4:1:1 orders and separate BT.601/709 colors, so the same qualified generic 411 interpretation can benefit this producer when actual layout/identity is established; the other colorimetries remain distinct. Do not reinterpret LMI's separate GenTL composite height/intensity/stamp data as scene RGB. |
@@ -192,8 +205,11 @@ co-sited chroma replicates into the second row of each group in a distinct
 YCbCr422 view while original Y and CbCr codes, padding and provenance remain.
 This is not a Live or Direct acceptance claim.
 Bayer4p also needs a truthful CFA measured-depth/presentation contract rather
-than scaling the original codes into an unsupported alias. Other recognized
-color, spectral, coordinate and data families remain identified below.
+than scaling the original codes into an unsupported alias. The C0/C1 derived Cartesian view is restricted to explicit source-local
+SFNC calibration and coverage facts: general calibrated, transformed,
+unit-unknown or incomplete coordinate sets still require distinct
+interpretation evidence. Other recognized color, spectral, coordinate and
+data families remain identified below.
 
 ## Per-identity matrix
 
@@ -319,8 +335,8 @@ it is unsupported, generic data or deprecated.
 | `0x01100123` | `G12` | I | — | — | — | — | P | — | PL-part | — |
 | `0x01100124` | `B10` | I | — | — | — | — | P | — | PL-part | — |
 | `0x01100125` | `B12` | I | — | — | — | — | P | — | PL-part | — |
-| `0x012000BD` | `Coord3D_A32f` | C | — | — | — | — | ? | — | — | — |
-| `0x012000BE` | `Coord3D_B32f` | C | — | — | — | — | ? | — | — | — |
+| `0x012000BD` | `Coord3D_A32f` | C | — | — | — | — | P | — | ABC-part | — |
+| `0x012000BE` | `Coord3D_B32f` | C | — | — | — | — | P | — | ABC-part | — |
 | `0x012000BF` | `Coord3D_C32f` | C | Range Z native | — | Z | Range* | T | — | Z | — |
 | `0x012000C8` | `Confidence32f` | Q | — | — | — | — | ? | — | — | — |
 | `0x01200111` | `Mono32` | I | Mono32 native | — | V+H | 2D | T | A+ | W, AO | — |
@@ -473,8 +489,8 @@ it is unsupported, generic data or deprecated.
 | `0x02400064` | `RGBa16` | I | RGBA64 LE | — | V+H | 2D | T | A | A | L |
 | `0x024000C2` | `Coord3D_AC32f` | C | — | — | — | — | ? | — | — | — |
 | `0x024000C3` | `Coord3D_AC32f_Planar` | C | — | — | — | — | ? | — | — | — |
-| `0x026000C0` | `Coord3D_ABC32f` | C | — | — | — | — | ? | — | — | B |
-| `0x026000C1` | `Coord3D_ABC32f_Planar` | C | — | — | — | — | ? | — | — | B |
+| `0x026000C0` | `Coord3D_ABC32f` | C | — | Range ExplicitXY native ABC | XYZ+H | Range+ | T | D+ | ABC | B |
+| `0x026000C1` | `Coord3D_ABC32f_Planar` | C | — | Range ExplicitXY native ABC | XYZ+H | Range+ | T | D+ | ABC | B |
 | `0x02600130` | `RGB32f` | I | — | — | — | — | ? | — | — | — |
 | `0x02600131` | `BGR32f` | I | — | — | — | — | ? | — | — | — |
 | `0x0280012B` | `Coord3D_AC64f` | C | — | — | — | — | ? | — | — | — |

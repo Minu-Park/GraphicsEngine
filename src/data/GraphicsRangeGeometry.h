@@ -9,6 +9,12 @@
 
 namespace GraphicsRangeGeometry
 {
+/** Explicit GFD presentation of an organized native Cartesian ABC source with
+ * source-local SFNC identity calibration. Not a generic source alias. */
+[[nodiscard]] bool canDeriveCartesianAbcView(const GraphicsSampleComponentResource& source) noexcept;
+[[nodiscard]] GraphicsResult<GraphicsFrame> deriveCartesianAbcView(
+    GraphicsFrameContext& context, const GraphicsFrame& frame, std::string_view sourceId, std::string_view rangeId);
+
 enum class ProjectionPlane { XY, XZ, YZ };
 enum class ProjectionSide { Positive, Negative };
 
