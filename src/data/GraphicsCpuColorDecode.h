@@ -66,4 +66,16 @@ struct ColorDecodeOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveBgrAlignedView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
+/** Exactly described complete line-padded generic PFNC YCbCr411_8 or
+ * YCbCr411_8_CbYYCrYY, not limited-range or a legacy format. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveYcbcr411View(const GraphicsSampleComponent&) noexcept;
+
+/** Project complete four-column groups into the existing generic YCbCr422_8
+ * display-code image. Each associated original chroma pair is repeated for
+ * the two presentation pairs. Original bytes/identity and provenance are
+ * separate; this is not a byte alias or new independent chroma measurement.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveYcbcr411View(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
 } // namespace GraphicsCpu

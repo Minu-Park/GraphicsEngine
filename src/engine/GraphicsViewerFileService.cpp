@@ -150,6 +150,8 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "mono-signed-view", "mono-signed-image", "The original signed Mono view could not be prepared."},
         {GraphicsCpu::canDeriveBgrAlignedView, GraphicsCpu::deriveBgrAlignedView,
             "bgr-aligned-view", "bgr-aligned-image", "The original BGR aligned view could not be prepared."},
+        {GraphicsCpu::canDeriveYcbcr411View, GraphicsCpu::deriveYcbcr411View,
+            "ycbcr411-view", "ycbcr411-image", "The original YCbCr411 view could not be prepared."},
     };
     const Projection* projection = nullptr;
     for (const auto& candidate : projections)

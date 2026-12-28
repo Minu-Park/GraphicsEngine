@@ -162,7 +162,7 @@ BGR8a32 image similarly reports three measured B/G/R codes in the existing
 BGR24 image; its alignment byte and row padding remain in the original source.
 It is not an alpha image. Explicit GFD Open may request these qualified
 CPU projections (Mono2p/4p, complete continuous Mono10p/12p/14p or standard
-Bayer10p/12p/14p, Mono8s, BGR8a32, and RGB planar) for one original
+Bayer10p/12p/14p, Mono8s, BGR8a32, RGB planar, and generic YCbCr411) for one original
 component with no existing typed resources. The original remains linked to
 one derived image; existing views are not duplicated. Live input and
 ambiguous or other raw-only layouts are not automatically projected.
@@ -175,6 +175,14 @@ BiColor hover and zoom labels report the two measured original codes
 (G plus the actual R or B component at that column), never the interpolated
 missing color. Generic full-scale YCbCr 4:2:2 reports original luma and the
 shared Cb/Cr codes in zoom labels, and full hover also reports converted RGB.
+Complete explicitly qualified generic PFNC YCbCr411_8 and
+YCbCr411_8_CbYYCrYY line-padded originals can open through a separate existing
+YCbCr422_8 display-code image. Its per-pixel original luma and associated
+Cb/Cr readouts retain the same one chroma pair for all four luma columns;
+the converted RGB is the existing generic full-scale presentation. The
+repeated chroma associations are not additional independently measured
+source samples. Original 411 identity, original bytes, padding, capture,
+provenance and applicable same-grid coverage remain separate.
 The YCbCr601 and YCbCr709 identities use different colorimetry and remain
 original-source-only until their dedicated decoders are available. Compressed
 JPEG reads from its full-size decoded source raster. An explicitly CPU-projected

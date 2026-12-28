@@ -1228,6 +1228,7 @@ private slots:
     void standardYcbcr422AliasesKeepOriginalValues();
     void standardYcbcr411GfdKeepsSharedChroma_data();
     void standardYcbcr411GfdKeepsSharedChroma();
+    void standardYcbcr411OtherColorimetryStaysOriginal();
     void standardMono1pAliasKeepsOriginalCodes();
     void standardContinuousMono1pKeepsBinaryCodes_data();
     void standardContinuousMono1pKeepsBinaryCodes();
@@ -6194,9 +6195,23 @@ void GraphicsSceneFileLoaderTests::standardYcbcr411GfdKeepsSharedChroma()
         QCOMPARE(image.payload.pixels.size(),expanded.size());
         QVERIFY(image.payload.data()!=source.payload.partBytes[0].data());
         QVERIFY(std::equal(expanded.begin(),expanded.end(),image.payload.pixels.begin()));
+        QCOMPARE(source.descriptor.rasterCoverage.has_value(),reportMode!=0);
         const auto coverage = value.imageRasterCoverage(image.descriptor.id);
         QCOMPARE(coverage.has_value(),reportMode!=0);
-        if (coverage) QVERIFY(!coverage->report->sourcePartIndex);
+        if (coverage)
+        {
+            QVERIFY(!coverage->report->sourcePartIndex);
+            QCOMPARE(coverage->resourceId,std::string_view(image.descriptor.id));
+            QVERIFY(source.descriptor.rasterCoverage->sourcePartIndex ==
+                originalResource.descriptor.rasterCoverage->sourcePartIndex);
+            for (int y=0;y<height;++y)
+                for (int x=0;x<width;++x)
+                {
+                    const auto state=x<6 ? State::Measured : y==0 ? State::Unavailable : State::Unknown;
+                    QCOMPARE(graphicsRasterCoverageAt(source.descriptor.rasterCoverage->coverage,x,y),state);
+                    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage,x,y),state);
+                }
+        }
         const auto plan = ImageDisplayPlan::resolve(image.payload,{});
         QImage scratch;
         const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image.payload,scratch,QSize{},1);
@@ -6224,6 +6239,16 @@ void GraphicsSceneFileLoaderTests::standardYcbcr411GfdKeepsSharedChroma()
             }
     };
     check(frame);
+    // The direct CPU projection also shares the original immutable span;
+    // the separate output does not change the original publication.
+    QVERIFY(GraphicsCpu::canDeriveYcbcr411View(originalResource.payload));
+    const auto direct = GraphicsCpu::deriveYcbcr411View(
+        context,published.value(),originalResource.descriptor.id,"direct-411");
+    QVERIFY(direct);
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(),
+             originalResource.payload.partBytes[0].data());
+    QVERIFY(!published.value().hasImage());
+    check(direct.value());
     checkRelocatedSourceFrame(frame,context,2U,check);
     const auto typedPath = directory.filePath(QStringLiteral("derived-411.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);
@@ -6231,6 +6256,47 @@ void GraphicsSceneFileLoaderTests::standardYcbcr411GfdKeepsSharedChroma()
     QVERIFY(reopened.succeeded() && reopened.sources.size()==1U);
     check(*reopened.sources.front().root);
     QCOMPARE(reopened.sources.front().root->firstImage()->descriptor.id,frame.firstImage()->descriptor.id);
+}
+
+void GraphicsSceneFileLoaderTests::standardYcbcr411OtherColorimetryStaysOriginal()
+{
+    // Distinct, complete ordinary PFNC BT.601 and BT.709 CbYYCrYY images.
+    // Their actual limited-range codes are valid, but the generic full-scale
+    // color presentation must not substitute its transform for either one.
+    constexpr std::array<std::uint8_t,6> bytes{100,16,100,150,200,235};
+    auto context=GraphicsFrameContext::local();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto* service=configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    for (const auto code : {0x020C003FU,0x020C0042U})
+    {
+        GraphicsSampleComponentLayout layout;
+        layout.format=GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc,code,std::nullopt,{}};
+        layout.extent=GraphicsSampleExtent{4U,1U};
+        layout.parts.resize(1U);
+        auto& part=layout.parts.front();
+        part.kind=GraphicsSampleStorageKind::Raster;
+        part.extent=layout.extent;
+        part.raster=GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,48U};
+        part.byteOrder=GraphicsSampleByteOrder::NotApplicable;
+        part.bitOrder=GraphicsSampleBitOrder::NotApplicable;
+        GraphicsFrameBuilder builder(context);
+        builder.addSourceComponent("original",layout,{{bytes.data(),bytes.size()}});
+        const auto source=builder.publish();
+        QVERIFY(source && !source.value().hasImage());
+        const auto path=directory.filePath(QString::number(code)+QStringLiteral(".gfd"));
+        QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(source.value(),path).success);
+        const auto opened=service->load(path,context);
+        QVERIFY(opened.succeeded() && opened.sources.size()==1U);
+        const auto& frame=*opened.sources.front().root;
+        QVERIFY(!frame.hasImage());
+        QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
+        const auto& original=*frame.firstSourceComponent();
+        QVERIFY(original.payload.layout.format==layout.format);
+        QCOMPARE(original.payload.partBytes[0].size(),bytes.size());
+        QVERIFY(std::equal(bytes.begin(),bytes.end(),original.payload.partBytes[0].begin()));
+    }
 }
 
 void GraphicsSceneFileLoaderTests::standardIntensityGfdOpenKeepsExplicitRole_data()
