@@ -243,9 +243,12 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
     case Hover::WideScalar:
     {
         const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
-        return tr("X%1 Y%2 | Mono %3").arg(pixel.x()).arg(pixel.y())
-            .arg(std::isfinite(value) ? QString::number(value, 'g', plan.floatingScalar ? 9 : 12)
-                                      : QStringLiteral("--"));
+        const auto text = std::isfinite(value)
+            ? QString::number(value, 'g', plan.floatingScalar ? 9 : 12)
+            : QStringLiteral("--");
+        if (plan.floatingScalar && content == GraphicsContentKind::Confidence)
+            return tr("X%1 Y%2 | Confidence %3").arg(pixel.x()).arg(pixel.y()).arg(text);
+        return tr("X%1 Y%2 | Mono %3").arg(pixel.x()).arg(pixel.y()).arg(text);
     }
     case Hover::BayerRaw:
     {
