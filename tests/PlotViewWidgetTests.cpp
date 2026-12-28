@@ -1987,6 +1987,119 @@ private slots:
         QCOMPARE(maximumSpinBox->value(), 3.0);
     }
 
+    void manualYFieldTakesACompleteTypedNumber()
+    {
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+        AnalysisDataset data;
+        data.mode = AnalysisMode::LineProfile;
+        data.hasXRange = true;
+        data.minX = 0.0;
+        data.maxX = 2.0;
+        AnalysisSeries series;
+        series.name = QStringLiteral("Gray");
+        series.x = {0.0, 1.0, 2.0};
+        series.y = {-3.0, 0.0, 3.0};
+        data.series.push_back(series);
+        widget.setAnalysisDataset(data);
+        QVERIFY(widget.setViewSettings({0, true, -10.0, 10.0}));
+        widget.show();
+        QTest::qWait(10);
+        widget.toggleYRangePopup();
+
+        auto* const minimum = widget.findChild<QDoubleSpinBox*>(
+            QStringLiteral("PlotViewYRangeMinimumSpinBox"));
+        QVERIFY(minimum != nullptr && minimum->isEnabled());
+        minimum->setLocale(QLocale::c());
+        minimum->selectAll();
+        QTest::keyClicks(minimum, QStringLiteral("1.5"));
+        QCOMPARE(minimum->cleanText(), QStringLiteral("1.5"));
+        QCOMPARE(widget.viewSettings().minimum, -10.0);
+        QTest::keyClick(minimum, Qt::Key_Return);
+        QCOMPARE(widget.viewSettings().minimum, 1.5);
+        QCOMPARE(widget.viewSettings().maximum, 10.0);
+        QCOMPARE(minimum->value(), 1.5);
+    }
+
+    void histogramRefreshKeepsAnUnconfirmedBinEdit()
+    {
+        const auto histogram = [](const int bins) {
+            AnalysisDataset data;
+            data.mode = AnalysisMode::Histogram;
+            data.hasXRange = true;
+            data.minX = 0.0;
+            data.maxX = 100.0;
+            AnalysisSeries series;
+            series.name = QStringLiteral("Range");
+            const double width = 100.0 / bins;
+            series.binEdges.push_back(0.0);
+            for (int bin = 0; bin < bins; ++bin)
+            {
+                series.x.push_back((bin + 0.5) * width);
+                series.y.push_back(1.0);
+                series.binEdges.push_back((bin + 1) * width);
+                series.binCounts.push_back(1U);
+            }
+            series.hasExactBins = true;
+            data.series.push_back(series);
+            return data;
+        };
+        PlotViewWidget widget;
+        widget.resize(640, 360);
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.histogramBinMode = HistogramBinMode::FixedCount;
+        request.bins = 4;
+        widget.setAnalysisRequest(request);
+        widget.setAnalysisDataset(histogram(4));
+        widget.show();
+        QTest::qWait(10);
+        widget.toggleHistogramBinPopup();
+
+        auto* const count = widget.findChild<QSpinBox*>(
+            QStringLiteral("PlotViewHistogramBinCountSpinBox"));
+        auto* const width = widget.findChild<QDoubleSpinBox*>(
+            QStringLiteral("PlotViewHistogramBinWidthSpinBox"));
+        QVERIFY(count != nullptr && width != nullptr && count->isEnabled());
+        QCOMPARE(count->value(), 4);
+        QCOMPARE(width->value(), 25.0);
+        QVector<int> requestedBins;
+        connect(&widget, &PlotViewWidget::histogramBinSettingsRequested, this,
+                [&requestedBins](const AnalysisRequest& settings) { requestedBins.push_back(settings.bins); });
+
+        // A number that is being typed, or an emptied field, survives a Live result.
+        count->setFocus();
+        count->selectAll();
+        QTest::keyClick(count, Qt::Key_Delete);
+        widget.refreshAnalysisDataset(histogram(4));
+        QCOMPARE(count->cleanText(), QString());
+        QTest::keyClicks(count, QStringLiteral("2"));
+        widget.refreshAnalysisDataset(histogram(4));
+        QTest::keyClicks(count, QStringLiteral("0"));
+        QCOMPARE(count->cleanText(), QStringLiteral("20"));
+        QVERIFY(requestedBins.isEmpty());
+        QTest::keyClick(count, Qt::Key_Return);
+        QVERIFY(!requestedBins.isEmpty());
+        QCOMPARE(requestedBins.constLast(), 20);
+
+        // The confirmed field follows the results again, and so does the other field.
+        widget.refreshAnalysisDataset(histogram(20));
+        QCOMPARE(count->value(), 20);
+        QCOMPARE(width->value(), 5.0);
+        widget.refreshAnalysisDataset(histogram(10));
+        QCOMPARE(count->value(), 10);
+
+        // A step is confirmed like a typed number and is kept until then.
+        count->stepUp();
+        widget.refreshAnalysisDataset(histogram(10));
+        QCOMPARE(count->value(), 11);
+
+        // Reopening shows the displayed result.
+        widget.toggleHistogramBinPopup();
+        widget.toggleHistogramBinPopup();
+        QCOMPARE(count->value(), 10);
+    }
+
     void manualYPopupKeepsNarrowRangeAtOffset()
     {
         PlotViewWidget widget;
