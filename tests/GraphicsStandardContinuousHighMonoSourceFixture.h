@@ -50,7 +50,7 @@ inline GraphicsSampleComponentLayout layout(const Case& spec)
 }
 
 // Report mode: 0 absent, 1 exact ordered part, 2 complete component grid.
-inline GraphicsResult<GraphicsFrame> sourceFrame(GraphicsFrameContext& context,
+inline GraphicsResult<GraphicsFrame> sourceFrame(graphics_frame_detail::GraphicsFrameContext& context,
     const Case& spec, int reportMode = 0)
 {
     using State = GraphicsRasterSampleCoverage;

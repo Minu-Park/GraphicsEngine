@@ -12685,6 +12685,12 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
         const auto native = active->analysisSourceNativeImage();
         QVERIFY(native);
         QCOMPARE(native->data(), image.payload.data());
+        QVERIFY(viewer.set2DZoom(400.0));
+        QTRY_COMPARE(active->zoomPercent(), 400.0);
+        QTRY_VERIFY(!active->conversionBusy());
+        auto* view = active->findChild<QGraphicsView*>();
+        auto* pointer = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
+        QVERIFY(view && view->isVisible() && pointer);
         for (int y = 0; y < High::height; ++y)
             for (int x = 0; x < High::width; ++x)
             {
@@ -12696,7 +12702,15 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
                         ? QStringLiteral("Unavailable") : QStringLiteral("Unknown coverage"))
                     : QStringLiteral("X%1 Y%2 | Mono %3 (%4)").arg(x).arg(y).arg(code)
                         .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
-                QCOMPARE(active->nativeHoverText(QPoint(x, y)), label);
+                const QPoint pos = view->mapFromScene(QPointF(x + 0.5, y + 0.5));
+                const QPointF mapped = view->mapToScene(pos);
+                QVERIFY(mapped.x() >= x && mapped.x() < x + 1 && mapped.y() >= y && mapped.y() < y + 1);
+                auto* viewport = view->viewport();
+                QVERIFY(viewport->rect().contains(pos));
+                QMouseEvent move(QEvent::MouseMove, QPointF(pos), viewport->mapToGlobal(pos),
+                                 Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(viewport, &move);
+                QTRY_COMPARE(pointer->toolTip(), label);
             }
         verified = true;
     };
