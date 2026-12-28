@@ -6944,7 +6944,9 @@ void GraphicsSceneFileLoaderTests::standardYcbcrSemiplanarVariantsKeepOriginalCo
         QCOMPARE(source.payload.partBytes.size(),std::size_t(2));
         for(std::size_t p=0;p<2;++p)
         {
-            QVERIFY(source.payload.layout.parts[p].extent==declared.parts[p].extent);
+            QVERIFY(source.payload.layout.parts[p].extent && declared.parts[p].extent);
+            QCOMPARE(source.payload.layout.parts[p].extent->width,declared.parts[p].extent->width);
+            QVERIFY(source.payload.layout.parts[p].extent->height==declared.parts[p].extent->height);
             QCOMPARE(source.payload.layout.parts[p].raster->rowStrideBits.value(),std::uint64_t(strides[p])*8U);
             QCOMPARE(source.payload.layout.parts[p].source.partId.value(),std::uint64_t(p+6U));
             QCOMPARE(source.payload.partBytes[p].size(),original[p].size());
