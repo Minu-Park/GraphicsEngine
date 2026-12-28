@@ -91,6 +91,15 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveConfidence1pView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
+[[nodiscard]] inline constexpr std::optional<std::uint8_t> confidence1MeasuredBit(
+    const std::uint16_t numericCode) noexcept
+{
+    // Confidence1 defines only the two unpacked numeric code values. Do not
+    // manufacture a confidence measurement from a different scalar value.
+    if (numericCode > 1U) return std::nullopt;
+    return static_cast<std::uint8_t>(numericCode);
+}
+
 /** Complete byte-strided PFNC Confidence1 has one unpacked, LSB-aligned
  * confidence bit in each byte. Use the same native Binary code presentation
  * as Confidence1p, without changing the original unpacked source bytes.

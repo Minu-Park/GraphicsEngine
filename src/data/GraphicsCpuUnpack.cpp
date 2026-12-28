@@ -320,9 +320,13 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
                     const auto code = continuous
                         ? detail::readComponent(bytes.data(), index, bits, GraphicsImagePacking::Packed)
                         : detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed);
-                    // PFNC §6.1.1: the unpacked one-bit sample is LSB
-                    // aligned in a whole byte, with zero padding above it.
-                    const auto sample = UnpackedConfidence ? (code & 1U) : code;
+                    auto sample = code;
+                    if constexpr (UnpackedConfidence)
+                    {
+                        const auto bit = confidence1MeasuredBit(code);
+                        if (!bit) return GraphicsFrameError::InvalidInput;
+                        sample = *bit;
+                    }
                     row[x / 8] |= static_cast<std::uint8_t>(sample << (x % 8));
                 }
             }

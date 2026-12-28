@@ -1231,6 +1231,7 @@ private slots:
     void standardConfidence1pKeepsBinaryCodes();
     void standardConfidence1KeepsBinaryCodes_data();
     void standardConfidence1KeepsBinaryCodes();
+    void confidence1ScalarCodeClassification();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes_data();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes();
     void standardHighBitContinuousDerivedViewKeepsOriginalCodes_data();
@@ -5963,6 +5964,17 @@ void GraphicsSceneFileLoaderTests::standardConfidence1KeepsBinaryCodes()
     QVERIFY(reopened.succeeded() && reopened.sources.size() == 1U);
     check(*reopened.sources.front().root);
     QCOMPARE(reopened.sources.front().root->firstImage()->descriptor.id, projected.firstImage()->descriptor.id);
+}
+
+void GraphicsSceneFileLoaderTests::confidence1ScalarCodeClassification()
+{
+    // Pure scalar classification, independent of any frame or source buffer.
+    const auto zero = GraphicsCpu::confidence1MeasuredBit(0U);
+    const auto one = GraphicsCpu::confidence1MeasuredBit(1U);
+    QVERIFY(zero && *zero == 0U);
+    QVERIFY(one && *one == 1U);
+    QVERIFY(!GraphicsCpu::confidence1MeasuredBit(2U));
+    QVERIFY(!GraphicsCpu::confidence1MeasuredBit(7U));
 }
 
 void GraphicsSceneFileLoaderTests::standardC16DiagnosticGfdKeepsExplicitRole_data()
