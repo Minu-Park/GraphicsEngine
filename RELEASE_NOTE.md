@@ -62,6 +62,7 @@
 - Complete explicitly LSB-first PFNC Confidence1p originals can open as standalone labelled Confidence Binary code views, preserving the 0/1 codes independently of explicit coverage, without inferring a paired Range or validity mask.
 - Complete byte-strided PFNC Confidence1 unpacked originals can likewise open as labelled Binary code views, preserving their distinct original whole-byte storage and measured 0/1 values.
 - An already-typed Float32 Confidence image now reports its explicit Confidence role with the original precise numeric hover value. Compact zoom labels and independent coverage are unchanged.
+- Native scalar image hover preserves an explicitly reported Intensity role, including standard Mono8 and Mono16 originals opened as exact GFD aliases; original code and coverage semantics stay unchanged.
 
 - The native CPU layer can explicitly project standard PFNC Mono2p and Mono4p from a declared LSB-first byte-strided, line-padded source into the existing Mono16 code container. The original packed bytes, capture metadata, and source relationship remain in the frame; source depth, numeric analysis, hover, and zoom labels preserve the measured 2- or 4-bit codes. The qualified explicit GFD Open path can request this view; live input does not automatically project it.
 

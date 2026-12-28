@@ -138,6 +138,11 @@ An already-typed native Mono32Float image explicitly described as Confidence
 also names Confidence in full hover while retaining its precise original
 Float32 value. Numeric zoom labels and missing-coverage text stay unchanged;
 this does not add a raw Confidence32f alias or infer a normalized range.
+A native scalar image explicitly described as Intensity names that measurement
+in full hover, including the exact standard Mono8 and Mono16 image aliases
+opened from a reported Intensity original. Measured code formatting, numeric
+zoom labels and independent coverage are unchanged; an unreported role is
+still Mono.
 A qualified little-endian Coord3D_C16 original with explicitly reported
 Range or Disparity content can likewise open as a standalone raw code
 raster with the corresponding Range code or Disparity code label. No

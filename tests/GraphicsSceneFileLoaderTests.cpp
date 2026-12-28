@@ -1242,6 +1242,8 @@ private slots:
     void standardHighBitLinePaddedAliasesStayNative();
     void standardContinuousBayerDerivedViewKeepsCfaCodes_data();
     void standardContinuousBayerDerivedViewKeepsCfaCodes();
+    void standardIntensityGfdOpenKeepsExplicitRole_data();
+    void standardIntensityGfdOpenKeepsExplicitRole();
     void standardConfidenceDiagnosticGfdRoundTrip_data();
     void standardConfidenceDiagnosticGfdRoundTrip();
     void standardC16DiagnosticGfdKeepsExplicitRole_data();
@@ -6082,6 +6084,105 @@ void GraphicsSceneFileLoaderTests::confidence1ScalarCodeClassification()
     QVERIFY(one && *one == 1U);
     QVERIFY(!GraphicsCpu::confidence1MeasuredBit(2U));
     QVERIFY(!GraphicsCpu::confidence1MeasuredBit(7U));
+}
+
+void GraphicsSceneFileLoaderTests::standardIntensityGfdOpenKeepsExplicitRole_data()
+{
+    QTest::addColumn<bool>("wide");
+    QTest::addColumn<bool>("reportedIntensity");
+    QTest::addColumn<bool>("reportedCoverage");
+    QTest::newRow("blaze-mono16") << true << true << false;
+    QTest::newRow("blaze-mono16-coverage") << true << true << true;
+    QTest::newRow("stereo-mono8") << false << true << false;
+    QTest::newRow("ordinary-mono16-unreported-role") << true << false << false;
+    QTest::newRow("ordinary-mono8-unreported-role") << false << false << false;
+}
+
+void GraphicsSceneFileLoaderTests::standardIntensityGfdOpenKeepsExplicitRole()
+{
+    QFETCH(bool, wide);
+    QFETCH(bool, reportedIntensity);
+    QFETCH(bool, reportedCoverage);
+    // Basler blaze's documented Intensity output is little-endian Mono16;
+    // stereo ace also documents an explicit Mono8 Intensity component.
+    // These complete authored rows independently retain measured zero,
+    // original whole-word codes and non-sample row padding.
+    using Kind = GraphicsContentKind;
+    using State = GraphicsRasterSampleCoverage;
+    const std::vector<std::uint8_t> bytes = wide
+        ? std::vector<std::uint8_t>{0,0,1,1,255,255,0xAA,0xBB,0,64,1,128,0,240,0xCC,0xDD}
+        : std::vector<std::uint8_t>{0,17,255,0xAA,0xBB,90,128,240,0xCC,0xDD};
+    const std::array<unsigned,6> codes = wide ? std::array<unsigned,6>{0,257,65535,16384,32769,61440}
+                                            : std::array<unsigned,6>{0,17,255,90,128,240};
+    const int stride = wide ? 8 : 5;
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc,
+        wide ? 0x01100007U : 0x01080001U, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{3U,2U};
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.byteOrder = wide ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::NotApplicable;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, std::uint64_t(stride*8)};
+    auto context = GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    auto original = builder.addSourceComponent("original", layout, {{bytes.data(),bytes.size()}});
+    if (reportedIntensity) original.capture().content = Kind::Intensity;
+    if (reportedCoverage)
+        original.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U,
+            std::vector<GraphicsRasterCoverageRegion>{
+                {0,0,2,2,State::Measured}, {2,0,1,1,State::Unavailable}, {2,1,1,1,State::Unknown}}};
+    const auto published = builder.publish();
+    QVERIFY(published && !published.value().hasImage());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("original.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(published.value(),path).success);
+    const auto generic = GraphicsSceneFileIO::loadGraphicsFrame(path,context);
+    QVERIFY(generic.succeeded() && !generic.frame.hasImage());
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened = service->load(path,context);
+    QVERIFY2(opened.succeeded(),qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(),std::size_t(1));
+    const auto& frame = *opened.sources.front().root;
+    QCOMPARE(frame.images().size(),std::size_t(1));
+    QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
+    const auto& raw = *frame.firstSourceComponent();
+    const auto& image = *frame.firstImage();
+    QVERIFY(raw.payload.layout.format == layout.format);
+    QCOMPARE(raw.payload.partBytes[0].size(),bytes.size());
+    QVERIFY(std::equal(bytes.begin(),bytes.end(),raw.payload.partBytes[0].begin()));
+    QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture,image.descriptor.capture));
+    QCOMPARE(image.descriptor.capture.content,reportedIntensity ? Kind::Intensity : Kind::Unspecified);
+    QCOMPARE(image.descriptor.sampleAliases.size(),std::size_t(1));
+    QCOMPARE(image.descriptor.sampleAliases.front().sourceComponentId,raw.descriptor.id);
+    QVERIFY(image.descriptor.derivedFromSources.empty());
+    QCOMPARE(image.payload.data(),raw.payload.partBytes[0].data());
+    QCOMPARE(image.payload.stride,stride);
+    QCOMPARE(image.payload.pixelFormat,wide ? GraphicsImagePixelFormat::Mono16 : GraphicsImagePixelFormat::Mono8);
+    const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
+    QCOMPARE(coverage.has_value(),reportedCoverage);
+    const auto plan = ImageDisplayPlan::resolve(image.payload,{});
+    const auto role = reportedIntensity ? QStringLiteral("Intensity") : QStringLiteral("Mono");
+    for (int y=0;y<2;++y)
+        for (int x=0;x<3;++x)
+        {
+            const auto code = codes[y*3+x];
+            const auto pixel = QPoint(x,y);
+            QCOMPARE(GraphicsCpu::sampleAnalysisPixel(image.payload,x,y,GraphicsCpu::AnalysisPixelChannel::Raw),
+                     static_cast<double>(code));
+            const auto absent = reportedCoverage && x==2;
+            QString full = absent ? (y==0 ? QStringLiteral("Unavailable") : QStringLiteral("Unknown coverage"))
+                                  : QStringLiteral("%1 %2").arg(role).arg(code);
+            if (wide && !absent)
+                full += QStringLiteral(" (%1)").arg(QString::number(code,16).rightJustified(4,QLatin1Char('0')).toUpper());
+            QCOMPARE(ImageHoverSampler::nativeHoverText(image.payload,plan,pixel,{},coverage,image.descriptor.capture.content),
+                     QStringLiteral("X%1 Y%2 | %3").arg(x).arg(y).arg(full));
+            QCOMPARE(ImageHoverSampler::nativePixelValueText(image.payload,plan,pixel,coverage),
+                     absent ? (y==0 ? QStringLiteral("Unavailable") : QStringLiteral("Unknown")) : QString::number(code));
+        }
 }
 
 void GraphicsSceneFileLoaderTests::standardC16DiagnosticGfdKeepsExplicitRole_data()
