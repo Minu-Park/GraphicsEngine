@@ -29,6 +29,8 @@ public:
         std::optional<RangeFrameChannel> hoverChannel;
         RangeFrameChannel activeChannel = RangeFrameChannel::Range;
         bool hasStandaloneGeometry = false;
+        /** Coverage of scene.nativeImage, resolved from the same selected resource. */
+        std::optional<MeasurementSnapshot::OwnedRasterCoverage> rasterCoverage;
     };
 
     explicit AnalysisSourceResolver(Context context);

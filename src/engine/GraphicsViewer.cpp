@@ -9785,17 +9785,29 @@ std::uint64_t GraphicsViewer::measurementGeneration(const QString& sourceId) con
 
 AnalysisSourceResolver GraphicsViewer::analysisSourceResolver() const
 {
+    auto scene = currentFrameView();
+    std::optional<MeasurementSnapshot::OwnedRasterCoverage> rasterCoverage;
+    if (scene.nativeImage)
+    {
+        if (const auto coverage = m_activeView.root->imageRasterCoverage(m_activeView.activeImageResourceId.toStdString()))
+        {
+            rasterCoverage = MeasurementSnapshot::OwnedRasterCoverage{
+                std::string(coverage->resourceId), *coverage->report};
+        }
+    }
+    const bool hasStandaloneGeometry = !scene.hasValidImage()
+        && !scene.hasValidRangeFrame()
+        && (hasSurfaceMeshPayload() || m_activeView.pointCloudData != nullptr);
     return AnalysisSourceResolver({
         m_displayMode,
-        currentFrameView(),
+        std::move(scene),
         m_imageBackend->activeSource(),
         measurementGeneration(AnalysisSourceResolver::canonicalSourceId(m_imageBackend->activeSource())),
         m_activeView.imageSourcePixelText,
         m_imageBackend->analysisRangeChannel(),
         m_activeChannel,
-        !currentFrameView().hasValidImage()
-            && !currentFrameView().hasValidRangeFrame()
-            && (hasSurfaceMeshPayload() || m_activeView.pointCloudData != nullptr)
+        hasStandaloneGeometry,
+        std::move(rasterCoverage)
     });
 }
 
@@ -9877,7 +9889,7 @@ AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
             request.region.height = static_cast<double>(image.height);
             request.region.angle = 0.0;
         }
-        return AnalysisCalculator::fromGraphicsImage(image, request);
+        return AnalysisCalculator::fromSnapshotImage(snapshot, request);
     }
 
     if (snapshot.kind == MeasurementSnapshotKind::Image
