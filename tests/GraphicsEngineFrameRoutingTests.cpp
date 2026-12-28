@@ -12377,7 +12377,9 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     viewer.resize(320, 240);
     viewer.show();
     QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
+    bool verified = false;
     const auto verify = [&](const GraphicsFrame& frame) {
+        verified = false;
         QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
         QCOMPARE(frame.images().size(), std::size_t(1));
         const auto& source = *frame.firstSourceComponent();
@@ -12416,17 +12418,16 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
         const auto analysis = active->analysisSourceNativeImage();
         QVERIFY(analysis);
         QCOMPARE(analysis->data(), image.payload.data());
+        // A 1:1 tiny image has integer viewport coordinates: rounding
+        // the half-pixel center can select its neighbor. Zoom as a normal
+        // user would, then independently verify each mapped sample.
+        QVERIFY(viewer.set2DZoom(400.0));
+        QTRY_COMPARE(active->zoomPercent(), 400.0);
+        QTRY_VERIFY(!active->conversionBusy());
         auto* view = active->findChild<QGraphicsView*>();
-        QVERIFY(view);
+        QVERIFY(view && view->isVisible());
         auto* pointer = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
         QVERIFY(pointer);
-        const auto moveToPixel = [&](int x, int y) {
-            const QPoint pos = view->mapFromScene(QPointF(x + 0.5, y + 0.5));
-            auto* viewport = view->viewport();
-            QMouseEvent move(QEvent::MouseMove, QPointF(pos), viewport->mapToGlobal(pos),
-                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-            QApplication::sendEvent(viewport, &move);
-        };
         for (int y = 0; y < expected.height; ++y)
             for (int x = 0; x < expected.width; ++x)
             {
@@ -12454,9 +12455,17 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
                     hover = QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
                 }
                 QCOMPARE(active->widget()->image().pixelColor(x, y), color);
-                moveToPixel(x, y);
+                const QPoint pos = view->mapFromScene(QPointF(x + 0.5, y + 0.5));
+                const QPointF mapped = view->mapToScene(pos);
+                QVERIFY(mapped.x() >= x && mapped.x() < x + 1 && mapped.y() >= y && mapped.y() < y + 1);
+                auto* viewport = view->viewport();
+                QVERIFY(viewport->rect().contains(pos));
+                QMouseEvent move(QEvent::MouseMove, QPointF(pos), viewport->mapToGlobal(pos),
+                                 Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(viewport, &move);
                 QTRY_COMPARE(pointer->toolTip(), hover);
             }
+        verified = true;
     };
 
     viewer.loadFile(rawPath);
@@ -12465,6 +12474,7 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     const auto first = viewer.activeSourceSnapshot();
     QVERIFY(first && first->root && first->root->hasImage());
     verify(*first->root);
+    QVERIFY(verified);
     // A producer's explicit presentation must not be projected a second time.
     viewer.loadFile(typedPath);
     QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
@@ -12472,6 +12482,7 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     const auto latest = viewer.activeSourceSnapshot();
     QVERIFY(latest && latest->root && latest->root->hasImage());
     verify(*latest->root);
+    QVERIFY(verified);
     QCOMPARE(latest->root->firstImage()->descriptor.id, std::string("producer-view"));
     QVERIFY(std::equal(first->root->firstImage()->payload.pixels.begin(),
         first->root->firstImage()->payload.pixels.end(), expected.pixels.begin()));
