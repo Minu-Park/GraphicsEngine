@@ -294,6 +294,11 @@ identities.
   provenance retained. Same-grid coverage remains independent of numeric
   confidence zero. It is not an intensity image, a Range validity mask, a
   direct alias or an inferred association with another component.
+- A complete explicitly LSB-first PFNC Confidence1p original with byte-strided
+  lines or image-continuous packing can similarly open as an independent
+  existing row-packed Binary code image. Its descriptor names Confidence;
+  preserve original 0/1 codes, bytes, capture, provenance and applicable
+  same-grid coverage without inferring a separate Range or validity mask.
 - A complete, explicitly little-endian, byte-strided Coord3D_C16 source
   qualifies for a separate diagnostic code image only with explicit
   Range or Disparity capture content. The same PFNC ID can describe those

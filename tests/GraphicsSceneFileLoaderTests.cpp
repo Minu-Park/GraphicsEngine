@@ -5,6 +5,7 @@
 #include "GraphicsStandardHighDepthColorFixture.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
 #include "GraphicsStandardMono1pSourceFixture.h"
+#include "GraphicsStandardConfidence1pSourceFixture.h"
 #include "GraphicsStandardLowBitMonoSourceFixture.h"
 #include "GraphicsStandardContinuousHighMonoSourceFixture.h"
 #include "GraphicsStandardContinuousBayerSourceFixture.h"
@@ -1227,6 +1228,8 @@ private slots:
     void standardMono1pAliasKeepsOriginalCodes();
     void standardContinuousMono1pKeepsBinaryCodes_data();
     void standardContinuousMono1pKeepsBinaryCodes();
+    void standardConfidence1pKeepsBinaryCodes_data();
+    void standardConfidence1pKeepsBinaryCodes();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes_data();
     void standardLowBitMonoDerivedViewKeepsOriginalCodes();
     void standardHighBitContinuousDerivedViewKeepsOriginalCodes_data();
@@ -5885,6 +5888,93 @@ void GraphicsSceneFileLoaderTests::standardContinuousMono1pKeepsBinaryCodes()
     check(direct.value());
     checkRelocatedSourceFrame(projected, context, 2U, check);
     const auto typedPath = dir.filePath(QStringLiteral("binary-view.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(projected, typedPath).success);
+    const auto reopened = service->load(typedPath, context);
+    QVERIFY(reopened.succeeded() && reopened.sources.size() == 1U);
+    check(*reopened.sources.front().root);
+    QCOMPARE(reopened.sources.front().root->firstImage()->descriptor.id, projected.firstImage()->descriptor.id);
+}
+
+void GraphicsSceneFileLoaderTests::standardConfidence1pKeepsBinaryCodes_data()
+{
+    using namespace GraphicsStandardConfidence1pSourceFixture;
+    QTest::addColumn<int>("caseIndex");
+    for (int i = 0; i < int(std::size(cases)); ++i)
+        QTest::newRow(cases[i].name) << i;
+}
+
+void GraphicsSceneFileLoaderTests::standardConfidence1pKeepsBinaryCodes()
+{
+    using namespace GraphicsStandardConfidence1pSourceFixture;
+    QFETCH(int, caseIndex);
+    const auto& spec = cases[caseIndex];
+    const auto expected = bytes(spec);
+    auto context = GraphicsFrameContext::local();
+    const auto original = sourceFrame(context, spec);
+    QVERIFY(original && !original.value().hasImage());
+    const auto& source = *original.value().firstSourceComponent();
+    QVERIFY(!graphicsSourceCanAliasImage(source.payload.layout, 0U, expected.size()));
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(QStringLiteral("confidence1p.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(original.value(), path).success);
+    const auto ordinary = GraphicsSceneFileIO::loadGraphicsFrame(path, context);
+    QVERIFY(ordinary.succeeded() && !ordinary.frame.hasImage());
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened = service->load(path, context);
+    QVERIFY(opened.succeeded() && opened.sources.size() == 1U);
+    const auto& projected = *opened.sources.front().root;
+    QCOMPARE(projected.images().size(), std::size_t(1));
+    const auto check = [&](const GraphicsFrame& frame) {
+        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(frame.images().size(), std::size_t(1));
+        QVERIFY(frame.ranges().empty() && frame.pointClouds().empty());
+        const auto& raw = *frame.firstSourceComponent();
+        const auto& image = *frame.firstImage();
+        QVERIFY(raw.payload.layout.format);
+        QCOMPARE(raw.payload.layout.format->code, std::uint64_t(code));
+        QVERIFY(raw.payload.layout.format == source.payload.layout.format);
+        QCOMPARE(raw.payload.layout.parts[0].raster->boundary, source.payload.layout.parts[0].raster->boundary);
+        QCOMPARE(raw.payload.layout.parts[0].source.partId.value(), std::uint64_t(7));
+        QCOMPARE(raw.payload.partBytes[0].size(), expected.size());
+        QVERIFY(std::equal(expected.begin(), expected.end(), raw.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture, source.descriptor.capture));
+        QCOMPARE(raw.descriptor.capture.content, GraphicsContentKind::Unspecified);
+        auto capture = raw.descriptor.capture;
+        capture.content = GraphicsContentKind::Confidence;
+        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, capture));
+        QVERIFY(image.descriptor.displayName.find("Confidence") != std::string::npos);
+        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, raw.descriptor.id);
+        QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
+        QCOMPARE(image.payload.pixelFormat, GraphicsImagePixelFormat::Binary);
+        QCOMPARE(image.payload.stride, 2);
+        QCOMPARE(image.payload.pixels.size(), Binary::binaryRows.size());
+        QVERIFY(image.payload.data() != raw.payload.partBytes[0].data());
+        QVERIFY(std::equal(Binary::binaryRows.begin(), Binary::binaryRows.end(), image.payload.pixels.begin()));
+        const auto report = frame.imageRasterCoverage(image.descriptor.id);
+        QCOMPARE(report.has_value(), spec.reportMode != 0);
+        if (report) QVERIFY(!report->report->sourcePartIndex);
+        QImage scratch;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image.payload, scratch, {}, 1);
+        QCOMPARE(raster.size(), QSize(width, height));
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const auto value = Binary::codes[y][x];
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image.payload, x, y, GraphicsCpu::AnalysisPixelChannel::Raw) == value);
+                QCOMPARE(raster.pixelColor(x, y), QColor(value * 255, value * 255, value * 255));
+                if (report) QCOMPARE(graphicsRasterCoverageAt(report->report->coverage, x, y), coverageAt(spec, x, y));
+            }
+    };
+    check(projected);
+    const auto direct = GraphicsCpu::deriveConfidence1pView(context, original.value(), source.descriptor.id, "confidence-view");
+    QVERIFY(direct);
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(), source.payload.partBytes[0].data());
+    check(direct.value());
+    checkRelocatedSourceFrame(projected, context, 2U, check);
+    const auto typedPath = dir.filePath(QStringLiteral("confidence-view.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(projected, typedPath).success);
     const auto reopened = service->load(typedPath, context);
     QVERIFY(reopened.succeeded() && reopened.sources.size() == 1U);

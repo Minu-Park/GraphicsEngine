@@ -127,13 +127,15 @@ struct SingleSampleSourceRows
 enum class CodeSemantic { Mono, Confidence, CoordinateC16 };
 
 template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false,
-    CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false>
+    CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false, bool PackedConfidence = false>
 GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const GraphicsSampleComponent& original) noexcept
 {
     static_assert(!Signed || (!ContinuousHighBit && !ContinuousBayer && Semantic == CodeSemantic::Mono));
     static_assert(!ContinuousHighBit || (!ContinuousBayer && Semantic == CodeSemantic::Mono));
     static_assert(!ContinuousBayer || Semantic == CodeSemantic::Mono);
     static_assert(!ContinuousBinary || (!Signed && !ContinuousHighBit && !ContinuousBayer && Semantic == CodeSemantic::Mono));
+    static_assert(!PackedConfidence || (!Signed && !ContinuousHighBit && !ContinuousBayer
+        && !ContinuousBinary && Semantic == CodeSemantic::Mono));
     if (!original.isValid() || original.layout.parts.size() != 1U)
         return GraphicsFrameError::InvalidInput;
     const auto& part = original.layout.parts.front();
@@ -180,6 +182,9 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         else if constexpr (ContinuousBinary)
             return format->name == "Mono1p" && part.raster
                 && part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous ? 1 : 0;
+        else if constexpr (PackedConfidence)
+            return format->kind == GraphicsRegisteredFormatKind::Confidence && format->name == "Confidence1p"
+                && part.bitOrder == GraphicsSampleBitOrder::LeastSignificantFirst ? 1 : 0;
         else if constexpr (Semantic != CodeSemantic::Mono)
         {
             // Confidence and raw C16 are unsigned scalar code diagnostics,
@@ -202,7 +207,7 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         else return format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
     }();
     const auto outputFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed
-        : ContinuousBinary ? GraphicsImagePixelFormat::Binary
+        : (ContinuousBinary || PackedConfidence) ? GraphicsImagePixelFormat::Binary
         : bayer ? bayer->pixelFormat : GraphicsImagePixelFormat::Mono16;
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
     const bool linePadded = part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
@@ -254,7 +259,7 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
 }
 
 template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false,
-    CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false>
+    CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false, bool PackedConfidence = false>
 GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
@@ -275,7 +280,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         return GraphicsFrameError::InvalidInput;
 
     const auto& original = source->payload;
-    const auto rows = describeSingleSampleSourceRows<Signed, ContinuousHighBit, ContinuousBayer, Semantic, ContinuousBinary>(original);
+    const auto rows = describeSingleSampleSourceRows<Signed, ContinuousHighBit, ContinuousBayer, Semantic, ContinuousBinary, PackedConfidence>(original);
     if (!rows) return rows.error();
     const auto [width, height, stride, outputStride, bits, continuous, outputFormat] = rows.value();
     const auto& bytes = original.partBytes.front();
@@ -286,7 +291,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         GraphicsFrameAssembler builder(context);
         builder.revise(frame);
         GraphicsImage image;
-        if constexpr (ContinuousBinary)
+        if constexpr (ContinuousBinary || PackedConfidence)
         {
             // The common complete-source qualification and existing code
             // reader are unchanged. The existing typed Binary builder owns
@@ -298,13 +303,16 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
             if (!pixels) return GraphicsFrameError::Allocation;
             for (int y = 0; y < static_cast<int>(height); ++y)
             {
+                const auto* input = bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
                 auto* row = pixels + static_cast<std::size_t>(y) * binary->stride;
                 std::fill_n(row, binary->stride, std::uint8_t{0});
                 for (int x = 0; x < static_cast<int>(width); ++x)
                 {
                     const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
                         + static_cast<std::size_t>(x);
-                    const auto code = detail::readComponent(bytes.data(), index, bits, GraphicsImagePacking::Packed);
+                    const auto code = continuous
+                        ? detail::readComponent(bytes.data(), index, bits, GraphicsImagePacking::Packed)
+                        : detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed);
                     row[x / 8] |= static_cast<std::uint8_t>(code << (x % 8));
                 }
             }
@@ -361,7 +369,8 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
                 image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
         }
         const auto displayName = [&]() -> std::string_view {
-            if constexpr (Semantic == CodeSemantic::Confidence) return bits == 8 ? "Confidence8" : "Confidence16";
+            if constexpr (PackedConfidence) return "Confidence1p";
+            else if constexpr (Semantic == CodeSemantic::Confidence) return bits == 8 ? "Confidence8" : "Confidence16";
             else if constexpr (Semantic == CodeSemantic::CoordinateC16)
                 return source->descriptor.capture.content == GraphicsContentKind::Range
                     ? "Range code (C16)" : "Disparity code (C16)";
@@ -370,9 +379,9 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         builder.addImage(imageId, std::move(image), displayName, source->descriptor.groupId);
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = source->descriptor.capture;
-        if constexpr (Semantic == CodeSemantic::Confidence) descriptor.capture.content = GraphicsContentKind::Confidence;
+        if constexpr (Semantic == CodeSemantic::Confidence || PackedConfidence) descriptor.capture.content = GraphicsContentKind::Confidence;
         descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
-        if constexpr (ContinuousHighBit || ContinuousBayer || ContinuousBinary || Semantic != CodeSemantic::Mono)
+        if constexpr (ContinuousHighBit || ContinuousBayer || ContinuousBinary || PackedConfidence || Semantic != CodeSemantic::Mono)
         {
             // The projection has exactly the original's selected single-part
             // grid. An applicable original report describes the same logical
@@ -411,6 +420,11 @@ bool canDeriveContinuousBinaryView(const GraphicsSampleComponent& original) noex
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::Mono, true>(original));
 }
 
+bool canDeriveConfidence1pView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::Mono, false, true>(original));
+}
+
 bool canDeriveContinuousBayerView(const GraphicsSampleComponent& original) noexcept
 {
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, true>(original));
@@ -447,6 +461,12 @@ GraphicsResult<GraphicsFrame> deriveContinuousBinaryView(GraphicsFrameContext& c
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::Mono, true>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveConfidence1pView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::Mono, false, true>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveContinuousBayerView(GraphicsFrameContext& context,

@@ -59,6 +59,7 @@
 
 - PFNC Mono1p source components can share the existing Binary view in declared LSB-first byte-strided rows, including widths not divisible by eight. Hover and zoom labels report the original bit code (0 or 1); display pixels remain black or white.
 - A complete explicitly LSB-first PFNC image-continuous Mono1p source also opens as a separate row-packed Binary image; original bytes, provenance and applicable same-grid coverage remain separate from the black/white presentation and measured 0/1 codes.
+- Complete explicitly LSB-first PFNC Confidence1p originals can open as standalone labelled Confidence Binary code views, preserving the 0/1 codes independently of explicit coverage, without inferring a paired Range or validity mask.
 
 - The native CPU layer can explicitly project standard PFNC Mono2p and Mono4p from a declared LSB-first byte-strided, line-padded source into the existing Mono16 code container. The original packed bytes, capture metadata, and source relationship remain in the frame; source depth, numeric analysis, hover, and zoom labels preserve the measured 2- or 4-bit codes. The qualified explicit GFD Open path can request this view; live input does not automatically project it.
 

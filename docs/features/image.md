@@ -127,6 +127,11 @@ codes, including measured zero, remain distinct from explicit raster coverage.
 The full readout names Confidence; the existing numeric zoom labels and mono
 code-container display window remain unchanged. This does not infer a paired
 Range, intensity measurement or a Range validity mask.
+Complete explicitly LSB-first Confidence1p originals with line padding or
+image-continuous packing also use the native row-packed Binary diagnostic
+display. The full readout names Confidence and retains the original 0/1 code;
+the image presentation remains black/white and declared missing coverage is
+still independent of a reported zero confidence code.
 A qualified little-endian Coord3D_C16 original with explicitly reported
 Range or Disparity content can likewise open as a standalone raw code
 raster with the corresponding Range code or Disparity code label. No
