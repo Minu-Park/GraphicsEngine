@@ -558,6 +558,43 @@ void rasterCoverageValueGeometry()
     assert(!graphicsRasterCoverageIsValid(Regions{crossing, left}));
 }
 
+/** The standalone metadata writer reports a logical region conflict to its caller. */
+void rasterCoverageStandaloneContract()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    using Report = std::optional<GraphicsRasterCoverageReport>;
+
+    // These are ordinary caller-provided logical annotations, not sample data.
+    const GraphicsRasterCoverageRegion first{0, 0, 2, 2, State::Measured};
+    const GraphicsRasterCoverageRegion adjacent{2, 0, 2, 2, State::Unavailable};
+    const GraphicsRasterCoverageRegion conflicting{1, 1, 2, 2, State::Unavailable};
+    std::vector<std::uint8_t> output;
+    const Report overlap = GraphicsRasterCoverageReport{std::nullopt, Regions{first, conflicting}};
+    const auto rejected = writeGraphicsRasterCoverageRecord(overlap, output);
+    assert(!rejected && rejected.error() == GraphicsFrameError::InvalidInput);
+
+    const auto roundTrip = [](const Report& report) {
+        std::vector<std::uint8_t> encoded;
+        const auto written = writeGraphicsRasterCoverageRecord(report, encoded);
+        assert(written && written.value() == encoded.size());
+        const auto restored = readGraphicsRasterCoverageRecord(encoded.data(), encoded.size());
+        assert(restored && restored.value().has_value() == report.has_value());
+        return restored.value();
+    };
+    const auto restored = roundTrip(GraphicsRasterCoverageReport{std::nullopt, Regions{first, adjacent}});
+    assert(restored && !restored->sourcePartIndex);
+    assert(graphicsRasterCoverageAt(restored->coverage, 1, 1) == State::Measured);
+    assert(graphicsRasterCoverageAt(restored->coverage, 2, 1) == State::Unavailable);
+    assert(graphicsRasterCoverageAt(restored->coverage, 4, 1) == State::Unknown);
+    const auto complete = roundTrip(GraphicsRasterCoverageReport{0U, GraphicsCompleteRasterCoverage{}});
+    assert(complete && complete->sourcePartIndex == 0U);
+    assert(std::holds_alternative<GraphicsCompleteRasterCoverage>(complete->coverage));
+    const auto unknown = roundTrip(GraphicsRasterCoverageReport{});
+    assert(unknown && !unknown->sourcePartIndex && std::get<Regions>(unknown->coverage).empty());
+    assert(!roundTrip(std::nullopt));
+}
+
 /** Explicit normal coverage retains the same authority and physical sample spans. */
 void rasterCoverageRoundTrip()
 {
@@ -1575,6 +1612,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--raster-coverage")
     {
         rasterCoverageValueGeometry();
+        rasterCoverageStandaloneContract();
         rasterCoverageRoundTrip();
         return 0;
     }
@@ -1619,6 +1657,7 @@ int main(int argc, char** argv)
         return 0;
     }
     rasterCoverageValueGeometry();
+    rasterCoverageStandaloneContract();
     rasterCoverageRoundTrip();
     affineRangeRoundTrip();
     sourceLayoutsAndPhysicalPartsRoundTrip();
