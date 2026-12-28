@@ -1,5 +1,6 @@
 // Local design proof, not a registered runtime integration test.
 #include "GraphicsEngine/GraphicsFrame.h"
+#include "data/detail/GraphicsRasterCoverageReadout.h"
 
 #include <array>
 #include <cassert>
@@ -128,5 +129,41 @@ int main()
     const auto& part = frame.firstSourceComponent()->payload.partBytes[0];
     assert(part.data() == frame.firstImage()->payload.pixels.data());
     assert(std::equal(original.begin(), original.end(), part.begin()));
+    assert(pixels == original);
+
+    // Pure consumer inputs model already decoded valid scalar values. They do
+    // not run the decoder or read sample memory. One independent numeric oracle
+    // distinguishes measured-only statistics from all supplied numeric values.
+    constexpr std::array<double, 10> decoded{0, 42, 0, 0, 5, 6, 7, 255, 9, 10};
+    std::size_t measuredCount = 0;
+    double measuredSum = 0;
+    for (std::uint64_t row = 0; row < 2; ++row)
+        for (std::uint64_t column = 0; column < 5; ++column)
+        {
+            const auto readout = graphicsRasterScalarReadout(aliasCoverage, column, row, decoded[row * 5 + column]);
+            assert(readout.decodedValueValid && readout.coverage == expected[row * 5 + column]);
+            if (readout.measuredValue)
+            {
+                ++measuredCount;
+                measuredSum += *readout.measuredValue;
+            }
+        }
+    assert(measuredCount == 4U && measuredSum == 55.0);
+    const auto measuredZero = graphicsRasterScalarReadout(aliasCoverage, 0, 0, 0.0);
+    const auto unavailableZero = graphicsRasterScalarReadout(aliasCoverage, 2, 0, 0.0);
+    const auto unknownZero = graphicsRasterScalarReadout(aliasCoverage, 3, 0, 0.0);
+    assert(measuredZero.coverage == State::Measured && measuredZero.measuredValue == 0.0);
+    assert(unavailableZero.coverage == State::Unavailable && !unavailableZero.measuredValue);
+    assert(unknownZero.coverage == State::Unknown && !unknownZero.measuredValue);
+    const auto legacyZero = graphicsRasterScalarReadout(frame.imageRasterCoverage("plain"), 2, 0, 0.0);
+    assert(!legacyZero.coverage && legacyZero.decodedValueValid && legacyZero.measuredValue == 0.0);
+    const auto derivedZero = graphicsRasterScalarReadout(derivedCoverage, 2, 0, 0.0);
+    assert(derivedZero.coverage == State::Measured && derivedZero.measuredValue == 0.0);
+    // Independent optional-decoder contract: an unavailable valid scalar is
+    // distinct from an explicitly measured cell with no valid numerical value.
+    const auto nonfiniteMeasurement = graphicsRasterScalarReadout(aliasCoverage, 0, 0, std::nullopt);
+    assert(nonfiniteMeasurement.coverage == State::Measured && !nonfiniteMeasurement.decodedValueValid
+        && !nonfiniteMeasurement.measuredValue);
+    assert(unavailableZero.decodedValueValid && unknownZero.decodedValueValid);
     assert(pixels == original);
 }
