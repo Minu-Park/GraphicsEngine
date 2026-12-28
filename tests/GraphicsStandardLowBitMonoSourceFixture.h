@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace GraphicsStandardLowBitMonoSourceFixture
 {
@@ -38,6 +39,22 @@ inline GraphicsSampleComponentLayout layout(const Format& spec)
     part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
     part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
     part.source.partId = 3U;
+    return result;
+}
+
+// The same measured 5x2 sample sequences using PFNC 2.5 §6.7
+// image-continuous packing: row 1 begins inside a byte. These are independent
+// literal LSB-first golden bytes, not a production repacker's output.
+inline std::vector<std::uint8_t> continuousBytes(const Format& spec)
+{
+    return spec.bits == 2 ? std::vector<std::uint8_t>{0xE4, 0x6E, 0x04}
+                          : std::vector<std::uint8_t>{0x10, 0xFE, 0xF5, 0x78, 0xB0};
+}
+
+inline GraphicsSampleComponentLayout continuousLayout(const Format& spec)
+{
+    auto result = layout(spec);
+    result.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::ImageContinuous, std::nullopt};
     return result;
 }
 
