@@ -192,8 +192,12 @@ An absent part index refers to the entire original component.
 A producer that explicitly supplies an existing typed image through `addImage()`
 and keeps its complete original through `addSourceComponent()` may use the same
 fixed-buffer bytes for both, in either declaration order. The original's declared
-readable row padding stays unchanged at publication; padding not held by an
-original retains the existing cleaning policy. This physical sharing is not an
+readable bytes, including row padding and an unused tail, stay unchanged at
+publication; padding that no resource holds is cleared. An image with fewer bytes
+than its rows need gets zeros for the missing samples. When those lie in bytes that
+another resource holds, the image becomes a separate copy and the original stays as
+delivered. State which samples were measured with a raster coverage report; the
+builder never derives one from the byte count. This physical sharing is not an
 exact standard sample alias and does not add a new standardized color interpretation.
 Use the existing `derivedFromSources` relationship for producer-supplied provenance.
 The two resources remain distinct sample records for traversal and copying unless

@@ -1310,6 +1310,177 @@ void sharedOriginalImageKeepsPadding()
         }
 }
 
+/** Clearing what an image leaves over never writes a byte that another resource of the frame holds. */
+void clearingKeepsBytesOfOtherResources()
+{
+    constexpr int width = 4, height = 4;
+    constexpr std::size_t imageBytes = width * height;
+    constexpr std::size_t delivered = 6U;
+    GraphicsSampleComponentLayout opaque;
+    opaque.parts.resize(1U);
+
+    const auto pattern = [](const std::size_t index) { return static_cast<std::uint8_t>(0x40U + index); };
+    const auto fillPattern = [&](std::uint8_t* const memory, const std::size_t bytes) {
+        for (std::size_t index = 0U; index < bytes; ++index) memory[index] = pattern(index);
+    };
+    const auto keepsPattern = [&](const GraphicsSpan<std::uint8_t>& part, const std::size_t offset) {
+        for (std::size_t index = 0U; index < part.size(); ++index) assert(part[index] == pattern(offset + index));
+    };
+    const auto isShortImage = [&](const GraphicsImage& image, const std::size_t present) {
+        assert(image.isValid() && image.stride == width);
+        for (std::size_t index = 0U; index < imageBytes; ++index)
+            assert(image.data()[index] == (index < present ? pattern(index) : 0U));
+    };
+    struct Part { std::size_t offset; std::size_t bytes; };
+    const auto add = [&](GraphicsFrameBuilder& builder, std::uint8_t* const memory, const Part part,
+                         const bool originalFirst) {
+        const auto original = [&] {
+            builder.addSourceComponent("original", opaque, {{memory + part.offset, part.bytes}});
+        };
+        if (originalFirst) original();
+        builder.addImage("display", {memory, width, height, Format::Mono8, 0, delivered});
+        if (!originalFirst) original();
+    };
+
+    // The missing end lies in another original, or in the unused tail of its own one. The original
+    // stays in place; only the image moves, into free bytes or with the frame into other memory.
+    for (const Part part : {Part{8U, 8U}, Part{0U, imageBytes}, Part{delivered, 1U}, Part{imageBytes - 1U, 4U}})
+        for (const bool originalFirst : {false, true})
+            for (const std::size_t capacity : {std::size_t{64U}, imageBytes + 3U})
+            {
+                FixedSource slot(capacity);
+                fillPattern(slot.data(), capacity);
+                GraphicsFrameBuilder builder(slot);
+                add(builder, slot.data(), part, originalFirst);
+                const GraphicsFrame frame = published(builder);
+                const auto& original = frame.firstSourceComponent()->payload.partBytes.front();
+                const bool fits = capacity == 64U;
+                assert(slot.fallbackRequests == (fits ? 0U : 1U));
+                assert((original.data() == slot.data() + part.offset) == fits);
+                assert(frame.firstImage()->payload.data() != slot.data());
+                assert(original.size() == part.bytes);
+                keepsPattern(original, part.offset);
+                isShortImage(frame.firstImage()->payload, delivered);
+                for (std::size_t index = 0U; index < part.bytes; ++index)
+                    assert(slot.data()[part.offset + index] == pattern(part.offset + index));
+            }
+
+    // An original of exactly the delivered bytes, or behind the image, leaves the image in place.
+    for (const Part part : {Part{0U, delivered}, Part{imageBytes, 8U}})
+        for (const bool originalFirst : {false, true})
+        {
+            FixedSource slot(24U);
+            fillPattern(slot.data(), slot.size());
+            GraphicsFrameBuilder builder(slot);
+            add(builder, slot.data(), part, originalFirst);
+            const GraphicsFrame frame = published(builder);
+            assert(slot.fallbackRequests == 0U && frame.firstImage()->payload.data() == slot.data());
+            keepsPattern(frame.firstSourceComponent()->payload.partBytes.front(), part.offset);
+            isShortImage(frame.firstImage()->payload, delivered);
+        }
+
+    // Only the padding of the last row is missing: every sample is there, so nothing moves.
+    for (const bool originalFirst : {false, true})
+    {
+        FixedSource slot(16U);
+        fillPattern(slot.data(), slot.size());
+        GraphicsFrameBuilder builder(slot);
+        const auto original = [&] { builder.addSourceComponent("original", opaque, {{slot.data(), 16U}}); };
+        if (originalFirst) original();
+        builder.addImage("display", {slot.data(), 6, 2, Format::Mono8, 8, 14U});
+        if (!originalFirst) original();
+        const GraphicsFrame frame = published(builder);
+        assert(slot.fallbackRequests == 0U && frame.firstImage()->payload.data() == slot.data());
+        keepsPattern(frame.firstSourceComponent()->payload.partBytes.front(), 0U);
+    }
+
+    // Two short images of the same bytes hold no sample behind the end, so both stay.
+    {
+        FixedSource slot(imageBytes);
+        fillPattern(slot.data(), slot.size());
+        GraphicsFrameBuilder builder(slot);
+        builder.addImage("mono", {slot.data(), width, height, Format::Mono8, 0, delivered});
+        builder.addImage("bayer", {slot.data(), width, height, Format::BayerRG8, 0, delivered});
+        const GraphicsFrame frame = published(builder);
+        assert(slot.fallbackRequests == 0U);
+        for (const auto& image : frame.images())
+        {
+            assert(image.payload.data() == slot.data());
+            isShortImage(image.payload, delivered);
+        }
+    }
+
+    // An image that was given other pixels after it was added is no longer the short one.
+    {
+        FixedSource slot(imageBytes);
+        fillPattern(slot.data(), slot.size());
+        GraphicsFrameBuilder builder(slot);
+        const auto image = builder.addImage("display", {slot.data(), width, height, Format::Mono8, 0, delivered});
+        image->pixels = {};
+        assert(!builder.publish());
+        for (std::size_t index = 0U; index < imageBytes; ++index) assert(slot.data()[index] == pattern(index));
+    }
+
+    // Measured planes and other images are kept like originals.
+    {
+        FixedSource slot(64U);
+        fillPattern(slot.data(), slot.size());
+        const std::array<float, 2> z{1.5F, -2.5F};
+        std::memcpy(slot.data() + 8, z.data(), sizeof(z));
+        GraphicsFrameBuilder builder(slot);
+        builder.addRange("height", {2, 1, reinterpret_cast<const float*>(slot.data() + 8)});
+        builder.addImage("display", {slot.data(), width, height, Format::Mono8, 0, delivered});
+        const GraphicsFrame frame = published(builder);
+        const auto& kept = frame.firstRange()->payload.zValues;
+        assert(static_cast<const void*>(kept.data()) == slot.data() + 8 && kept[0] == z[0] && kept[1] == z[1]);
+        isShortImage(frame.firstImage()->payload, delivered);
+    }
+    {
+        // Side by side in one buffer: the padding of the left rows holds the right image.
+        FixedSource slot(28U);
+        fillPattern(slot.data(), slot.size());
+        GraphicsFrameBuilder builder(slot);
+        builder.addImage("left", {slot.data(), 3, 3, Format::Mono8, 8});
+        builder.addImage("right", {slot.data() + 4, 3, 3, Format::Mono8, 8});
+        const GraphicsFrame frame = published(builder);
+        assert(slot.fallbackRequests == 0U);
+        for (std::size_t side = 0U; side < 2U; ++side)
+        {
+            const GraphicsImage& image = frame.images()[side].payload;
+            assert(image.data() == slot.data() + side * 4U && image.stride == 8);
+            for (std::size_t y = 0U; y < 3U; ++y)
+                for (std::size_t x = 0U; x < 3U; ++x)
+                    assert(image.data()[y * 8U + x] == pattern(side * 4U + y * 8U + x));
+        }
+        // The bytes between the two images belong to nobody and are cleared.
+        assert(slot.data()[3] == 0U && slot.data()[7] == 0U && slot.data()[27] == 0U);
+    }
+
+    // The memory of reserve() follows the same rule. A host gives memory once, so there the
+    // image cannot move and the frame is refused rather than changed.
+    for (const bool originalFirst : {false, true})
+    {
+        GraphicsFrameBuilder local;
+        std::uint8_t* const memory = local.reserve(imageBytes);
+        fillPattern(memory, imageBytes);
+        add(local, memory, {8U, 8U}, originalFirst);
+        const GraphicsFrame frame = published(local);
+        const auto& original = frame.firstSourceComponent()->payload.partBytes.front();
+        assert(original.data() == memory + 8U);
+        keepsPattern(original, 8U);
+        isShortImage(frame.firstImage()->payload, delivered);
+
+        HostSource host;
+        GraphicsFrameBuilder hosted(host);
+        std::uint8_t* const given = hosted.reserve(imageBytes);
+        fillPattern(given, imageBytes);
+        add(hosted, given, {8U, 8U}, originalFirst);
+        const auto refused = hosted.publish();
+        assert(!refused && refused.error() == Error::InvalidInput && host.requests == 1);
+        assert(refused.reason().find("image resource=display") != std::string::npos);
+    }
+}
+
 /** Native multipart source samples stay exact, including the declared readable row padding. */
 void canonicalSourceComponentKeepsPhysicalParts()
 {
@@ -1748,6 +1919,7 @@ int main(int argc, char** argv)
     canonicalSourceMetadataRecyclesWithoutAllocations();
     canonicalSourceAliasesKeepOnePhysicalSampleArray();
     sharedOriginalImageKeepsPadding();
+    clearingKeepsBytesOfOtherResources();
     oneCallCreatesAFrame();
     everyResourceSharesOneBlock();
     pointScalarFieldsUseTheSameHostBlock();

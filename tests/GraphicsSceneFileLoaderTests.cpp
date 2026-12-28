@@ -1217,6 +1217,8 @@ private slots:
     void gfdRasterCoverageRoundTrip();
     void sharedOriginalImageBytesRoundTrip_data();
     void sharedOriginalImageBytesRoundTrip();
+    void shortImageKeepsOriginalBytesRoundTrip_data();
+    void shortImageKeepsOriginalBytesRoundTrip();
     void gfdReportedAndStandardLayoutIdentitiesRoundTrip();
     void gfdDerivedSourceRelationsRoundTrip();
     void standardImageAliasesKeepCodesAndExistingDecode();
@@ -3761,6 +3763,111 @@ void GraphicsSceneFileLoaderTests::sharedOriginalImageBytesRoundTrip()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("shared-original.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, context);
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    check(loaded.frame);
+}
+
+void GraphicsSceneFileLoaderTests::shortImageKeepsOriginalBytesRoundTrip_data()
+{
+    QTest::addColumn<bool>("originalFirst");
+    QTest::newRow("image-first") << false;
+    QTest::newRow("original-first") << true;
+}
+
+void GraphicsSceneFileLoaderTests::shortImageKeepsOriginalBytesRoundTrip()
+{
+    QFETCH(bool, originalFirst);
+    constexpr int width = 4, height = 4;
+    constexpr std::size_t delivered = 6U;
+    const auto pattern = [](const std::size_t index) { return static_cast<std::uint8_t>(0x40U + index); };
+    graphics_test::FixedSource slot(64U);
+    for (std::size_t index = 0U; index < slot.size(); ++index) slot.data()[index] = pattern(index);
+    GraphicsSampleComponentLayout opaque;
+    opaque.parts.resize(1U);
+    GraphicsFrameBuilder builder(slot);
+    const auto original = [&] {
+        builder.addSourceComponent("original", opaque, {{slot.data() + 8, 8}});
+    };
+    if (originalFirst) original();
+    builder.addImage("display", {slot.data(), width, height, GraphicsImagePixelFormat::Mono8, 0, delivered});
+    if (!originalFirst) original();
+    const auto published = builder.publish();
+    QVERIFY(published);
+    const auto& frame = published.value();
+    const auto check = [&](const GraphicsFrame& candidate) {
+        QVERIFY(candidate.hasSourceComponents() && candidate.hasImage());
+        QCOMPARE(candidate.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(candidate.images().size(), std::size_t(1));
+        const auto& part = candidate.firstSourceComponent()->payload.partBytes[0];
+        QCOMPARE(part.size(), std::size_t(8));
+        for (std::size_t index = 0U; index < part.size(); ++index)
+            QCOMPARE(part.data()[index], pattern(8U + index));
+        const auto& image = candidate.firstImage()->payload;
+        QVERIFY(image.isValid());
+        QCOMPARE(image.width, width);
+        QCOMPARE(image.height, height);
+        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Mono8);
+        QCOMPARE(image.stride, width);
+        QCOMPARE(image.pixels.size(), std::size_t(width * height));
+        for (std::size_t index = 0U; index < image.pixels.size(); ++index)
+            QCOMPARE(image.data()[index], index < delivered ? pattern(index) : std::uint8_t{0});
+    };
+    check(frame);
+    QCOMPARE(frame.firstSourceComponent()->payload.partBytes[0].data(), slot.data() + 8);
+    QCOMPARE(slot.fallbackRequests, std::size_t(0));
+
+    struct TwoStorages final : GraphicsSampleLocator, GraphicsSampleProvider
+    {
+        std::array<GraphicsSpan<std::uint8_t>, 2> source, relocated;
+        mutable std::size_t located = 0U, provided = 0U;
+        GraphicsResult<GraphicsStoragePlace> locate(const void* data, std::size_t size,
+            std::size_t) const noexcept override
+        {
+            for (std::uint32_t i = 0U; i < source.size(); ++i)
+                if (source[i].data() == data && source[i].size() == size)
+                {
+                    ++located;
+                    return GraphicsStoragePlace{i, 0U};
+                }
+            return GraphicsFrameError::InvalidInput;
+        }
+        GraphicsResult<GraphicsSpan<std::uint8_t>> samples(const GraphicsStoragePlace& place,
+            std::uint64_t size, std::size_t) const noexcept override
+        {
+            if (place.storage >= relocated.size() || place.offset != 0U
+                || relocated[place.storage].size() != size)
+                return GraphicsFrameError::InvalidInput;
+            ++provided;
+            return relocated[place.storage];
+        }
+    } storage;
+    storage.source = {frame.firstSourceComponent()->payload.partBytes[0], frame.firstImage()->payload.pixels};
+    auto context = GraphicsFrameContext::local();
+    GraphicsSampleComponentLayout storageLayout;
+    storageLayout.parts.resize(storage.source.size());
+    GraphicsFrameBuilder backing(context);
+    backing.addSourceComponent("record-storage", storageLayout,
+        {{storage.source[0].data(), storage.source[0].size()},
+         {storage.source[1].data(), storage.source[1].size()}});
+    const auto copied = backing.publish();
+    QVERIFY(copied);
+    std::copy_n(copied.value().firstSourceComponent()->payload.partBytes.begin(),
+        storage.relocated.size(), storage.relocated.begin());
+    std::vector<std::uint8_t> record;
+    QVERIFY(writeGraphicsFrameRecord(frame, storage, record));
+    QCOMPARE(storage.located, std::size_t(2));
+    const auto restored = readGraphicsFrameRecord(record.data(), record.size(), storage, context);
+    QVERIFY(restored);
+    QCOMPARE(storage.provided, std::size_t(2));
+    check(restored.value());
+    QVERIFY(restored.value().firstSourceComponent()->payload.partBytes[0].data() != storage.source[0].data());
+    QVERIFY(restored.value().firstImage()->payload.data() != storage.source[1].data());
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("short-image.gfd"));
     QVERIFY2(saved.success, qPrintable(saved.error));
     const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, context);
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
