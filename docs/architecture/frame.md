@@ -92,8 +92,10 @@ include for the frame types. The rules that a producer sees are in [the API desi
 
 ## Pixel format and packing
 
-`GraphicsImagePixelFormat` says what the samples mean, and `GraphicsImagePacking` how samples of 10, 12 and 14 bits lie
-in memory. Every other depth fills its bytes and is `Packed`.
+For the typed `GraphicsImage` representation, `GraphicsImagePixelFormat` says what the samples mean, and
+`GraphicsImagePacking` how samples of 10, 12 and 14 bits lie in memory. Other typed depths use `Packed`, including bit-packed
+`Binary`. The original acquisition component has its own physical layout, described in
+[standard source format identities and layouts](#standard-source-format-identities-and-layouts).
 
 | Packing | Memory of one row | GenICam name of 12-bit mono |
 | --- | --- | --- |
@@ -104,8 +106,11 @@ in memory. Every other depth fills its bytes and is `Packed`.
 
 - Format, packing and width give the bytes of a row (`GraphicsImageValidation::minimumRowBytes()`). A stride below that,
   or a packing that the format cannot have, is refused. No reader guesses the packing from the stride.
-- Each row starts at a byte. A device that continues the bits of one row in the next, such as `Mono12p` of width 5
-  without padding, has no stride; its producer writes the rows once to a layout of the table.
+- Each typed raster image row starts at a byte. A source that continues the bits of one row into the next, such as
+  `Mono12p` of width 5 without padding, can retain its original image-continuous layout and bytes as a
+  source component without a row stride. A producer that needs a separate typed image in this case writes
+  the rows to a supported layout and keeps their source provenance; original retention does not require
+  this conversion.
 - The frame keeps the packing: the builder uses samples in place or copies them, and never unpacks. Display, analysis
   and `unpackImageCodes()` read every packing and get the same codes.
 - A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and
@@ -320,8 +325,10 @@ and stay under `src/`.
 
 These types are C++ of one build. Modules that were built apart, such as a plugin and its host, do not pass them to each
 other, not even in one process: a frame crosses as a [frame record](frame-record.md), and the samples stay where they
-are. A member, a virtual function or a class can therefore change in any version without an effect on a program that is
-already built. From 1.0.0 the following stays within a major version:
+are. This separates the C++ layout of each build from the transported representation, but it does not guarantee
+that an older reader supports newly defined frame semantics. See [frame record](frame-record.md#tagged-records)
+and the exact matched SDK requirement for the pre-release affine mode in [frame creation](#creating-frames).
+From 1.0.0 the following stays within a major version:
 
 - Source that uses the public names keeps compiling. A new member of a structure is therefore appended.
 - An enumerator that a frame record or a GFD file stores keeps its value, and a new one is only appended.
