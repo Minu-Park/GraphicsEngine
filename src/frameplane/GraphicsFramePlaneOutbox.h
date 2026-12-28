@@ -38,7 +38,9 @@ enum class OutboundKind : std::uint8_t
     PeerCreateBufferSet = 15,
     HostBufferSetCreated = 16,
     HostBufferSetGrant = 17,
-    PeerReleaseBufferSet = 18
+    PeerReleaseBufferSet = 18,
+    HostClassRetire = 19,
+    PeerClassRetired = 20
 };
 
 class Outbox;
@@ -640,6 +642,21 @@ inline constexpr std::size_t kMaxControlWireBytes = 80U;
     detail::putHeaderLE(out, 20U);
     detail::putU64LE(out, 4U, setId);
     return 12U;
+}
+
+[[nodiscard]] inline std::size_t encodeClassRetiredInline(
+    char* const out,
+    const std::uint64_t bytes,
+    const std::uint64_t alignment,
+    const std::uint64_t revision,
+    const bool forgotten) noexcept
+{
+    detail::putHeaderLE(out, 22U);
+    detail::putU64LE(out, 4U, bytes);
+    detail::putU64LE(out, 12U, alignment);
+    detail::putU64LE(out, 20U, revision);
+    out[28U] = forgotten ? 1 : 0;
+    return 29U;
 }
 
 } // namespace GraphicsFramePlane

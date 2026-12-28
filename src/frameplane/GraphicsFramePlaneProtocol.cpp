@@ -60,6 +60,13 @@ bool isPowerOfTwo64(std::uint64_t value) noexcept
     return value != 0U && (value & (value - 1U)) == 0U;
 }
 
+bool isValidClassShape(const std::uint64_t bytes, const std::uint64_t alignment) noexcept
+{
+    return bytes != 0U && isPowerOfTwo64(alignment)
+        && bytes <= static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)())
+        && alignment <= static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)());
+}
+
 bool decodeBackingAccess(const std::uint32_t code, GraphicsBackingAccess* const out) noexcept
 {
     if (code != static_cast<std::uint32_t>(GraphicsBackingAccess::ReadOnly)
@@ -207,7 +214,7 @@ MessageHeaderStatus peekMessageHeader(PlaneBytesView payload, MessageType* typeO
     if (r.u16(flags) != GraphicsFrameWire::WireError::None) return MessageHeaderStatus::Truncated;
     if (flags != 0U) return MessageHeaderStatus::BadFlags;
     if (typeCode < static_cast<std::uint16_t>(MessageType::Hello)
-        || typeCode > static_cast<std::uint16_t>(MessageType::ReleaseBufferSet)) {
+        || typeCode > static_cast<std::uint16_t>(MessageType::ClassRetired)) {
         return MessageHeaderStatus::UnknownType;
     }
     *typeOut = static_cast<MessageType>(typeCode);
@@ -1070,6 +1077,58 @@ bool decodeClassRefused(PlaneBytesView payload, ClassRefusedMessage* out)
     if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
     if (r.string(out->reason) != GraphicsFrameWire::WireError::None) return false;
     if (r.remaining() != 0U || out->bytes == 0U || !isPowerOfTwo64(out->alignment)) return false;
+    return true;
+}
+
+PlaneBytes encodeClassRetire(const ClassRetireMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(28U);
+    writeHeader(w, MessageType::ClassRetire);
+    w.u64(msg.bytes);
+    w.u64(msg.alignment);
+    w.u64(msg.revision);
+    return toPlaneBytes(buf);
+}
+
+bool decodeClassRetire(PlaneBytesView payload, ClassRetireMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::ClassRetire)) return false;
+    if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->revision) != GraphicsFrameWire::WireError::None) return false;
+    return r.remaining() == 0U && isValidClassShape(out->bytes, out->alignment) && out->revision != 0U;
+}
+
+PlaneBytes encodeClassRetired(const ClassRetiredMessage& msg)
+{
+    std::vector<std::uint8_t> buf;
+    GraphicsFrameWire::WireWriter w(buf);
+    w.reserve(29U);
+    writeHeader(w, MessageType::ClassRetired);
+    w.u64(msg.bytes);
+    w.u64(msg.alignment);
+    w.u64(msg.revision);
+    w.u8(msg.forgotten ? 1U : 0U);
+    return toPlaneBytes(buf);
+}
+
+bool decodeClassRetired(PlaneBytesView payload, ClassRetiredMessage* out)
+{
+    if (!out) return false;
+    GraphicsFrameWire::WireReader r(detail::byteData(payload), static_cast<std::size_t>(payload.size()));
+    if (!readHeader(r, MessageType::ClassRetired)) return false;
+    std::uint8_t forgotten = 0;
+    if (r.u64(out->bytes) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->alignment) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u64(out->revision) != GraphicsFrameWire::WireError::None) return false;
+    if (r.u8(forgotten) != GraphicsFrameWire::WireError::None) return false;
+    if (r.remaining() != 0U || forgotten > 1U || out->revision == 0U
+        || !isValidClassShape(out->bytes, out->alignment)) return false;
+    out->forgotten = forgotten != 0U;
     return true;
 }
 

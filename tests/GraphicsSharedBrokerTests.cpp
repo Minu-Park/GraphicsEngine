@@ -145,6 +145,7 @@ private slots:
     void freedNotificationOomDeliveryAndRecursiveFree();
     void localPinReleaseOomAndRollback();
     void walletOomReserveReclaimShutdown();
+    void walletForgetClassRefusesNonEmptyAndFixesBucketIndexes();
     void creditAndQuarantineAccountingPreservedAfterProducerRemoval();
     void duplicateRegistrationRefusedOwnerOnlyUnregisterAndColdOom();
     void rollbackUnsentShareClearsOnlyOwnInstallMarks();
@@ -2470,6 +2471,45 @@ void GraphicsEngineSharedBrokerTests::walletOomReserveReclaimShutdown()
         broker.shutdown();
     }
     QCOMPARE(engine.stats().managedBytes, std::size_t{0U});
+}
+
+void GraphicsEngineSharedBrokerTests::walletForgetClassRefusesNonEmptyAndFixesBucketIndexes()
+{
+    GraphicsEngine engine({4096U});
+    auto producer = engine.registerProducer({"wallet-forget", 0U, 4096U}).value();
+    GraphicsSharedBroker broker(engine);
+    const GraphicsConnectionEpoch epoch = broker.allocateEpoch().value();
+    const std::vector<GraphicsBackingClass> classes{{128U, 64U, 2U}, {256U, 64U, 2U}};
+    QVERIFY(broker.registerPeer(kWriterPeer, epoch, producer, classes).hasValue());
+    GraphicsSharedCreditWallet wallet(kWriterPeer, epoch, producer.context().domainId(), classes);
+    const auto grant128 = grantIntoWallet(broker, kWriterPeer, epoch, 128U, 64U, wallet);
+    QVERIFY(grant128.hasValue());
+    const auto grant256 = grantIntoWallet(broker, kWriterPeer, epoch, 256U, 64U, wallet);
+    QVERIFY(grant256.hasValue());
+    QCOMPARE(wallet.availableCreditsFor(128U, 64U), std::size_t{1U});
+    QCOMPARE(wallet.availableCreditsFor(256U, 64U), std::size_t{1U});
+    QVERIFY(!wallet.forgetClass(128U, 64U));
+    QVERIFY(!wallet.forgetClass(256U, 64U));
+
+    QCOMPARE(wallet.reclaimCredits(128U, 64U, 1U), std::size_t{1U});
+    QVERIFY(wallet.forgetClass(128U, 64U));
+    QCOMPARE(wallet.availableCreditsFor(256U, 64U), std::size_t{1U});
+
+    auto reserved = wallet.reserveFrameCredit(256U);
+    QVERIFY(reserved.hasValue());
+    const GraphicsWalletClassProbe probe = wallet.probeClass(256U, 64U);
+    QCOMPARE(probe.freeCredits, std::size_t{0U});
+    QCOMPARE(probe.reservedCredits, std::size_t{1U});
+    QVERIFY(!wallet.forgetClass(256U, 64U));
+    reserved = GraphicsFrameError::None;
+    const GraphicsWalletClassProbe reclaimed = wallet.probeClass(256U, 64U);
+    QCOMPARE(reclaimed.reservedCredits, std::size_t{0U});
+    QCOMPARE(reclaimed.freeCredits, std::size_t{1U});
+    QCOMPARE(wallet.reclaimCredits(256U, 64U, 1U), std::size_t{1U});
+    QVERIFY(wallet.forgetClass(256U, 64U));
+    QVERIFY(!wallet.probeClass(256U, 64U).prepared);
+    QVERIFY(broker.releaseLease(grant128.value().leaseId, grant128.value().generation, kWriterPeer, epoch).hasValue());
+    QVERIFY(broker.releaseLease(grant256.value().leaseId, grant256.value().generation, kWriterPeer, epoch).hasValue());
 }
 
 void GraphicsEngineSharedBrokerTests::creditAndQuarantineAccountingPreservedAfterProducerRemoval()

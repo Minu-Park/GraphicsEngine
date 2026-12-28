@@ -359,6 +359,12 @@ public:
     [[nodiscard]] bool prepareClasses(const GraphicsBackingClass* classes, std::size_t count);
 
     /**
+     * Removes the exact prepared class when its bucket holds no free or reserved credits. An absent class succeeds.
+     * Remaining free and reserved credits keep their bucket indexes.
+     */
+    [[nodiscard]] bool forgetClass(std::size_t bytes, std::size_t alignment);
+
+    /**
      * Grows the credit storage so @p credits credits fit, without changing any class bound. Cold path: a session
      * calls it as backings are installed, before their credits are deposited, so deposits and reservations within the
      * high-water mark never allocate. depositCredit() grows the storage itself when it was not called.
@@ -481,6 +487,17 @@ public:
         GraphicsPeerId peerId,
         GraphicsConnectionEpoch epoch,
         std::vector<GraphicsBackingClass> classes);
+
+    /**
+     * Forgets one exact inactive writer class of an active epoch. Refuses with OutstandingHolders while the class
+     * still has held credits, in-flight slots or an unfreed backing of this peer, epoch and shape. An absent class
+     * succeeds.
+     */
+    [[nodiscard]] GraphicsBrokerResult<void> forgetClass(
+        GraphicsPeerId peerId,
+        GraphicsConnectionEpoch epoch,
+        std::size_t bytes,
+        std::size_t alignment);
 
     /**
      * Frees idle backings of the peer's writer classes that exceed the class slotCount (live backings of the class

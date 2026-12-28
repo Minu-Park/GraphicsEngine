@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -733,6 +734,7 @@ struct GraphicsFramePlaneHostSession::Impl
                     return a.bytes != b.bytes ? a.bytes < b.bytes : a.alignment < b.alignment;
                 });
             classStates.reserve(sortedClasses.size());
+            drainedClassStates.reserve(2U * kMaxBackingClasses);
             declaredClasses.reserve(sortedClasses.size());
             classSnapshots.reserve(sortedClasses.size());
             for (const GraphicsBackingClass& sortedCls : sortedClasses) {
@@ -901,6 +903,11 @@ struct GraphicsFramePlaneHostSession::Impl
         bool warmUpPending = false;
         OutboundLink reclaimLink;
         std::uint64_t reclaimCount = 0;
+        // One ClassRetire message is in flight; duplicate Retire ops wait for the same answer.
+        bool retirePending = false;
+        bool retireSuperseded = false;
+        std::uint64_t retireRevision = 0;
+        std::vector<std::uint64_t> retireQueuedRevisions;
     };
 
     struct ClassOp final
@@ -1004,8 +1011,9 @@ struct GraphicsFramePlaneHostSession::Impl
     mutable std::uint64_t observationRevision = 0; // classSnapshotMutex
     std::vector<ShapeKey> refusedShapes;
     /**
-     * Writer-slot high-water this epoch has admitted per shape (invitation classes, consumer prepareClasses /
-     * setClassTargets raises and demand growth), and their sum. Never lowered before teardown; stays within
+     * Writer-slot high-water this epoch currently holds per shape (invitation classes, consumer prepareClasses /
+     * setClassTargets raises and demand growth), and their sum. Deactivation keeps the entry; a successful Retire
+     * erases it and returns its slots. Classes in use or awaiting a retirement reply therefore stay within
      * kMaxBackingClasses shapes and kMaxWriterSlots slots so peer-advertised metadata stays bounded. Guarded by
      * classControlMutex.
      */
@@ -1039,6 +1047,8 @@ struct GraphicsFramePlaneHostSession::Impl
 
     // Producer I/O thread grant pool and credit state (stable addresses across prepareClasses growth).
     std::vector<std::unique_ptr<ClassGrantState>> classStates;
+    // Retired class records kept only while an outbox Reclaim link that names them is still in flight.
+    std::vector<std::unique_ptr<ClassGrantState>> drainedClassStates;
     // An inactive discovery fence can precede any declaration. Bound these records separately from v5 metadata.
     std::size_t undeclaredClassFences = 0;
     std::atomic<bool> budgetObservationPending{false};
@@ -1281,7 +1291,8 @@ struct GraphicsFramePlaneHostSession::Impl
         case OutboundKind::HostClassUpdate:
         case OutboundKind::HostClassRefused:
         case OutboundKind::HostClassDemandResult:
-        case OutboundKind::HostBufferSetCreated: {
+        case OutboundKind::HostBufferSetCreated:
+        case OutboundKind::HostClassRetire: {
             const auto* const msg = static_cast<const PendingControlMessage*>(link.record);
             tx.slices[0] = PlaneChannel::TxSlice{
                 reinterpret_cast<const char*>(msg->payload.data()),
@@ -1367,11 +1378,15 @@ struct GraphicsFramePlaneHostSession::Impl
             statReclaims.fetch_add(1U, std::memory_order_relaxed);
             // A shrink request that met a busy link is re-evaluated now that the link is free.
             shrinkReclaimDirty = true;
+            for (auto it = drainedClassStates.begin(); it != drainedClassStates.end();) {
+                it = (*it)->reclaimLink.isIdle() ? drainedClassStates.erase(it) : std::next(it);
+            }
             break;
         case OutboundKind::HostClassUpdate:
         case OutboundKind::HostClassRefused:
         case OutboundKind::HostClassDemandResult:
-        case OutboundKind::HostBufferSetCreated: {
+        case OutboundKind::HostBufferSetCreated:
+        case OutboundKind::HostClassRetire: {
             auto* const msg = static_cast<PendingControlMessage*>(link.record);
             std::unique_ptr<PendingControlMessage> droppedMsg;
             {
@@ -1633,6 +1648,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (type == MessageType::CreditRequest) return handleCreditRequest(payload);
             if (type == MessageType::Publish) return handlePublish(payload);
             if (type == MessageType::ClassDemand) return handleClassDemand(payload);
+            if (type == MessageType::ClassRetired) return handleClassRetired(payload);
             if (type == MessageType::CreateBufferSet) return handleCreateBufferSet(payload);
             if (type == MessageType::ReleaseBufferSet) return handleReleaseBufferSet(payload);
         }
@@ -2622,8 +2638,86 @@ struct GraphicsFramePlaneHostSession::Impl
             entry.op.slotCount, previous, previous};
     }
 
+    [[nodiscard]] bool applyRetireControl(const ClassOp& entry, ClassGrantState* const cls,
+        GraphicsClassControlResult& result, bool& deferred)
+    {
+        using Outcome = GraphicsClassControlOutcome;
+        using Reason = GraphicsClassControlReason;
+        deferred = false;
+        if (cls != nullptr && cls->retirePending) {
+            try {
+                cls->retireQueuedRevisions.push_back(entry.revision);
+            } catch (const std::bad_alloc&) {
+                result.outcome = Outcome::TransientFailure;
+                result.reason = Reason::BrokerFailure;
+                return true;
+            }
+            deferred = true;
+            return true;
+        }
+        if (cls == nullptr) {
+            result.outcome = Outcome::Retired;
+            result.reason = Reason::None;
+            return true;
+        }
+        if (cls->active) {
+            result.outcome = Outcome::Invalid;
+            result.reason = Reason::InvalidOperation;
+            return true;
+        }
+        const auto inUse = [&] {
+            result.outcome = Outcome::Stale;
+            result.reason = Reason::InUse;
+            return true;
+        };
+        if (cls->outstanding != 0U) return inUse();
+        for (const GrantRecord* const rec : allGrantRecords) {
+            if (!rec->active && !rec->published) continue;
+            if (rec->classState == cls
+                || (rec->classBytes == entry.op.bytes && rec->alignment == entry.op.alignment)) {
+                return inUse();
+            }
+        }
+        for (const ParkedDemand& parked : parkedDemands) {
+            if (parked.bytes == entry.op.bytes && parked.alignment == entry.op.alignment) return inUse();
+        }
+        if (cls->declared) retireExcessBackings();
+        if (shared->broker.classBackingCount(peerId, epoch, entry.op.bytes, entry.op.alignment) != 0U) {
+            return inUse();
+        }
+
+        PendingControlMessage* update = nullptr;
+        const auto discardUpdate = detail::ScopeExit([&] { if (update) discardUncommittedControlMessage(update); });
+        try {
+            update = prepareClassRetireMessage({entry.op.bytes, entry.op.alignment}, entry.revision);
+            if (update == nullptr) return false;
+        } catch (const std::bad_alloc&) {
+            result.outcome = Outcome::TransientFailure;
+            result.reason = Reason::BrokerFailure;
+            return true;
+        }
+        bool wake = false;
+        Outbox::CommitStatus status = Outbox::CommitStatus::Closed;
+        {
+            std::lock_guard<std::mutex> lock(outbox.mutex());
+            OutboundBatch batch;
+            batch.push(update->link);
+            status = outbox.commitLocked(batch, &wake);
+        }
+        if (status != Outbox::CommitStatus::Committed) return false;
+        update = nullptr;
+        outbox.wakeOutsideLock(wake);
+        cls->retirePending = true;
+        cls->retireSuperseded = false;
+        cls->retireRevision = entry.revision;
+        cls->retireQueuedRevisions.clear();
+        deferred = true;
+        return true;
+    }
+
     [[nodiscard]] bool applyClassControl(const ClassOp& entry, GraphicsClassControlResult& result,
-        const std::size_t demandBytes, const std::size_t demandAlignment, const std::uint64_t demandSequence)
+        const std::size_t demandBytes, const std::size_t demandAlignment, const std::uint64_t demandSequence,
+        bool& deferred)
     {
         using Kind = GraphicsClassControlOp::Kind;
         using Outcome = GraphicsClassControlOutcome;
@@ -2631,6 +2725,8 @@ struct GraphicsFramePlaneHostSession::Impl
         const auto& op = entry.op;
         const ShapeKey key{op.bytes, op.alignment};
         const bool deactivate = op.kind == Kind::Deactivate;
+        const bool retire = op.kind == Kind::Retire;
+        deferred = false;
         const auto resolve = [&](const Outcome outcome, const Reason reason) {
             result.outcome = outcome;
             result.reason = reason;
@@ -2639,12 +2735,13 @@ struct GraphicsFramePlaneHostSession::Impl
         if (localClose.load(std::memory_order_acquire) || channel->isClosed()
             || shared->stopping.load(std::memory_order_acquire)) return false;
         if (op.bytes == 0U || op.alignment == 0U || (op.alignment & (op.alignment - 1U)) != 0U
-            || (op.kind != Kind::SetTarget && op.kind != Kind::Raise && !deactivate)
-            || (deactivate ? op.slotCount != 0U : op.slotCount == 0U)) {
+            || (op.kind != Kind::SetTarget && op.kind != Kind::Raise && !deactivate && !retire)
+            || ((deactivate || retire) ? op.slotCount != 0U : op.slotCount == 0U)) {
             return resolve(Outcome::Invalid, Reason::InvalidOperation);
         }
 
         ClassGrantState* cls = findExactClass(op.bytes, op.alignment);
+        if (retire) return applyRetireControl(entry, cls, result, deferred);
         if (deactivate && !cls && undeclaredClassFences == kMaxBackingClasses)
             return resolve(Outcome::Partial, Reason::MetadataLimit);
         if (!deactivate) {
@@ -2667,6 +2764,7 @@ struct GraphicsFramePlaneHostSession::Impl
         const auto rememberRequest = [&](ClassGrantState& state) {
             state.requestedAggregate = op.slotCount;
             state.controlRevision = entry.revision;
+            if (state.retirePending) state.retireSuperseded = true;
             updateClassSnapshot(state);
         };
         const std::size_t previous = result.previousAppliedSlots;
@@ -2850,6 +2948,7 @@ struct GraphicsFramePlaneHostSession::Impl
             std::size_t turnBytes = demandBytes;
             std::size_t turnAlignment = demandAlignment;
             std::uint64_t turnSequence = demandSequence;
+            bool deferred = false;
             for (auto& parked : parkedDemands) {
                 if (parked.bytes != entry.op.bytes || parked.alignment != entry.op.alignment) continue;
                 // The parked demand's own turn tops the class up, exactly as a demand that found it declared; the loop
@@ -2860,14 +2959,14 @@ struct GraphicsFramePlaneHostSession::Impl
                 parked.deadline = {};
                 break;
             }
-            if (running && !applyClassControl(entry, result, turnBytes, turnAlignment, turnSequence)) {
+            if (running && !applyClassControl(entry, result, turnBytes, turnAlignment, turnSequence, deferred)) {
                 const auto reason = channel->isClosed() || shared->stopping.load(std::memory_order_acquire)
                     ? closedReason() : GraphicsSessionEndReason::ChannelError;
                 running = fail(reason, GraphicsProtocolError::None,
                     GE_PLANE_TEXT("The class control could not commit coherently."));
                 requestClose();
             }
-            reportClassControl(result);
+            if (!deferred) reportClassControl(result);
         }
         return running;
     }
@@ -2963,6 +3062,26 @@ struct GraphicsFramePlaneHostSession::Impl
         auto inserted = pendingControlMessages.emplace(ptr, std::move(msg));
         if (!inserted.second) return nullptr;
         inserted.first->second->link.bind(&outbox, ptr, OutboundKind::HostClassUpdate);
+        return ptr;
+    }
+
+    /** Encodes a ClassRetire and registers it as a pending, not yet committed, message. */
+    [[nodiscard]] PendingControlMessage* prepareClassRetireMessage(const ShapeKey key, const std::uint64_t revision)
+    {
+        ClassRetireMessage wireMsg;
+        wireMsg.bytes = static_cast<std::uint64_t>(key.bytes);
+        wireMsg.alignment = static_cast<std::uint64_t>(key.alignment);
+        wireMsg.revision = revision;
+        const PlaneBytes wireBytes = encodeClassRetire(wireMsg);
+        if (wireBytes.empty()) return nullptr;
+        auto msg = std::make_unique<PendingControlMessage>();
+        msg->payload.assign(reinterpret_cast<const std::uint8_t*>(detail::byteData(wireBytes)),
+            reinterpret_cast<const std::uint8_t*>(detail::byteData(wireBytes)) + wireBytes.size());
+        PendingControlMessage* const ptr = msg.get();
+        std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
+        auto inserted = pendingControlMessages.emplace(ptr, std::move(msg));
+        if (!inserted.second) return nullptr;
+        inserted.first->second->link.bind(&outbox, ptr, OutboundKind::HostClassRetire);
         return ptr;
     }
 
@@ -3178,6 +3297,105 @@ struct GraphicsFramePlaneHostSession::Impl
         }
         outbox.wakeOutsideLock(wake);
         return committed;
+    }
+
+    void reportRetireResult(const std::size_t bytes, const std::size_t alignment,
+        const std::uint64_t revision, const GraphicsClassControlOutcome outcome,
+        const GraphicsClassControlReason reason)
+    {
+        GraphicsClassControlResult result;
+        result.peerId = peerId;
+        result.epoch = epoch;
+        result.bytes = bytes;
+        result.alignment = alignment;
+        result.controlRevision = revision;
+        result.requestedSlots = 0U;
+        result.previousAppliedSlots = 0U;
+        result.appliedSlots = 0U;
+        result.outcome = outcome;
+        result.reason = reason;
+        reportClassControl(result);
+    }
+
+    bool handleClassRetired(PlaneBytesView payload)
+    {
+        using Outcome = GraphicsClassControlOutcome;
+        using Reason = GraphicsClassControlReason;
+        ClassRetiredMessage retired;
+        if (!decodeClassRetired(payload, &retired) || !fitsSize(retired.bytes) || !fitsSize(retired.alignment)) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Malformed ClassRetired."));
+        }
+        const auto bytes = static_cast<std::size_t>(retired.bytes);
+        const auto alignment = static_cast<std::size_t>(retired.alignment);
+        ClassGrantState* const cls = findExactClass(bytes, alignment);
+        if (cls == nullptr || !cls->retirePending || cls->retireRevision != retired.revision) {
+            return protocolFail(GraphicsProtocolError::MalformedMessage, GE_PLANE_TEXT("Unexpected ClassRetired."));
+        }
+        const std::uint64_t primaryRevision = cls->retireRevision;
+        const bool superseded = cls->retireSuperseded;
+        std::vector<std::uint64_t> duplicates = std::move(cls->retireQueuedRevisions);
+        cls->retireQueuedRevisions.clear();
+        cls->retirePending = false;
+        cls->retireSuperseded = false;
+        cls->retireRevision = 0U;
+        const auto reportAll = [&](const Outcome outcome, const Reason reason) {
+            reportRetireResult(bytes, alignment, primaryRevision, outcome, reason);
+            for (const std::uint64_t revision : duplicates) {
+                reportRetireResult(bytes, alignment, revision, outcome, reason);
+            }
+        };
+        if (cls->active || superseded) {
+            reportAll(Outcome::Stale, Reason::InUse);
+            return true;
+        }
+        if (!retired.forgotten) {
+            reportAll(Outcome::Stale, Reason::InUse);
+            return true;
+        }
+        const auto forgotten = shared->broker.forgetClass(peerId, epoch, bytes, alignment);
+        if (!forgotten) {
+            if (forgotten.error() == GraphicsLeaseError::OutstandingHolders
+                || forgotten.error() == GraphicsLeaseError::InvalidState) {
+                reportAll(Outcome::Stale, Reason::InUse);
+            } else {
+                reportAll(Outcome::TransientFailure, Reason::BrokerFailure);
+            }
+            return true;
+        }
+        std::unique_ptr<ClassGrantState> erased;
+        for (auto it = classStates.begin(); it != classStates.end(); ++it) {
+            if (it->get() == cls) {
+                erased = std::move(*it);
+                classStates.erase(it);
+                break;
+            }
+        }
+        for (GrantRecord* const rec : allGrantRecords) {
+            if (rec->classState == cls) rec->classState = nullptr;
+        }
+        {
+            std::lock_guard<std::mutex> lock(classControlMutex);
+            const auto declared = std::find_if(declaredClasses.begin(), declaredClasses.end(),
+                [&](const DeclaredClass& item) { return item.key == ShapeKey{bytes, alignment}; });
+            if (declared != declaredClasses.end()) {
+                declaredSlotTotal = declared->slotCount <= declaredSlotTotal
+                    ? declaredSlotTotal - declared->slotCount : 0U;
+                declaredClasses.erase(declared);
+            }
+            if (!cls->declared && undeclaredClassFences > 0U) --undeclaredClassFences;
+        }
+        {
+            std::lock_guard<std::mutex> lock(classSnapshotMutex);
+            classSnapshots.erase(std::remove_if(classSnapshots.begin(), classSnapshots.end(),
+                [&](const GraphicsClassControlSnapshot& snapshot) {
+                    return snapshot.bytes == bytes && snapshot.alignment == alignment;
+                }), classSnapshots.end());
+        }
+        reportAll(Outcome::Retired, Reason::None);
+        if (erased && !erased->reclaimLink.isIdle()) {
+            drainedClassStates.push_back(std::move(erased));
+        }
+        return true;
     }
 
     bool handleClassDemand(PlaneBytesView payload)
@@ -4500,6 +4718,17 @@ struct GraphicsFramePlaneHostSession::Impl
             abandoned.swap(pendingClassOps);
         }
         for (const auto& entry : abandoned) reportClassControl(classControlResult(entry));
+        for (const auto& cls : classStates) {
+            if (!cls->retirePending) continue;
+            reportRetireResult(cls->bytes, cls->alignment, cls->retireRevision,
+                GraphicsClassControlOutcome::Closed, GraphicsClassControlReason::EpochClosed);
+            for (const std::uint64_t revision : cls->retireQueuedRevisions) {
+                reportRetireResult(cls->bytes, cls->alignment, revision,
+                    GraphicsClassControlOutcome::Closed, GraphicsClassControlReason::EpochClosed);
+            }
+            cls->retirePending = false;
+            cls->retireQueuedRevisions.clear();
+        }
 
         GraphicsSessionEvent event;
         event.kind = GraphicsSessionEvent::Kind::Ended;
