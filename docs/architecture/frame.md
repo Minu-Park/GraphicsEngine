@@ -232,6 +232,12 @@ identities.
   measured codes and capture facts, with whole-component provenance. No new
   direct alias, SDK format, automatic Viewer Open or live conversion is implied.
   Image-continuous packing remains original-source-only in this operation.
+- The same explicit CPU projection path supports a separately declared
+  PFNC Mono8s single byte-strided raster, preserving its two's-complement
+  signed code in existing native-endian Mono32Signed storage, with declared
+  source depth eight. Original bytes and padding remain unchanged and linked
+  by whole-component provenance. This is not an unsigned Mono8 alias or
+  an automatic Viewer input.
 - An explicitly requested, internal CPU projection of standard PFNC
   RGB8/10/12/16_Planar can add one derived RGB24, RGB10/12 low-bit or RGB48 image
   to a revised frame. It requires three separately described R, G, and B

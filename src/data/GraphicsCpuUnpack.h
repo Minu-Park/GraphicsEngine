@@ -55,4 +55,11 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveLowBitMonoView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
+/** Explicitly project a qualified PFNC Mono8s original into the existing
+ * native-endian Mono32Signed code container, preserving signed code values,
+ * original source identity, and measured depth of eight bits.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveSignedMonoView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
 } // namespace GraphicsCpu

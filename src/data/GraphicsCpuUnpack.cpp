@@ -5,6 +5,7 @@
 #include <GraphicsEngine/frame/GraphicsSourceView.h>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <utility>
@@ -112,7 +113,9 @@ GraphicsResult<GraphicsImage> unpackImageCodes(
     }
 }
 
-GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context,
+namespace {
+template<bool Signed>
+GraphicsResult<GraphicsFrame> deriveMonoSourceRows(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     const auto sources = frame.sourceComponents();
@@ -138,23 +141,25 @@ GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context
         return GraphicsFrameError::InvalidInput;
     // PFNC 2.5 §§6.3.1, 6.7: a p format is an LSB-first code sequence.
     // This projection accepts the explicitly line-padded, byte-strided case.
-    const int bits = format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
+    const int bits = Signed ? (format->name == "Mono8s" ? 8 : 0)
+        : (format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0);
+    constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
     if (bits == 0 || part.kind != GraphicsSampleStorageKind::Raster || part.encoding
         || part.firstBitOffset != 0U || !part.extent || !part.extent->height
         || !part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
         || !part.raster->rowStrideBits || *part.raster->rowStrideBits % 8U != 0U
-        || (part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
+        || (!Signed && ((part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst
             && part.bitOrder != GraphicsSampleBitOrder::Unspecified)
-        || (part.byteOrder != GraphicsSampleByteOrder::NotApplicable
-            && part.byteOrder != GraphicsSampleByteOrder::Unspecified
-            && part.byteOrder != GraphicsSampleByteOrder::LittleEndian))
+            || (part.byteOrder != GraphicsSampleByteOrder::NotApplicable
+                && part.byteOrder != GraphicsSampleByteOrder::Unspecified
+                && part.byteOrder != GraphicsSampleByteOrder::LittleEndian))))
         return GraphicsFrameError::InvalidInput;
     const auto width = part.extent->width, height = *part.extent->height;
     if (original.layout.extent && (original.layout.extent->width != width || original.layout.extent->height != height))
         return GraphicsFrameError::InvalidInput;
     constexpr auto maxInt = std::uint64_t((std::numeric_limits<int>::max)());
     if (!width || !height) return GraphicsFrameError::InvalidInput;
-    if (width > maxInt / 2U || height > maxInt) return GraphicsFrameError::Capacity;
+    if (width > maxInt / outputBytes || height > maxInt) return GraphicsFrameError::Capacity;
     const auto stride = *part.raster->rowStrideBits / 8U;
     const auto rowBytes = (width * bits + 7U) / 8U;
     const auto lastRow = part.rowStartBit(height - 1U);
@@ -162,15 +167,15 @@ GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context
     if (!lastRow || stride < rowBytes || stride > (std::numeric_limits<std::size_t>::max)()
         || *lastRow / 8U > bytes.size() || rowBytes > bytes.size() - *lastRow / 8U)
         return GraphicsFrameError::InvalidInput;
-    const auto outputStride = static_cast<std::size_t>(width) * 2U;
+    const auto outputStride = static_cast<std::size_t>(width) * outputBytes;
     if (height > (std::numeric_limits<std::size_t>::max)() / outputStride)
         return GraphicsFrameError::Capacity;
 
     try
     {
-        // Use the existing lossless unpacked Mono16 code representation.
-        // The input is retained unchanged; one destination holds the complete
-        // measured code of each sample, not its 8-bit display shade.
+        // Use the existing lossless unpacked Mono16 or Mono32Signed code
+        // representation. The input is retained unchanged; one destination
+        // holds the complete measured code, not its 8-bit display shade.
         GraphicsFrameAssembler builder(context);
         builder.revise(frame);
         auto reservation = builder.reserve<std::uint8_t>(outputStride * static_cast<std::size_t>(height));
@@ -181,16 +186,28 @@ GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context
             const auto* input = bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
             auto* row = output.data() + static_cast<std::size_t>(y) * outputStride;
             for (int x = 0; x < static_cast<int>(width); ++x)
-                writeCode(row + static_cast<std::size_t>(x) * 2U,
-                    detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
+            {
+                auto* destination = row + static_cast<std::size_t>(x) * outputBytes;
+                if constexpr (Signed)
+                {
+                    // PFNC 2.5 §5: s is two's complement, not an unsigned
+                    // Mono8 code. Preserve the signed value in the existing
+                    // host-endian scalar container without platform char casts.
+                    const auto code = static_cast<std::int32_t>(input[x]);
+                    const std::int32_t value = code < 128 ? code : code - 256;
+                    std::memcpy(destination, &value, sizeof(value));
+                }
+                else
+                    writeCode(destination, detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
+            }
         }
         GraphicsImage image;
         image.pixels = builder.seal(std::move(output));
         image.width = static_cast<int>(width);
         image.height = static_cast<int>(height);
         image.stride = static_cast<int>(outputStride);
-        image.pixelFormat = GraphicsImagePixelFormat::Mono16;
-        image.bitsPerPixel = 16;
+        image.pixelFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed : GraphicsImagePixelFormat::Mono16;
+        image.bitsPerPixel = static_cast<int>(outputBytes * 8U);
         image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
         builder.addImage(imageId, std::move(image), source->descriptor.displayName, source->descriptor.groupId);
         auto& descriptor = builder.content().images.back().descriptor;
@@ -202,6 +219,20 @@ GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context
     {
         return GraphicsFrameError::Allocation;
     }
+}
+
+} // namespace
+
+GraphicsResult<GraphicsFrame> deriveLowBitMonoView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveMonoSourceRows<false>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveSignedMonoView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveMonoSourceRows<true>(context, frame, sourceId, imageId);
 }
 
 } // namespace GraphicsCpu
