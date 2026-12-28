@@ -17,7 +17,7 @@
  * @brief What the samples of an image mean: their components, order and bit depth.
  *
  * @details How samples of 10, 12 and 14 bits lie in memory is stated apart, by
- *          GraphicsImagePacking. RGB24, BGR24, RGBA32, RGBX32, RGB48 and RGBA64 count the bits
+ *          GraphicsImagePacking. RGB24, BGR24, RGBA32, RGBX32, BGRX32, RGB48 and RGBA64 count the bits
  *          of a whole pixel: RGB24 is what GenICam calls RGB8, BGR24 is BGR8, RGBA32 is RGBa8 and
  *          RGB48 is RGB16. RGB10, RGB12 and RGB14 count the bits of one component, as GenICam does.
  *          A BiColor pixel has two components, and its colors take turns along each row: BiColorRGBG
@@ -96,7 +96,9 @@ enum class GraphicsImagePixelFormat
     Raw,
     Jpeg,
     Mono32Signed,
-    Mono32Float
+    Mono32Float,
+    /** Three 8-bit B, G, R color codes and one non-sample X byte. */
+    BGRX32
 };
 
 /**
@@ -286,6 +288,7 @@ inline constexpr Info kFormats[] = {
     none(Format::Jpeg, "JPEG", Family::Jpeg),
     mono(Format::Mono32Signed, "Mono 32 Signed", 32U),
     mono(Format::Mono32Float, "Mono 32 Float", 32U),
+    rgb(Format::BGRX32, "BGRX 32", 8U, 4U, true, false),
 };
 
 inline constexpr std::size_t kFormatCount = sizeof(kFormats) / sizeof(kFormats[0]);
@@ -303,7 +306,7 @@ constexpr bool isIndexedByFormat() noexcept
 }
 
 // Scene files persist the enum ordinal and validate against this format table.
-static_assert(kFormatCount == static_cast<std::size_t>(Format::Mono32Float) + 1U,
+static_assert(kFormatCount == static_cast<std::size_t>(Format::BGRX32) + 1U,
               "every GraphicsImagePixelFormat needs one table entry");
 static_assert(isIndexedByFormat(), "table entries must follow the enum order");
 }

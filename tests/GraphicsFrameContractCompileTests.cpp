@@ -456,3 +456,10 @@ int main()
     assert(!emptyBorrowed.allocation() && emptyBorrowed.empty());
     return 0;
 }
+
+
+// Appending an image format does not renumber already persisted image IDs.
+static_assert(static_cast<int>(GraphicsImagePixelFormat::Jpeg) == 68);
+static_assert(static_cast<int>(GraphicsImagePixelFormat::Mono32Signed) == 69);
+static_assert(static_cast<int>(GraphicsImagePixelFormat::Mono32Float) == 70);
+static_assert(static_cast<int>(GraphicsImagePixelFormat::BGRX32) == 71);

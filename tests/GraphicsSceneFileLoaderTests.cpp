@@ -5658,10 +5658,11 @@ void GraphicsSceneFileLoaderTests::standardRgb8a32AliasKeepsThreeOriginalCodes()
     check(restored.frame);
 
     // A valid BGR8a32 has different channel order and an alignment byte
-    // (not BGRA alpha). The existing typed RGBX layout cannot alias it.
+    // (not BGRA alpha). It now has its own exact native BGRX view. Merely
+    // declaring the original still does not create a typed view.
     const auto bgrBytes = bytes(true);
     const auto bgrLayout = layout(bgrCode);
-    QVERIFY(!graphicsSourceCanAliasImage(bgrLayout, 0U, bgrBytes.size()));
+    QVERIFY(graphicsSourceCanAliasImage(bgrLayout, 0U, bgrBytes.size()));
     GraphicsFrameBuilder sourceOnly;
     sourceOnly.addSourceComponent("original", bgrLayout, {{bgrBytes.data(), bgrBytes.size()}});
     const auto bgr = sourceOnly.publish();
@@ -6690,6 +6691,7 @@ void GraphicsSceneFileLoaderTests::standardBgr8a32NativeAliasKeepsPadding()
         QCOMPARE(output.descriptor.sampleAliases.size(),std::size_t(1));
         QVERIFY(output.descriptor.sampleAliases[0].sourceComponentId == raw.descriptor.id);
         QVERIFY(output.descriptor.derivedFromSources.empty());
+        QCOMPARE(image.pixelFormat,GraphicsImagePixelFormat::BGRX32);
         const auto& info = graphicsImagePixelFormatInfo(image.pixelFormat);
         QVERIFY(info.bgr && !info.alpha && info.componentCount==4 && info.componentBits==8);
         const auto coverage = frame.imageRasterCoverage(output.descriptor.id);

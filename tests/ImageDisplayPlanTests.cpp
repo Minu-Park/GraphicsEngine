@@ -7,6 +7,7 @@
 
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QPainter>
 #include <QtTest/QtTest>
 
 #include <algorithm>
@@ -96,6 +97,9 @@ constexpr const char* kNativeRasterHashes[] = {
     "984f7b5601a986050f69e4ce98e3059c4a7a071b3848fad53966484d34d3347a", // JPEG
     "bb4829fa607462dbaff61a25c7ae57ca3eb0e1026a1f06b087be77c49d069c84", // Mono 32 Signed
     "3694a05a0a1ba2138867606cbc312a7be3949bf20ce70751402755a14cb6b160", // Mono 32 Float
+    // Independent RGB byte oracle: B,G,R,X row order, full/crop/nearest
+    // red-only RGB888 output. Same synthetic input pattern as RGBX above.
+    "a5a089d37512416a8e3d309126b185bb955e2e648e95e1fed9f5cddb1ff636eb", // BGRX 32
 };
 static_assert(std::size(kNativeRasterHashes) == graphics_image_detail::PixelFormatTable::kFormatCount);
 
@@ -183,6 +187,7 @@ constexpr NativeExpectation kNativePlans[] = {
     {D::Jpeg, QImage::Format_Invalid, H::JpegRaster, 1}, // JPEG
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Signed
     {D::WideScalar, QImage::Format_Grayscale8, H::WideScalar, 1, 8}, // Mono 32 Float
+    {D::InterleavedRgb, QImage::Format_RGB888, H::PackedRgb8, 1}, // BGRX 32
 };
 static_assert(std::size(kNativePlans) == graphics_image_detail::PixelFormatTable::kFormatCount);
 
@@ -938,6 +943,66 @@ private slots:
         QCOMPARE(plan.tile.storedBitsPerPixel, tileSupported ? info.packedBitsPerPixel() : 0);
     }
 
+    void bgrx32PreservesOpaqueColorWithoutAlpha()
+    {
+        // Native BGRX may carry any non-sample X byte; the separate standard
+        // PFNC BGR8a32 alias fixture uses its required zero alignment bytes.
+        constexpr std::array<std::uint8_t,12> bytes{32,64,192,0,168,110,12,199,0xA1,0xA2,0xA3,0xA4};
+        GraphicsFrameAssembler builder;
+        auto region = builder.reserve<std::uint8_t>(bytes.size()).value();
+        std::copy(bytes.begin(),bytes.end(),region.data());
+        GraphicsImage image;
+        image.width=2; image.height=1; image.stride=12;
+        image.pixelFormat=Format::BGRX32;
+        image.pixels=builder.seal(std::move(region));
+        const auto plan=resolve(image,{});
+        QImage buffer;
+        const auto rgb=convertGraphicsImageToQImage(image,plan,buffer,{},1);
+        QCOMPARE(rgb.pixelColor(0,0),QColor(192,64,32,255));
+        QCOMPARE(rgb.pixelColor(1,0),QColor(12,110,168,255));
+        using C=GraphicsCpu::AnalysisPixelChannel;
+        QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,0,0,C::Red)==192);
+        QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,1,0,C::Blue)==168);
+        QVERIFY(!GraphicsCpu::sampleAnalysisPixel(image,0,0,C::Alpha));
+        QVERIFY(!GraphicsCpu::sampleAnalysisPixel(image,1,0,C::Alpha));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(image,plan,QPoint(1,0)),
+            QStringLiteral("X1 Y0 | RGB 12 110 168"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(image,plan,QPoint(1,0)),
+            QStringLiteral("R 12\nG 110\nB 168"));
+        const auto sampled=convertNativeTile(image,plan,QRect(1,0,1,1),QSize(1,1),{},1);
+        QCOMPARE(sampled.pixelColor(0,0),QColor(12,110,168,255));
+
+        // Same complete bytes interpreted as actual BGRA preserve the
+        // independently measured alpha; an X type is a deliberate choice.
+        auto actualAlpha=image;
+        actualAlpha.pixelFormat=Format::BGRA32;
+        QImage alphaBuffer;
+        const auto alpha=convertGraphicsImageToQImage(actualAlpha,alphaBuffer,{},1);
+        QCOMPARE(alpha.pixelColor(0,0),QColor(192,64,32,0));
+        QCOMPARE(alpha.pixelColor(1,0),QColor(12,110,168,199));
+        QVERIFY(GraphicsCpu::sampleAnalysisPixel(actualAlpha,1,0,C::Alpha)==199.0);
+        auto rgba=image;
+        rgba.pixelFormat=Format::RGBA32;
+        QImage rgbaBuffer;
+        const auto trueRgba=convertGraphicsImageToQImage(rgba,rgbaBuffer,{},1);
+        QCOMPARE(trueRgba.pixelColor(0,0),QColor(32,64,192,0));
+        QCOMPARE(trueRgba.pixelColor(1,0),QColor(168,110,12,199));
+        QImage background(2,1,QImage::Format_RGB32);
+        background.fill(QColor(41,42,43));
+        {
+            QPainter painter(&background);
+            painter.drawImage(0,0,alpha);
+        }
+        QCOMPARE(background.pixelColor(0,0),QColor(41,42,43));
+        {
+            QPainter painter(&background);
+            painter.drawImage(0,0,rgb);
+        }
+        QCOMPARE(background.pixelColor(0,0),QColor(192,64,32));
+        QCOMPARE(background.pixelColor(1,0),QColor(12,110,168));
+        QVERIFY(std::equal(bytes.begin(),bytes.end(),image.pixels.begin()));
+    }
+
     void rgba32AndRgbMasks()
     {
         const auto source = makeSource(Format::RGBA32);
@@ -964,7 +1029,7 @@ private slots:
         QCOMPARE(unaligned.decoder, Decoder::InterleavedRgb);
         QVERIFY(!unaligned.directView);
 
-        for (const auto format : {Format::BGR24, Format::RGBX32, Format::BGR48, Format::BayerRG8,
+        for (const auto format : {Format::BGR24, Format::RGBX32, Format::BGRX32, Format::BGR48, Format::BayerRG8,
                                   Format::YCbCr422_8, Format::RGBA32, Format::BGRA32})
         {
             const auto image = makeSource(format);
