@@ -79,12 +79,21 @@ struct Request
                                const GraphicsSaveSnapshot& snapshot);
 
 /**
+ * @brief Returns the path that a save writes for a path chosen in the dialog.
+ * @details A path without a suffix takes the suffix of the selected filter, or
+ *          else the prepared default. The result can name an existing file that
+ *          the dialog did not ask about. A blank path is returned unchanged.
+ */
+[[nodiscard]] QString resolvedDestination(const Prepared& plan,
+                                          const QString& path,
+                                          const QString& selectedFilter);
+
+/**
  * @brief Writes the selected format from one prepared snapshot.
- * @details Resolves a missing suffix from the selected filter or prepared
- *          default. Scene writes use shared frame ownership when no active
- *          payload override exists; selected geometry is materialized only for
- *          the chosen format. Rendered images are converted here, after the
- *          destination is known.
+ * @details Writes to `resolvedDestination()` of the request. Scene writes use
+ *          shared frame ownership when no active payload override exists;
+ *          selected geometry is materialized only for the chosen format.
+ *          Rendered images are converted here, after the destination is known.
  */
 [[nodiscard]] GraphicsFileSaveResult execute(const Request& request);
 } // namespace GraphicsSaveFormatPlan

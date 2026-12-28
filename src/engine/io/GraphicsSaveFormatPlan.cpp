@@ -174,6 +174,14 @@ Prepared prepare(const GraphicsDisplayMode mode,
     return prepared;
 }
 
+QString resolvedDestination(const Prepared& plan, const QString& path, const QString& selectedFilter)
+{
+    if (path.trimmed().isEmpty()) return path;
+    QString extension = extensionForFilter(selectedFilter);
+    if (extension.isEmpty()) extension = plan.defaultExtension;
+    return extension.isEmpty() ? path : GraphicsFileIO::withDefaultExtension(path, extension);
+}
+
 GraphicsFileSaveResult execute(const Request& request)
 {
     GraphicsFileSaveResult result;
@@ -183,22 +191,18 @@ GraphicsFileSaveResult execute(const Request& request)
         result.error = translateFilter("The destination path is empty.");
         return result;
     }
+    QString destination;
     QString extension;
     {
         GraphicsSaveProfiler::StageTimer stage("plan.resolve");
-        extension = QFileInfo(request.destination).suffix().toLower();
-        if (extension.isEmpty())
-        {
-            extension = extensionForFilter(request.selectedFilter);
-            if (extension.isEmpty()) extension = plan.defaultExtension;
-        }
+        destination = resolvedDestination(plan, request.destination, request.selectedFilter);
+        extension = QFileInfo(destination).suffix().toLower();
     }
     if (extension.isEmpty())
     {
         result.error = translateFilter("The selected format is not available for the current data.");
         return result;
     }
-    const QString destination = GraphicsFileIO::withDefaultExtension(request.destination, extension);
     const auto& snapshot = request.snapshot;
 
     if (plan.action == Action::CurrentImage)

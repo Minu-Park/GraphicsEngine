@@ -217,8 +217,11 @@ void GraphicsSaveFormatPlanTests::imageDestinationFollowsSelection()
     QVERIFY(directory.isValid());
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
-    const auto result = GraphicsSaveFormatPlan::execute(
-        imageRequest(image, directory.filePath(path), filter));
+    const auto request = imageRequest(image, directory.filePath(path), filter);
+    // The Save action asks about this path before the write, so it must be the written one.
+    QCOMPARE(GraphicsSaveFormatPlan::resolvedDestination(request.plan, request.destination, filter),
+             directory.filePath(expectedPath));
+    const auto result = GraphicsSaveFormatPlan::execute(request);
     QVERIFY2(result.success, qPrintable(result.error));
     QCOMPARE(result.filePath, directory.filePath(expectedPath));
     // Detect the actual encoded format, independently of the filename suffix.

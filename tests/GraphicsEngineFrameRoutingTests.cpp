@@ -1393,6 +1393,78 @@ private slots:
         QVERIFY(saveAction->isEnabled());
     }
 
+    void saveAsksBeforeReplacingAFileTheDialogDidNotName()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        engine.setFrame(singleImageFrame("bayer", makeBayerRg8(64, 48)));
+        engine.setDisplayMode(GraphicsDisplayMode::Image2D);
+
+        const QString existing = directory.filePath(QStringLiteral("result.png"));
+        const QByteArray original("an earlier result");
+        const auto contents = [&existing] {
+            QFile file(existing);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QFile file(existing);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(original), qint64(original.size()));
+        file.close();
+
+        QString path;
+        QStringList questions;
+        bool answer = false;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&,
+                                                       const QString&, QString* selected) {
+            if (selected) *selected = QStringLiteral("PNG (lossless) (*.png)");
+            return path;
+        }});
+        GraphicsEngineMessageBox::setPresenter({
+            [](QWidget*, const QString&, const QString&) {},
+            [](QWidget*, const QString&, const QString&, const QString&) {},
+            [&](QWidget*, const QString&, const QString& text) {
+                questions.push_back(text);
+                return answer;
+            }});
+        const auto reset = qScopeGuard([] {
+            GraphicsEngineFileDialog::setPresenter({});
+            GraphicsEngineMessageBox::setPresenter({});
+        });
+        QSignalSpy saveStarted(&engine, &GraphicsViewer::saveStarted);
+        QSignalSpy saveFinished(&engine, &GraphicsViewer::saveFinished);
+
+        // A refusal starts no save and leaves the file alone.
+        path = directory.filePath(QStringLiteral("result"));
+        engine.saveCurrentImage();
+        QCOMPARE(questions.size(), 1);
+        QVERIFY(questions.constFirst().contains(existing));
+        QCOMPARE(saveStarted.size(), 0);
+        QVERIFY(!engine.m_fileOperations->isSaving());
+        QCOMPARE(contents(), original);
+
+        answer = true;
+        engine.saveCurrentImage();
+        QCOMPARE(questions.size(), 2);
+        QVERIFY(waitForSave(saveFinished));
+        QCOMPARE(saveStarted.constFirst().at(1).toString(), existing);
+        QCOMPARE(saveFinished.constFirst().at(1).toString(), existing);
+        QCOMPARE(saveFinished.constFirst().at(2).toBool(), true);
+        QVERIFY(contents() != original);
+
+        // The dialog asked about a complete name itself, and a new name needs no question.
+        for (const QString& name : {QStringLiteral("result.png"), QStringLiteral("another")})
+        {
+            path = directory.filePath(name);
+            saveFinished.clear();
+            engine.saveCurrentImage();
+            QVERIFY(waitForSave(saveFinished));
+            QCOMPARE(saveFinished.constFirst().at(2).toBool(), true);
+        }
+        QCOMPARE(questions.size(), 2);
+        QVERIFY(QFile::exists(directory.filePath(QStringLiteral("another.png"))));
+    }
+
     void saveSceneSummaryOmitsImageMegapixels()
     {
         QTemporaryDir directory;
