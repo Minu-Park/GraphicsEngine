@@ -4845,7 +4845,8 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
 
     // The separate RGB10p32 identity has two padding bits in each pixel,
     // not a contiguous 30-bit component sequence. Ordinary zero-valued
-    // pixels in that layout remain source-only until separately supported.
+    // pixels in that layout cannot alias the densely packed typed raster;
+    // a qualified explicit RGB10p32 interpretation is derived separately.
     continuous.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x0220001DU, std::nullopt, {}};
     continuous.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 96U};
     constexpr std::array<std::uint8_t, 24> paddedPixels{};
@@ -6777,6 +6778,11 @@ void GraphicsSceneFileLoaderTests::standardRgb10p32GfdKeepsOriginalCodes()
     };
     check(frame);
     if(QTest::currentTestFailed()) return;
+    QVERIFY(GraphicsCpu::canDeriveRgb10p32View(originalResource.payload));
+    const auto direct=GraphicsCpu::deriveRgb10p32View(context,published.value(),originalResource.descriptor.id,"direct-rgb10p32");
+    QVERIFY(direct && !published.value().hasImage());
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(),originalResource.payload.partBytes[0].data());
+    check(direct.value());
     checkRelocatedSourceFrame(frame,context,2U,check);
     const auto typedPath=directory.filePath(QStringLiteral("rgb10p32-derived.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);

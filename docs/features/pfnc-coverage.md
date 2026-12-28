@@ -10,9 +10,9 @@ presentation and physical acquisition acceptance are different facts.
 
 ## Snapshot and counts
 
-Source baseline GE `b75030cd18ed7ba0b395b338de40b80a0c071380` (including
-the accepted generic YCbCr411, YCbCr420 and qualified Cartesian ABC32f
-projections), plus the exact native BGRX32 alias for PFNC BGR8a32.
+Source baseline GE `8c9129ce1f8d5cfbd354d22d5c4e50915d84de0d` (including
+the accepted generic YCbCr411, YCbCr420, qualified Cartesian ABC32f and
+BGRX32 projections), plus the qualified RGB10p32 derived view.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -29,18 +29,18 @@ names and numbers, not a separately invented format schema.
 | Active imaging / coordinate / confidence | 272 |
 | Exact native raster alias only | 78 |
 | Exact raster alias and separate qualified derived layout | 17 |
-| Derived raster only | 15 |
+| Derived raster only | 16 |
 | Exact Range Z alias (not a raster or automatic raw Open) | 1 |
 | Derived calibrated Cartesian Range only | 2 |
-| Active identities with no independent standardized GE interpretation established | 159 |
+| Active identities with no independent standardized GE interpretation established | 158 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
-Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **32**
+Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **33**
 derived raster IDs, with 17 IDs in both sets because their byte-strided and
 continuous layouts can have different interpretations or an explicit
 separate three-channel derived view remains available. The distinct raster union is
-110; adding the single Range Z alias and two derived organized Range IDs
-makes **113 of 272 active IDs with at least one specific implemented
+111; adding the single Range Z alias and two derived organized Range IDs
+makes **114 of 272 active IDs with at least one specific implemented
 interpretation**. This is not complete PFNC
 support, all-layout conformance, performance or physical model certification.
 
@@ -170,6 +170,7 @@ must not be inferred to have run from this inventory.
 | CF1 | `standardConfidence1KeepsBinaryCodes`, `confidence1ScalarCodeClassification` and `rawConfidence1GfdOpenShowsBinaryCodes`: distinct complete unpacked Confidence1; ordinary defined codes. |
 | C16 | `standardC16DiagnosticGfdKeepsExplicitRole` and `rawC16GfdOpenShowsExplicitDiagnosticRole`: Range/Disparity code image, no physical inference, explicit role required. |
 | BX | `standardBgr8a32DerivedViewKeepsThreeOriginalCodes`: explicit BGR24 derived code raster, original alignment byte preserved. |
+| R10-32 | `standardRgb10p32GfdKeepsOriginalCodes`: explicit complete PFNC RGB10p32, separate native RGB10 LowBits with exact measured codes, immutable original padding/coverage, native display and full/compact hover, ordinary GFD/Record. |
 | BX-native | `standardBgr8a32NativeAliasKeepsPadding`, `bgrx32PreservesOpaqueColorWithoutAlpha` and normal BGR8a32 row in `rawPackedAndSignedGfdOpenPreservesOriginalCodes`: exact native source alias, original one-span GFD/Record, opaque B/G/R readout with non-sample X retained, true-alpha controls. |
 | PL | `standardRgbPlanarDerivedViewKeepsOriginalParts`, `viewerFileServiceProjectsOnlySingleRawPlanarSource`, `rawColorGfdOpenKeepsApplicableCoverage` and [planar fixture](../../tests/GraphicsStandardRgbPlanarSourceFixture.h): four independently specified planar RGB identities, exact components, ordered part bytes and same-grid coverage. |
 | PL-part | The same planar fixture declares individual 8/10/12/16-bit R/G/B plane identities and verifies the ordered plane layouts/bytes in the planar parent; no independent standalone plane interpreter is asserted. |
@@ -424,7 +425,7 @@ it is unsupported, generic data or deprecated.
 | `0x021E00F6` | `YCbCr2020_10p_CbYCr` | I | — | — | — | — | ? | — | — | — |
 | `0x02200016` | `RGBa8` | I | RGBA32 byte | — | V | 2D | T | A | A | B/F/L |
 | `0x02200017` | `BGRa8` | I | BGRA32 byte | — | V | 2D | T | A | A | F/L |
-| `0x0220001D` | `RGB10p32` | I | — | — | — | — | ? | — | — | — |
+| `0x0220001D` | `RGB10p32` | I | — | RGB10 low L | V+H | 2D | T | D+ | R10-32 | — |
 | `0x02200065` | `YCbCr422_10` | I | — | — | — | — | ? | — | — | — |
 | `0x02200066` | `YCbCr422_12` | I | — | — | — | — | ? | — | — | — |
 | `0x0220008D` | `YCbCr601_422_10` | I | — | — | — | — | ? | — | — | — |

@@ -89,4 +89,14 @@ struct ColorDecodeOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveYcbcr411View(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
+/** Qualifies an explicitly declared complete line-padded PFNC RGB10p32. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveRgb10p32View(const GraphicsSampleComponent&) noexcept;
+
+/** Project three original 10-bit RGB codes into separate little-endian low-bit
+ * words. Pixel alignment bits and row padding remain in the unchanged original
+ * source; this is not the densely packed RGB10p layout or a storage alias.
+ */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveRgb10p32View(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
 } // namespace GraphicsCpu
