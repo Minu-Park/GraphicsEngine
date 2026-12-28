@@ -1621,6 +1621,56 @@ private slots:
         }
     }
 
+    void nativeSignedWideReadoutMatchesMeasurement()
+    {
+        constexpr int width = 2, height = 2, stride = 11;
+        const std::array<std::int32_t, 4> expected{-16777217, -16777216, 0, 16777217};
+        // Use the existing reserved native image path: copied source ingress
+        // can compact the rows, while the readers must also handle padded rows.
+        const auto image = buildNativeImage(GraphicsImagePixelFormat::Mono32Signed, width, height, stride,
+            [&](std::uint8_t* bytes) {
+                std::memset(bytes, 0xAD, stride * height);
+                for (int y = 0; y < height; ++y)
+                    std::memcpy(bytes + y * stride, expected.data() + y * width, width * sizeof(std::int32_t));
+            });
+        QVERIFY(image.isValid());
+        QCOMPARE(image.stride, stride);
+        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Mono32Signed);
+        const auto plan = ImageDisplayPlan::resolve(image, {});
+        const auto bounds = graphicsImageScalarRange(image);
+        QCOMPARE(bounds.first, double(expected.front()));
+        QCOMPARE(bounds.second, double(expected.back()));
+        QImage conversionBuffer;
+        const auto displayed = NativeImageConversion::convertGraphicsImageToQImage(
+            image, conversionBuffer, {}, 1);
+        QCOMPARE(displayed.size(), QSize(width, height));
+
+        using Channel = GraphicsCpu::AnalysisPixelChannel;
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
+        {
+            const auto value = expected[static_cast<std::size_t>(y * width + x)];
+            QCOMPARE(graphicsImageScalarAt(image, x, y), double(value));
+            const auto original = GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Raw);
+            QVERIFY(original && *original == double(value));
+            const auto measured = GraphicsCpu::measureRectangle(image, {double(x), double(y), 1., 1., 0.});
+            QVERIFY(measured);
+            QCOMPARE(measured.value().count, std::uint64_t(1));
+            QCOMPARE(measured.value().mean, double(value));
+            const auto text = QString::number(value);
+            QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)), text);
+            QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y)),
+                     QStringLiteral("X%1 Y%2 | Mono %3").arg(x).arg(y).arg(text));
+            const auto shade = int(std::lround(255.0 * (value - double(expected.front()))
+                / (double(expected.back()) - double(expected.front()))));
+            QCOMPARE(displayed.pixelColor(x, y), QColor(shade, shade, shade));
+        }
+        // These independent adjacent stored values lie above Float32's
+        // exact integer domain but may share the same display shade.
+        QCOMPARE(displayed.pixelColor(0, 0), displayed.pixelColor(1, 0));
+        QVERIFY(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0))
+            != ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)));
+    }
+
     void mono1pTileLabelsKeepSubmittedOriginalCodes()
     {
         using namespace GraphicsStandardMono1pSourceFixture;

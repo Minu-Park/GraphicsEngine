@@ -130,6 +130,20 @@ decltype(auto) withComponentReader(const int bitCount, const GraphicsImagePackin
                                                     componentBits, packing));
 }
 
+/** Original luma for this column and original chroma shared by its two-pixel group. */
+struct Ycbcr422Codes
+{
+    int y, cb, cr;
+};
+
+[[nodiscard]] inline Ycbcr422Codes readYcbcr422Codes(
+    const std::uint8_t* row, const std::size_t x, const bool cbFirst) noexcept
+{
+    const auto* pair = row + 2U * (x & ~std::size_t{1});
+    const unsigned first = cbFirst ? 1U : 0U;
+    return {pair[first + ((x & 1U) ? 2U : 0U)], pair[1U - first], pair[3U - first]};
+}
+
 /** Two measured components per BiColor pixel; only one alternating color exists. */
 struct BiColorComponentLayout
 {

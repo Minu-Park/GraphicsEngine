@@ -31,6 +31,19 @@
         && image.width >= 2 && image.height >= 2;
 }
 
+namespace GraphicsImageScalarDetail
+{
+/** Reads one existing native-order 32-bit word as its exact numeric value. */
+template<class Word>
+[[nodiscard]] inline double readWideWord(const std::uint8_t* pixel) noexcept
+{
+    static_assert(sizeof(Word) == 4U);
+    Word value;
+    std::memcpy(&value, pixel, sizeof(value));
+    return static_cast<double>(value);
+}
+}
+
 /** @brief Reads the stored scalar code or float value exactly, including padded rows. */
 [[nodiscard]] inline double graphicsImageScalarAt(const GraphicsImage& image, int x, int y) noexcept
 {
@@ -45,13 +58,11 @@
     if (bytes == 2U) {
         std::uint16_t value; std::memcpy(&value, pixel, sizeof(value)); return value;
     }
-    if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Float) {
-        float value; std::memcpy(&value, pixel, sizeof(value)); return value;
-    }
-    if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Signed) {
-        std::int32_t value; std::memcpy(&value, pixel, sizeof(value)); return value;
-    }
-    std::uint32_t value; std::memcpy(&value, pixel, sizeof(value)); return value;
+    if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Float)
+        return GraphicsImageScalarDetail::readWideWord<float>(pixel);
+    if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Signed)
+        return GraphicsImageScalarDetail::readWideWord<std::int32_t>(pixel);
+    return GraphicsImageScalarDetail::readWideWord<std::uint32_t>(pixel);
 }
 
 /** @brief Computes the finite source range; no finite samples yield NaN endpoints. */
