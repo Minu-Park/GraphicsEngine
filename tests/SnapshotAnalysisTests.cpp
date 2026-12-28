@@ -23,6 +23,41 @@ std::shared_ptr<const GraphicsFrame> imageRoot()
     return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
 }
 
+std::shared_ptr<const GraphicsFrame> coverageImageRoot(bool reported)
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const std::array<std::uint8_t, 12> original{0, 42, 23, 24, 5, 0xA1,
+                                               6, 7, 25, 26, 10, 0xB2};
+    const std::array<std::uint8_t, 10> independent{11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    const std::array<std::uint8_t, 10> plain{31, 32, 33, 34, 35, 36, 37, 38, 39, 40};
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{5U, 2U};
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+
+    GraphicsFrameBuilder builder;
+    const auto raw = builder.addSourceComponent("original", layout, {{original.data(), original.size()}});
+    if (reported)
+        raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
+            {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable},
+            {3, 0, 1, 1, State::Unknown}}};
+    builder.addSourceImageView("alias", "original", 0U, "Reported");
+    const auto independentImage = builder.addImage("independent", GraphicsImageSource{
+        independent.data(), 5, 2, GraphicsImagePixelFormat::Mono8, 5, independent.size()}, "Independent");
+    independentImage.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, Regions{
+        {4, 0, 1, 2, State::Measured}, {0, 0, 1, 2, State::Unavailable}}};
+    builder.addImage("plain", GraphicsImageSource{
+        plain.data(), 5, 2, GraphicsImagePixelFormat::Mono8, 5, plain.size()}, "Plain");
+    auto frame = builder.publish();
+    return frame ? std::make_shared<const GraphicsFrame>(std::move(frame).value()) : nullptr;
+}
+
 std::shared_ptr<const GraphicsFrame> rangeRoot()
 {
     GraphicsFrameAssembler builder;
@@ -186,6 +221,90 @@ private slots:
         QCOMPARE(measured.statistics.front().total, std::uint64_t(4));
         QCOMPARE(measured.statistics.front().minimum, 0.0);
         QVERIFY(std::abs(measured.statistics.front().mean - 8.0 / 3.0) < 1e-9);
+    }
+
+    void selectedSnapshotCoverageUsesViewerReducer()
+    {
+        const auto root = coverageImageRoot(true);
+        QVERIFY(root);
+        const auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
+            root, "alias", AnalysisSourceKind::Image, "source");
+        QVERIFY(snapshot && snapshot->imageRasterCoverage());
+
+        auto request = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image);
+        request.region.center = QPointF(2.0, 0.5);
+        request.region.width = 5.0;
+        const auto measured = GraphicsViewer::calculateSnapshotAnalysis(request, *snapshot);
+        QVERIFY2(measured.isReady(), qPrintable(measured.diagnostic));
+        QVERIFY(!measured.dataset->statistics.empty());
+        const auto& stat = measured.dataset->statistics.front();
+        QCOMPARE(stat.total, std::uint64_t(10));
+        QCOMPARE(stat.count, std::uint64_t(4));
+        QCOMPARE(stat.minimum, 0.0);
+        QCOMPARE(stat.mean, 13.75);
+
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 4, 0);
+        const auto line = GraphicsViewer::calculateSnapshotAnalysis(request, *snapshot);
+        QVERIFY2(line.isReady(), qPrintable(line.diagnostic));
+        QVERIFY(!line.dataset->statistics.empty() && !line.dataset->series.empty());
+        QCOMPARE(line.dataset->statistics.front().count, std::uint64_t(2));
+        QCOMPARE(line.dataset->series.front().y[0], 0.0);
+        QCOMPARE(line.dataset->series.front().y[1], 42.0);
+        QVERIFY(std::isnan(line.dataset->series.front().y[2]));
+        QVERIFY(std::isnan(line.dataset->series.front().y[3]));
+    }
+
+    void currentImageAnalysisUsesExactSelectedCoverage()
+    {
+        const auto first = coverageImageRoot(true);
+        const auto next = coverageImageRoot(false);
+        QVERIFY(first && next);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.resize(400, 300);
+        viewer.show();
+        QVERIFY(viewer.setFrame(*first).admitted());
+        QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Image2D);
+        QTRY_COMPARE(viewer.viewState().pages.size(), std::size_t(3));
+        if (viewer.viewState().sourceLayout != GraphicsSourceLayout::Tabs)
+            QVERIFY(viewer.setSourceLayout(GraphicsSourceLayout::Tabs));
+
+        const auto pageFor = [&viewer](const std::string& title) -> QString {
+            for (const auto& page : viewer.viewState().pages)
+                if (page.title == title) return QString::fromStdString(page.id);
+            return {};
+        };
+        const QString reported = pageFor("Reported");
+        const QString independent = pageFor("Independent");
+        const QString plain = pageFor("Plain");
+        QVERIFY(!reported.isEmpty() && !independent.isEmpty() && !plain.isEmpty());
+        QVERIFY(reported != independent && reported != plain && independent != plain);
+
+        auto request = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::Image);
+        request.region.center = QPointF(2.0, 0.5);
+        request.region.width = 5.0;
+        const auto expect = [&](const QString& source, std::uint64_t measuredCount, double minimum, double mean) {
+            QVERIFY(viewer.setActive2DSource(source));
+            auto selected = request;
+            selected.region.sourceId = source;
+            const auto result = viewer.requestAnalysis(selected);
+            QVERIFY(result);
+            QVERIFY2(result->isReady(), qPrintable(result->diagnostic));
+            QCOMPARE(result->source.sourceId, source);
+            QVERIFY(!result->dataset->statistics.empty());
+            const auto& stat = result->dataset->statistics.front();
+            QCOMPARE(stat.total, std::uint64_t(10));
+            QCOMPARE(stat.count, measuredCount);
+            QCOMPARE(stat.minimum, minimum);
+            QCOMPARE(stat.mean, mean);
+        };
+        expect(reported, 4, 0.0, 13.75);
+        expect(independent, 2, 15.0, 17.5);
+        expect(plain, 10, 31.0, 35.5);
+        expect(reported, 4, 0.0, 13.75);
+        QVERIFY(viewer.setFrame(*next).admitted());
+        expect(reported, 10, 0.0, 16.8);
     }
 
     void imageStatisticsHaveIndependentExpectedValues()
