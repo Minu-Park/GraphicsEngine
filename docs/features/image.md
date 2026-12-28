@@ -106,6 +106,12 @@ low-bit window with declared 2- or 4-bit source depth. Hover, zoom labels and
 analysis retain original codes 0–3 or 0–15, respectively. The display follows
 the existing left-shift window (maximum shade 192 or 240), not a change to
 the measured code. Its packed source bytes remain separate.
+A complete explicitly LSB-first image-continuous PFNC Mono10p, Mono12p or
+Mono14p original likewise projects to Mono16 with its measured source depth.
+The 8-bit display follows the existing selectable bit window (for example the
+highest eight bits); hover, zoom labels and analysis retain the full native codes. Applicable explicit coverage
+of the same grid remains distinct from measured values (including zero),
+and absent coverage remains absent. The native line-padded aliases are unchanged.
 An explicitly projected PFNC Mono8s resource instead uses the existing signed
 Mono32 scalar display and original integer readout. Signed values from -128 to
 127 are preserved; changing the grayscale window changes only the display,
@@ -119,7 +125,8 @@ the fourth alignment component as alpha. An explicitly CPU-projected PFNC
 BGR8a32 image similarly reports three measured B/G/R codes in the existing
 BGR24 image; its alignment byte and row padding remain in the original source.
 It is not an alpha image. Explicit GFD Open may request these qualified
-CPU projections (Mono2p/4p, Mono8s, BGR8a32, and RGB planar) for one original
+CPU projections (Mono2p/4p, complete continuous Mono10p/12p/14p, Mono8s,
+BGR8a32, and RGB planar) for one original
 component with no existing typed resources. The original remains linked to
 one derived image; existing views are not duplicated. Live input and
 ambiguous or other raw-only layouts are not automatically projected.

@@ -130,6 +130,8 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "rgb-planar-view", "rgb-planar-image", "The original RGB planar view could not be prepared."},
         {GraphicsCpu::canDeriveLowBitMonoView, GraphicsCpu::deriveLowBitMonoView,
             "mono-lowbit-view", "mono-lowbit-image", "The original low-bit Mono view could not be prepared."},
+        {GraphicsCpu::canDeriveContinuousHighBitMonoView, GraphicsCpu::deriveContinuousHighBitMonoView,
+            "mono-highbit-view", "mono-highbit-image", "The original continuous high-bit Mono view could not be prepared."},
         {GraphicsCpu::canDeriveSignedMonoView, GraphicsCpu::deriveSignedMonoView,
             "mono-signed-view", "mono-signed-image", "The original signed Mono view could not be prepared."},
         {GraphicsCpu::canDeriveBgrAlignedView, GraphicsCpu::deriveBgrAlignedView,
