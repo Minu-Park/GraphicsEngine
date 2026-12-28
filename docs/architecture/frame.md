@@ -265,8 +265,16 @@ identities.
   native aliases are unchanged. A separately projected image has the same
   logical grid and retains any applicable exact original part or component-grid
   coverage as its own explicit report. The original reported identity,
-  bitstream, capture and provenance remain unchanged. Other image-continuous
-  layouts remain original-source-only in this operation.
+  bitstream, capture and provenance remain unchanged.
+- The same single-code projection also handles complete, explicitly LSB-first
+  image-continuous standard BayerGR/RG/GB/BG 10p, 12p or 14p. It uses the
+  existing exact standard identity table to keep the CFA phase and measured
+  bit depth in a same-phase little-endian low-bit-word Bayer image. Original
+  bytes, capture, provenance and applicable same-grid coverage remain intact.
+  The existing Bayer renderer's interpolated RGB values are a presentation,
+  not additional measured color components. Line-padded Bayer native aliases
+  remain unchanged. Other image-continuous layouts remain original-source-only
+  in this operation.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared

@@ -7,6 +7,7 @@
 #include "GraphicsStandardMono1pSourceFixture.h"
 #include "GraphicsStandardLowBitMonoSourceFixture.h"
 #include "GraphicsStandardContinuousHighMonoSourceFixture.h"
+#include "GraphicsStandardContinuousBayerSourceFixture.h"
 #include "GraphicsStandardSignedMonoSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
@@ -1226,6 +1227,8 @@ private slots:
     void standardHighBitContinuousDerivedViewKeepsOriginalCodes();
     void standardHighBitLinePaddedAliasesStayNative_data();
     void standardHighBitLinePaddedAliasesStayNative();
+    void standardContinuousBayerDerivedViewKeepsCfaCodes_data();
+    void standardContinuousBayerDerivedViewKeepsCfaCodes();
     void standardLowBitContinuousOriginalRoundTrip_data();
     void standardLowBitContinuousOriginalRoundTrip();
     void viewerFileServiceRetainsCompleteContinuousOriginalWithUnreportedOrder_data();
@@ -5222,6 +5225,95 @@ void GraphicsSceneFileLoaderTests::standardHighBitLinePaddedAliasesStayNative()
         for (int x = 0; x < High::width; ++x)
             QVERIFY(GraphicsCpu::sampleAnalysisPixel(output.payload, x, y, GraphicsCpu::AnalysisPixelChannel::Raw)
                 == spec.samples[y * High::width + x]);
+}
+
+void GraphicsSceneFileLoaderTests::standardContinuousBayerDerivedViewKeepsCfaCodes_data()
+{
+    namespace Bayer = GraphicsStandardContinuousBayerSourceFixture;
+    QTest::addColumn<int>("formatIndex");
+    QTest::addColumn<int>("reportMode");
+    for (int index = 0; index < int(std::size(Bayer::cases)); ++index)
+        QTest::newRow(Bayer::cases[index].name) << index << 0;
+    QTest::newRow("BayerRG12p-exact-part-report") << 5 << 1;
+    QTest::newRow("BayerBG14p-component-report") << 11 << 2;
+}
+
+void GraphicsSceneFileLoaderTests::standardContinuousBayerDerivedViewKeepsCfaCodes()
+{
+    namespace Bayer = GraphicsStandardContinuousBayerSourceFixture;
+    QFETCH(int, formatIndex);
+    QFETCH(int, reportMode);
+    const auto& spec = Bayer::cases[formatIndex];
+    const auto& depth = Bayer::depths[spec.depthIndex];
+    const auto declared = Bayer::layout(spec);
+    auto context = GraphicsFrameContext::local();
+    const auto original = Bayer::sourceFrame(context, spec, reportMode);
+    QVERIFY(original && !original.value().hasImage());
+    QVERIFY(!graphicsSourceCanAliasImage(declared, 0U, depth.bytes.size()));
+    const auto& originalSource = *original.value().firstSourceComponent();
+    QVERIFY(GraphicsCpu::canDeriveContinuousBayerView(originalSource.payload));
+    const auto projected = GraphicsCpu::deriveContinuousBayerView(
+        context, original.value(), originalSource.descriptor.id, "bayer-view");
+    QVERIFY(projected && !original.value().hasImage());
+    QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[0].data(),
+        originalSource.payload.partBytes[0].data());
+
+    const auto check = [&](const GraphicsFrame& frame) {
+        QCOMPARE(frame.images().size(), std::size_t(1));
+        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        const auto& source = *frame.firstSourceComponent();
+        const auto& output = *frame.firstImage();
+        QVERIFY(source.payload.layout.format == declared.format);
+        QCOMPARE(source.payload.layout.parts[0].source.partId.value(), std::uint64_t(5));
+        QCOMPARE(source.payload.layout.parts[0].raster->boundary, GraphicsSampleRowBoundary::ImageContinuous);
+        QVERIFY(!source.payload.layout.parts[0].raster->rowStrideBits);
+        QCOMPARE(source.payload.layout.parts[0].bitOrder, GraphicsSampleBitOrder::LeastSignificantFirst);
+        QCOMPARE(source.payload.partBytes[0].size(), depth.bytes.size());
+        QVERIFY(std::equal(depth.bytes.begin(), depth.bytes.end(), source.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, originalSource.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture, source.descriptor.capture));
+        QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(82));
+        QCOMPARE(output.descriptor.derivedFromSources.size(), std::size_t(1));
+        QCOMPARE(output.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+        QVERIFY(!output.descriptor.derivedFromSources.front().partIndex && output.descriptor.sampleAliases.empty());
+
+        const auto coverage = frame.imageRasterCoverage(output.descriptor.id);
+        QCOMPARE(coverage.has_value(), reportMode != 0);
+        QCOMPARE(source.descriptor.rasterCoverage.has_value(), reportMode != 0);
+        if (coverage)
+        {
+            QCOMPARE(coverage->resourceId, std::string_view(output.descriptor.id));
+            QVERIFY(!coverage->report->sourcePartIndex);
+            QVERIFY(source.descriptor.rasterCoverage->sourcePartIndex ==
+                originalSource.descriptor.rasterCoverage->sourcePartIndex);
+        }
+        const auto& image = output.payload;
+        QCOMPARE(image.pixelFormat, spec.wordView);
+        QCOMPARE(image.packing, GraphicsImagePacking::LowBits);
+        QCOMPARE(image.width, Bayer::width);
+        QCOMPARE(image.height, Bayer::height);
+        QCOMPARE(image.stride, Bayer::width * 2);
+        QCOMPARE(image.pixels.size(), std::size_t(Bayer::width * Bayer::height * 2));
+        QVERIFY(image.data() != source.payload.partBytes[0].data());
+        const auto plan = ImageDisplayPlan::resolve(image, {});
+        for (int y = 0; y < Bayer::height; ++y)
+            for (int x = 0; x < Bayer::width; ++x)
+            {
+                const auto code = depth.samples[y * Bayer::width + x];
+                QCOMPARE(qFromLittleEndian<quint16>(image.data() + y * image.stride + 2 * x), code);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image, x, y, GraphicsCpu::AnalysisPixelChannel::Raw) == code);
+                if (coverage)
+                    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage, x, y),
+                        graphicsRasterCoverageAt(originalSource.descriptor.rasterCoverage->coverage, x, y));
+                const QChar phase = QChar::fromLatin1(spec.tile[(y % 2) * 2 + x % 2]);
+                const QString pixelLabel = reportMode && x == 2
+                    ? (y < 2 ? QStringLiteral("Unavailable") : QStringLiteral("Unknown"))
+                    : QStringLiteral("Raw %1 %2").arg(phase).arg(code);
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y), coverage), pixelLabel);
+            }
+    };
+    check(projected.value());
+    checkMonoSourceContainers(projected.value(), context, check);
 }
 
 void GraphicsSceneFileLoaderTests::standardSignedMonoDerivedViewKeepsOriginalCodes()
