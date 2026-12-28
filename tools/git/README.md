@@ -24,7 +24,10 @@ these commands do not dispatch CI or switch a draft to ready.
 From the trusted, current `main` checkout, preview or explicitly dispatch as
 an authenticated repository writer. The tool computes the exact squash tree
 from the live canonical main and exact PR head, without requiring GitHub's
-test-merge ref or requiring the PR to integrate main.
+test-merge ref or requiring the PR to integrate main. It also accepts a PR
+[stacked](../../docs/workflow/validation.md#stacked-prs) on another open PR and
+then tests main with the whole stack. The other commands take only PRs that
+target main.
 The local and Actions dispatch checks do not read review records.
 After dispatch, the tool shows the run link only once GitHub confirms the
 returned run ID and exact revision. If the run has not appeared, check
@@ -50,7 +53,8 @@ repository policy, qualifying exact-head review and successful official v3/v4 CI
 that same head. The trusted local Windows failure veto remains. An older CI base
 is valid if its own tested tree and required plan jobs are authenticated and
 the original scope covers the current landing. An old docs-only pass cannot
-cover a full landing; advancing main alone does not require new CI. `pr_status.py` reports the original tested
+cover a full landing; advancing main alone does not require new CI. A run that
+did not include a declared prerequisite as it landed does not count. `pr_status.py` reports the original tested
 base/tree and the actual current prospective tree separately. A missing or
 stale GitHub test-merge ref does not gate local merge. GitHub's branch protections
 remain authoritative and are never bypassed.

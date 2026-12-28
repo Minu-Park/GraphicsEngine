@@ -297,7 +297,11 @@ def login(value) -> str:
     return name.casefold() if isinstance(name, str) else ""
 
 
-def verify_pr(pr, number: int, *, ready: bool = False) -> dict:
+def verify_pr(pr, number: int, *, ready: bool = False, stacked: bool = False) -> dict:
+    """Verify an open same-repository PR. Only validation passes ``stacked``.
+
+    Opening, updating and merging a PR stay limited to PRs that target main.
+    """
     pr = object_value(pr, "pull request")
     if pr.get("number") != number or pr.get("state") != "open":
         raise Refused(f"PR #{number} is not open")
@@ -309,7 +313,7 @@ def verify_pr(pr, number: int, *, ready: bool = False) -> dict:
         if not isinstance(ref.get("ref"), str):
             raise Refused(f"PR {side} has no valid branch")
         branch_name(ref["ref"])
-    if pr["base"]["ref"] != MAIN or pr["head"]["ref"] == MAIN:
+    if pr["head"]["ref"] == MAIN or (pr["base"]["ref"] != MAIN and not stacked):
         raise Refused("PR must target main from a work branch")
     if ready and pr.get("draft") is not False:
         raise Refused("PR is a draft or its review readiness could not be verified")
@@ -320,18 +324,18 @@ def verify_pr(pr, number: int, *, ready: bool = False) -> dict:
     return pr
 
 
-def pull(number: int, *, ready: bool = False) -> dict:
+def pull(number: int, *, ready: bool = False, stacked: bool = False) -> dict:
     positive_id(number, "PR")
-    return verify_pr(api(f"pulls/{number}"), number, ready=ready)
+    return verify_pr(api(f"pulls/{number}"), number, ready=ready, stacked=stacked)
 
 
-def branch_pull(branch: str) -> dict | None:
+def branch_pull(branch: str, *, stacked: bool = False) -> dict | None:
     rows = pages("pulls", query=("state=open", f"head={REPO.split('/')[0]}:{branch}", "per_page=100"))
     if not rows:
         return None
     if len(rows) != 1:
         raise Refused("more than one open PR for the work branch; publication is ambiguous")
-    pr = verify_pr(rows[0], positive_id(rows[0].get("number"), "branch PR"))
+    pr = verify_pr(rows[0], positive_id(rows[0].get("number"), "branch PR"), stacked=stacked)
     if pr["head"]["ref"] != branch:
         raise Refused("GitHub returned an open PR for a different work branch")
     return pr
@@ -424,7 +428,7 @@ def check_windows_evidence(comments: list[dict], head: str) -> None:
                       "an unrelated pass cannot clear it")
 
 
-def check_dependencies(number: int, body: str, base: str) -> None:
+def declared_prerequisites(number: int, body: str) -> set[int]:
     declared = set()
     for line in PREREQUISITES.findall(body):
         if not DEPENDENCY_LIST.fullmatch(line):
@@ -432,7 +436,46 @@ def check_dependencies(number: int, body: str, base: str) -> None:
         declared.update(int(value) for value in re.findall(r"#([1-9][0-9]*)", line))
     if number in declared:
         raise Refused("the PR declares itself as a prerequisite")
-    for item in sorted(declared):
+    return declared
+
+
+def verify_stack(pr: dict) -> None:
+    """Require that the head of a stacked PR contains its whole current stack.
+
+    The squash of main and such a head is main with every open prerequisite and
+    this PR. A PR that targets main has no stack to verify.
+    """
+    seen = {pr["number"]}
+    while pr["base"]["ref"] != MAIN:
+        number, target = pr["number"], pr["base"]["ref"]
+        below = branch_pull(target, stacked=True)
+        if below is None:
+            raise Refused(f"PR #{number} targets {target}, which is neither main nor the branch of an open PR")
+        item = below["number"]
+        if item in seen:
+            raise Refused(f"the PR stack loops back to #{item}")
+        seen.add(item)
+        body = pr.get("body") or ""
+        if not isinstance(body, str) or item not in declared_prerequisites(number, body):
+            raise Refused(f"PR #{number} is stacked on #{item}; declare 'Merges after: #{item}' in its description")
+        if remote_tip(target) != below["head"]["sha"]:
+            raise Refused(f"PR #{item} and origin disagree about its current head")
+        fetch_objects(pr["head"]["sha"], below["head"]["sha"])
+        ancestor(below["head"]["sha"], pr["head"]["sha"],
+                 f"PR #{number} does not contain the current head of its prerequisite #{item}")
+        pr = below
+
+
+@dataclass(frozen=True)
+class LandedPrerequisite:
+    number: int
+    merged: str
+    head: str
+
+
+def check_dependencies(number: int, body: str, base: str) -> tuple[LandedPrerequisite, ...]:
+    landed = []
+    for item in sorted(declared_prerequisites(number, body)):
         prerequisite = object_value(api(f"pulls/{item}"), "prerequisite PR")
         target = object_value(prerequisite.get("base"), "prerequisite PR base")
         if (prerequisite.get("number") != item or prerequisite.get("state") != "closed" or
@@ -441,6 +484,28 @@ def check_dependencies(number: int, body: str, base: str) -> None:
             raise Refused(f"prerequisite PR #{item} is not merged into this repository's main")
         merged = sha(prerequisite.get("merge_commit_sha"), f"prerequisite PR #{item} merge commit")
         ancestor(merged, base, f"prerequisite PR #{item} merge commit is absent from validated main")
+        final = object_value(prerequisite.get("head"), "prerequisite PR head")
+        landed.append(LandedPrerequisite(item, merged, sha(final.get("sha"), f"prerequisite PR #{item} head")))
+    return tuple(landed)
+
+
+def contains(newer: str, older: str) -> bool:
+    try:
+        ancestor(older, newer, "not an ancestor")
+    except Refused:
+        return False  # Not an ancestor, or not verifiable; the caller refuses both.
+    return True
+
+
+def check_prerequisite_coverage(landed: tuple[LandedPrerequisite, ...], head: str, tested_base: str) -> None:
+    """Require that CI ran with every prerequisite in the form that landed.
+
+    A stacked run precedes the landing, so its prerequisite can still change afterwards.
+    """
+    for item in landed:
+        if not contains(tested_base, item.merged) and not contains(head, item.head):
+            raise Refused(f"official CI did not include prerequisite PR #{item.number} as it landed; "
+                          "request a new validation run on current main")
 
 
 def review_body_decision(body: str) -> str | None:
@@ -901,12 +966,14 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
                          allow_newer_main: bool = False) -> dict:
     """Bind current same-repository PR and refs without reading review records.
 
+    The PR targets main or the branch of another open PR. Either way the validation base
+    is main, so the returned base SHA is a commit of main even if the base ref is not main.
     A dispatched run keeps the base it was dispatched on. With ``allow_newer_main`` that
     base may be an earlier commit of main, as merge evidence accepts it too.
     """
     verify_origin()
     head = sha(expected_head, "expected head")
-    pr = pull(number)
+    pr = pull(number, stacked=True)
     if pr.get("draft") is not False or pr["head"]["sha"] != head:
         raise Refused("PR is a draft, or PR HEAD does not match --expect-head")
     branch = pr["head"]["ref"]
@@ -926,10 +993,11 @@ def validation_admission(number: int, expected_head: str, expected_base: str | N
             raise Refused("origin/main does not match the recorded validation base")
         fetch_objects(f"refs/heads/{MAIN}")
         ancestor(base, live, "the recorded validation base is not part of origin/main")
-    latest = pull(number)
+    verify_stack(pr)
+    latest = pull(number, stacked=True)
     if (latest.get("draft") is not False or latest["head"]["ref"] != branch or
-            latest["head"]["sha"] != head):
-        raise Refused("PR head changed during validation admission")
+            latest["head"]["sha"] != head or latest["base"]["ref"] != pr["base"]["ref"]):
+        raise Refused("PR head or target changed during validation admission")
     # The PR API's base SHA is a lagging mirror. Only the live Git ref, or the
     # recorded commit of main, is the validation base, and only the actual local
     # graph settles conflicts.
@@ -1127,11 +1195,12 @@ def eligibility(number: int, expected: str | None = None, *, override: OwnerOver
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_attribution(f"{title}\n{body}", "PR title or description")
-    check_dependencies(number, body, base)
+    prerequisites = check_dependencies(number, body, base)
     landed_scope = check_landed_policy(base, tree)
     if override is None:
         review = merge_review(pr)
         run, tested_base, tested_tree = exact_ci(pr, base, tree, landed_scope)
+        check_prerequisite_coverage(prerequisites, head, tested_base)
     else:
         run = tested_base = tested_tree = None
         check_windows_evidence(pages(f"issues/{number}/comments", query=("per_page=100",)), head)
