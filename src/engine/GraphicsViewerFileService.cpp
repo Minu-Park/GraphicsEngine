@@ -1,6 +1,7 @@
 #include "GraphicsViewerFileService.h"
 
 #include "data/GraphicsCpuColorDecode.h"
+#include "data/GraphicsCpuUnpack.h"
 
 #include "io/GraphicsInputFileLoader.h"
 #include "io/GraphicsLoadFormatPlan.h"
@@ -56,15 +57,43 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
         || !root.ranges().empty() || !root.pointClouds().empty() || !root.surfaces().empty())
         return scene;
     const auto& original = *root.firstSourceComponent();
-    if (!GraphicsCpu::canDeriveRgbPlanarView(original.payload)) return scene;
+    struct Projection
+    {
+        bool (*qualifies)(const GraphicsSampleComponent&) noexcept;
+        GraphicsResult<GraphicsFrame> (*derive)(GraphicsFrameContext&, const GraphicsFrame&,
+            std::string_view, std::string_view);
+        const char* viewId;
+        const char* alternateId;
+        const char* failure;
+    };
+    // Each candidate supplies the same exact row description used by its CPU
+    // projection; do not guess eligibility from the source format code here.
+    static constexpr Projection projections[]{
+        {GraphicsCpu::canDeriveRgbPlanarView, GraphicsCpu::deriveRgbPlanarView,
+            "rgb-planar-view", "rgb-planar-image", "The original RGB planar view could not be prepared."},
+        {GraphicsCpu::canDeriveLowBitMonoView, GraphicsCpu::deriveLowBitMonoView,
+            "mono-lowbit-view", "mono-lowbit-image", "The original low-bit Mono view could not be prepared."},
+        {GraphicsCpu::canDeriveSignedMonoView, GraphicsCpu::deriveSignedMonoView,
+            "mono-signed-view", "mono-signed-image", "The original signed Mono view could not be prepared."},
+        {GraphicsCpu::canDeriveBgrAlignedView, GraphicsCpu::deriveBgrAlignedView,
+            "bgr-aligned-view", "bgr-aligned-image", "The original BGR aligned view could not be prepared."},
+    };
+    const Projection* projection = nullptr;
+    for (const auto& candidate : projections)
+        if (candidate.qualifies(original.payload))
+        {
+            projection = &candidate;
+            break;
+        }
+    if (!projection) return scene;
     // There is exactly one resource. Use a stable presentation ID that
     // cannot collide with it, without changing its opaque original ID.
-    const char* imageId = original.descriptor.id == "rgb-planar-view"
-        ? "rgb-planar-image" : "rgb-planar-view";
-    auto projected = GraphicsCpu::deriveRgbPlanarView(context, root, original.descriptor.id, imageId);
+    const char* imageId = original.descriptor.id == projection->viewId
+        ? projection->alternateId : projection->viewId;
+    auto projected = projection->derive(context, root, original.descriptor.id, imageId);
     if (!projected)
         return wrapSingleSource(GraphicsFrameFileLoadResult::frameFailure(projected.error(),
-            QStringLiteral("The original RGB planar view could not be prepared."), scene.kind));
+            QString::fromLatin1(projection->failure), scene.kind));
     scene.sources.front().root = std::make_shared<const GraphicsFrame>(std::move(projected).value());
     return scene;
 }

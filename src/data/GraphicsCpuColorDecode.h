@@ -56,6 +56,9 @@ struct ColorDecodeOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveRgbPlanarView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
+/** Qualifies the exact BGR aligned layout used by the projection below. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveBgrAlignedView(const GraphicsSampleComponent&) noexcept;
+
 /** Explicitly project a qualified PFNC BGR8a32 source into BGR24.
  * The fourth alignment byte is not alpha; the original source is retained
  * with its actual bytes, stride, metadata and whole-component provenance.

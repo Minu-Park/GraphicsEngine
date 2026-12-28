@@ -158,6 +158,11 @@ GraphicsResult<GraphicsFrame> deriveRgbPlanarView(GraphicsFrameContext& context,
     return deriveSourceRows<graphics::detail::RgbPlanarRows>(context, frame, sourceId, imageId);
 }
 
+bool canDeriveBgrAlignedView(const GraphicsSampleComponent& original) noexcept
+{
+    return graphics::detail::BgrAlignedRows::describe(original).has_value();
+}
+
 GraphicsResult<GraphicsFrame> deriveBgrAlignedView(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {

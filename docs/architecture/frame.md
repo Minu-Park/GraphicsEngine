@@ -216,7 +216,7 @@ identities.
   byte is not alpha. The original B/G/R and alignment bytes, row padding,
   and original layout stay in the source; one new BGR24 image retains exact
   measured channel codes with whole-component provenance. This is not a
-  direct alias or an automatic raw-only Viewer Open or ingress operation.
+  direct alias; the qualified explicit GFD Open path below may request it.
 - When a typed representation genuinely requires conversion, its descriptor
   may declare `derivedFromSources` referring to the original component ID and
   optionally its ordered part index (zero is distinct from the whole component).
@@ -230,14 +230,13 @@ identities.
   packed bytes and declared row padding stay immutable in the original source
   component; a single separately allocated derived image retains the exact
   measured codes and capture facts, with whole-component provenance. No new
-  direct alias, SDK format, automatic Viewer Open or live conversion is implied.
+  direct alias, SDK format or live conversion is implied.
   Image-continuous packing remains original-source-only in this operation.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared
   source depth eight. Original bytes and padding remain unchanged and linked
-  by whole-component provenance. This is not an unsigned Mono8 alias or
-  an automatic Viewer input.
+  by whole-component provenance. This is not an unsigned Mono8 alias.
 - An explicitly requested, internal CPU projection of standard PFNC
   RGB8/10/12/16_Planar can add one derived RGB24, RGB10/12 low-bit or RGB48 image
   to a revised frame. It requires three separately described R, G, and B
@@ -248,9 +247,11 @@ identities.
   stride, capture and frame metadata; only the interleaved output is newly
   allocated, with a whole-component source reference instead of a sample alias.
   An opaque or ambiguously described plane arrangement remains original-source-only.
-  The Viewer file service may explicitly request this CPU projection when a GFD
-  Open contains one source with exactly one qualified original component and
-  no existing typed resources. The original data remain in the committed root
+  The Viewer file service may explicitly request one of these qualified CPU
+  projections (RGB planar, Mono2p/4p, Mono8s, or BGR8a32) when a GFD Open
+  contains one source with exactly one original component and no existing
+  typed resources. It uses the corresponding decoder's exact row qualification,
+  not the format ID alone. The original data remain in the committed root
   alongside the derived view. The generic GFD reader and live frame ingress
   do not automatically project raw-only resources. Existing producer-created
   views are not duplicated; multiple or ambiguous raw components remain
