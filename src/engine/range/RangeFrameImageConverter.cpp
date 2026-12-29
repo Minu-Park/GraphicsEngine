@@ -224,23 +224,19 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
 
     if (resolved == ResolvedColorSource::Rgb && rgbAvailable)
     {
-        range.color().visit([&](const auto& colors) {
-            // Use a local variable: MSVC does not infer captures from OpenMP clauses.
-            [[maybe_unused]] const bool parallel = shouldParallelizeRows(outputSize.width(), outputSize.height());
-#pragma omp parallel for if(parallel)
-            for (int y = 0; y < outputSize.height(); ++y)
+#pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
+        for (int y = 0; y < outputSize.height(); ++y)
+        {
+            uchar* line = pixels + static_cast<qsizetype>(y) * stride;
+            const int row = sourceY(y);
+            for (int x = 0; x < outputSize.width(); ++x, line += 3)
             {
-                uchar* line = pixels + static_cast<qsizetype>(y) * stride;
-                const int row = sourceY(y);
-                for (int x = 0; x < outputSize.width(); ++x, line += 3)
-                {
-                    const GraphicsColorBytes color = colors(sourceX(x), row);
-                    line[0] = color ? color.red : invalidColor[0];
-                    line[1] = color ? color.green : invalidColor[1];
-                    line[2] = color ? color.blue : invalidColor[2];
-                }
+                const GraphicsColorBytes color = range.color().at(sourceX(x), row);
+                line[0] = color ? color.red : invalidColor[0];
+                line[1] = color ? color.green : invalidColor[1];
+                line[2] = color ? color.blue : invalidColor[2];
             }
-        });
+        }
         return buffer;
     }
 

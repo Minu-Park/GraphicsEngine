@@ -161,14 +161,14 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
         result.failure = GraphicsGeometryPreviewError::NoCoverage;
         error = "No projected cell is covered by the geometry (degenerate or empty projection)."; return result;
     }
-    noteGraphicsSaveScratchPreview(range.value());
-    builder.addRange("range", std::move(range).value());
+    addGraphicsRange(builder, "range", std::move(range).value(), {});
     auto published = std::move(builder).publish();
     if (!published) {
         result.failure = GraphicsGeometryPreviewError::Conversion;
         error = "The owning range converter could not produce a preview.";
         return result;
     }
+    noteGraphicsSaveScratchPreview(published.value());
     const GraphicsRangeHandle projected(published.value(), published.value().ranges().front());
     projection.width = projected->width;
     projection.height = projected->height;

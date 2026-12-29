@@ -301,24 +301,24 @@ void addRangePointData(vtkPointData* pointData,
         if (field) addSamples(pointData, names.samples, frame.read(field.samples));
         if (field.validity) addValidity(pointData, names.validity, frame.read(field.validity));
     }
-    if (range->color)
+    if (const GraphicsRangeReader reader(range); reader.color())
+    {
         // Programs that read VTK files expect bytes.
-        GraphicsColorReader(frame, range->color).visit([&](const auto& colors) {
-            auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
-            array->SetName("RGB");
-            array->SetNumberOfComponents(3);
-            array->SetNumberOfTuples(count);
-            unsigned char* bytes = array->GetPointer(0);
-            for (int y = 0; y < range->height; ++y)
-                for (int x = 0; x < range->width; ++x, bytes += 3)
-                {
-                    const GraphicsColorBytes color = colors(x, y);
-                    bytes[0] = color.red;
-                    bytes[1] = color.green;
-                    bytes[2] = color.blue;
-                }
-            pointData->AddArray(array);
-        });
+        auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
+        array->SetName("RGB");
+        array->SetNumberOfComponents(3);
+        array->SetNumberOfTuples(count);
+        unsigned char* bytes = array->GetPointer(0);
+        for (int y = 0; y < range->height; ++y)
+            for (int x = 0; x < range->width; ++x, bytes += 3)
+            {
+                const GraphicsColorBytes color = reader.color().at(x, y);
+                bytes[0] = color.red;
+                bytes[1] = color.green;
+                bytes[2] = color.blue;
+            }
+        pointData->AddArray(array);
+    }
     addRangeMetadata(fieldData, *range);
 }
 

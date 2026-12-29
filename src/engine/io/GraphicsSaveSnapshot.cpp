@@ -1,5 +1,6 @@
 #include "GraphicsSaveSnapshot.h"
 
+#include "data/GraphicsRangeAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
@@ -34,64 +35,27 @@ const GraphicsResource<T>* findResource(
 }
 
 template <typename T>
-const T* selectedPayload(const std::shared_ptr<const T>& payload) noexcept
-{
-    return payload.get();
-}
-
-inline const RangeFrame* selectedPayload(const GraphicsRangeHandle& payload) noexcept
-{
-    return payload ? &*payload : nullptr;
-}
-
-template <typename T, typename Selected>
 bool needsOverride(const GraphicsResourceView<GraphicsResource<T>> resources,
                    const std::string& id,
-                   const Selected& payload,
+                   const std::shared_ptr<const T>& payload,
                    const std::optional<InitialView3D>& view)
 {
-    const T* const selected = selectedPayload(payload);
-    if (!selected || !selected->isValid())
+    if (!payload || !payload->isValid())
     {
         return false;
     }
     const GraphicsResource<T>* base = findResource(resources, id);
     return base != nullptr
-        && (selected != &base->payload || base->initialView != view);
+        && (payload.get() != &base->payload || base->initialView != view);
 }
 
-/** A replaced measurement plane is derived data, not an alias of an unchanged original sample array. */
 template <typename T>
-void setSelectedPayload(GraphicsResource<T>& resource, const T& payload)
-{
-    if constexpr (std::is_same_v<T, RangeFrame>)
-    {
-        const auto& old = resource.payload;
-        if (old.width != payload.width || old.height != payload.height || old.zValues.data() != payload.zValues.data()
-            || old.zValues.size() != payload.zValues.size())
-        {
-            // Retain original provenance even when a new measurement is not an exact view.
-            auto& sources = resource.descriptor.derivedFromSources;
-            for (const auto& alias : resource.descriptor.sampleAliases)
-                if (std::none_of(sources.begin(), sources.end(), [&](const auto& source) {
-                        return source.sourceComponentId == alias.sourceComponentId
-                            && (!source.partIndex || *source.partIndex == alias.partIndex);
-                    }))
-                    sources.push_back({alias.sourceComponentId, alias.partIndex});
-            resource.descriptor.sampleAliases.clear();
-        }
-    }
-    resource.payload = payload;
-}
-
-template <typename T, typename Selected>
 void applyOverride(GraphicsResourceList<T>& resources,
                    const std::string& id,
-                   const Selected& payload,
+                   const std::shared_ptr<const T>& payload,
                    const std::optional<InitialView3D>& view)
 {
-    const T* const selected = selectedPayload(payload);
-    if (!selected || !selected->isValid())
+    if (!payload || !payload->isValid())
     {
         return;
     }
@@ -103,34 +67,24 @@ void applyOverride(GraphicsResourceList<T>& resources,
     {
         return;
     }
-    setSelectedPayload(*it, *selected);
+    it->payload = *payload;
     it->initialView = view;
 }
 
-template <typename T, typename Selected>
+template <typename T>
 void appendSelection(const GraphicsResourceView<GraphicsResource<T>> source,
                      const std::string& id,
-                     const Selected& payload,
+                     const std::shared_ptr<const T>& payload,
                      const std::optional<InitialView3D>& view,
                      GraphicsResourceList<T>& destination)
 {
-    if (id.empty())
-    {
-        return;
-    }
     const GraphicsResource<T>* base = findResource(source, id);
     if (base == nullptr)
     {
         return;
     }
-    GraphicsResource<T> resource = *base;
-    const T* const selected = selectedPayload(payload);
-    if (selected && selected->isValid())
-    {
-        setSelectedPayload(resource, *selected);
-        resource.initialView = view;
-    }
-    destination.push_back(std::move(resource));
+    destination.push_back(*base);
+    applyOverride(destination, id, payload, view);
 }
 } // namespace
 
@@ -250,13 +204,19 @@ bool GraphicsSaveSnapshot::hasFrame() const noexcept
     return frame != nullptr && frame->isValid();
 }
 
+GraphicsRangeHandle GraphicsSaveSnapshot::selectedRange() const noexcept
+{
+    return frame != nullptr && !selected.rangeId.empty() ? findGraphicsRange(*frame, selected.rangeId) : GraphicsRangeHandle{};
+}
+
 bool GraphicsSaveSnapshot::hasFrameOverrides() const
 {
     if (frame == nullptr)
     {
         return false;
     }
-    return needsOverride(frame->ranges(), selected.rangeId, selected.range, selected.rangeView)
+    const GraphicsRangeHandle range = selectedRange();
+    return (range && range.resource().initialView != selected.rangeView)
         || needsOverride(frame->pointClouds(), selected.pointCloudId,
                          selected.pointCloud, selected.pointCloudView)
         || needsOverride(frame->surfaces(), selected.surfaceId,
@@ -275,7 +235,8 @@ GraphicsFrame GraphicsSaveSnapshot::materializeFrame() const
     }
     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     builder.revise(*frame);
-    applyOverride(builder.content().ranges, selected.rangeId, selected.range, selected.rangeView);
+    for (auto& range : builder.content().ranges)
+        if (!selected.rangeId.empty() && range.descriptor.id == selected.rangeId) range.initialView = selected.rangeView;
     applyOverride(builder.content().pointClouds, selected.pointCloudId,
                   selected.pointCloud, selected.pointCloudView);
     applyOverride(builder.content().surfaces, selected.surfaceId,
@@ -298,8 +259,11 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto& content = builder.content();
     content.metadata = frame->metadata();
-    appendSelection(frame->ranges(), selected.rangeId, selected.range,
-                    selected.rangeView, content.ranges);
+    if (const GraphicsRangeHandle range = selectedRange())
+    {
+        content.ranges.push_back(range.resource());
+        content.ranges.back().initialView = selected.rangeView;
+    }
     appendSelection(frame->pointClouds(), selected.pointCloudId, selected.pointCloud,
                     selected.pointCloudView, content.pointClouds);
     appendSelection(frame->surfaces(), selected.surfaceId, selected.surface,
@@ -311,26 +275,17 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
                 [&id](const auto& range) { return range.descriptor.id == id; })) id.clear();
         }
     };
-    // Keep the original components referenced by the selected interpreted
-    // resources, whether their samples are exact aliases or derived values.
-    const auto retainSource = [&](const auto& reference) {
-        if (std::any_of(content.sourceComponents.begin(), content.sourceComponents.end(),
-            [&](const auto& source) { return source.descriptor.id == reference.sourceComponentId; })) return true;
-        const auto* source = findResource(frame->sourceComponents(), reference.sourceComponentId);
-        if (!source) return false;
-        content.sourceComponents.push_back(*source);
-        return true;
-    };
-    const auto retainSources = [&](const auto& resources) {
-        for (const auto& resource : resources)
-        {
-            for (const auto& alias : resource.descriptor.sampleAliases) if (!retainSource(alias)) return false;
-            for (const auto& source : resource.descriptor.derivedFromSources) if (!retainSource(source)) return false;
-        }
-        return true;
-    };
-    if (!retainSources(content.ranges) || !retainSources(content.pointClouds) || !retainSources(content.surfaces))
-        return {};
+    // Keep the components that hold the samples of the selected resources, or from which those were derived.
+    for (const auto& source : frame->sourceComponents())
+    {
+        const auto uses = [&](const auto& resources) {
+            return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
+                return refersToGraphicsSource(resource, source.descriptor.id);
+            });
+        };
+        if (uses(content.ranges) || uses(content.pointClouds) || uses(content.surfaces))
+            content.sourceComponents.push_back(source);
+    }
     closeReferences(content.pointClouds);
     closeReferences(content.surfaces);
     auto published = std::move(builder).publish();
@@ -492,7 +447,7 @@ void noteGraphicsSaveScratchSurface(const SurfaceMeshData& mesh)
     noteFresh(g_surfaceExport, mesh);
 }
 
-void noteGraphicsSaveScratchPreview(const RangeFrame& range)
+void noteGraphicsSaveScratchPreview(const GraphicsFrame& projected)
 {
-    noteFresh(g_geometryPreview, range);
+    noteFresh(g_geometryPreview, projected);
 }

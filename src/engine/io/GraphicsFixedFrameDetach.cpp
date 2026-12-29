@@ -1,5 +1,6 @@
 #include "engine/io/GraphicsFixedFrameDetach.h"
 
+#include "data/GraphicsRangeAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 
@@ -169,27 +170,12 @@ template <typename Payload, typename Add, typename Extract>
 void detach(GraphicsRangeHandle& range, LocalSpanCopies& copies)
 {
     if (!range) return;
-    const GraphicsRangeResource* original = nullptr;
-    for (const auto& resource : range.frame().ranges())
-        if (&resource.payload == &*range)
-        {
-            original = &resource;
-            break;
-        }
-    const GraphicsResourceDescriptor& descriptor = original ? original->descriptor : range.descriptor();
+    // Only this Range and the components that it refers to, not the other resources of its frame.
     GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
-    assembler.addRange(descriptor.id, *range, descriptor.displayName, descriptor.groupId);
-    auto& added = assembler.content().ranges.back();
-    added.descriptor = descriptor;
-    if (original) added.initialView = original->initialView;
+    assembler.content().ranges.push_back(range.resource());
     for (const auto& source : range.frame().sourceComponents())
-    {
-        const bool referenced = std::any_of(descriptor.sampleAliases.begin(), descriptor.sampleAliases.end(),
-            [&](const auto& alias) { return alias.sourceComponentId == source.descriptor.id; })
-            || std::any_of(descriptor.derivedFromSources.begin(), descriptor.derivedFromSources.end(),
-            [&](const auto& reference) { return reference.sourceComponentId == source.descriptor.id; });
-        if (referenced) assembler.content().sourceComponents.push_back(source);
-    }
+        if (refersToGraphicsSource(range.resource(), source.descriptor.id))
+            assembler.content().sourceComponents.push_back(source);
     if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return;
     auto published = std::move(assembler).publish();
     if (!published) return;
@@ -249,7 +235,6 @@ void detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
         else
             detachRoot(source.root);
     }
-    detach(snapshot.selected.range, copies);
     detach(snapshot.selected.pointCloud, copies);
     detach(snapshot.selected.surface, copies);
     detach(snapshot.image.nativeImage, copies);

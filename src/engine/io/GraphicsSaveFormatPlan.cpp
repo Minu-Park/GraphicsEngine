@@ -151,10 +151,8 @@ Prepared prepare(const GraphicsDisplayMode mode,
 
     prepared.offer.hasGraphicsFrame = snapshot.hasFrame() || snapshot.hasScene();
 #if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
-    const bool hasRange = snapshot.selected.range
-        && snapshot.selected.range->isValid();
-    const bool hasRangeExport = hasRange
-        && snapshot.selected.range->canDerivePointCloud();
+    const GraphicsRangeHandle range = snapshot.selectedRange();
+    const bool hasRangeExport = range && range->canDerivePointCloud();
     prepared.offer.hasPly = (snapshot.selected.surface != nullptr
                              && snapshot.selected.surface->isValid())
         || (snapshot.selected.pointCloud != nullptr
@@ -163,7 +161,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
     prepared.offer.hasVtp = prepared.offer.hasPly;
     prepared.offer.hasVts = hasRangeExport;
     prepared.offer.hasVti = hasRangeExport
-        && GraphicsSceneFileIO::supportsVtiGrid(*snapshot.selected.range);
+        && GraphicsSceneFileIO::supportsVtiGrid(*range);
 #endif
     const QStringList imageFilters = hasImage
         ? GraphicsImageFileWriter::saveFileFilterEntries(snapshot.image.isGrayscale())

@@ -80,6 +80,12 @@ struct Vec3
 Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
 Vec3 vec3(const std::array<double, 3>& v) { return {v[0], v[1], v[2]}; }
 
+template<class Colors>
+GraphicsColorBytes colorBytes(const Colors& colors, std::size_t point)
+{
+    return {colors[point * 3U], colors[point * 3U + 1U], colors[point * 3U + 2U], true};
+}
+
 template<class PositionAt, class ColorAt>
 std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, bool hasRgb, ColorAt colorAt,
     const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled)
@@ -115,7 +121,12 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
         for (std::size_t axis = 0; axis < 3; ++axis) {
             minimum[axis] = std::min(minimum[axis], double(vertex.position[axis]));
             maximum[axis] = std::max(maximum[axis], double(vertex.position[axis]));
-            if (out.hasRgb) vertex.color[axis] = colorAt(i, axis);
+            }
+        if (out.hasRgb) {
+            const GraphicsColorBytes color = colorAt(i);
+            vertex.color[0] = color.red;
+            vertex.color[1] = color.green;
+            vertex.color[2] = color.blue;
         }
     }
     if (!(minimum[0] <= maximum[0])) return std::nullopt; // No valid position.
@@ -129,8 +140,8 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
     const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled = nullptr)
 {
     if (!colors.empty() && colors.size() != count * 3U) return std::nullopt;
-    return packVertices(count, positionAt, !colors.empty(), [&colors](std::size_t point, std::size_t axis) {
-        return colors[point * 3U + axis];
+    return packVertices(count, positionAt, !colors.empty(), [&colors](std::size_t point) {
+        return colorBytes(colors, point);
     }, origin, invalid, cancelled);
 }
 
@@ -641,12 +652,11 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
     const auto count = rows->back();
     if (!hasPointRowStarts(*source.range, *rows, count))
         return std::nullopt;
-    const auto& frame = *source.range;
     const GraphicsRangeReader range(source.range);
     if (!range.hasPhysicalXY()) return std::nullopt;
     // Original row-order samples supply both the position and RGB. Compact
     // coordinates and scalar arrays are unnecessary for the renderer.
-    const bool hasRgb = compactColors ? !compactColors->empty() : !frame.rgb.empty();
+    const bool hasRgb = compactColors ? !compactColors->empty() : bool(range.color());
     std::optional<DrawPayload> result;
     range.visitPositions([&](const auto& positions) {
         CloudSamples samples(range, positions);
@@ -659,9 +669,9 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
         result = packVertices(count, [&](std::size_t point) {
             const auto position = point == 0 ? first : samples.next();
             return pack(position, samples.column(), samples.row());
-        }, hasRgb, [&](std::size_t point, std::size_t axis) {
-            return compactColors ? (*compactColors)[point * 3U + axis]
-                : frame.rgb[samples.sample() * 3U + axis];
+        }, hasRgb, [&](std::size_t point) {
+            return compactColors ? colorBytes(*compactColors, point)
+                : range.color().at(samples.column(), samples.row());
         }, organizedPackingOrigin(range, source.renderOrigin), InvalidPosition::Refuse, cancelled);
     });
     if (!result) return std::nullopt;
@@ -742,7 +752,7 @@ std::optional<DrawPayload> packOrganizedSurface(
     if (compactColors && !compactColors->empty() && compactColors->size() != count * 3U)
         return std::nullopt;
     const bool hasRgb = compactColors ? !compactColors->empty()
-        : !range->rgb.empty();
+        : bool(reader.color());
     std::optional<DrawPayload> out;
     const OrganizedPacking pack(reader, first);
     reader.visitPositions([&](const auto& positions) {
@@ -750,9 +760,9 @@ std::optional<DrawPayload> packOrganizedSurface(
         out = packVertices(count, [&](std::size_t point) {
             samples.moveTo(topology->validIndices[point]);
             return pack(positions(samples.column(), samples.row()), samples.column(), samples.row());
-        }, hasRgb, [&](std::size_t point, std::size_t axis) {
-            return compactColors ? (*compactColors)[point * 3U + axis]
-                : range->rgb[topology->validIndices[point] * 3U + axis];
+        }, hasRgb, [&](std::size_t point) {
+            return compactColors ? colorBytes(*compactColors, point)
+                : reader.color().at(samples.column(), samples.row());
         }, organizedPackingOrigin(reader, origin.xyz()), InvalidPosition::Refuse, cancelled);
     });
     if (!out) return std::nullopt;
@@ -1434,15 +1444,12 @@ std::optional<PickedRangeSample> readRangePick(const OrganizedSource& source, co
     const auto position = reader.position(column, row);
     if (!position) return std::nullopt;
     PickedRangeSample result{source.revision, sample, position.xyz(), !reader.hasPhysicalXY(), range.lengthUnit,
-        *reader.field(RangeFrameChannel::Range).value(column, row), std::nullopt,
+        *reader.field(RangeFrameChannel::Range).value(column, row), range.z.scale != 1.0 || range.z.offset != 0.0,
         reader.value(RangeFrameChannel::Intensity, column, row, range.lengthUnit),
         reader.value(RangeFrameChannel::Confidence, column, row, range.lengthUnit), std::nullopt,
         {source.inspectionResource, column, row}};
-    if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[sample];
-    if (!range.rgb.empty()) {
-        const auto base = sample * 3U;
-        result.rgb = std::array<std::uint8_t, 3>{range.rgb[base], range.rgb[base + 1U], range.rgb[base + 2U]};
-    }
+    if (const GraphicsColorBytes color = reader.color() ? reader.color().at(column, row) : GraphicsColorBytes{})
+        result.rgb = std::array<std::uint8_t, 3>{color.red, color.green, color.blue};
     return result;
 }
 }

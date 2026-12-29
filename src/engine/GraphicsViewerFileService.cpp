@@ -58,8 +58,7 @@ GraphicsViewerFileService::OpenPatterns openPatterns()
         return std::nullopt;
     const auto shape = graphics_frame_detail::sourceViewShape(source.layout, 0U);
     const auto& bytes = source.partBytes.front();
-    if (!shape || shape->kind != graphics_frame_detail::SourceViewKind::Image
-        || !shape->matchesReadableBytes(bytes.size())
+    if (!shape || !shape->matchesReadableBytes(bytes.size())
         || reinterpret_cast<std::uintptr_t>(bytes.data()) % shape->alignment != 0U)
         return std::nullopt;
 

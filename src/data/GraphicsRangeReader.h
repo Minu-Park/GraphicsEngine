@@ -78,12 +78,24 @@ public:
             m_scales[part] = channel.type == GraphicsSampleType::Float
                 ? 255.0 : 255.0 / static_cast<double>((std::uint64_t{1U} << std::min<unsigned>(channel.bits, 53U)) - 1U);
         }
+        const auto red = m_parts[0].view<std::uint8_t>();
+        const auto green = m_parts[1].view<std::uint8_t>();
+        const auto blue = m_parts[2].view<std::uint8_t>();
+        if (red && green && blue) m_bytes = {*red, *green, *blue};
     }
 
     /** Whether the colors can be read. */
     [[nodiscard]] explicit operator bool() const noexcept { return m_parts[0] && m_parts[1] && m_parts[2]; }
 
-    [[nodiscard]] GraphicsColorBytes at(const int column, const int row) const noexcept
+    [[nodiscard]] GRAPHICSENGINE_SAMPLE_INLINE GraphicsColorBytes at(const int column, const int row) const noexcept
+    {
+        if (m_bytes[2].data != nullptr)
+            return {m_bytes[0](column, row), m_bytes[1](column, row), m_bytes[2](column, row), true};
+        return converted(column, row);
+    }
+
+private:
+    [[nodiscard]] GraphicsColorBytes converted(const int column, const int row) const noexcept
     {
         std::array<std::uint8_t, 3> bytes{};
         for (std::size_t part = 0U; part < m_parts.size(); ++part)
@@ -96,24 +108,10 @@ public:
         return {bytes[0], bytes[1], bytes[2], true};
     }
 
-    /** Calls `body` once with a function `colors(column, row)`, unless the colors cannot be read. */
-    template <typename Body>
-    void visit(Body&& body) const
-    {
-        if (!*this) return;
-        const auto red = m_parts[0].view<std::uint8_t>();
-        const auto green = m_parts[1].view<std::uint8_t>();
-        const auto blue = m_parts[2].view<std::uint8_t>();
-        if (red && green && blue)
-            body([red = *red, green = *green, blue = *blue](const int column, const int row) noexcept {
-                return GraphicsColorBytes{red(column, row), green(column, row), blue(column, row), true};
-            });
-        else body([this](const int column, const int row) noexcept { return at(column, row); });
-    }
-
-private:
     std::array<GraphicsChannelReader, 3> m_parts;
     std::array<double, 3> m_scales{};
+    /** The channels directly, if all of them are bytes. */
+    std::array<GraphicsChannelView<std::uint8_t>, 3> m_bytes{};
 };
 
 /**

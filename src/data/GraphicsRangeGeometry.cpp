@@ -129,16 +129,14 @@ struct RangePointRegions
                 for (std::size_t i = 0; i < count; ++i) heights[point + i] = xyz[(point + i) * 3U + 2U];
             if (rgb.isOpen())
             {
-                range.color().visit([&](const auto& colors) {
-                    std::uint8_t* target = rgb.data() + point * 3U;
-                    for (std::size_t i = 0; i < count; ++i, target += 3)
-                    {
-                        const GraphicsColorBytes color = colors(columns[i], row);
-                        target[0] = color.red;
-                        target[1] = color.green;
-                        target[2] = color.blue;
-                    }
-                });
+                std::uint8_t* target = rgb.data() + point * 3U;
+                for (std::size_t i = 0; i < count; ++i, target += 3)
+                {
+                    const GraphicsColorBytes color = range.color().at(columns[i], row);
+                    target[0] = color.red;
+                    target[1] = color.green;
+                    target[2] = color.blue;
+                }
             }
             auxiliary.write(range, columns.data(), row, point, count);
             point += count;

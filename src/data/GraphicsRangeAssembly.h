@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 /**
@@ -60,6 +61,20 @@ private:
     int m_height;
     std::size_t m_component = 0U;
 };
+
+/** Whether a resource refers to a source component, for its samples or as its origin. */
+template <typename Payload>
+[[nodiscard]] bool refersToGraphicsSource(const GraphicsResource<Payload>& resource, const std::string_view componentId)
+{
+    bool found = false;
+    if constexpr (std::is_same_v<Payload, RangeFrame>)
+        graphics_frame_detail::forEachChannelRef(resource.payload, [&](const GraphicsChannelRef& reference) {
+            found = found || reference.componentId == componentId;
+        });
+    for (const auto& alias : resource.descriptor.sampleAliases) found = found || alias.sourceComponentId == componentId;
+    for (const auto& origin : resource.descriptor.derivedFromSources) found = found || origin.sourceComponentId == componentId;
+    return found;
+}
 
 /** A Range that only has heights, before it belongs to a frame. NaN marks a missing height. */
 struct GraphicsHeightGrid

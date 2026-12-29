@@ -42,4 +42,4 @@ void noteGraphicsSaveScratchMaterializeFrame(const GraphicsFrame& source, const 
 void noteGraphicsSaveScratchMaterializeSelection(const GraphicsFrame& source, const GraphicsFrame& published);
 void noteGraphicsSaveScratchPointCloud(const PointCloudData& cloud);
 void noteGraphicsSaveScratchSurface(const SurfaceMeshData& mesh);
-void noteGraphicsSaveScratchPreview(const RangeFrame& range);
+void noteGraphicsSaveScratchPreview(const GraphicsFrame& projected);

@@ -34,6 +34,7 @@ public:
     [[nodiscard]] const Payload& operator*() const noexcept { return m_resource->payload; }
     [[nodiscard]] const Payload* operator->() const noexcept { return &m_resource->payload; }
 
+    [[nodiscard]] const GraphicsResource<Payload>& resource() const noexcept { return *m_resource; }
     [[nodiscard]] const GraphicsResourceDescriptor& descriptor() const noexcept { return m_resource->descriptor; }
     [[nodiscard]] const GraphicsFrame& frame() const noexcept { return m_frame; }
 

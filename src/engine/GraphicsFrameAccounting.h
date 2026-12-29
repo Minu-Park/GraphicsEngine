@@ -86,11 +86,6 @@ public:
         visit(span);
     }
 
-    void visit(const RangeFrame& range) noexcept
-    {
-        graphics_frame_detail::forEachSpan(range, *this);
-    }
-
     void visit(const PointCloudData& cloud) noexcept
     {
         graphics_frame_detail::forEachSpan(cloud, *this);

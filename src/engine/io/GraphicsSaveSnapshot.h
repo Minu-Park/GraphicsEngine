@@ -55,7 +55,6 @@ struct GraphicsSaveImageSource
 struct GraphicsSaveSelection
 {
     std::string rangeId;
-    GraphicsRangeHandle range;
     std::optional<InitialView3D> rangeView;
     std::string pointCloudId;
     std::shared_ptr<const PointCloudData> pointCloud;
@@ -81,6 +80,8 @@ struct GraphicsSaveSnapshot
 
     [[nodiscard]] bool hasFrame() const noexcept;
     [[nodiscard]] bool hasScene() const noexcept { return !scene.sources.empty(); }
+    /** The selected Range of the frame, or an empty handle. */
+    [[nodiscard]] GraphicsRangeHandle selectedRange() const noexcept;
     [[nodiscard]] bool hasFrameOverrides() const;
     /** Returns the complete frame with active payload/view overrides, sharing immutable samples without copying. */
     [[nodiscard]] GraphicsFrame materializeFrame() const;

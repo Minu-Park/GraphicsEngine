@@ -575,7 +575,7 @@ QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) con
     else if (!symbol.isEmpty()) detail += QStringLiteral(" (%1)").arg(symbol);
     detail += tr("  Z %1").arg(graphics::lengthReadoutNumber(point.position[2], unit));
     if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
-    if (point.rawSensorDepth) detail += tr("  Raw %1").arg(*point.rawSensorDepth);
+    if (point.depthIsCalibrated) detail += tr("  Raw %1").arg(point.depthSample, 0, 'g', 9);
     if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
     if (point.confidence) detail += tr("  Confidence %1").arg(*point.confidence, 0, 'g',
         std::numeric_limits<float>::max_digits10);
@@ -1225,7 +1225,7 @@ void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers
         if (const auto* image = std::get_if<ScalarImageSource>(&*payload.source))
             Buffers::addImage(buffers.spans, image->image, false);
         else if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
-            Buffers::addRange(buffers.spans, *organized->range, false);
+            Buffers::addRange(buffers.spans, organized->range, false);
         else {
             const auto& geometry = std::get<GeometryVertexSource>(*payload.source);
             Buffers::addVector(buffers.spans, geometry.xyz, false);

@@ -160,7 +160,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     output.xyz.resize(points * 3); output.heights.resize(points);
     const bool intensity = bool(source.field(RangeFrameChannel::Intensity));
     const bool confidence = bool(source.field(RangeFrameChannel::Confidence));
-    const bool rgb = frame.rgb.size() == samples * 3;
+    const bool rgb = bool(source.color());
     output.intensity.resize(intensity ? points : 0); output.confidence.resize(confidence ? points : 0);
     output.rgb.resize(rgb ? points * 3 : 0);
     // Same row-major points and fields as the synchronous renderer, with fewer
@@ -190,8 +190,11 @@ template<class Geometry = NativeRangeSurfaceGeometry>
                 readSamples(source.field(RangeFrameChannel::Confidence), columns.data(), rows.data(), count,
                             output.confidence.data() + block);
             if (rgb)
-                for (std::ptrdiff_t i = 0; i < count; ++i)
-                    std::copy_n(frame.rgb.data() + indices[i] * 3, 3, output.rgb.data() + (block + i) * 3);
+                for (std::ptrdiff_t i = 0; i < count; ++i) {
+                    const GraphicsColorBytes color = source.color().at(columns[i], rows[i]);
+                    auto* const target = output.rgb.data() + (block + i) * 3;
+                    target[0] = color.red; target[1] = color.green; target[2] = color.blue;
+                }
         }
     });
     if (stopped()) return std::nullopt;

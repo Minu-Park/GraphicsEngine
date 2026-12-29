@@ -9662,7 +9662,6 @@ GraphicsSaveSnapshot GraphicsViewer::saveSnapshotForSave() const
     snapshot.frame = m_activeView.root;
     snapshot.scene = sceneSnapshot();
     snapshot.selected.rangeId = m_activeView.activeRangeResourceId.toStdString();
-    snapshot.selected.range = currentFrameView().rangeFrame;
     snapshot.selected.rangeView = m_activeView.rangeInitialView;
     snapshot.selected.pointCloudId = m_activeView.activePointCloudResourceId.toStdString();
     snapshot.selected.pointCloud = m_activeView.pointCloudData;
@@ -10868,10 +10867,10 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
         if (slot.active && slot.root != nullptr && slot.root != m_activeView.root)
             GraphicsDiagnosticBuffers::addFrame(buffers.spans, *slot.root, false);
     if (currentFrameView().nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *currentFrameView().nativeImage, false);
-    if (currentFrameView().rangeFrame) GraphicsDiagnosticBuffers::addRange(buffers.spans, *currentFrameView().rangeFrame, false);
+    GraphicsDiagnosticBuffers::addRange(buffers.spans, currentFrameView().rangeFrame, false);
     if (m_activeView.pointCloudData) GraphicsDiagnosticBuffers::addCloud(buffers.spans, *m_activeView.pointCloudData, false);
     if (m_activeView.surfaceMeshData) GraphicsDiagnosticBuffers::addSurface(buffers.spans, *m_activeView.surfaceMeshData, false);
-    if (m_displayedDerivedSource) GraphicsDiagnosticBuffers::addRange(buffers.spans, *m_displayedDerivedSource, false);
+    GraphicsDiagnosticBuffers::addRange(buffers.spans, m_displayedDerivedSource, false);
 
     m_view3DBackend->appendDiagnosticBuffers(buffers);
     const auto totals = buffers.totals();

@@ -126,7 +126,7 @@ struct PickedRangeSample
     bool pixelGridXY;
     GraphicsLengthUnit lengthUnit; // Of the source; Unspecified means unitless numbers.
     double depthSample; // As the producer stored it, before calibration.
-    std::optional<std::uint16_t> rawSensorDepth;
+    bool depthIsCalibrated;     // Whether the calibration changes it, so that it is not the length itself.
     std::optional<double> intensity;
     std::optional<double> confidence;
     std::optional<std::array<std::uint8_t, 3>> rgb;
