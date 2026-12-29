@@ -350,6 +350,17 @@ identities.
   and whole-component provenance. Unreported roles stay original-only.
   Neither the standard identity nor the code view establishes calibration,
   physical coordinates/units or a numeric invalid marker.
+- A complete PFNC Coord3D_C32f original with explicitly native-order
+  IEEE binary32 words and reported Range or Disparity content can open
+  one separate Mono32Float diagnostic image with exact original values,
+  original byte padding, capture and independent applicable same-grid
+  coverage retained through whole-component provenance. The precise
+  floating hover labels the reported code role, not a calibrated physical
+  coordinate. No normalized scale, units, numeric invalid marker or Range
+  association are inferred. An unreported role stays original-only. The
+  separately existing dense native C32f Z alias and producer-authored
+  Range calibration/channels remain unchanged and take precedence over
+  this raw-only Open projection.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared

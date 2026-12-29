@@ -64,6 +64,7 @@ struct UnpackImageOptions
 }
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveC16DiagnosticView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveShortCoordinateCodeView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveC32fDiagnosticView(const GraphicsSampleComponent&) noexcept;
 
 /** Only an explicitly reported semantic role, not the coordinate ID itself,
  * identifies a coordinate C source as Range code vs Disparity code. */
@@ -156,6 +157,12 @@ struct UnpackImageOptions
  * explicit Range/Disparity role. Retain exact codes in the existing
  * Mono16 measured-depth diagnostic, with no physical interpretation. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveShortCoordinateCodeView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Complete explicitly native IEEE binary32 C32f with a reported
+ * Range/Disparity code role. Retain the exact values in an independent
+ * Mono32Float diagnostic; no calibrated Range or source alias is inferred. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveC32fDiagnosticView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project a qualified PFNC Mono8s original into the existing
