@@ -6942,17 +6942,21 @@ void GraphicsSceneFileLoaderTests::standardC32fDiagnosticGfdKeepsExplicitRole_da
 {
     QTest::addColumn<int>("role");
     QTest::addColumn<int>("reportMode");
-    QTest::newRow("range-no-report") << 0 << 0;
-    QTest::newRow("range-part-coverage") << 0 << 1;
-    QTest::newRow("disparity-no-report") << 1 << 0;
-    QTest::newRow("disparity-whole-coverage") << 1 << 2;
-    QTest::newRow("unreported-role") << 2 << 0;
+    QTest::addColumn<int>("orderMode");
+    QTest::newRow("range-no-report") << 0 << 0 << 0;
+    QTest::newRow("range-part-coverage") << 0 << 1 << 0;
+    QTest::newRow("disparity-no-report") << 1 << 0 << 0;
+    QTest::newRow("disparity-whole-coverage") << 1 << 2 << 0;
+    QTest::newRow("unreported-role") << 2 << 0 << 0;
+    QTest::newRow("range-reported-other-order") << 0 << 1 << 1;
+    QTest::newRow("disparity-unreported-order") << 1 << 2 << 2;
 }
 
 void GraphicsSceneFileLoaderTests::standardC32fDiagnosticGfdKeepsExplicitRole()
 {
     QFETCH(int,role);
     QFETCH(int,reportMode);
+    QFETCH(int,orderMode);
     using Kind=GraphicsContentKind;
     using State=GraphicsRasterSampleCoverage;
     using C=GraphicsCpu::AnalysisPixelChannel;
@@ -6964,8 +6968,20 @@ void GraphicsSceneFileLoaderTests::standardC32fDiagnosticGfdKeepsExplicitRole()
     constexpr Wide::Case fixture{0x012000BFU,GraphicsImagePixelFormat::Mono32Float,true,
         {0x00000000U,0x3F000000U,0x3F000001U,0x41480000U,0x40500000U,0x00000000U},
         {0.0,0.5,0.5+1.0/16777216.0,12.5,3.25,0.0}};
-    const auto raw=Wide::bytes(fixture);
+    auto raw=Wide::bytes(fixture);
     auto declared=Wide::layout(fixture.code);
+    if(orderMode==1)
+    {
+        // Complete documented Float32 words in their actual opposite byte
+        // order, retaining the original row padding and reported identity.
+        declared.parts[0].byteOrder=Wide::nativeOrder()==GraphicsSampleByteOrder::LittleEndian
+            ?GraphicsSampleByteOrder::BigEndian:GraphicsSampleByteOrder::LittleEndian;
+        for(int y=0;y<height;++y)
+            for(int x=0;x<width;++x)
+                std::reverse(raw.begin()+y*stride+x*4,raw.begin()+y*stride+x*4+4);
+    }
+    else if(orderMode==2)
+        declared.parts[0].byteOrder=GraphicsSampleByteOrder::Unspecified;
     declared.parts[0].bitOrder=GraphicsSampleBitOrder::NotApplicable;
     declared.parts[0].source.partId=16U;
     auto context=GraphicsFrameContext::local();
@@ -6999,6 +7015,29 @@ void GraphicsSceneFileLoaderTests::standardC32fDiagnosticGfdKeepsExplicitRole()
     const auto& frame=*opened.sources.front().root;
     QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
     QVERIFY(frame.ranges().empty() && frame.pointClouds().empty() && frame.surfaces().empty());
+    if(orderMode!=0)
+    {
+        // A valid original with alternate or unreported byte order does
+        // not authorize a native Float32 code view, even with an explicit
+        // Range/Disparity role. Preserve the source without reinterpretation.
+        QVERIFY(!GraphicsCpu::canDeriveC32fDiagnosticView(originalResource.payload));
+        QVERIFY(!frame.hasImage());
+        const auto& kept=*frame.firstSourceComponent();
+        QVERIFY(kept.payload.layout.format==declared.format);
+        QCOMPARE(kept.payload.layout.parts[0].byteOrder,declared.parts[0].byteOrder);
+        QCOMPARE(kept.payload.layout.parts[0].source.partId.value(),std::uint64_t(16));
+        QCOMPARE(kept.payload.layout.parts[0].raster->rowStrideBits.value(),std::uint64_t(stride*8));
+        QCOMPARE(kept.payload.partBytes[0].size(),raw.size());
+        QVERIFY(std::equal(raw.begin(),raw.end(),kept.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(kept.descriptor.capture,originalResource.descriptor.capture));
+        QVERIFY(kept.descriptor.rasterCoverage && originalResource.descriptor.rasterCoverage);
+        QVERIFY(kept.descriptor.rasterCoverage->sourcePartIndex==originalResource.descriptor.rasterCoverage->sourcePartIndex);
+        for(int y=0;y<height;++y)
+            for(int x=0;x<width;++x)
+                QCOMPARE(graphicsRasterCoverageAt(kept.descriptor.rasterCoverage->coverage,x,y),
+                    graphicsRasterCoverageAt(originalResource.descriptor.rasterCoverage->coverage,x,y));
+        return;
+    }
     if(kind==Kind::Unspecified)
     {
         QVERIFY(!frame.hasImage());
