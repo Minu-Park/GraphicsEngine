@@ -794,9 +794,13 @@ bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image, const b
         && writeAlignedBlob(stream, aliasedPixels ? nullptr : image.data(), aliasedPixels ? 0U : image.pixels.size());
 }
 
-/** Reads a byte payload using the existing image owner/resolver and alignment contract. */
+/**
+ * Reads a byte payload. Memory of the stream is borrowed if it has the `alignment` that is best for reading, and is
+ * copied otherwise. Memory of the resolver only needs the `requiredAlignment`.
+ */
 GraphicsFrameError readAlignedBlob(QDataStream& stream, GraphicsFrameAssembler& builder,
                                    GraphicsSpan<std::uint8_t>& values, const std::size_t alignment,
+                                   const std::size_t requiredAlignment,
                                    const std::shared_ptr<const void>& owner,
                                    const GraphicsSceneFileIO::StorageResolver& resolver)
 {
@@ -831,7 +835,7 @@ GraphicsFrameError readAlignedBlob(QDataStream& stream, GraphicsFrameAssembler& 
             if (auto borrowedStorage = resolver(pixels, std::size_t(size)))
             {
                 const auto* ptr = borrowedStorage.get();
-                if (reinterpret_cast<std::uintptr_t>(ptr) % alignment != 0)
+                if (reinterpret_cast<std::uintptr_t>(ptr) % requiredAlignment != 0)
                 {
                     return GraphicsFrameError::InvalidInput;
                 }
@@ -900,7 +904,7 @@ GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameAssembler
 
     const std::size_t alignment = graphics_image_detail::componentAlignment(
         static_cast<GraphicsImagePixelFormat>(pixelFormat), static_cast<GraphicsImagePacking>(packing));
-    const auto error = readAlignedBlob(stream, builder, image.pixels, alignment, owner, resolver);
+    const auto error = readAlignedBlob(stream, builder, image.pixels, alignment, alignment, owner, resolver);
     if (error != GraphicsFrameError::None) return error;
     image.width = width;
     image.height = height;
@@ -995,7 +999,8 @@ GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembl
     for (std::size_t i = 0U; i < source.partBytes.size(); ++i)
     {
         const auto error = readAlignedBlob(stream, builder, source.partBytes[i],
-            graphics_frame_detail::sourcePartAlignment(source, i), owner, resolver);
+            graphics_frame_detail::sourcePartAlignment(source, i),
+            graphics_frame_detail::sourceViewAlignment(source.layout, i), owner, resolver);
         if (error != GraphicsFrameError::None) return error;
     }
     return source.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;

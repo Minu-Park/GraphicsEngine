@@ -80,7 +80,7 @@ struct RangeSamples : RangeFrame
 {
     for (const auto& component : frame.sourceComponents())
         if (component.descriptor.id == reference.componentId)
-            return component.payload.partBytes[component.payload.layout.channels[reference.channel].position->part];
+            return component.payload.partBytes[graphicsChannelLayout(component.payload.layout).channels[reference.channel].position->part];
     return {};
 }
 
@@ -91,4 +91,37 @@ template <typename T = float>
     const auto bytes = samplesOf(frame, reference);
     const auto samples = GraphicsFrameAssembler::slice<T>(bytes, 0U, bytes.size() / sizeof(T)).value();
     return {samples.begin(), samples.end()};
+}
+
+/** A Range of a frame with its stored samples as plain numbers, whatever type and place they have. */
+[[nodiscard]] inline RangeSamples rangeSamples(const GraphicsFrame& frame, const std::size_t index = 0U)
+{
+    RangeSamples result;
+    static_cast<RangeFrame&>(result) = frame.ranges()[index].payload;
+    const auto read = [&](auto& values, const std::initializer_list<const GraphicsChannelRef*> channels) {
+        std::size_t next = 0U;
+        for (const GraphicsChannelRef* const reference : channels)
+        {
+            const std::size_t first = next++;
+            if (!*reference) continue;
+            const auto channel = frame.read(*reference);
+            values.resize(static_cast<std::size_t>(result.width) * static_cast<std::size_t>(result.height) * channels.size());
+            for (std::size_t at = first, sample = 0U; at < values.size(); at += channels.size(), ++sample)
+            {
+                const int column = static_cast<int>(sample % static_cast<std::size_t>(result.width));
+                const int row = static_cast<int>(sample / static_cast<std::size_t>(result.width));
+                values[at] = static_cast<std::decay_t<decltype(values[at])>>(channel.value(column, row).value());
+            }
+        }
+    };
+    read(result.zValues, {&result.z.samples});
+    read(result.xValues, {&result.x.samples});
+    read(result.yValues, {&result.y.samples});
+    read(result.intensityValues, {&result.intensity.samples});
+    read(result.confidenceValues, {&result.confidence.samples});
+    read(result.rgb, {&result.color.red, &result.color.green, &result.color.blue});
+    read(result.validMask, {&result.z.validity});
+    read(result.intensityValidMask, {&result.intensity.validity});
+    read(result.confidenceValidMask, {&result.confidence.validity});
+    return result;
 }
