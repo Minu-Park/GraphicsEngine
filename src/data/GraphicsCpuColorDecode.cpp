@@ -187,6 +187,17 @@ GraphicsResult<GraphicsFrame> deriveYcbcr420View(GraphicsFrameContext& context,
     return deriveSourceRows<graphics::detail::Ycbcr420Rows>(context, frame, sourceId, imageId);
 }
 
+bool canDeriveYcbcr422SemiplanarView(const GraphicsSampleComponent& original) noexcept
+{
+    return graphics::detail::Ycbcr422SemiplanarRows::describe(original).has_value();
+}
+
+GraphicsResult<GraphicsFrame> deriveYcbcr422SemiplanarView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSourceRows<graphics::detail::Ycbcr422SemiplanarRows>(context, frame, sourceId, imageId);
+}
+
 bool canDeriveBgrAlignedView(const GraphicsSampleComponent& original) noexcept
 {
     return graphics::detail::BgrAlignedRows::describe(original).has_value();

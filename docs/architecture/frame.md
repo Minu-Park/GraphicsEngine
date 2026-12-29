@@ -195,7 +195,7 @@ identities.
   components per logical pixel in the original horizontal phase. The YCbCr
   identities preserve the actual Y, Cb and Cr codes, including chroma shared
   by each pair; limited-range YCbCr601/709 and planar/semiplanar layouts are
-  not projected through the generic full-scale decoder.
+  not directly aliased to the generic 422 storage layout.
   Ten additional GigE Vision Mono/Bayer 10/12-bit packed-pair IDs use their
   own standard namespace and the existing grouped-pair reader, restricted
   to complete two-pixel groups in byte-strided rows. The table is keyed by
@@ -363,6 +363,17 @@ identities.
   not original Y/Cb/Cr codes. This is partial color-presentation support;
   original-code readout, other depths/colorimetries and Live acquisition
   remain separate.
+- Complete generic PFNC YCbCr420_8 and YCbCr422_8 semiplanar originals in
+  either documented YY_CbCr or YY_CrCb plane order can explicitly project
+  a separate YCbCr422_8 code image on single-original GFD Open. The exact
+  enclosing identity defines the ordered Y and interleaved chroma planes in
+  this qualified declaration. The chroma grid is half-width, and half-height
+  for 420 or full-height for 422. Chroma is associated with the corresponding
+  original luma pairs; only 420 repeats its co-sited chroma on the second
+  logical row. No additional independent chroma measurements are created.
+  Original planes, padding, capture and any applicable explicit whole-grid
+  coverage remain intact with a whole-component derived reference. This is
+  not a storage alias, a new vendor-format mapping or a Live conversion.
 - Complete PFNC Coord3D_ABC32f and Coord3D_ABC32f_Planar originals can
   explicitly open one independent organized ExplicitXY Range when the
   source-local calibration establishes Cartesian millimetre XYZ with identity
