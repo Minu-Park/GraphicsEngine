@@ -122,17 +122,24 @@ samples into their final place without a copy:
 GraphicsFrameBuilder builder;             // a plugin passes the source that its host gave it
 
 builder.addImage("image", {pixels, width, height, GraphicsImagePixelFormat::Mono8, stride, bytes});
-auto range = builder.addRange("range", width, height, GraphicsRangeChannel::ValidMask);
-range->zScale = 0.01;
+auto range = builder.addRange("range", width, height);
+range->lengthUnit = GraphicsLengthUnit::Millimeter;
+range->z.scale = 0.01;                    // a stored code of 100 is 1 mm
+range->z.invalidValue = 0;
+auto codes = range.addZ<std::uint16_t>(); // stored as the device delivers them
 range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
 builder.metadata().frameId = "1042";      // describes the whole frame
 if (range)                                // false when the memory was refused
-    decode(packet, range.z(), range.validMask());
+    decode(packet, codes.data());
 
 auto frame = builder.publish();           // the frame, or the first error
 if (!frame)
     log(frame.reason());                  // "range resource=range: scales and offsets must be finite"
 ```
+
+`addIntensity<T>()`, `addConfidence<T>()`, `addColor<T>()`, `addX<T>()` and `addY<T>()` add what else was measured,
+and `addValidity(range->z)` a byte for each sample when no stored value can mark an invalid one. With a pointer, for
+example `range.addZ(heights)`, the calls use numbers that exist already.
 
 An image that the producer fills needs only its shape:
 
@@ -149,16 +156,22 @@ coordinate layout, an interpreted resource can reference that source without
 allocating its samples again:
 
 ```cpp
-builder.addSourceComponent("original", layout, {{data, readableBytes}});
+auto original = builder.addSourceComponent("original", layout, {{data, readableBytes}});
 if (graphicsSourceCanAliasImage(layout, 0U, readableBytes))
     builder.addSourceImageView("image", "original", 0U);
-// Alternatively: addSourceRangeView() for a dense native-endian Coord3D_C32f
-// source, with writable mask and other requested Range channels as needed.
 auto frame = builder.publish(); // use the typed sample alias after publication
 ```
 
-The layout queries `graphicsSourceCanAliasImage()` and `graphicsSourceCanAliasRangeZ()`
-test the existing typed interpretation without committing memory or promising
+A Range refers to the channels of an original in every documented layout:
+
+```cpp
+auto range = builder.addRange("range", width, height);
+range->z.samples = original.channel(0U);  // the first channel of the format
+range->z.scale = 0.001;
+```
+
+The layout query `graphicsSourceCanAliasImage()`
+tests the existing typed interpretation without committing memory or promising
 direct placement. The original layout and bytes stay available through
 `frame.sourceComponents()`.
 The component and part `format` fields are optional actual source reports
@@ -176,7 +189,7 @@ known. A typed JPEG view requires the actual positive width and height and
 uses the existing JPEG decoder from the original compressed span. Missing
 geometry is preserved as raw-only; the source layout does not have a raster
 row stride.
-A source alias has no writable image data or Range Z accessor. Its typed span
+A source alias has no writable image data. Its typed span
 is resolved by publication after the final physical source placement, not
 while declaring resources. Unsupported source interpretations retain raw data
 without claiming a typed view. When a supported view needs conversion, keep the

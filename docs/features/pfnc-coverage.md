@@ -34,7 +34,7 @@ names and numbers, not a separately invented format schema.
 | Exact native raster alias only | 78 |
 | Exact raster alias and separate qualified derived layout | 17 |
 | Derived raster only | 33 |
-| Exact Range Z alias and separate qualified raster diagnostic | 1 |
+| Direct Range Z reference and separate qualified raster diagnostic | 1 |
 | Derived calibrated Cartesian Range only | 2 |
 | Active identities with no independent standardized GE interpretation established | 141 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
@@ -43,7 +43,7 @@ Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **51**
 derived raster IDs, with 17 IDs in both sets because their byte-strided and
 continuous layouts can have different interpretations or an explicit
 separate three-channel derived view remains available. The distinct raster union is
-129. The same C32f ID also has the exact Range Z alias, so add only the two
+129. The same C32f ID also serves directly as Range Z, so add only the two
 other derived organized Range IDs (do not count C32f twice). This makes
 **131 of 272 active IDs with at least one specific implemented
 interpretation**, including ten generic/BT.601/709 RGB presentation-only IDs
@@ -56,9 +56,9 @@ Use the exact reported authority and identity. A separately documented canonical
 layout may qualify an actual reported vendor layout; do not infer equivalence
 from the numeric value, vendor label or effective bits per pixel. Producers
 can retain the source through `GraphicsFrameBuilder::addSourceComponent`.
-The existing public `graphicsSourceCanAliasImage` / `graphicsSourceCanAliasRangeZ`
-queries and `addSourceImageView` / `addSourceRangeView` consume the exact
-declared layout contract, not a format capability boolean. See
+The public `graphicsSourceCanAliasImage` query and `addSourceImageView` consume the exact
+declared layout contract, not a format capability boolean. A Range refers to a channel
+of the original and can use every layout that the channel reader reads. See
 [GraphicsSourceView.h](../../include/GraphicsEngine/frame/GraphicsSourceView.h)
 and [frame](../architecture/frame.md). An alias shares original storage; a
 derived image or Range has its own representation and `derivedFromSources` provenance.
@@ -73,8 +73,8 @@ a little-endian word; `native` requires the reported native word order
 `GEV-pair` is the legacy grouped two-sample layout, not PFNC continuous
 packing. Alignment, actual readable data, declared grid and original
 storage still have to qualify. Explicitly incompatible or unreported
-required metadata must not be guessed. The Range Z alias additionally needs
-the actual dense native Float32 source and separately supplied Range geometry,
+required metadata must not be guessed. A Range on an original additionally needs
+separately supplied Range geometry,
 calibration and validity; the identifier alone is not a physical unit.
 
 The derived column describes the current explicit CPU interpretation, not a
@@ -187,8 +187,8 @@ must not be inferred to have run from this inventory.
 | BX-native | `standardBgr8a32NativeAliasKeepsPadding`, `bgrx32PreservesOpaqueColorWithoutAlpha` and normal BGR8a32 row in `rawPackedAndSignedGfdOpenPreservesOriginalCodes`: exact native source alias, original one-span GFD/Record, opaque B/G/R readout with non-sample X retained, true-alpha controls. |
 | PL | `standardRgbPlanarDerivedViewKeepsOriginalParts`, `viewerFileServiceProjectsOnlySingleRawPlanarSource`, `rawColorGfdOpenKeepsApplicableCoverage` and [planar fixture](../../tests/GraphicsStandardRgbPlanarSourceFixture.h): four independently specified planar RGB identities, exact components, ordered part bytes and same-grid coverage. |
 | PL-part | The same planar fixture declares individual 8/10/12/16-bit R/G/B plane identities and verifies the ordered plane layouts/bytes in the planar parent; no independent standalone plane interpreter is asserted. |
-| C32 | `standardC32fDiagnosticGfdKeepsExplicitRole` and `standardC32fAuthoredRangeStaysNativeAlias`: native IEEE32 exact original codes, explicitly reported Range/Disparity precision hover, preserved independent coverage, original and separate GFD/Record. Unreported role stays raw-only; existing calibrated Z alias remains native. |
-| Z | `gfdCanonicalSourcesAndTypedAliasesRoundTrip`, [source SDK producer fixture](../../tests/EmbeddedPluginSdk/consumer/producer.cpp): exact dense C32f Z typed alias, original pointer/values, Range calibration and independent mask retained. |
+| C32 | `standardC32fDiagnosticGfdKeepsExplicitRole` and `standardC32fAuthoredRangeKeepsItsOriginal`: native IEEE32 exact original codes, explicitly reported Range/Disparity precision hover, preserved independent coverage, original and separate GFD/Record. Unreported role stays raw-only; a declared Range keeps reading the original. |
+| Z | `gfdCanonicalSourcesAndTypedAliasesRoundTrip`, [source SDK producer fixture](../../tests/EmbeddedPluginSdk/consumer/producer.cpp): Range on the original C32f channel: original bytes, Range calibration and independent mask retained. |
 
 The [registry contract test](../../tests/GraphicsFrameContractCompileTests.cpp)
 checks the frozen count and identities. The [normal image tests](../../tests/ImageDisplayPlanTests.cpp)

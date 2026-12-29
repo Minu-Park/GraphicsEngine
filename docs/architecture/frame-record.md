@@ -46,7 +46,9 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Frame number | 1 number; without this record the source gave none |
 | Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 original sample alias (list), 10 derived source reference (list), 11 raster coverage (optional) |
 | Image | 16 width, 17 height, 18 stride, 19 pixel format, 20 packing, 21 bits per pixel, 22 declared mono source bits, 23 source format, 24 frame sequence, 25 pixels |
-| Range | 16 width, 17 height, 18 length unit, 19 X/Y coordinate mode, 20–22 X, Y and Z scale, 23–25 X, Y and Z offset, 26 range bits, 27 intensity bits, 28 confidence bits, 29 range field, 30 intensity field, 31 confidence field, 32 sensor type, 33 frame id, 34 Z, 35 X, 36 Y, 37 valid mask, 38 intensity valid mask, 39 confidence valid mask, 40 intensity, 41 confidence, 42 raw range, 43 raw intensity, 44 raw confidence, 45 RGB, 46 X row step, 47 Y column step |
+| Range | 16 width, 17 height, 18 length unit, 19 Z, 20 X/Y coordinate mode, 21–22 X and Y scale, 23–24 X and Y offset, 25 X row step, 26 Y column step, 27 X, 28 Y, 29 intensity, 30 confidence, 31–33 red, green and blue channel, 34 range field, 35 intensity field, 36 confidence field, 37 sensor type, 38 frame id |
+| Calibrated field | 1 channel of the samples, 2 scale, 3 offset, 4 invalid stored value (optional), 5 channel of the validity |
+| Channel reference | 1 source component resource id, 2 channel index; without a component id there is no channel |
 | Point cloud | 16 coordinate unit, 17 XYZ, 18 RGB, 19 scalar field (list) |
 | Surface | the fields of a point cloud, 20 triangles, 21 scalars |
 | Scalar field | 1 name, 2 field descriptor, 3 values |
@@ -58,7 +60,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Initial view | 1 look direction, 2 view up, 3 distance scale, 4 parallel projection |
 | Raster coverage | 1 schema (1), 2 ordered source part index (optional number), 3 explicit complete, 4 reported region (list) |
 | Reported region | 1 column, 2 row, 3 width, 4 height (logical pixels), 5 state (0 Unknown, 1 Measured, 2 Unavailable) |
-| Original sample alias | 1 typed sample channel (1 image pixels, 2 Range Z), 2 source component resource ID, 3 ordered part index |
+| Original sample alias | 1 typed sample channel (1 image pixels), 2 source component resource ID, 3 ordered part index |
 | Derived source reference | 1 source component resource ID, 2 ordered part index (optional number; absent means entire component) |
 | Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
 | Source part samples | 1 samples (bytes) |
@@ -77,10 +79,8 @@ with bytes written by hand from this table, and holds the values of the enumerat
 
 An enumerator has the value that it has in the frame types, so an enumerator never gets another value either. One that
 the reader does not know passes through in the capture information. Elsewhere it decides how samples are read, so
-publishing refuses the frame. The appended Range coordinate mode 3 (`AffinePhysical`) uses double fields 46
-(`xRowStep`) and 47 (`yColumnStep`) together with the existing X/Y scale and offset fields.
-Older modes keep the zero defaults and their original record bytes. An affine producer and consumer must
-understand that complete basis.
+publishing refuses the frame. The Range coordinate mode 3 (`AffinePhysical`) uses fields 25 and 26 together with the
+X/Y scales and offsets, and a consumer must understand that complete basis.
 
 A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource, 65535 ordered parts of a source
 component and 256 attributes in a list. A raster coverage report has at most 256 regions; absent report is distinct from
@@ -92,10 +92,11 @@ reported zero values remain distinct from absent facts, including optional
 reported pixel-format identity. A documented standard physical layout is a
 separate optional canonical identity; it does not replace the original report
 or add another sample array. A source part referenced by an exact typed view is still stored
-only once: image pixels (25) or Range Z (34) are omitted for that alias. The receiver reconstructs the immutable
+only once: image pixels (25) are omitted for that alias. A Range has no samples of its own; its fields name source
+components of the same record. The receiver reconstructs the immutable
 typed view from the source part after placement, with the format, row layout, extent, native byte order and
 alignment appropriate to the view. The supported exact views include standard single-raster Mono, Bayer and interleaved RGB/BGR in the documented
-storage layouts, dense native-endian Coord3D_C32f and a single JPEG encoded
+storage layouts and a single JPEG encoded
 part with a standard GenTL payload-type or part-data-type identity and known
 positive dimensions. JPEG uses the actual compressed span length, not a
 raster-derived length, and is stored only once like other original samples.

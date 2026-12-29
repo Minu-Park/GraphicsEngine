@@ -44,7 +44,7 @@ include for the frame types. The rules that a producer sees are in [the API desi
   frame. The builder binds it at construction. An image inside the buffer that needs no
   conversion stays where it is. Its row padding and its missing samples, those behind
   `GraphicsImageSource::bytes`, are cleared at publication, but never a byte that a resource
-  of the frame holds: any byte of an original part, a sample of a Range plane, or a delivered
+  of the frame holds: any byte of a source part, which includes the samples of a Range, or a delivered
   sample of another image. An image whose missing samples lie in such bytes would show them
   as its own, so it becomes a copy like a further resource; the original keeps its place
   while the copy fits into free bytes.
@@ -60,15 +60,17 @@ include for the frame types. The rules that a producer sees are in [the API desi
   keep the source stride. Missing samples there follow the rule of the fixed buffer; a copy
   takes new memory, which a host source does not give, so that frame is refused. `writeGraphicsImage()` always keeps the source stride. Both use
   the same sample conversions.
-- A shape-only Range with `GraphicsRangeChannel::XY` starts in `ExplicitXY` mode. Its channels
-  have the placement that `planGraphicsRangeWrite()` gives to `GraphicsRangeFrameWriter`.
+- A `RangeFrame` holds no samples. Its fields refer to channels of source components in the
+  same frame: to the original that a camera delivered, or to samples that the producer adds
+  with `addZ<T>()`, `addX<T>()`, `addIntensity<T>()`, `addColor<T>()`, `addValidity()` and
+  so on. T is the type of the stored numbers, and `scale` and `offset` of the field tell what
+  they mean, so nothing is converted. Added samples lie in the component `<range id>.samples`,
+  one part for each call. `addX()` and `addY()` select the `ExplicitXY` mode.
   A regular grid in `AffinePhysical` mode has metadata only: the six double
   origin/basis coefficients on `RangeFrame` give physical XY of every original
   row-major sample, with no extra X/Y spans, sample allocation or copy. Z,
   validity, auxiliary fields, source relationships and storage accounting keep
-  their existing meaning. Its FrameRecord mode is the appended value 3, with
-  off-diagonal double fields 46 and 47; absent zero-valued fields in the older
-  modes retain their original record bytes. Producers and consumers of the
+  their existing meaning. Producers and consumers of the
   new mode must use the exact matched source SDK and engine core and understand
   its basis rather than treat it as a diagonal grid. The source-compatible
   addition of two members changes the C++ layout; an older compiled SDK consumer
@@ -79,20 +81,15 @@ include for the frame types. The rules that a producer sees are in [the API desi
   and separately verify its display/API descriptions and any script input and
   output projections preserve both basis vectors and the source length unit.
   Geometry-engine acceptance alone is not that integration acceptance.
-- `GraphicsRangeSource` describes existing dense, native-endian Float32 Z, X, Y, intensity and
-  confidence planes. They have exactly `width * height` samples, with no interleaving or row padding.
-  A supplied X or Y implies the explicit XY pair; the other coordinate can be filled by the producer.
-  Supplied source planes are read-only inputs, so their writable Range accessors return null.
-  Unspecified planes and optional validity masks, raw codes and RGB still use the normal writable
-  channel API. Calibration, validity, capture and frame metadata are unchanged.
-- A source plane aligned and wholly inside the latest reservation or fixed buffer uses a typed span
-  of that very allocation, not an independently borrowed pointer. Other planes are copied; the source
-  must stay readable until publication. In a fixed frame, deferred input planes are read directly into
-  final storage when publishing, even if the producer requested writable extra channels earlier.
-  There must be enough free bytes in the actual fixed slot for every extra channel to fit. Otherwise
-  the builder takes the usual whole-frame fallback; a misaligned in-buffer plane also requires fallback.
-  A retained fixed frame prevents the device slot from being returned until the last reader releases it.
-  Integer, interleaved, padded or transformed data continues to use the shape-only writing path.
+- `addZ(samples)` and the same form of the other calls describe existing samples: dense numbers
+  of this computer, row by row. They must stay readable until publication. Samples that are
+  aligned and wholly inside the fixed buffer or the latest reservation stay where they are;
+  others are copied once into the memory of the frame. In a fixed frame there must be enough
+  free bytes for everything else that the frame adds. Otherwise the builder takes the usual
+  whole-frame fallback. A retained fixed frame prevents the device slot from being returned
+  until the last reader releases it.
+- Samples with row padding, another byte order or several values side by side need no copy
+  either: declare the original with `addSourceComponent()` and refer to its channels.
 
 ## Pixel format and packing
 
@@ -176,8 +173,11 @@ identities.
   no typed alias requires a stronger alignment. Other parts move directly into
   the final allocation. No conversion, row clearing or endian swap modifies
   original source bytes.
-- `addSourceImageView()` and `addSourceRangeView()` create exact typed
-  sample aliases of previously declared source components. The supported
+- A Range refers to a source component directly, for example with
+  `range->z.samples = original.channel(0U)`, whatever the stored type and the
+  row padding are.
+- `addSourceImageView()` creates an exact typed
+  sample alias of a previously declared source component. The supported
   projections are byte-strided single-part standard PFNC Mono1p (line-padded,
   LSB-first Binary), Mono8/10/12/14/16,
   Mono32 and Mono32f in explicitly reported native-endian word layout
@@ -188,9 +188,8 @@ identities.
   10/12/14 (low-bit words, named component order with alpha last), and their
   10p/12p forms in explicitly line-padded contiguous LSB rows,
   BiColorRGBG/BGRG8/10/12 in the stated packed/word layouts, generic full-scale
-  YCbCr422_8 and YCbCr422_8_CbYCrY in complete two-pixel byte-strided groups,
-  plus dense
-  native-endian Coord3D_C32f. RGB10p32 and image-continuous packing are not
+  YCbCr422_8 and YCbCr422_8_CbYCrY in complete two-pixel byte-strided groups.
+  RGB10p32 and image-continuous packing are not
   interpreted as the contiguous byte-strided color rows. BiColor retains two measured
   components per logical pixel in the original horizontal phase. The YCbCr
   identities preserve the actual Y, Cb and Cr codes, including chroma shared
@@ -358,9 +357,8 @@ identities.
   floating hover labels the reported code role, not a calibrated physical
   coordinate. No normalized scale, units, numeric invalid marker or Range
   association are inferred. An unreported role stays original-only. The
-  separately existing dense native C32f Z alias and producer-authored
-  Range calibration/channels remain unchanged and take precedence over
-  this raw-only Open projection.
+  Range that a producer declared on the same original remains unchanged and
+  takes precedence over this raw-only Open projection.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared
@@ -428,9 +426,9 @@ identities.
     is empty or explicitly `mm`. Other scales, offsets, invalid-marker policies,
     coordinate systems and missing required facts remain original-only.
   The original source bytes, actual row padding, part identities and complete
-  capture remain unchanged. The Range uses the existing XYZ planes,
-  millimetre unit, numerical validity and whole-component provenance, not
-  a storage alias, inferred transform or invented confidence/validity mask.
+  capture remain unchanged. The fields of the Range refer to the three
+  coordinate channels of the original in millimetres, without a copy, an
+  inferred transform or an invented confidence/validity mask.
   An absent coverage report asserts nothing. An explicit Complete whole-grid
   report (also part zero in the single interleaved source) is copied to the
   same-grid Range. Noncomplete coverage or coverage for only one coordinate
@@ -531,9 +529,13 @@ z.physical(x, y);                   // value * scale + offset, nothing for an in
   `visitAs<T...>()` does the same for a large loop, which is compiled only for
   the storage types T and once for all others.
 
-Display, analysis and export read a Range through field readers, although the
-Range still holds its samples itself. Image, PointCloud and Surface resources do
-not use fields yet.
+A Range consists of such fields, and display, analysis and export read it through
+field readers. Image, PointCloud and Surface resources do not use fields yet.
+
+A component that a resource refers to belongs to it. A frame that keeps only some
+resources, and a frame that leaves a fixed buffer, take the referenced components
+along. `publish()` refuses a reference to a component or channel that the frame does
+not have, and a channel whose size differs from the Range.
 
 ### Registry reference snapshot
 
@@ -581,7 +583,7 @@ the frame, image, Range and mesh types, the channels and their reader, the build
 these types also needs the internal types of `graphics_frame_detail`, such as the context
 and the allocations, so their headers are installed too. A consumer includes `GraphicsEngine/GraphicsFrame.h`; the
 headers under `GraphicsEngine/frame/` are parts of it and not paths of their own. The
-image and Range writers, import, accounting, presentation and display options are internal
+image writer, import, accounting, presentation and display options are internal
 and stay under `src/`.
 
 These types are C++ of one build. Modules that were built apart, such as a plugin and its host, do not pass them to each
@@ -679,7 +681,6 @@ measurement reports require their own normal acceptance.
 
 - `GraphicsImage`: shared storage plus validated dimensions, stride, bit depth, and pixel format for native 2D input.
 - `GraphicsWriteLayout.h`/`appendGraphicsAligned()`: overflow-checked size and offset planning for a producer that stores several arrays in one reservation.
-- `GraphicsRangeFrameWriter`: fills one organized range in caller-provided or ordinary storage. Its failed-rule code distinguishes invalid dimensions and unsupported block size from refused destination storage. When a destination request was possible, `blockBytes()` gives the required allocation size even if the request failed.
 - `GraphicsImageWriter.h`/`writeGraphicsImage()`: the one-copy path from a device buffer into a `GraphicsImage`. Plain copy, row-wise 16/32-bit byte-order swap, 16-bit mono shift, and 16-to-8-bit clamp write caller-provided storage or ordinary memory once. `writeGraphicsImageWithFailure()` validates the output layout before requesting destination storage and reports either the failed rule or an empty storage callback result. Consumers with borrowed storage can call `GraphicsImageValidation::layoutFailure()` for the layout part of `isValid()` and check their storage pointer separately. The validation reports fixed codes without formatting or copying diagnostic data.
-- `RangeFrame`: organized range values, optional auxiliary channels, invalid semantics, and physical calibration metadata.
+- `RangeFrame`: the grid of a measured height with its unit, X/Y calibration and fields. The samples lie in source components of the same frame.
 - `PointCloudData` and `SurfaceMeshData`: owned 3D geometry.
