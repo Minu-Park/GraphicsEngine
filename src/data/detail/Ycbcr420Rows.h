@@ -11,29 +11,38 @@
 namespace graphics::detail {
 namespace {
 
-/** PFNC 2.5 §§7.2, 9.1: one full-resolution Y raster and one half-width,
- * half-height raster of Cb/Cr pairs. Exact component identity defines the
- * ordered planes when no individual plane identities are reported. This
- * derived 4:2:2 view replicates co-sited chroma into the second row of each
- * logical 2x2 group, retaining the exact codes for the existing presenter.
+/** PFNC 2.5 §§7.2–3, 9.1: one full-resolution Y plane and a half-width
+ * plane of Cb/Cr or Cr/Cb pairs. 420 has half-height chroma, 422 has
+ * full-height chroma. The enclosing exact identity defines ordered planes
+ * when no individual identities are reported. The derived 4:2:2 view
+ * associates exact co-sited chroma codes with their corresponding lumas.
  */
-class Ycbcr420Rows
+template<unsigned VerticalSubsampling>
+class YcbcrSemiplanarRows
 {
+    static_assert(VerticalSubsampling == 1U || VerticalSubsampling == 2U);
 public:
-    [[nodiscard]] static std::optional<Ycbcr420Rows> describe(const GraphicsSampleComponent& source) noexcept
+    [[nodiscard]] static std::optional<YcbcrSemiplanarRows> describe(const GraphicsSampleComponent& source) noexcept
     {
         const auto& layout = source.layout;
         const auto component = graphics_frame_detail::resolveSourceLayout(layout.format, layout.standardLayoutFormat);
-        if (component.conflict || !component.format || component.format->authority != GraphicsFormatAuthority::Pfnc
-            || component.format->name != "YCbCr420_8_YY_CbCr_Semiplanar"
-            || !source.isValid() || layout.parts.size() != 2U || !layout.extent || !layout.extent->height)
+        if (component.conflict || !component.format || component.format->authority != GraphicsFormatAuthority::Pfnc)
+            return std::nullopt;
+        const auto& name = component.format->name;
+        const bool cbFirst = name == (VerticalSubsampling == 2U
+            ? "YCbCr420_8_YY_CbCr_Semiplanar" : "YCbCr422_8_YY_CbCr_Semiplanar");
+        const bool crFirst = name == (VerticalSubsampling == 2U
+            ? "YCbCr420_8_YY_CrCb_Semiplanar" : "YCbCr422_8_YY_CrCb_Semiplanar");
+        if ((!cbFirst && !crFirst) || !source.isValid() || layout.parts.size() != 2U
+            || !layout.extent || !layout.extent->height)
             return std::nullopt;
         const auto width = layout.extent->width, height = *layout.extent->height;
         constexpr auto maxInt = std::uint64_t((std::numeric_limits<int>::max)());
-        if (width == 0U || height == 0U || width % 2U || height % 2U || width > maxInt || height > maxInt)
+        if (width == 0U || height == 0U || width % 2U || height % VerticalSubsampling || width > maxInt || height > maxInt)
             return std::nullopt;
 
-        Ycbcr420Rows result;
+        YcbcrSemiplanarRows result;
+        result.crFirst_ = crFirst;
         result.width = static_cast<int>(width);
         result.height = static_cast<int>(height);
         // One Y code per full-resolution column; two chroma codes per
@@ -43,7 +52,7 @@ public:
             const auto& part = layout.parts[p];
             const auto& bytes = source.partBytes[p];
             const auto planeWidth = p == 0U ? width : width / 2U;
-            const auto planeHeight = p == 0U ? height : height / 2U;
+            const auto planeHeight = p == 0U ? height : height / VerticalSubsampling;
             // This precise declaration uses the enclosing PFNC identity for
             // both planes. An independently identified part is not this
             // qualified layout, rather than guessing its reported meaning.
@@ -76,20 +85,24 @@ public:
         const auto row = static_cast<std::size_t>(y);
         const auto count = static_cast<std::size_t>(width);
         const auto luma = planes_[0]->subspan(row * strides_[0], count);
-        const auto chroma = planes_[1]->subspan((row / 2U) * strides_[1], count);
+        const auto chroma = planes_[1]->subspan((row / VerticalSubsampling) * strides_[1], count);
         for (std::size_t x = 0; x < count; x += 2U)
         {
             *out++ = luma.at(x);
-            *out++ = chroma.at(x);
+            *out++ = chroma.at(x + (crFirst_ ? 1U : 0U));
             *out++ = luma.at(x + 1U);
-            *out++ = chroma.at(x + 1U);
+            *out++ = chroma.at(x + (crFirst_ ? 0U : 1U));
         }
     }
 
 private:
+    bool crFirst_ = false;
     std::array<const GraphicsSpan<std::uint8_t>*, 2> planes_{};
     std::array<std::size_t, 2> strides_{};
 };
+
+using Ycbcr420Rows = YcbcrSemiplanarRows<2U>;
+using Ycbcr422SemiplanarRows = YcbcrSemiplanarRows<1U>;
 
 } // namespace
 } // namespace graphics::detail

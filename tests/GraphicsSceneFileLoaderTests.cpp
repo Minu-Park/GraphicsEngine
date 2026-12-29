@@ -1230,7 +1230,7 @@ private slots:
     void standardYcbcr422AliasesKeepOriginalValues();
     void standardYcbcr411GfdKeepsSharedChroma_data();
     void standardYcbcr411GfdKeepsSharedChroma();
-    void standardYcbcr411OtherColorimetryStaysOriginal();
+    void standardYcbcr411OtherColorimetryStaysDistinct();
     void standardMono1pAliasKeepsOriginalCodes();
     void standardContinuousMono1pKeepsBinaryCodes_data();
     void standardContinuousMono1pKeepsBinaryCodes();
@@ -1252,6 +1252,8 @@ private slots:
     void confidence32fRoleSelectionUsesStandaloneConfidence();
     void standardConfidence32fGfdKeepsOriginalValues_data();
     void standardConfidence32fGfdKeepsOriginalValues();
+    void reportedDisparityErrorGfdKeepsRawCodes_data();
+    void reportedDisparityErrorGfdKeepsRawCodes();
     void standardConfidenceDiagnosticGfdRoundTrip_data();
     void standardConfidenceDiagnosticGfdRoundTrip();
     void standardC16DiagnosticGfdKeepsExplicitRole_data();
@@ -1263,11 +1265,17 @@ private slots:
     void standardSignedMonoDerivedViewKeepsOriginalCodes();
     void standardRgb8a32AliasKeepsThreeOriginalCodes();
     void standardBgr8a32DerivedViewKeepsThreeOriginalCodes();
+    void standardRgb10p32GfdKeepsOriginalCodes_data();
+    void standardRgb10p32GfdKeepsOriginalCodes();
     void standardBgr8a32NativeAliasKeepsPadding_data();
     void standardBgr8a32NativeAliasKeepsPadding();
     void dartESemiplanarGfdProjectsOriginalColorCodes();
+    void standardYcbcrSemiplanarVariantsKeepOriginalCodes_data();
+    void standardYcbcrSemiplanarVariantsKeepOriginalCodes();
     void standardCartesianAbcGfdKeepsCalibratedCoordinates_data();
     void standardCartesianAbcGfdKeepsCalibratedCoordinates();
+    void standardYcbcrGfdDerivesDistinctRgbPresentation_data();
+    void standardYcbcrGfdDerivesDistinctRgbPresentation();
     void standardRgbPlanarDerivedViewKeepsOriginalParts_data();
     void standardRgbPlanarDerivedViewKeepsOriginalParts();
     void standardColorProjectionKeepsApplicableCoverage_data();
@@ -4846,7 +4854,8 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
 
     // The separate RGB10p32 identity has two padding bits in each pixel,
     // not a contiguous 30-bit component sequence. Ordinary zero-valued
-    // pixels in that layout remain source-only until separately supported.
+    // pixels in that layout cannot alias the densely packed typed raster;
+    // a qualified explicit RGB10p32 interpretation is derived separately.
     continuous.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x0220001DU, std::nullopt, {}};
     continuous.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 96U};
     constexpr std::array<std::uint8_t, 24> paddedPixels{};
@@ -6461,7 +6470,7 @@ void GraphicsSceneFileLoaderTests::standardYcbcr411GfdKeepsSharedChroma()
     QCOMPARE(reopened.sources.front().root->firstImage()->descriptor.id,frame.firstImage()->descriptor.id);
 }
 
-void GraphicsSceneFileLoaderTests::standardYcbcr411OtherColorimetryStaysOriginal()
+void GraphicsSceneFileLoaderTests::standardYcbcr411OtherColorimetryStaysDistinct()
 {
     // Distinct, complete ordinary PFNC BT.601 and BT.709 CbYYCrYY images.
     // Their actual limited-range codes are valid, but the generic full-scale
@@ -6493,7 +6502,8 @@ void GraphicsSceneFileLoaderTests::standardYcbcr411OtherColorimetryStaysOriginal
         const auto opened=service->load(path,context);
         QVERIFY(opened.succeeded() && opened.sources.size()==1U);
         const auto& frame=*opened.sources.front().root;
-        QVERIFY(!frame.hasImage());
+        QCOMPARE(frame.images().size(),std::size_t(1));
+        QCOMPARE(frame.firstImage()->payload.pixelFormat,GraphicsImagePixelFormat::RGB24);
         QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
         const auto& original=*frame.firstSourceComponent();
         QVERIFY(original.payload.layout.format==layout.format);
@@ -6599,6 +6609,153 @@ void GraphicsSceneFileLoaderTests::standardIntensityGfdOpenKeepsExplicitRole()
             QCOMPARE(ImageHoverSampler::nativePixelValueText(image.payload,plan,pixel,coverage),
                      absent ? (y==0 ? QStringLiteral("Unavailable") : QStringLiteral("Unknown")) : QString::number(code));
         }
+}
+
+void GraphicsSceneFileLoaderTests::reportedDisparityErrorGfdKeepsRawCodes_data()
+{
+    QTest::addColumn<bool>("reportedCoverage");
+    QTest::newRow("no-coverage-report") << false;
+    QTest::newRow("independent-coverage") << true;
+}
+
+void GraphicsSceneFileLoaderTests::reportedDisparityErrorGfdKeepsRawCodes()
+{
+    QFETCH(bool, reportedCoverage);
+    using Kind = GraphicsContentKind;
+    using State = GraphicsRasterSampleCoverage;
+
+    // Authored producer contract: a disparity-error component reports the
+    // documented vendor Error8 identity and supplies a separate native code
+    // image. Never reinterpret Error8 as a reported PFNC Mono8 source.
+    constexpr std::array<std::uint8_t, 10> bytes{0,17,255,0xA1,0xA2,90,128,240,0xB1,0xB2};
+    constexpr std::array<std::uint8_t, 6> codes{0,17,255,90,128,240};
+    const GraphicsFormatIdentity identity{GraphicsFormatAuthority::Vendor,
+        0x81080001U, std::nullopt, "Basler.pylon.EPixelType"};
+    GraphicsSampleComponentLayout layout;
+    layout.format = identity;
+    layout.reportedFormatName = "Error8";
+    layout.extent = GraphicsSampleExtent{3U,2U};
+    layout.source.componentType = 0xFF02U;
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,40U};
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    part.source.partId = 0U;
+    const GraphicsRasterCoverage report = std::vector<GraphicsRasterCoverageRegion>{
+        {0,0,2,2,State::Measured}, {2,0,1,1,State::Unavailable}, {2,1,1,1,State::Unknown}};
+
+    auto context = GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    auto original = builder.addSourceComponent("original-error",layout,{{bytes.data(),bytes.size()}});
+    original.capture().content = Kind::DisparityError;
+    if (reportedCoverage)
+        original.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U,report};
+    const auto rawOnly = builder.publish();
+    QVERIFY(rawOnly && !rawOnly.value().hasImage());
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto rawPath = directory.filePath(QStringLiteral("original-error.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(rawOnly.value(),rawPath).success);
+    const auto opaque = service->load(rawPath,context);
+    QVERIFY(opaque.succeeded() && opaque.sources.size()==1U);
+    // Role alone does not establish a vendor decoder or manufacture a typed view.
+    QVERIFY(!opaque.sources.front().root->hasImage());
+    QCOMPARE(opaque.sources.front().root->sourceComponents().size(),std::size_t(1));
+    const auto& opaqueSource = *opaque.sources.front().root->firstSourceComponent();
+    QCOMPARE(opaqueSource.descriptor.capture.content,Kind::DisparityError);
+    QVERIFY(opaqueSource.payload.layout.format == identity);
+    QCOMPARE(opaqueSource.payload.partBytes[0].size(),bytes.size());
+    QVERIFY(std::equal(bytes.begin(),bytes.end(),opaqueSource.payload.partBytes[0].begin()));
+
+    GraphicsFrameAssembler assembler(context);
+    assembler.revise(rawOnly.value());
+    GraphicsImage image;
+    image.width = 3;
+    image.height = 2;
+    image.stride = 3;
+    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    const auto copied = assembler.copy<std::uint8_t>(codes.data(),codes.size());
+    QVERIFY(copied);
+    image.pixels = copied.value();
+    assembler.addImage("error-codes",std::move(image),"Disparity error codes");
+    auto& descriptor = assembler.content().images.back().descriptor;
+    descriptor.capture = rawOnly.value().firstSourceComponent()->descriptor.capture;
+    descriptor.derivedFromSources.push_back({"original-error",0U});
+    if (reportedCoverage)
+        descriptor.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt,report};
+    const auto published = std::move(assembler).publish();
+    QVERIFY(published);
+
+    const auto check = [&](const GraphicsFrame& frame) {
+        QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
+        QCOMPARE(frame.images().size(),std::size_t(1));
+        QVERIFY(frame.ranges().empty() && frame.pointClouds().empty());
+        const auto& raw = *frame.firstSourceComponent();
+        const auto& typed = *frame.firstImage();
+        QVERIFY(raw.payload.layout.format == identity);
+        QVERIFY(!raw.payload.layout.standardLayoutFormat);
+        QCOMPARE(raw.payload.layout.reportedFormatName,std::string("Error8"));
+        QCOMPARE(raw.payload.layout.source.componentType.value(),std::uint64_t(0xFF02U));
+        QCOMPARE(raw.payload.layout.parts[0].source.partId.value(),std::uint64_t(0));
+        QVERIFY(!raw.payload.layout.parts[0].standardLayoutFormat);
+        QCOMPARE(raw.payload.layout.parts[0].raster->rowStrideBits.value(),std::uint64_t(40));
+        QCOMPARE(raw.payload.partBytes[0].size(),bytes.size());
+        QVERIFY(std::equal(bytes.begin(),bytes.end(),raw.payload.partBytes[0].begin()));
+        QCOMPARE(raw.descriptor.capture.content,Kind::DisparityError);
+        QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture,typed.descriptor.capture));
+        QVERIFY(!typed.descriptor.capture.camera.calibration);
+        QCOMPARE(typed.descriptor.derivedFromSources.size(),std::size_t(1));
+        QCOMPARE(typed.descriptor.derivedFromSources.front().sourceComponentId,raw.descriptor.id);
+        QCOMPARE(typed.descriptor.derivedFromSources.front().partIndex.value(),std::uint32_t(0));
+        QVERIFY(typed.descriptor.sampleAliases.empty());
+        QCOMPARE(typed.payload.pixelFormat,GraphicsImagePixelFormat::Mono8);
+        QCOMPARE(typed.payload.stride,3);
+        QCOMPARE(typed.payload.pixels.size(),codes.size());
+        QVERIFY(std::equal(codes.begin(),codes.end(),typed.payload.pixels.begin()));
+        QCOMPARE(raw.descriptor.rasterCoverage.has_value(),reportedCoverage);
+        const auto coverage = frame.imageRasterCoverage(typed.descriptor.id);
+        QCOMPARE(coverage.has_value(),reportedCoverage);
+        if (reportedCoverage)
+        {
+            QCOMPARE(raw.descriptor.rasterCoverage->sourcePartIndex.value(),std::uint32_t(0));
+            QCOMPARE(coverage->resourceId,typed.descriptor.id);
+            QVERIFY(!coverage->report->sourcePartIndex);
+        }
+        const auto plan = ImageDisplayPlan::resolve(typed.payload,{});
+        for (int y=0; y<2; ++y)
+            for (int x=0; x<3; ++x)
+            {
+                const auto code = codes[y*3+x];
+                const auto pixel = QPoint(x,y);
+                const bool unreported = reportedCoverage && x==2;
+                if (reportedCoverage)
+                {
+                    const auto expected = x!=2 ? State::Measured : (y==0 ? State::Unavailable : State::Unknown);
+                    QCOMPARE(graphicsRasterCoverageAt(raw.descriptor.rasterCoverage->coverage,x,y),expected);
+                    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage,x,y),expected);
+                }
+                QCOMPARE(GraphicsCpu::sampleAnalysisPixel(typed.payload,x,y,GraphicsCpu::AnalysisPixelChannel::Raw),
+                         static_cast<double>(code));
+                const auto label = unreported ? (y==0 ? QStringLiteral("Unavailable") : QStringLiteral("Unknown coverage"))
+                    : QStringLiteral("Disparity error code %1").arg(code);
+                QCOMPARE(ImageHoverSampler::nativeHoverText(typed.payload,plan,pixel,{},coverage,typed.descriptor.capture.content),
+                         QStringLiteral("X%1 Y%2 | %3").arg(x).arg(y).arg(label));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(typed.payload,plan,pixel,coverage),
+                         unreported ? (y==0 ? QStringLiteral("Unavailable") : QStringLiteral("Unknown")) : QString::number(code));
+            }
+    };
+    check(published.value());
+    checkRelocatedSourceFrame(published.value(),context,2U,check);
+    const auto path = directory.filePath(QStringLiteral("error-codes.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(published.value(),path).success);
+    const auto reopened = service->load(path,context);
+    QVERIFY(reopened.succeeded() && reopened.sources.size()==1U);
+    check(*reopened.sources.front().root);
 }
 
 void GraphicsSceneFileLoaderTests::standardC16DiagnosticGfdKeepsExplicitRole_data()
@@ -6835,6 +6992,154 @@ void GraphicsSceneFileLoaderTests::viewerFileServiceRetainsCompleteContinuousOri
         original.value().firstSourceComponent()->descriptor.capture));
 }
 
+void GraphicsSceneFileLoaderTests::standardRgb10p32GfdKeepsOriginalCodes_data()
+{
+    QTest::addColumn<int>("padding");
+    QTest::addColumn<int>("reportMode");
+    QTest::newRow("dense-absent") << 0 << 0;
+    QTest::newRow("padded-part") << 3 << 1;
+    QTest::newRow("padded-whole") << 5 << 2;
+}
+
+void GraphicsSceneFileLoaderTests::standardRgb10p32GfdKeepsOriginalCodes()
+{
+    QFETCH(int,padding);
+    QFETCH(int,reportMode);
+    using C = GraphicsCpu::AnalysisPixelChannel;
+    using State = GraphicsRasterSampleCoverage;
+    constexpr int width=3, height=2;
+    const int stride = width*4 + padding;
+    // PFNC 2.5 section 6.3.1 Figure 6-7: each pixel contains three
+    // successive 10-bit LSB-packed components, then two zero alignment
+    // bits. Distinct normal RGB codes and literal wire bytes are the oracle.
+    constexpr std::array<std::array<int,3>,6> codes{{
+        {512,256,64},{513,257,65},{0,1,1023},
+        {1023,0,2},{511,512,513},{255,256,257}}};
+    constexpr std::array<std::uint8_t,24> wire{
+        0x00,0x02,0x04,0x04, 0x01,0x06,0x14,0x04, 0x00,0x04,0xF0,0x3F,
+        0xFF,0x03,0x20,0x00, 0xFF,0x01,0x18,0x20, 0xFF,0x00,0x14,0x10};
+    constexpr std::array<std::array<int,3>,6> display{{
+        {128,64,16},{128,64,16},{0,0,255},{255,0,0},{127,128,128},{63,64,64}}};
+    std::vector<std::uint8_t> raw(std::size_t(stride*height));
+    for(int y=0;y<height;++y)
+    {
+        std::copy_n(wire.begin()+y*width*4,width*4,raw.begin()+y*stride);
+        for(int i=0;i<padding;++i) raw[y*stride+width*4+i] = std::uint8_t(0xA0+y*8+i);
+    }
+    GraphicsSampleComponentLayout layout;
+    layout.format=GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc,0x0220001DU,std::nullopt,{}};
+    layout.extent=GraphicsSampleExtent{width,height};
+    layout.parts.resize(1U);
+    auto& part=layout.parts.front();
+    part.kind=GraphicsSampleStorageKind::Raster;
+    part.extent=layout.extent;
+    part.raster=GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,std::uint64_t(stride)*8U};
+    part.byteOrder=GraphicsSampleByteOrder::LittleEndian;
+    part.bitOrder=GraphicsSampleBitOrder::LeastSignificantFirst;
+    part.source.partId=13U;
+    auto context=GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex=128U;
+    auto original=builder.addSourceComponent("rgb10p32-original",layout,{{raw.data(),raw.size()}},
+        "RGB 10-bit packed into 32","capture");
+    original.capture().attributes.setReal("ExposureTime",14.5,"us");
+    if(reportMode)
+        original.descriptor().rasterCoverage=GraphicsRasterCoverageReport{
+            reportMode==1 ? std::optional<std::uint32_t>(0U) : std::nullopt,
+            std::vector<GraphicsRasterCoverageRegion>{{0U,0U,2U,height,State::Measured},
+                {2U,0U,1U,1U,State::Unavailable},{2U,1U,1U,1U,State::Unknown}}};
+    const auto published=builder.publish();
+    QVERIFY(published && !published.value().hasImage());
+    QVERIFY(!graphicsSourceCanAliasImage(layout,0U,raw.size()));
+    const auto& originalResource=*published.value().firstSourceComponent();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path=directory.filePath(QStringLiteral("rgb10p32-original.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(published.value(),path).success);
+    const auto generic=GraphicsSceneFileIO::loadGraphicsFrame(path,context);
+    QVERIFY(generic.succeeded() && !generic.frame.hasImage());
+    QVERIFY(std::equal(raw.begin(),raw.end(),generic.frame.firstSourceComponent()->payload.partBytes[0].begin()));
+    const auto* service=configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened=service->load(path,context);
+    QVERIFY2(opened.succeeded(),qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(),std::size_t(1));
+    const auto& frame=*opened.sources.front().root;
+    QCOMPARE(frame.images().size(),std::size_t(1));
+    const auto check=[&](const GraphicsFrame& value) {
+        QCOMPARE(value.images().size(),std::size_t(1));
+        QCOMPARE(value.sourceComponents().size(),std::size_t(1));
+        const auto& source=*value.firstSourceComponent();
+        const auto& output=*value.firstImage();
+        const auto& image=output.payload;
+        QVERIFY(source.payload.layout.format==layout.format);
+        QCOMPARE(source.payload.layout.parts[0].raster->rowStrideBits.value(),std::uint64_t(stride)*8U);
+        QCOMPARE(source.payload.layout.parts[0].byteOrder,part.byteOrder);
+        QCOMPARE(source.payload.layout.parts[0].bitOrder,part.bitOrder);
+        QCOMPARE(source.payload.layout.parts[0].source.partId.value(),std::uint64_t(13));
+        QCOMPARE(source.payload.partBytes[0].size(),raw.size());
+        QVERIFY(std::equal(raw.begin(),raw.end(),source.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture,originalResource.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture,source.descriptor.capture));
+        QCOMPARE(output.descriptor.groupId,source.descriptor.groupId);
+        QCOMPARE(value.metadata().frameIndex.value(),std::uint64_t(128));
+        QVERIFY(output.descriptor.sampleAliases.empty());
+        QCOMPARE(output.descriptor.derivedFromSources.size(),std::size_t(1));
+        QCOMPARE(output.descriptor.derivedFromSources[0].sourceComponentId,source.descriptor.id);
+        QVERIFY(!output.descriptor.derivedFromSources[0].partIndex);
+        QCOMPARE(image.pixelFormat,GraphicsImagePixelFormat::RGB10);
+        QCOMPARE(image.packing,GraphicsImagePacking::LowBits);
+        QCOMPARE(image.width,width); QCOMPARE(image.height,height); QCOMPARE(image.stride,width*6);
+        QCOMPARE(image.pixels.size(),std::size_t(width*height*6));
+        QVERIFY(image.data()!=source.payload.partBytes[0].data());
+        QCOMPARE(source.descriptor.rasterCoverage.has_value(),reportMode!=0);
+        const auto coverage=value.imageRasterCoverage(output.descriptor.id);
+        QCOMPARE(coverage.has_value(),reportMode!=0);
+        if(coverage)
+        {
+            QVERIFY(!coverage->report->sourcePartIndex);
+            QCOMPARE(coverage->resourceId,std::string_view(output.descriptor.id));
+            QVERIFY(source.descriptor.rasterCoverage->sourcePartIndex==originalResource.descriptor.rasterCoverage->sourcePartIndex);
+        }
+        QImage buffer;
+        const auto raster=NativeImageConversion::convertGraphicsImageToQImage(image,buffer,{},1);
+        QCOMPARE(raster.size(),QSize(width,height));
+        const auto plan=ImageDisplayPlan::resolve(image,{});
+        for(int y=0;y<height;++y)
+            for(int x=0;x<width;++x)
+            {
+                const auto& rgb=codes[y*width+x];
+                const auto& color=display[y*width+x];
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,x,y,C::Red)==rgb[0]);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,x,y,C::Green)==rgb[1]);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,x,y,C::Blue)==rgb[2]);
+                QVERIFY(!GraphicsCpu::sampleAnalysisPixel(image,x,y,C::Alpha));
+                QCOMPARE(raster.pixelColor(x,y),QColor(color[0],color[1],color[2]));
+                const bool hidden=reportMode && x==2;
+                const auto full=hidden ? QStringLiteral("X%1 Y%2 | %3").arg(x).arg(y).arg(y==0
+                    ? QStringLiteral("Unavailable"):QStringLiteral("Unknown coverage"))
+                    : QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
+                const auto compact=hidden ? (y==0 ? QStringLiteral("Unavailable"):QStringLiteral("Unknown"))
+                    : QStringLiteral("R %1\nG %2\nB %3").arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
+                QCOMPARE(ImageHoverSampler::nativeHoverText(image,plan,QPoint(x,y),{},coverage),full);
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image,plan,QPoint(x,y),coverage),compact);
+            }
+    };
+    check(frame);
+    if(QTest::currentTestFailed()) return;
+    QVERIFY(GraphicsCpu::canDeriveRgb10p32View(originalResource.payload));
+    const auto direct=GraphicsCpu::deriveRgb10p32View(context,published.value(),originalResource.descriptor.id,"direct-rgb10p32");
+    QVERIFY(direct && !published.value().hasImage());
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(),originalResource.payload.partBytes[0].data());
+    check(direct.value());
+    checkRelocatedSourceFrame(frame,context,2U,check);
+    const auto typedPath=directory.filePath(QStringLiteral("rgb10p32-derived.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);
+    const auto restored=service->load(typedPath,context);
+    QVERIFY(restored.succeeded() && restored.sources.size()==1U);
+    check(*restored.sources.front().root);
+}
+
 void GraphicsSceneFileLoaderTests::standardBgr8a32NativeAliasKeepsPadding_data()
 {
     QTest::addColumn<bool>("report");
@@ -7037,6 +7342,179 @@ void GraphicsSceneFileLoaderTests::dartESemiplanarGfdProjectsOriginalColorCodes(
     QVERIFY(!restoredView.descriptor.derivedFromSources.front().partIndex && restoredView.descriptor.sampleAliases.empty());
 }
 
+void GraphicsSceneFileLoaderTests::standardYcbcrSemiplanarVariantsKeepOriginalCodes_data()
+{
+    QTest::addColumn<std::uint32_t>("code");
+    QTest::addColumn<bool>("subsampledVertically");
+    QTest::addColumn<bool>("crFirst");
+    QTest::addColumn<bool>("reportedCoverage");
+    struct Format { std::uint32_t code; bool vertical, crFirst; const char* name; };
+    for(const auto& format : {Format{0x020C0114U,true,true,"420-crcb"},
+        Format{0x02100113U,false,false,"422-cbcr"},Format{0x02100115U,false,true,"422-crcb"}})
+        for(bool report : {false,true})
+            QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(format.name).arg(report?"padded-report":"dense")))
+                << format.code << format.vertical << format.crFirst << report;
+}
+
+void GraphicsSceneFileLoaderTests::standardYcbcrSemiplanarVariantsKeepOriginalCodes()
+{
+    QFETCH(std::uint32_t,code);
+    QFETCH(bool,subsampledVertically);
+    QFETCH(bool,crFirst);
+    QFETCH(bool,reportedCoverage);
+    namespace Known=GraphicsStandardYcbcr420SourceFixture;
+    using C=GraphicsCpu::AnalysisPixelChannel;
+    using State=GraphicsRasterSampleCoverage;
+    constexpr int width=Known::width;
+    // 422 deliberately has three normal rows, selecting reference rows
+    // whose chroma alternates; unlike 420, no pair shares vertical chroma.
+    const int height=subsampledVertically?4:3;
+    const int chromaHeight=subsampledVertically?2:height;
+    const std::array<int,4> ref=subsampledVertically?std::array<int,4>{0,1,2,3}:std::array<int,4>{0,2,1,0};
+    const std::array<int,2> strides=reportedCoverage?std::array<int,2>{6,8}:std::array<int,2>{4,4};
+    Known::PlaneBytes original;
+    for(int y=0;y<height;++y)
+    {
+        original[0].insert(original[0].end(),Known::luma[ref[y]],Known::luma[ref[y]]+width);
+        original[0].insert(original[0].end(),strides[0]-width,std::uint8_t(0xA0+y));
+    }
+    for(int y=0;y<chromaHeight;++y)
+    {
+        const auto& pair=Known::chroma[ref[subsampledVertically?2*y:y]/2];
+        for(int x=0;x<width;x+=2)
+        {
+            original[1].push_back(pair[x+(crFirst?1:0)]);
+            original[1].push_back(pair[x+(crFirst?0:1)]);
+        }
+        original[1].insert(original[1].end(),strides[1]-width,std::uint8_t(0xB0+y));
+    }
+    GraphicsSampleComponentLayout declared;
+    declared.format=GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc,code,std::nullopt,{}};
+    declared.extent=GraphicsSampleExtent{width,std::uint64_t(height)};
+    declared.parts.resize(2U);
+    for(std::size_t p=0;p<2;++p)
+    {
+        auto& part=declared.parts[p];
+        part.kind=GraphicsSampleStorageKind::Raster;
+        part.extent=GraphicsSampleExtent{std::uint64_t(p==0?width:width/2),std::uint64_t(p==0?height:chromaHeight)};
+        part.raster=GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,std::uint64_t(strides[p])*8U};
+        part.bitOrder=GraphicsSampleBitOrder::NotApplicable;
+        part.byteOrder=GraphicsSampleByteOrder::NotApplicable;
+        part.source.partId=std::uint64_t(p+6U);
+    }
+    auto context=GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex=132U;
+    const std::array<GraphicsSamplePartSource,2> parts{{
+        {original[0].data(),original[0].size()},{original[1].data(),original[1].size()}}};
+    auto raw=builder.addSourceComponent("semiplanar-original",declared,parts.data(),parts.size(),
+        "Standard YCbCr semiplanar","capture");
+    raw.capture().attributes.setReal("ExposureTime",14.0,"us");
+    if(reportedCoverage)
+        raw.descriptor().rasterCoverage=GraphicsRasterCoverageReport{std::nullopt,
+            std::vector<GraphicsRasterCoverageRegion>{{0U,0U,3U,std::uint64_t(height),State::Measured},
+                {3U,0U,1U,1U,State::Unavailable},{3U,1U,1U,std::uint64_t(height-1),State::Unknown}}};
+    const auto published=builder.publish();
+    QVERIFY(published && !published.value().hasImage());
+    const auto& originalResource=*published.value().firstSourceComponent();
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path=directory.filePath(QStringLiteral("semiplanar-original.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(published.value(),path).success);
+    const auto generic=GraphicsSceneFileIO::loadGraphicsFrame(path,context);
+    QVERIFY(generic.succeeded() && !generic.frame.hasImage());
+    for(std::size_t p=0;p<2;++p)
+        QVERIFY(std::equal(original[p].begin(),original[p].end(),generic.frame.firstSourceComponent()->payload.partBytes[p].begin()));
+    const auto* service=configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened=service->load(path,context);
+    QVERIFY2(opened.succeeded(),qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(),std::size_t(1));
+    const auto& frame=*opened.sources.front().root;
+    QCOMPARE(frame.images().size(),std::size_t(1));
+    const auto check=[&](const GraphicsFrame& value) {
+        QCOMPARE(value.images().size(),std::size_t(1));
+        QCOMPARE(value.sourceComponents().size(),std::size_t(1));
+        const auto& source=*value.firstSourceComponent();
+        const auto& output=*value.firstImage();
+        const auto& image=output.payload;
+        QVERIFY(source.payload.layout.format==declared.format);
+        QCOMPARE(source.payload.partBytes.size(),std::size_t(2));
+        for(std::size_t p=0;p<2;++p)
+        {
+            QVERIFY(source.payload.layout.parts[p].extent && declared.parts[p].extent);
+            QCOMPARE(source.payload.layout.parts[p].extent->width,declared.parts[p].extent->width);
+            QVERIFY(source.payload.layout.parts[p].extent->height==declared.parts[p].extent->height);
+            QCOMPARE(source.payload.layout.parts[p].raster->rowStrideBits.value(),std::uint64_t(strides[p])*8U);
+            QCOMPARE(source.payload.layout.parts[p].source.partId.value(),std::uint64_t(p+6U));
+            QCOMPARE(source.payload.partBytes[p].size(),original[p].size());
+            QVERIFY(std::equal(original[p].begin(),original[p].end(),source.payload.partBytes[p].begin()));
+            QVERIFY(image.data()!=source.payload.partBytes[p].data());
+        }
+        QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture,originalResource.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture,source.descriptor.capture));
+        QCOMPARE(value.metadata().frameIndex.value(),std::uint64_t(132));
+        QVERIFY(output.descriptor.sampleAliases.empty());
+        QCOMPARE(output.descriptor.derivedFromSources.size(),std::size_t(1));
+        QCOMPARE(output.descriptor.derivedFromSources[0].sourceComponentId,source.descriptor.id);
+        QVERIFY(!output.descriptor.derivedFromSources[0].partIndex);
+        QCOMPARE(image.pixelFormat,GraphicsImagePixelFormat::YCbCr422_8);
+        QCOMPARE(image.width,width); QCOMPARE(image.height,height); QCOMPARE(image.stride,width*2);
+        QCOMPARE(image.pixels.size(),std::size_t(width*height*2));
+        QCOMPARE(source.descriptor.rasterCoverage.has_value(),reportedCoverage);
+        const auto coverage=value.imageRasterCoverage(output.descriptor.id);
+        QCOMPARE(coverage.has_value(),reportedCoverage);
+        if(coverage)
+        {
+            QVERIFY(!coverage->report->sourcePartIndex);
+            QCOMPARE(coverage->resourceId,std::string_view(output.descriptor.id));
+        }
+        QImage buffer;
+        const auto raster=NativeImageConversion::convertGraphicsImageToQImage(image,buffer,{},1);
+        QCOMPARE(raster.size(),QSize(width,height));
+        const auto plan=ImageDisplayPlan::resolve(image,{});
+        for(int y=0;y<height;++y)
+            for(int x=0;x<width;++x)
+            {
+                const auto luma=Known::luma[ref[y]][x];
+                const auto cb=Known::chroma[ref[y]/2][(x/2)*2], cr=Known::chroma[ref[y]/2][(x/2)*2+1];
+                const auto& rgb=Known::rgb[ref[y]][x];
+                QCOMPARE(image.pixels.at(std::size_t((y*width+x)*2)),luma);
+                QCOMPARE(image.pixels.at(std::size_t((y*width+x)*2+1)),x%2?cr:cb);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,x,y,C::Luma)==luma);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,x,y,C::ChromaBlue)==cb);
+                QVERIFY(GraphicsCpu::sampleAnalysisPixel(image,x,y,C::ChromaRed)==cr);
+                QCOMPARE(raster.pixelColor(x,y),QColor(rgb[0],rgb[1],rgb[2]));
+                const bool hidden=reportedCoverage && x==3;
+                const auto full=hidden?QStringLiteral("X%1 Y%2 | %3").arg(x).arg(y)
+                    .arg(y==0?QStringLiteral("Unavailable"):QStringLiteral("Unknown coverage"))
+                    :QStringLiteral("X%1 Y%2 | YCbCr %3 %4 %5 | RGB %6 %7 %8")
+                    .arg(x).arg(y).arg(luma).arg(cb).arg(cr).arg(rgb[0]).arg(rgb[1]).arg(rgb[2]);
+                const auto compact=hidden?(y==0?QStringLiteral("Unavailable"):QStringLiteral("Unknown"))
+                    :QStringLiteral("Y %1\nCb %2\nCr %3").arg(luma).arg(cb).arg(cr);
+                QCOMPARE(ImageHoverSampler::nativeHoverText(image,plan,QPoint(x,y),{},coverage),full);
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(image,plan,QPoint(x,y),coverage),compact);
+            }
+    };
+    check(frame);
+    if(QTest::currentTestFailed()) return;
+    QVERIFY(subsampledVertically?GraphicsCpu::canDeriveYcbcr420View(originalResource.payload)
+        :GraphicsCpu::canDeriveYcbcr422SemiplanarView(originalResource.payload));
+    const auto direct=subsampledVertically
+        ?GraphicsCpu::deriveYcbcr420View(context,published.value(),originalResource.descriptor.id,"semiplanar-direct")
+        :GraphicsCpu::deriveYcbcr422SemiplanarView(context,published.value(),originalResource.descriptor.id,"semiplanar-direct");
+    QVERIFY(direct && !published.value().hasImage());
+    for(std::size_t p=0;p<2;++p)
+        QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[p].data(),originalResource.payload.partBytes[p].data());
+    check(direct.value());
+    checkRelocatedSourceFrame(frame,context,3U,check);
+    const auto typedPath=directory.filePath(QStringLiteral("semiplanar-derived.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);
+    const auto restored=service->load(typedPath,context);
+    QVERIFY(restored.succeeded() && restored.sources.size()==1U);
+    check(*restored.sources.front().root);
+}
+
 void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordinates_data()
 {
     QTest::addColumn<bool>("planar");
@@ -7231,6 +7709,194 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(root,viewPath).success);
     const auto restored = service->load(viewPath,context);
     QVERIFY2(restored.succeeded(),qPrintable(restored.diagnostic));
+    check(*restored.sources.front().root);
+}
+
+void GraphicsSceneFileLoaderTests::standardYcbcrGfdDerivesDistinctRgbPresentation_data()
+{
+    QTest::addColumn<std::uint32_t>("code");
+    QTest::addColumn<int>("groupWidth");
+    QTest::addColumn<int>("matrixCase");
+    QTest::addColumn<bool>("cbFirst");
+    QTest::addColumn<bool>("reportedCoverage");
+    struct Format { std::uint32_t code; int groupWidth, matrixCase; bool cbFirst; const char* name; };
+    constexpr Format formats[]{
+        {0x0210003EU,2,1,false,"bt601-422-y-first"},
+        {0x02100044U,2,1,true,"bt601-422-cb-first"},
+        {0x02100041U,2,2,false,"bt709-422-y-first"},
+        {0x02100045U,2,2,true,"bt709-422-cb-first"},
+        {0x0218005BU,1,0,false,"generic-444-y-first"},
+        {0x0218003AU,1,0,true,"generic-444-cb-first"},
+        {0x0218003DU,1,1,true,"bt601-444-cb-first"},
+        {0x02180040U,1,2,true,"bt709-444-cb-first"},
+        {0x020C003FU,4,1,true,"bt601-411-cb-first"},
+        {0x020C0042U,4,2,true,"bt709-411-cb-first"}};
+    for (const auto& format : formats)
+        for (bool coverage : {false,true})
+            QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(format.name)
+                .arg(coverage ? "coverage" : "absent")))
+                << format.code << format.groupWidth << format.matrixCase << format.cbFirst << coverage;
+}
+
+void GraphicsSceneFileLoaderTests::standardYcbcrGfdDerivesDistinctRgbPresentation()
+{
+    QFETCH(std::uint32_t, code);
+    QFETCH(int, groupWidth);
+    QFETCH(int, matrixCase);
+    QFETCH(bool, cbFirst);
+    QFETCH(bool, reportedCoverage);
+    using State = GraphicsRasterSampleCoverage;
+    constexpr int width = 4, height = 2;
+    int stride = 0;
+    std::vector<std::uint8_t> original;
+    using Rgb = std::array<std::uint8_t,width * height * 3>;
+    Rgb expected;
+    // Independently evaluated PFNC 2.5 §§8.2.1/2/3, full-scale
+    // RGB with nearest-code rounding and saturation.
+    if (groupWidth == 2)
+    {
+        stride = 10;
+        original = cbFirst ? std::vector<std::uint8_t>{
+            128,16,128,235,90,81,180,145,0xA1,0xA2,
+            170,100,80,180,200,64,200,192,0xB1,0xB2}
+            : std::vector<std::uint8_t>{
+            16,128,235,128,81,90,145,180,0xA1,0xA2,
+            100,170,180,80,64,200,192,200,0xB1,0xB2};
+        expected = matrixCase == 1
+            ? Rgb{0,0,0,255,255,255,159,48,0,233,123,74,21,120,183,114,214,255,171,0,201,255,118,255}
+            : Rgb{0,0,0,255,255,255,169,56,0,243,131,70,12,114,187,105,208,255,185,2,208,255,151,255};
+    }
+    else if (groupWidth == 4)
+    {
+        stride = 8;
+        original = {90,16,81,180,145,235,0xA1,0xA2,
+                    170,64,100,80,180,192,0xB1,0xB2};
+        expected = matrixCase == 1
+            ? Rgb{83,0,0,159,48,0,233,123,74,255,228,178,0,78,141,21,120,183,114,214,255,128,227,255}
+            : Rgb{93,0,0,169,56,0,243,131,70,255,235,175,0,73,145,12,114,187,105,208,255,119,222,255};
+    }
+    else
+    {
+        stride = 14;
+        const std::uint8_t black = matrixCase == 0 ? 0U : 16U;
+        const std::uint8_t white = matrixCase == 0 ? 255U : 235U;
+        // Equal adjacent luma with independent chroma must stay distinct:
+        // unlike 4:2:2, all three components here belong to each pixel.
+        original = cbFirst ? std::vector<std::uint8_t>{
+            128,black,128, 128,white,128, 90,81,180, 170,81,80, 0xA1,0xA2,
+            170,100,80, 90,100,180, 200,64,200, 200,192,200, 0xB1,0xB2}
+            : std::vector<std::uint8_t>{
+            black,128,128, white,128,128, 81,90,180, 81,170,80, 0xA1,0xA2,
+            100,170,80, 100,90,180, 64,200,200, 192,200,200, 0xB1,0xB2};
+        if (matrixCase == 0)
+            expected = {0,0,0,255,255,255,154,57,14,14,101,155,33,120,174,173,76,33,165,0,192,255,116,255};
+        else if (matrixCase == 1)
+            expected = {0,0,0,255,255,255,159,48,0,0,98,160,21,120,183,181,70,21,171,0,201,255,118,255};
+        else
+            expected = {0,0,0,255,255,255,169,56,0,0,92,164,12,114,187,191,78,18,185,2,208,255,151,255};
+    }
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc,code,std::nullopt,{}};
+    layout.extent = GraphicsSampleExtent{width,height};
+    layout.parts.resize(1U);
+    auto& part = layout.parts.front();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,std::uint64_t(stride)*8U};
+    part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+    part.bitOrder = GraphicsSampleBitOrder::NotApplicable;
+    auto context = GraphicsFrameContext::local();
+    GraphicsFrameBuilder builder(context);
+    builder.metadata().frameIndex = 97U;
+    auto source = builder.addSourceComponent("original-ycbcr",layout,
+        {{original.data(),original.size()}},"YCbCr source color","capture");
+    source.capture().content = GraphicsContentKind::Intensity;
+    source.capture().attributes.setReal("ExposureTime",14.0,"us");
+    if (reportedCoverage)
+        source.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt,
+            std::vector<GraphicsRasterCoverageRegion>{
+                {0U,0U,3U,height,State::Measured},{3U,0U,1U,1U,State::Unknown},
+                {3U,1U,1U,1U,State::Unavailable}}};
+    const auto published = builder.publish();
+    QVERIFY(published && !published.value().hasImage());
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("ycbcr-rgb.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(published.value(),path).success);
+    const auto generic = GraphicsSceneFileIO::loadGraphicsFrame(path,context);
+    QVERIFY(generic.succeeded() && !generic.frame.hasImage());
+    const auto* service = configuredGraphicsViewerFileService();
+    QVERIFY(service);
+    const auto opened = service->load(path,context);
+    QVERIFY2(opened.succeeded(),qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(),std::size_t(1));
+    const auto check = [&](const GraphicsFrame& frame) {
+        QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
+        QCOMPARE(frame.images().size(),std::size_t(1));
+        QCOMPARE(frame.metadata().frameIndex.value(),std::uint64_t(97));
+        const auto& raw = *frame.firstSourceComponent();
+        const auto& output = *frame.firstImage();
+        QVERIFY(raw.payload.layout.format == layout.format);
+        QCOMPARE(raw.payload.layout.parts[0].raster->rowStrideBits.value(),std::uint64_t(std::uint64_t(stride)*8U));
+        QCOMPARE(raw.payload.partBytes[0].size(),original.size());
+        QVERIFY(std::equal(raw.payload.partBytes[0].begin(),raw.payload.partBytes[0].end(),original.begin()));
+        QVERIFY(GraphicsCaptureFixture::same(raw.descriptor.capture,published.value().firstSourceComponent()->descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(output.descriptor.capture,raw.descriptor.capture));
+        QVERIFY(output.descriptor.sampleAliases.empty());
+        QCOMPARE(output.descriptor.derivedFromSources.size(),std::size_t(1));
+        QVERIFY(output.descriptor.derivedFromSources[0].sourceComponentId == raw.descriptor.id);
+        QVERIFY(!output.descriptor.derivedFromSources[0].partIndex);
+        const auto& image = output.payload;
+        QCOMPARE(image.pixelFormat,GraphicsImagePixelFormat::RGB24);
+        QCOMPARE(image.width,width);
+        QCOMPARE(image.height,height);
+        QCOMPARE(image.stride,width*3);
+        QCOMPARE(image.pixels.size(),expected.size());
+        QVERIFY(std::equal(image.pixels.begin(),image.pixels.end(),expected.begin()));
+        QVERIFY(image.data() != raw.payload.partBytes[0].data());
+        QCOMPARE(raw.descriptor.rasterCoverage.has_value(),reportedCoverage);
+        auto coverage = frame.imageRasterCoverage(output.descriptor.id);
+        QCOMPARE(coverage.has_value(),reportedCoverage);
+        if (coverage) QVERIFY(!coverage->report->sourcePartIndex);
+        QImage buffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(image,buffer,{},1);
+        QCOMPARE(raster.size(),QSize(width,height));
+        const auto plan = ImageDisplayPlan::resolve(image,{});
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const auto p = std::size_t(y * width + x) * 3U;
+                const int r = expected[p], g = expected[p+1U], b = expected[p+2U];
+                QCOMPARE(raster.pixelColor(x,y),QColor(r,g,b,255));
+                // This is derived RGB presentation readout, not original Y/Cb/Cr.
+                const auto state = x != 3 ? State::Measured : (y == 0 ? State::Unknown : State::Unavailable);
+                if (coverage)
+                {
+                    QCOMPARE(graphicsRasterCoverageAt(raw.descriptor.rasterCoverage->coverage,x,y),state);
+                    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage,x,y),state);
+                }
+                const auto readout = !coverage || state == State::Measured
+                    ? QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y).arg(r).arg(g).arg(b)
+                    : QStringLiteral("X%1 Y%2 | %3").arg(x).arg(y)
+                        .arg(state == State::Unknown ? QStringLiteral("Unknown coverage") : QStringLiteral("Unavailable"));
+                QCOMPARE(ImageHoverSampler::nativeHoverText(image,plan,QPoint(x,y),{},coverage,output.descriptor.capture.content),
+                    readout);
+            }
+    };
+    const auto& root = *opened.sources.front().root;
+    check(root);
+    if (QTest::currentTestFailed()) return;
+    const auto projected = GraphicsCpu::deriveYcbcrRgbPresentation(
+        context,published.value(),"original-ycbcr","derived-rgb");
+    QVERIFY(projected && !published.value().hasImage());
+    QCOMPARE(projected.value().firstSourceComponent()->payload.partBytes[0].data(),
+             published.value().firstSourceComponent()->payload.partBytes[0].data());
+    check(projected.value());
+    checkRelocatedSourceFrame(projected.value(),context,2U,check);
+    const auto viewPath = directory.filePath(QStringLiteral("derived-rgb-view.gfd"));
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(root,viewPath).success);
+    const auto restored = service->load(viewPath,context);
+    QVERIFY(restored.succeeded());
     check(*restored.sources.front().root);
 }
 
