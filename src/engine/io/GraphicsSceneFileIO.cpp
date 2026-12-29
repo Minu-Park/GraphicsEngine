@@ -127,27 +127,6 @@ bool readBytes(QDataStream& stream, void* const data, const std::size_t bytes)
     return true;
 }
 
-/**
- * @brief Computes a range grid's sample count.
- * @return False for non-positive dimensions or a grid whose three RGB values per sample would
- *         overflow; callers check this before allocating or writing sample payloads.
- */
-bool rangeSampleCount(const int width, const int height, std::size_t& count)
-{
-    if (width <= 0 || height <= 0)
-    {
-        return false;
-    }
-    const auto unsignedWidth = static_cast<std::size_t>(width);
-    const auto unsignedHeight = static_cast<std::size_t>(height);
-    if (unsignedHeight > (std::numeric_limits<std::size_t>::max)() / unsignedWidth)
-    {
-        return false;
-    }
-    count = unsignedWidth * unsignedHeight;
-    return count <= (std::numeric_limits<std::size_t>::max)() / 3U;
-}
-
 GraphicsFileSaveResult failure(const QString& error)
 {
     GraphicsFileSaveResult result;
@@ -416,118 +395,6 @@ bool readDescriptor(QDataStream& stream, MeasurementFieldDescriptor& descriptor)
     descriptor.domain = static_cast<MeasurementValueDomain>(domain);
     descriptor.sampleKind = static_cast<MeasurementSampleKind>(sampleKind);
     return true;
-}
-
-bool writeRangeFrame(QDataStream& stream, const RangeFrame& frame, const bool aliasedZ)
-{
-    if (!frame.isValid())
-    {
-        return false;
-    }
-    std::size_t expected = 0;
-    if (!rangeSampleCount(frame.width, frame.height, expected))
-    {
-        return false;
-    }
-
-    stream << static_cast<qint32>(frame.width)
-           << static_cast<qint32>(frame.height);
-    if (!writeCoordinateUnit(stream, frame.lengthUnit))
-    {
-        return false;
-    }
-    stream << frame.xScale << frame.yScale << frame.zScale
-           << frame.xOffset << frame.yOffset << frame.zOffset;
-    if (!writeEnum(stream, frame.xyCoordinateMode, RangeFrameXYCoordinateMode::AffinePhysical))
-        return false;
-    if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
-        stream << frame.xRowStep << frame.yColumnStep;
-    if (!writeVector(stream, aliasedZ ? GraphicsSpan<float>{} : frame.zValues, expected)
-        || !writeVector(stream, frame.xValues, expected)
-        || !writeVector(stream, frame.yValues, expected)
-        || !writeVector(stream, frame.validMask, expected)
-        || !writeVector(stream, frame.intensityValidMask, expected)
-        || !writeVector(stream, frame.confidenceValidMask, expected)
-        || !writeVector(stream, frame.intensity, expected)
-        || !writeVector(stream, frame.confidence, expected)
-        || !writeVector(stream, frame.rangeRaw, expected)
-        || !writeVector(stream, frame.intensityRaw, expected)
-        || !writeVector(stream, frame.confidenceRaw, expected)
-        || !writeVector(stream, frame.rgb, expected * 3U))
-    {
-        return false;
-    }
-    stream << frame.rangeBits << frame.intensityBits << frame.confidenceBits;
-    return writeDescriptor(stream, frame.rangeField)
-        && writeDescriptor(stream, frame.intensityField)
-        && writeDescriptor(stream, frame.confidenceField)
-        && writeString(stream, frame.sensorType)
-        && writeString(stream, frame.frameId);
-}
-
-GraphicsFrameError readRangeFrame(QDataStream& stream, GraphicsFrameAssembler& builder, RangeFrame& frame,
-                                  const std::shared_ptr<const void>& owner,
-                                  const GraphicsSceneFileIO::StorageResolver& resolver,
-                                  const FileVersion& fileVersion)
-{
-    (void)fileVersion;
-    qint32 width = 0;
-    qint32 height = 0;
-    quint8 lengthUnit = 0;
-    quint8 coordinateMode = 0;
-    stream >> width >> height >> lengthUnit
-           >> frame.xScale >> frame.yScale >> frame.zScale
-           >> frame.xOffset >> frame.yOffset >> frame.zOffset
-           >> coordinateMode;
-    if (stream.status() != QDataStream::Ok
-        || lengthUnit > static_cast<quint8>(GraphicsLengthUnit::Unspecified)
-        || coordinateMode > static_cast<quint8>(RangeFrameXYCoordinateMode::AffinePhysical))
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
-    if (coordinateMode == static_cast<quint8>(RangeFrameXYCoordinateMode::AffinePhysical))
-    {
-        stream >> frame.xRowStep >> frame.yColumnStep;
-        if (stream.status() != QDataStream::Ok) return GraphicsFrameError::InvalidInput;
-    }
-    std::size_t expected = 0;
-    if (!rangeSampleCount(width, height, expected))
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
-    const auto readChannel = [&](auto& target, const std::size_t maxCount) -> GraphicsFrameError {
-        return readVector(stream, builder, target, maxCount, owner, resolver);
-    };
-    GraphicsFrameError err = GraphicsFrameError::None;
-    if ((err = readChannel(frame.zValues, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.xValues, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.yValues, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.validMask, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.intensityValidMask, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.confidenceValidMask, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.intensity, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.confidence, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.rangeRaw, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.intensityRaw, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.confidenceRaw, expected)) != GraphicsFrameError::None
-        || (err = readChannel(frame.rgb, expected * 3U)) != GraphicsFrameError::None)
-    {
-        return err;
-    }
-    stream >> frame.rangeBits >> frame.intensityBits >> frame.confidenceBits;
-    if (!readDescriptor(stream, frame.rangeField)
-        || !readDescriptor(stream, frame.intensityField)
-        || !readDescriptor(stream, frame.confidenceField)
-        || !readString(stream, frame.sensorType)
-        || !readString(stream, frame.frameId))
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
-    frame.width = width;
-    frame.height = height;
-    frame.lengthUnit = static_cast<GraphicsLengthUnit>(lengthUnit);
-    frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinateMode);
-    return GraphicsFrameError::None; // The complete frame validates after its source aliases are resolved.
 }
 
 bool writePointCloud(QDataStream& stream, const PointCloudData& cloud)
@@ -1098,13 +965,27 @@ bool writeSourceComponent(QDataStream& stream, const GraphicsSampleComponent& so
     return stream.status() == QDataStream::Ok;
 }
 
+bool writeRangeFrame(QDataStream& stream, const RangeFrame& range)
+{
+    std::vector<std::uint8_t> encoded;
+    return writeGraphicsRangeRecord(range, encoded) && writeSizedRecord(stream, encoded);
+}
+
+GraphicsFrameError readRangeFrame(QDataStream& stream, RangeFrame& range)
+{
+    std::vector<std::uint8_t> encoded;
+    if (!readSizedRecord(stream, encoded)) return GraphicsFrameError::InvalidInput;
+    auto read = readGraphicsRangeRecord(encoded.data(), encoded.size());
+    if (!read) return read.error();
+    range = std::move(read).value();
+    return GraphicsFrameError::None;
+}
+
 GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembler& builder,
-                                       GraphicsSampleComponentResource& resource,
-                                       const GraphicsFrameContent& content,
+                                       GraphicsSampleComponent& source,
                                        const std::shared_ptr<const void>& owner,
                                        const GraphicsSceneFileIO::StorageResolver& resolver)
 {
-    auto& source = resource.payload;
     std::vector<std::uint8_t> encoded;
     if (!readSizedRecord(stream, encoded)) return GraphicsFrameError::InvalidInput;
     auto layout = readGraphicsSampleLayoutRecord(encoded.data(), encoded.size());
@@ -1114,7 +995,7 @@ GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembl
     for (std::size_t i = 0U; i < source.partBytes.size(); ++i)
     {
         const auto error = readAlignedBlob(stream, builder, source.partBytes[i],
-            graphics_frame_detail::sourcePartAlignment(resource, i, content.images, content.ranges), owner, resolver);
+            graphics_frame_detail::sourcePartAlignment(source, i), owner, resolver);
         if (error != GraphicsFrameError::None) return error;
     }
     return source.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
@@ -1176,8 +1057,6 @@ bool readSourceRelations(QDataStream& stream, GraphicsFrameContent& content)
                 using Payload = std::decay_t<decltype(found->payload)>;
                 if constexpr (std::is_same_v<Payload, GraphicsImage>) {
                     if (!found->payload.pixels.empty()) return false;
-                } else if constexpr (std::is_same_v<Payload, RangeFrame>) {
-                    if (!found->payload.zValues.empty()) return false;
                 } else return false;
             }
             found->descriptor.sampleAliases = std::move(relations.value().sampleAliases);
@@ -1242,7 +1121,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
             return readGraphicsImage(s, builder, image.payload, storageOwner, storageResolver, fileVersion);
         })
         || !readResources(content.ranges, [&](QDataStream& s, auto& range) {
-            return readRangeFrame(s, builder, range.payload, storageOwner, storageResolver, fileVersion);
+            return readRangeFrame(s, range.payload);
         })
         || !readResources(content.pointClouds, [&](QDataStream& s, auto& cloud) {
             return readPointCloud(s, builder, cloud.payload, storageOwner, storageResolver, fileVersion);
@@ -1250,11 +1129,9 @@ GraphicsFrameFileLoadResult readFrameRecord(
         || !readResources(content.surfaces, [&](QDataStream& s, auto& mesh) {
             return readSurfaceMesh(s, builder, mesh.payload, storageOwner, storageResolver, fileVersion);
         })
-        // Know the requested source aliases before placing those byte arrays.
-        // Without an actual typed alias a raw source part needs only byte alignment.
         || !readSourceRelations(stream, content)
         || !readResources(content.sourceComponents, [&](QDataStream& s, auto& source) {
-            return readSourceComponent(s, builder, source, content, storageOwner, storageResolver);
+            return readSourceComponent(s, builder, source.payload, storageOwner, storageResolver);
         }))
     {
         return GraphicsFrameFileLoadResult::frameFailure(
@@ -1445,10 +1322,7 @@ GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame
             return writeGraphicsImage(s, image.payload,
                 graphics_frame_detail::hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels));
         })
-        || !writeResources(frame.ranges(), [](QDataStream& s, const auto& range) {
-            return writeRangeFrame(s, range.payload,
-                graphics_frame_detail::hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ));
-        })
+        || !writeResources(frame.ranges(), [](QDataStream& s, const auto& range) { return writeRangeFrame(s, range.payload); })
         || !writeResources(frame.pointClouds(), [](QDataStream& s, const auto& cloud) { return writePointCloud(s, cloud.payload); })
         || !writeResources(frame.surfaces(), [](QDataStream& s, const auto& mesh) { return writeSurfaceMesh(s, mesh.payload); })
         || !writeSourceRelations(stream, frame)

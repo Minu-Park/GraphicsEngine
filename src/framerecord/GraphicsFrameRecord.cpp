@@ -396,15 +396,13 @@ template <typename Io, typename Layout>
     return version == 1U && !graphics_frame_detail::sourceLayoutProblem(layout);
 }
 
-template <typename Io, typename Source, typename Images, typename Ranges>
-void describeSourceComponent(Io& io, Source& resource, const Images& images, const Ranges& ranges)
+template <typename Io, typename Source>
+void describeSourceComponent(Io& io, Source& source)
 {
-    auto& source = resource.payload;
     io.record(16U, [&] { if (!describeSourceLayout(io, source.layout)) io.invalidLayout(); });
-    std::size_t index = 0U;
+    // A producer may place a part anywhere. resolveSourceAliases() checks the parts that an image needs aligned.
     io.list(17U, source.partBytes, GraphicsSampleComponent::kMaximumParts, [&](auto& part) {
-        const auto alignment = graphics_frame_detail::sourcePartAlignment(resource, index++, images, ranges);
-        io.samples(1U, part, alignment);
+        io.samples(1U, part, alignof(std::uint8_t));
     });
 }
 
@@ -421,41 +419,54 @@ void describeField(Io& io, const FieldId id, Field& field)
     });
 }
 
+template <typename Io, typename Reference>
+void describeChannelRef(Io& io, const FieldId id, Reference& reference)
+{
+    io.record(id, [&] {
+        io.text(1U, reference.componentId);
+        io.value(2U, reference.channel);
+    });
+}
+
+template <typename Io, typename Field>
+void describeCalibratedField(Io& io, const FieldId id, Field& field)
+{
+    io.record(id, [&] {
+        describeChannelRef(io, 1U, field.samples);
+        io.value(2U, field.scale);
+        io.value(3U, field.offset);
+        describeOptionalNumber(io, 4U, field.invalidValue);
+        describeChannelRef(io, 5U, field.validity);
+    });
+}
+
+/** A Range has no samples of its own, so its record is complete without the storages of a frame. */
 template <typename Io, typename Range>
-void describeRange(Io& io, Range& range, const bool aliasedZ)
+void describeRange(Io& io, Range& range)
 {
     io.value(16U, range.width);
     io.value(17U, range.height);
     io.value(18U, range.lengthUnit);
-    io.value(19U, range.xyCoordinateMode);
-    io.value(20U, range.xScale);
-    io.value(21U, range.yScale);
-    io.value(22U, range.zScale);
+    describeCalibratedField(io, 19U, range.z);
+    io.value(20U, range.xyCoordinateMode);
+    io.value(21U, range.xScale);
+    io.value(22U, range.yScale);
     io.value(23U, range.xOffset);
     io.value(24U, range.yOffset);
-    io.value(25U, range.zOffset);
-    io.value(26U, range.rangeBits);
-    io.value(27U, range.intensityBits);
-    io.value(28U, range.confidenceBits);
-    describeField(io, 29U, range.rangeField);
-    describeField(io, 30U, range.intensityField);
-    describeField(io, 31U, range.confidenceField);
-    io.text(32U, range.sensorType);
-    io.text(33U, range.frameId);
-    if (!aliasedZ) io.samples(34U, range.zValues);
-    io.samples(35U, range.xValues);
-    io.samples(36U, range.yValues);
-    io.samples(37U, range.validMask);
-    io.samples(38U, range.intensityValidMask);
-    io.samples(39U, range.confidenceValidMask);
-    io.samples(40U, range.intensity);
-    io.samples(41U, range.confidence);
-    io.samples(42U, range.rangeRaw);
-    io.samples(43U, range.intensityRaw);
-    io.samples(44U, range.confidenceRaw);
-    io.samples(45U, range.rgb);
-    io.value(46U, range.xRowStep);
-    io.value(47U, range.yColumnStep);
+    io.value(25U, range.xRowStep);
+    io.value(26U, range.yColumnStep);
+    describeCalibratedField(io, 27U, range.x);
+    describeCalibratedField(io, 28U, range.y);
+    describeCalibratedField(io, 29U, range.intensity);
+    describeCalibratedField(io, 30U, range.confidence);
+    describeChannelRef(io, 31U, range.color.red);
+    describeChannelRef(io, 32U, range.color.green);
+    describeChannelRef(io, 33U, range.color.blue);
+    describeField(io, 34U, range.rangeField);
+    describeField(io, 35U, range.intensityField);
+    describeField(io, 36U, range.confidenceField);
+    io.text(37U, range.sensorType);
+    io.text(38U, range.frameId);
 }
 
 /** The fields that point clouds and surfaces share. */
@@ -506,13 +517,10 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
         describeImage(io, image.payload,
             graphics_frame_detail::hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels));
     });
-    describeResources(io, 17U, ranges, [&io](auto& range) {
-        describeRange(io, range.payload,
-            graphics_frame_detail::hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ));
-    });
+    describeResources(io, 17U, ranges, [&io](auto& range) { describeRange(io, range.payload); });
     describeResources(io, 18U, clouds, [&io](auto& cloud) { describePoints(io, cloud.payload); });
     describeResources(io, 19U, surfaces, [&io](auto& surface) { describeSurface(io, surface.payload); });
-    describeResources(io, 20U, sources, [&](auto& source) { describeSourceComponent(io, source, images, ranges); });
+    describeResources(io, 20U, sources, [&io](auto& source) { describeSourceComponent(io, source.payload); });
 }
 
 /** Fills @p content; the reason is empty when the text of the error says enough. */
@@ -591,6 +599,26 @@ GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
         return {errorOf(problem), textOf(problem)};
     if (!valid) return {GraphicsFrameError::InvalidInput, "The source layout record is not supported."};
     return layout;
+}
+
+GraphicsResult<std::size_t> writeGraphicsRangeRecord(const RangeFrame& range, std::vector<std::uint8_t>& output)
+{
+    TaggedRecord::RecordWriter writer(output);
+    describeRange(writer, range);
+    if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
+    return writer.size();
+}
+
+GraphicsResult<RangeFrame> readGraphicsRangeRecord(const void* const data, const std::size_t size)
+{
+    TaggedRecord::RecordReader reader(data, size);
+    RangeFrame range;
+    describeRange(reader, range);
+    if (const Problem problem = reader.finish(); problem != Problem::None)
+        return {errorOf(problem), textOf(problem)};
+    if (const char* const problem = graphics_frame_detail::payloadProblem(range))
+        return {GraphicsFrameError::InvalidInput, problem};
+    return range;
 }
 
 GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
