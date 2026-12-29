@@ -5,6 +5,8 @@
  * @brief A Range opened for one operation: its fields, and where its samples are in X and Y.
  */
 
+#include "GraphicsResourceHandle.h"
+
 #include <GraphicsEngine/GraphicsFrame.h>
 
 #include <array>
@@ -78,6 +80,11 @@ public:
                   m_y.samples().view<float>().value_or(GraphicsChannelView<float>{})};
         m_intensity = openAuxiliary(range.intensity, range.intensityRaw, range.intensityValidMask);
         m_confidence = openAuxiliary(range.confidence, range.confidenceRaw, range.confidenceValidMask);
+    }
+
+    explicit GraphicsRangeReader(const GraphicsRangeHandle& range)
+        : GraphicsRangeReader(range ? GraphicsRangeReader(*range) : GraphicsRangeReader())
+    {
     }
 
     /** Whether the Range can be read. */

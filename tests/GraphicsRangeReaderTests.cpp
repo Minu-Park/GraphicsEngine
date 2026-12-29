@@ -3,6 +3,7 @@
 #undef NDEBUG
 #endif
 
+#include "GraphicsRangeFixture.h"
 #include "data/GraphicsRangeReader.h"
 
 #include <array>
@@ -162,10 +163,36 @@ void missingFieldsAndInvalidRanges()
     invalid.visit(RangeFrameChannel::Range, kMillimeter, [](const auto&) { assert(false); });
     invalid.visitPositions([](const auto&) { assert(false); });
 }
+
+void handlesKeepTheFrame()
+{
+    GraphicsRangeHandle handle;
+    assert(!handle && !handle.isValid() && !GraphicsRangeReader(handle));
+    {
+        Producer producer;
+        handle = publishedRange(producer.range());
+    }
+    assert(handle && handle.isValid() && handle.descriptor().id == "range");
+    assert(GraphicsRangeReader(handle).value(RangeFrameChannel::Range, 2, 0, kMillimeter) == 3.0);
+
+    const auto same = findGraphicsRange(handle.frame(), "range");
+    assert(same == handle && &*same == &*handle);
+    assert(!findGraphicsRange(handle.frame(), "other"));
+    // A copy of the samples in another frame is another resource.
+    assert(publishedRange(*handle) != handle);
+
+    handle.reset();
+    assert(!handle && same.isValid());
+    Producer producer;
+    auto broken = producer.range();
+    broken.width = 4;
+    assert(!publishedRange(broken));
+}
 } // namespace
 
 int main()
 {
+    handlesKeepTheFrame();
     positionsWithoutPhysicalCoordinatesAreColumnsAndRows();
     evenGridsHaveSteps();
     explicitCoordinatesCanBeMissing();
