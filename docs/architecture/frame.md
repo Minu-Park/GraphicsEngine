@@ -245,6 +245,17 @@ identities.
   BGR8a32 a report of part zero describes the same grid. A report of an
   individual RGB plane remains on the original and is not inferred to
   describe coverage of all three channels. An absent report remains absent.
+- The separate PFNC RGB10p32 identity (0x0220001D, §6.3.1 Figure 6-7)
+  describes three successive 10-bit RGB codes followed by two alignment
+  bits in every 32-bit pixel, not the densely packed RGB10p layout. A
+  complete explicitly little-endian, LSB-first, line-padded raster qualifies
+  for a separate RGB10 LowBits image on explicit single-original GFD Open.
+  The existing full-depth RGB readout retains the exact three measured
+  codes independently of 8-bit display quantization. The alignment bits
+  and row padding stay in the immutable original, and an applicable
+  explicit same-grid component/part-zero coverage report is retained
+  on the derived image. No direct alias, new alpha channel, or automatic
+  Live interpretation is implied.
 - When a typed representation genuinely requires conversion, its descriptor
   may declare `derivedFromSources` referring to the original component ID and
   optionally its ordered part index (zero is distinct from the whole component).
@@ -487,6 +498,10 @@ The headers need C++17 or newer, and files of different language modes can meet 
 `GraphicsResourceDescriptor::capture` holds when, by which camera, from which position
 and under which conditions a resource was taken. `GraphicsCaptureInfo.h` declares it.
 Every part is optional, and an empty value means that it is not known.
+The append-only `GraphicsContentKind::DisparityError` (value 10) describes a
+reported disparity-error diagnostic. Its code is independent of disparity,
+Confidence, Intensity, inferred physical units and raster coverage. Capture
+content does not establish a source encoding or decoder.
 
 - A producer sets only what the device reported with the frame, or a setting that cannot
   have changed since. Otherwise it leaves the value out.
