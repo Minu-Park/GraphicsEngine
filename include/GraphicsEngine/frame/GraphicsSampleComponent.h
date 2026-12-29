@@ -72,6 +72,33 @@ namespace graphics_frame_detail
         && (identity.authority == GraphicsFormatAuthority::Pfnc || identity.authority == GraphicsFormatAuthority::GigEVision);
 }
 
+/** Whether the channels that a producer declares are complete enough to be stored and read. */
+[[nodiscard]] inline const char* declaredChannelProblem(const GraphicsSampleComponentLayout& layout) noexcept
+{
+    if (layout.channels.size() > kMaximumChannels) return "there are too many channels";
+    if (layout.mosaic)
+    {
+        const auto& mosaic = *layout.mosaic;
+        if (layout.channels.empty()) return "a mosaic pattern needs a declared channel";
+        if (mosaic.columns == 0U || mosaic.rows == 0U || mosaic.colors.size() > kMaximumMosaicColors
+            || std::uint64_t{mosaic.columns} * mosaic.rows != mosaic.colors.size())
+            return "the mosaic pattern does not have columns * rows colors";
+    }
+    for (const auto& channel : layout.channels)
+    {
+        // A channel without a position is known but unreadable. That does not prevent retaining it.
+        if (!channel.position) continue;
+        const auto& position = *channel.position;
+        if (position.part >= layout.parts.size()) return "a channel refers to a part that does not exist";
+        const auto& part = layout.parts[position.part];
+        if (part.kind == GraphicsSampleStorageKind::Encoded || part.encoding)
+            return "compressed samples have no position";
+        if (position.bitRanges.size() > kMaximumBitRanges) return "a channel has too many bit ranges";
+        if (const char* const problem = channelProblem(channel, position)) return problem;
+    }
+    return nullptr;
+}
+
 /** The source model describes bytes, not decoder support or interpreted sample values. */
 [[nodiscard]] inline const char* sourceLayoutProblem(const GraphicsSampleComponentLayout& layout) noexcept
 {
@@ -120,7 +147,7 @@ namespace graphics_frame_detail
         }
         // Missing source facts may prevent interpretation. They do not prevent retaining the bytes.
     }
-    return nullptr;
+    return declaredChannelProblem(layout);
 }
 
 [[nodiscard]] inline const char* payloadProblem(const GraphicsSampleComponent& source) noexcept

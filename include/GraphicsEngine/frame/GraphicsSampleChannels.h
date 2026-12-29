@@ -8,12 +8,27 @@
  * the channel, and GraphicsChannelReader reads the values.
  */
 
-#include "GraphicsSampleLayout.h"
-
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
+
+enum class GraphicsSampleByteOrder : std::uint8_t
+{
+    Unspecified,
+    LittleEndian,
+    BigEndian,
+    NotApplicable
+};
+
+enum class GraphicsSampleBitOrder : std::uint8_t
+{
+    Unspecified,
+    LeastSignificantFirst,
+    MostSignificantFirst,
+    NotApplicable
+};
 
 /** What one channel measures. New roles are appended. */
 enum class GraphicsChannelRole : std::uint8_t
@@ -139,3 +154,55 @@ struct GraphicsChannelLayout
         return std::nullopt;
     }
 };
+
+namespace graphics_frame_detail
+{
+/** Limits of a described channel layout. Frame records and files use the same limits. */
+inline constexpr std::size_t kMaximumChannels = 4096U;
+inline constexpr std::size_t kMaximumBitRanges = 4096U;
+inline constexpr std::size_t kMaximumMosaicColors = 4096U;
+
+/** Why the samples of a channel that has a position cannot be read, or null. Sizes and bytes are not considered. */
+[[nodiscard]] inline const char* channelProblem(const GraphicsChannel& channel,
+                                                const GraphicsSamplePosition& position) noexcept
+{
+    using Type = GraphicsSampleType;
+    constexpr auto kMaximumCount = static_cast<std::uint32_t>((std::numeric_limits<std::int32_t>::max)());
+    const unsigned bits = channel.bits;
+    if (channel.type == Type::Float)
+    {
+        if (bits != 16U && bits != 32U && bits != 64U) return "samples of this size are not supported";
+    }
+    else if (channel.type != Type::Unsigned && channel.type != Type::Signed)
+        return "the type of the samples is not described";
+    else if (bits == 0U || bits > 53U) return "samples of this size are not supported";
+
+    if (channel.columnsPerSample == 0U || channel.rowsPerSample == 0U || position.groupColumns == 0U
+        || channel.columnsPerSample > kMaximumCount || channel.rowsPerSample > kMaximumCount
+        || position.groupColumns > kMaximumCount || position.bitRanges.empty()
+        || position.bitRanges.size() % position.groupColumns != 0U)
+        return "the arrangement of the samples is not valid";
+    const std::size_t rangesPerSample = position.bitRanges.size() / position.groupColumns;
+    for (std::size_t first = 0U; first < position.bitRanges.size(); first += rangesPerSample)
+    {
+        unsigned sum = 0U;
+        for (std::size_t i = 0U; i < rangesPerSample; ++i)
+        {
+            const unsigned part = position.bitRanges[first + i].bits;
+            if (part == 0U || part > 64U || (sum += part) > bits) return "the bit ranges do not form a sample";
+        }
+        if (sum != bits) return "the bit ranges do not form a sample";
+    }
+
+    const bool most = position.bitOrder == GraphicsSampleBitOrder::MostSignificantFirst;
+    if (!most && position.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst)
+        return "the bit order is not described";
+    const unsigned word = position.wordBits;
+    if ((word != 8U && word != 16U && word != 32U && word != 64U) || (most && word != 8U))
+        return "words of this size are not supported";
+    if (word != 8U && position.byteOrder != GraphicsSampleByteOrder::LittleEndian
+        && position.byteOrder != GraphicsSampleByteOrder::BigEndian)
+        return "the byte order is not described";
+    return nullptr;
+}
+} // namespace graphics_frame_detail

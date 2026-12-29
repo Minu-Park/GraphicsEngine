@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The frame headers can describe the samples of an original source component as channels and read their exact stored values through one reader, `GraphicsChannelReader`, for all published PFNC and GigE Vision formats whose arrangement is documented. Display, analysis and files are unchanged.
+- A producer can declare the channels of a format that GraphicsEngine does not know. Frame records and GFD files keep them. `GraphicsField` refers to a channel and holds its calibration, and `GraphicsFrame::read()` opens a channel or a field.
 
 - Native unsigned diagnostic images with explicitly reported disparity-error content show Disparity error code in full hover. Original codes and declared coverage stay separate; no physical disparity or depth uncertainty is inferred.
 

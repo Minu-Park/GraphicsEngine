@@ -491,6 +491,11 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   `RGB10V1Packed` and `RGB12V1Packed` have no entry, because the published
   documents do not define their byte arrangement, and neither have the six
   deprecated identities.
+- For any other format the producer declares `layout.channels`, and
+  `layout.mosaic` for a color filter. `publish()` refuses a declaration that is
+  not complete or that belongs to a standard format, and tells why. A channel
+  without a position is kept as known but unreadable. Frame records and GFD
+  files store declared channels with the layout.
 - A missing fact, such as the distance between rows or the byte order of 16-bit
   words, is a `problem` with a text. It is never guessed.
 - A sample beyond the received bytes is missing: `value()` returns nothing and a
@@ -500,8 +505,32 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
 The channels describe positions inside line-padded, image-continuous and planar
 storage, also with rows from the bottom up, other bit orders and samples split
 into several bit ranges. Tiled, interlaced and compressed samples have no
-position. Resources, frame records, files, display and analysis do not use
-channels yet.
+position.
+
+A `GraphicsField` ([`GraphicsField.h`](../../include/GraphicsEngine/frame/GraphicsField.h))
+refers to the channel of one measured quantity and holds its calibration, so the
+samples stay as the producer stored them. The frame opens it:
+
+```cpp
+GraphicsField height;
+height.samples = {"range", 0};      // source component and channel
+height.scale = 0.001;
+height.offset = 100.0;
+height.invalidValue = -32768;       // compared with the stored value
+
+const GraphicsFieldReader z = frame.read(height);
+if (!z) return z.problem();
+z.value(x, y);                      // as stored, also for an invalid sample
+z.physical(x, y);                   // value * scale + offset, nothing for an invalid sample
+```
+
+- A value that is not finite, before or after the calibration, and a sample
+  beyond the received bytes are invalid without a declaration. `validity` refers
+  to a channel of the same size in which zero marks an invalid sample.
+- `visit()` gives a loop the calibrated values, with NaN for invalid samples.
+
+Image, Range, PointCloud and Surface resources, display and analysis do not use
+fields yet.
 
 ### Registry reference snapshot
 

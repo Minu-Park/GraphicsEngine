@@ -236,9 +236,10 @@ public:
     /** The stored value. Nothing for a pixel outside the component or a sample beyond the received bytes. */
     [[nodiscard]] std::optional<double> value(const int column, const int row) const noexcept
     {
+        if (column < 0 || row < 0 || column >= m_width || row >= m_height) return std::nullopt;
         std::uint64_t code = 0U;
-        if (column < 0 || row < 0 || column >= m_width || row >= m_height || !read(column, row, code))
-            return std::nullopt;
+        if (m_words) code = wordCode(wordAt(row) + column * (m_columnStepBits / 8));
+        else if (!read(column, row, code)) return std::nullopt;
         return graphics_channel_detail::number(code, m_channel.type, m_channel.bits);
     }
 
@@ -338,6 +339,13 @@ public:
     }
 
 private:
+    friend class GraphicsFrame;
+
+    explicit GraphicsChannelReader(const char* const problem) noexcept
+        : m_problem(problem)
+    {
+    }
+
     static constexpr std::uint64_t kMaximumSize = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
     /** Leaves room to add a few positions without an overflow. */
     static constexpr std::int64_t kMaximumBit = (std::numeric_limits<std::int64_t>::max)() / 8;
@@ -403,6 +411,22 @@ private:
         return static_cast<T>(value);
     }
 
+    /** The bits of a sample that is an ordinary number of this computer. */
+    [[nodiscard]] std::uint64_t wordCode(const std::uint8_t* const bytes) const noexcept
+    {
+        const auto load = [bytes](auto word) -> std::uint64_t {
+            std::memcpy(&word, bytes, sizeof(word));
+            return word;
+        };
+        switch (m_channel.bits)
+        {
+        case 8U: return load(std::uint8_t{});
+        case 16U: return load(std::uint16_t{});
+        case 32U: return load(std::uint32_t{});
+        default: return load(std::uint64_t{});
+        }
+    }
+
     [[nodiscard]] const std::uint8_t* wordAt(const int row) const noexcept
     {
         return m_bytes.data() + static_cast<std::ptrdiff_t>(m_firstBit / 8 + row * (m_rowStepBits / 8));
@@ -412,7 +436,6 @@ private:
                                    const std::size_t index)
     {
         using ByteOrder = GraphicsSampleByteOrder;
-        using Type = GraphicsSampleType;
         if (index >= layout.channels.size())
             return layout.problem != nullptr ? layout.problem : "the component has no such channel";
         m_channel = layout.channels[index];
@@ -425,37 +448,10 @@ private:
         m_bytes = component.partBytes[position.part];
         if (m_bytes.size() > static_cast<std::size_t>(kMaximumBit / 8)) return "the part is too large";
 
-        const unsigned bits = m_channel.bits;
-        if (m_channel.type == Type::Float ? bits != 16U && bits != 32U && bits != 64U
-            : m_channel.type == Type::Unsigned || m_channel.type == Type::Signed ? bits == 0U || bits > 53U
-                                                                                : true)
-            return m_channel.type == Type::Unknown ? "the type of the samples is not described"
-                                                   : "samples of this size are not supported";
-        if (m_channel.columnsPerSample == 0U || m_channel.rowsPerSample == 0U || position.groupColumns == 0U
-            || m_channel.columnsPerSample > kMaximumSize || m_channel.rowsPerSample > kMaximumSize
-            || position.groupColumns > kMaximumSize || position.bitRanges.empty()
-            || position.bitRanges.size() % position.groupColumns != 0U)
-            return "the arrangement of the samples is not valid";
+        if (const char* const problem = graphics_frame_detail::channelProblem(m_channel, position)) return problem;
         m_rangesPerSample = position.bitRanges.size() / position.groupColumns;
-        for (std::size_t first = 0U; first < position.bitRanges.size(); first += m_rangesPerSample)
-        {
-            unsigned sum = 0U;
-            for (std::size_t i = 0U; i < m_rangesPerSample; ++i)
-            {
-                const unsigned part = position.bitRanges[first + i].bits;
-                if (part == 0U || part > 64U || (sum += part) > bits) return "the bit ranges do not form a sample";
-            }
-            if (sum != bits) return "the bit ranges do not form a sample";
-        }
-
         const bool most = position.bitOrder == GraphicsSampleBitOrder::MostSignificantFirst;
-        if (!most && position.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst)
-            return "the bit order is not described";
         const unsigned word = position.wordBits;
-        if ((word != 8U && word != 16U && word != 32U && word != 64U) || (most && word != 8U))
-            return "words of this size are not supported";
-        if (word != 8U && position.byteOrder != ByteOrder::LittleEndian && position.byteOrder != ByteOrder::BigEndian)
-            return "the byte order is not described";
         m_swap = word != 8U && position.byteOrder == ByteOrder::BigEndian ? word / 8U - 1U : 0U;
 
         m_width = static_cast<int>(layout.width);
