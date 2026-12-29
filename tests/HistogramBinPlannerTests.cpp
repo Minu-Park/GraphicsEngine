@@ -1,3 +1,4 @@
+#include "GraphicsImageFixture.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/HistogramBinPlanner.h"
 #include "GraphicsResourceFixture.h"
@@ -122,18 +123,9 @@ QImage floatImage(const std::vector<float>& reds)
     return image;
 }
 
-GraphicsImage mono32(const std::vector<std::uint32_t>& codes)
+GraphicsImageHandle mono32(const std::vector<std::uint32_t>& codes)
 {
-    GraphicsFrameAssembler builder;
-    auto region = builder.reserve<std::uint8_t>(codes.size() * 4U, alignof(std::uint32_t)).value();
-    std::memcpy(region.data(), codes.data(), region.size());
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
-    image.width = static_cast<int>(codes.size());
-    image.height = 1;
-    image.stride = static_cast<int>(image.pixels.size());
-    image.pixelFormat = GraphicsImagePixelFormat::Mono32;
-    return image;
+    return publishedImage({static_cast<int>(codes.size()), 1, GraphicsPixelFormat::Mono32, bytesOf(codes)});
 }
 
 GraphicsRangeHandle rangeFrame(const std::vector<float>& z)
@@ -225,11 +217,11 @@ private slots:
             actual[name] = digest(AnalysisCalculator::fromImage(
                 source, histogramRequest(mode, bins, width, source.rect())));
         };
-        const auto native = [&actual](const std::string& name, const GraphicsImage& source,
+        const auto native = [&actual](const std::string& name, const GraphicsImageHandle& source,
                                       const Mode mode, const int bins, const double width)
         {
             actual[name] = digest(AnalysisCalculator::fromGraphicsImage(
-                source, histogramRequest(mode, bins, width, QRect(0, 0, source.width, source.height))));
+                source, histogramRequest(mode, bins, width, QRect(0, 0, source->width, source->height))));
         };
         const auto range = [&actual](const std::string& name, const GraphicsRangeHandle& frame,
                                      const RangeFrameChannel channel, const Mode mode,

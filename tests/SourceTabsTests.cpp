@@ -1,3 +1,4 @@
+#include "GraphicsImageFixture.h"
 #include "GraphicsResourceFixture.h"
 #include "engine/source/SourceTabs.h"
 #include "engine/source/TabLayout.h"
@@ -36,13 +37,12 @@ std::shared_ptr<const GraphicsFrame> makeRoot(const std::vector<Resource>& resou
         {
         case kImage:
         {
-            GraphicsImage image;
-            image.width = 1;
-            image.height = 1;
-            image.stride = 1;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-            image.pixels = builder.adopt(std::vector<std::uint8_t>{0}).value();
-            builder.addImage(resource.id, std::move(image), {}, resource.group);
+            ImageSamples samples;
+            samples.width = 1;
+            samples.height = 1;
+            samples.format = GraphicsPixelFormat::Mono8;
+            samples.bytes = {0};
+            samples.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         case kRange:

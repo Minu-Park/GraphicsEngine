@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /** @file ImageDisplayPlan.h
  *  @brief Resolved conversion, presentation and readout choices for a 2D source.
  */
@@ -71,11 +73,11 @@ struct Plan
 };
 
 /** Resolves native display decisions using the requested color view and output size. */
-[[nodiscard]] Plan resolve(const GraphicsImage& source, const ImageColorView& view,
+[[nodiscard]] Plan resolve(const GraphicsImageReader& source, const ImageColorView& view,
                            const QSize& presentationSize = {});
 
 /** Normalizes the pending view for a native source transition before selecting its path. */
-[[nodiscard]] Plan resolveNewSource(const GraphicsImage& source, ImageColorView& view,
+[[nodiscard]] Plan resolveNewSource(const GraphicsImageReader& source, ImageColorView& view,
                                     const ImageColorView& scalarWindow);
 
 /** Resolves the transform for an actual QImage raster. */
@@ -86,7 +88,7 @@ struct Plan
 [[nodiscard]] Plan resolveRange(const ImageColorView& view);
 
 /** Selects storage for a decode with a different size, RGB mask or crop. */
-[[nodiscard]] Plan forNativeDecode(Plan plan, const GraphicsImage& source,
+[[nodiscard]] Plan forNativeDecode(Plan plan, const GraphicsImageReader& source,
                                    const QSize& presentationSize, quint8 rgbMask);
 
 }

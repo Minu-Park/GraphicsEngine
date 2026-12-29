@@ -1,6 +1,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include "GraphicsImageFixture.h"
 #include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -82,15 +83,22 @@ void sharedSlices()
     assert(builder.reserve<float>(1, 128).error() == GraphicsFrameError::Allocation);
     assert(builder.reserve<float>((std::numeric_limits<std::size_t>::max)()).error() == GraphicsFrameError::InvalidInput);
 
-    GraphicsImage image; image.width = 3; image.height = 1; image.stride = 3; image.bitsPerPixel = 8;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8; image.pixels = pixels;
+    ImageSamples{3, 1, GraphicsPixelFormat::Mono8}.addTo(builder, pixels, "image");
     RangeFrame range; range.width = 3; range.height = 1;
     GraphicsResourceSamples samples(builder, "range", {}, 3, 1);
     samples.add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
     samples.add(intensity, GraphicsChannelRole::Intensity, range.intensity.samples);
-    PointCloudData cloud; cloud.xyz = xyz; cloud.rgb = colors;
-    SurfaceMeshData surface; surface.xyz = xyz; surface.triangles = triangles; surface.scalars = intensity;
-    builder.addImage("image", image).addRange("range", range).addPointCloud("cloud", cloud).addSurface("surface", surface);
+    PointCloudData cloud; cloud.pointCount = 3;
+    GraphicsResourceSamples cloudSamples(builder, "cloud", {}, cloud);
+    cloudSamples.addXyz(xyz, cloud);
+    cloudSamples.addColor(colors, cloud.color);
+    SurfaceMeshData surface; surface.pointCount = 3;
+    surface.scalarFields.push_back({"Height", {}, {}});
+    GraphicsResourceSamples surfaceSamples(builder, "surface", {}, surface);
+    surfaceSamples.addXyz(xyz, surface);
+    surfaceSamples.add(intensity, GraphicsChannelRole::Unknown, surface.scalarFields.front().values.samples);
+    addGraphicsTriangles(builder, "surface", {}, triangles, surface);
+    builder.addRange("range", range).addPointCloud("cloud", cloud).addSurface("surface", surface);
     auto published = std::move(builder).publish();
     assert(published);
     assert(allocator->publishes == 1 && allocator->backing->state() == GraphicsAllocationState::Published);

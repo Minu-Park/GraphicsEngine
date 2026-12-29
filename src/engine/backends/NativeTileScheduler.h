@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file NativeTileScheduler.h
  * @brief Schedules native viewport-tile conversions for the 2D backend.
@@ -52,7 +54,9 @@ public:
     struct Request
     {
         /** Native source; shares the caller's pixel storage. */
-        GraphicsImage source;
+        /** What is converted, and the image whose values the pixel labels show. */
+        GraphicsImageHandle source;
+        GraphicsImageHandle original;
         /** Shared immutable report metadata of the same source's displayed
          * raster and captured labels; owns no frame or pixel storage.
          */

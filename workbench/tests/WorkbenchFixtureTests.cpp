@@ -3,6 +3,7 @@
 #endif
 
 #include "WorkbenchFixtures.h"
+#include "../../tests/GraphicsImageFixture.h"
 
 #include "data/GraphicsRangeReader.h"
 
@@ -21,20 +22,21 @@ void imageRevisions()
     assert(frame.isValid() && frame.images().size() == 1 && frame.ranges().empty());
     assert(frame.metadata().frameIndex == 0 && frame.metadata().frameId == "synthetic-image");
     assert(frame.images()[0].descriptor.id == "synthetic-image");
-    const auto& image = frame.images()[0].payload;
-    assert(image.isValid() && image.pixelFormat == GraphicsImagePixelFormat::Mono8);
-    assert(image.width == 161 && image.height == 97 && image.stride == 168 && image.bitsPerPixel == 8);
-    const auto retained = image.pixels;
+    const auto handle = ::imageHandle(frame);
+    const GraphicsImageReader reader(handle);
+    assert(handle->isValid() && ::imageFormat(handle) == GraphicsPixelFormat::Mono8);
+    assert(handle->width == 161 && handle->height == 97 && reader.stride == 168 && reader.info.componentBits == 8);
+    const auto retained = ::imageBytes(handle);
     assert(retained.size() == 168 * 97 && retained[0] == 24 && retained[161] == 0xcd);
     assert(retained[11 * 168 + 15] == 238 && retained[27 * 168 + 15] != 238);
     assert(retained[96 * 168 + 160] == 136);
 
     frame = makeSyntheticFrame(FixtureKind::Image, 1).value();
-    const auto& next = frame.images()[0].payload;
-    assert(frame.metadata().frameIndex == 1 && next.frameSequence == 1);
-    assert(next.pixels.data() != retained.data());
-    assert(next.pixels[0] == 28 && retained[0] == 24);
-    assert(next.pixels[11 * 168 + 15] != 238 && retained[11 * 168 + 15] == 238);
+    const auto next = ::imageBytes(frame);
+    assert(frame.metadata().frameIndex == 1);
+    assert(next.data() != retained.data());
+    assert(next[0] == 28 && retained[0] == 24);
+    assert(next[11 * 168 + 15] != 238 && retained[11 * 168 + 15] == 238);
 }
 
 void rangeRevisions()

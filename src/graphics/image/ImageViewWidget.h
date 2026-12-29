@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GraphicsEnginePresentationExport.h"
+#include "data/GraphicsImageReader.h"
 
 /**
  * @file ImageViewWidget.h
@@ -116,6 +117,8 @@ public:
     void setHoverSourceImage(const QImage& image);
     void setHoverTextProvider(std::function<QString(const QPoint&)> provider);
     /** Supplies compact raw pixel labels; empty labels suppress unsupported source formats. */
+    using NativePixelValue = std::function<QString(const QPoint&, std::optional<GraphicsImageReader>&)>;
+    void setNativePixelValueProvider(NativePixelValue provider);
     void setPixelValueProvider(std::function<QString(const QPoint&)> provider);
     /** Republishes the coordinate readout when the pointer is still inside this view. */
     void republishHover();
@@ -314,6 +317,7 @@ private:
     QRect m_previousLogicalTileRect;
     std::function<QString(const QPoint&)> m_hoverTextProvider;
     std::function<QString(const QPoint&)> m_pixelValueProvider;
+    NativePixelValue m_nativePixelValue;
     qreal m_zoomFactor = 1.0;
     qreal m_pixelAspectRatio = 1.0;
     bool m_fitMode = true;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "RhiDrawCore.h"
 #include "data/GraphicsReferencePlane.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
@@ -36,7 +38,7 @@ class RhiViewerWidget final : public QRhiWidget
 public:
     explicit RhiViewerWidget(QWidget* parent = nullptr);
 
-    void setScalarImage(const GraphicsImage&, std::uint64_t revision);
+    void setScalarImage(const GraphicsImageHandle&, std::uint64_t revision);
     bool setPreparedRange(OrganizedSource::SurfaceTopology, GraphicsRangeHandle,
                           std::uint64_t revision);
     /** Installs a payload packed off the GUI thread; stamps the inspection

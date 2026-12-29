@@ -9,6 +9,7 @@
  */
 
 #include "GraphicsField.h"
+#include "GraphicsImage.h"
 #include "MeasurementField.h"
 
 #include <array>
@@ -385,23 +386,31 @@ namespace graphics_frame_detail
     return nullptr;
 }
 
-/** Calls @p visit(reference) for every channel that a Range, a point cloud or a surface names. */
+/** Calls @p visit(reference) for every channel that an image, a Range, a point cloud or a surface names. */
 template <typename Payload, typename Visitor>
 void forEachChannelRef(Payload& payload, Visitor&& visit)
 {
-    const auto visitField = [&visit](auto& field) {
-        if (field.samples) visit(field.samples);
-        if (field.validity) visit(field.validity);
-    };
-    for (auto* const field : {&payload.z, &payload.x, &payload.y}) visitField(*field);
-    if constexpr (std::is_same_v<std::remove_const_t<Payload>, RangeFrame>)
-        for (auto* const field : {&payload.intensity, &payload.confidence}) visitField(*field);
+    if constexpr (std::is_same_v<std::remove_const_t<Payload>, GraphicsImage>)
+    {
+        for (auto& reference : payload.channels)
+            if (reference) visit(reference);
+    }
     else
-        for (auto& field : payload.scalarFields) visitField(field.values);
-    for (auto* const reference : {&payload.color.red, &payload.color.green, &payload.color.blue})
-        if (*reference) visit(*reference);
-    if constexpr (std::is_same_v<std::remove_const_t<Payload>, SurfaceMeshData>)
-        if (payload.triangles) visit(payload.triangles);
+    {
+        const auto visitField = [&visit](auto& field) {
+            if (field.samples) visit(field.samples);
+            if (field.validity) visit(field.validity);
+        };
+        for (auto* const field : {&payload.z, &payload.x, &payload.y}) visitField(*field);
+        if constexpr (std::is_same_v<std::remove_const_t<Payload>, RangeFrame>)
+            for (auto* const field : {&payload.intensity, &payload.confidence}) visitField(*field);
+        else
+            for (auto& field : payload.scalarFields) visitField(field.values);
+        for (auto* const reference : {&payload.color.red, &payload.color.green, &payload.color.blue})
+            if (*reference) visit(*reference);
+        if constexpr (std::is_same_v<std::remove_const_t<Payload>, SurfaceMeshData>)
+            if (payload.triangles) visit(payload.triangles);
+    }
 }
 
 [[nodiscard]] inline bool isUsable(const InitialView3D& view) noexcept

@@ -173,16 +173,6 @@ void describeCapture(Io& io, Capture& capture)
     describeAttributes(io, 13U, capture.attributes);
 }
 
-template <typename Io, typename Aliases>
-void describeSampleAliases(Io& io, const FieldId id, Aliases& aliases)
-{
-    io.list(id, aliases, 16U, [&io](auto& alias) {
-        io.value(1U, alias.sample);
-        io.text(2U, alias.sourceComponentId);
-        io.value(3U, alias.partIndex);
-    });
-}
-
 template <typename Io, typename References>
 void describeDerivedSources(Io& io, const FieldId id, References& sources)
 {
@@ -247,26 +237,10 @@ void describeResource(Io& io, Resource& resource)
         io.value(3U, view.distanceScale);
         io.value(4U, view.parallelProjection);
     });
-    describeSampleAliases(io, 9U, descriptor.sampleAliases);
-    describeDerivedSources(io, 10U, descriptor.derivedFromSources);
-    io.optional(11U, descriptor.rasterCoverage, [&io](auto& coverage) {
+    describeDerivedSources(io, 9U, descriptor.derivedFromSources);
+    io.optional(10U, descriptor.rasterCoverage, [&io](auto& coverage) {
         if (!describeRasterCoverageReport(io, coverage)) io.invalidLayout();
     });
-}
-
-template <typename Io, typename Image>
-void describeImage(Io& io, Image& image, const bool aliased)
-{
-    io.value(16U, image.width);
-    io.value(17U, image.height);
-    io.value(18U, image.stride);
-    io.value(19U, image.pixelFormat);
-    io.value(20U, image.packing);
-    io.value(21U, image.bitsPerPixel);
-    io.value(22U, image.declaredMonoSourceBits);
-    io.value(23U, image.sourceFormat);
-    io.value(24U, image.frameSequence);
-    if (!aliased) io.samples(25U, image.pixels);
 }
 
 // Source layout: one descriptor encoding for frame records, files and other consumers.
@@ -400,7 +374,7 @@ template <typename Io, typename Source>
 void describeSourceComponent(Io& io, Source& source)
 {
     io.record(16U, [&] { if (!describeSourceLayout(io, source.layout)) io.invalidLayout(); });
-    // A producer may place a part anywhere. resolveSourceAliases() checks the parts that an image needs aligned.
+    // A producer may place a part anywhere.
     io.list(17U, source.partBytes, GraphicsSampleComponent::kMaximumParts, [&](auto& part) {
         io.samples(1U, part, alignof(std::uint8_t));
     });
@@ -438,6 +412,21 @@ void describeCalibratedField(Io& io, const FieldId id, Field& field)
         describeOptionalNumber(io, 4U, field.invalidValue);
         describeChannelRef(io, 5U, field.validity);
     });
+}
+
+template <typename Io, typename Image>
+void describeImage(Io& io, Image& image)
+{
+    io.value(16U, image.width);
+    io.value(17U, image.height);
+    for (std::size_t i = 0U; i < image.channels.size(); ++i)
+        describeChannelRef(io, static_cast<FieldId>(18U + i), image.channels[i]);
+    io.record(22U, [&] {
+        io.value(1U, image.color.matrix);
+        io.value(2U, image.color.range);
+        io.value(3U, image.color.chromaPosition);
+    });
+    io.value(23U, image.significantBits);
 }
 
 template <typename Io, typename Color>
@@ -503,7 +492,8 @@ template <typename Io, typename Payload>
 void describePayload(Io& io, Payload& payload)
 {
     using Plain = std::remove_const_t<Payload>;
-    if constexpr (std::is_same_v<Plain, RangeFrame>) describeRange(io, payload);
+    if constexpr (std::is_same_v<Plain, GraphicsImage>) describeImage(io, payload);
+    else if constexpr (std::is_same_v<Plain, RangeFrame>) describeRange(io, payload);
     else if constexpr (std::is_same_v<Plain, SurfaceMeshData>) describeSurface(io, payload);
     else describePoints(io, payload);
 }
@@ -530,10 +520,7 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
     describeAttributes(io, 5U, metadata.attributes);
     io.value(6U, origin.loaded);
     io.value(7U, origin.component);
-    describeResources(io, 16U, images, [&io](auto& image) {
-        describeImage(io, image.payload,
-            graphics_frame_detail::hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels));
-    });
+    describeResources(io, 16U, images, [&io](auto& image) { describePayload(io, image.payload); });
     describeResources(io, 17U, ranges, [&io](auto& range) { describePayload(io, range.payload); });
     describeResources(io, 18U, clouds, [&io](auto& cloud) { describePayload(io, cloud.payload); });
     describeResources(io, 19U, surfaces, [&io](auto& surface) { describePayload(io, surface.payload); });
@@ -554,8 +541,7 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
         return {errorOf(problem), textOf(problem)};
     }
     constexpr auto known = static_cast<unsigned>(GraphicsFrameComponent::All);
-    if ((static_cast<unsigned>(content.fileOrigin.component) & ~known) != 0U
-        || !GraphicsFrameAssembler::resolveSourceAliases(content))
+    if ((static_cast<unsigned>(content.fileOrigin.component) & ~known) != 0U)
         return {GraphicsFrameError::InvalidInput, textOf(Problem::Damaged)};
     return {GraphicsFrameError::None, ""};
 }
@@ -640,33 +626,33 @@ GraphicsResult<Payload> readGraphicsPayloadRecord(const void* const data, const 
     return payload;
 }
 
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const GraphicsImage&, std::vector<std::uint8_t>&);
 template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const RangeFrame&, std::vector<std::uint8_t>&);
 template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const PointCloudData&, std::vector<std::uint8_t>&);
 template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const SurfaceMeshData&, std::vector<std::uint8_t>&);
+template GraphicsResult<GraphicsImage> readGraphicsPayloadRecord(const void*, std::size_t);
 template GraphicsResult<RangeFrame> readGraphicsPayloadRecord(const void*, std::size_t);
 template GraphicsResult<PointCloudData> readGraphicsPayloadRecord(const void*, std::size_t);
 template GraphicsResult<SurfaceMeshData> readGraphicsPayloadRecord(const void*, std::size_t);
 
-GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
-    const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output)
+GraphicsResult<std::size_t> writeGraphicsSourceReferencesRecord(
+    const std::vector<GraphicsSourceReference>& references, std::vector<std::uint8_t>& output)
 {
     TaggedRecord::RecordWriter writer(output);
-    describeSampleAliases(writer, 1U, descriptor.sampleAliases);
-    describeDerivedSources(writer, 2U, descriptor.derivedFromSources);
+    describeDerivedSources(writer, 1U, references);
     if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
     return writer.size();
 }
 
-GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
+GraphicsResult<std::vector<GraphicsSourceReference>> readGraphicsSourceReferencesRecord(
     const void* const data, const std::size_t size)
 {
     TaggedRecord::RecordReader reader(data, size);
-    GraphicsSourceRelationsRecord relations;
-    describeSampleAliases(reader, 1U, relations.sampleAliases);
-    describeDerivedSources(reader, 2U, relations.derivedFromSources);
+    std::vector<GraphicsSourceReference> references;
+    describeDerivedSources(reader, 1U, references);
     if (const Problem problem = reader.finish(); problem != Problem::None)
         return {errorOf(problem), textOf(problem)};
-    return relations;
+    return references;
 }
 
 GraphicsResult<std::size_t> writeGraphicsRasterCoverageRecord(

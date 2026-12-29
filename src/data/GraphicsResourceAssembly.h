@@ -98,16 +98,47 @@ inline void addGraphicsTriangles(GraphicsFrameAssembler& builder, const std::str
     component.payload.partBytes[part] = GraphicsFrameAssembler::asBytes(indices);
 }
 
+/** An image in a standard format with one plane, before it belongs to a frame. */
+struct GraphicsStoredImage
+{
+    GraphicsSpan<std::uint8_t> samples;
+    int width = 0;
+    int height = 0;
+    std::size_t stride = 0U;
+    GraphicsPixelFormat format = GraphicsPixelFormat::Unknown;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return !samples.empty(); }
+};
+
+/** Adds an image whose numbers have the byte order of this computer. */
+inline void addGraphicsImage(GraphicsFrameAssembler& builder, const std::string_view id, const GraphicsStoredImage& stored,
+                             const std::string_view displayName, const std::string_view groupId = {})
+{
+    using namespace graphics_frame_detail;
+    GraphicsImage image;
+    image.width = stored.width;
+    image.height = stored.height;
+    StandardImagePlan plan;
+    if (planStandardImage(stored.format, stored.width, stored.height, static_cast<int>(stored.stride), plan) == nullptr)
+    {
+        const std::size_t index = appendAddedSamples(builder.content(), id, groupId);
+        auto& component = builder.content().sourceComponents[index];
+        declareStandardImage(component, plan, stored.stride, GraphicsSampleByteOrder::Unspecified, image);
+        component.payload.partBytes.front() = stored.samples;
+    }
+    // An image without samples makes publish() fail.
+    builder.addImage(id, std::move(image), displayName, groupId);
+}
+
 /** Whether a resource refers to a source component, for its samples or as its origin. */
 template <typename Payload>
 [[nodiscard]] bool refersToGraphicsSource(const GraphicsResource<Payload>& resource, const std::string_view componentId)
 {
     bool found = false;
-    if constexpr (std::is_same_v<Payload, RangeFrame> || std::is_base_of_v<GraphicsPointSet, Payload>)
+    if constexpr (!std::is_same_v<Payload, GraphicsSampleComponent>)
         graphics_frame_detail::forEachChannelRef(resource.payload, [&](const GraphicsChannelRef& reference) {
             found = found || reference.componentId == componentId;
         });
-    for (const auto& alias : resource.descriptor.sampleAliases) found = found || alias.sourceComponentId == componentId;
     for (const auto& origin : resource.descriptor.derivedFromSources) found = found || origin.sourceComponentId == componentId;
     return found;
 }

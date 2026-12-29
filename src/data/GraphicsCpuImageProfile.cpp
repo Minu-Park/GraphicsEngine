@@ -1,25 +1,31 @@
 #include "GraphicsCpuImageProfile.h"
 #include "data/detail/GraphicsLineSampling.h"
-#include "data/detail/GraphicsNativeScalarSampling.h"
+#include "engine/GraphicsImageScalar.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
 
 namespace GraphicsCpu {
 
-std::optional<ImageLineProfile> profileImageLine(const GraphicsImage& image, PixelLine requested)
+std::optional<ImageLineProfile> profileImageLine(const GraphicsImageReader& image, PixelLine requested)
 {
-    if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid()) return std::nullopt;
+    if (!graphicsImageHasScalar(image.info) || !image.isValid()) return std::nullopt;
     const auto path = detail::profileLine(requested, image.width, image.height);
     ImageLineProfile result;
     result.line = path.reported;
-    result.distance.reserve(path.sampled.count);
-    result.values.reserve(path.sampled.count);
-    detail::PixelPathDistance distance;
+    const auto count = static_cast<std::size_t>(path.sampled.count);
+    result.distance.resize(count);
+    result.values.resize(count);
     detail::StatisticsAccumulator stats;
-    detail::visitLine(path.sampled, [&](int i, int x, int y) {
-        result.distance.push_back(distance.append(i, x, y));
-        const double value = detail::nativeScalarValueAt(image, x, y);
-        stats.add(value);
-        result.values.push_back(value);
+    image.visitScalar([&, distances = result.distance.data(), values = result.values.data()](const auto& read) {
+        // Local, so that the loop can keep the running sums in registers.
+        detail::PixelPathDistance distance;
+        detail::StatisticsAccumulator sums;
+        detail::visitLine(path.sampled, [&](int i, int x, int y) {
+            const double value = read(x, y);
+            distances[i] = distance.append(i, x, y);
+            values[i] = value;
+            sums.add(value);
+        });
+        stats = sums;
     });
     result.statistics.total = stats.total;
     result.statistics.count = stats.count;

@@ -378,9 +378,9 @@ void LiveAnalysisBindings::recalculate(LiveAnalysisBinding& binding)
     request.region.sourceId = binding.sourceId;
     if (request.region.id == 0 && request.region.shape == AnalysisRegionShape::Rectangle)
     {
-        const int width = snapshot->nativeImage.has_value() ? snapshot->nativeImage->width
+        const int width = snapshot->nativeImage ? snapshot->nativeImage->width
             : (snapshot->rangeFrame ? snapshot->rangeFrame->width : 0);
-        const int height = snapshot->nativeImage.has_value() ? snapshot->nativeImage->height
+        const int height = snapshot->nativeImage ? snapshot->nativeImage->height
             : (snapshot->rangeFrame ? snapshot->rangeFrame->height : 0);
         if (width > 0 && height > 0)
         {

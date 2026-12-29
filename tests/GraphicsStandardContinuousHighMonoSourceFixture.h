@@ -17,18 +17,17 @@ struct Case
 {
     std::uint32_t code;
     int bits;
-    GraphicsImagePixelFormat wordView;
     std::array<std::uint16_t, width * height> samples;
     std::vector<std::uint8_t> bytes;
 };
 inline const Case cases[]{
-    {0x010A0046U, 10, GraphicsImagePixelFormat::Mono10,
+    {0x010A0046U, 10,
         {0, 1, 1023, 512, 341, 700},
         {0x00, 0x04, 0xF0, 0x3F, 0x80, 0x55, 0xF1, 0x0A}},
-    {0x010C0047U, 12, GraphicsImagePixelFormat::Mono12,
+    {0x010C0047U, 12,
         {0, 257, 4095, 2048, 1365, 2748},
         {0x00, 0x10, 0x10, 0xFF, 0x0F, 0x80, 0x55, 0xC5, 0xAB}},
-    {0x010E0104U, 14, GraphicsImagePixelFormat::Mono14,
+    {0x010E0104U, 14,
         {0, 291, 16383, 8192, 5461, 10940},
         {0x00, 0xC0, 0x48, 0xF0, 0xFF, 0x03, 0x80, 0x55, 0x15, 0xAF, 0x0A}},
 };

@@ -14,6 +14,7 @@
  * behavior-neutral changes.
  */
 
+#include "../GraphicsImageFixture.h"
 #include "engine/GraphicsViewer.h"
 #include "PerfPresentation.h"
 #include "engine/GraphicsFileDialog.h"
@@ -543,34 +544,29 @@ GraphicsFrame makeRangeFrameFixture(const int width, const int height, const std
     return published ? std::move(published).value() : GraphicsFrame{};
 }
 
-GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, const int height, const std::uint64_t seed)
+ImageSamples makeImage(const GraphicsPixelFormat format, const int width, const int height, const std::uint64_t seed)
 {
-    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(
-        format, GraphicsImagePacking::Packed, width));
+    using namespace graphics_frame_detail;
+    StandardImagePlan plan;
+    if (planStandardImage(format, width, height, 0, plan) != nullptr) return {};
+    const int stride = static_cast<int>(plan.rowBytes);
     const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
-    const std::uint8_t bpp = GraphicsImageValidation::packedBitsPerPixel(format);
-    const std::size_t alignment = bpp >= 32U ? alignof(std::uint32_t) : (bpp >= 16U ? alignof(std::uint16_t) : 1U);
-    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-    auto regionRes = builder.reserve<std::uint8_t>(size, alignment);
-    if (!regionRes) return {};
-    GraphicsWriteRegion<std::uint8_t> region = std::move(regionRes).value();
+    ImageSamples image;
+    image.width = width;
+    image.height = height;
+    image.format = format;
+    image.stride = stride;
+    image.bytes.resize(size);
     Lcg random(seed);
     // Smooth gradient plus noise keeps decoded images non-trivial but deterministic.
     for (int y = 0; y < height; ++y)
     {
-        std::uint8_t* row = region.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+        std::uint8_t* row = image.bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
         for (int x = 0; x < stride; ++x)
         {
             row[x] = static_cast<std::uint8_t>(((x * 7) ^ (y * 3)) + (random.next() & 0x0FU));
         }
     }
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.pixelFormat = format;
-    image.bitsPerPixel = bpp;
     return image;
 }
 
@@ -1025,16 +1021,16 @@ void runPointCloudWorkload(Runner& runner)
 struct FormatCase
 {
     const char* name;
-    GraphicsImagePixelFormat format;
+    GraphicsPixelFormat format;
 };
 
 constexpr FormatCase kFormats[] = {
-    {"mono8", GraphicsImagePixelFormat::Mono8},
-    {"mono12packed", GraphicsImagePixelFormat::Mono12},
-    {"rgb24", GraphicsImagePixelFormat::RGB24},
-    {"ycbcr422", GraphicsImagePixelFormat::YCbCr422_8},
-    {"bayerrg12", GraphicsImagePixelFormat::BayerRG12},
-    {"rgb48", GraphicsImagePixelFormat::RGB48},
+    {"mono8", GraphicsPixelFormat::Mono8},
+    {"mono12packed", GraphicsPixelFormat::Mono12p},
+    {"rgb24", GraphicsPixelFormat::RGB8},
+    {"ycbcr422", GraphicsPixelFormat::YCbCr422_8},
+    {"bayerrg12", GraphicsPixelFormat::BayerRG12p},
+    {"rgb48", GraphicsPixelFormat::RGB16},
 };
 
 enum class ViewMode
@@ -1058,11 +1054,11 @@ void configureView(ImageViewBackend& backend, const ViewMode mode)
 /** Two alternating frames so every iteration presents a changed image. */
 struct ImagePair
 {
-    GraphicsImage a;
-    GraphicsImage b;
+    ImageSamples a;
+    ImageSamples b;
 };
 
-ImagePair makeImagePair(const GraphicsImagePixelFormat format, const int width, const int height)
+ImagePair makeImagePair(const GraphicsPixelFormat format, const int width, const int height)
 {
     return {makeImage(format, width, height, 3U), makeImage(format, width, height, 5U)};
 }
@@ -1090,10 +1086,12 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
         return;
     }
     const ImagePair& pair = images();
+    const auto sourceA = publishedImage(pair.a);
+    const auto sourceB = publishedImage(pair.b);
     ImageViewBackend backend;
     backend.resize(view.viewport);
     backend.show();
-    backend.setImage(pair.a);
+    backend.setImage(sourceA);
     configureView(backend, view.mode);
     if (view.colorView.has_value())
     {
@@ -1107,7 +1105,7 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
     runner.run({workload, name, heavy, {},
                 [&](const int i)
                 {
-                    backend.setImage(i % 2 == 0 ? pair.a : pair.b);
+                    backend.setImage(i % 2 == 0 ? sourceA : sourceB);
                     if (!waitForPresentation(backend))
                     {
                         timedOut = true;
@@ -1117,7 +1115,7 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
                 },
                 [&]()
                 {
-                    backend.setImage(pair.a);
+                    backend.setImage(sourceA);
                     (void)waitForPresentation(backend);
                     return hashImage(backend.widget()->image());
                 },
@@ -1126,7 +1124,7 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
 }
 
 void runImageStage(Runner& runner, const QString& workload, const QString& name,
-                   const GraphicsImagePixelFormat format, const ViewMode mode, const QString& note,
+                   const GraphicsPixelFormat format, const ViewMode mode, const QString& note,
                    const std::optional<ImageColorView> colorView = std::nullopt)
 {
     std::optional<ImagePair> images;
@@ -1160,11 +1158,11 @@ void runImageWorkload(Runner& runner)
     redOnly.mask = 0x01U;
     const QString transformNote = QStringLiteral(
         "ImageViewBackend::setImage at 100%; full-frame ImageDisplayTransform on a direct format");
-    runImageStage(runner, workload, QStringLiteral("mono16.window.zoom100"), GraphicsImagePixelFormat::Mono16,
+    runImageStage(runner, workload, QStringLiteral("mono16.window.zoom100"), GraphicsPixelFormat::Mono16,
                   ViewMode::Zoom100, transformNote + QStringLiteral(" (default MSB Mono window)"));
-    runImageStage(runner, workload, QStringLiteral("rgb24.maskR.zoom100"), GraphicsImagePixelFormat::RGB24,
+    runImageStage(runner, workload, QStringLiteral("rgb24.maskR.zoom100"), GraphicsPixelFormat::RGB8,
                   ViewMode::Zoom100, transformNote + QStringLiteral(" (R channel only)"), redOnly);
-    runImageStage(runner, workload, QStringLiteral("bgr24.maskR.zoom100"), GraphicsImagePixelFormat::BGR24,
+    runImageStage(runner, workload, QStringLiteral("bgr24.maskR.zoom100"), GraphicsPixelFormat::BGR8,
                   ViewMode::Zoom100, transformNote + QStringLiteral(" (R channel only)"), redOnly);
 }
 
@@ -1184,12 +1182,12 @@ void runLargeImageWorkload(Runner& runner)
     std::optional<ImagePair> mono;
     const auto bayerImages = [&]() -> const ImagePair&
     {
-        if (!bayer) bayer = makeImagePair(GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight);
+        if (!bayer) bayer = makeImagePair(GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight);
         return *bayer;
     };
     const auto monoImages = [&]() -> const ImagePair&
     {
-        if (!mono) mono = makeImagePair(GraphicsImagePixelFormat::Mono8, kLargeImageWidth, kLargeImageHeight);
+        if (!mono) mono = makeImagePair(GraphicsPixelFormat::Mono8, kLargeImageWidth, kLargeImageHeight);
         return *mono;
     };
     struct LargeStage
@@ -1311,10 +1309,12 @@ std::uint64_t hashFile(const QString& path)
     return hash;
 }
 
-GraphicsDisplayOptions saveDisplayOptions(const GraphicsImagePixelFormat format)
+GraphicsDisplayOptions saveDisplayOptions(const GraphicsPixelFormat format)
 {
     GraphicsDisplayOptions options;
-    if (graphicsImageHasWideScalar(format))
+    const auto* const registered = graphics_frame_detail::registeredFormat(format);
+    const auto* const described = registered != nullptr ? graphics_channel_table::find(*registered) : nullptr;
+    if (described != nullptr && described->bits == 32U)
     {
         options.imageScalarAutoRange = false;
         options.imageScalarMinimum = -50.0;
@@ -1339,7 +1339,7 @@ struct SaveCase
 {
     const char* name;
     SaveSource source = SaveSource::Image;
-    GraphicsImagePixelFormat format;
+    GraphicsPixelFormat format;
     int width;
     int height;
     const char* extension;
@@ -1358,37 +1358,37 @@ void runSaveWorkload(Runner& runner)
     const QString workload = QStringLiteral("W9.save");
     const SaveCase cases[] = {
         {"small.mono8.640x480.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false},
+         GraphicsPixelFormat::Mono8, 640, 480, "png", false},
         {"small.mono8.640x480.png.engine.unicode", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false, false, false,
+         GraphicsPixelFormat::Mono8, 640, 480, "png", false, false, false,
          "저장-유니코드-경로.png"},
         {"small.mono8.640x480.png.engine.overwrite", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false, false, true},
+         GraphicsPixelFormat::Mono8, 640, 480, "png", false, false, true},
         {"large.mono8.4096x4096.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 4096, 4096, "png", false},
+         GraphicsPixelFormat::Mono8, 4096, 4096, "png", false},
         {"large.mono8.4096x4096.tiff.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 4096, 4096, "tiff", false},
+         GraphicsPixelFormat::Mono8, 4096, 4096, "tiff", false},
         {"large.mono16.4096x4096.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono16, 4096, 4096, "png", false},
+         GraphicsPixelFormat::Mono16, 4096, 4096, "png", false},
         {"127mp.bayerrg8.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", false},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", false},
         {"127mp.bayerrg8.png.engine.live", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight,
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight,
          "png", false, true},
         {"127mp.bayerrg8.png.image", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", true},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", true},
         {"127mp.bayerrg8.tiff.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "tiff", false},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "tiff", false},
         {"127mp.bayerrg8.gfd.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "gfd", false},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "gfd", false},
         {"range12mp.png.engine", SaveSource::Range2D,
-         GraphicsImagePixelFormat::Mono8, 4000, 3000, "png"},
+         GraphicsPixelFormat::Mono8, 4000, 3000, "png"},
         {"range12mp.vti.engine", SaveSource::Range2D,
-         GraphicsImagePixelFormat::Mono8, 4000, 3000, "vti"},
+         GraphicsPixelFormat::Mono8, 4000, 3000, "vti"},
         {"wide.mono32float.1024x1024.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono32Float, 1024, 1024, "png", false},
+         GraphicsPixelFormat::Mono32f, 1024, 1024, "png", false},
         {"wide.mono32float.1024x1024.tiff.image", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono32Float, 1024, 1024, "tif", true},
+         GraphicsPixelFormat::Mono32f, 1024, 1024, "tif", true},
     };
 
     QTemporaryDir saveDirectory;
@@ -1432,8 +1432,8 @@ void runSaveWorkload(Runner& runner)
     });
     const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
 
-    std::optional<GraphicsImage> cachedImage;
-    GraphicsImagePixelFormat cachedFormat = GraphicsImagePixelFormat::Unknown;
+    std::optional<ImageSamples> cachedImage;
+    GraphicsPixelFormat cachedFormat = GraphicsPixelFormat::Unknown;
     QSize cachedSize;
     QString reference127mpPngHash;
     int sequence = 0;
@@ -1445,7 +1445,7 @@ void runSaveWorkload(Runner& runner)
         }
         const bool rangeSource = saveCase.source == SaveSource::Range2D;
         std::size_t sourceBytes = 0;
-        GraphicsImage source;
+        ImageSamples source;
         GraphicsFrame rangeFrame;
         if (rangeSource)
         {
@@ -1468,7 +1468,7 @@ void runSaveWorkload(Runner& runner)
                 cachedSize = QSize(saveCase.width, saveCase.height);
             }
             source = *cachedImage;
-            sourceBytes = source.pixels.size();
+            sourceBytes = source.bytes.size();
         }
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
         GraphicsViewer engine(GraphicsFrameContext::local());
@@ -1480,7 +1480,7 @@ void runSaveWorkload(Runner& runner)
             else
             {
                 GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
-                frameBuilder.addImage("image", source);
+                source.addTo(frameBuilder, "image");
                 engine.setFrame(std::move(frameBuilder).publish().value());
             }
             engine.setDisplayMode(rangeSource
@@ -1516,7 +1516,7 @@ void runSaveWorkload(Runner& runner)
             const std::lock_guard lock(reportsMutex);
             reports.clear();
         }
-        GraphicsImage liveImage;
+        ImageSamples liveImage;
         std::uint64_t livePresentedBefore = 0;
         std::uint64_t liveCoalescedBefore = 0;
         if (saveCase.livePump)
@@ -1526,7 +1526,7 @@ void runSaveWorkload(Runner& runner)
             engine.resize(1280, 800);
             engine.show();
             pumpEvents(100);
-            liveImage = makeImage(GraphicsImagePixelFormat::Mono8, 4096, 4096, 97U);
+            liveImage = makeImage(GraphicsPixelFormat::Mono8, 4096, 4096, 97U);
             const GraphicsPresentationStats stats = engine.presentationStats();
             livePresentedBefore = stats.presented;
             liveCoalescedBefore = stats.coalesced;
@@ -1548,7 +1548,7 @@ void runSaveWorkload(Runner& runner)
                 while (!liveStop.load(std::memory_order_acquire))
                 {
                     GraphicsFrameAssembler liveBuilder(GraphicsFrameContext::local());
-                    liveBuilder.addImage("live", liveImage);
+                    liveImage.addTo(liveBuilder, "live");
                     ++liveSequence;
                     const GraphicsSubmitResult result =
                         engine.setFrame(std::move(liveBuilder).publish().value());
@@ -1715,11 +1715,11 @@ void runSaveWorkload(Runner& runner)
         }
         const QString formatName = saveCase.source == SaveSource::Range2D
             ? QStringLiteral("Range2D")
-            : (saveCase.format == GraphicsImagePixelFormat::BayerRG8
+            : (saveCase.format == GraphicsPixelFormat::BayerRG8
                 ? QStringLiteral("BayerRG8")
-                : (saveCase.format == GraphicsImagePixelFormat::Mono32Float
+                : (saveCase.format == GraphicsPixelFormat::Mono32f
                     ? QStringLiteral("Mono32Float")
-                    : (saveCase.format == GraphicsImagePixelFormat::Mono16
+                    : (saveCase.format == GraphicsPixelFormat::Mono16
                         ? QStringLiteral("Mono16") : QStringLiteral("Mono8"))));
         stage[QStringLiteral("format")] = QStringLiteral("%1x%2 %3 -> %4")
             .arg(saveCase.width).arg(saveCase.height)
@@ -1728,7 +1728,7 @@ void runSaveWorkload(Runner& runner)
         {
             stage[QStringLiteral("livePump")] = true;
             stage[QStringLiteral("liveFrame")] = QStringLiteral("4096x4096 Mono8");
-            stage[QStringLiteral("liveFrameBytes")] = static_cast<double>(liveImage.pixels.size());
+            stage[QStringLiteral("liveFrameBytes")] = static_cast<double>(liveImage.bytes.size());
             stage[QStringLiteral("liveTargetHz")] = 10;
             stage[QStringLiteral("liveSubmitted")] =
                 static_cast<double>(liveSubmitted.load());
@@ -1828,7 +1828,7 @@ void runConcurrentWorkload(Runner& runner)
     });
     QElapsedTimer elapsed;
     elapsed.start();
-    runImageStage(runner, workload, name, GraphicsImagePixelFormat::BayerRG12, ViewMode::Zoom200,
+    runImageStage(runner, workload, name, GraphicsPixelFormat::BayerRG12p, ViewMode::Zoom200,
                   QStringLiteral("Compare with W3.image.4k/bayerrg12.zoom200 and W2 build p50; background threads run 12 MP cloud builds and Range2D conversions. Allocation and CPU figures include the background threads."));
     const double seconds = static_cast<double>(elapsed.elapsed()) / 1000.0;
     stop.store(true);
@@ -1857,7 +1857,7 @@ void runSourceCacheWorkload(Runner& runner)
         engine.show();
         if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
         GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
-        frameBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, 1920, 1080, 7U), "Image");
+        makeImage(GraphicsPixelFormat::RGB8, 1920, 1080, 7U).addTo(frameBuilder, "image", "Image");
         if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(frameBuilder, 1920, 1080, 11U, 0.0), "Range");
         const GraphicsFrame frame = std::move(frameBuilder).publish().value();
         for (int source = 0; source < 3; ++source)
@@ -1877,7 +1877,10 @@ void runSourceCacheWorkload(Runner& runner)
                         const auto activeSnapshot = engine.activeSourceSnapshot();
                         if (!activeSnapshot) return std::uint64_t{0};
                         const auto& current = *activeSnapshot->root;
-                        return kind == 0 ? fnv1a(current.images().front().payload.data(), current.images().front().payload.pixels.size())
+                        return kind == 0 ? [&] {
+                                const auto bytes = imageBytes(current, 0U);
+                                return fnv1a(bytes.data(), bytes.size());
+                            }()
                             : [&] {
                                 const auto bytes = samplesOf(current, current.ranges().front().payload.z.samples);
                                 return fnv1a(bytes.data(), bytes.size());
@@ -1897,7 +1900,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     if (!runner.selected(workload, stage)) return;
 
     GraphicsFrameAssembler fixtureBuilder(GraphicsFrameContext::local());
-    fixtureBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, width, height, 17U), "Image");
+    makeImage(GraphicsPixelFormat::RGB8, width, height, 17U).addTo(fixtureBuilder, "image", "Image");
     fixtureBuilder.addRange("range", makeRangeFrame(fixtureBuilder, width, height, 11U, 0.0), "Range");
     auto fixturePublished = std::move(fixtureBuilder).publish();
     if (!fixturePublished)
@@ -2056,9 +2059,9 @@ void runIngressWorkload(Runner& runner)
         std::fprintf(stderr, "[perf] setSources failed\n");
         return;
     }
-    const GraphicsImage images[] = {
-        makeImage(GraphicsImagePixelFormat::RGB24, 1280, 720, 7U),
-        makeImage(GraphicsImagePixelFormat::RGB24, 1280, 720, 9U)};
+    const ImageSamples images[] = {
+        makeImage(GraphicsPixelFormat::RGB8, 1280, 720, 7U),
+        makeImage(GraphicsPixelFormat::RGB8, 1280, 720, 9U)};
     std::atomic<std::uint64_t> perSource[3]{};
     std::atomic<bool> stop{false};
     engine.resetPresentationStats();
@@ -2074,7 +2077,7 @@ void runIngressWorkload(Runner& runner)
             {
                 ++sequence;
                 GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
-                frameBuilder.addImage("image", images[sequence % 2], "Image");
+                images[sequence % 2].addTo(frameBuilder, "image", "Image");
                 GraphicsSubmitOptions submit;
                 submit.source = bindings[source];
                 submit.onOutcome = [&perSource, source](const GraphicsFrameEvent& event)

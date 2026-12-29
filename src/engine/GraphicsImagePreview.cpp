@@ -22,7 +22,7 @@ bool exceedsPreviewBound(const QRect& rect) {
 }
 }
 
-GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& source, const QRect& rect, int maximumDimension) {
+GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImageReader& source, const QRect& rect, int maximumDimension) {
     GraphicsImagePreview result; result.sourceRect = rect;
     if (!source.isValid() || !validPreviewExtent(rect, source.width, source.height, maximumDimension)) {
         result.error = "Invalid native image, crop, or preview dimension."; return result;
@@ -30,11 +30,8 @@ GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& source, const
     if (exceedsPreviewBound(rect)) {
         result.error = "Preview crop exceeds the 64 MiB conversion bound."; return result;
     }
-    switch (source.pixelFormat) {
-    case GraphicsImagePixelFormat::Mono8: case GraphicsImagePixelFormat::Mono16:
-    case GraphicsImagePixelFormat::RGB24: case GraphicsImagePixelFormat::BGR24:
-    case GraphicsImagePixelFormat::RGBA32: break;
-    default: result.error = "Preview supports unpacked Mono8/Mono16/RGB24/BGR24/RGBA32; use native scene export for other formats."; return result;
+    if (!source.info.raster() && !source.info.rgba32()) {
+        result.error = "Preview supports unpacked Mono8/Mono16/RGB8/BGR8/RGBa8; use native scene export for other formats."; return result;
     }
     QImage storage;
     const auto decoded = NativeImageConversion::convertGraphicsImageToQImage(source, storage, {}, 1);

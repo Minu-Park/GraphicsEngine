@@ -88,32 +88,42 @@ class GraphicsFrameBuilder final
         [[nodiscard]] GraphicsFrameBuilder& frameBuilder() const noexcept { return *m_builder; }
         [[nodiscard]] std::size_t resourceIndex() const noexcept { return m_index; }
 
-        template <typename T>
-        [[nodiscard]] T* samples(GraphicsSpan<T> Payload::*const channel) const
-        {
-            if (!m_builder->commit()) return nullptr;
-            return writableSamples(entry().payload.*channel);
-        }
-
     private:
         GraphicsFrameBuilder* m_builder;
         std::size_t m_index;
     };
 
 public:
+    /** An image, whose samples the producer writes here, or which refers to samples that exist already. */
     class Image final : public Resource<GraphicsImage>
     {
     public:
-        /** First byte of the rows, which are `stride` bytes apart. */
+        /** First byte of the new samples, whose rows are stride() apart. Null if the samples existed already. */
         [[nodiscard]] std::uint8_t* data() const
         {
-            return graphics_frame_detail::hasSampleAlias(descriptor(), GraphicsAliasedSample::ImagePixels)
-                ? nullptr : samples(&GraphicsImage::pixels);
+            return m_component == kNone ? nullptr : frameBuilder().template writablePart<std::uint8_t>(m_component, 0U);
         }
+        /** First byte of a row of new samples. */
+        [[nodiscard]] std::uint8_t* row(const int y) const
+        {
+            std::uint8_t* const first = data();
+            return first == nullptr ? nullptr : first + static_cast<std::size_t>(y) * m_stride;
+        }
+        /** Bytes from one row of new samples to the next. */
+        [[nodiscard]] std::size_t stride() const noexcept { return m_stride; }
 
     private:
         friend class GraphicsFrameBuilder;
-        using Resource::Resource;
+        static constexpr std::size_t kNone = (std::numeric_limits<std::size_t>::max)();
+
+        Image(GraphicsFrameBuilder& builder, const std::size_t index, const std::size_t component = kNone,
+              const std::size_t stride = 0U) noexcept
+            : Resource(builder, index), m_component(component), m_stride(stride)
+        {
+        }
+
+        std::size_t m_component;
+        std::size_t m_stride;
     };
 
     /**
@@ -445,41 +455,97 @@ public:
     GraphicsFrameBuilder& operator=(GraphicsFrameBuilder&&) = delete;
 
     /**
-     * Adds a copy of existing samples. They are read when the memory is obtained, so they must
-     * stay valid until publish(). Copied rows are stored without padding; samples that are used
-     * in place, see reserve(), keep the stride of @p source. Always step from row to row by
-     * `stride` of the image. Samples behind GraphicsImageSource::bytes become zero in publish();
-     * when another resource of the frame holds those bytes, the image is copied instead.
+     * Adds existing samples. They stay in place inside a fixed buffer and the latest reserve(), if they are aligned.
+     * Others are copied when the memory is obtained, without the padding of their rows, so they must stay valid until
+     * publish().
      */
     Image addImage(const std::string_view id, const GraphicsImageSource& source,
                    const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        graphics_image_detail::ImagePlan plan;
-        const GraphicsImageFailure failure = source.data == nullptr
-            ? GraphicsImageFailure::MissingBytes : graphics_image_detail::planImage(source, plan);
-        return addPlannedImage(id, source, plan, failure, displayName, groupId);
+        const char* problem = nullptr;
+        graphics_frame_detail::StandardImagePlan plan;
+        const std::size_t index = appendImage(id, source, plan, problem, displayName, groupId);
+        if (problem == nullptr && source.data == nullptr) problem = "there are no samples to add";
+        if (problem != nullptr) failResource("image", id, problem);
+        if (m_error != GraphicsFrameError::None) return Image(*this, index);
+
+        auto& content = m_assembler.content();
+        const std::size_t stride = source.stride != 0 ? static_cast<std::size_t>(source.stride) : plan.rowBytes;
+        const auto rows = static_cast<std::size_t>(source.height);
+        std::size_t bytes = stride * (rows - 1U) + plan.rowBytes;
+        if (source.bytes != 0U) bytes = (std::min)(bytes, source.bytes);
+        const std::size_t component = graphics_frame_detail::appendAddedSamples(content, id, groupId);
+        auto& target = content.sourceComponents[component];
+        graphics_frame_detail::declareStandardImage(target, plan, stride, source.byteOrder, content.images[index].payload);
+        if (placeInput(source.data, bytes, plan.alignment, target.payload.partBytes.front(), "image", id))
+            return Image(*this, index);
+
+        Pending pending;
+        pending.inputSamples = source.data;
+        pending.bytes = bytes;
+        pending.alignment = plan.alignment;
+        if (stride != plan.rowBytes)
+        {
+            // Without the padding. An incomplete last row stays incomplete.
+            pending.rowBytes = plan.rowBytes;
+            pending.rowStride = stride;
+            pending.bytes = bytes / stride * plan.rowBytes + (std::min)(bytes % stride, plan.rowBytes);
+            target.payload.layout.parts.front().raster->rowStrideBits = std::uint64_t{plan.rowBytes} * 8U;
+        }
+        declare(pending, component);
+        return Image(*this, index);
     }
 
     /**
-     * Adds an image that the producer fills through the result. The rows follow each other
-     * without padding unless @p stride states the bytes from one row to the next. Raw needs a
-     * stride. A JPEG has no fixed size: write it into the memory of reserve() and add it from there.
-     * @p packing states how the producer writes samples of 10, 12 and 14 bits.
+     * Adds an image that the producer fills through the result. The rows follow each other without padding unless
+     * @p stride states the bytes from one row to the next. Numbers have the byte order of this computer.
      */
-    Image addImage(const std::string_view id, const int width, const int height, const GraphicsImagePixelFormat format,
-                   const std::string_view displayName = {}, const std::string_view groupId = {}, const int stride = 0,
-                   const GraphicsImagePacking packing = GraphicsImagePacking::Packed)
+    Image addImage(const std::string_view id, const int width, const int height, const GraphicsPixelFormat format,
+                   const std::string_view displayName = {}, const std::string_view groupId = {}, const int stride = 0)
     {
-        GraphicsImageSource shape{nullptr, width, height, format, stride};
-        shape.packing = packing;
-        graphics_image_detail::ImagePlan plan;
-        GraphicsImageFailure failure = graphics_image_detail::planImage(shape, plan);
-        if (failure == GraphicsImageFailure::None)
+        const char* problem = nullptr;
+        graphics_frame_detail::StandardImagePlan plan;
+        const std::size_t index = appendImage(id, {nullptr, width, height, format, stride}, plan, problem, displayName, groupId);
+        if (problem != nullptr) failResource("image", id, problem);
+        if (m_error != GraphicsFrameError::None) return Image(*this, index);
+
+        auto& content = m_assembler.content();
+        const std::size_t rowStep = stride != 0 ? static_cast<std::size_t>(stride) : plan.rowBytes;
+        const std::size_t component = graphics_frame_detail::appendAddedSamples(content, id, groupId);
+        graphics_frame_detail::declareStandardImage(content.sourceComponents[component], plan, rowStep,
+                                                    GraphicsSampleByteOrder::Unspecified, content.images[index].payload);
+        Pending pending;
+        pending.bytes = rowStep * static_cast<std::size_t>(height);
+        pending.alignment = plan.alignment;
+        declare(pending, component);
+        return Image(*this, index, component, rowStep);
+    }
+
+    /**
+     * Adds an image of the samples of a source component, all of its channels. Nothing is copied. For some of the
+     * channels, or for channels of several components, set the `channels` of the result.
+     */
+    Image addImage(const std::string_view id, const SourceComponent& samples, const std::string_view displayName = {},
+                   const std::string_view groupId = {})
+    {
+        const std::size_t index = append(id, GraphicsImage{}, displayName, groupId);
+        auto& content = m_assembler.content();
+        const auto& component = content.sourceComponents[samples.resourceIndex()];
+        auto& image = content.images[index].payload;
+        std::uint64_t width = 0U;
+        std::uint64_t height = 0U;
+        const char* problem = graphics_frame_detail::componentSize(component.payload.layout, width, height);
+        constexpr auto kLimit = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
+        if (problem == nullptr && (width > kLimit || height > kLimit)) problem = "it is too large";
+        if (problem == nullptr) problem = graphics_frame_detail::referToAllChannels(component, image);
+        if (problem != nullptr)
         {
-            plan.stride = plan.sourceStride;
-            plan.bytes = plan.stride * static_cast<std::size_t>(height);
+            failResource("image", id, problem);
+            return Image(*this, index);
         }
-        return addPlannedImage(id, shape, plan, failure, displayName, groupId);
+        image.width = static_cast<int>(width);
+        image.height = static_cast<int>(height);
+        return Image(*this, index);
     }
 
     /** Adds a Range. Give it Z samples with addZ(), or let `range->z` refer to a channel of a source component. */
@@ -536,8 +602,7 @@ public:
                 continue;
 
             Pending pending;
-            pending.kind = Component::SourceComponent;
-            pending.sourcePartIndex = part;
+            pending.part = part;
             pending.inputSamples = source.data;
             pending.bytes = source.bytes;
             pending.alignment = graphics_frame_detail::naturalPartAlignment(layout, part);
@@ -551,32 +616,6 @@ public:
                                        const std::string_view displayName = {}, const std::string_view groupId = {})
     {
         return addSourceComponent(id, layout, parts.data(), parts.size(), displayName, groupId);
-    }
-
-    /**
-     * Adds an exact typed image presentation of an already declared standard source part,
-     * retaining its stride, readable bytes and original identity without a copy.
-     * The result does not grant write access to those pixels.
-     */
-    Image addSourceImageView(const std::string_view id, const std::string_view sourceComponentId,
-                             const std::uint32_t partIndex, const std::string_view displayName = {},
-                             const std::string_view groupId = {})
-    {
-        const auto shape = sourceView(sourceComponentId, partIndex);
-        GraphicsImage image;
-        if (shape)
-        {
-            image.width = shape->width;
-            image.height = shape->height;
-            image.stride = shape->stride;
-            image.pixelFormat = shape->pixelFormat;
-            image.packing = shape->packing;
-        }
-        else failResource("image", id, "the source part has no exact supported image view");
-        const auto index = append(id, std::move(image), displayName, groupId);
-        m_assembler.content().images[index].descriptor.sampleAliases.push_back(
-            {GraphicsAliasedSample::ImagePixels, std::string(sourceComponentId), partIndex});
-        return Image(*this, index);
     }
 
     /** Adds a point cloud. Give it coordinates with addXyz(), or let its fields refer to channels of a source component. */
@@ -605,9 +644,8 @@ public:
 
     /**
      * Obtains @p bytes of frame memory before their layout is known, for a device that
-     * writes into its destination first. An image source that points into the latest such
-     * memory and needs no conversion is used in place, with its stride. Aligned samples that
-     * are added to another resource from this memory also stay in place. Returns null after an error.
+     * writes into its destination first. Aligned samples that are added to a resource from the latest such memory stay
+     * in place, and an image keeps its stride. Returns null after an error.
      */
     [[nodiscard]] std::uint8_t* reserve(const std::size_t bytes)
     {
@@ -627,7 +665,6 @@ public:
         if (m_assembler.isPublished())
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
         if (m_error != GraphicsFrameError::None) return {m_error, m_errorReason};
-        if (!settleInPlaceImages()) return {m_error, m_errorReason};
         if (m_fixedBuffer)
         {
             if (!finalizeFixedBufferFrame()) return {m_error, m_errorReason};
@@ -642,20 +679,19 @@ public:
     }
 
 private:
-    /** A resource whose memory is not obtained yet. */
+    /** A part of a source component whose memory is not obtained yet. All other resources refer to such parts. */
     struct Pending
     {
-        /** Image or SourceComponent. All other resources refer to samples of source components. */
-        Component kind = Component::None;
-        /** Position in the resource list of its kind. */
-        std::size_t index = 0;
-        std::size_t bytes = 0;
-        std::size_t alignment = 1;
-        std::size_t offset = 0;
-        GraphicsImageSource image;
-        /** Read-only source whose samples are copied when placed, rather than filled by the producer. */
+        std::size_t component = 0U;
+        std::size_t part = 0U;
+        std::size_t bytes = 0U;
+        std::size_t alignment = 1U;
+        std::size_t offset = 0U;
+        /** Existing samples that are copied when the part gets its memory. Null if the producer writes them. */
         const void* inputSamples = nullptr;
-        std::size_t sourcePartIndex = 0U;
+        /** Set if the padding between the rows of the existing samples is left out. */
+        std::size_t rowBytes = 0U;
+        std::size_t rowStride = 0U;
     };
 
     /** Up to N elements without memory of their own; only a frame that needs more allocates. */
@@ -730,54 +766,21 @@ private:
         return resources<Payload>(content).size() - 1U;
     }
 
-    [[nodiscard]] std::optional<graphics_frame_detail::SourceViewShape> sourceView(
-        const std::string_view id, const std::size_t partIndex)
+    /** Adds the image without samples, even after an error. Sets @p problem if there is no such image. */
+    [[nodiscard]] std::size_t appendImage(const std::string_view id, const GraphicsImageSource& source,
+                                          graphics_frame_detail::StandardImagePlan& plan, const char*& problem,
+                                          const std::string_view displayName, const std::string_view groupId)
     {
-        auto& sources = m_assembler.content().sourceComponents;
-        for (std::size_t index = 0U; index < sources.size(); ++index)
-        {
-            auto& source = sources[index];
-            if (source.descriptor.id != id) continue;
-            const auto shape = graphics_frame_detail::sourceViewShape(source.payload.layout, partIndex);
-            if (!shape || partIndex >= source.payload.partBytes.size()) return std::nullopt;
-            const auto& span = source.payload.partBytes[partIndex];
-            std::size_t bytes = span.size();
-            Pending* input = nullptr;
-            m_pending.forEach([&](Pending& pending) {
-                if (pending.kind == Component::SourceComponent && pending.index == index
-                    && pending.sourcePartIndex == partIndex) { bytes = pending.bytes; input = &pending; }
-            });
-            if (!shape->matchesReadableBytes(bytes)) return std::nullopt;
-            const auto alignment = shape->alignment;
-            if (input)
-            {
-                input->alignment = (std::max)(input->alignment, alignment);
-            }
-            else if (!span.empty() && reinterpret_cast<std::uintptr_t>(span.data()) % alignment != 0U)
-            {
-                // A raw source can be unaligned and stay in its slot. Only the
-                // requested typed view warrants a move; keep the usual single
-                // whole-frame fallback for fixed frames.
-                if (m_fixedBuffer) m_fixedNeedsFallback = true;
-                else if (m_sourceOpened)
-                {
-                    failResource("source-component", id, "declare typed views before obtaining the frame memory");
-                    return std::nullopt;
-                }
-                else
-                {
-                    Pending pending;
-                    pending.kind = Component::SourceComponent;
-                    pending.sourcePartIndex = partIndex;
-                    pending.inputSamples = span.data();
-                    pending.bytes = span.size();
-                    pending.alignment = alignment;
-                    declare(pending, index);
-                }
-            }
-            return shape;
-        }
-        return std::nullopt;
+        problem = graphics_frame_detail::planStandardImage(source.format, source.width, source.height, source.stride, plan);
+        const std::size_t stride = source.stride != 0 ? static_cast<std::size_t>(source.stride) : plan.rowBytes;
+        if (problem == nullptr
+            && static_cast<std::size_t>(source.height) > (std::numeric_limits<std::ptrdiff_t>::max)() / stride)
+            problem = "the image is too large";
+        GraphicsImage image;
+        image.width = source.width;
+        image.height = source.height;
+        image.significantBits = source.significantBits;
+        return append(id, std::move(image), displayName, groupId);
     }
 
     /** Index of the source component with the samples that are added to a resource. Creates it for the first ones. */
@@ -823,8 +826,7 @@ private:
                  || !placeInput(existing, samples * sizeof(T), alignof(T), bytes, name, owner.id))
         {
             Pending pending;
-            pending.kind = Component::SourceComponent;
-            pending.sourcePartIndex = part;
+            pending.part = part;
             pending.inputSamples = existing;
             pending.bytes = samples * sizeof(T);
             pending.alignment = alignof(T);
@@ -842,53 +844,6 @@ private:
             writableSamples(m_assembler.content().sourceComponents[component].payload.partBytes[part]));
     }
 
-    Image addPlannedImage(const std::string_view id, const GraphicsImageSource& source,
-                          const graphics_image_detail::ImagePlan& plan, const GraphicsImageFailure failure,
-                          const std::string_view displayName, const std::string_view groupId)
-    {
-        GraphicsImage image;
-        image.width = source.width;
-        image.height = source.height;
-        image.pixelFormat = plan.format;
-        image.declaredMonoSourceBits = source.significantBits;
-        image.packing = source.packing;
-        const bool valid = failure == GraphicsImageFailure::None;
-        const char* reservedError = nullptr;
-        const ReservedPlacement placement =
-            valid ? placeInReservedMemory(source, plan, image, reservedError) : ReservedPlacement::Outside;
-        if (valid && placement == ReservedPlacement::Outside) image.stride = static_cast<int>(plan.stride);
-
-        Pending pending;
-        pending.kind = Component::Image;
-        pending.image = source;
-        pending.bytes = plan.bytes;
-        pending.alignment = plan.alignment;
-        const std::size_t index = append(id, std::move(image), displayName, groupId);
-        if (!valid)
-            failResource("image", id, graphics_image_detail::failureText(failure),
-                         failure == GraphicsImageFailure::ExtentOverflow ? GraphicsFrameError::Capacity
-                                                                         : GraphicsFrameError::InvalidInput);
-        else if (placement == ReservedPlacement::Invalid)
-            failResource("image", id, reservedError ? reservedError : "image samples do not fit in the reserved buffer",
-                         GraphicsFrameError::InvalidInput);
-        else if (placement == ReservedPlacement::Outside)
-        {
-            if (m_fixedBuffer && source.conversion != GraphicsImageConversion::Copy) m_fixedNeedsFallback = true;
-            declare(pending, index);
-        }
-        else if (placement == ReservedPlacement::Placed && source.format != GraphicsImagePixelFormat::Jpeg
-                 && source.bytes != 0U)
-        {
-            const auto& pixels = m_assembler.content().images[index].payload.pixels;
-            if (source.bytes < pixels.sizeBytes())
-            {
-                pending.index = index;
-                m_shortImages.push_back({pending, static_cast<int>(plan.stride), pixels.byteOffset() + source.bytes});
-            }
-        }
-        return Image(*this, index);
-    }
-
     [[nodiscard]] static constexpr const char* kindName(const Component kind) noexcept
     {
         return kind == Component::Range ? "range" : kind == Component::PointCloud ? "point-cloud" : "surface";
@@ -901,9 +856,9 @@ private:
             failResource(kindName(kind), id, "it is too large", GraphicsFrameError::Capacity);
     }
 
-    void declare(Pending& pending, const std::size_t index)
+    void declare(Pending& pending, const std::size_t component)
     {
-        pending.index = index;
+        pending.component = component;
         if (m_error != GraphicsFrameError::None) return;
         m_pending.add(pending);
     }
@@ -930,74 +885,6 @@ private:
     void recordFixedOccupied(const std::size_t begin, const std::size_t end)
     {
         if (begin < end) m_fixedOccupied.add({begin, end});
-    }
-
-    enum class ReservedPlacement : std::uint8_t { Outside, Placed, Invalid };
-
-    /**
-     * Points @p image at its samples in the memory of reserve() or of a fixed buffer. Rejects any
-     * range that overlaps the reserved memory without fitting inside it cleanly, so an image inside
-     * the buffer is never copied onto itself and a partial overlap becomes a clear error.
-     */
-    [[nodiscard]] ReservedPlacement placeInReservedMemory(const GraphicsImageSource& source,
-                                                          const graphics_image_detail::ImagePlan& plan,
-                                                          GraphicsImage& image,
-                                                          const char*& errorReason) noexcept
-    {
-        if (m_assembler.isPublished() || source.data == nullptr || m_reservedMemory.empty())
-            return ReservedPlacement::Outside;
-        const auto first = reinterpret_cast<std::uintptr_t>(m_reservedMemory.data());
-        if (first == 0U) return ReservedPlacement::Outside;
-        const auto reservedSize = m_reservedMemory.size();
-        const auto last = first + reservedSize;
-        const auto address = reinterpret_cast<std::uintptr_t>(source.data);
-        const bool isJpeg = source.format == GraphicsImagePixelFormat::Jpeg;
-        const std::size_t stride = isJpeg ? plan.stride : plan.sourceStride;
-        const auto height = static_cast<std::size_t>(source.height);
-        if (!isJpeg && stride > 0U && height > (std::numeric_limits<std::size_t>::max)() / stride)
-        {
-            errorReason = "image extent overflows address space";
-            return ReservedPlacement::Invalid;
-        }
-        const std::size_t bytes = isJpeg ? plan.bytes : stride * height;
-        if (bytes == 0U) return ReservedPlacement::Outside;
-
-        // Overlap check without pointer/integer wraparound: [address, address + bytes) vs [first, last).
-        const bool startsBeforeEnd = address < last;
-        const bool endsAfterStart = address >= first || (first - address) < bytes;
-        if (!(startsBeforeEnd && endsAfterStart)) return ReservedPlacement::Outside;
-
-        if (address < first || bytes > last - address)
-        {
-            if (!m_fixedBuffer) return ReservedPlacement::Outside;
-            errorReason = "image samples reach outside the fixed frame buffer";
-            return ReservedPlacement::Invalid;
-        }
-        if (address % plan.alignment != 0U
-            || source.conversion != GraphicsImageConversion::Copy
-            || stride > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
-        {
-            if (m_fixedBuffer) m_fixedNeedsFallback = true;
-            return ReservedPlacement::Outside;
-        }
-        const auto offset = static_cast<std::size_t>(address - first);
-        if (m_fixedBuffer)
-        {
-            try
-            {
-                recordFixedOccupied(offset, offset + bytes);
-            }
-            catch (...)
-            {
-                errorReason = "could not record fixed buffer placement";
-                return ReservedPlacement::Invalid;
-            }
-        }
-        image.stride = static_cast<int>(stride);
-        image.pixels = m_reservedMemory.subspan(offset, bytes);
-        // Row padding and missing samples are cleared at publication, when every resource
-        // that may hold those bytes is declared (in either declaration order).
-        return ReservedPlacement::Placed;
     }
 
     /** Uses the already-owned backing, never a separate borrow of producer memory. */
@@ -1071,7 +958,7 @@ private:
             return false;
         }
         std::uint8_t* const memory = reserved.value().data();
-        // Zero-fill scratch so unwritten bytes and image row padding never carry stale data.
+        // Bytes that the producer does not write never carry stale data.
         std::memset(memory, 0, total);
         const GraphicsSpan<std::uint8_t> block = m_fixedScratch->seal(std::move(reserved).value());
         m_pending.forEach([&](const Pending& pending) {
@@ -1191,232 +1078,16 @@ private:
         }
     };
 
-    /** An image used in place whose source has fewer bytes than its rows span. */
-    struct ShortImage
-    {
-        /** Copies the delivered samples when the image cannot stay. */
-        Pending copy;
-        int copyStride = 0;
-        /** Offset in the allocation behind the last delivered byte. */
-        std::size_t deliveredEnd = 0;
-        bool moves = false;
-    };
-
-    /** Where the samples of an image lie in its allocation: @p rows runs of @p rowBytes, @p stride apart. */
-    struct SampleRows
-    {
-        std::size_t begin = 0;
-        std::size_t end = 0;
-        std::size_t stride = 1;
-        std::size_t rowBytes = 1;
-        std::size_t rows = 0;
-    };
-
-    /** Rows without padding, or of a layout without known samples, count as one run. */
-    [[nodiscard]] static SampleRows sampleRows(const GraphicsImage& image) noexcept
-    {
-        const std::size_t bytes = image.pixels.sizeBytes();
-        SampleRows result{image.pixels.byteOffset(), image.pixels.byteOffset() + bytes, bytes, bytes, 1U};
-        if (image.pixelFormat == GraphicsImagePixelFormat::Jpeg || image.stride <= 0 || image.height <= 0)
-            return result;
-        const auto rowBytes = GraphicsImageValidation::minimumRowBytes(image.pixelFormat, image.packing, image.width);
-        const auto stride = static_cast<std::size_t>(image.stride);
-        if (rowBytes == 0U || rowBytes >= stride) return result;
-        result.stride = stride;
-        result.rowBytes = rowBytes;
-        result.rows = (std::min)(static_cast<std::size_t>(image.height), bytes / stride);
-        return result;
-    }
-
-    /** Calls @p visit with the bounds of every original part in @p allocation. */
-    template <typename Visit>
-    void forEachPart(const graphics_frame_detail::GraphicsAllocation* const allocation, Visit&& visit) noexcept
-    {
-        for (const auto& source : m_assembler.content().sourceComponents)
-            for (const auto& span : source.payload.partBytes)
-                if (!span.empty() && span.allocation().get() == allocation)
-                    visit(span.byteOffset(), span.byteOffset() + span.sizeBytes());
-    }
-
-    /** Whether another resource has bytes between the first and the last byte of @p image. */
-    [[nodiscard]] bool sharesBytes(const GraphicsImage& image) noexcept
-    {
-        const auto* const allocation = image.pixels.allocation().get();
-        const std::size_t begin = image.pixels.byteOffset();
-        const std::size_t end = begin + image.pixels.sizeBytes();
-        bool shares = false;
-        const auto check = [&](const std::size_t first, const std::size_t last) {
-            shares |= first < end && last > begin;
-        };
-        forEachPart(allocation, check);
-        for (const auto& other : m_assembler.content().images)
-        {
-            const auto& pixels = other.payload.pixels;
-            if (&other.payload != &image && !pixels.empty() && pixels.allocation().get() == allocation)
-                check(pixels.byteOffset(), pixels.byteOffset() + pixels.sizeBytes());
-        }
-        return shares;
-    }
-
     /**
-     * The first bytes in [@p begin, @p end) of @p allocation that a resource holds: every byte of
-     * a source part, and the delivered samples of an image.
-     * Starts at @p end when there are none. Allocates nothing.
-     */
-    [[nodiscard]] FixedRange nextHeld(const graphics_frame_detail::GraphicsAllocation* const allocation,
-                                      const std::size_t begin, const std::size_t end) noexcept
-    {
-        FixedRange found{end, end};
-        const auto offer = [&](std::size_t first, std::size_t last) {
-            first = (std::max)(first, begin);
-            last = (std::min)(last, end);
-            if (first >= last) return;
-            if (first < found.begin) found = {first, last};
-            else if (first == found.begin) found.end = (std::max)(found.end, last);
-        };
-        forEachPart(allocation, offer);
-        const auto& content = m_assembler.content();
-        for (std::size_t index = 0U; index < content.images.size(); ++index)
-        {
-            const GraphicsImage& image = content.images[index].payload;
-            if (image.pixels.empty() || image.pixels.allocation().get() != allocation) continue;
-            const SampleRows samples = sampleRows(image);
-            std::size_t deliveredEnd = samples.end;
-            for (const ShortImage& shortImage : m_shortImages)
-                if (shortImage.copy.index == index) deliveredEnd = shortImage.deliveredEnd;
-            // Only the row at or behind begin can hold the first bytes.
-            std::size_t row = begin > samples.begin ? (begin - samples.begin) / samples.stride : 0U;
-            if (begin >= samples.begin + row * samples.stride + samples.rowBytes) ++row;
-            if (row >= samples.rows) continue;
-            const std::size_t first = samples.begin + row * samples.stride;
-            offer(first, (std::min)(first + samples.rowBytes, deliveredEnd));
-        }
-        return found;
-    }
-
-    /** Zeroes [@p begin, @p end) of the allocation of @p image, except for bytes that a resource holds. */
-    void clearUnheld(const GraphicsImage& image, const std::size_t begin, const std::size_t end) noexcept
-    {
-        auto* const memory = const_cast<std::uint8_t*>(image.pixels.data());
-        const std::size_t origin = image.pixels.byteOffset();
-        for (std::size_t next = begin; next < end;)
-        {
-            const FixedRange held = nextHeld(image.pixels.allocation().get(), next, end);
-            std::memset(memory + (next - origin), 0, held.begin - next);
-            next = held.end;
-        }
-    }
-
-    /** Clears the row padding of an image in the fixed buffer. */
-    void clearRowPadding(const GraphicsImage& image) noexcept
-    {
-        const SampleRows samples = sampleRows(image);
-        if (samples.rowBytes >= samples.stride) return;
-        if (!sharesBytes(image))
-        {
-            auto* const memory = const_cast<std::uint8_t*>(image.pixels.data());
-            for (std::size_t row = 0U; row < samples.rows; ++row)
-                std::memset(memory + row * samples.stride + samples.rowBytes, 0, samples.stride - samples.rowBytes);
-            return;
-        }
-        // An original of the same rows holds all of their padding.
-        const FixedRange held = nextHeld(image.pixels.allocation().get(), samples.begin, samples.end);
-        if (held.begin == samples.begin && held.end == samples.end) return;
-        for (std::size_t row = 0U; row < samples.rows; ++row)
-        {
-            const std::size_t first = samples.begin + row * samples.stride;
-            clearUnheld(image, first + samples.rowBytes, first + samples.stride);
-        }
-    }
-
-    [[nodiscard]] bool missingSamplesAreHeld(const ShortImage& shortImage) noexcept
-    {
-        const GraphicsImage& image = m_assembler.content().images[shortImage.copy.index].payload;
-        const SampleRows samples = sampleRows(image);
-        for (std::size_t row = (shortImage.deliveredEnd - samples.begin) / samples.stride; row < samples.rows; ++row)
-        {
-            const std::size_t first = samples.begin + row * samples.stride;
-            const std::size_t begin = (std::max)(first, shortImage.deliveredEnd);
-            const std::size_t end = first + samples.rowBytes;
-            if (begin < end && nextHeld(image.pixels.allocation().get(), begin, end).begin != end) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Clears what the images used in place leave over: missing samples, and in a fixed buffer
-     * also row padding. No byte that a resource of the frame holds is written. An image whose
-     * missing samples lie in such bytes would show them as its own, so it becomes a copy.
-     */
-    [[nodiscard]] bool settleInPlaceImages()
-    {
-        auto& images = m_assembler.content().images;
-        // A caller may have given the image other pixels since it was added.
-        m_shortImages.erase(std::remove_if(m_shortImages.begin(), m_shortImages.end(),
-            [&](const ShortImage& shortImage) {
-                return images[shortImage.copy.index].payload.pixels.data() != shortImage.copy.image.data;
-            }), m_shortImages.end());
-        // Decide while every resource still has its place, and clear before a copy is placed.
-        for (ShortImage& shortImage : m_shortImages) shortImage.moves = missingSamplesAreHeld(shortImage);
-        for (const ShortImage& shortImage : m_shortImages)
-        {
-            const GraphicsImage& image = images[shortImage.copy.index].payload;
-            if (!shortImage.moves)
-                clearUnheld(image, shortImage.deliveredEnd, image.pixels.byteOffset() + image.pixels.sizeBytes());
-        }
-        if (m_fixedBuffer)
-            for (const auto& image : images)
-                if (!image.payload.pixels.empty()
-                    && image.payload.pixels.allocation().get() == m_reservedMemory.allocation().get())
-                    clearRowPadding(image.payload);
-        for (ShortImage& shortImage : m_shortImages)
-        {
-            if (!shortImage.moves) continue;
-            auto& image = images[shortImage.copy.index];
-            if (m_source && !m_fixedBuffer)
-            {
-                failResource("image", image.descriptor.id,
-                             "its missing samples lie in bytes of another resource, and the host gives memory once");
-                return false;
-            }
-            image.payload.pixels = {};
-            image.payload.stride = shortImage.copyStride;
-            declare(shortImage.copy, shortImage.copy.index);
-        }
-        m_shortImages.clear();
-        return true;
-    }
-
-    /**
-     * Completes a frame built on a fixed buffer. In-place images and source parts stay
-     * in place; additional resources that fit into free bytes are packed without touching device bytes.
-     * Conversions, misaligned in-buffer samples, frames with no in-place samples, or additional
-     * resources that do not fit fall back cleanly into ordinary frame memory with one copy.
+     * Completes a frame built on a fixed buffer. Samples that are already in the buffer stay in place, and additional
+     * ones that fit into free bytes are packed without touching device bytes. Misaligned samples in the buffer, frames
+     * without samples in place, and additional samples that do not fit go into ordinary frame memory with one copy.
      */
     [[nodiscard]] bool finalizeFixedBufferFrame()
     {
         if (!m_fixedNeedsFallback && !m_fixedScratch && m_pending.empty()) return true;
 
         const auto* const fixedAlloc = m_reservedMemory.allocation().get();
-        // Clear any row padding the caller might have touched on scratch images before packing or copying.
-        for (auto& entry : m_assembler.content().images)
-        {
-            GraphicsImage& img = entry.payload;
-            if (img.pixels.empty() || img.pixels.allocation().get() == fixedAlloc) continue;
-            if (img.pixelFormat == GraphicsImagePixelFormat::Jpeg || img.stride <= 0 || img.height <= 0) continue;
-            const std::size_t minRow = GraphicsImageValidation::minimumRowBytes(img.pixelFormat, img.packing, img.width);
-            const auto stride = static_cast<std::size_t>(img.stride);
-            if (minRow == 0U || stride <= minRow) continue;
-            auto* const writable = const_cast<std::uint8_t*>(img.pixels.data());
-            const std::size_t pad = stride - minRow;
-            const auto rows = static_cast<std::size_t>(img.height);
-            for (std::size_t row = 0U; row < rows; ++row)
-            {
-                if (row * stride + stride <= img.pixels.sizeBytes())
-                    std::memset(writable + row * stride + minRow, 0, pad);
-            }
-        }
-
         const bool hasInPlace = !m_fixedOccupied.empty();
         if (!m_fixedNeedsFallback && hasInPlace && fixedAlloc)
         {
@@ -1460,8 +1131,7 @@ private:
                     m_pending.forEach([&](Pending& pending) {
                         const std::size_t offset = pendingOffsets[pendingIndex++];
                         pending.offset = offset;
-                        if (!(pending.kind == Component::Image && pending.image.data != nullptr)
-                            && !pending.inputSamples && pending.bytes != 0U)
+                        if (!pending.inputSamples && pending.bytes != 0U)
                             std::memset(fixedBase + offset, 0, pending.bytes);
                         place(pending, m_reservedMemory, fixedBase + offset);
                     });
@@ -1526,8 +1196,7 @@ private:
             return false;
         }
         m_pending.forEach([&](const Pending& pending) {
-            if (!(pending.kind == Component::Image && pending.image.data != nullptr)
-                && !pending.inputSamples && pending.bytes != 0U)
+            if (!pending.inputSamples && pending.bytes != 0U)
                 std::memset(memory + pending.offset, 0, pending.bytes);
             place(pending, block, memory + pending.offset);
         });
@@ -1597,21 +1266,17 @@ private:
         return true;
     }
 
-    /** Gives one resource its part of @p block, which starts at @p memory. */
+    /** Gives a part of a source component its place in @p block, which starts at @p memory. */
     void place(const Pending& pending, const GraphicsSpan<std::uint8_t>& block, std::uint8_t* const memory)
     {
-        const auto bytes = Assembler::slice<std::uint8_t>(block, pending.offset, pending.bytes).value();
-        if (pending.kind == Component::Image)
-        {
-            m_assembler.content().images[pending.index].payload.pixels = bytes;
-            graphics_image_detail::ImagePlan plan;
-            if (pending.image.data != nullptr
-                && graphics_image_detail::planImage(pending.image, plan) == GraphicsImageFailure::None)
-                graphics_image_detail::writeImage(pending.image, plan, memory);
-            return;
-        }
-        if (pending.inputSamples) std::memcpy(memory, pending.inputSamples, pending.bytes);
-        m_assembler.content().sourceComponents[pending.index].payload.partBytes[pending.sourcePartIndex] = bytes;
+        const auto* const input = static_cast<const std::uint8_t*>(pending.inputSamples);
+        if (input != nullptr && pending.rowStride == 0U) std::memcpy(memory, input, pending.bytes);
+        else if (input != nullptr)
+            for (std::size_t row = 0U; row * pending.rowBytes < pending.bytes; ++row)
+                std::memcpy(memory + row * pending.rowBytes, input + row * pending.rowStride,
+                            (std::min)(pending.rowBytes, pending.bytes - row * pending.rowBytes));
+        m_assembler.content().sourceComponents[pending.component].payload.partBytes[pending.part] =
+            Assembler::slice<std::uint8_t>(block, pending.offset, pending.bytes).value();
     }
 
     /** Set for a frame in the memory of a host, whose context replaces the empty one on first use. */
@@ -1627,8 +1292,6 @@ private:
     bool m_fixedNeedsFallback = false;
     std::optional<Assembler> m_fixedScratch;
     InlineList<FixedRange, 4U> m_fixedOccupied;
-    /** Only a frame with an incomplete image used in place allocates this. */
-    std::vector<ShortImage> m_shortImages;
     /** The first error, which publish() returns. */
     GraphicsFrameError m_error = GraphicsFrameError::None;
     /** Empty when the text of the error says enough, so a refusal of memory allocates nothing. */

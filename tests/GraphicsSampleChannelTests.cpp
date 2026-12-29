@@ -767,15 +767,18 @@ void testPackingVariants() {
     for (const auto& item : std::array<BigEndian, 3>{
              BigEndian{"Mono10", 0x01100003U, 5, 2, 16}, BigEndian{"Mono32f", 0x0120012FU, 4, 2, 32},
              BigEndian{"RGB16", 0x02300033U, 3, 2, 16}}) {
-        g_context = std::string("big-endian ") + item.name;
-        auto fx = makeNamed(item.name, item.code, item.width, item.height, 0, true);
-        require(fx.layout.channels.size() == fx.encoded.channels.size(), "big-endian channel count differs");
-        for (usize i = 0U; i < fx.layout.channels.size(); ++i) {
-            const auto reader = fx.reader(i);
-            require(reader.isComplete(), "big-endian reader is incomplete");
-            checkChannel(reader, gridFromEncoded(fx.encoded, i, item.width, item.height));
-            if (item.view == 16) expectNoView<std::uint16_t>(reader);
-            else if (item.view == 32) expectNoView<float>(reader);
+        // Rows with an odd number of bytes begin between the words of the first row.
+        for (const int padBytes : {0, 3}) {
+            g_context = std::string("big-endian ") + item.name + (padBytes != 0 ? " with padding" : "");
+            auto fx = makeNamed(item.name, item.code, item.width, item.height, padBytes, true);
+            require(fx.layout.channels.size() == fx.encoded.channels.size(), "big-endian channel count differs");
+            for (usize i = 0U; i < fx.layout.channels.size(); ++i) {
+                const auto reader = fx.reader(i);
+                require(reader.isComplete(), "big-endian reader is incomplete");
+                checkChannel(reader, gridFromEncoded(fx.encoded, i, item.width, item.height));
+                if (item.view == 16) expectNoView<std::uint16_t>(reader);
+                else if (item.view == 32) expectNoView<float>(reader);
+            }
         }
     }
 }

@@ -805,12 +805,13 @@ std::optional<DrawPayload> makeDrawPayload(OrganizedSource::SurfaceTopology topo
     return packOrganizedSurface(std::move(topology), std::move(range), revision, nullptr, cancelled);
 }
 
-std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint64_t revision,
+std::optional<DrawPayload> makeScalarImagePayload(GraphicsImageHandle handle, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
     const auto stopped = [cancelled] {
         return cancelled && cancelled->load(std::memory_order_relaxed);
     };
+    const GraphicsImageReader image(handle);
     auto topology = GraphicsGeometryDetail::prepareScalarImageSurface(image, cancelled);
     if (!revision || !topology || topology->samples.empty()
         || topology->samples.size() > kMaximumDrawVertices)
@@ -855,7 +856,7 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     });
 
     if (!accumulateSurfaceNormals(out, cancelled)) return std::nullopt;
-    out.source = ScalarImageSource{std::move(image),std::move(*topology),revision,origin};
+    out.source = ScalarImageSource{std::move(handle),std::move(*topology),revision,origin};
     return out;
 }
 

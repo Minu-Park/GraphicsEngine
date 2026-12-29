@@ -7,6 +7,7 @@
 // tests, which supplies memory and inspects it, uses names of graphics_frame_detail.
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "GraphicsFixedSourceFixture.h"
+#include "../src/data/GraphicsResourceHandle.h"
 
 #include <array>
 #include <cassert>
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <new>
@@ -43,7 +45,7 @@ void operator delete[](void* const memory, std::size_t) noexcept { std::free(mem
 
 namespace {
 using namespace graphics_frame_detail;
-using Format = GraphicsImagePixelFormat;
+using Format = GraphicsPixelFormat;
 using Error = GraphicsFrameError;
 using graphics_test::FixedSource;
 using graphics_test::SharedOriginalImageFixture;
@@ -94,6 +96,7 @@ public:
 GraphicsFrame published(GraphicsFrameBuilder& builder)
 {
     auto frame = builder.publish();
+    if (!frame) std::fprintf(stderr, "%s\n", frame.reason().c_str());
     assert(frame && frame.value().isValid());
     return std::move(frame).value();
 }
@@ -106,6 +109,93 @@ const GraphicsSpan<std::uint8_t>& part(const GraphicsFrame& frame, const Graphic
             return source.payload.partBytes[frame.read(reference).channel().position->part];
     assert(false);
     return frame.sourceComponents()[0].payload.partBytes[0];
+}
+
+/** The source component with @p id. */
+const GraphicsSampleComponentResource& sourceComponent(const GraphicsFrame& frame, const std::string_view id)
+{
+    for (const auto& source : frame.sourceComponents())
+        if (source.descriptor.id == id) return source;
+    assert(false);
+    return frame.sourceComponents()[0];
+}
+
+/** The first part of the source component with @p id. */
+const GraphicsSpan<std::uint8_t>& sourceBytes(const GraphicsFrame& frame, const std::string_view id)
+{
+    return sourceComponent(frame, id).payload.partBytes[0];
+}
+
+/** Index of the image with @p id. */
+std::size_t imageIndex(const GraphicsFrame& frame, const std::string_view id)
+{
+    for (std::size_t index = 0U; index < frame.images().size(); ++index)
+        if (frame.images()[index].descriptor.id == id) return index;
+    assert(false);
+    return 0U;
+}
+
+/** An image of a frame with the frame that owns it. */
+GraphicsImageHandle imageHandle(const GraphicsFrame& frame, const std::size_t index = 0U)
+{
+    return {frame, frame.images()[index]};
+}
+
+/** The stored bytes of the first channel of an image of @p frame. */
+const GraphicsSpan<std::uint8_t>& imageBytesRef(const GraphicsFrame& frame, const std::size_t index = 0U)
+{
+    const auto& image = frame.images()[index].payload;
+    for (const auto& component : frame.sourceComponents())
+        if (component.descriptor.id == image.channels.front().componentId)
+            return component.payload.partBytes[0];
+    static const GraphicsSpan<std::uint8_t> empty{};
+    return empty;
+}
+
+GraphicsSpan<std::uint8_t> imageBytes(const GraphicsFrame& frame, const std::size_t index = 0U)
+{
+    return imageBytesRef(frame, index);
+}
+
+/** Bytes from the start of a row to the next row of an image. */
+std::size_t imageStride(const GraphicsFrame& frame, const std::size_t index = 0U)
+{
+    const auto& image = frame.images()[index].payload;
+    for (const auto& component : frame.sourceComponents())
+        if (component.descriptor.id == image.channels.front().componentId)
+        {
+            const auto& layout = component.payload.layout;
+            if (!layout.parts.empty() && layout.parts.front().raster && layout.parts.front().raster->rowStrideBits)
+                return static_cast<std::size_t>(*layout.parts.front().raster->rowStrideBits / 8U);
+            if (layout.channels.size() > image.channels.front().channel
+                && layout.channels[image.channels.front().channel].position)
+                return static_cast<std::size_t>(layout.channels[image.channels.front().channel].position->rowStepBits / 8);
+        }
+    return 0U;
+}
+
+/** The standard format of the first channel of an image, or Unknown. */
+GraphicsPixelFormat imageFormat(const GraphicsImageHandle& image)
+{
+    for (const auto& component : image.frame().sourceComponents())
+        if (component.descriptor.id == image->channels.front().componentId)
+            if (const auto* const format = graphics_frame_detail::registeredSourceFormat(component.payload.layout))
+                return static_cast<GraphicsPixelFormat>(format->code);
+    return GraphicsPixelFormat::Unknown;
+}
+
+/** The numbers of an image, pixel by pixel and row by row, for each channel in order. */
+std::vector<double> imageCodes(const GraphicsImageHandle& image)
+{
+    std::vector<GraphicsChannelReader> channels;
+    for (const auto& reference : image->channels)
+        if (reference) channels.push_back(image.frame().read(reference));
+    std::vector<double> codes;
+    for (int row = 0; row < image->height; ++row)
+        for (int column = 0; column < image->width; ++column)
+            for (const auto& channel : channels)
+                codes.push_back(channel.value(column, row).value_or(std::numeric_limits<double>::quiet_NaN()));
+    return codes;
 }
 
 /** Samples that the frame holds as numbers of type T; valid while the frame exists. */
@@ -124,19 +214,17 @@ bool holds(const GraphicsFrame& frame, const GraphicsChannelRef& reference, cons
     return bytes.sizeBytes() == sizeof(expected) && std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0;
 }
 
-GraphicsImage copied(const GraphicsImageSource& source)
+GraphicsFrame copiedFrame(const GraphicsImageSource& source)
 {
-    assert(source.failure() == GraphicsImageFailure::None);
     auto frame = GraphicsFrame::fromImage(source);
     assert(frame && frame.value().isValid());
-    return frame.value().firstImage()->payload;
+    return std::move(frame).value();
 }
 
-std::vector<std::uint16_t> samples16(const GraphicsImage& image)
+std::vector<double> copiedCodes(const GraphicsImageSource& source)
 {
-    std::vector<std::uint16_t> samples(image.pixels.size() / 2U);
-    std::memcpy(samples.data(), image.data(), samples.size() * 2U);
-    return samples;
+    const GraphicsFrame frame = copiedFrame(source);
+    return imageCodes(imageHandle(frame));
 }
 
 void oneCallCreatesAFrame()
@@ -144,8 +232,10 @@ void oneCallCreatesAFrame()
     const std::array<std::uint8_t, 6> pixels{1, 2, 3, 4, 5, 6};
     const auto image = GraphicsFrame::fromImage({pixels.data(), 3, 2, Format::Mono8});
     assert(image && image.value().firstImage()->descriptor.id == "image");
-    const GraphicsImage& payload = image.value().firstImage()->payload;
-    assert(payload.stride == 3 && std::memcmp(payload.data(), pixels.data(), pixels.size()) == 0);
+    const GraphicsImageHandle handle = imageHandle(image.value());
+    assert(handle && handle->width == 3 && handle->height == 2 && imageStride(image.value()) == 3);
+    assert(imageBytes(image.value()).size() == pixels.size()
+           && std::memcmp(imageBytes(image.value()).data(), pixels.data(), pixels.size()) == 0);
 
     const std::array<float, 6> z{1, 2, 3, 4, 5, 6};
     const auto range = GraphicsFrame::fromRange(z.data(), 2, 3);
@@ -157,12 +247,13 @@ void oneCallCreatesAFrame()
     const std::array<float, 9> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0};
     const auto cloud = GraphicsFrame::fromPointCloud(xyz.data(), 3U);
     assert(cloud && cloud.value().firstPointCloud()->descriptor.id == "point-cloud");
-    assert(cloud.value().firstPointCloud()->payload.xyz[3] == 1.0F);
+    assert(holds(cloud.value(), cloud.value().firstPointCloud()->payload.x.samples, xyz));
 
     const std::array<std::uint32_t, 3> triangle{0, 1, 2};
     const auto surface = GraphicsFrame::fromSurface(xyz.data(), 3U, triangle.data(), 1U);
     assert(surface && surface.value().firstSurface()->descriptor.id == "surface");
-    assert(surface.value().firstSurface()->payload.triangles[2] == 2U);
+    assert(holds(surface.value(), surface.value().firstSurface()->payload.x.samples, xyz));
+    assert(holds(surface.value(), surface.value().firstSurface()->payload.triangles, triangle));
 
     // Point indices are checked like in any other frame.
     const std::array<std::uint32_t, 3> outside{0, 1, 3};
@@ -191,9 +282,16 @@ void everyResourceSharesOneBlock()
     const auto intensityValid = range.addValidity(range->intensity);
     const auto confidence = range.addConfidence<std::uint8_t>();
     const auto color = range.addColor<std::uint8_t>();
-    const auto cloud = builder.addPointCloud("cloud", 5U, GraphicsPointCloudChannel::Rgb);
-    const auto surface = builder.addSurface(
-        "surface", 3U, 1U, GraphicsSurfaceChannel::Rgb | GraphicsSurfaceChannel::Scalars);
+    const auto cloud = builder.addPointCloud("cloud", 5U);
+    const auto cloudXyz = cloud.addXyz<float>();
+    const auto cloudColor = cloud.addColor<std::uint8_t>();
+    const auto cloudValid = cloud.addValidity(cloud->z);
+    const auto surface = builder.addSurface("surface", 3U, 1U);
+    const auto surfaceXyz = surface.addXyz<double>();
+    const auto surfaceColor = surface.addColor<std::uint16_t>();
+    const auto surfaceScalar = surface.addScalarField<std::uint16_t>("Height");
+    surface->scalarFields.back().values.scale = 0.5;
+    const auto corners = surface.addTriangles();
     range->z.scale = 0.5;
     range->lengthUnit = GraphicsLengthUnit::Micrometer;
     range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
@@ -219,26 +317,27 @@ void everyResourceSharesOneBlock()
     }
     for (int index = 0; index < 15; ++index)
     {
-        cloud.xyz()[index] = static_cast<float>(index);
-        cloud.rgb()[index] = static_cast<std::uint8_t>(index);
+        cloudXyz.data()[index] = static_cast<float>(index);
+        cloudColor.data()[index] = static_cast<std::uint8_t>(index);
     }
+    for (int index = 0; index < 5; ++index) cloudValid.data()[index] = index == 3 ? 0U : 1U;
     for (int index = 0; index < 9; ++index)
     {
-        surface.xyz()[index] = static_cast<float>(index);
-        surface.rgb()[index] = 90U;
+        surfaceXyz.data()[index] = index + 1e-9;
+        surfaceColor.data()[index] = 900U;
     }
     for (std::uint32_t index = 0; index < 3U; ++index)
     {
-        surface.triangles()[index] = index;
-        surface.scalars()[index] = 100.0F;
+        corners.data()[index] = index;
+        surfaceScalar.data()[index] = 101U;
     }
 
     const GraphicsFrame frame = published(builder);
     assert(host.requests == 1 && host.allocator->blocks == 1);
     const GraphicsImageResource& image = *frame.firstImage();
     assert(image.descriptor.displayName == "Camera" && image.descriptor.groupId == "primary");
-    assert(image.payload.stride == 3 && image.payload.pixels.size() == 6U);
-    assert(image.payload.pixels[2] == 3U && image.payload.pixels[3] == 4U);
+    assert(imageStride(frame) == 3 && imageBytesRef(frame).size() == 6U);
+    assert(imageBytesRef(frame)[2] == 3U && imageBytesRef(frame)[3] == 4U);
     const RangeFrame& sealed = frame.firstRange()->payload;
     assert(frame.firstRange()->descriptor.displayName == "Range");
     assert(!frame.firstRange()->descriptor.capture.attributes.empty());
@@ -249,21 +348,28 @@ void everyResourceSharesOneBlock()
     assert(frame.read(sealed.x).physical(1, 1) == 10.0 && frame.read(sealed.y).physical(1, 1) == 20.0);
     assert(frame.read(sealed.intensity).physical(1, 0) == -30.0 && frame.read(sealed.confidence).physical(1, 1) == 40.0);
     assert(frame.read(sealed.color.red).value(1, 1) == 80.0 && frame.read(sealed.color.blue).value(1, 1) == 82.0);
-    // All of them are channels of one component, which tells their type.
-    assert(frame.sourceComponents().size() == 1U);
-    const auto& added = *frame.firstSourceComponent();
+    // The samples of a resource are channels of one component, which tells their type. Triangles have another size.
+    assert(frame.sourceComponents().size() == 5U);
+    assert(frame.sourceComponents()[0].descriptor.id == "image.samples");
+    const auto& added = frame.sourceComponents()[1];
     assert(added.descriptor.id == "range.samples" && added.descriptor.groupId == "primary");
     assert(added.payload.partBytes.size() == 8U && added.payload.layout.channels.size() == 10U);
     assert(!added.payload.layout.format && heights.samples().channel().role == GraphicsChannelRole::CoordinateC);
     assert(frame.read(sealed.y.samples).channel().type == GraphicsSampleType::Float
            && frame.read(sealed.y.samples).channel().bits == 64U);
-    assert(frame.firstPointCloud()->payload.xyz[14] == 14.0F && frame.firstPointCloud()->payload.rgb[14] == 14U);
+    const PointCloudData& points = frame.firstPointCloud()->payload;
+    assert(frame.sourceComponents()[2].descriptor.id == "cloud.samples" && points.pointCount == 5U);
+    assert(frame.read(points.x).physical(4, 0) == 12.0 && frame.read(points.z).physical(4, 0) == 14.0);
+    assert(!frame.read(points.z).physical(3, 0) && frame.read(points.z).value(3, 0) == 11.0);
+    assert(frame.read(points.color.blue).value(4, 0) == 14.0);
     assert(frame.firstPointCloud()->initialView.has_value());
     const SurfaceMeshData& mesh = frame.firstSurface()->payload;
-    assert(mesh.xyz[8] == 8.0F && mesh.triangles[2] == 2U && mesh.scalars[2] == 100.0F && mesh.rgb[8] == 90U);
+    assert(mesh.pointCount == 3U && mesh.triangleCount == 1U && mesh.triangles.componentId == "surface.triangles");
+    assert(frame.read(mesh.z).physical(2, 0) == 8 + 1e-9 && frame.read(mesh.color.green).value(2, 0) == 900.0);
+    assert(frame.read(mesh.scalarFields[0].values).physical(2, 0) == 50.5 && frame.read(mesh.triangles).value(2, 0) == 2.0);
 
     // One allocation holds everything, and the host was asked for exactly its size.
-    const auto* const allocation = image.payload.pixels.allocation().get();
+    const auto* const allocation = imageBytesRef(frame).allocation().get();
     std::size_t used = 0U;
     const auto visit = [&](const auto& span, std::size_t, std::size_t) {
         assert(span.allocation().get() == allocation);
@@ -278,72 +384,113 @@ void pointScalarFieldsUseTheSameHostBlock()
 {
     HostSource host;
     GraphicsFrameBuilder builder(host);
-    const auto cloud = builder.addPointCloud("cloud", 3U, GraphicsPointCloudChannel::Rgb);
-    const auto other = builder.addPointCloud("other", 2U); // Existing calls need no field declarations.
+    const auto cloud = builder.addPointCloud("cloud", 3U);
+    const auto other = builder.addPointCloud("other", 2U);
     const MeasurementFieldDescriptor intensity{"geometry.i", "Intensity", "ADU", MeasurementValueDomain::Native,
                                                MeasurementSampleKind::Point, 16};
     const MeasurementFieldDescriptor confidence{"geometry.c", "Confidence", "%", MeasurementValueDomain::Decoded,
                                                 MeasurementSampleKind::Point, 32};
-    assert(cloud.addScalarField("Intensity", intensity));
-    assert(cloud.addScalarField("Confidence", confidence));
+    const auto xyzSamples = cloud.addXyz<float>();
+    const auto colorSamples = cloud.addColor<std::uint8_t>();
+    const auto intensitySamples = cloud.addScalarField<std::uint16_t>("Intensity", intensity);
+    const auto confidenceSamples = cloud.addScalarField<float>("Confidence", confidence);
+    const auto otherSamples = other.addXyz<float>();
     assert(host.requests == 0);
 
-    auto* const xyz = cloud.xyz();
-    auto* const rgb = cloud.rgb();
-    auto* const i = cloud.scalarValues("Intensity");
-    auto* const c = cloud.scalarValues("Confidence");
+    auto* const xyz = xyzSamples.data();
+    auto* const rgb = colorSamples.data();
+    auto* const i = intensitySamples.data();
+    auto* const c = confidenceSamples.data();
     assert(xyz && rgb && i && c);
-    assert(cloud.scalarValues("not-declared") == nullptr && other.scalarValues("Intensity") == nullptr);
     for (int n = 0; n < 9; ++n) { xyz[n] = static_cast<float>(n); rgb[n] = static_cast<std::uint8_t>(n + 20); }
-    i[0] = 4.0F; i[1] = 5.0F; i[2] = 6.0F;
+    i[0] = 4U; i[1] = 5U; i[2] = 6U;
     c[0] = .25F; c[1] = .5F; c[2] = .75F;
-    std::fill_n(other.xyz(), 6U, 3.0F);
+    std::fill_n(otherSamples.data(), 6U, 3.0F);
     const auto frame = published(builder);
     assert(host.requests == 1 && host.allocator->blocks == 1);
     const auto& point = frame.pointClouds().front().payload;
-    assert(point.xyz.data() == xyz && point.rgb.data() == rgb);
+    const auto address = [&frame](const GraphicsChannelRef& reference) -> const void* { return part(frame, reference).data(); };
+    assert(address(point.x.samples) == xyz && address(point.color.red) == rgb);
     assert(point.scalarFields.size() == 2U && frame.pointClouds()[1].payload.scalarFields.empty());
     auto& first = point.scalarFields[0];
     auto& second = point.scalarFields[1];
     assert(first.name == "Intensity" && second.name == "Confidence");
-    assert(first.values.data() == i && second.values.data() == c);
-    assert(first.values[2] == 6.0F && second.values[2] == .75F);
+    assert(address(first.values.samples) == i && address(second.values.samples) == c);
+    assert(frame.read(first.values).physical(2, 0) == 6.0 && frame.read(second.values).physical(2, 0) == .75);
+    assert(frame.read(first.values.samples).channel().type == GraphicsSampleType::Unsigned);
     assert(first.descriptor.id == intensity.id && first.descriptor.unitSymbol == intensity.unitSymbol);
     assert(second.descriptor.sampleKind == confidence.sampleKind && second.descriptor.domain == confidence.domain);
+    const auto* const allocation = part(frame, point.x.samples).allocation().get();
     std::size_t used = 0, segments = 0;
     auto visit = [&](const auto& span, std::size_t, std::size_t) {
-        if (span.empty()) return; // An optional, undeclared channel has no allocation.
         ++segments;
-        assert(span.allocation().get() == point.xyz.allocation().get());
+        assert(span.allocation().get() == allocation);
         used = (std::max)(used, span.byteOffset() + span.sizeBytes());
     };
     graphics_frame_detail::forEachSpan(frame, visit);
     assert(segments == 5U && used == host.requestedBytes);
-    assert(cloud.scalarValues("Intensity") == nullptr && cloud.scalarValues("Confidence") == nullptr);
+    assert(intensitySamples.data() == nullptr && confidenceSamples.data() == nullptr);
 }
 
-void pointScalarFieldDeclarationErrorsHaveReasons()
+/** Existing points stay where they are inside a fixed buffer, with their type. */
+void existingPointsStayInAFixedBuffer()
 {
-    // Ordinary declaration mistakes, not file decoding or sample-data errors.
-    GraphicsFrameBuilder unnamed;
-    const auto a = unnamed.addPointCloud("cloud", 2U);
-    assert(!a.addScalarField(""));
-    const auto missing = unnamed.publish();
-    assert(!missing && missing.reason() == "point-cloud resource=cloud: a scalar field needs a non-empty name");
+    FixedSource slot(256U);
+    const auto write = [&slot](const std::size_t offset, const auto& values) {
+        std::memcpy(slot.data() + offset, values.data(), sizeof(values));
+        return reinterpret_cast<const typename std::decay_t<decltype(values)>::value_type*>(slot.data() + offset);
+    };
+    const auto* const xyz = write(0U, std::array<double, 9>{0, 0, 1e-9, 1, 0, 1, 0, 1, 2});
+    const auto* const color = write(72U, std::array<std::uint16_t, 9>{1, 2, 3, 4, 5, 6, 7, 8, 1023});
+    const auto* const value = write(96U, std::array<std::int32_t, 3>{-5, 6, 16'777'217});
+    const auto* const triangle = write(112U, std::array<std::uint32_t, 3>{2, 1, 0});
+    const auto* const valid = write(128U, std::array<std::uint8_t, 3>{1, 0, 1});
+    GraphicsFrameBuilder builder(slot);
+    const auto surface = builder.addSurface("mesh", 3U, 1U);
+    surface.addXyz(xyz);
+    surface.addColor(color);
+    surface.addScalarField("value", value);
+    surface.addTriangles(triangle);
+    surface.addValidity(surface->scalarFields.back().values, valid);
+    const GraphicsFrame frame = published(builder);
+    const SurfaceMeshData& mesh = frame.firstSurface()->payload;
+    const auto stays = [&](const GraphicsChannelRef& reference, const void* const samples) {
+        return static_cast<const void*>(part(frame, reference).data()) == samples;
+    };
+    assert(stays(mesh.x.samples, xyz) && stays(mesh.color.red, color) && stays(mesh.triangles, triangle));
+    assert(stays(mesh.scalarFields[0].values.samples, value) && stays(mesh.scalarFields[0].values.validity, valid));
+    assert(frame.read(mesh.z).physical(0, 0) == 1e-9 && frame.read(mesh.color.blue).value(2, 0) == 1023.0);
+    const auto values = frame.read(mesh.scalarFields[0].values);
+    assert(values.physical(0, 0) == -5.0 && !values.physical(1, 0) && values.physical(2, 0) == 16'777'217.0);
+}
 
-    GraphicsFrameBuilder duplicate;
-    const auto b = duplicate.addPointCloud("cloud", 2U);
-    assert(b.addScalarField("Intensity"));
-    assert(!b.addScalarField("Intensity"));
-    const auto repeated = duplicate.publish();
-    assert(!repeated && repeated.reason() == "point-cloud resource=cloud: a scalar field name is already declared");
-
-    GraphicsFrameBuilder late;
-    const auto c = late.addPointCloud("cloud", 2U);
-    assert(c.xyz());
-    assert(!c.addScalarField("Intensity"));
-    const auto delayed = late.publish();
-    assert(!delayed && delayed.reason() == "point-cloud resource=cloud: declare scalar fields before obtaining samples");
+void pointDeclarationErrorsHaveReasons()
+{
+    const auto reason = [](const auto& declare) {
+        HostSource host;
+        GraphicsFrameBuilder builder(host);
+        const auto cloud = builder.addPointCloud("cloud", 2U);
+        const auto xyz = cloud.template addXyz<float>();
+        declare(cloud, xyz);
+        const auto frame = builder.publish();
+        assert(!frame && frame.error() == Error::InvalidInput);
+        return frame.reason();
+    };
+    using Cloud = GraphicsFrameBuilder::PointCloud;
+    using Xyz = GraphicsFrameBuilder::Samples<float>;
+    assert(reason([](const Cloud& cloud, const Xyz&) { (void)cloud.addScalarField<float>(""); })
+           == "point-cloud resource=cloud: a scalar field needs a non-empty name");
+    assert(reason([](const Cloud& cloud, const Xyz&) {
+               (void)cloud.addScalarField<float>("Intensity");
+               (void)cloud.addScalarField<float>("Intensity");
+           }) == "point-cloud resource=cloud: a scalar field name is already used");
+    assert(reason([](const Cloud& cloud, const Xyz&) { cloud.addColor<float>(nullptr); })
+           == "point-cloud resource=cloud: there are no samples to add");
+    // The host gives its memory once.
+    assert(reason([](const Cloud& cloud, const Xyz& xyz) {
+               assert(xyz.data() != nullptr);
+               (void)cloud.addScalarField<float>("Intensity");
+           }) == "A resource was added after the memory of the frame was obtained. Add every resource before filling one.");
 }
 
 void publishedSamplesAreNull()
@@ -391,94 +538,119 @@ void fieldsReferToAnyChannelOfTheFrame()
 void sourcesAreConverted()
 {
     const std::array<std::uint16_t, 4> wide{0x0102U, 0x00FFU, 0x0100U, 0xFFF0U};
-    GraphicsImageSource source{wide.data(), 2, 2, Format::Mono16};
-    assert(samples16(copied(source)) == std::vector<std::uint16_t>(wide.begin(), wide.end()));
+    // Bytes are kept as they are; byteOrder describes how to read them, without a conversion copy.
+    const GraphicsImageSource bigEndian{wide.data(), 2, 2, Format::Mono16, 0, 0U, 0U,
+                                        GraphicsSampleByteOrder::BigEndian};
+    const GraphicsFrame ordered = copiedFrame(bigEndian);
+    assert(imageBytesRef(ordered).size() == sizeof(wide)
+           && std::memcmp(imageBytesRef(ordered).data(), wide.data(), sizeof(wide)) == 0);
+    assert(imageCodes(imageHandle(ordered))
+           == (std::vector<double>{0x0201, 0xFF00, 0x0001, 0xF0FF}));
 
-    source.conversion = GraphicsImageConversion::SwapByteOrder;
-    assert((samples16(copied(source)) == std::vector<std::uint16_t>{0x0201U, 0xFF00U, 0x0001U, 0xF0FFU}));
+    // significantBits is metadata on the image; the Mono16 samples are neither shifted nor normalized.
+    const GraphicsImageSource twelveBits{wide.data(), 2, 2, Format::Mono16, 0, 0U, 12U};
+    const GraphicsFrame described = copiedFrame(twelveBits);
+    assert(described.firstImage()->payload.significantBits == 12U);
+    assert(imageCodes(imageHandle(described))
+           == (std::vector<double>{0x0102, 0x00FF, 0x0100, 0xFFF0}));
 
-    source.conversion = GraphicsImageConversion::ShiftMono16;
-    source.significantBits = 12U;
-    const GraphicsImage shifted = copied(source);
-    assert(shifted.declaredMonoSourceBits == 12U);
-    assert((samples16(shifted) == std::vector<std::uint16_t>{0x0010U, 0x000FU, 0x0010U, 0x0FFFU}));
-
-    source.conversion = GraphicsImageConversion::NarrowMono16To8;
-    const GraphicsImage narrowed = copied(source);
-    assert(narrowed.pixelFormat == Format::Mono8 && narrowed.stride == 2 && narrowed.pixels.size() == 4U);
-    assert(narrowed.pixels[0] == 255U && narrowed.pixels[1] == 255U && narrowed.pixels[3] == 255U);
+    const GraphicsImageSource narrowSource{wide.data(), 2, 2, Format::Mono16};
+    const GraphicsFrame narrowed = copiedFrame(narrowSource);
+    assert(imageFormat(imageHandle(narrowed)) == Format::Mono16);
+    assert(imageBytesRef(narrowed).size() == sizeof(wide)
+           && std::memcmp(imageBytesRef(narrowed).data(), wide.data(), sizeof(wide)) == 0);
 
     const std::array<std::uint32_t, 1> value{0x01020304U};
-    std::array<std::uint8_t, 4> swapped{};
-    std::memcpy(swapped.data(), value.data(), 4U);
-    std::swap(swapped[0], swapped[3]);
-    std::swap(swapped[1], swapped[2]);
-    const GraphicsImage words =
-        copied({swapped.data(), 1, 1, Format::Mono32, 0, 0U, GraphicsImageConversion::SwapByteOrder});
-    assert(std::memcmp(words.data(), value.data(), 4U) == 0);
+    std::array<std::uint8_t, 4> bigEndianBytes{};
+    std::memcpy(bigEndianBytes.data(), value.data(), 4U);
+    std::swap(bigEndianBytes[0], bigEndianBytes[3]);
+    std::swap(bigEndianBytes[1], bigEndianBytes[2]);
+    const GraphicsFrame words = copiedFrame({bigEndianBytes.data(), 1, 1, Format::Mono32, 0, 0U, 0U,
+                                             GraphicsSampleByteOrder::BigEndian});
+    assert(std::memcmp(imageBytesRef(words).data(), bigEndianBytes.data(), 4U) == 0);
+    assert(imageCodes(imageHandle(words)) == (std::vector<double>{0x01020304U}));
 }
 
-void shortSourcesAreZeroFilled()
+void shortSourcesStayShort()
 {
-    // Exact heap blocks let AddressSanitizer find a read past the stated bytes.
+    // Exact heap blocks let AddressSanitizer find a read past the stated bytes. The padding of the source is skipped.
     const std::vector<std::uint8_t> bytes{1, 2, 3, 0xEE, 4, 5};
-    const GraphicsImage padded = copied({bytes.data(), 3, 3, Format::Mono8, 4, bytes.size()});
-    const std::array<std::uint8_t, 9> expected{1, 2, 3, 4, 5, 0, 0, 0, 0};
-    assert(padded.stride == 3 && std::memcmp(padded.data(), expected.data(), expected.size()) == 0);
+    const GraphicsFrame paddedFrame = copiedFrame({bytes.data(), 3, 3, Format::Mono8, 4, bytes.size()});
+    const GraphicsChannelReader padded = paddedFrame.read(imageHandle(paddedFrame)->channels[0]);
+    assert(padded.value(0, 0) == 1.0 && padded.value(1, 0) == 2.0 && padded.value(2, 0) == 3.0);
+    assert(padded.value(0, 1) == 4.0 && padded.value(1, 1) == 5.0 && !padded.value(2, 1).has_value());
+    for (int x = 0; x < 3; ++x) assert(!padded.value(x, 2).has_value());
+    assert(imageBytes(paddedFrame).size() == 5U && imageStride(paddedFrame) == 3);
 
     // The last row of a source does not need its padding.
     const std::vector<std::uint8_t> tight{1, 2, 3, 0xEE, 4, 5, 6};
-    assert(copied({tight.data(), 3, 2, Format::Mono8, 4}).pixels[5] == 6U);
+    const GraphicsFrame tightFrame = copiedFrame({tight.data(), 3, 2, Format::Mono8, 4});
+    assert(tightFrame.read(imageHandle(tightFrame)->channels[0]).value(2, 1) == 6.0);
 
     // Half a sample is missing, not converted.
     const std::vector<std::uint8_t> half{0x01, 0x02, 0x03};
-    for (const auto conversion : {GraphicsImageConversion::SwapByteOrder, GraphicsImageConversion::NarrowMono16To8})
-    {
-        const GraphicsImage image = copied({half.data(), 2, 1, Format::Mono16, 0, half.size(), conversion});
-        for (std::size_t index = image.pixels.size() / 2U; index < image.pixels.size(); ++index)
-            assert(image.pixels[index] == 0U);
-    }
+    const GraphicsFrame halfFrame = copiedFrame({half.data(), 2, 1, Format::Mono16, 0, half.size()});
+    const GraphicsChannelReader halfChannel = halfFrame.read(imageHandle(halfFrame)->channels[0]);
+    assert(halfChannel.value(0, 0) == 0x0201 && !halfChannel.value(1, 0).has_value());
 
     const std::vector<std::uint8_t> jpeg{0xFF, 0xD8, 0xFF, 0xD9, 7};
-    const GraphicsImage compressed = copied({jpeg.data(), 640, 480, Format::Jpeg, 0, jpeg.size()});
-    assert(compressed.pixels.size() == jpeg.size() && compressed.pixels[4] == 7U && compressed.width == 640);
-
-    const std::vector<std::uint8_t> raw{1, 2, 3, 4, 5, 6};
-    assert(copied({raw.data(), 7, 2, Format::Raw, 3}).stride == 3);
+    GraphicsFrameBuilder jpegBuilder;
+    GraphicsSampleComponentLayout jpegLayout;
+    jpegLayout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPayloadType, 5U, std::nullopt, {}};
+    jpegLayout.extent = GraphicsSampleExtent{640U, 480U};
+    jpegLayout.parts.resize(1U);
+    jpegLayout.parts.front().kind = GraphicsSampleStorageKind::Encoded;
+    const auto jpegSource = jpegBuilder.addSourceComponent("original", jpegLayout,
+                                                           {{jpeg.data(), jpeg.size()}});
+    jpegBuilder.addImage("image", jpegSource);
+    const GraphicsFrame compressedFrame = published(jpegBuilder);
+    const GraphicsImageHandle compressed = imageHandle(compressedFrame);
+    assert(imageBytes(compressedFrame).size() == jpeg.size() && imageBytes(compressedFrame)[4] == 7U
+           && compressed->width == 640);
+    assert(compressed->channels.front());
 }
 
 void badDescriptionsAreRefused()
 {
     const std::array<std::uint8_t, 64> bytes{};
-    using Failure = GraphicsImageFailure;
-    using Conversion = GraphicsImageConversion;
-    const struct
-    {
-        GraphicsImageSource source;
-        Failure failure;
-    } cases[] = {
-        {{bytes.data(), 0, 2, Format::Mono8}, Failure::InvalidDimensions},
-        {{bytes.data(), 2, -1, Format::Mono8}, Failure::InvalidDimensions},
-        {{bytes.data(), 2, 2, Format::Unknown}, Failure::UnsupportedFormat},
-        {{bytes.data(), 2, 2, Format::Mono8, -4}, Failure::InvalidStride},
-        {{bytes.data(), 2, 2, Format::Raw}, Failure::InvalidStride},
-        {{bytes.data(), 4, 2, Format::Mono8, 3}, Failure::StrideBelowMinimum},
-        {{bytes.data(), 3, 2, Format::YCbCr422_8}, Failure::OddWidth},
-        {{bytes.data(), 4, 4, Format::Jpeg}, Failure::MissingBytes},
-        {{bytes.data(), 4, 4, Format::Mono8, 0, 0U, Conversion::SwapByteOrder}, Failure::UnsupportedConversion},
-        {{bytes.data(), 4, 4, Format::Mono16, 0, 0U, Conversion::ShiftMono16}, Failure::UnsupportedConversion},
-        {{bytes.data(), 4, 4, Format::Mono16, 0, 0U, Conversion::ShiftMono16, 16U}, Failure::UnsupportedConversion},
-        {{bytes.data(), 4, 4, Format::Mono8, 0, 0U, Conversion::NarrowMono16To8}, Failure::UnsupportedConversion},
-    };
-    for (const auto& entry : cases)
-    {
-        assert(entry.source.failure() == entry.failure);
+    const auto refused = [&bytes](const GraphicsImageSource& source, const char* const problem) {
         HostSource host;
         GraphicsFrameBuilder builder(host);
-        const auto image = builder.addImage("image", entry.source);
-        image->frameSequence = 1U; // The result stays usable, so a producer needs no check here.
+        const auto image = builder.addImage("image", source);
         assert(!image && image.data() == nullptr);
-        assert(builder.publish().error() == Error::InvalidInput && host.requests == 0);
+        const auto result = builder.publish();
+        assert(!result && result.error() == Error::InvalidInput && host.requests == 0);
+        assert(result.reason().find(problem) != std::string::npos);
+    };
+    refused({bytes.data(), 0, 2, Format::Mono8}, "width and height must be positive");
+    refused({bytes.data(), 2, -1, Format::Mono8}, "width and height must be positive");
+    refused({bytes.data(), 2, 2, Format::Unknown}, "the pixel format is unknown");
+    refused({bytes.data(), 2, 2, Format::Mono8, -4}, "the rows are too long");
+    refused({bytes.data(), 4, 2, Format::RGB8_Planar}, "a format with planes needs a source component");
+    refused({bytes.data(), 4, 2, Format::Mono8, 3}, "the stride is smaller than one row");
+    refused({bytes.data(), 3, 2, Format::YCbCr422_8}, "the width does not fit the groups of the pixel format");
+    {
+        GraphicsFrameBuilder builder;
+        const auto image = builder.addImage("image", {bytes.data(), 4, 4, Format::Mono8, 0, 0U, 65U});
+        assert(image);
+        const auto result = builder.publish();
+        assert(!result && result.error() == Error::InvalidInput);
+        assert(result.reason().find("a sample cannot have so many bits") != std::string::npos);
+    }
+
+    // Compressed samples need a non-empty encoded part.
+    {
+        HostSource host;
+        GraphicsFrameBuilder builder(host);
+        GraphicsSampleComponentLayout layout;
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPayloadType, 5U, std::nullopt, {}};
+        layout.extent = GraphicsSampleExtent{640U, 480U};
+        layout.parts.resize(1U);
+        layout.parts.front().kind = GraphicsSampleStorageKind::Encoded;
+        (void)builder.addSourceComponent("original", layout, {{bytes.data(), 0U}});
+        const auto result = builder.publish();
+        assert(!result && result.error() == Error::InvalidInput && host.requests == 0);
+        assert(result.reason().find("a source part has no readable bytes") != std::string::npos);
     }
 }
 
@@ -488,17 +660,17 @@ void theProducerFillsAnImage()
     GraphicsFrameBuilder builder(host);
     const auto tight = builder.addImage("tight", 3, 2, Format::Mono16, "Tight", "group");
     const auto padded = builder.addImage("padded", 3, 2, Format::Mono8, {}, {}, 8);
-    const auto raw = builder.addImage("raw", 100, 2, Format::Raw, {}, {}, 5);
-    assert(tight->stride == 6 && padded->stride == 8 && raw->stride == 5);
+    const auto offset = builder.addImage("offset", 2, 2, Format::Mono8, {}, {}, 5);
+    assert(tight.stride() == 6 && padded.stride() == 8 && offset.stride() == 5);
     assert(tight && host.requests == 1);
-    std::memset(tight.data(), 1, tight->pixels.size());
-    std::memset(padded.data(), 2, padded->pixels.size());
-    std::memset(raw.data(), 3, raw->pixels.size());
+    std::memset(tight.data(), 1, 12U);
+    std::memset(padded.data(), 2, 16U);
+    std::memset(offset.data(), 3, 10U);
     const GraphicsFrame frame = published(builder);
     assert(frame.images()[0].descriptor.displayName == "Tight" && frame.images()[0].descriptor.groupId == "group");
-    assert(frame.images()[0].payload.pixels.size() == 12U && frame.images()[0].payload.pixels[11] == 1U);
-    assert(frame.images()[1].payload.pixels.size() == 16U && frame.images()[1].payload.pixels[15] == 2U);
-    assert(frame.images()[2].payload.pixels.size() == 10U && frame.images()[2].payload.pixels[9] == 3U);
+    assert(imageBytesRef(frame, 0).size() == 12U && imageBytesRef(frame, 0)[11] == 1U);
+    assert(imageBytesRef(frame, 1).size() == 16U && imageBytesRef(frame, 1)[15] == 2U);
+    assert(imageBytesRef(frame, 2).size() == 10U && imageBytesRef(frame, 2)[9] == 3U);
 
     const auto reason = [](const int width, const int height, const Format format, const int stride = 0) {
         GraphicsFrameBuilder refused;
@@ -507,8 +679,10 @@ void theProducerFillsAnImage()
     };
     assert(reason(0, 2, Format::Mono8) == "image resource=image: width and height must be positive");
     assert(reason(4, 2, Format::Mono8, 3) == "image resource=image: the stride is smaller than one row");
-    assert(reason(4, 2, Format::Raw) == "image resource=image: the stride is missing, negative or too large");
-    assert(reason(4, 2, Format::Jpeg) == "image resource=image: there are no image bytes");
+    assert(reason(4, 2, Format::RGB8_Planar)
+           == "image resource=image: a format with planes needs a source component");
+    assert(reason(3, 2, Format::YCbCr422_8)
+           == "image resource=image: the width does not fit the groups of the pixel format");
 }
 
 void errorsSayWhatIsWrong()
@@ -519,7 +693,7 @@ void errorsSayWhatIsWrong()
     assert(image.data() == nullptr);
     const auto refused = missing.publish();
     assert(refused.error() == Error::InvalidInput);
-    assert(refused.reason() == "image resource=image: there are no image bytes");
+    assert(refused.reason() == "image resource=image: there are no samples to add");
 
     const auto rejected = [](const auto& change) {
         GraphicsFrameBuilder builder;
@@ -597,12 +771,18 @@ void errorsSayWhatIsWrong()
                (void)builder.addRange("range", 1, 1).addZ<float>();
            }) == "duplicate resource id=range");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
-               builder.addImage("image", 1, 1, Format::Mono8)->packing = static_cast<GraphicsImagePacking>(256);
-           }) == "image resource=image: the pixel format cannot have this packing");
+               builder.addImage("image", 1, 1, Format::Mono8)->channels[0].componentId = "missing";
+           }) == "image resource=image: a field refers to a source component that does not exist");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
-               builder.addPointCloud("cloud", 1U)->coordinateUnit = static_cast<GraphicsLengthUnit>(9);
-           }) == "point-cloud resource=cloud: the coordinate unit is unknown");
+               const auto cloud = builder.addPointCloud("cloud", 1U);
+               (void)cloud.addXyz<float>();
+               cloud->lengthUnit = static_cast<GraphicsLengthUnit>(9);
+           }) == "point-cloud resource=cloud: the length unit is unknown");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addPointCloud("cloud", 1U); })
+           == "point-cloud resource=cloud: X, Y and Z need samples");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 0U); })
+           == "surface resource=mesh: there are no triangles");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 1U).addXyz<float>(); })
            == "surface resource=mesh: there are no triangles");
 
     // A range claims no X/Y distances by itself, and a mirrored axis is allowed.
@@ -712,24 +892,29 @@ void reservedMemoryIsDescribedLater()
     builder.addImage("short", {memory + 32, 4, 2, Format::Mono16, 0, 6U});
     const GraphicsFrame frame = published(builder);
     assert(host.requests == 1 && host.allocator->blocks == 1);
-    const GraphicsImage& padded = frame.images()[0].payload;
-    assert(padded.data() == memory + 8 && padded.stride == 8 && padded.data()[8] == 16U);
-    const GraphicsImage& cut = frame.images()[1].payload;
-    assert(cut.data() == memory + 32 && cut.data()[5] == 37U && cut.data()[6] == 0U && cut.data()[15] == 0U);
+    const auto paddedBytes = imageBytesRef(frame, 0);
+    assert(paddedBytes.data() == memory + 8 && imageStride(frame, 0) == 8 && paddedBytes.data()[8] == 16U);
+    const auto cutBytes = imageBytesRef(frame, 1);
+    assert(cutBytes.data() == memory + 32 && cutBytes.data()[5] == 37U);
+    const GraphicsChannelReader cutChannel = frame.read(imageHandle(frame, 1)->channels[0]);
+    assert(cutChannel.value(2, 0) == 0x2524 && !cutChannel.value(3, 0).has_value() && !cutChannel.value(0, 1).has_value());
 
-    // What does not fit in place needs new memory, which a host does not give.
+    // An image whose missing end does not fit needs no other memory.
     HostSource second;
     GraphicsFrameBuilder outside(second);
     std::uint8_t* const small = outside.reserve(8U);
+    std::memset(small, 7, 8U);
     outside.addImage("image", {small, 4, 4, Format::Mono8, 0, 8U});
-    assert(outside.publish().error() == Error::InvalidInput);
+    const GraphicsFrame inPlace = published(outside);
+    assert(second.requests == 1 && imageBytesRef(inPlace).data() == small && imageBytesRef(inPlace).size() == 8U);
 
     GraphicsFrameBuilder local;
     std::uint8_t* const block = local.reserve(8U);
     std::memset(block, 5, 8U);
     local.addImage("image", {block, 4, 4, Format::Mono8, 0, 8U});
-    const GraphicsFrame grown = published(local);
-    assert(grown.firstImage()->payload.pixels[7] == 5U && grown.firstImage()->payload.pixels[8] == 0U);
+    const GraphicsFrame shortened = published(local);
+    assert(imageBytesRef(shortened).data() == block && imageBytesRef(shortened).size() == 8U
+           && imageBytesRef(shortened)[7] == 5U);
     GraphicsFrameBuilder nothing;
     assert(nothing.reserve(0U) == nullptr && nothing.publish().error() == Error::InvalidInput);
 }
@@ -828,13 +1013,16 @@ void aSourceWithoutAPoolStillWorks()
     assert(published(second).hasRangeFrame() && local.contentPoolStats().acquisitions == 1U);
 }
 
+/** Writing code for the test cases, independent of the library's readers. */
+enum class SamplePacking { Packed, LowBits, HighBits, PackedPairs };
+
 /** Writes one code of @p bits as @p packing says, bit by bit and apart from the readers of the engine. */
-void putCode(std::uint8_t* const row, const int index, const int bits, const GraphicsImagePacking packing, unsigned code)
+void putCode(std::uint8_t* const row, const int index, const int bits, const SamplePacking packing, unsigned code)
 {
     int start = index * bits;
-    if (packing == GraphicsImagePacking::LowBits || packing == GraphicsImagePacking::HighBits)
-        start = index * 16 + (packing == GraphicsImagePacking::HighBits ? 16 - bits : 0);
-    if (packing == GraphicsImagePacking::PackedPairs)
+    if (packing == SamplePacking::LowBits || packing == SamplePacking::HighBits)
+        start = index * 16 + (packing == SamplePacking::HighBits ? 16 - bits : 0);
+    if (packing == SamplePacking::PackedPairs)
     {
         const int pair = index / 2 * 24;
         const bool second = index % 2 != 0;
@@ -848,104 +1036,260 @@ void putCode(std::uint8_t* const row, const int index, const int bits, const Gra
             row[(start + bit) / 8] = static_cast<std::uint8_t>(row[(start + bit) / 8] | (1U << ((start + bit) % 8)));
 }
 
-/** A Bayer or Mono image of 10, 12 or 14 bits keeps its bytes on every way into a frame. */
+/** Standard packed formats and the old packing each official format name stands for. */
 void everyPackingKeepsItsSamples()
 {
-    using Packing = GraphicsImagePacking;
-    constexpr int width = 7, height = 3;
+    struct Case
+    {
+        Format format;
+        int bits;
+        int components;
+        SamplePacking packing;
+        int width;
+    };
+    constexpr int height = 3;
+    const Case cases[] = {
+        {Format::Mono10p, 10, 1, SamplePacking::Packed, 7},
+        {Format::Mono12p, 12, 1, SamplePacking::Packed, 7},
+        {Format::Mono14p, 14, 1, SamplePacking::Packed, 7},
+        {Format::BayerRG10p, 10, 1, SamplePacking::Packed, 7},
+        {Format::BayerGR12p, 12, 1, SamplePacking::Packed, 7},
+        {Format::BayerBG14p, 14, 1, SamplePacking::Packed, 7},
+        {Format::BiColorRGBG10p, 10, 2, SamplePacking::Packed, 6},
+        {Format::RGB12p, 12, 3, SamplePacking::Packed, 7},
+        {Format::Mono10, 10, 1, SamplePacking::LowBits, 7},
+        {Format::Mono12, 12, 1, SamplePacking::LowBits, 7},
+        {Format::Mono14, 14, 1, SamplePacking::LowBits, 7},
+        {Format::BayerRG10, 10, 1, SamplePacking::LowBits, 7},
+        {Format::BayerGR12, 12, 1, SamplePacking::LowBits, 7},
+        {Format::BayerBG14, 14, 1, SamplePacking::LowBits, 7},
+        {Format::BiColorRGBG10, 10, 2, SamplePacking::LowBits, 6},
+        {Format::RGB12, 12, 3, SamplePacking::LowBits, 7},
+        {Format::Mono10Packed, 10, 1, SamplePacking::PackedPairs, 7},
+        {Format::Mono12Packed, 12, 1, SamplePacking::PackedPairs, 7},
+        {Format::BayerRG10Packed, 10, 1, SamplePacking::PackedPairs, 7},
+        {Format::BayerGR12Packed, 12, 1, SamplePacking::PackedPairs, 7},
+    };
+    const auto rowBytesOf = [](const Case& item) -> std::size_t {
+        if (item.packing == SamplePacking::PackedPairs)
+            return (static_cast<std::size_t>(item.width) * 12U + 7U) / 8U;
+        if (item.packing == SamplePacking::LowBits)
+            return static_cast<std::size_t>(item.width) * static_cast<std::size_t>(item.components) * 2U;
+        return (static_cast<std::size_t>(item.width) * static_cast<std::size_t>(item.components)
+                * static_cast<std::size_t>(item.bits) + 7U) / 8U;
+    };
     int checked = 0;
-    for (const Format format : {Format::Mono10, Format::Mono12, Format::Mono14, Format::BayerRG10, Format::BayerGR12,
-                                Format::BayerBG14, Format::BiColorRGBG10, Format::RGB12})
-        for (const Packing packing : {Packing::Packed, Packing::LowBits, Packing::HighBits, Packing::PackedPairs})
-            for (const std::size_t padding : {std::size_t{0}, std::size_t{4}})
+    for (const Case& item : cases)
+        for (const std::size_t padding : {std::size_t{0}, std::size_t{4}})
+        {
+            const std::size_t rowBytes = rowBytesOf(item);
+            const std::size_t stride = rowBytes + padding;
+            FixedSource device(stride * height);
+            device.fill(0xE7U);
+            for (int y = 0; y < height; ++y)
             {
-                const auto& info = graphicsImagePixelFormatInfo(format);
-                const std::size_t rowBytes = GraphicsImageValidation::minimumRowBytes(format, packing, width);
-                GraphicsImageSource source{nullptr, width, height, format, static_cast<int>(rowBytes + padding)};
-                source.packing = packing;
-                if (!GraphicsImageValidation::supportsPacking(format, packing))
-                {
-                    std::uint8_t byte = 0;
-                    source.data = &byte;
-                    assert(source.failure() == GraphicsImageFailure::UnsupportedPacking);
-                    continue;
-                }
-                const std::size_t stride = rowBytes + padding;
-                FixedSource device(stride * height);
-                device.fill(0xE7U);
-                for (int y = 0; y < height; ++y)
-                {
-                    auto* const row = device.data() + static_cast<std::size_t>(y) * stride;
-                    std::memset(row, 0, rowBytes);
-                    for (int sample = 0; sample < width * info.componentCount; ++sample)
-                        putCode(row, sample, info.componentBits, packing,
-                                (1U << info.componentBits) - 1U - 37U * static_cast<unsigned>(sample + 5 * y));
-                }
-                const std::vector<std::uint8_t> delivered(device.data(), device.data() + device.size());
-                const auto keepsSamples = [&](const GraphicsImage& image, const std::size_t expectedStride) {
-                    assert(image.isValid() && image.packing == packing && image.pixelFormat == format);
-                    assert(static_cast<std::size_t>(image.stride) == expectedStride);
-                    for (std::size_t y = 0U; y < height; ++y)
-                        assert(std::memcmp(image.data() + y * expectedStride, delivered.data() + y * stride, rowBytes) == 0);
-                };
-
-                // Rows from other memory are stored without their padding.
-                source.data = delivered.data();
-                keepsSamples(copied(source), rowBytes);
-
-                // The memory of reserve() keeps the stride.
-                GraphicsFrameBuilder reserving;
-                std::uint8_t* const reserved = reserving.reserve(delivered.size());
-                std::memcpy(reserved, delivered.data(), delivered.size());
-                source.data = reserved;
-                reserving.addImage("image", source);
-                const GraphicsFrame reservedFrame = published(reserving);
-                assert(reservedFrame.firstImage()->payload.data() == reserved);
-                keepsSamples(reservedFrame.firstImage()->payload, stride);
-
-                // The buffer of a device is used in place. Only the padding behind the samples is cleared.
-                source.data = device.data();
-                GraphicsFrameBuilder fixed(device);
-                fixed.addImage("image", source);
-                const GraphicsFrame fixedFrame = published(fixed);
-                const GraphicsImage& inPlace = fixedFrame.firstImage()->payload;
-                assert(inPlace.data() == device.data());
-                keepsSamples(inPlace, stride);
-                for (std::size_t y = 0U; y < height; ++y)
-                    for (std::size_t x = rowBytes; x < stride; ++x) assert(inPlace.data()[y * stride + x] == 0U);
-
-                // A producer that writes the samples itself gets rows of the size that the packing needs.
-                GraphicsFrameBuilder filling;
-                auto filled = filling.addImage("image", width, height, format, {}, {}, 0, packing);
-                assert(static_cast<std::size_t>(filled->stride) == rowBytes);
-                for (std::size_t y = 0U; y < height; ++y)
-                    std::memcpy(filled.data() + y * rowBytes, delivered.data() + y * stride, rowBytes);
-                keepsSamples(published(filling).firstImage()->payload, rowBytes);
-
-                // Rows of another packing are refused when they are too short, never read as this one.
-                if (rowBytes > GraphicsImageValidation::minimumRowBytes(format, Packing::Packed, width))
-                {
-                    source.stride = static_cast<int>(rowBytes) - 1;
-                    assert(source.failure() == GraphicsImageFailure::StrideBelowMinimum);
-                }
-                ++checked;
+                auto* const row = device.data() + static_cast<std::size_t>(y) * stride;
+                std::memset(row, 0, rowBytes);
+                for (int sample = 0; sample < item.width * item.components; ++sample)
+                    putCode(row, sample, item.bits, item.packing,
+                            (1U << item.bits) - 1U - 37U * static_cast<unsigned>(sample + 5 * y));
             }
-    assert(checked == 2 * (8 * 3 + 4));
+            const std::vector<std::uint8_t> delivered(device.data(), device.data() + device.size());
+            const auto keepsSamples = [&](const GraphicsFrame& frame, const std::size_t expectedStride) {
+                const GraphicsImageHandle handle = imageHandle(frame);
+                assert(handle && imageFormat(handle) == item.format);
+                assert(imageStride(frame) == expectedStride);
+                const std::uint8_t* const imageData = imageBytesRef(frame).data();
+                for (std::size_t y = 0U; y < height; ++y)
+                    assert(std::memcmp(imageData + y * expectedStride,
+                                       delivered.data() + y * stride, rowBytes) == 0);
+            };
 
-    // Big-endian words of 12 bits are swapped like the ones of 16 bits.
-    const std::uint8_t swapped[]{0x0A, 0xBC, 0x01, 0x23};
-    GraphicsImageSource words{swapped, 2, 1, Format::BayerRG12};
-    words.packing = Packing::LowBits;
-    words.conversion = GraphicsImageConversion::SwapByteOrder;
-    const GraphicsImage ordered = copied(words);
-    assert(ordered.data()[0] == 0xBCU && ordered.data()[1] == 0x0AU && ordered.data()[3] == 0x01U);
-    words.packing = Packing::Packed;
-    assert(words.failure() == GraphicsImageFailure::UnsupportedConversion);
+            // Rows from other memory are stored without their padding.
+            GraphicsImageSource source{delivered.data(), item.width, height, item.format, static_cast<int>(stride)};
+            const GraphicsFrame external = copiedFrame(source);
+            keepsSamples(external, rowBytes);
+
+            // The memory of reserve() keeps the stride.
+            GraphicsFrameBuilder reserving;
+            std::uint8_t* const reserved = reserving.reserve(delivered.size());
+            std::memcpy(reserved, delivered.data(), delivered.size());
+            source = GraphicsImageSource{reserved, item.width, height, item.format, static_cast<int>(stride)};
+            reserving.addImage("image", source);
+            const GraphicsFrame reservedFrame = published(reserving);
+            assert(imageBytesRef(reservedFrame).data() == reserved);
+            keepsSamples(reservedFrame, stride);
+
+            // The buffer of a device is used in place.
+            source = GraphicsImageSource{device.data(), item.width, height, item.format, static_cast<int>(stride)};
+            GraphicsFrameBuilder fixed(device);
+            fixed.addImage("image", source);
+            const GraphicsFrame fixedFrame = published(fixed);
+            assert(imageBytesRef(fixedFrame).data() == device.data());
+            keepsSamples(fixedFrame, stride);
+            // The device bytes, including the padding behind the samples, stay as they are.
+            for (std::size_t y = 0U; y < height; ++y)
+                for (std::size_t x = rowBytes; x < stride; ++x)
+                    assert(imageBytesRef(fixedFrame).data()[y * stride + x] == 0xE7U);
+
+            // A producer that writes the samples itself gets rows of the size that the format needs.
+            GraphicsFrameBuilder filling;
+            auto filled = filling.addImage("image", item.width, height, item.format);
+            assert(filled.stride() == rowBytes);
+            for (std::size_t y = 0U; y < height; ++y)
+                std::memcpy(filled.data() + y * rowBytes, delivered.data() + y * stride, rowBytes);
+            const GraphicsFrame filledFrame = published(filling);
+            keepsSamples(filledFrame, rowBytes);
+
+            // A row that is too short for its format is refused, never read as another layout.
+            source = GraphicsImageSource{delivered.data(), item.width, height, item.format,
+                                         static_cast<int>(rowBytes) - 1};
+            GraphicsFrameBuilder refused;
+            const auto refusedImage = refused.addImage("image", source);
+            assert(!refusedImage);
+            const auto refusedResult = refused.publish();
+            assert(!refusedResult && refusedResult.error() == Error::InvalidInput);
+            ++checked;
+        }
+    assert(checked == static_cast<int>(2U * (sizeof(cases) / sizeof(cases[0]))));
+
+    // High-bit words have no standard format name; an explicit sample arrangement keeps their codes.
+    struct HighCase
+    {
+        int bits;
+        int components;
+        int width;
+        /** What the words of a pixel, or of `columns` pixels, hold. */
+        std::vector<GraphicsChannelRole> roles;
+        std::optional<GraphicsMosaicPattern> mosaic;
+        unsigned columns = 1U;
+    };
+    const auto mosaic = [](const std::vector<GraphicsChannelRole>& colors) {
+        GraphicsMosaicPattern pattern;
+        pattern.columns = pattern.rows = 2U;
+        pattern.colors = colors;
+        return pattern;
+    };
+    const std::vector<HighCase> highCases{
+        {10, 1, 7, {GraphicsChannelRole::Mono}, {}},
+        {12, 1, 7, {GraphicsChannelRole::Mono}, {}},
+        {14, 1, 7, {GraphicsChannelRole::Mono}, {}},
+        {10, 1, 7, {GraphicsChannelRole::Mosaic},
+         mosaic({GraphicsChannelRole::Red, GraphicsChannelRole::Green,
+                 GraphicsChannelRole::Green, GraphicsChannelRole::Blue})},
+        {12, 1, 7, {GraphicsChannelRole::Mosaic},
+         mosaic({GraphicsChannelRole::Green, GraphicsChannelRole::Red,
+                 GraphicsChannelRole::Blue, GraphicsChannelRole::Green})},
+        {14, 1, 7, {GraphicsChannelRole::Mosaic},
+         mosaic({GraphicsChannelRole::Blue, GraphicsChannelRole::Green,
+                 GraphicsChannelRole::Green, GraphicsChannelRole::Red})},
+        {12, 3, 7, {GraphicsChannelRole::Red, GraphicsChannelRole::Green, GraphicsChannelRole::Blue}, {}},
+        // Two pixels share a red and a blue sample.
+        {10, 2, 6, {GraphicsChannelRole::Red, GraphicsChannelRole::Green, GraphicsChannelRole::Blue,
+                    GraphicsChannelRole::Green}, {}, 2U},
+    };
+    const auto slotsOf = [](const std::vector<GraphicsChannelRole>& roles, const GraphicsChannelRole role) {
+        std::vector<std::size_t> slots;
+        for (std::size_t slot = 0U; slot < roles.size(); ++slot)
+            if (roles[slot] == role) slots.push_back(slot);
+        return slots;
+    };
+    const auto distinct = [](const std::vector<GraphicsChannelRole>& roles) {
+        std::vector<GraphicsChannelRole> result;
+        for (const auto role : roles)
+            if (std::find(result.begin(), result.end(), role) == result.end()) result.push_back(role);
+        return result;
+    };
+    int highChecked = 0;
+    for (const HighCase& item : highCases)
+        for (const int padding : {0, 4})
+        {
+            const std::size_t rowBytes = static_cast<std::size_t>(item.width)
+                * static_cast<std::size_t>(item.components) * 2U;
+            const std::size_t stride = rowBytes + static_cast<std::size_t>(padding);
+            std::vector<std::uint8_t> bytes(stride * height, 0xE7U);
+            std::vector<double> expected;
+            for (int y = 0; y < height; ++y)
+            {
+                auto* const row = bytes.data() + static_cast<std::size_t>(y) * stride;
+                std::memset(row, 0, rowBytes);
+                const auto code = [&](const int sample) {
+                    return (1U << item.bits) - 1U - 37U * static_cast<unsigned>(sample + 5 * y);
+                };
+                for (int sample = 0; sample < item.width * item.components; ++sample)
+                    putCode(row, sample, item.bits, SamplePacking::HighBits, code(sample));
+                // Every pixel has each role once. Pixels that share a sample have the same number.
+                const auto columns = static_cast<int>(item.columns);
+                for (int x = 0; x < item.width; ++x)
+                    for (const auto role : distinct(item.roles))
+                    {
+                        const auto slots = slotsOf(item.roles, role);
+                        const auto slot = slots[static_cast<std::size_t>(x % columns) * slots.size() / item.columns];
+                        expected.push_back(code(x / columns * static_cast<int>(item.roles.size()) + static_cast<int>(slot)));
+                    }
+            }
+            GraphicsFrameBuilder builder;
+            GraphicsSampleComponentLayout layout;
+            layout.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(item.width),
+                                                 static_cast<std::uint64_t>(height)};
+            layout.mosaic = item.mosaic;
+            layout.parts.resize(1U);
+            auto& part = layout.parts.front();
+            part.kind = GraphicsSampleStorageKind::Raster;
+            part.extent = layout.extent;
+            part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded,
+                                               static_cast<std::uint64_t>(stride) * 8U};
+            part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+            part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+            const unsigned groupBits = 16U * static_cast<unsigned>(item.roles.size());
+            for (const auto role : distinct(item.roles))
+            {
+                const auto slots = slotsOf(item.roles, role);
+                const auto count = static_cast<unsigned>(slots.size());
+                GraphicsChannel channel;
+                channel.role = role;
+                channel.columnsPerSample = item.columns / count;
+                channel.type = GraphicsSampleType::Unsigned;
+                channel.bits = static_cast<std::uint8_t>(item.bits);
+                GraphicsSamplePosition position;
+                position.part = 0U;
+                position.firstBit = slots.front() * 16U + static_cast<unsigned>(16 - item.bits);
+                position.groupStepBits = groupBits / count;
+                position.rowStepBits = static_cast<std::int64_t>(stride) * 8;
+                position.wordBits = 16U;
+                position.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+                position.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+                channel.position = position;
+                layout.channels.push_back(std::move(channel));
+            }
+            const auto source = builder.addSourceComponent("original", layout, {{bytes.data(), bytes.size()}});
+            const auto added = builder.addImage("image", source);
+            added->significantBits = static_cast<std::uint8_t>(item.bits);
+            const GraphicsFrame frame = published(builder);
+            const GraphicsImageHandle handle = imageHandle(frame);
+            assert(handle);
+            assert(imageFormat(handle) == Format::Unknown);
+            assert(imageStride(frame) == stride);
+            const auto codes = imageCodes(handle);
+            assert(codes.size() == expected.size());
+            for (std::size_t index = 0U; index < codes.size(); ++index) assert(codes[index] == expected[index]);
+            ++highChecked;
+        }
+    assert(highChecked == 16);
+
+    // Big-endian words are described by byteOrder and are not swapped in storage.
+    const std::uint8_t bigEndianBytes[]{0x0A, 0xBC, 0x01, 0x23};
+    const GraphicsImageSource words{bigEndianBytes, 2, 1, Format::BayerRG12, 0, 0U, 0U,
+                                    GraphicsSampleByteOrder::BigEndian};
+    const GraphicsFrame ordered = copiedFrame(words);
+    assert(imageBytesRef(ordered).size() == sizeof(bigEndianBytes)
+           && std::memcmp(imageBytesRef(ordered).data(), bigEndianBytes, sizeof(bigEndianBytes)) == 0);
+    assert(imageCodes(imageHandle(ordered)) == (std::vector<double>{0x0ABC, 0x0123}));
 }
 
 void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
 {
-    // Works without reserve(): zero-copy placement, row padding cleared, short payload tail cleared.
+    // Works without reserve(): zero-copy placement, row padding and missing samples stay as they are.
     FixedSource source(64U);
     source.fill(0xABU);
     // Write 3x2 Mono8 image with stride 8 at offset 0 (row padding bytes [3..7] and [11..15] have 0xAB).
@@ -956,25 +1300,25 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         GraphicsFrameBuilder builder(source);
         builder.addImage("padded", {source.data(), 3, 2, Format::Mono8, 8});
         const GraphicsFrame frame = published(builder);
-        const GraphicsImage& img = frame.firstImage()->payload;
-        assert(img.data() == source.data());
-        assert(img.stride == 8);
-        assert(img.data()[0] == 10U && img.data()[2] == 12U);
-        assert(img.data()[3] == 0U && img.data()[7] == 0U);
-        assert(img.data()[8] == 13U && img.data()[10] == 15U);
-        assert(img.data()[11] == 0U && img.data()[15] == 0U);
+        const std::uint8_t* const img = imageBytesRef(frame).data();
+        assert(img == source.data());
+        assert(imageStride(frame) == 8);
+        assert(img[0] == 10U && img[2] == 12U);
+        assert(img[3] == 0xABU && img[7] == 0xABU);
+        assert(img[8] == 13U && img[10] == 15U);
+        assert(img[11] == 0xABU && img[15] == 0xABU);
     }
 
-    // Short payload: bytes past source.bytes are zeroed even when pre-filled with 0xCD.
+    // Short payload: bytes past source.bytes are not written.
     source.fill(0xCDU);
     {
         GraphicsFrameBuilder builder(source);
         builder.addImage("short", {source.data(), 4, 2, Format::Mono8, 0, 5U});
         const GraphicsFrame frame = published(builder);
-        const GraphicsImage& img = frame.firstImage()->payload;
-        assert(img.data() == source.data());
-        assert(img.data()[0] == 0xCDU && img.data()[4] == 0xCDU);
-        assert(img.data()[5] == 0U && img.data()[7] == 0U);
+        const std::uint8_t* const img = imageBytesRef(frame).data();
+        assert(img == source.data());
+        assert(img[0] == 0xCDU && img[4] == 0xCDU);
+        assert(img[5] == 0xCDU && img[7] == 0xCDU);
     }
 
     // Past-end overlap is refused with a clear message and never copied onto itself.
@@ -983,7 +1327,7 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         builder.addImage("past-end", {source.data() + 56, 4, 4, Format::Mono8});
         const auto result = builder.publish();
         assert(!result && result.error() == Error::InvalidInput);
-        assert(result.reason().find("reach outside the fixed frame buffer") != std::string::npos);
+        assert(result.reason().find("reach outside the reserved frame buffer") != std::string::npos);
     }
 
     // Partial overlap starting before the buffer is refused with a clear message.
@@ -1036,7 +1380,7 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         beforeStart.addImage("before-start", {arena.data() + 28U, 4, 4, Format::Mono8});
         const auto badBefore = beforeStart.publish();
         assert(!badBefore && badBefore.error() == Error::InvalidInput);
-        assert(badBefore.reason().find("reach outside the fixed frame buffer") != std::string::npos);
+        assert(badBefore.reason().find("reach outside the reserved frame buffer") != std::string::npos);
 
         // Misaligned in-buffer image falls back to ordinary frame memory cleanly (no "not aligned" error)
         // and leaves the fixed buffer bytes untouched.
@@ -1045,7 +1389,7 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         GraphicsFrameBuilder misaligned(sub);
         misaligned.addImage("unaligned", {arena.data() + 33U, 2, 2, Format::Mono16});
         const GraphicsFrame alignedOut = published(misaligned);
-        const GraphicsImage& alignedImg = alignedOut.firstImage()->payload;
+        const auto alignedImg = imageBytesRef(alignedOut);
         assert(alignedImg.data() != arena.data() + 33U);
         assert(reinterpret_cast<std::uintptr_t>(alignedImg.data()) % alignof(std::uint16_t) == 0U);
         assert(std::memcmp(alignedImg.data(), arena.data() + 33U, 8U) == 0);
@@ -1056,16 +1400,15 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         arena[32U] = 0x12U; arena[33U] = 0x34U; arena[34U] = 0x56U; arena[35U] = 0x78U;
         arena[36U] = 0x9AU; arena[37U] = 0xBCU; arena[38U] = 0xDEU; arena[39U] = 0xF0U;
         GraphicsFrameBuilder converted(sub);
-        GraphicsImageSource swapped{arena.data() + 32U, 2, 2, Format::Mono16};
-        swapped.conversion = GraphicsImageConversion::SwapByteOrder;
-        converted.addImage("swapped", swapped);
+        GraphicsImageSource ordered{arena.data() + 32U, 2, 2, Format::Mono16, 0, 0U, 0U,
+                                    GraphicsSampleByteOrder::BigEndian};
+        converted.addImage("ordered", ordered);
         const GraphicsFrame convOut = published(converted);
-        const GraphicsImage& convImg = convOut.firstImage()->payload;
-        assert(convImg.data() != arena.data() + 32U);
-        assert(convImg.data()[0] == 0x34U && convImg.data()[1] == 0x12U);
-        assert(convImg.data()[6] == 0xF0U && convImg.data()[7] == 0xDEU);
-        // Device bytes untouched in fixed buffer!
-        assert(arena[32U] == 0x12U && arena[33U] == 0x34U);
+        assert(imageBytesRef(convOut).data() == arena.data() + 32U);
+        assert(imageCodes(imageHandle(convOut))
+               == (std::vector<double>{0x1234, 0x5678, 0x9ABC, 0xDEF0}));
+        // Device bytes are described without being converted or replaced.
+        assert(arena[32U] == 0x12U && arena[33U] == 0x34U && arena[39U] == 0xF0U);
 
         // Explicit reserve() on a fixed-buffer builder is refused cleanly.
         GraphicsFrameBuilder doubleReserve(sub);
@@ -1086,10 +1429,13 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
 
             GraphicsFrameBuilder builder(big);
             std::optional<GraphicsFrameBuilder::PointCloud> cloud;
+            std::optional<GraphicsFrameBuilder::Samples<float>> xyzSamples;
+            std::optional<GraphicsFrameBuilder::Samples<float>> intensitySamples;
             if (addCloudFirst)
             {
                 cloud.emplace(builder.addPointCloud("cloud", 4U));
-                assert(cloud->addScalarField("intensity"));
+                xyzSamples.emplace(cloud->addXyz<float>());
+                intensitySamples.emplace(cloud->addScalarField<float>("intensity"));
                 builder.addImage("foreign", {foreignPixels.data(), 4, 4, Format::Mono8});
                 builder.addImage("direct", {big.data() + 32U, 4, 4, Format::Mono8});
             }
@@ -1097,11 +1443,12 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
             {
                 builder.addImage("direct", {big.data() + 32U, 4, 4, Format::Mono8});
                 cloud.emplace(builder.addPointCloud("cloud", 4U));
-                assert(cloud->addScalarField("intensity"));
+                xyzSamples.emplace(cloud->addXyz<float>());
+                intensitySamples.emplace(cloud->addScalarField<float>("intensity"));
                 builder.addImage("foreign", {foreignPixels.data(), 4, 4, Format::Mono8});
             }
-            float* const xyz = cloud->xyz();
-            float* const intensity = cloud->scalarValues("intensity");
+            float* const xyz = xyzSamples->data();
+            float* const intensity = intensitySamples->data();
             assert(xyz != nullptr && intensity != nullptr);
             for (std::size_t p = 0U; p < 4U; ++p)
             {
@@ -1113,18 +1460,14 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
             const GraphicsFrame frame = published(builder);
             assert(frame.images().size() == 2U);
             assert(frame.pointClouds().size() == 1U);
-            const GraphicsImage* directImg = nullptr;
-            const GraphicsImage* foreignImg = nullptr;
-            for (const auto& entry : frame.images())
-            {
-                if (entry.descriptor.id == "direct") directImg = &entry.payload;
-                if (entry.descriptor.id == "foreign") foreignImg = &entry.payload;
-            }
-            assert(directImg != nullptr && foreignImg != nullptr);
-            assert(directImg->data() == big.data() + 32U);
+            const std::size_t directIndex = imageIndex(frame, "direct");
+            const std::size_t foreignIndex = imageIndex(frame, "foreign");
+            const auto directImg = imageBytesRef(frame, directIndex);
+            const auto foreignImg = imageBytesRef(frame, foreignIndex);
+            assert(directImg.data() == big.data() + 32U);
             // Device bytes at offset 32..48 must remain completely untouched in both orders.
-            for (std::size_t k = 0U; k < 16U; ++k) assert(directImg->data()[k] == static_cast<std::uint8_t>(0xA0U + k));
-            for (std::size_t k = 0U; k < 16U; ++k) assert(foreignImg->data()[k] == static_cast<std::uint8_t>(0x10U + k));
+            for (std::size_t k = 0U; k < 16U; ++k) assert(directImg.data()[k] == static_cast<std::uint8_t>(0xA0U + k));
+            for (std::size_t k = 0U; k < 16U; ++k) assert(foreignImg.data()[k] == static_cast<std::uint8_t>(0x10U + k));
             // Foreign image and cloud live in the same fixed buffer and do not overlap [32, 48).
             const auto base = reinterpret_cast<std::uintptr_t>(big.data());
             const auto checkDisjoint = [&](const void* ptr, const std::size_t len) {
@@ -1132,12 +1475,14 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
                 assert(off + len <= 256U);
                 assert(off + len <= 32U || off >= 48U);
             };
-            checkDisjoint(foreignImg->data(), 16U);
+            checkDisjoint(foreignImg.data(), 16U);
             const PointCloudData& pc = frame.pointClouds().front().payload;
-            checkDisjoint(pc.xyz.data(), pc.xyz.sizeBytes());
+            const auto& xyzPart = part(frame, pc.x.samples);
+            checkDisjoint(xyzPart.data(), xyzPart.sizeBytes());
             assert(pc.scalarFields.size() == 1U && pc.scalarFields.front().name == "intensity");
-            checkDisjoint(pc.scalarFields.front().values.data(), pc.scalarFields.front().values.sizeBytes());
-            for (std::size_t p = 0U; p < 4U; ++p) assert(pc.scalarFields.front().values[p] == static_cast<float>(100U + p));
+            const auto& values = pc.scalarFields.front().values;
+            checkDisjoint(part(frame, values.samples).data(), part(frame, values.samples).sizeBytes());
+            for (int p = 0; p < 4; ++p) assert(frame.read(values).physical(p, 0) == 100.0 + p);
         };
         checkCombined(/*addCloudFirst=*/false);
         checkCombined(/*addCloudFirst=*/true);
@@ -1150,11 +1495,12 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
             for (std::size_t k = 0U; k < 16U; ++k) big.data()[64U + k] = static_cast<std::uint8_t>(0x70U + k);
             GraphicsFrameBuilder builder(big);
             auto pc = builder.addPointCloud("cloud", 2U);
-            assert(pc.addScalarField("intensity"));
+            const auto xyzSamples = pc.addXyz<float>();
+            const auto intensitySamples = pc.addScalarField<float>("intensity");
             auto extra = builder.addImage("padded-extra", 3, 2, Format::Mono8, {}, {}, 8);
             // Write into extra resources BEFORE declaring either in-place device image!
-            float* const xyz = pc.xyz();
-            float* const intensity = pc.scalarValues("intensity");
+            float* const xyz = xyzSamples.data();
+            float* const intensity = intensitySamples.data();
             std::uint8_t* const extraData = extra.data();
             assert(xyz != nullptr && intensity != nullptr && extraData != nullptr);
             for (std::size_t i = 0U; i < 6U; ++i) xyz[i] = static_cast<float>(i + 1U);
@@ -1171,13 +1517,13 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
             // Device images untouched!
             for (std::size_t k = 0U; k < 16U; ++k) assert(big.data()[k] == static_cast<std::uint8_t>(0x60U + k));
             for (std::size_t k = 0U; k < 16U; ++k) assert(big.data()[64U + k] == static_cast<std::uint8_t>(0x70U + k));
-            // Extra image row padding cleared to 0 and samples intact!
-            const GraphicsImage& extraOut = frame.images()[0].payload;
-            assert(extraOut.data()[0] == 1U && extraOut.data()[2] == 3U);
-            assert(extraOut.data()[3] == 0U && extraOut.data()[7] == 0U);
-            assert(extraOut.data()[8] == 4U && extraOut.data()[10] == 6U);
-            assert(extraOut.data()[11] == 0U && extraOut.data()[15] == 0U);
-            assert(frame.pointClouds().front().payload.scalarFields.front().values[1] == 84.0f);
+            // The extra image and its row padding stay intact.
+            const std::uint8_t* const extraOut = imageBytesRef(frame, 0).data();
+            assert(extraOut[0] == 1U && extraOut[2] == 3U);
+            assert(extraOut[3] == 0xEFU && extraOut[7] == 0xEFU);
+            assert(extraOut[8] == 4U && extraOut[10] == 6U);
+            assert(extraOut[11] == 0xEFU && extraOut[15] == 0xEFU);
+            assert(frame.read(frame.pointClouds().front().payload.scalarFields.front().values).physical(1, 0) == 84.0);
         }
 
         // Additional resources that exceed the fixed buffer fall back cleanly into ordinary frame
@@ -1187,38 +1533,40 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         for (std::size_t k = 0U; k < 48U; ++k) tight.data()[k] = static_cast<std::uint8_t>(0x20U + k);
         {
             GraphicsFrameBuilder tooBig(tight);
-            auto pc = tooBig.addPointCloud("cloud", 4U); // 48 bytes
-            assert(pc.addScalarField("intensity"));      // 16 bytes (64 bytes needed, only 16 free)
-            assert(pc.xyz() != nullptr);                 // Written to scratch, never touches device bytes!
-            pc.xyz()[0] = 123.0f;
-            float* const intensity = pc.scalarValues("intensity");
+            auto pc = tooBig.addPointCloud("cloud", 4U);
+            const auto xyzSamples = pc.addXyz<float>();                              // 48 bytes
+            const auto intensitySamples = pc.addScalarField<float>("intensity"); // 16 bytes, but only 16 of the 64 are free
+            assert(xyzSamples.data() != nullptr); // Written to scratch, never touches device bytes!
+            xyzSamples.data()[0] = 123.0f;
+            float* const intensity = intensitySamples.data();
             assert(intensity != nullptr);
             intensity[3] = 456.0f;
             tooBig.addImage("direct", {tight.data(), 4, 12, Format::Mono8});
             const GraphicsFrame overflowFrame = published(tooBig);
             // Fell back to ordinary frame memory (not fixed buffer), with all samples intact.
-            assert(overflowFrame.firstImage()->payload.data() != tight.data());
+            assert(imageBytesRef(overflowFrame).data() != tight.data());
             for (std::size_t k = 0U; k < 48U; ++k)
             {
-                assert(overflowFrame.firstImage()->payload.data()[k] == static_cast<std::uint8_t>(0x20U + k));
+                assert(imageBytesRef(overflowFrame)[k] == static_cast<std::uint8_t>(0x20U + k));
                 assert(tight.data()[k] == static_cast<std::uint8_t>(0x20U + k));
             }
-            assert(overflowFrame.pointClouds().front().payload.xyz[0] == 123.0f);
-            assert(overflowFrame.pointClouds().front().payload.scalarFields.front().values[3] == 456.0f);
+            const PointCloudData& points = overflowFrame.pointClouds().front().payload;
+            assert(overflowFrame.read(points.x).physical(0, 0) == 123.0);
+            assert(overflowFrame.read(points.scalarFields.front().values).physical(3, 0) == 456.0);
         }
         // Buffer is immediately usable for the next direct grab after fallback.
         {
             GraphicsFrameBuilder nextGrab(tight);
             nextGrab.addImage("direct", {tight.data(), 4, 12, Format::Mono8});
-            auto pc = nextGrab.addPointCloud("tiny", 1U); // 12 bytes fits in the 16 free bytes
-            assert(pc.xyz() != nullptr);
-            pc.xyz()[0] = 7.0f;
-            pc.xyz()[1] = 8.0f;
-            pc.xyz()[2] = 9.0f;
+            const auto xyz = nextGrab.addPointCloud("tiny", 1U).addXyz<float>(); // 12 bytes fits in the 16 free bytes
+            assert(xyz.data() != nullptr);
+            xyz.data()[0] = 7.0f;
+            xyz.data()[1] = 8.0f;
+            xyz.data()[2] = 9.0f;
             const GraphicsFrame recovered = published(nextGrab);
-            assert(recovered.firstImage()->payload.data() == tight.data());
-            assert(recovered.firstImage()->payload.data()[0] == 0x20U);
-            assert(recovered.pointClouds().front().payload.xyz[0] == 7.0f);
+            assert(imageBytesRef(recovered).data() == tight.data());
+            assert(imageBytesRef(recovered)[0] == 0x20U);
+            assert(recovered.read(recovered.pointClouds().front().payload.x).physical(0, 0) == 7.0);
         }
     }
 }
@@ -1354,19 +1702,20 @@ void existingRangeSamplesAreCopiedWhenTheyCannotStay()
 void sharedOriginalImageKeepsPadding()
 {
     const auto check = [](const SharedOriginalImageFixture& fixture, bool originalFirst) {
-        assert(!graphicsSourceCanAliasImage(fixture.layout, 0U, fixture.originalBytes()));
         FixedSource slot(fixture.bytes.size() * 2U);
         auto result = fixture.publish(slot, originalFirst);
         assert(result);
         auto frame = std::move(result).value();
         assert(slot.fallbackRequests == 0U && frame.images().size() == 2U);
-        const auto& original = frame.firstSourceComponent()->payload.partBytes.front();
+        const auto& original = sourceBytes(frame, "original");
+        const auto& imageBytes = imageBytesRef(frame, 0);
+        const auto& independentBytes = imageBytesRef(frame, 1);
         const auto& image = frame.images()[0];
-        const auto& independent = frame.images()[1].payload;
-        assert(image.descriptor.sampleAliases.empty());
-        assert(image.descriptor.derivedFromSources.size() == 1U);
-        assert(original.data() == slot.data() && image.payload.data() == original.data());
-        assert(independent.data() == slot.data() + fixture.bytes.size());
+        assert(image.descriptor.derivedFromSources.size() == 1U
+            && image.descriptor.derivedFromSources[0].sourceComponentId == "original");
+        assert(image.payload.channels.front().componentId == "display.samples");
+        assert(original.data() == slot.data() && imageBytes.data() == original.data());
+        assert(independentBytes.data() == slot.data() + fixture.bytes.size());
         assert(original.size() == fixture.originalBytes());
         assert(std::memcmp(original.data(), fixture.bytes.data(), original.size()) == 0);
         for (int y = 0; y < fixture.height; ++y)
@@ -1374,13 +1723,14 @@ void sharedOriginalImageKeepsPadding()
             {
                 const auto offset = y * fixture.stride + x;
                 const auto expected = fixture.bytes[offset];
-                assert(image.payload.data()[offset] == (x < fixture.rowBytes || y < fixture.originalRows ? expected : 0U));
-                assert(independent.data()[offset] == (x < fixture.rowBytes ? expected : 0U));
+            static_cast<void>(expected);
+                assert(imageBytes.data()[offset] == expected);
+                assert(independentBytes.data()[offset] == expected);
             }
         GraphicsFrame secondReader = frame;
         frame = {};
         assert(slot.returns() == 0U);
-        assert(secondReader.firstImage()->payload.data() == slot.data());
+        assert(imageBytesRef(secondReader, 0).data() == slot.data());
         secondReader = {};
         assert(slot.returns() == 1U);
     };
@@ -1400,18 +1750,19 @@ void sharedOriginalImageKeepsPadding()
     GraphicsFrameBuilder builder(standalone);
     builder.addImage("display", {standalone.data(), fixture.width, fixture.height, Format::YCbCr422_8,
                                  fixture.stride, fixture.bytes.size()});
-    const auto frame = published(builder);
-    assert(frame.firstImage()->payload.data() == standalone.data() && standalone.fallbackRequests == 0U);
+    const GraphicsFrame frame = published(builder);
+    const auto& bytes = imageBytesRef(frame);
+    assert(bytes.data() == standalone.data() && standalone.fallbackRequests == 0U);
     for (int y = 0; y < fixture.height; ++y)
         for (int x = 0; x < fixture.stride; ++x)
         {
             const auto offset = y * fixture.stride + x;
-            assert(frame.firstImage()->payload.data()[offset] == (x < fixture.rowBytes ? fixture.bytes[offset] : 0U));
+            assert(bytes.data()[offset] == fixture.bytes[offset]);
         }
 }
 
-/** Clearing what an image leaves over never writes a byte that another resource of the frame holds. */
-void clearingKeepsBytesOfOtherResources()
+/** The missing end of an image can hold bytes of another resource of the frame. Nothing writes them. */
+void shortImagesKeepBytesOfOtherResources()
 {
     constexpr int width = 4, height = 4;
     constexpr std::size_t imageBytes = width * height;
@@ -1426,10 +1777,18 @@ void clearingKeepsBytesOfOtherResources()
     const auto keepsPattern = [&](const GraphicsSpan<std::uint8_t>& part, const std::size_t offset) {
         for (std::size_t index = 0U; index < part.size(); ++index) assert(part[index] == pattern(offset + index));
     };
-    const auto isShortImage = [&](const GraphicsImage& image, const std::size_t present) {
-        assert(image.isValid() && image.stride == width);
-        for (std::size_t index = 0U; index < imageBytes; ++index)
-            assert(image.data()[index] == (index < present ? pattern(index) : 0U));
+    const auto isShortImage = [&](const GraphicsFrame& frame, const std::size_t imageIndex, const std::size_t present) {
+        const GraphicsImageHandle handle = imageHandle(frame, imageIndex);
+        assert(handle && imageStride(frame, imageIndex) == width);
+        const GraphicsChannelReader channel = frame.read(handle->channels[0]);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const std::size_t index = static_cast<std::size_t>(y * width + x);
+                const auto value = channel.value(x, y);
+                if (index < present) assert(value && *value == pattern(index));
+                else assert(!value.has_value());
+            }
     };
     struct Part { std::size_t offset; std::size_t bytes; };
     const auto add = [&](GraphicsFrameBuilder& builder, std::uint8_t* const memory, const Part part,
@@ -1442,8 +1801,7 @@ void clearingKeepsBytesOfOtherResources()
         if (!originalFirst) original();
     };
 
-    // The missing end lies in another original, or in the unused tail of its own one. The original
-    // stays in place; only the image moves, into free bytes or with the frame into other memory.
+    // The missing end lies in another original, or in the unused tail of its own one. Both stay in place.
     for (const Part part : {Part{8U, 8U}, Part{0U, imageBytes}, Part{delivered, 1U}, Part{imageBytes - 1U, 4U}})
         for (const bool originalFirst : {false, true})
             for (const std::size_t capacity : {std::size_t{64U}, imageBytes + 3U})
@@ -1453,14 +1811,13 @@ void clearingKeepsBytesOfOtherResources()
                 GraphicsFrameBuilder builder(slot);
                 add(builder, slot.data(), part, originalFirst);
                 const GraphicsFrame frame = published(builder);
-                const auto& original = frame.firstSourceComponent()->payload.partBytes.front();
-                const bool fits = capacity == 64U;
-                assert(slot.fallbackRequests == (fits ? 0U : 1U));
-                assert((original.data() == slot.data() + part.offset) == fits);
-                assert(frame.firstImage()->payload.data() != slot.data());
+                const auto& original = sourceBytes(frame, "original");
+                assert(slot.fallbackRequests == 0U);
+                assert(original.data() == slot.data() + part.offset);
+                assert(imageBytesRef(frame).data() == slot.data());
                 assert(original.size() == part.bytes);
                 keepsPattern(original, part.offset);
-                isShortImage(frame.firstImage()->payload, delivered);
+                isShortImage(frame, 0U, delivered);
                 for (std::size_t index = 0U; index < part.bytes; ++index)
                     assert(slot.data()[part.offset + index] == pattern(part.offset + index));
             }
@@ -1474,9 +1831,9 @@ void clearingKeepsBytesOfOtherResources()
             GraphicsFrameBuilder builder(slot);
             add(builder, slot.data(), part, originalFirst);
             const GraphicsFrame frame = published(builder);
-            assert(slot.fallbackRequests == 0U && frame.firstImage()->payload.data() == slot.data());
-            keepsPattern(frame.firstSourceComponent()->payload.partBytes.front(), part.offset);
-            isShortImage(frame.firstImage()->payload, delivered);
+            assert(slot.fallbackRequests == 0U && imageBytesRef(frame).data() == slot.data());
+            keepsPattern(sourceBytes(frame, "original"), part.offset);
+            isShortImage(frame, 0U, delivered);
         }
 
     // Only the padding of the last row is missing: every sample is there, so nothing moves.
@@ -1490,8 +1847,8 @@ void clearingKeepsBytesOfOtherResources()
         builder.addImage("display", {slot.data(), 6, 2, Format::Mono8, 8, 14U});
         if (!originalFirst) original();
         const GraphicsFrame frame = published(builder);
-        assert(slot.fallbackRequests == 0U && frame.firstImage()->payload.data() == slot.data());
-        keepsPattern(frame.firstSourceComponent()->payload.partBytes.front(), 0U);
+        assert(slot.fallbackRequests == 0U && imageBytesRef(frame).data() == slot.data());
+        keepsPattern(sourceBytes(frame, "original"), 0U);
     }
 
     // Two short images of the same bytes hold no sample behind the end, so both stay.
@@ -1503,10 +1860,10 @@ void clearingKeepsBytesOfOtherResources()
         builder.addImage("bayer", {slot.data(), width, height, Format::BayerRG8, 0, delivered});
         const GraphicsFrame frame = published(builder);
         assert(slot.fallbackRequests == 0U);
-        for (const auto& image : frame.images())
+        for (std::size_t index = 0U; index < 2U; ++index)
         {
-            assert(image.payload.data() == slot.data());
-            isShortImage(image.payload, delivered);
+            assert(imageBytesRef(frame, index).data() == slot.data());
+            isShortImage(frame, index, delivered);
         }
     }
 
@@ -1516,7 +1873,7 @@ void clearingKeepsBytesOfOtherResources()
         fillPattern(slot.data(), slot.size());
         GraphicsFrameBuilder builder(slot);
         const auto image = builder.addImage("display", {slot.data(), width, height, Format::Mono8, 0, delivered});
-        image->pixels = {};
+        image->channels[0].componentId = "missing";
         assert(!builder.publish());
         for (std::size_t index = 0U; index < imageBytes; ++index) assert(slot.data()[index] == pattern(index));
     }
@@ -1533,7 +1890,17 @@ void clearingKeepsBytesOfOtherResources()
         const GraphicsFrame frame = published(builder);
         const auto& kept = frame.firstRange()->payload.z.samples;
         assert(part(frame, kept).data() == slot.data() + 8 && holds(frame, kept, z));
-        isShortImage(frame.firstImage()->payload, delivered);
+        const GraphicsImageHandle handle = imageHandle(frame, 0U);
+        assert(handle && imageStride(frame, 0U) == width);
+        const GraphicsChannelReader channel = frame.read(handle->channels[0]);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+            {
+                const std::size_t index = static_cast<std::size_t>(y * width + x);
+                const auto value = channel.value(x, y);
+                if (index < delivered) assert(value && *value == slot.data()[index]);
+                else assert(!value.has_value());
+            }
     }
     {
         // Side by side in one buffer: the padding of the left rows holds the right image.
@@ -1546,18 +1913,18 @@ void clearingKeepsBytesOfOtherResources()
         assert(slot.fallbackRequests == 0U);
         for (std::size_t side = 0U; side < 2U; ++side)
         {
-            const GraphicsImage& image = frame.images()[side].payload;
-            assert(image.data() == slot.data() + side * 4U && image.stride == 8);
+            const auto bytes = imageBytesRef(frame, side);
+            assert(bytes.data() == slot.data() + side * 4U && imageStride(frame, side) == 8);
             for (std::size_t y = 0U; y < 3U; ++y)
                 for (std::size_t x = 0U; x < 3U; ++x)
-                    assert(image.data()[y * 8U + x] == pattern(side * 4U + y * 8U + x));
+                    assert(bytes.data()[y * 8U + x] == pattern(side * 4U + y * 8U + x));
         }
-        // The bytes between the two images belong to nobody and are cleared.
-        assert(slot.data()[3] == 0U && slot.data()[7] == 0U && slot.data()[27] == 0U);
+        // The bytes between the two images belong to nobody and stay as delivered.
+        assert(slot.data()[3] == pattern(3U) && slot.data()[7] == pattern(7U)
+               && slot.data()[27] == pattern(27U));
     }
 
-    // The memory of reserve() follows the same rule. A host gives memory once, so there the
-    // image cannot move and the frame is refused rather than changed.
+    // The memory of reserve() follows the same rule.
     for (const bool originalFirst : {false, true})
     {
         GraphicsFrameBuilder local;
@@ -1565,19 +1932,23 @@ void clearingKeepsBytesOfOtherResources()
         fillPattern(memory, imageBytes);
         add(local, memory, {8U, 8U}, originalFirst);
         const GraphicsFrame frame = published(local);
-        const auto& original = frame.firstSourceComponent()->payload.partBytes.front();
+        const auto& original = sourceBytes(frame, "original");
         assert(original.data() == memory + 8U);
         keepsPattern(original, 8U);
-        isShortImage(frame.firstImage()->payload, delivered);
+        isShortImage(frame, 0U, delivered);
 
         HostSource host;
         GraphicsFrameBuilder hosted(host);
         std::uint8_t* const given = hosted.reserve(imageBytes);
         fillPattern(given, imageBytes);
         add(hosted, given, {8U, 8U}, originalFirst);
-        const auto refused = hosted.publish();
-        assert(!refused && refused.error() == Error::InvalidInput && host.requests == 1);
-        assert(refused.reason().find("image resource=display") != std::string::npos);
+        const GraphicsFrame hostedFrame = published(hosted);
+        assert(host.requests == 1);
+        const auto& hostedOriginal = sourceBytes(hostedFrame, "original");
+        assert(hostedOriginal.data() == given + 8U);
+        keepsPattern(hostedOriginal, 8U);
+        assert(imageBytesRef(hostedFrame).data() == given);
+        isShortImage(hostedFrame, 0U, delivered);
     }
 }
 
@@ -1765,13 +2136,14 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         const auto& rawZ = frame.sourceComponents()[1].payload.partBytes[0];
         const auto& image = frame.firstImage()->payload;
         const auto& range = frame.firstRange()->payload;
-        assert(image.pixels.data() == rawImage.data() && image.pixels.allocation() == rawImage.allocation());
-        assert(image.width == 3 && image.height == 2 && image.stride == 4);
-        assert(std::equal(pixels.begin(), pixels.end(), image.pixels.begin()));
+        const auto imageBytes = imageBytesRef(frame, 0);
+        assert(imageBytes.data() == rawImage.data() && imageBytes.allocation() == rawImage.allocation());
+        assert(image.width == 3 && image.height == 2 && imageStride(frame, 0) == 4);
+        assert(std::equal(pixels.begin(), pixels.end(), imageBytes.begin()));
         assert(part(frame, range.z.samples).data() == rawZ.data() && holds(frame, range.z.samples, z));
         assert(holds(frame, range.z.validity, mask) && part(frame, range.z.validity).allocation() == rawZ.allocation());
         assert(frame.read(range.z).physical(0, 0) == 13.0 && !frame.read(range.z).physical(2, 0));
-        assert(frame.firstImage()->descriptor.sampleAliases[0].sourceComponentId == "original-mono");
+        assert(image.channels[0].componentId == "original-mono");
         std::size_t physicalBytes = 0U, physicalSpans = 0U;
         auto count = [&](const auto& span, std::size_t, std::size_t) {
             if (!span.empty()) { physicalBytes += span.sizeBytes(); ++physicalSpans; }
@@ -1780,9 +2152,9 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         assert(physicalBytes == sizeof(pixels) + sizeof(z) + sizeof(mask) && physicalSpans == 3U);
     };
     const auto build = [&](GraphicsFrameBuilder& builder, const void* monoBytes, const void* zBytes) {
-        builder.addSourceComponent("original-mono", mono, {{monoBytes, sizeof(pixels)}});
+        const auto monoSource = builder.addSourceComponent("original-mono", mono, {{monoBytes, sizeof(pixels)}});
         const auto heights = builder.addSourceComponent("original-z", height, {{zBytes, sizeof(z)}});
-        const auto image = builder.addSourceImageView("image", "original-mono", 0U);
+        const auto image = builder.addImage("image", monoSource);
         const auto range = builder.addRange("range", 3, 2);
         range->z.samples = heights.channel(0U);
         range->z.scale = 2.0;
@@ -1803,7 +2175,7 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         frame = build(builder, slot.data(), slot.data() + 16U);
     }
     check(frame);
-    assert(frame.firstImage()->payload.pixels.data() == slot.data());
+    assert(imageBytesRef(frame, 0).data() == slot.data());
     assert(part(frame, frame.firstRange()->payload.z.samples).data() == slot.data() + 16U);
     assert(slot.fallbackRequests == 0U && slot.returns() == 0U);
     auto typed = part(frame, frame.firstRange()->payload.z.samples);
@@ -1829,8 +2201,8 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         }
         check(copied);
         assert(tight.fallbackRequests == 1U && tight.returns() == 1U);
-        assert(copied.firstImage()->payload.pixels.data() != tight.data());
-        assert(copied.firstImage()->payload.pixels.allocation()
+        assert(imageBytesRef(copied, 0).data() != tight.data());
+        assert(imageBytesRef(copied, 0).allocation()
                == part(copied, copied.firstRange()->payload.z.samples).allocation());
         assert(std::memcmp(tight.data() + offset, z.data(), sizeof(z)) == 0);
     }
@@ -1890,22 +2262,22 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         GraphicsFrame result;
         {
             GraphicsFrameBuilder builder(words);
-            builder.addSourceComponent("original-word", word, {{input, wordBytes.size()}});
-            if (fixture.second) builder.addSourceImageView("word-image", "original-word", 0U);
+            const auto source = builder.addSourceComponent("original-word", word, {{input, wordBytes.size()}});
+            if (fixture.second) builder.addImage("word-image", source);
             result = published(builder);
         }
         const auto& original = result.firstSourceComponent()->payload.partBytes[0];
         assert(original.size() == wordBytes.size() && std::equal(wordBytes.begin(), wordBytes.end(), original.begin()));
         if (fixture.second)
         {
-            const auto& pixels = result.firstImage()->payload.pixels;
+            const auto pixels = imageBytesRef(result, 0);
             assert(pixels.data() == original.data() && pixels.allocation() == original.allocation());
-            assert(reinterpret_cast<std::uintptr_t>(pixels.data()) % alignof(std::uint16_t) == 0U);
+            // An image that refers to the original channels needs no separately aligned copy.
+            assert(result.read(imageHandle(result)->channels[0]).value(2, 1) == 0x0C0B);
         }
-        const bool copied = fixture.second && fixture.first == 1U;
-        assert((original.data() != input) == copied);
-        assert(words.fallbackRequests == (copied ? 1U : 0U));
-        assert(words.returns() == (copied ? 1U : 0U));
+        assert(original.data() == input);
+        assert(words.fallbackRequests == 0U);
+        assert(words.returns() == 0U);
         result = {};
         assert(words.returns() == 1U);
     }
@@ -1941,8 +2313,8 @@ void canonicalSourceMetadataRecyclesWithoutAllocations()
     const auto make = [&](const GraphicsSampleComponentLayout& layout, const std::uint8_t* bytes) {
         GraphicsFrameBuilder builder(source);
         const GraphicsSamplePartSource part{bytes, 4U};
-        builder.addSourceComponent("original", layout, &part, 1U);
-        builder.addSourceImageView("view", "original", 0U);
+        const auto original = builder.addSourceComponent("original", layout, &part, 1U);
+        builder.addImage("view", original);
         return published(builder);
     };
     const auto check = [](const GraphicsFrame& frame, const GraphicsSampleComponentLayout& layout,
@@ -1953,8 +2325,8 @@ void canonicalSourceMetadataRecyclesWithoutAllocations()
         assert(raw.layout.source.componentType == layout.source.componentType);
         assert(raw.layout.parts[0].source.partId == layout.parts[0].source.partId);
         assert(raw.partBytes[0].size() == 4U && std::memcmp(raw.partBytes[0].data(), bytes, 4U) == 0);
-        assert(frame.firstImage()->payload.data() == raw.partBytes[0].data());
-        assert(frame.firstImage()->descriptor.sampleAliases.size() == 1U);
+        assert(imageBytesRef(frame, 0).data() == raw.partBytes[0].data());
+        assert(frame.images()[0].payload.channels[0].componentId == "original");
     };
     const auto held = make(first, oldBytes);
     check(held, first, oldBytes);
@@ -2016,15 +2388,16 @@ int main(int argc, char** argv)
     canonicalSourceMetadataRecyclesWithoutAllocations();
     canonicalSourceAliasesKeepOnePhysicalSampleArray();
     sharedOriginalImageKeepsPadding();
-    clearingKeepsBytesOfOtherResources();
+    shortImagesKeepBytesOfOtherResources();
     oneCallCreatesAFrame();
     everyResourceSharesOneBlock();
     pointScalarFieldsUseTheSameHostBlock();
-    pointScalarFieldDeclarationErrorsHaveReasons();
+    existingPointsStayInAFixedBuffer();
+    pointDeclarationErrorsHaveReasons();
     publishedSamplesAreNull();
     fieldsReferToAnyChannelOfTheFrame();
     sourcesAreConverted();
-    shortSourcesAreZeroFilled();
+    shortSourcesStayShort();
     badDescriptionsAreRefused();
     theProducerFillsAnImage();
     errorsSayWhatIsWrong();

@@ -154,29 +154,23 @@ private:
     return std::make_shared<const GraphicsFrame>(std::move(detached).value());
 }
 
-void detach(GraphicsRangeHandle& range, LocalSpanCopies& copies)
+/** Replaces a handle by one to a frame with only this resource and the components that it refers to. */
+template <typename Payload>
+void detach(GraphicsResourceHandle<Payload>& handle, graphics_frame_detail::GraphicsResourceList<Payload> graphics_frame_detail::GraphicsFrameContent::* const list,
+            LocalSpanCopies& copies)
 {
-    if (!range) return;
-    // Only this Range and the components that it refers to, not the other resources of its frame.
+    if (!handle) return;
     GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
-    assembler.content().ranges.push_back(range.resource());
-    for (const auto& source : range.frame().sourceComponents())
-        if (refersToGraphicsSource(range.resource(), source.descriptor.id))
+    (assembler.content().*list).push_back(handle.resource());
+    for (const auto& source : handle.frame().sourceComponents())
+        if (refersToGraphicsSource(handle.resource(), source.descriptor.id))
             assembler.content().sourceComponents.push_back(source);
     if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return;
     auto published = std::move(assembler).publish();
     if (!published) return;
-    range = GraphicsRangeHandle(published.value(), published.value().ranges().front());
-}
-
-void detach(std::optional<GraphicsImage>& image, LocalSpanCopies& copies)
-{
-    if (!image) return;
-    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
-    assembler.addImage("image", *image);
-    if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return;
-    const auto published = std::move(assembler).publish();
-    if (published) image = published.value().images().front().payload;
+    const GraphicsFrame& frame = published.value();
+    if constexpr (std::is_same_v<Payload, RangeFrame>) handle = {frame, frame.ranges().front()};
+    else handle = {frame, frame.images().front()};
 }
 
 } // namespace
@@ -205,6 +199,6 @@ void detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
         else
             detachRoot(source.root);
     }
-    detach(snapshot.image.nativeImage, copies);
-    detach(snapshot.image.rangeFrame, copies);
+    detach(snapshot.image.nativeImage, &graphics_frame_detail::GraphicsFrameContent::images, copies);
+    detach(snapshot.image.rangeFrame, &graphics_frame_detail::GraphicsFrameContent::ranges, copies);
 }

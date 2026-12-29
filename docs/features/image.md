@@ -10,7 +10,20 @@ The pixel grid is an inspection overlay painted over the current tile at a minim
 
 `ImageViewBackend` and `ImageViewWidget` own image presentation, zoom, ROI, overlay scrollbars, hover data, and color-channel views. Native tiles cover the outward-rounded source-pixel extent of the full viewport for both live frames and pan; byte and Bayer alignment is the only further expansion, and acceptance uses that same viewport rectangle. Pixel hover is bounded to 10 Hz and guarantees one trailing update; ordinary QImage classification uses declared color metadata, while native tiled formats decode only the alignment-sized neighborhood around the pointed pixel. Backend presentation waiters drain after the triggering source mutation has fully reset its state, so a payload a waiter reinstalls survives a clear or replacement and the newest call wins; a mutation that exits by exception keeps its waiters queued ahead of later registrations for the next settled drain, and a throwing waiter likewise returns its remaining batch there. A live source keeps its installed hover provider across frame replacements, so a stationary pointer keeps reporting source coordinates and values instead of being cleared each frame. A frame that keeps the same visible sources, active page, and layout does not hide those pages; a Leave event does not clear hover while the pointer is still inside the viewport. After a real layout change, the page still under the pointer republishes its readout. `ImageViewWidget` retains Qt's default antialiasing dirty-region padding while using minimal viewport updates, so moving cosmetic overlay strokes repaint their former edge pixels. `MultiSourceImageBackend` retains independent source state for grid or tab layouts and reconciles stable resource IDs in place across frame revisions. Multiple 2D resources default to Tabs to bound conversion work; an explicit Grid selection remains active across later one/many-resource revisions. Tabs present only the active source; Grid intentionally presents every visible source. Page responsibilities stay separate inside the existing owners: `GraphicsViewer` reconciles a source root's resources with opaque page IDs (warm same-shape reuse or cold adopt/withdraw) before forwarding payloads; `MultiSourceImageBackend` owns page creation and disposal, layout eligibility (`isDisplayable`) with the default-page fallback and active-selection repair, attached presentation (`presentsPage`: Grid or the active page) for conversion, completion and paint accounting, and exact page-target resolution, which is distinct from the active-selection effects of interaction requests. Page retirement follows one two-phase sequence for explicit removal, source-update withdrawal or default reset, and full clear. Phase A cancels target observations, records a pending contribution as `Cancelled` before dropping its payload, moves deferred completions out, detaches a non-default page from the source vector and layout (the default page keeps its identity, position and slot), then repairs selection and rebuilds layout. Phase B clears the retained default backend before any other callback can run, hides each detached page so its view waiters settle, clears the other retired backends, drains the moved completions, and only then deletes detached pages; a payload reinstalled on the retained default after that first clear, including one installed by that backend's own waiter after its reset, survives untouched and is presented by the normal scheduled path; every step is guarded against a completion that re-enters or destroys the page. Queued conversion-idle and activation work also requires the emitting backend or page to still own the current entry for its text id. `RangeFrameImageConverter` derives Range2D display pixels without changing the source measurement values.
 
-`ImageDisplayPlan` owns the 2D display decisions for native, QImage, and Range2D sources. It resolves the decoder, raster formats, color transform, native crop alignment, adaptive rendering profile, Mono row reader, and hover readout from the source and current view. JPEG resolves its raster transform after Qt determines the decoded format. `ImageViewBackend` retains the plan and copies it with native and range tile requests. `NativeImageConversion` decodes the full frame or crop, `ImageDisplayTransform` applies the selected raster stage, and `ImageHoverSampler` reads the original source using the selected readout. `NativeTileScheduler` maintains one running conversion, one latest-wins pending slot, generation and source revision guards, and the displayed tile that covered requests reuse. `NativePixelDecoding` supplies component, CFA, and YCbCr readers. `GraphicsImagePixelFormatInfo` remains the shared source of storage layout facts for display, validation, I/O, and analysis.
+`ImageDisplayPlan` owns the 2D display decisions for native, QImage, and Range2D sources. It resolves the decoder, raster formats, color transform, native crop alignment, adaptive rendering profile, Mono row reader, and hover readout from the source and current view. JPEG resolves its raster transform after Qt determines the decoded format. `ImageViewBackend` retains the plan and copies it with native and range tile requests. `NativeImageConversion` decodes the full frame or crop, `ImageDisplayTransform` applies the selected raster stage, and `ImageHoverSampler` reads the original source using the selected readout. `NativeTileScheduler` maintains one running conversion, one latest-wins pending slot, generation and source revision guards, and the displayed tile that covered requests reuse. `NativePixelDecoding` supplies component, CFA, and YCbCr readers. The operation opens a `GraphicsImageReader` from a `GraphicsImageHandle`. Only the handle persists across operations. It retains the resource and its immutable frame, including when a tile worker or a zero-copy raster outlives the view.
+
+`GraphicsImageReader` recognizes the arrangement of the channels that an image names. The usual ones, which are Mono,
+Bayer, BiColor, RGB with or without alpha and YCbCr 4:2:2 in one plane, have a family of their own, and the plan selects a
+specialized row kernel that reads the original rows. Every other arrangement has the family `Channels`: planes, 4:4:4,
+4:2:0 and 4:1:1, other bit depths, signed numbers, `double`, the byte order of another computer, rows that do not begin at
+a byte, declared vendor formats, and images with missing samples.
+
+`displayableImage()` in `ImageChannelConversion` copies such an image once, when the backend installs it, into an
+arrangement that the kernels read. Numbers and filter samples keep their value if 32 bits hold it, and colors become 8-bit
+RGB. YCbCr uses matrix and range of `GraphicsImage::color` or of the name of the format. Only the display uses the copy.
+Readouts and analysis open the original, so they show its numbers, and a missing sample is shown as missing. A GFD file
+stores the original; an exported image file is written from what the display reads. A
+paint pass opens one reader for all pixel labels.
 
 The Mono window is owned by one row kernel in `NativeImageConversion`. It reads
 packed or word-aligned native rows in place and writes Grayscale8 directly for
@@ -97,113 +110,29 @@ coefficients and storage formula. The 8-bit Bayer RGB888 pool keeps up to 384 Mi
 The backend evaluates new source dimensions before installation and revisits
 the route on zoom, settled viewport resize, and color changes. A full-frame
 view pans using its installed raster. Native hover reads the logical pixel
-from the source in every presentation, including downsampled Fit. Native Binary
-(standard line-padded Mono1p) reports the original bit code 0 or 1 in hover
-and zoom labels while display pixels remain black or white (0 or 255).
-A complete explicitly LSB-first image-continuous PFNC Mono1p original can
-also open as a separate row-packed Binary image. Its 0/1 codes and black/white
-presentation match the native Binary view; the original image-continuous bytes
-and identity remain separate, and applicable coverage describes the same grid.
-An explicitly CPU-projected PFNC Mono2p or Mono4p (byte-strided lines or a
-complete declared LSB-first image-continuous sequence) uses the existing Mono16
-low-bit window with declared 2- or 4-bit source depth. Hover, zoom labels and
-analysis retain original codes 0–3 or 0–15, respectively. The display follows
-the existing left-shift window (maximum shade 192 or 240), not a change to
-the measured code. Its packed source bytes remain separate.
-A complete explicitly LSB-first image-continuous PFNC Mono10p, Mono12p or
-Mono14p original likewise projects to Mono16 with its measured source depth.
-The 8-bit display follows the existing selectable bit window (for example the
-highest eight bits); hover, zoom labels and analysis retain the full native codes. Applicable explicit coverage
-of the same grid remains distinct from measured values (including zero),
-and absent coverage remains absent. The native line-padded aliases are unchanged.
-The complete explicitly LSB-first image-continuous standard BayerGR/RG/GB/BG
-10p, 12p and 14p source layouts similarly project into the existing native
-same-phase, low-bit-word Bayer code storage. Hover preserves the raw CFA
-channel and code; the displayed RGB is still the existing interpolated
-presentation. Applicable coverage describes the same raw CFA sample grid.
-Qualified Confidence8 or known little-endian Confidence16 originals can open
-as independently labelled Confidence diagnostic rasters. The source confidence
-codes, including measured zero, remain distinct from explicit raster coverage.
-The full readout names Confidence; the existing numeric zoom labels and mono
-code-container display window remain unchanged. This does not infer a paired
-Range, intensity measurement or a Range validity mask.
-Complete explicitly LSB-first Confidence1p originals with line padding or
-image-continuous packing also use the native row-packed Binary diagnostic
-display. The full readout names Confidence and retains the original 0/1 code;
-the image presentation remains black/white and declared missing coverage is
-still independent of a reported zero confidence code.
-The distinct unpacked PFNC Confidence1 source (one LSB-aligned measured bit
-per byte) uses the same independent Binary diagnostic presentation.
-An already-typed native Mono32Float image explicitly described as Confidence
-also names Confidence in full hover while retaining its precise original
-Float32 value. Numeric zoom labels and missing-coverage text stay unchanged;
-this does not add a raw Confidence32f alias or infer a normalized range.
-A native scalar image explicitly described as Intensity names that measurement
-in full hover, including the exact standard Mono8 and Mono16 image aliases
-opened from a reported Intensity original. Measured code formatting, numeric
-zoom labels and independent coverage are unchanged; an unreported role is
-still Mono.
-A qualified little-endian Coord3D_C16 original with explicitly reported
-Range or Disparity content can likewise open as a standalone raw code
-raster with the corresponding Range code or Disparity code label. No
-physical calibration, units or validity semantics are inferred. A C16
-original with no reported role remains raw-only.
-An existing native unsigned scalar image explicitly described as
-DisparityError reports the stored value as a Disparity error code in full
-hover. The compact numeric labels and independent coverage remain unchanged.
-A code of zero alone does not establish physical validity; neither disparity
-units nor depth uncertainty are inferred. This semantic role is not a raw
-vendor decoder or a standard pixel-format identity. An explicitly authored
-code view retains its original source identity and provenance.
-An explicitly projected PFNC Mono8s resource instead uses the existing signed
-Mono32 scalar display and original integer readout. Signed values from -128 to
-127 are preserved; changing the grayscale window changes only the display,
-not those measurements or the original bytes.
-For native
-10-, 12-, 14- and 16-bit RGB/BGR, RGBA/BGRA and RGBX channels, hover and
-zoomed pixel labels report the original codes (including alpha when present),
-even though the displayed colors use an 8-bit raster. RGBX and BGRX32 (including the standard RGB8a32 and BGR8a32 exact native
-source aliases) report the three measured color codes, never the fourth
-alignment component as alpha. The X byte and row padding remain in the native
-source, and the color presentation is opaque. Native BGRX32 accepts arbitrary
-non-sample X bytes; PFNC BGR8a32 specifies zero alignment bytes. A separately
-CPU-projected BGR24 view remains available. RGBA/BGRA retain actual alpha. Explicit GFD Open may request these qualified
-CPU projections (Mono2p/4p, complete continuous Mono10p/12p/14p or standard
-Bayer10p/12p/14p, Mono8s, BGR8a32, RGB planar, and generic YCbCr411) for one original
-component with no existing typed resources. The original remains linked to
-one derived image; existing views are not duplicated. Live input and
-ambiguous or other raw-only layouts are not automatically projected.
-For a single original raster already qualifying for an exact canonical image
-alias, explicit GFD Open can present that same byte span instead of allocating
-converted samples. The source's actual layout, readable extent and required
-alignment must already match; no GFD read realignment or sample conversion is
-requested, and encoded and Range parts are not auto-presented by this path.
-BiColor hover and zoom labels report the two measured original codes
-(G plus the actual R or B component at that column), never the interpolated
-missing color. Generic full-scale YCbCr 4:2:2 reports original luma and the
-shared Cb/Cr codes in zoom labels, and full hover also reports converted RGB.
-Complete explicitly qualified generic PFNC YCbCr411_8 and
-YCbCr411_8_CbYYCrYY line-padded originals can open through a separate existing
-YCbCr422_8 display-code image. Its per-pixel original luma and associated
-Cb/Cr readouts retain the same one chroma pair for all four luma columns;
-the converted RGB is the existing generic full-scale presentation. The
-repeated chroma associations are not additional independently measured
-source samples. Original 411 identity, original bytes, padding, capture,
-provenance and applicable same-grid coverage remain separate.
-The YCbCr601 and YCbCr709 identities use different colorimetry and remain
-original-source-only until their dedicated decoders are available. Compressed
-JPEG reads from its full-size decoded source raster. An explicitly CPU-projected
-PFNC RGB8/10/12/16_Planar resource uses the corresponding existing RGB native
-presentation and exact RGB source codes without scaling between its original
-channels and derived image. Higher-depth original codes remain distinct even
-when the displayed 8-bit colors are identical. Its three original plane parts
-remain separate in the frame. Opening a GFD
-with one such fully described original component and no existing typed resource
-can explicitly create this view in the Viewer file-open transaction. Unsupported
-or ambiguous raw-only files still have no displayable view; live frames and
-existing producer-projected views are not implicitly converted.
+from the source in every presentation, including downsampled Fit.
 
+What the readout shows:
 
+- Hover and zoom labels show the stored numbers of every channel, in all their bits, whatever the display does with them.
+  A one-bit image shows 0 and 1 while its pixels are black and white. Signed and floating-point samples keep their sign
+  and precision; a sample that is missing or not finite is shown as missing.
+- A mono image of up to 8 bits is displayed with all of its bits. A deeper one goes through the selectable 8-bit window.
+- Bayer shows the code and the color of the filter, and hover adds the interpolated RGB. BiColor shows the two measured
+  codes, green and red or blue, and never the interpolated color.
+- YCbCr shows luma and the chroma codes that the pixel shares with its neighbors. For 4:2:2 images, hover adds the RGB
+  value.
+- RGB shows the original codes, with alpha if the image has it. Unused bytes or bits of a format such as `BGR8a32` are no
+  channel and are not shown.
+- The content that the producer reports names the number of an image with one channel: Confidence, Intensity, Range code,
+  Disparity code or Disparity error code, and otherwise Mono. The name says nothing about units, calibration or validity.
+- Raster coverage is separate from the numbers. A cell that was not measured shows that instead of its number, and a
+  measured zero stays a zero.
+- JPEG images show the values of the decoded picture.
+
+[Format coverage](pfnc-coverage.md) lists which standard formats are read directly or through a copy. A GFD file whose only
+content is one original component [opens with an image or a Range that refers to it](../architecture/frame.md#standard-source-format-identities-and-layouts).
+Live frames show only the resources that their producer added.
 
 ### Native Image
 

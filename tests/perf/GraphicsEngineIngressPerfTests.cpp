@@ -1,6 +1,7 @@
 /** @file GraphicsEngineIngressPerfTests.cpp
  * @brief Private continuous native ingress measurement; no product policy changes.
  */
+#include "../GraphicsImageFixture.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFrameInternals.h"
 #include <QApplication>
@@ -43,18 +44,14 @@ QJsonObject distribution(std::vector<double> values)
 GraphicsFrame imageFrame(int width, int height)
 {
     const std::size_t count = std::size_t(width) * height;
-    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-    auto region = builder.reserve<std::uint8_t>(count);
-    if (!region) return {};
-    std::memset(region.value().data(), 85, count);
-    region.value().data()[0] = 17;
-    region.value().data()[count - 1] = 231;
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region).value());
-    image.width = width; image.height = height;
-    image.stride = width; image.bitsPerPixel = 8; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    builder.addImage("image", std::move(image));
-    auto published = std::move(builder).publish();
+    GraphicsFrameBuilder builder(GraphicsFrameContext::local());
+    auto image = builder.addImage("image", width, height, GraphicsPixelFormat::Mono8);
+    std::uint8_t* const data = image.data();
+    if (data == nullptr) return {};
+    std::memset(data, 85, count);
+    data[0] = 17;
+    data[count - 1] = 231;
+    auto published = builder.publish();
     return published ? std::move(published).value() : GraphicsFrame{};
 }
 
@@ -123,7 +120,7 @@ int main(int argc, char** argv)
         for (auto* view : engine.findChildren<ImageViewWidget*>()) {
             const auto& raster = view->image();
             if (raster.size() == QSize(65536, 32769)
-                && raster.constBits() == large.images().front().payload.data()) largeRasterValid = true;
+                && raster.constBits() == imageBytes(large).data()) largeRasterValid = true;
         }
         if (!largeRasterValid) errors.append("Large seed was not retained as an exact native raster");
     }
@@ -190,7 +187,7 @@ int main(int argc, char** argv)
     const auto terminal = stats.presented + stats.skipped + stats.coalesced + stats.staleDiscarded
         + stats.cancelled + stats.rejectedCapacity + stats.oversize + stats.invalidPayload;
     if (stats.input != terminal || stats.queueDepth || stats.pendingBytes) errors.append("Terminal accounting mismatch");
-    const auto largeBytes = mixed ? large.images().front().payload.pixels.size() : 0;
+    const auto largeBytes = mixed ? imageBytes(large).size() : 0;
     const auto allowedPending = mixed ? largeBytes : options.presentation.maxPendingBytes;
     if (stats.peakPendingBytes > allowedPending || stats.maxQueueDepth > 1) errors.append("Exclusive bound exceeded");
     if (!observations.admitted[0] || !observations.appliedCount[0]) errors.append("Normal input made no progress");
@@ -198,8 +195,8 @@ int main(int argc, char** argv)
     double recoveryMs = 0;
     if (!present(engine, normal, recoveryMs)
         || !engine.activeSourceSnapshot().has_value()
-        || engine.activeSourceSnapshot()->root->images().front().payload.pixels.allocation()
-               != normal.images().front().payload.pixels.allocation())
+        || imageBytes(*engine.activeSourceSnapshot()->root, 0U).allocation()
+               != imageBytes(normal, 0U).allocation())
         errors.append("Normal source did not recover exactly");
     QJsonArray sources;
     for (int kind = 0; kind < 2; ++kind) sources.append(QJsonObject{
@@ -212,7 +209,7 @@ int main(int argc, char** argv)
             {"qpaPlatform", QGuiApplication::platformName()}, {"openmpThreads", omp_get_max_threads()},
             {"dpr", engine.devicePixelRatioF()}, {"mixed", mixed}, {"seconds", seconds}, {"warmupSeconds", warmup},
             {"pendingCapBytes", double(options.presentation.maxPendingBytes)},
-            {"normalBytes", double(normal.images().front().payload.pixels.size())}, {"largeBytes", double(largeBytes)},
+            {"normalBytes", double(imageBytes(normal).size())}, {"largeBytes", double(largeBytes)},
             {"largeNativeRasterAliasesSource", largeRasterValid}, {"unexposedHeartbeatTicks", double(unexposedTicks)}}},
         {"heartbeatInterval", distribution(observations.heartbeat)},
         {"seedNormalPresentMs", seedNormalMs}, {"seedLargePresentMs", seedLargeMs}, {"normalRecoveryPresentMs", recoveryMs},

@@ -19,13 +19,6 @@
 #include <type_traits>
 #include <utility>
 
-// Loops over all samples of a Range call these functions, and MSVC does not always inline them there by itself.
-#if defined(_MSC_VER)
-#define GRAPHICSENGINE_SAMPLE_INLINE __forceinline
-#else
-#define GRAPHICSENGINE_SAMPLE_INLINE inline __attribute__((always_inline))
-#endif
-
 /**
  * X and Y, or a distance in X and Y.
  *

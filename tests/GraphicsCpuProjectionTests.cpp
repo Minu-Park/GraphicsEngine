@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 
+#include "GraphicsImageFixture.h"
 #include "data/GraphicsCpuProjection.h"
 #include "data/detail/GraphicsProjectionSampling.h"
 #include "GraphicsResourceFixture.h"
@@ -29,32 +30,20 @@ GraphicsSpan<T> store(std::initializer_list<T> data)
     return builder.seal(std::move(reservation).value());
 }
 
-GraphicsImage padded(GraphicsImagePixelFormat format, int width, int height, int stride,
-                      const void* values, std::size_t rowBytes)
+template <typename T>
+GraphicsImageHandle padded(GraphicsPixelFormat format, int width, int height, int stride, const T* values, std::size_t rowBytes)
 {
-    GraphicsFrameAssembler builder;
-    auto block = builder.reserve<std::uint8_t>(static_cast<std::size_t>(stride) * height);
-    assert(block);
-    std::fill_n(block.value().data(), static_cast<std::size_t>(stride) * height, 0xFE);
-    for (int y = 0; y < height; ++y) {
-        std::memcpy(block.value().data() + static_cast<std::size_t>(y) * stride,
-                    static_cast<const std::uint8_t*>(values) + static_cast<std::size_t>(y) * rowBytes, rowBytes);
-    }
-    GraphicsImage image;
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.pixelFormat = format;
-    image.pixels = builder.seal(std::move(block).value());
-    assert(image.isValid());
-    return image;
+    const std::vector<T> rows(values, values + rowBytes / sizeof(T) * static_cast<std::size_t>(height));
+    auto result = publishedImage(paddedImage(format, width, height, stride, rows));
+    assert(result);
+    return result;
 }
 
 void preservesNativeIntegersAndCounts()
 {
     // Adjacent codes above Float32's exact-integer envelope and poisoned row padding.
     const std::uint32_t data[] = {16777216, 16777217, 16777218, 16777219};
-    auto image = padded(GraphicsImagePixelFormat::Mono32, 2, 2, 13, data, 8);
+    const auto image = padded(GraphicsPixelFormat::Mono32, 2, 2, 13, data, 8);
     const auto result = projectRectangle(image, {0.5, 0.5, 2, 2, 0});
     assert(result && !result->coordinateUnit && result->total == 4 && result->count == 4);
     const auto& x = result->horizontal;
@@ -70,12 +59,11 @@ void preservesNativeIntegersAndCounts()
     assert(empty && empty->total == 0 && empty->horizontal.bins.empty());
 
     const std::uint8_t words[] = {0, 1, 255, 255, 1, 1, 253, 255};
-    const auto mono16 = padded(GraphicsImagePixelFormat::Mono16, 2, 2, 7, words, 4);
+    const auto mono16 = padded(GraphicsPixelFormat::Mono16, 2, 2, 7, words, 4);
     const auto sixteen = projectRectangle(mono16, {0.5, 0.5, 2, 2, 0});
     assert(sixteen && sixteen->horizontal.bins[0].mean == 256.5
         && sixteen->horizontal.bins[1].mean == 65534);
-    image.stride = 1;
-    assert(!projectRectangle(image, {}));
+    assert(!projectRectangle(GraphicsImageHandle(), {}));
 }
 
 void separatesBinStatisticsAndInvalidSamples()
@@ -83,7 +71,7 @@ void separatesBinStatisticsAndInvalidSamples()
     const auto nan = std::numeric_limits<float>::quiet_NaN();
     const auto inf = std::numeric_limits<float>::infinity();
     const float data[] = {1, nan, 9, inf, 3, 8};
-    const auto image = padded(GraphicsImagePixelFormat::Mono32Float, 3, 2, 13, data, 12);
+    const auto image = padded(GraphicsPixelFormat::Mono32f, 3, 2, 13, data, 12);
     const auto result = projectRectangle(image, {1, 0.5, 3, 2, 0});
     assert(result && result->total == 6 && result->count == 4);
     const auto& x = result->horizontal;

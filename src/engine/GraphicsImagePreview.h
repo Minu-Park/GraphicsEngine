@@ -1,4 +1,6 @@
 #pragma once
+
+#include "data/GraphicsImageReader.h"
 #include "GraphicsEngineExport.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "data/GraphicsResourceHandle.h"
@@ -31,7 +33,7 @@ struct GraphicsImagePreview {
  *       1..2048 explicitly requests downscaling. Crop conversion
  *       is limited to 64 MiB at four bytes per pixel. No automatic contrast or source mutation.
  */
-[[nodiscard]] GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& image,
+[[nodiscard]] GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImageReader& image,
     const QRect& sourceRect, int maximumDimension = 0);
 
 /** @brief Colors native Z with the whole-source automatic Rainbow range.

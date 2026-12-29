@@ -4,6 +4,7 @@
 #endif
 
 #include "GraphicsCaptureFixture.h"
+#include "GraphicsImageFixture.h"
 #include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -133,11 +134,7 @@ struct Scene final
     void addTo(GraphicsFrameAssembler& builder) const
     {
         auto& content = builder.content();
-        GraphicsImage image;
-        image.pixels = span<std::uint8_t>(4U);
-        image.width = image.height = image.stride = 2;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        content.addImage("image", image);
+        ImageSamples{2, 2, GraphicsPixelFormat::Mono8}.addTo(builder, span<std::uint8_t>(4U), "image");
         RangeFrame range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = range.height = 2;
@@ -145,11 +142,13 @@ struct Scene final
             .add(span<float>(4U), GraphicsChannelRole::CoordinateC, range.z.samples);
         content.addRange("range", range);
         PointCloudData cloud;
-        cloud.xyz = span<float>(3U);
+        cloud.pointCount = 1U;
+        GraphicsResourceSamples(builder, "cloud", {}, cloud).addXyz(span<float>(3U), cloud);
         content.addPointCloud("cloud", cloud);
         SurfaceMeshData surface;
-        surface.xyz = span<float>(9U);
-        surface.triangles = span<std::uint32_t>(3U);
+        surface.pointCount = 3U;
+        GraphicsResourceSamples(builder, "surface", {}, surface).addXyz(span<float>(9U), surface);
+        addGraphicsTriangles(builder, "surface", {}, span<std::uint32_t>(3U), surface);
         content.addSurface("surface", surface);
         fill(content.images.back().descriptor.capture, 1U);
         fill(content.ranges.back().descriptor.capture, 2U);
@@ -218,11 +217,7 @@ void steadyStreamAllocatesNothing()
 
     // A frame without capture information after them shows nothing of the earlier ones.
     GraphicsFrameAssembler builder(context);
-    GraphicsImage image;
-    image.pixels = scene.span<std::uint8_t>(1U);
-    image.width = image.height = image.stride = 1;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    builder.addImage("plain", image);
+    ImageSamples{1, 1, GraphicsPixelFormat::Mono8}.addTo(builder, scene.span<std::uint8_t>(1U), "plain");
     const auto plain = std::move(builder).publish();
     assert(plain && same(plain.value().firstImage()->descriptor.capture, GraphicsCaptureInfo{}));
     assert(plain.value().metadata().attributes.empty());

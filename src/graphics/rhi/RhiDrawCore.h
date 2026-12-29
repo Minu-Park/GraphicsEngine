@@ -1,5 +1,6 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
 #include "data/GraphicsPointReader.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "data/detail/GraphicsScalarImageSurface.h"
@@ -63,7 +64,7 @@ struct OrganizedSource
 
 struct ScalarImageSource
 {
-    GraphicsImage image;
+    GraphicsImageHandle image;
     GraphicsGeometryDetail::ScalarImageSurface<> topology;
     std::uint64_t revision = 0;
     std::array<double, 3> renderOrigin{};
@@ -193,7 +194,7 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(OrganizedSource::SurfaceTopology,
     GraphicsRangeHandle, std::uint64_t revision,
     const std::atomic<bool>* cancelled = nullptr);
-[[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage, std::uint64_t revision,
+[[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImageHandle, std::uint64_t revision,
     const std::atomic<bool>* cancelled = nullptr);
 
 /**

@@ -10,6 +10,13 @@
 #include <string_view>
 #include <utility>
 
+// Loops over all samples of a resource call these functions, and MSVC does not always inline them there by itself.
+#if defined(_MSC_VER)
+#define GRAPHICSENGINE_SAMPLE_INLINE __forceinline
+#else
+#define GRAPHICSENGINE_SAMPLE_INLINE inline __attribute__((always_inline))
+#endif
+
 /**
  * @brief Keeps a resource usable after the function that received the frame returned.
  *
@@ -59,6 +66,7 @@ private:
     const GraphicsResource<Payload>* m_resource = nullptr;
 };
 
+using GraphicsImageHandle = GraphicsResourceHandle<GraphicsImage>;
 using GraphicsRangeHandle = GraphicsResourceHandle<RangeFrame>;
 using GraphicsPointCloudHandle = GraphicsResourceHandle<PointCloudData>;
 using GraphicsSurfaceHandle = GraphicsResourceHandle<SurfaceMeshData>;

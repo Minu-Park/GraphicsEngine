@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "data/detail/Bayer8RowDemosaic.h"
 #include "data/detail/GraphicsImageCodeReaders.h"
 #include <GraphicsEngine/GraphicsFrame.h>
@@ -25,7 +27,7 @@ struct BayerRaster
 class BayerRasterRows
 {
 public:
-    BayerRasterRows(const GraphicsImage& image, const GraphicsImageCfaPattern phase,
+    BayerRasterRows(const GraphicsImageReader& image, const GraphicsImageCfaPattern phase,
                     const int bits, const BayerRaster raster) noexcept
         : image_(image), phase_(phase), cell_(bayer8Cell(phase)), bits_(bits),
           raster_(raster),
@@ -172,7 +174,7 @@ private:
         }
     }
 
-    const GraphicsImage& image_;
+    const GraphicsImageReader& image_;
     GraphicsImageCfaPattern phase_;
     Bayer8Cell cell_;
     int bits_;

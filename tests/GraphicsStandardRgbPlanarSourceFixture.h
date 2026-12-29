@@ -109,16 +109,11 @@ struct WordCase
     std::uint32_t code;
     std::array<std::uint32_t, 3> roles;
     int bits;
-    GraphicsImagePixelFormat output;
-    GraphicsImagePacking packing;
 };
 inline constexpr WordCase wordCases[]{
-    {0x02300022U, {0x01100120U, 0x01100122U, 0x01100124U}, 10,
-        GraphicsImagePixelFormat::RGB10, GraphicsImagePacking::LowBits},
-    {0x02300023U, {0x01100121U, 0x01100123U, 0x01100125U}, 12,
-        GraphicsImagePixelFormat::RGB12, GraphicsImagePacking::LowBits},
-    {0x02300024U, {0x011000CCU, 0x011000D0U, 0x011000D4U}, 16,
-        GraphicsImagePixelFormat::RGB48, GraphicsImagePacking::Packed},
+    {0x02300022U, {0x01100120U, 0x01100122U, 0x01100124U}, 10},
+    {0x02300023U, {0x01100121U, 0x01100123U, 0x01100125U}, 12},
+    {0x02300024U, {0x011000CCU, 0x011000D0U, 0x011000D4U}, 16},
 };
 inline constexpr std::array<int, 3> wordStrides{7, 8, 10};
 inline GraphicsSampleComponentLayout wordLayout(const WordCase& spec,

@@ -38,7 +38,11 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
         std::visit(
             [&](const auto& geometry)
             {
-                if constexpr (!std::is_same_v<std::decay_t<decltype(geometry)>, std::monostate>)
+                if constexpr (std::is_same_v<std::decay_t<decltype(geometry)>, GraphicsImageHandle>)
+                {
+                    if (geometry) result.drawPayload = packDirectDraw(geometry, request.colors, cancelled);
+                }
+                else if constexpr (!std::is_same_v<std::decay_t<decltype(geometry)>, std::monostate>)
                 {
                     if (geometry) result.drawPayload = packDirectDraw(geometry, request.colors, cancelled);
                 }

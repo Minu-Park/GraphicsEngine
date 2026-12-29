@@ -1,6 +1,7 @@
 #include "ImageViewBackend.h"
 
 #include "engine/backends/ImageHoverSampler.h"
+#include "engine/backends/ImageChannelConversion.h"
 #include "engine/backends/NativeImageConversion.h"
 
 #include "engine/color/ColorLayerCatalog.h"
@@ -215,6 +216,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     m_rangeHoverFrame.reset();
     clearHoverProvider();
     m_nativeSourceImage.reset();
+    m_originalImage.reset();
     m_nativeRasterCoverage.reset();
     m_nativeImageContent = GraphicsContentKind::Unspecified;
     m_sourcePlan = {};
@@ -227,13 +229,15 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
 }
 
 void ImageViewBackend::setImage(
-    const GraphicsImage& image,
+    const GraphicsImageHandle& handle,
     const QString& sourcePixelText,
     ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage,
     const GraphicsContentKind content)
 {
     const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
+    const GraphicsImageHandle displayed = displayableImage(handle);
+    const GraphicsImageReader image(displayed);
     if (!image.isValid())
     {
         clearData();
@@ -244,10 +248,11 @@ void ImageViewBackend::setImage(
     m_rangeHoverFrame.reset();
     const QSize previousDisplayLogicalSize = m_displayLogicalSize;
     const bool nativeTilesWereActive = m_nativeTilesActive;
-    if (!m_nativeSourceImage || m_nativeSourceImage->pixelFormat != image.pixelFormat
+    if (!m_nativeSourceImage || !GraphicsImageReader(m_nativeSourceImage).info.sameFormat(image.info)
         || previousDisplayLogicalSize != QSize(image.width, image.height))
         m_adaptiveFullFrame = false;
-    m_nativeSourceImage = image;
+    m_nativeSourceImage = displayed;
+    m_originalImage = handle;
     m_nativeRasterCoverage = std::move(rasterCoverage);
     m_nativeImageContent = content;
     m_sourcePlan = ImageDisplayPlan::resolveNewSource(image, m_colorView, m_scalarWindow);
@@ -402,7 +407,7 @@ std::deque<std::function<void()>> ImageViewBackend::takePendingPresentationCompl
 ImageRenderingPolicy::Path ImageViewBackend::selectNativeRenderingPath()
 {
     using namespace ImageRenderingPolicy;
-    const auto& source = *m_nativeSourceImage;
+    const GraphicsImageReader source(m_nativeSourceImage);
     Work work;
     work.sourceSize = m_displayLogicalSize;
     work.fit = m_widget->isFitMode();
@@ -501,7 +506,7 @@ void ImageViewBackend::deactivateNativeTiles()
     m_tileScheduler.invalidate(NativeTileScheduler::DropReason::Cancelled);
     setNativeTileDisplayed(false);
     m_tileScheduler.forgetDisplayed();
-    if (!m_nativeSourceImage.has_value() || !m_nativeSourceImage->isValid())
+    if (!m_nativeSourceImage.isValid())
     {
         m_widget->setImage(QImage());
         return;
@@ -522,12 +527,12 @@ bool ImageViewBackend::fitPreviewNeedsRefresh() const
 void ImageViewBackend::refreshNativePreview()
 {
     m_viewportRefreshTimer->stop();
-    if (!m_nativeSourceImage || !m_nativeSourceImage->isValid())
+    if (!m_nativeSourceImage.isValid())
         return;
     const auto conversionStarted = DiagnosticClock::now();
     const QSize previewSize = m_widget->fitPresentationSize(m_displayLogicalSize);
     // Keep the source and color window while the preview raster size changes.
-    m_viewTransform.setNativeSourceImage(*m_nativeSourceImage, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
+    m_viewTransform.setNativeSourceImage(m_nativeSourceImage, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
                                          previewSize, 0, m_scalarWindow);
     if (m_diagnostics->enabled.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(m_diagnostics->mutex);
@@ -542,7 +547,7 @@ void ImageViewBackend::requestNativeTile(
     const bool forceRender)
 {
     if (m_installingImageGeometry || m_sourceReplacementPending || !m_nativeTilesActive
-        || ((!m_nativeSourceImage || !m_nativeSourceImage->isValid()) && !m_rangeHoverFrame)
+        || ((!m_nativeSourceImage.isValid()) && !m_rangeHoverFrame)
         || !sourceRect.isValid()
         || !presentationSize.isValid())
     {
@@ -559,7 +564,8 @@ void ImageViewBackend::requestNativeTile(
         request.lengthUnit = m_lengthDisplayUnit;
         request.sourceRect = sourceRect.intersected(QRect(QPoint(), m_displayLogicalSize));
     } else {
-        request.source = *m_nativeSourceImage;
+        request.source = m_nativeSourceImage;
+        request.original = m_originalImage;
         request.sourceRect = normalizedNativeTileRect(request.source, request.plan, sourceRect);
     }
     // Convert at most one output sample per aligned source pixel. Qt enlarges
@@ -600,6 +606,7 @@ void ImageViewBackend::setRangeFrame(
     const bool wasRange = bool(m_rangeHoverFrame);
     const QSize previousSize = m_displayLogicalSize;
     m_nativeSourceImage.reset();
+    m_originalImage.reset();
     m_nativeRasterCoverage.reset();
     m_nativeImageContent = GraphicsContentKind::Unspecified;
     m_sourcePixelText.clear();
@@ -657,7 +664,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     m_colorView.scalarMaximum=m_scalarWindow.scalarMaximum;
 
     if (m_nativeSourceImage)
-        m_sourcePlan = ImageDisplayPlan::resolve(*m_nativeSourceImage, m_colorView);
+        m_sourcePlan = ImageDisplayPlan::resolve(m_nativeSourceImage, m_colorView);
     else if (m_rangeHoverFrame)
         m_sourcePlan = ImageDisplayPlan::resolveRange(m_colorView);
 
@@ -691,7 +698,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
         m_viewTransform.setView(m_colorView);
     const ImageColorView nextView = nativeMonoWindow ? m_sourcePlan.view : m_viewTransform.view();
     if (m_nativeSourceImage && !ColorLayerCatalog::sameView(m_colorView, nextView))
-        m_sourcePlan = ImageDisplayPlan::resolve(*m_nativeSourceImage, nextView);
+        m_sourcePlan = ImageDisplayPlan::resolve(m_nativeSourceImage, nextView);
     m_colorView = nextView;
     if (previousView.model == nextView.model
         && previousView.mask == nextView.mask
@@ -702,7 +709,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
     }
 
     if (nativeMonoWindow)
-        m_viewTransform.setNativeSourceImage(*m_nativeSourceImage, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
+        m_viewTransform.setNativeSourceImage(m_nativeSourceImage, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
                                              m_viewTransform.sourceImage().size(), 0, m_scalarWindow);
 
     if (m_rangeHoverFrame)
@@ -764,6 +771,7 @@ void ImageViewBackend::clearData()
     m_sourcePlan = {};
     m_colorView = {};
     m_nativeSourceImage.reset();
+    m_originalImage.reset();
     m_nativeRasterCoverage.reset();
     m_nativeImageContent = GraphicsContentKind::Unspecified;
     m_nativeFullResolutionBuffer = QImage();
@@ -848,7 +856,7 @@ QString ImageViewBackend::colorViewText() const
         return m_viewTransform.viewText();
     }
 
-    if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
+    if (m_nativeSourceImage.isValid())
     {
         if (m_sourcePlan.declaredMonoStatusBits != 0U)
             return tr("Mono %1").arg(m_sourcePlan.declaredMonoStatusBits);
@@ -872,8 +880,8 @@ QString ImageViewBackend::colorViewText() const
 
 QString ImageViewBackend::nativeImageFormatText() const
 {
-    return m_nativeSourceImage.has_value()
-        ? graphicsImageFormatName(*m_nativeSourceImage)
+    return m_nativeSourceImage
+        ? graphicsImageFormatName(m_originalImage)
         : QString();
 }
 
@@ -894,10 +902,10 @@ bool ImageViewBackend::canReadDisplayedSourceAt(const QPoint& pixel) const
 
 QString ImageViewBackend::nativeHoverText(const QPoint& pixel) const
 {
-    if (!m_nativeSourceImage.has_value()) return {};
+    if (!m_nativeSourceImage) return {};
     if (!canReadDisplayedSourceAt(pixel))
         return tr("X%1 Y%2 | Unavailable").arg(pixel.x()).arg(pixel.y());
-    return ImageHoverSampler::nativeHoverText(*m_nativeSourceImage, m_sourcePlan, pixel,
+    return ImageHoverSampler::nativeHoverText(m_originalImage, m_sourcePlan, pixel,
         m_viewTransform.sourceImage(), ImageHoverSampler::rasterCoverageView(m_nativeRasterCoverage),
         m_nativeImageContent);
 }
@@ -1007,7 +1015,7 @@ bool ImageViewBackend::fitSamplingDisplayed() const noexcept
 {
     if (m_rangeHoverFrame && m_widget->isFitMode() && m_nativeTileDisplayed)
         return m_widget->image().size() != m_displayLogicalSize;
-    if (!m_nativeSourceImage.has_value()
+    if (!m_nativeSourceImage
         || !m_nativeSourceImage->isValid()
         || !m_widget->isFitMode())
     {
@@ -1042,14 +1050,9 @@ void ImageViewBackend::setNativeTileDisplayed(const bool displayed)
     emit nativeTileDisplayedChanged(displayed);
 }
 
-std::optional<GraphicsImage> ImageViewBackend::analysisSourceNativeImage() const
+GraphicsImageHandle ImageViewBackend::analysisSourceNativeImage() const
 {
-    if (m_nativeSourceImage.has_value() && m_nativeSourceImage->isValid())
-    {
-        return m_nativeSourceImage;
-    }
-
-    return std::nullopt;
+    return m_originalImage;
 }
 
 std::optional<RangeFrameChannel> ImageViewBackend::analysisRangeChannel() const noexcept
@@ -1130,10 +1133,10 @@ QAction* ImageViewBackend::actionFit() const noexcept
 QImage ImageViewBackend::renderedSourceImage() const
 {
     GraphicsSaveProfiler::StageTimer saveStage("image.renderedSource");
-    if (m_nativeSourceImage && m_nativeSourceImage->isValid())
+    if (m_nativeSourceImage.isValid())
     {
         ImageDisplayTransform transform;
-        transform.setNativeSourceImage(*m_nativeSourceImage, m_sourcePlan, m_nativeFullResolutionBuffer,
+        transform.setNativeSourceImage(m_nativeSourceImage, m_sourcePlan, m_nativeFullResolutionBuffer,
                                        {}, 0, m_scalarWindow);
         return transform.displayImage();
     }
@@ -1152,10 +1155,10 @@ QImage ImageViewBackend::renderedSourceImage() const
 GraphicsSaveImageSource ImageViewBackend::saveImageSource() const
 {
     GraphicsSaveImageSource source;
-    if (m_nativeSourceImage && m_nativeSourceImage->isValid())
+    if (m_nativeSourceImage.isValid())
     {
         source.kind = GraphicsSaveImageKind::NativeImage;
-        source.nativeImage = *m_nativeSourceImage;
+        source.nativeImage = m_originalImage;
         source.scalarWindow = m_scalarWindow;
         source.colorView = m_colorView;
         return source;
@@ -1200,11 +1203,12 @@ void ImageViewBackend::refreshImageView()
     if (m_nativeSourceImage)
     {
         installNativeHoverProvider();
-        m_widget->setPixelValueProvider([this](const QPoint& pixel) {
-            return m_nativeSourceImage
-                ? ImageHoverSampler::nativePixelValueText(*m_nativeSourceImage, m_sourcePlan, pixel,
-                    ImageHoverSampler::rasterCoverageView(m_nativeRasterCoverage)) : QString();
-        });
+        m_widget->setNativePixelValueProvider(
+            [this](const QPoint& pixel, std::optional<GraphicsImageReader>& reader) {
+                if (!reader) reader.emplace(m_originalImage);
+                return ImageHoverSampler::nativePixelValueText(*reader, m_sourcePlan, pixel,
+                    ImageHoverSampler::rasterCoverageView(m_nativeRasterCoverage));
+            });
     }
     else
     {

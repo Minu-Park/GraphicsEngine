@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file GraphicsSaveSnapshot.h
  * @brief Immutable save input captured before the Save dialog.
@@ -35,7 +37,7 @@ enum class GraphicsSaveImageKind
 struct GraphicsSaveImageSource
 {
     GraphicsSaveImageKind kind = GraphicsSaveImageKind::None;
-    std::optional<GraphicsImage> nativeImage;
+    GraphicsImageHandle nativeImage;
     QImage sourceImage;
     GraphicsRangeHandle rangeFrame;
     RangeFrameChannel rangeChannel = RangeFrameChannel::Range;

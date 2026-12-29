@@ -3,6 +3,7 @@
 #undef NDEBUG
 #endif
 
+#include "GraphicsImageFixture.h"
 #include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -293,19 +294,21 @@ void invalidRequestsAreTyped()
     assert(builder.reserve<std::uint8_t>(1, 3).error() == GraphicsFrameError::InvalidInput);
 }
 
-GraphicsImage makeMonoImage(GraphicsFrameAssembler& builder, const int width, const int height, const std::uint8_t fill)
+void addMonoImageSpan(GraphicsFrameAssembler& builder, const std::string_view id,
+                      const GraphicsSpan<std::uint8_t>& pixels, const int width, const int height,
+                      const std::string_view displayName = {}, const std::string_view groupId = {})
+{
+    ImageSamples{width, height, GraphicsPixelFormat::Mono8}.addTo(builder, pixels, id, displayName, groupId);
+}
+
+void addMonoImage(GraphicsFrameAssembler& builder, const std::string_view id,
+                  const int width, const int height, const std::uint8_t fill,
+                  const std::string_view displayName = {}, const std::string_view groupId = {})
 {
     const std::size_t bytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     auto region = builder.reserve<std::uint8_t>(bytes).value();
     std::fill(region.begin(), region.end(), fill);
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
-    image.width = width;
-    image.height = height;
-    image.stride = width;
-    image.bitsPerPixel = 8;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    return image;
+    addMonoImageSpan(builder, id, builder.seal(std::move(region)), width, height, displayName, groupId);
 }
 
 void addRange(GraphicsFrameAssembler& builder, const int width, const int height, const float zValue)
@@ -358,7 +361,7 @@ void emptyHandleIsSafeToRead()
 void frameCopySharesAllocations()
 {
     GraphicsFrameAssembler builder;
-    builder.addImage("img", makeMonoImage(builder, 4, 4, 42U), "Img", "grp");
+    addMonoImage(builder, "img", 4, 4, 42U, "Img", "grp");
     addRange(builder, 2, 2, 3.5F);
     auto published = std::move(builder).publish();
     assert(published);
@@ -367,7 +370,7 @@ void frameCopySharesAllocations()
 
     assert(copy.isValid());
     assert(copy.firstImage() == frame.firstImage());
-    assert(copy.images()[0].payload.pixels.allocation() == frame.images()[0].payload.pixels.allocation());
+    assert(imageBytesRef(copy).allocation() == imageBytesRef(frame).allocation());
     const auto& z = frame.ranges()[0].payload.z.samples;
     assert(samplesOf(copy, z).allocation() && samplesOf(copy, z).allocation() == samplesOf(frame, z).allocation());
 
@@ -383,20 +386,22 @@ void reviseSharesUnchangedSpans()
     GraphicsFrame original;
     {
         GraphicsFrameAssembler builder;
-        builder.addImage("img", makeMonoImage(builder, 3, 2, 9U), "Image");
+        addMonoImage(builder, "img", 3, 2, 9U, "Image");
         addRange(builder, 2, 2, 1.0F);
         original = std::move(builder).publish().value();
     }
 
     GraphicsFrameAssembler reviser;
     reviser.revise(original);
+    const GraphicsSampleComponentResource imageSource = reviser.content().sourceComponents.front();
     reviser.content().ranges.clear();
     reviser.content().sourceComponents.clear();
+    reviser.content().sourceComponents.push_back(imageSource);
     addRange(reviser, 2, 2, 2.0F);
     const GraphicsFrame revised = std::move(reviser).publish().value();
 
-    assert(revised.images()[0].payload.pixels.allocation() == original.images()[0].payload.pixels.allocation());
-    assert(revised.images()[0].payload.data() == original.images()[0].payload.data());
+    assert(imageBytesRef(revised).allocation() == imageBytesRef(original).allocation());
+    assert(imageBytesRef(revised).data() == imageBytesRef(original).data());
     const auto& z = revised.ranges()[0].payload.z.samples;
     assert(samplesOf(revised, z).allocation() != samplesOf(original, z).allocation());
     assert(firstHeight(original) == 1.0F && firstHeight(revised) == 2.0F);
@@ -408,18 +413,20 @@ void reviseSharesUnchangedSpans()
 
     GraphicsFrameAssembler remover;
     remover.revise(revised);
+    const GraphicsSampleComponentResource keptImageSource = remover.content().sourceComponents.front();
     remover.content().ranges.clear();
     remover.content().sourceComponents.clear();
+    remover.content().sourceComponents.push_back(keptImageSource);
     const GraphicsFrame imageOnly = std::move(remover).publish().value();
     assert(imageOnly.hasImage() && !imageOnly.hasRangeFrame());
-    assert(imageOnly.images()[0].payload.pixels.allocation() == original.images()[0].payload.pixels.allocation());
+    assert(imageBytesRef(imageOnly).allocation() == imageBytesRef(original).allocation());
 }
 
 void publishRefusesOpenRegionAndInvalidContent()
 {
     {
         GraphicsFrameAssembler builder;
-        builder.addImage("img", makeMonoImage(builder, 2, 2, 1U));
+        addMonoImage(builder, "img", 2, 2, 1U);
         auto open = builder.reserve<float>(4).value();
         auto result = std::move(builder).publish();
         assert(!result);
@@ -437,17 +444,12 @@ void publishRefusesOpenRegionAndInvalidContent()
         GraphicsFrameAssembler builder;
         auto region = builder.reserve<std::uint8_t>(4).value();
         std::fill(region.begin(), region.end(), 7U);
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region));
-        image.width = 2;
-        image.height = 2;
-        image.stride = 2;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        assert(image.pixels.allocation()->state() == GraphicsAllocationState::Writable);
-        builder.addImage("img", image);
+        const auto imageSpan = builder.seal(std::move(region));
+        assert(imageSpan.allocation()->state() == GraphicsAllocationState::Writable);
+        addMonoImageSpan(builder, "img", imageSpan, 2, 2);
         auto published = std::move(builder).publish();
         assert(published);
-        assert(published.value().images()[0].payload.pixels.allocation()->state() == GraphicsAllocationState::Published);
+        assert(imageSpan.allocation()->state() == GraphicsAllocationState::Published);
     }
 }
 
@@ -502,14 +504,10 @@ void accountingCountsSharedAllocationOnce()
 
     // Exercise more than 32 unique allocations to cover the overflow dedup set.
     GraphicsFrameAssembler manyBuilder;
-    PointCloudData cloud;
-    cloud.xyz = manyBuilder.adopt(std::vector<float>{0.0F, 1.0F, 2.0F}).value();
-    for (int i = 0; i < 40; ++i)
-    {
-        auto values = manyBuilder.adopt(std::vector<float>{static_cast<float>(i)}).value();
-        cloud.scalarFields.push_back({"f" + std::to_string(i), values, {}});
-    }
-    manyBuilder.addPointCloud("pc", cloud);
+    CloudSamples cloud;
+    cloud.xyz = {0.0F, 1.0F, 2.0F};
+    for (int i = 0; i < 40; ++i) cloud.scalarFields.push_back({"f" + std::to_string(i), {static_cast<float>(i)}, {}});
+    cloud.addTo(manyBuilder, "pc");
     const GraphicsFrame many = std::move(manyBuilder).publish().value();
     const auto manyReport = GraphicsFrameAccounting::measure({&many, &many});
     assert(manyReport.valid);
@@ -525,13 +523,13 @@ void publishedFrameOutlivesBuilder()
         meta.sourceName = "sensor";
         meta.frameIndex = 99U;
         builder.metadata() = meta;
-        builder.addImage("img", makeMonoImage(builder, 2, 2, 55U));
+        addMonoImage(builder, "img", 2, 2, 55U);
         kept = std::move(builder).publish().value();
     }
     assert(kept.isValid());
     assert(kept.metadata().sourceName == "sensor");
     assert(kept.metadata().frameIndex == 99U);
-    assert(kept.images()[0].payload.pixels[3] == 55U);
+    assert(imageBytesRef(kept)[3] == 55U);
 }
 
 void publishMarksCrossBuilderSealedSpanPublished()
@@ -545,32 +543,28 @@ void publishMarksCrossBuilderSealedSpanPublished()
             GraphicsFrameAssembler writerA(context);
             auto imgRegion = writerA.reserve<std::uint8_t>(4).value();
             std::fill(imgRegion.begin(), imgRegion.end(), 11U);
-            GraphicsImage image;
-            image.pixels = writerA.seal(std::move(imgRegion));
-            image.width = 2;
-            image.height = 2;
-            image.stride = 2;
-            image.bitsPerPixel = 8;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+            const auto imageSpan = writerA.seal(std::move(imgRegion));
 
             auto pcRegion = writerA.reserve<float>(3).value();
             pcRegion[0] = 1.0F;
             pcRegion[1] = 2.0F;
             pcRegion[2] = 3.0F;
+            const auto points = writerA.seal(std::move(pcRegion));
             PointCloudData cloud;
-            cloud.xyz = writerA.seal(std::move(pcRegion));
+            cloud.pointCount = 1U;
+            GraphicsResourceSamples(publisher, "pc", {}, cloud).addXyz(points, cloud);
 
-            assert(image.pixels.allocation()->state() == GraphicsAllocationState::Writable);
-            assert(cloud.xyz.allocation()->state() == GraphicsAllocationState::Writable);
-            publisher.addImage("img", std::move(image))
-                     .addPointCloud("pc", std::move(cloud));
+            assert(imageSpan.allocation()->state() == GraphicsAllocationState::Writable);
+            assert(points.allocation()->state() == GraphicsAllocationState::Writable);
+            addMonoImageSpan(publisher, "img", imageSpan, 2, 2);
+            publisher.addPointCloud("pc", std::move(cloud));
         }
         assert(allocator->live.load() == 2U);
         published = std::move(publisher).publish().value();
     }
     assert(allocator->live.load() == 2U);
-    assert(published.images()[0].payload.pixels.allocation()->state() == GraphicsAllocationState::Published);
-    assert(published.pointClouds()[0].payload.xyz.allocation()->state() == GraphicsAllocationState::Published);
+    assert(imageBytesRef(published).allocation()->state() == GraphicsAllocationState::Published);
+    assert(samplesOf(published, published.pointClouds()[0].payload.x.samples).allocation()->state() == GraphicsAllocationState::Published);
     published = {};
     assert(allocator->live.load() == 0U);
     assert(allocator->lastDestroyedState.load() == GraphicsAllocationState::Published);
@@ -755,13 +749,8 @@ struct SteadyProducer
     GraphicsFrame publish(GraphicsFrameContext& context, const std::uint64_t index)
     {
         GraphicsFrameAssembler builder(context);
-        GraphicsImage image;
-        image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 64U).value();
-        image.width = 8;
-        image.height = 8;
-        image.stride = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(kLongImageId, std::move(image), "Contract image display name", kLongGroupId);
+        addMonoImageSpan(builder, kLongImageId, builder.borrow<std::uint8_t>(backing, 0U, 64U).value(),
+                         8, 8, "Contract image display name", kLongGroupId);
 
         const auto heights = builder.borrow<float>(backing, 256U, 16U).value();
         GraphicsResourceSamples(builder, kLongRangeId, kLongGroupId, 4, 4)
@@ -825,15 +814,7 @@ void manyReservesSteadyFrameAllocatesNothing()
         GraphicsFrameContext context = GraphicsFrameContextAccess::beginFrame(source, 4096U).value();
         GraphicsFrameAssembler builder(context);
         for (std::size_t index = 0; index < kReserves; ++index)
-        {
-            GraphicsImage image;
-            image.pixels = builder.borrow<std::uint8_t>(backings[index], 0U, 64U).value();
-            image.width = 8;
-            image.height = 8;
-            image.stride = 8;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-            builder.addImage(ids[index], std::move(image));
-        }
+            addMonoImageSpan(builder, ids[index], builder.borrow<std::uint8_t>(backings[index], 0U, 64U).value(), 8, 8);
         GraphicsFrame frame = std::move(builder).publish().value();
         assert(frame.isValid() && frame.images().size() == kReserves);
     };
@@ -925,13 +906,8 @@ void recycledContentCarriesNoStaleState()
     const GraphicsFrameMetadata* slotContent = nullptr;
     {
         GraphicsFrameAssembler builder(context);
-        GraphicsImage image;
-        image.pixels = builder.borrow<std::uint8_t>(backing, 0U, 64U).value();
-        image.width = 8;
-        image.height = 8;
-        image.stride = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage("stale.image", std::move(image), "Stale image", "stale.group");
+        addMonoImageSpan(builder, "stale.image", builder.borrow<std::uint8_t>(backing, 0U, 64U).value(),
+                         8, 8, "Stale image", "stale.group");
         RangeFrame range;
         range.width = 4;
         range.height = 4;
@@ -944,8 +920,12 @@ void recycledContentCarriesNoStaleState()
         registered.registration = GraphicsImageRegistration::RegisteredToRange;
         registered.registeredResourceId = "stale.range";
         PointCloudData cloud;
-        cloud.xyz = builder.borrow<float>(backing, 128U, 3U).value();
-        cloud.scalarFields.push_back({"stale.scalar", builder.borrow<float>(backing, 140U, 1U).value(), {}});
+        cloud.pointCount = 1U;
+        cloud.scalarFields.push_back({"stale.scalar", {}, {}});
+        GraphicsResourceSamples points(builder, "stale.cloud", "stale.group", cloud);
+        points.addXyz(builder.borrow<float>(backing, 128U, 3U).value(), cloud);
+        points.add(builder.borrow<float>(backing, 140U, 1U).value(), GraphicsChannelRole::Unknown,
+                   cloud.scalarFields.front().values.samples);
         builder.addPointCloud("stale.cloud", std::move(cloud), "Stale cloud", "stale.group",
                               InitialView3D{{0.0, 0.0, -1.0}, {0.0, 1.0, 0.0}, 2.0, true});
         builder.content().pointClouds.front().descriptor.sourceGridResourceId = "stale.range";
@@ -969,13 +949,7 @@ void recycledContentCarriesNoStaleState()
     GraphicsFrameAssembler builder(context);
     assert(builder.content().images.empty() && builder.content().images.recycledCapacity() == 1U);
     assert(builder.content().pointClouds.empty() && builder.content().pointClouds.recycledCapacity() == 1U);
-    GraphicsImage image;
-    image.pixels = builder.borrow<std::uint8_t>(freshBacking, 0U, 16U).value();
-    image.width = 4;
-    image.height = 4;
-    image.stride = 4;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    builder.addImage("fresh.image", std::move(image));
+    addMonoImageSpan(builder, "fresh.image", builder.borrow<std::uint8_t>(freshBacking, 0U, 16U).value(), 4, 4);
     const GraphicsFrame fresh = std::move(builder).publish().value();
     assert(&fresh.metadata() == slotContent);
 
@@ -984,14 +958,15 @@ void recycledContentCarriesNoStaleState()
     assert(!metadata.frameIndex && !GraphicsFrameAccess::fileOrigin(fresh).loaded);
     assert(GraphicsFrameAccess::fileOrigin(fresh).component == GraphicsFrameComponent::None);
     assert(fresh.ranges().empty() && fresh.pointClouds().empty() && fresh.surfaces().empty());
-    assert(fresh.sourceComponents().empty());
+    assert(fresh.sourceComponents().size() == 1U);
+    assert(fresh.sourceComponents()[0].descriptor.id == "fresh.image.samples");
     assert(fresh.images().size() == 1U);
     const auto& descriptor = fresh.images()[0].descriptor;
     assert(descriptor.id == "fresh.image" && descriptor.displayName.empty() && descriptor.groupId.empty());
     assert(descriptor.registration == GraphicsImageRegistration::Unspecified);
     assert(descriptor.registeredResourceId.empty() && descriptor.sourceGridResourceId.empty());
     assert(!fresh.images()[0].initialView.has_value());
-    assert(fresh.images()[0].payload.data() == reinterpret_cast<const std::uint8_t*>(freshSamples->bytes));
+    assert(imageBytesRef(fresh).data() == reinterpret_cast<const std::uint8_t*>(freshSamples->bytes));
 }
 
 void resourceListRecyclesByCount()

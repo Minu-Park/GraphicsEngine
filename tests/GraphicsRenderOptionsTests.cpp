@@ -1,3 +1,4 @@
+#include "GraphicsImageFixture.h"
 #include "graphics/data/MeasurementIdentity.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
@@ -30,12 +31,6 @@ GraphicsSpan<T> makeSpan(std::vector<T> values)
 {
     GraphicsFrameAssembler builder;
     return builder.adopt(std::move(values)).value();
-}
-
-template <typename T>
-std::vector<T> toVector(const GraphicsSpan<T>& span)
-{
-    return std::vector<T>(span.begin(), span.end());
 }
 
 RangeSamples makeRangeFrame()
@@ -261,25 +256,15 @@ AnalysisRequest floatHistogramRequest(const QImage& image)
     return request;
 }
 
-GraphicsImage makeNativeImage(
-    const GraphicsImagePixelFormat format,
+GraphicsImageHandle makeNativeImage(
+    const GraphicsPixelFormat format,
     const int width,
     const int height,
     const int stride,
     const std::vector<std::uint8_t>& bytes,
-    const std::uint8_t declaredBits = 0U,
-    const GraphicsImagePacking alignment = GraphicsImagePacking::Packed)
+    const std::uint8_t significantBits = 0U)
 {
-    GraphicsImage image;
-    image.pixels = makeSpan(bytes);
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
-    image.declaredMonoSourceBits = declaredBits;
-    image.pixelFormat = format;
-    image.packing = alignment;
-    return image;
+    return publishedImage({width, height, format, bytes, stride, significantBits});
 }
 
 void appendLittleEndian16(std::vector<std::uint8_t>& bytes, const std::uint16_t value)
@@ -915,48 +900,50 @@ private slots:
         frame.zValues = {1, 2, 3, 4};
         std::vector<std::size_t> starts{99, 99};
         std::atomic<bool> cancelled{true};
-        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+        GraphicsFrameContext context = GraphicsFrameContext::local();
         const auto cancelledRes = RangeFrameGeometryBuilder::buildPointCloud(
-            builder, publishedRange(frame), true, &starts, &cancelled);
+            context, publishedRange(frame), true, &starts, &cancelled);
         QVERIFY(!cancelledRes.hasValue());
         QCOMPARE(cancelledRes.error(), GraphicsFrameError::InvalidInput);
         QVERIFY(starts.empty());
         QCOMPARE(frame.zValues, std::vector<float>({1,2,3,4}));
         cancelled.store(false);
         auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
-            builder, publishedRange(frame), true, &starts, &cancelled).value();
-        QCOMPARE(cloud.xyz.size(), std::size_t(12));
+            context, publishedRange(frame), true, &starts, &cancelled).value();
+        QCOMPARE(pointSamples(cloud).xyz.size(), std::size_t(12));
         QCOMPARE(starts, std::vector<std::size_t>({0,2,4}));
         frame.validMask = {1,0,1,1};
         cloud = RangeFrameGeometryBuilder::buildPointCloud(
-            builder, publishedRange(frame), true, &starts, &cancelled).value();
-        QCOMPARE(cloud.xyz.size(), std::size_t(9));
+            context, publishedRange(frame), true, &starts, &cancelled).value();
+        QCOMPARE(pointSamples(cloud).xyz.size(), std::size_t(9));
         QCOMPARE(starts, std::vector<std::size_t>({0,1,3}));
     }
 
     void rangePointCloudPreservesScalarFields()
     {
-        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, publishedRange(makeRangeFrame())).value();
+        GraphicsFrameContext context = GraphicsFrameContext::local();
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(context, publishedRange(makeRangeFrame())).value();
         QVERIFY(cloud.isValid());
-        QVERIFY(cloud.rgb.empty());
-        QCOMPARE(cloud.scalarFields.size(), std::size_t(1));
-        QCOMPARE(QString::fromStdString(cloud.scalarFields.front().name), QStringLiteral("Intensity"));
-        QCOMPARE(cloud.scalarFields.front().descriptor.sampleKind, MeasurementSampleKind::Point);
-        QCOMPARE(toVector(cloud.scalarFields.front().values), std::vector<float>({10.0F, 20.0F}));
+        const auto samples = pointSamples(cloud);
+        QVERIFY(samples.rgb.empty());
+        QCOMPARE(samples.scalarFields.size(), std::size_t(1));
+        QCOMPARE(QString::fromStdString(samples.scalarFields.front().name), QStringLiteral("Intensity"));
+        QCOMPARE(samples.scalarFields.front().descriptor.sampleKind, MeasurementSampleKind::Point);
+        QCOMPARE(samples.scalarFields.front().values, (std::vector<float>{10.0F, 20.0F}));
     }
 
     void rangePointCloudCanSkipScalarFields()
     {
         RangeSamples frame = makeRangeFrame();
         frame.rgb = {1U, 2U, 3U, 4U, 5U, 6U};
-        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(
-            builder, publishedRange(frame), true, nullptr, nullptr, false).value();
+        GraphicsFrameContext context = GraphicsFrameContext::local();
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+            context, publishedRange(frame), true, nullptr, nullptr, false).value();
         QVERIFY(cloud.isValid());
-        QCOMPARE(cloud.xyz.size(), std::size_t(6));
-        QCOMPARE(toVector(cloud.rgb), std::vector<std::uint8_t>({1U, 2U, 3U, 4U, 5U, 6U}));
-        QVERIFY(cloud.scalarFields.empty());
+        const auto samples = pointSamples(cloud);
+        QCOMPARE(samples.xyz.size(), std::size_t(6));
+        QCOMPARE(samples.rgb, (std::vector<std::uint8_t>{1U, 2U, 3U, 4U, 5U, 6U}));
+        QVERIFY(samples.scalarFields.empty());
     }
 
     void range2dAndPointCloudShareCanonicalHeight()
@@ -975,13 +962,14 @@ private slots:
         const QImage image = converter.convert(publishedRange(frame), RangeFrameChannel::Range, options);
         QVERIFY(matchesRainbow(image.pixelColor(0, 0), 0.2));
 
-        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, publishedRange(frame)).value();
+        GraphicsFrameContext context = GraphicsFrameContext::local();
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(context, publishedRange(frame)).value();
         QVERIFY(cloud.isValid());
         const auto frameHandle = publishedRange(frame);
         QCOMPARE(*GraphicsRangeReader(frameHandle).value(RangeFrameChannel::Range, 0, 0, GraphicsLengthUnit::Millimeter), 12.0);
-        QCOMPARE(cloud.xyz.at(2), 12.0F);
-        QCOMPARE(cloud.xyz.at(5), 14.0F);
+        const auto samples = pointSamples(cloud);
+        QCOMPARE(samples.xyz.at(2), 12.0F);
+        QCOMPARE(samples.xyz.at(5), 14.0F);
     }
 
     void physicalUnitsConvertForAnalysisDisplay()
@@ -1326,8 +1314,8 @@ private slots:
         appendLittleEndian16(bytes, 65535U);
         appendLittleEndian16(bytes, 0U);
         appendLittleEndian16(bytes, 0U);
-        const GraphicsImage native = makeNativeImage(
-            GraphicsImagePixelFormat::RGB48, 1, 1, 6, bytes);
+        const GraphicsImageHandle native = makeNativeImage(
+            GraphicsPixelFormat::RGB16, 1, 1, 6, bytes);
         const AnalysisDataset grayNative = AnalysisCalculator::fromGraphicsImage(native, request);
         QCOMPARE(grayNative.statistics.front().mean, 19594.965);
         QCOMPARE(grayNative.statistics.front().field.bitsPerSample, std::uint8_t(16));
@@ -1526,7 +1514,7 @@ private slots:
 
     void nativeMeasureClipsPaddedRotatedRectangle()
     {
-        const GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::Mono8, 4, 3, 7,
+        const GraphicsImageHandle image = makeNativeImage(GraphicsPixelFormat::Mono8, 4, 3, 7,
             {1, 2, 3, 4, 0xFE, 0xFE, 0xFE,
              5, 6, 7, 8, 0xFE, 0xFE, 0xFE,
              9, 10, 11, 12, 0xFE, 0xFE, 0xFE});
@@ -1579,7 +1567,7 @@ private slots:
         appendLittleEndian16(bytes, 0x0201U);
         appendLittleEndian16(bytes, 0x2010U);
         bytes.insert(bytes.end(), 3, 0xFEU);
-        const GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2, 7, bytes);
+        const GraphicsImageHandle image = makeNativeImage(GraphicsPixelFormat::Mono16, 2, 2, 7, bytes);
         QVERIFY(image.isValid());
         AnalysisRequest request;
         request.mode = AnalysisMode::Measure;
@@ -1601,7 +1589,7 @@ private slots:
         std::vector<std::uint8_t> bytes;
         appendLittleEndian32(bytes, 16777216U);
         appendLittleEndian32(bytes, 16777217U);
-        const GraphicsImage image = makeNativeImage(GraphicsImagePixelFormat::Mono32, 2, 1, 8, bytes);
+        const GraphicsImageHandle image = makeNativeImage(GraphicsPixelFormat::Mono32, 2, 1, 8, bytes);
         QVERIFY(image.isValid());
 
         AnalysisRequest request;
@@ -1635,12 +1623,12 @@ private slots:
                 if (index % 2 == 1)
                     bytes.insert(bytes.end(), 5, 0xFEU);
             }
-            return makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 2, 2, 13, bytes);
+            return makeNativeImage(GraphicsPixelFormat::Mono32f, 2, 2, 13, bytes);
         };
         AnalysisRequest request;
         request.mode = AnalysisMode::Measure;
         setRectangle(request.region, QRect(0, 0, 2, 2));
-        const GraphicsImage mixed = makeFloatMono({-2.0F, nan, infinity, 5.0F});
+        const GraphicsImageHandle mixed = makeFloatMono({-2.0F, nan, infinity, 5.0F});
         QVERIFY(mixed.isValid());
         const AnalysisDataset measured = AnalysisCalculator::fromGraphicsImage(mixed, request);
         QCOMPARE(measured.statistics.size(), 1);
@@ -1653,7 +1641,7 @@ private slots:
         QCOMPARE(stats.mean, 1.5);
         QCOMPARE(stats.stddev, 3.5);
 
-        const GraphicsImage invalid = makeFloatMono({nan, infinity, -infinity, nan});
+        const GraphicsImageHandle invalid = makeFloatMono({nan, infinity, -infinity, nan});
         QVERIFY(invalid.isValid());
         const AnalysisDataset noFinite = AnalysisCalculator::fromGraphicsImage(invalid, request);
         QCOMPARE(noFinite.statistics.size(), 1);
@@ -1833,14 +1821,14 @@ private slots:
     {
         struct NativeZeroCase
         {
-            GraphicsImagePixelFormat format;
+            GraphicsPixelFormat format;
             int bytesPerSample;
             int expectedBinCount;
         };
         const std::array cases{
-            NativeZeroCase{GraphicsImagePixelFormat::Mono8, 1, 256},
-            NativeZeroCase{GraphicsImagePixelFormat::Mono16, 2, 65536},
-            NativeZeroCase{GraphicsImagePixelFormat::Mono32, 4, 1}};
+            NativeZeroCase{GraphicsPixelFormat::Mono8, 1, 256},
+            NativeZeroCase{GraphicsPixelFormat::Mono16, 2, 65536},
+            NativeZeroCase{GraphicsPixelFormat::Mono32, 4, 1}};
 
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;
@@ -1849,7 +1837,7 @@ private slots:
         for (const NativeZeroCase& testCase : cases)
         {
             const int stride = 3 * testCase.bytesPerSample;
-            const GraphicsImage image = makeNativeImage(
+            const GraphicsImageHandle image = makeNativeImage(
                 testCase.format, 3, 2, stride, std::vector<std::uint8_t>(stride * 2, 0U));
             QVERIFY(image.isValid());
             const AnalysisDataset histogram = AnalysisCalculator::fromGraphicsImage(image, request);
@@ -1929,8 +1917,8 @@ private slots:
 
     void nativeYcbcrAnalysisHonorsTheSelectedChannelMask()
     {
-        const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::YCbCr422_8,
+        const GraphicsImageHandle image = makeNativeImage(
+            GraphicsPixelFormat::YCbCr422_8,
             2,
             1,
             4,
@@ -2021,14 +2009,13 @@ private slots:
         std::vector<std::uint8_t> bytes;
         appendLittleEndian16(bytes, 0x0123U);
         appendLittleEndian16(bytes, 0x0ABCU);
-        const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::Mono12,
+        const GraphicsImageHandle image = makeNativeImage(
+            GraphicsPixelFormat::Mono12,
             2,
             1,
             4,
             bytes,
-            12U,
-            GraphicsImagePacking::LowBits);
+            12U);
         QVERIFY(image.isValid());
 
         AnalysisRequest request;
@@ -2052,8 +2039,8 @@ private slots:
         std::vector<std::uint8_t> bytes;
         appendLittleEndian32(bytes, 0x01020304U);
         appendLittleEndian32(bytes, 0xF1020304U);
-        const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::Mono32,
+        const GraphicsImageHandle image = makeNativeImage(
+            GraphicsPixelFormat::Mono32,
             2,
             1,
             8,
@@ -2079,8 +2066,8 @@ private slots:
         appendLittleEndian32(bytes, 100U);
         appendLittleEndian32(bytes, 102U);
         appendLittleEndian32(bytes, 100U);
-        const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::Mono32,
+        const GraphicsImageHandle image = makeNativeImage(
+            GraphicsPixelFormat::Mono32,
             3,
             1,
             12,
@@ -2108,8 +2095,8 @@ private slots:
         std::vector<std::uint8_t> bytes;
         appendLittleEndian32(bytes, 0U);
         appendLittleEndian32(bytes, std::numeric_limits<std::uint32_t>::max());
-        const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::Mono32,
+        const GraphicsImageHandle image = makeNativeImage(
+            GraphicsPixelFormat::Mono32,
             2,
             1,
             8,
@@ -2143,8 +2130,8 @@ private slots:
         appendLittleEndian16(bytes, 1U);
         appendLittleEndian16(bytes, 65535U);
         appendLittleEndian16(bytes, 42U);
-        const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::RGB48,
+        const GraphicsImageHandle image = makeNativeImage(
+            GraphicsPixelFormat::RGB16,
             1,
             1,
             6,
@@ -2194,8 +2181,8 @@ private slots:
         const std::uint32_t packed = 1023U | (512U << 10U) | (1U << 20U);
         std::vector<std::uint8_t> bytes;
         appendLittleEndian32(bytes, packed);
-        const GraphicsImage image = makeNativeImage(
-            GraphicsImagePixelFormat::RGB10,
+        const GraphicsImageHandle image = makeNativeImage(
+            GraphicsPixelFormat::RGB10p,
             1,
             1,
             4,
@@ -2275,7 +2262,7 @@ private slots:
                 appendLittleEndian32(bytes, static_cast<std::uint32_t>(y * 5 + x - 7));
             bytes.insert(bytes.end(), 3, 0xFEU);
         }
-        const auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32Signed, 5, 3, 23, bytes);
+        const auto image = makeNativeImage(GraphicsPixelFormat::Data32s, 5, 3, 23, bytes);
         QVERIFY(image.isValid());
         AnalysisRequest request;
         request.mode = AnalysisMode::LineProfile;
@@ -2323,7 +2310,7 @@ private slots:
             std::memcpy(&bits, &value, sizeof(bits));
             appendLittleEndian32(bytes, bits);
         }
-        const auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 5, 1, 20, bytes);
+        const auto image = makeNativeImage(GraphicsPixelFormat::Mono32f, 5, 1, 20, bytes);
         QVERIFY(image.isValid());
         AnalysisRequest request;
         request.mode = AnalysisMode::LineProfile;
@@ -2362,7 +2349,7 @@ private slots:
                 if (i % 3 == 2)
                     bytes.push_back(0xFEU);
             }
-            return makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 3, 2, 13, bytes);
+            return makeNativeImage(GraphicsPixelFormat::Mono32f, 3, 2, 13, bytes);
         };
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;
@@ -2404,7 +2391,7 @@ private slots:
         std::vector<std::uint8_t> bytes;
         for (const std::uint32_t code : {16777216U, 16777217U, 4000000000U})
             appendLittleEndian32(bytes, code);
-        const auto image = makeNativeImage(GraphicsImagePixelFormat::Mono32, 3, 1, 12, bytes);
+        const auto image = makeNativeImage(GraphicsPixelFormat::Mono32, 3, 1, 12, bytes);
         QVERIFY(image.isValid());
         AnalysisRequest request;
         request.mode = AnalysisMode::Histogram;

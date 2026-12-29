@@ -1,5 +1,5 @@
 #include "data/GraphicsCpuProjection.h"
-#include "data/detail/GraphicsNativeScalarSampling.h"
+#include "engine/GraphicsImageScalar.h"
 #include "data/detail/GraphicsProjectionSampling.h"
 
 #include <algorithm>
@@ -8,11 +8,14 @@
 
 namespace GraphicsCpu {
 
-std::optional<RectangleProjection> projectRectangle(const GraphicsImage& image, const RectangleRoi& roi)
+std::optional<RectangleProjection> projectRectangle(const GraphicsImageReader& image, const RectangleRoi& roi)
 {
-    if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid()) return std::nullopt;
-    return detail::projectRectangleSamples(roi, image.width, image.height,
-        [&image](int x, int y) { return detail::nativeScalarValueAt(image, x, y); });
+    if (!graphicsImageHasScalar(image.info) || !image.isValid()) return std::nullopt;
+    std::optional<RectangleProjection> result;
+    image.visitScalar([&](const auto& values) {
+        result = detail::projectRectangleSamples(roi, image.width, image.height, values);
+    });
+    return result;
 }
 
 namespace {

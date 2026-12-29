@@ -181,7 +181,7 @@ RhiViewerWidget::RhiViewerWidget(QWidget* parent) : QRhiWidget(parent)
     });
 }
 
-void RhiViewerWidget::setScalarImage(const GraphicsImage& image, const std::uint64_t revision)
+void RhiViewerWidget::setScalarImage(const GraphicsImageHandle& image, const std::uint64_t revision)
 {
     const auto identity = ++m_internalRevision;
     present(makeScalarImagePayload(image, identity), revision);
@@ -1200,7 +1200,7 @@ void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers
         if (scalars) Buffers::addVector(buffers.spans, scalars->values, true);
         if (!payload.source) return;
         if (const auto* image = std::get_if<ScalarImageSource>(&*payload.source))
-            Buffers::addImage(buffers.spans, image->image, false);
+            Buffers::addSamples(buffers.spans, image->image, false);
         else if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
             Buffers::addSamples(buffers.spans, organized->range, false);
         else {

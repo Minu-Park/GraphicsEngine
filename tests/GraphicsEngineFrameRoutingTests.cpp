@@ -1,3 +1,4 @@
+#include "GraphicsImageFixture.h"
 #include "QtTestHangLimit.h"
 #include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
@@ -603,13 +604,20 @@ GraphicsFrame buildFrame(Fn&& fn)
     return std::move(builder).publish().value();
 }
 
-GraphicsFrame singleImageFrame(std::string id, GraphicsImage image,
+GraphicsFrameAssembler& addQImage(GraphicsFrameAssembler& builder, std::string_view id, const QImage& image,
+                                  std::string_view displayName = {}, std::string_view groupId = {})
+{
+    addGraphicsImage(builder, id, graphicsImageFromQImage(builder, image).value(), displayName, groupId);
+    return builder;
+}
+
+GraphicsFrame singleImageFrame(std::string id, const ImageSamples& image,
                                std::string displayName = {}, std::string groupId = {},
                                std::optional<std::uint64_t> frameIndex = {},
                                bool loadedFromFile = false)
 {
     return buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage(std::move(id), std::move(image), std::move(displayName), std::move(groupId));
+        image.addTo(builder, id, displayName, groupId);
         if (frameIndex) builder.content().metadata.frameIndex = *frameIndex;
         builder.content().fileOrigin.loaded = loadedFromFile;
     });
@@ -621,8 +629,7 @@ GraphicsFrame singleImageFrame(std::string id, const QImage& image,
                                bool loadedFromFile = false)
 {
     return buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage(std::move(id), graphicsImageFromQImage(builder, image).value(),
-                         std::move(displayName), std::move(groupId));
+        addGraphicsImage(builder, id, graphicsImageFromQImage(builder, image).value(), displayName, groupId);
         if (frameIndex) builder.content().metadata.frameIndex = *frameIndex;
         builder.content().fileOrigin.loaded = loadedFromFile;
     });
@@ -652,34 +659,24 @@ RangeSamples makeRange()
     return frame;
 }
 
-/** Native BayerRG8 fixture with a nonuniform CFA pattern and builder-backed allocation. */
-GraphicsImage makeBayerRg8(GraphicsFrameAssembler& builder, const int width, const int height)
+/** Native BayerRG8 fixture with a nonuniform CFA pattern. */
+ImageSamples makeBayerRg8(const int width, const int height)
 {
-    const std::size_t size = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    auto region = builder.reserve<std::uint8_t>(size).value();
-    std::uint8_t* const bytes = region.data();
+    ImageSamples image;
+    image.width = width;
+    image.height = height;
+    image.format = GraphicsPixelFormat::BayerRG8;
+    image.stride = width;
+    image.bytes.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
     for (int y = 0; y < height; ++y)
     {
         for (int x = 0; x < width; ++x)
         {
-            bytes[static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
-                  + static_cast<std::size_t>(x)] = static_cast<std::uint8_t>((x * 13 + y * 7) & 0xff);
+            image.bytes[static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+                        + static_cast<std::size_t>(x)] = static_cast<std::uint8_t>((x * 13 + y * 7) & 0xff);
         }
     }
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
-    image.width = width;
-    image.height = height;
-    image.stride = width;
-    image.pixelFormat = GraphicsImagePixelFormat::BayerRG8;
-    image.bitsPerPixel = 8U;
     return image;
-}
-
-GraphicsImage makeBayerRg8(const int width, const int height)
-{
-    GraphicsFrameAssembler builder;
-    return makeBayerRg8(builder, width, height);
 }
 
 /** Organized range whose Z starts at zBase; large sizes keep a derived build in flight. */
@@ -781,15 +778,14 @@ GraphicsFrame directFrame(const QString& kind, const int width, const bool overf
         {
             std::vector<float> samples;
             for (std::size_t i = 2; i < xyz.size(); i += 3) samples.push_back(xyz[i]);
-            auto region = builder.reserve<std::uint8_t>(samples.size() * sizeof(float), alignof(float)).value();
-            std::memcpy(region.data(), samples.data(), samples.size() * sizeof(float));
-            GraphicsImage image;
-            image.pixels = builder.seal(std::move(region));
+            ImageSamples image;
             image.width = width;
             image.height = height;
+            image.format = GraphicsPixelFormat::Mono32f;
             image.stride = width * static_cast<int>(sizeof(float));
-            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
-            builder.addImage("content", image);
+            image.bytes.resize(samples.size() * sizeof(float));
+            std::memcpy(image.bytes.data(), samples.data(), samples.size() * sizeof(float));
+            image.addTo(builder, "content");
         }
     });
 }
@@ -857,7 +853,7 @@ GraphicsFrame frameForMask(const int mask)
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
     return buildFrame([&](GraphicsFrameAssembler& builder) {
-        if (hasComponent(mask, 1)) builder.addImage("image", graphicsImageFromQImage(builder, source).value(), "Image");
+        if (hasComponent(mask, 1)) addQImage(builder, "image", source, "Image");
         if (hasComponent(mask, 2)) builder.addRange("range", makeRange(builder), "Range");
         if (hasComponent(mask, 4)) builder.addPointCloud("point-cloud", makeCloud(builder), "Point Cloud");
         if (hasComponent(mask, 8)) builder.addSurface("surface", makeSurface(builder), "Surface");
@@ -928,9 +924,9 @@ private slots:
     void scalarSaveActionsSeparateRenderedAndNative_data()
     {
         QTest::addColumn<int>("format");
-        QTest::newRow("unsigned") << int(GraphicsImagePixelFormat::Mono32);
-        QTest::newRow("signed") << int(GraphicsImagePixelFormat::Mono32Signed);
-        QTest::newRow("float") << int(GraphicsImagePixelFormat::Mono32Float);
+        QTest::newRow("unsigned") << int(GraphicsPixelFormat::Mono32);
+        QTest::newRow("signed") << int(GraphicsPixelFormat::Data32s);
+        QTest::newRow("float") << int(GraphicsPixelFormat::Mono32f);
     }
 
     void scalarSaveActionsSeparateRenderedAndNative()
@@ -939,24 +935,22 @@ private slots:
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         GraphicsViewer engine(GraphicsFrameContext::local());
-        GraphicsFrameAssembler builder;
-        auto region = builder.reserve<std::uint8_t>(16, alignof(std::uint32_t)).value();
-        auto* words = reinterpret_cast<std::uint32_t*>(region.data());
+        ImageSamples image;
+        image.width = 4; image.height = 1; image.stride = 16;
+        image.format = static_cast<GraphicsPixelFormat>(format);
+        image.bytes.resize(16);
+        auto* words = reinterpret_cast<std::uint32_t*>(image.bytes.data());
         for (int i = 0; i < 4; ++i) {
-            if (format == int(GraphicsImagePixelFormat::Mono32Float)) {
+            if (format == int(GraphicsPixelFormat::Mono32f)) {
                 const float value = -10.25F + i * 10;
                 std::memcpy(&words[i], &value, 4);
-            } else if (format == int(GraphicsImagePixelFormat::Mono32Signed)) {
+            } else if (format == int(GraphicsPixelFormat::Data32s)) {
                 const std::int32_t value = -10 + i * 10;
                 std::memcpy(&words[i], &value, 4);
             } else words[i] = 10 + i * 10;
         }
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region));
-        image.width = 4; image.height = 1; image.stride = 16;
-        image.pixelFormat = GraphicsImagePixelFormat(format);
-        builder.addImage("scalar", image);
-        engine.setFrame(std::move(builder).publish().value());
+        const GraphicsFrame originalFrame = singleImageFrame("scalar", image);
+        engine.setFrame(originalFrame);
         auto options = engine.displayOptions();
         options.imageScalarAutoRange = false;
         options.imageScalarMinimum = -50; options.imageScalarMaximum = 50;
@@ -988,12 +982,13 @@ private slots:
         QVERIFY2(failure.isEmpty(), qPrintable(failure));
         const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-        const auto& raw = loaded.frame.images().front().payload;
-        QCOMPARE(raw.pixelFormat, image.pixelFormat);
+        const auto rawHandle = imageHandle(loaded.frame);
+        const auto originalHandle = imageHandle(originalFrame);
+        QCOMPARE(imageFormat(rawHandle), image.format);
         for (int x = 0; x < 4; ++x) {
-            QCOMPARE(graphicsImageScalarAt(raw, x, 0), graphicsImageScalarAt(image, x, 0));
-            QCOMPARE(graphicsImageScalarAt(*engine.m_imageBackend->analysisSourceNativeImage(), x, 0),
-                     graphicsImageScalarAt(image, x, 0));
+            QCOMPARE(graphicsImageScalarAt(rawHandle, x, 0), graphicsImageScalarAt(originalHandle, x, 0));
+            QCOMPARE(graphicsImageScalarAt(engine.m_imageBackend->analysisSourceNativeImage(), x, 0),
+                     graphicsImageScalarAt(originalHandle, x, 0));
         }
     }
 
@@ -1013,7 +1008,7 @@ private slots:
         }
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const GraphicsImage image = makeBayerRg8(128, 96);
+        const ImageSamples image = makeBayerRg8(128, 96);
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", image));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
@@ -1078,7 +1073,7 @@ private slots:
     {
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const GraphicsImage image = makeBayerRg8(37, 23);
+        const ImageSamples image = makeBayerRg8(37, 23);
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", image));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
@@ -1103,12 +1098,13 @@ private slots:
         const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().size(), std::size_t(1));
-        const GraphicsImage& saved = loaded.frame.images().front().payload;
-        QCOMPARE(saved.pixelFormat, GraphicsImagePixelFormat::BayerRG8);
-        QCOMPARE(saved.width, image.width);
-        QCOMPARE(saved.height, image.height);
-        QCOMPARE(saved.pixels.size(), image.pixels.size());
-        QCOMPARE(std::memcmp(saved.data(), image.data(), image.pixels.size()), 0);
+        const auto saved = imageHandle(loaded.frame);
+        const auto savedBytes = imageBytes(saved);
+        QCOMPARE(imageFormat(saved), GraphicsPixelFormat::BayerRG8);
+        QCOMPARE(saved->width, image.width);
+        QCOMPARE(saved->height, image.height);
+        QCOMPARE(savedBytes.size(), image.bytes.size());
+        QCOMPARE(std::memcmp(savedBytes.data(), image.bytes.data(), image.bytes.size()), 0);
     }
 
     void saveStagesKeepRenderedConversionAfterDialog()
@@ -1673,7 +1669,7 @@ private slots:
         QFETCH(bool, replace);
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
-        const GraphicsImage image = makeBayerRg8(640, 480);
+        const ImageSamples image = makeBayerRg8(640, 480);
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.setFrame(singleImageFrame("bayer", image));
         engine.setDisplayMode(GraphicsDisplayMode::Image2D);
@@ -1745,10 +1741,11 @@ private slots:
         const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().size(), std::size_t(1));
-        const GraphicsImage& saved = loaded.frame.images().front().payload;
-        QCOMPARE(saved.pixelFormat, GraphicsImagePixelFormat::BayerRG8);
-        QCOMPARE(saved.pixels.size(), image.pixels.size());
-        QCOMPARE(std::memcmp(saved.data(), image.data(), image.pixels.size()), 0);
+        const auto saved = imageHandle(loaded.frame);
+        const auto savedBytes = imageBytes(saved);
+        QCOMPARE(imageFormat(saved), GraphicsPixelFormat::BayerRG8);
+        QCOMPARE(savedBytes.size(), image.bytes.size());
+        QCOMPARE(std::memcmp(savedBytes.data(), image.bytes.data(), image.bytes.size()), 0);
     }
 
     void destroyingEngineDrainsActiveSaveWithoutCompletion()
@@ -2115,16 +2112,17 @@ private slots:
         engine.loadFile(imagePath);
         QTRY_COMPARE(activeRoot(engine).images().size(), std::size_t(1));
         QVERIFY(imported);
-        QCOMPARE(imported->images().front().payload.data()[0], std::uint8_t(255));
+        QCOMPARE(imageBytes(*imported, 0U)[0], std::uint8_t(255));
         QVERIFY(activeRoot(engine).ranges().empty());
-        const auto& pixels = activeRoot(engine).images().front().payload;
-        QVERIFY(pixels.pixelFormat == GraphicsImagePixelFormat::RGB24
-                || pixels.pixelFormat == GraphicsImagePixelFormat::RGBA32);
-        QCOMPARE(pixels.width, 2);
-        QCOMPARE(pixels.height, 1);
-        QCOMPARE(pixels.data()[0], std::uint8_t(255));
-        QCOMPARE(pixels.data()[1], std::uint8_t(0));
-        QCOMPARE(pixels.data()[2], std::uint8_t(0));
+        const auto pixels = imageHandle(activeRoot(engine));
+        const auto pixelBytes = imageBytes(pixels);
+        QVERIFY(imageFormat(pixels) == GraphicsPixelFormat::RGB8
+                || imageFormat(pixels) == GraphicsPixelFormat::RGBa8);
+        QCOMPARE(pixels->width, 2);
+        QCOMPARE(pixels->height, 1);
+        QCOMPARE(pixelBytes[0], std::uint8_t(255));
+        QCOMPARE(pixelBytes[1], std::uint8_t(0));
+        QCOMPARE(pixelBytes[2], std::uint8_t(0));
         for (const QString& suffix : {"pgm", "PNM"})
         {
             const QString path = directory.filePath(QStringLiteral("depth.") + suffix);
@@ -4811,8 +4809,8 @@ void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSour
     {
         const auto replaced = rootOfSource(engine, "b");
         QVERIFY(observed.owner_before(replaced) || replaced.owner_before(observed));
-        QCOMPARE(replaced->images().front().payload.pixels.allocation(),
-                 mixed->images().front().payload.pixels.allocation());
+        QCOMPARE(imageBytes(*replaced, 0U).allocation(),
+                 imageBytes(*mixed, 0U).allocation());
         QCOMPARE(rangeZData(*replaced, replaced->ranges().front().payload)[0], 42.0F);
     }
     const GraphicsFrame* borrowed = rootOfSource(engine, "b").get();
@@ -4851,14 +4849,14 @@ void GraphicsEngineFrameRoutingTests::declaredStorageAccountsCapacityAndOverflow
     const std::uint8_t dummy = 0;
     const GraphicsFrame overflow = buildFrame([&](GraphicsFrameAssembler& builder) {
         builder.revise(frame);
-        GraphicsImage huge;
-        huge.pixels = builder.borrow(owner, &dummy, (std::numeric_limits<std::size_t>::max)(),
-                                     GraphicsBorrow::Immutable).value();
+        const auto hugeSpan = builder.borrow(owner, &dummy, (std::numeric_limits<std::size_t>::max)(),
+                                             GraphicsBorrow::Immutable).value();
+        ImageSamples huge;
         huge.width = 1;
         huge.height = 1;
         huge.stride = 1;
-        huge.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage("huge", std::move(huge));
+        huge.format = GraphicsPixelFormat::Mono8;
+        huge.addTo(builder, hugeSpan, "huge");
     });
     QVERIFY(!GraphicsFrameAccounting::measure(overflow).valid);
 }
@@ -4873,8 +4871,8 @@ void GraphicsEngineFrameRoutingTests::retainsPerImageMonoWindow()
     QImage pixels(4, 4, QImage::Format_Grayscale16);
     pixels.fill(0x1234);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage("a", graphicsImageFromQImage(builder, pixels).value(), "A");
-        builder.addImage("b", graphicsImageFromQImage(builder, pixels).value(), "B");
+        addQImage(builder, "a", pixels, "A");
+        addQImage(builder, "b", pixels, "B");
     });
     engine.setFrame(frame);
     auto* backend = engine.findChild<MultiSourceImageBackend*>();
@@ -4928,10 +4926,10 @@ void GraphicsEngineFrameRoutingTests::separatesImageTabsFromRangeModes()
         QImage image(2, 2, QImage::Format_RGB888);
         image.fill(Qt::red);
         return buildFrame([&](GraphicsFrameAssembler& builder) {
-            builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "A", "camera")
-                .addImage("image.b", graphicsImageFromQImage(builder, image).value(), "B", "camera")
-                .addImage("image.c", graphicsImageFromQImage(builder, image).value(), "C", "camera")
-                .addRange("range", makeRange(builder), "Range", "camera");
+            addQImage(builder, "image.a", image, "A", "camera");
+            addQImage(builder, "image.b", image, "B", "camera");
+            addQImage(builder, "image.c", image, "C", "camera");
+            builder.addRange("range", makeRange(builder), "Range", "camera");
         });
     };
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -5194,7 +5192,7 @@ void GraphicsEngineFrameRoutingTests::liveCalculationSurvivesRenderModeTransitio
         QImage image(32, 32, QImage::Format_Grayscale8);
         image.fill(static_cast<int>(index));
         return buildFrame([&](GraphicsFrameAssembler& builder) {
-            builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image", "pair");
+            addQImage(builder, "image", image, "Image", "pair");
             builder.addRange("range", makeRange(builder), "Range", "pair");
             builder.content().metadata.frameIndex = index;
         });
@@ -6484,10 +6482,10 @@ void GraphicsEngineFrameRoutingTests::defaultLatestOnlySettlesDisplacedTicketBef
     QVERIFY(applied.event.root && applied.event.root == snapshot->root);
     QCOMPARE(snapshot->root->metadata().frameIndex, std::uint64_t(218));
     QCOMPARE(snapshot->root->images().size(), std::size_t(1));
-    const auto& shown = snapshot->root->images().front().payload;
-    QCOMPARE(shown.width, 2);
-    QCOMPARE(shown.height, 3);
-    QVERIFY(shown.pixels.data() == newer.images().front().payload.pixels.data());
+    const auto shown = imageHandle(*snapshot->root);
+    QCOMPARE(shown->width, 2);
+    QCOMPARE(shown->height, 3);
+    QVERIFY(imageBytes(shown).data() == imageBytes(newer, 0U).data());
     QCOMPARE(viewer.presentationStats().presented, std::uint64_t(1));
     QCOMPARE(viewer.presentationStats().coalesced, std::uint64_t(1));
 }
@@ -6623,8 +6621,8 @@ QColor rootColor(const GraphicsViewer& engine)
 {
     const GraphicsFrame& root = activeRoot(engine);
     if (root.images().empty()) return {};
-    const GraphicsImage& image = root.images().front().payload;
-    const auto* pixel = reinterpret_cast<const std::uint8_t*>(image.pixels.data());
+    const auto bytes = imageBytes(root, 0U);
+    const auto* pixel = bytes.data();
     return pixel == nullptr ? QColor() : QColor(pixel[0], pixel[1], pixel[2]);
 }
 } // namespace
@@ -6764,7 +6762,7 @@ void GraphicsEngineFrameRoutingTests::staleRevisionRefusalDoesNotIssueATicketOrN
 
         auto frame = solidColorFrame(QColor(37, 73, 139), 31U);
         QCOMPARE(frame.images().size(), std::size_t(1));
-        const auto* payload = frame.images().front().payload.pixels.data();
+        const auto* payload = imageBytes(frame, 0U).data();
         QVERIFY(payload);
         GraphicsSubmitOptions fresh;
         fresh.expectedRevision = current->revision;
@@ -6783,7 +6781,7 @@ void GraphicsEngineFrameRoutingTests::staleRevisionRefusalDoesNotIssueATicketOrN
         QVERIFY(applied.root == committed->root);
         QCOMPARE(applied.root->metadata().frameIndex, std::uint64_t(31));
         QCOMPARE(applied.root->images().size(), std::size_t(1));
-        QVERIFY(applied.root->images().front().payload.pixels.data() == payload);
+        QVERIFY(imageBytes(*applied.root, 0U).data() == payload);
     }
     QCoreApplication::sendPostedEvents();
     QCOMPARE(refusalCallbacks, 0);
@@ -7362,7 +7360,7 @@ void GraphicsEngineFrameRoutingTests::preservesAllFrameAssets()
     QImage source(2, 2, QImage::Format_RGB888);
     source.fill(Qt::red);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage("image", graphicsImageFromQImage(builder, source).value(), "Image")
+        addQImage(builder, "image", source, "Image")
             .addRange("range", makeRange(builder), "Range")
             .addPointCloud("point-cloud", makeCloud(builder), "Point Cloud")
             .addSurface("surface", makeSurface(builder), "Surface");
@@ -7382,10 +7380,10 @@ void GraphicsEngineFrameRoutingTests::selectsExactResourceCohorts()
     imageA.fill(Qt::red);
     imageB.fill(Qt::blue);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage("image.a", graphicsImageFromQImage(builder, imageA).value(), "Image A", "a")
-            .addRange("range.a", makeRange(builder), "Range A", "a")
-            .addImage("image.b", graphicsImageFromQImage(builder, imageB).value(), "Image B", "b")
-            .addRange("range.b", makeRange(builder), "Range B", "b");
+        addQImage(builder, "image.a", imageA, "Image A", "a");
+        builder.addRange("range.a", makeRange(builder), "Range A", "a");
+        addQImage(builder, "image.b", imageB, "Image B", "b");
+        builder.addRange("range.b", makeRange(builder), "Range B", "b");
     });
 
     GraphicsViewer engine(GraphicsFrameContext::local());
@@ -7407,17 +7405,17 @@ void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "Image A", "a")
+        addQImage(builder, "image.a", image, "Image A", "a")
             .addRange("range.b", makeRange(builder), "Range B", "b");
     });
 
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
-    QVERIFY(engine.currentFrameView().nativeImage.has_value());
+    QVERIFY(engine.currentFrameView().nativeImage);
     QVERIFY(!engine.currentFrameView().rangeFrame);
 
     QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
-    QVERIFY(!engine.currentFrameView().nativeImage.has_value());
+    QVERIFY(!engine.currentFrameView().nativeImage);
     QVERIFY(engine.currentFrameView().rangeFrame);
     // GE-37: the scene mirror aliases the frame's resource instead of copying it.
     QCOMPARE(payloadOf(engine.currentFrameView().rangeFrame), &activeRoot(engine).ranges().front().payload);
@@ -7487,8 +7485,8 @@ void GraphicsEngineFrameRoutingTests::reusesSourceBackendsAcrossFrameRevisions()
         first.fill(Qt::red);
         second.fill(Qt::blue);
         return buildFrame([&](GraphicsFrameAssembler& builder) {
-            builder.addImage("image.a", graphicsImageFromQImage(builder, first).value(), "Image A", "a")
-                .addImage("image.b", graphicsImageFromQImage(builder, second).value(), "Image B", "b");
+            addQImage(builder, "image.a", first, "Image A", "a");
+            addQImage(builder, "image.b", second, "Image B", "b");
         });
     };
     const auto sourcePage = [](GraphicsViewer& engine, const QString& id) -> QWidget*
@@ -7524,7 +7522,7 @@ void GraphicsEngineFrameRoutingTests::defaultsMultipleSourcesToTabsAndPreservesG
                 QImage image(2, 2, QImage::Format_RGB888);
                 image.fill(QColor::fromHsv(index * 80, 255, 255));
                 const std::string id = "image." + std::to_string(index);
-                builder.addImage(id, graphicsImageFromQImage(builder, image).value(), id);
+                addQImage(builder, id, image, id);
             }
         });
     };
@@ -7550,8 +7548,8 @@ void GraphicsEngineFrameRoutingTests::advancesInactiveSourceGenerations()
         first.fill(Qt::red);
         second.fill(Qt::blue);
         return buildFrame([&](GraphicsFrameAssembler& builder) {
-            builder.addImage("image.a", graphicsImageFromQImage(builder, first).value(), "Image A", "a")
-                .addImage("image.b", graphicsImageFromQImage(builder, second).value(), "Image B", "b");
+            addQImage(builder, "image.a", first, "Image A", "a");
+            addQImage(builder, "image.b", second, "Image B", "b");
         });
     };
 
@@ -7570,7 +7568,7 @@ void GraphicsEngineFrameRoutingTests::emitsDisplayModeChangesForSourceSelection(
     QImage image(2, 2, QImage::Format_RGB888);
     image.fill(Qt::red);
     const GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage("image", graphicsImageFromQImage(builder, image).value(), "Image", "image")
+        addQImage(builder, "image", image, "Image", "image")
             .addRange("range", makeRange(builder), "Range", "range");
     });
 
@@ -8485,7 +8483,7 @@ void GraphicsEngineFrameRoutingTests::directBuildFollowsItsOwnContent()
         engine.setFrame(buildFrame([&](GraphicsFrameAssembler& builder) {
             if (kind == QLatin1String("image"))
             {
-                builder.addImage("content", directFrame(kind, 30).images().front().payload);
+                builder.revise(directFrame(kind, 30));
                 return;
             }
             builder.addRange("range", makeRangeGrid(builder, 30, 16, 0.0F), "Range");
@@ -8554,7 +8552,7 @@ void GraphicsEngineFrameRoutingTests::directBuildKeepsTheRestoredTabCamera()
         surface.displayName = "Mesh";
         QImage pixels(4, 4, QImage::Format_Grayscale8);
         pixels.fill(10);
-        builder.addImage("image", graphicsImageFromQImage(builder, pixels).value(), "Image");
+        addQImage(builder, "image", pixels, "Image");
     }));
     QVERIFY(selectResourceById(engine, QStringLiteral("mesh")));
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
@@ -9329,12 +9327,12 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     } else {
         frame = buildFrame([](GraphicsFrameAssembler& builder) {
             for(int index=0;index<2;++index) {
-                auto region=builder.reserve<std::uint8_t>(16, alignof(float)).value();
                 const float init[4]={-10.0F,0.0F,10.0F,std::numeric_limits<float>::quiet_NaN()};
-                std::memcpy(region.data(), init, 16);
-                GraphicsImage image; image.pixels=builder.seal(std::move(region));
-                image.width=4;image.height=1;image.stride=16;image.bitsPerPixel=32;image.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
-                builder.addImage("image."+std::to_string(index),image,"Image "+std::to_string(index+1),"stack");
+                ImageSamples image;
+                image.width=4;image.height=1;image.stride=16;image.format=GraphicsPixelFormat::Mono32f;
+                image.bytes.resize(16);
+                std::memcpy(image.bytes.data(), init, 16);
+                image.addTo(builder,"image."+std::to_string(index),"Image "+std::to_string(index+1),"stack");
             }
         });
     }
@@ -9345,7 +9343,7 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     auto* tabs=engine.findChild<QTabBar*>(QStringLiteral("GraphicsSourceTabBar")); QVERIFY(tabs);
     QTRY_COMPARE(tabs->count(),2);
     QCOMPARE(backend->sourceLayout(),GraphicsSourceLayout::Tabs);
-    const auto originalValue=graphicsImageScalarAt(frame.images()[0].payload,0,0);
+    const auto originalValue=graphicsImageScalarAt(GraphicsImageHandle(frame, frame.images()[0]),0,0);
     GraphicsDisplayOptions options; options.imageScalarAutoRange=false;
     options.imageScalarMinimum=-200;options.imageScalarMaximum=500;engine.setDisplayOptions(options);
     QVERIFY(selectResourceById(engine, "image.1"));
@@ -9356,7 +9354,7 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
     }
     QVERIFY(activeImageBackend);
     activeImageBackend->widget()->setFitMode(true);
-    const double sample=graphicsImageScalarAt(frame.images()[1].payload,0,0);
+    const double sample=graphicsImageScalarAt(GraphicsImageHandle(frame, frame.images()[1]),0,0);
     const int expected=std::isfinite(sample) ? std::clamp(static_cast<int>(std::lround((sample+200.0)*255.0/700.0)),0,255) : 0;
     QTRY_VERIFY(!activeImageBackend->widget()->image().isNull());
     QTRY_COMPARE(activeImageBackend->widget()->image().pixelColor(0,0).red(),expected);
@@ -9368,8 +9366,9 @@ void GraphicsEngineFrameRoutingTests::nativeFloatStackKeepsIndependentPagesAndSo
         QTest::qWait(50);
         if(!output.isEmpty()) QVERIFY(engine.grab().save(output+QString::number(index+1)+".png"));
     }
-    if(std::isfinite(originalValue)) QCOMPARE(graphicsImageScalarAt(activeRoot(engine).images()[0].payload,0,0),originalValue);
-    else QVERIFY(!std::isfinite(graphicsImageScalarAt(activeRoot(engine).images()[0].payload,0,0)));
+    const auto activeHandle = imageHandle(activeRoot(engine));
+    if(std::isfinite(originalValue)) QCOMPARE(graphicsImageScalarAt(activeHandle,0,0),originalValue);
+    else QVERIFY(!std::isfinite(graphicsImageScalarAt(activeHandle,0,0)));
     backend->setSourceLayout(GraphicsSourceLayout::Grid);
     QCOMPARE(backend->sourceLayout(),GraphicsSourceLayout::Grid);
     QCOMPARE(&activeRoot(engine),retained);
@@ -9433,7 +9432,7 @@ void GraphicsEngineFrameRoutingTests::namedSurfaceDefers2DConversionAndKeepsCade
         QTest::qWait(20);
     }
     QVERIFY(presented.isEmpty());
-    QCOMPARE(graphicsImageScalarAt(*engine.m_imageBackend->analysisSourceNativeImage(), 0, 0), 40.0);
+    QCOMPARE(graphicsImageScalarAt(engine.m_imageBackend->analysisSourceNativeImage(), 0, 0), 40.0);
     const auto now = engine.m_frameRateTimer.elapsed();
     const QString cameraPage = pageOf(engine, "camera");
     engine.m_viewRateSamples[cameraPage] = {{now - 1000}, {now - 500}, {now}};
@@ -9537,17 +9536,17 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
 {
     constexpr int width = 2049, height = 2048;
     const auto count = std::size_t(width) * height;
-    const GraphicsFrame frame = buildFrame([width, height, count](GraphicsFrameAssembler& builder) {
-        auto region = builder.reserve<std::uint8_t>(count * 4, alignof(std::uint32_t)).value();
-        auto* words = reinterpret_cast<std::uint32_t*>(region.data());
+    const ImageSamples image = [width, height, count] {
+        ImageSamples result;
+        result.width = width; result.height = height; result.stride = width * 4;
+        result.format = GraphicsPixelFormat::Mono32;
+        result.bytes.resize(count * 4);
+        auto* words = reinterpret_cast<std::uint32_t*>(result.bytes.data());
         std::fill_n(words, count, UINT32_MAX - 1);
         words[count - 1] = UINT32_MAX;
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region));
-        image.width = width; image.height = height; image.stride = width * 4;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono32;
-        builder.addImage("large.scalar", image, "Large scalar");
-    });
+        return result;
+    }();
+    const GraphicsFrame frame = singleImageFrame("large.scalar", image, "Large scalar");
     GraphicsViewer engine(GraphicsFrameContext::local());
     // A hidden viewer defers the 3D build; show it so the surface geometry is built.
     engine.resize(900, 650);
@@ -9569,8 +9568,8 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
     QCOMPARE(camera->focalPoint[1], 1023.5);
     QCOMPARE(camera->focalPoint[2], double(UINT32_MAX) - 0.5);
     QVERIFY(widget->stagedInspectionRevision() > 0U);
-    QCOMPARE(activeRoot(engine).images().front().payload.pixels.allocation(),
-             frame.images().front().payload.pixels.allocation());
+    QCOMPARE(imageBytes(activeRoot(engine), 0U).allocation(),
+             imageBytes(frame, 0U).allocation());
     QVERIFY(activeRoot(engine).ranges().empty());
     if (QGuiApplication::platformName() != "offscreen") {
         QVERIFY(widget->isVisible());
@@ -9606,15 +9605,12 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
         if ((x + y) % 2 == 0) empty[y * side + x] = 17.0F;
     }
     const auto frameFor = [side](const std::vector<float>& samples) {
-        return buildFrame([side, &samples](GraphicsFrameAssembler& builder) {
-            auto region = builder.reserve<std::uint8_t>(samples.size() * sizeof(float), alignof(float)).value();
-            std::memcpy(region.data(), samples.data(), samples.size() * sizeof(float));
-            GraphicsImage image;
-            image.pixels = builder.seal(std::move(region));
-            image.width = image.height = side; image.stride = side * sizeof(float);
-            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
-            builder.addImage("scalar", image);
-        });
+        ImageSamples image;
+        image.width = image.height = side; image.stride = side * sizeof(float);
+        image.format = GraphicsPixelFormat::Mono32f;
+        image.bytes.resize(samples.size() * sizeof(float));
+        std::memcpy(image.bytes.data(), samples.data(), samples.size() * sizeof(float));
+        return buildFrame([&image](GraphicsFrameAssembler& builder) { image.addTo(builder, "scalar"); });
     };
     const GraphicsFrame finiteFrame = frameFor(finite);
     const GraphicsFrame emptyFrame = frameFor(empty);
@@ -9638,8 +9634,8 @@ void GraphicsEngineFrameRoutingTests::emptyScalarImageSurfaceReportsNo3DFrameAnd
     QTRY_VERIFY(!widget->hasTriangles());
     QVERIFY(!widget->cameraState().has_value());
     QCOMPARE(widget->stagedInspectionRevision(), std::uint64_t(0U));
-    QCOMPARE(activeRoot(engine).images().front().payload.pixels.allocation(),
-             emptyFrame.images().front().payload.pixels.allocation());
+    QCOMPARE(imageBytes(activeRoot(engine), 0U).allocation(),
+             imageBytes(emptyFrame, 0U).allocation());
     const auto stagedBefore = widget->stagedInspectionRevision();
     engine.setFrame(finiteFrame);
     QTRY_VERIFY(widget->stagedInspectionRevision() > stagedBefore);
@@ -9658,14 +9654,14 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
     } else {
         frame = buildFrame([](GraphicsFrameAssembler& builder) {
             for (int i = 0; i < 2; ++i) {
-                auto region = builder.reserve<std::uint8_t>(16, alignof(float)).value();
                 // One masked corner leaves one valid diagonal triangle for the RHI surface.
                 const float init[4] = {-2.5F, 1.0F, std::numeric_limits<float>::quiet_NaN(), 2.0F};
-                std::memcpy(region.data(), init, 16);
-                GraphicsImage image; image.pixels = builder.seal(std::move(region));
+                ImageSamples image;
                 image.width = image.height = 2; image.stride = 8;
-                image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
-                builder.addImage("image." + std::to_string(i), image, "Image " + std::to_string(i + 1), "stack");
+                image.format = GraphicsPixelFormat::Mono32f;
+                image.bytes.resize(16);
+                std::memcpy(image.bytes.data(), init, 16);
+                image.addTo(builder, "image." + std::to_string(i), "Image " + std::to_string(i + 1), "stack");
             }
         });
     }
@@ -9691,12 +9687,12 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
         QTRY_VERIFY(widget->hasTriangles());
         QCOMPARE(backend->statusSummary(), QStringLiteral("2x2 (X/Y pixels, Z value)"));
         QVERIFY(widget->cameraState().has_value());
-        const auto& source = frame.images()[page].payload;
+        const auto source = imageHandle(frame, page);
         int minX = std::numeric_limits<int>::max(), maxX = std::numeric_limits<int>::min();
         int minY = std::numeric_limits<int>::max(), maxY = std::numeric_limits<int>::min();
         double zMin = std::numeric_limits<double>::infinity(), zMax = -std::numeric_limits<double>::infinity();
         std::size_t pointCount = 0, triangleCount = 0;
-        for (int y = 0; y < source.height; ++y) for (int x = 0; x < source.width; ++x) {
+        for (int y = 0; y < source->height; ++y) for (int x = 0; x < source->width; ++x) {
             const double value = graphicsImageScalarAt(source,x,y);
             if (!std::isfinite(value)) continue;
             minX = std::min(minX, x); maxX = std::max(maxX, x);
@@ -9704,7 +9700,7 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceKeepsPagesAndRawValues()
             zMin = std::min(zMin, value); zMax = std::max(zMax, value);
             ++pointCount;
         }
-        for (int y = 0; y < source.height - 1; ++y) for (int x = 0; x < source.width - 1; ++x) {
+        for (int y = 0; y < source->height - 1; ++y) for (int x = 0; x < source->width - 1; ++x) {
             const bool a = std::isfinite(graphicsImageScalarAt(source,x,y));
             const bool b = std::isfinite(graphicsImageScalarAt(source,x+1,y));
             const bool c = std::isfinite(graphicsImageScalarAt(source,x+1,y+1));
@@ -10025,7 +10021,7 @@ GraphicsFrame f1MultiResourceFrame(const std::string& imageId, const QColor& col
     QImage image(8, 8, QImage::Format_RGB888);
     image.fill(color);
     return buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addImage(imageId, graphicsImageFromQImage(builder, image).value(), "Image");
+        addQImage(builder, imageId, image, "Image");
         RangeFrame range;
         range.width = 2;
         range.height = 2;
@@ -10043,9 +10039,10 @@ GraphicsFrame f1MultiResourceFrame(const std::string& imageId, const QColor& col
     });
 }
 
-QColor f1FirstPixel(const GraphicsImage& image)
+QColor f1FirstPixel(const GraphicsImageHandle& image)
 {
-    const auto* pixel = reinterpret_cast<const std::uint8_t*>(image.pixels.data());
+    const auto bytes = imageBytes(image);
+    const auto* pixel = bytes.data();
     return pixel == nullptr ? QColor() : QColor(pixel[0], pixel[1], pixel[2]);
 }
 } // namespace
@@ -10111,7 +10108,7 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     // The authoritative B root carries the newly committed payloads.
     const std::shared_ptr<const GraphicsFrame> rootB = rootOfSource(engine, "source-b");
     QVERIFY(rootB != nullptr);
-    QCOMPARE(f1FirstPixel(rootB->images().front().payload), QColor(Qt::blue));
+    QCOMPARE(f1FirstPixel(imageHandle(*rootB)), QColor(Qt::blue));
     QCOMPARE(rangeZData(*rootB, rootB->ranges().front().payload)[0], 200.0F);
 
     const QString imagePageB = pageOf(engine, "source-b", "image.b");
@@ -10125,12 +10122,12 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     auto* imageBackendB = sourceBackendFor(*engine.m_imageBackend, imagePageB);
     QVERIFY(imageBackendB != nullptr);
     const auto nativeB = imageBackendB->analysisSourceNativeImage();
-    QVERIFY(nativeB.has_value() && nativeB->isValid());
-    QVERIFY(nativeB->pixels.data() == rootB->images().front().payload.pixels.data());
-    QCOMPARE(f1FirstPixel(*nativeB), QColor(Qt::blue));
-    QVERIFY(engine.currentFrameView().nativeImage.has_value());
-    QVERIFY(engine.currentFrameView().nativeImage->pixels.data()
-            == rootB->images().front().payload.pixels.data());
+    QVERIFY(nativeB && nativeB->isValid());
+    QVERIFY(imageBytes(nativeB).data() == imageBytes(*rootB).data());
+    QCOMPARE(f1FirstPixel(nativeB), QColor(Qt::blue));
+    QVERIFY(engine.currentFrameView().nativeImage);
+    QVERIFY(imageBytes(engine.currentFrameView().nativeImage).data()
+            == imageBytes(*rootB).data());
     // Visible page filter in Image2D still shows image pages only.
     bool sawImagePageB = false;
     for (const Graphics2DPageState& page : engine.viewState().pages)
@@ -10295,16 +10292,16 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     const std::shared_ptr<const GraphicsFrame> rootA = rootOfSource(engine, "source-a");
     const std::shared_ptr<const GraphicsFrame> rootB = rootOfSource(engine, "source-b");
     QVERIFY(rootA != nullptr && rootB != nullptr);
-    QVERIFY(engine.currentFrameView().nativeImage.has_value());
-    QVERIFY(engine.currentFrameView().nativeImage->pixels.data()
-            == rootA->images().front().payload.pixels.data());
+    QVERIFY(engine.currentFrameView().nativeImage);
+    QVERIFY(imageBytes(engine.currentFrameView().nativeImage).data()
+            == imageBytes(*rootA).data());
 
     QVERIFY(selectResourceById(engine, QStringLiteral("image.b")));
     auto* imageBackendB = sourceBackendFor(*engine.m_imageBackend, pageIdsB.front());
     QVERIFY(imageBackendB != nullptr);
     const auto nativeB = imageBackendB->analysisSourceNativeImage();
-    QVERIFY(nativeB.has_value() && nativeB->isValid());
-    QVERIFY(nativeB->pixels.data() == rootB->images().front().payload.pixels.data());
+    QVERIFY(nativeB && nativeB->isValid());
+    QVERIFY(imageBytes(nativeB).data() == imageBytes(*rootB).data());
 
     QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
     auto* rangeBackendB = sourceBackendFor(*engine.m_imageBackend, pageIdsB.back());
@@ -10481,7 +10478,7 @@ GraphicsFrame f2aFrame(const F2aFrameSpec& spec)
         {
             QImage image(4, 4, QImage::Format_RGB888);
             image.fill(Qt::green);
-            builder.addImage(spec.imageId, graphicsImageFromQImage(builder, image).value(), "Image", spec.imageGroup);
+            addQImage(builder, spec.imageId, image, "Image", spec.imageGroup);
         }
         if (spec.range)
         {
@@ -10534,7 +10531,7 @@ GraphicsFrame f2bFrame(const F2bFrameSpec& spec)
         image.fill(Qt::green);
         for (const F2bFrameSpec::ImageSpec& item : spec.images)
         {
-            builder.addImage(item.id, graphicsImageFromQImage(builder, image).value(), "Image", item.group);
+            addQImage(builder, item.id, image, "Image", item.group);
         }
         for (const F2bFrameSpec::RangeSpec& item : spec.ranges)
         {
@@ -11459,8 +11456,8 @@ void GraphicsEngineFrameRoutingTests::f2UnsupportedModeRequestLeavesGridUntouche
     const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
         QImage image(4, 4, QImage::Format_Grayscale8);
         image.fill(120);
-        builder.addImage("image.1", graphicsImageFromQImage(builder, image).value(), "Image 1", "");
-        builder.addImage("image.2", graphicsImageFromQImage(builder, image).value(), "Image 2", "");
+        addQImage(builder, "image.1", image, "Image 1", "");
+        addQImage(builder, "image.2", image, "Image 2", "");
     });
     QVERIFY(engine.setFrame(frame).admitted());
     QVERIFY(selectResourceById(engine, QStringLiteral("image.1")));
@@ -11531,7 +11528,7 @@ GraphicsFrame f2cRangeImageFrame(const float base, const int gray, const int ran
     return buildFrame([&](GraphicsFrameAssembler& builder) {
         QImage image(4, 4, QImage::Format_Grayscale8);
         image.fill(static_cast<uchar>(gray));
-        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+        addQImage(builder, "image.b", image, "Image", "");
         builder.addRange("range.a", f2cRange(builder, rangeSize, base), "Range", "");
     });
 }
@@ -11964,7 +11961,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
         QVERIFY(engine.setFrame(buildFrame([](GraphicsFrameAssembler& builder) {
             QImage image(4, 4, QImage::Format_Grayscale8);
             image.fill(30);
-            builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+            addQImage(builder, "image.b", image, "Image", "");
         })).admitted());
         QVERIFY(tabOf("range.a").isEmpty());
         QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
@@ -11986,7 +11983,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerJobUnitFreshnessPairedFailurePathsAn
         QVERIFY(engine.setFrame(buildFrame([](GraphicsFrameAssembler& builder) {
             QImage image(4, 4, QImage::Format_Grayscale8);
             image.fill(30);
-            builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+            addQImage(builder, "image.b", image, "Image", "");
             builder.addPointCloud("range.a", makeCloud(builder), "Cloud", "");
         })).admitted());
         QVERIFY(engine.analysisResult(resultA->resultId) != nullptr);
@@ -12271,8 +12268,8 @@ void GraphicsEngineFrameRoutingTests::renderObserverNeverCompletesFromDifferentT
     QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     auto a = sourceFrame("a");
     auto b = sourceFrame("b");
-    backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
-    backend.setImage(b.payload.images().front().payload, QStringLiteral("b"), QStringLiteral("B"));
+    backend.setImage(GraphicsImageHandle(a.payload, a.payload.images().front()), QStringLiteral("a"), QStringLiteral("A"));
+    backend.setImage(GraphicsImageHandle(b.payload, b.payload.images().front()), QStringLiteral("b"), QStringLiteral("B"));
     const auto aSerial = backend.targetSerial(QStringLiteral("a"));
     const auto bSerial = backend.targetSerial(QStringLiteral("b"));
     QVERIFY(aSerial != 0U);
@@ -12434,11 +12431,12 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
     using namespace GraphicsStandardColorCoverageSourceFixture;
     QFETCH(int, caseIndex);
     const auto& spec = cases[caseIndex];
+    const bool aligned = isAligned(spec);
+    const auto* const word = wordCase(spec);
     auto local = GraphicsFrameContext::local();
     const auto original = sourceFrame(local, spec);
     QVERIFY(original && !original.value().hasImage());
     const auto& originalSource = *original.value().firstSourceComponent();
-    const auto expected = isAligned(spec) ? Aligned::bytes(true) : imageCodes(spec);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto path = directory.filePath(QStringLiteral("color-original.gfd"));
@@ -12457,7 +12455,8 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
     QCOMPARE(frame.images().size(), std::size_t(1));
     QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
     const auto& source = *frame.firstSourceComponent();
-    const auto& image = *frame.firstImage();
+    const auto image = imageHandle(frame);
+    const auto& imageResource = image.resource();
     QVERIFY(source.payload.layout.format == originalSource.payload.layout.format);
     QCOMPARE(source.payload.partBytes.size(), originalSource.payload.partBytes.size());
     for (std::size_t p = 0; p < source.payload.partBytes.size(); ++p)
@@ -12469,28 +12468,34 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
     QCOMPARE(source.descriptor.rasterCoverage.has_value(), spec.report != Report::Absent);
     if (source.descriptor.rasterCoverage)
         QVERIFY(source.descriptor.rasterCoverage->sourcePartIndex == originalSource.descriptor.rasterCoverage->sourcePartIndex);
-    QCOMPARE(image.payload.pixelFormat, isAligned(spec) ? GraphicsImagePixelFormat::BGRX32 : pixelFormat(spec));
-    QCOMPARE(image.payload.pixels.size(), expected.size());
-    QVERIFY(std::equal(expected.begin(), expected.end(), image.payload.pixels.begin()));
-    if (isAligned(spec))
-    {
-        QCOMPARE(image.descriptor.sampleAliases.size(),std::size_t(1));
-        QVERIFY(image.descriptor.sampleAliases[0].sourceComponentId == source.descriptor.id);
-        QVERIFY(image.descriptor.derivedFromSources.empty());
-        QCOMPARE(image.payload.data(),source.payload.partBytes[0].data());
-        QCOMPARE(image.payload.stride,Aligned::stride);
-    }
-    else
-    {
-        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
-        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
-        QVERIFY(image.descriptor.sampleAliases.empty());
-    }
-    const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
+    const std::uint32_t sourceFormatCode = aligned ? Aligned::bgrCode : word != nullptr ? word->code : Planar::rgbCode;
+    QCOMPARE(imageFormat(image), static_cast<GraphicsPixelFormat>(sourceFormatCode));
+    QCOMPARE(image->width, width);
+    QCOMPARE(image->height, height);
+    QVERIFY(imageResource.descriptor.derivedFromSources.empty());
+    std::size_t channels = 0U;
+    for (const auto& reference : image->channels)
+        if (reference)
+        {
+            ++channels;
+            QCOMPARE(reference.componentId, source.descriptor.id);
+        }
+    QCOMPARE(channels, std::size_t(3));
+    const auto storedBytes = imageBytes(image);
+    QVERIFY(storedBytes.data() == source.payload.partBytes[0].data());
+    QVERIFY(storedBytes.allocation() == source.payload.partBytes[0].allocation());
+    const auto codes = imageCodes(image);
+    QCOMPARE(codes.size(), std::size_t(width * height * 3));
+    std::size_t codeIndex = 0U;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            for (std::size_t c = 0; c < 3U; ++c)
+                QCOMPARE(codes[codeIndex++], aligned ? double(Aligned::colors[y][x][2U - c]) : double(code(spec, x, y, c)));
+    const auto coverage = frame.imageRasterCoverage(imageResource.descriptor.id);
     QCOMPARE(coverage.has_value(), projectsCoverage(spec));
     if (coverage)
     {
-        if (isAligned(spec))
+        if (aligned)
         {
             QCOMPARE(coverage->resourceId,std::string_view(source.descriptor.id));
             QVERIFY(coverage->report->sourcePartIndex == source.descriptor.rasterCoverage->sourcePartIndex);
@@ -12526,7 +12531,9 @@ void GraphicsEngineFrameRoutingTests::rawColorGfdOpenKeepsApplicableCoverage()
             const auto state = expectedCoverage(spec, x, y);
             const auto label = state == State::Unavailable ? QStringLiteral("X%1 Y%2 | Unavailable").arg(x).arg(y)
                 : state == State::Unknown ? QStringLiteral("X%1 Y%2 | Unknown coverage").arg(x).arg(y)
-                : QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y)
+                : aligned ? QStringLiteral("X%1 Y%2 | RGB %3 %4 %5").arg(x).arg(y)
+                    .arg(code(spec,x,y,0)).arg(code(spec,x,y,1)).arg(code(spec,x,y,2))
+                : QStringLiteral("X%1 Y%2 | R %3 G %4 B %5").arg(x).arg(y)
                     .arg(code(spec,x,y,0)).arg(code(spec,x,y,1)).arg(code(spec,x,y,2));
             QTRY_COMPARE(pointer->toolTip(), label);
         }
@@ -12562,6 +12569,17 @@ void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleF
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(originalB.value(), pathB).success);
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(unsupported.value(), unknown).success);
 
+    const auto expectedCodes = [&](bool next) {
+        std::vector<double> result;
+        const auto raw = originalBytes(next);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                for (std::size_t c = 0; c < 3U; ++c)
+                    result.push_back(spec ? double(wordCode(*spec, x, y, c, next))
+                        : double(raw[c][std::size_t(y * strides[c] + x)]));
+        return result;
+    };
+
     GraphicsEngine backend({1024U * 1024U});
     auto producer = backend.registerProducer({"viewer-planar-open"}).value();
     GraphicsViewer viewer(producer.context());
@@ -12579,16 +12597,24 @@ void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleF
         QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
         QCOMPARE(frame.images().size(), std::size_t(1));
         const auto& source = *frame.firstSourceComponent();
-        const auto& image = *frame.firstImage();
+        const auto image = imageHandle(frame);
         const auto raw = originalBytes(next);
         QVERIFY(frame.metadata().frameIndex == std::uint64_t(next ? 12 : 11));
-        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
-        QCOMPARE(image.descriptor.derivedFromSources[0].sourceComponentId, source.descriptor.id);
-        QVERIFY(image.descriptor.sampleAliases.empty());
-        QVERIFY(image.descriptor.id != source.descriptor.id);
-        QCOMPARE(image.payload.pixelFormat, spec ? spec->output : GraphicsImagePixelFormat::RGB24);
-        QCOMPARE(image.payload.packing, spec ? spec->packing : GraphicsImagePacking::Packed);
-        QCOMPARE(image.payload.pixels.allocation()->domainId(), producer.context().domainId());
+        QVERIFY(image.resource().descriptor.derivedFromSources.empty());
+        QVERIFY(image.resource().descriptor.id != source.descriptor.id);
+        QCOMPARE(imageFormat(image), static_cast<GraphicsPixelFormat>(spec ? spec->code : rgbCode));
+        std::size_t channels = 0U;
+        for (const auto& reference : image->channels)
+            if (reference)
+            {
+                ++channels;
+                QCOMPARE(reference.componentId, source.descriptor.id);
+            }
+        QCOMPARE(channels, std::size_t(3));
+        const auto bytes = imageBytes(image);
+        QCOMPARE(bytes.allocation()->domainId(), producer.context().domainId());
+        QVERIFY(bytes.data() == source.payload.partBytes[0].data());
+        QVERIFY(bytes.allocation() == source.payload.partBytes[0].allocation());
         for (std::size_t p = 0; p < raw.size(); ++p)
         {
             const auto& span = source.payload.partBytes[p];
@@ -12596,9 +12622,10 @@ void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleF
             QVERIFY(std::equal(raw[p].begin(), raw[p].end(), span.begin()));
             QCOMPARE(span.allocation()->domainId(), producer.context().domainId());
         }
-        const auto expected = interleavedCodes(raw, spec ? wordStrides : strides, spec ? 2 : 1);
-        QCOMPARE(image.payload.pixels.size(), expected.size());
-        QVERIFY(std::equal(expected.begin(), expected.end(), image.payload.pixels.begin()));
+        const auto expected = expectedCodes(next);
+        const auto codes = imageCodes(image);
+        QCOMPARE(codes.size(), expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) QCOMPARE(codes[i], expected[i]);
         auto* active = page();
         QVERIFY(active);
         QTRY_COMPARE(active->widget()->image().size(), QSize(width, height));
@@ -12624,17 +12651,27 @@ void GraphicsEngineFrameRoutingTests::rawPlanarGfdOpenCommitsOnlyLatestEligibleF
     verify(true, *latest->root);
     QCOMPARE(latest->root->firstImage()->descriptor.id, firstImageId);
     QVERIFY(first->root->metadata().frameIndex == 11U);
-    const auto expectedA = interleavedCodes(originalBytes(false), spec ? wordStrides : strides, spec ? 2 : 1);
-    QVERIFY(std::equal(expectedA.begin(), expectedA.end(), first->root->firstImage()->payload.pixels.begin()));
+    const auto expectedA = expectedCodes(false);
+    const auto retainedA = imageCodes(imageHandle(*first->root));
+    QCOMPARE(retainedA.size(), expectedA.size());
+    for (std::size_t i = 0; i < expectedA.size(); ++i) QCOMPARE(retainedA[i], expectedA[i]);
 
-    // A legitimate raw-only GFD without exact plane identities is not displayable.
-    // Current Open refusal still keeps the last committed source and pixels.
+    // A raw-only GFD without per-plane identities still has one RGB component,
+    // so the original component is shown as one image.
     viewer.loadFile(unknown);
     QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
-    QCOMPARE(displayed.size(), 2);
+    QCOMPARE(displayed.size(), 3);
     const auto kept = viewer.activeSourceSnapshot();
-    QVERIFY(kept && kept->root == latest->root);
-    verify(true, *kept->root);
+    QVERIFY(kept && kept->root && kept->root->hasImage());
+    QVERIFY(kept->root != latest->root);
+    const auto keptImage = imageHandle(*kept->root);
+    QCOMPARE(imageFormat(keptImage), GraphicsPixelFormat::RGB8_Planar);
+    const auto keptCodes = imageCodes(keptImage);
+    std::size_t keptIndex = 0U;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            for (std::size_t c = 0; c < 3U; ++c)
+                QCOMPARE(keptCodes[keptIndex++], double(colors[y][x][c]));
 }
 
 void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginalCodes_data()
@@ -12675,23 +12712,20 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     const auto projected = [&]() -> GraphicsResult<GraphicsFrame> {
         GraphicsFrameAssembler builder(local);
         builder.revise(original.value());
-        GraphicsImage image;
+        ImageSamples image;
         const int pixelBytes = formatIndex < 2 ? 2 : formatIndex == 2 ? 4 : 3;
         image.width = formatIndex < 2 ? Low::width : formatIndex == 2 ? Signed::width : Bgr::width;
         image.height = formatIndex < 2 ? Low::height : formatIndex == 2 ? Signed::height : Bgr::height;
         image.stride = image.width * pixelBytes;
-        image.bitsPerPixel = pixelBytes * 8;
-        image.pixelFormat = formatIndex < 2 ? GraphicsImagePixelFormat::Mono16
-            : formatIndex == 2 ? GraphicsImagePixelFormat::Mono32Signed : GraphicsImagePixelFormat::BGR24;
-        if (formatIndex < 2) image.declaredMonoSourceBits = static_cast<std::uint8_t>(Low::formats[formatIndex].bits);
-        else if (formatIndex == 2) image.declaredMonoSourceBits = 8U;
-        auto reservation = builder.reserve<std::uint8_t>(std::size_t(image.stride * image.height));
-        if (!reservation) return reservation.error();
-        auto output = std::move(reservation).value();
+        image.format = formatIndex < 2 ? GraphicsPixelFormat::Mono16
+            : formatIndex == 2 ? GraphicsPixelFormat::Data32s : GraphicsPixelFormat::BGR8;
+        image.significantBits = formatIndex < 2 ? static_cast<std::uint8_t>(Low::formats[formatIndex].bits)
+            : formatIndex == 2 ? std::uint8_t(8U) : std::uint8_t(0U);
+        image.bytes.assign(std::size_t(image.stride * image.height), 0U);
         for (int y = 0; y < image.height; ++y)
             for (int x = 0; x < image.width; ++x)
             {
-                auto* pixel = output.data() + y * image.stride + x * pixelBytes;
+                auto* pixel = image.bytes.data() + y * image.stride + x * pixelBytes;
                 if (formatIndex < 2)
                 {
                     pixel[0] = static_cast<std::uint8_t>(Low::formats[formatIndex].samples[y * Low::width + x]);
@@ -12708,8 +12742,7 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
                     for (int c = 0; c < 3; ++c) pixel[c] = static_cast<std::uint8_t>(rgb[2-c]);
                 }
             }
-        image.pixels = builder.seal(std::move(output));
-        builder.addImage("producer-view", std::move(image), originalSource.descriptor.displayName,
+        image.addTo(builder, "producer-view", originalSource.descriptor.displayName,
             originalSource.descriptor.groupId);
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = originalSource.descriptor.capture;
@@ -12717,7 +12750,16 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
         return builder.publish();
     }();
     QVERIFY(projected && projected.value().hasImage());
-    const auto& expected = projected.value().firstImage()->payload;
+    const auto expectedHandle = imageHandle(projected.value());
+    const auto expectedCodes = imageCodes(expectedHandle);
+    const GraphicsPixelFormat sourceFormat = formatIndex < 2
+        ? static_cast<GraphicsPixelFormat>(Low::formats[formatIndex].code)
+        : formatIndex == 2 ? GraphicsPixelFormat::Mono8s : GraphicsPixelFormat::BGR8a32;
+    const GraphicsPixelFormat expectedFormat = formatIndex < 2 ? GraphicsPixelFormat::Mono16
+        : formatIndex == 2 ? GraphicsPixelFormat::Data32s : GraphicsPixelFormat::BGR8;
+    const std::uint8_t expectedSignificantBits = formatIndex < 2
+        ? static_cast<std::uint8_t>(Low::formats[formatIndex].bits)
+        : formatIndex == 2 ? std::uint8_t(8U) : std::uint8_t(0U);
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto rawPath = directory.filePath(QStringLiteral("original.gfd"));
@@ -12732,12 +12774,13 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     viewer.show();
     QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
     bool verified = false;
-    const auto verify = [&](const GraphicsFrame& frame, bool nativeBgrAlias) {
+    const auto verify = [&](const GraphicsFrame& frame, bool rawOpen) {
         verified = false;
-        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(frame.sourceComponents().size(), rawOpen ? std::size_t(1) : std::size_t(2));
         QCOMPARE(frame.images().size(), std::size_t(1));
         const auto& source = *frame.firstSourceComponent();
-        const auto& image = *frame.firstImage();
+        const auto image = imageHandle(frame);
+        const auto& imageResource = image.resource();
         QCOMPARE(frame.metadata().frameIndex.value(), original.value().metadata().frameIndex.value());
         QCOMPARE(source.descriptor.id, originalSource.descriptor.id);
         QVERIFY(source.payload.layout.format == originalSource.payload.layout.format);
@@ -12749,33 +12792,41 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
         QVERIFY(std::equal(source.payload.partBytes.at(0).begin(), source.payload.partBytes.at(0).end(),
             originalSource.payload.partBytes.at(0).begin()));
         QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, originalSource.descriptor.capture));
-        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, source.descriptor.capture));
-        QVERIFY(image.descriptor.id != source.descriptor.id);
-        QCOMPARE(image.payload.declaredMonoSourceBits, expected.declaredMonoSourceBits);
-        QCOMPARE(image.payload.width, expected.width);
-        QCOMPARE(image.payload.height, expected.height);
-        if (nativeBgrAlias)
+        QVERIFY(GraphicsCaptureFixture::same(imageResource.descriptor.capture, source.descriptor.capture));
+        QVERIFY(imageResource.descriptor.id != source.descriptor.id);
+        QCOMPARE(image->width, expectedHandle->width);
+        QCOMPARE(image->height, expectedHandle->height);
+        if (rawOpen)
         {
-            QCOMPARE(image.descriptor.sampleAliases.size(),std::size_t(1));
-            QVERIFY(image.descriptor.sampleAliases[0].sourceComponentId == source.descriptor.id);
-            QVERIFY(image.descriptor.derivedFromSources.empty());
-            QCOMPARE(image.payload.pixelFormat,GraphicsImagePixelFormat::BGRX32);
-            QCOMPARE(image.payload.stride,Bgr::stride);
-            QCOMPARE(image.payload.pixels.size(),source.payload.partBytes[0].size());
-            QCOMPARE(image.payload.data(),source.payload.partBytes[0].data());
+            QCOMPARE(imageFormat(image), sourceFormat);
+            QVERIFY(imageResource.descriptor.derivedFromSources.empty());
+            std::size_t channels = 0U;
+            for (const auto& reference : image->channels)
+                if (reference)
+                {
+                    ++channels;
+                    QCOMPARE(reference.componentId, source.descriptor.id);
+                }
+            QCOMPARE(channels, formatIndex == 3 ? std::size_t(3) : std::size_t(1));
+            const auto bytes = imageBytes(image);
+            QVERIFY(bytes.data() == source.payload.partBytes[0].data());
+            QVERIFY(bytes.allocation() == source.payload.partBytes[0].allocation());
         }
         else
         {
-            QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
-            QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
-            QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
-            QCOMPARE(image.payload.pixelFormat, expected.pixelFormat);
-            QCOMPARE(image.payload.stride, expected.stride);
-            QCOMPARE(image.payload.pixels.size(), expected.pixels.size());
-            QVERIFY(std::equal(image.payload.pixels.begin(), image.payload.pixels.end(), expected.pixels.begin()));
-            QVERIFY(image.payload.data() != source.payload.partBytes.at(0).data());
+            QCOMPARE(imageResource.descriptor.derivedFromSources.size(), std::size_t(1));
+            QCOMPARE(imageResource.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+            QVERIFY(!imageResource.descriptor.derivedFromSources.front().partIndex);
+            QCOMPARE(imageFormat(image), expectedFormat);
+            QCOMPARE(image->significantBits, expectedSignificantBits);
+            QVERIFY(imageBytes(image).data() != source.payload.partBytes.at(0).data());
+            QVERIFY(std::any_of(image->channels.begin(), image->channels.end(),
+                [&](const GraphicsChannelRef& reference) { return reference && reference.componentId != source.descriptor.id; }));
         }
-        QCOMPARE(image.payload.pixels.allocation()->domainId(), producer.context().domainId());
+        const auto codes = imageCodes(image);
+        QCOMPARE(codes.size(), expectedCodes.size());
+        for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(codes[i], expectedCodes[i]);
+        QCOMPARE(imageBytes(image).allocation()->domainId(), producer.context().domainId());
         QCOMPARE(source.payload.partBytes.at(0).allocation()->domainId(), producer.context().domainId());
 
         const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
@@ -12783,10 +12834,10 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
         for (auto* view : viewer.findChildren<ImageViewBackend*>())
             if (view->property("graphicsSourceId").toString() == activeId) active = view;
         QVERIFY(active);
-        QTRY_COMPARE(active->widget()->image().size(), QSize(expected.width, expected.height));
+        QTRY_COMPARE(active->widget()->image().size(), QSize(expectedHandle->width, expectedHandle->height));
         const auto analysis = active->analysisSourceNativeImage();
         QVERIFY(analysis);
-        QCOMPARE(analysis->data(), image.payload.data());
+        QVERIFY(imageBytes(analysis).data() == imageBytes(image).data());
         // A 1:1 tiny image has integer viewport coordinates: rounding
         // the half-pixel center can select its neighbor. Zoom as a normal
         // user would, then independently verify each mapped sample.
@@ -12797,8 +12848,8 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
         QVERIFY(view && view->isVisible());
         auto* pointer = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
         QVERIFY(pointer);
-        for (int y = 0; y < expected.height; ++y)
-            for (int x = 0; x < expected.width; ++x)
+        for (int y = 0; y < expectedHandle->height; ++y)
+            for (int x = 0; x < expectedHandle->width; ++x)
             {
                 QColor color;
                 QString hover;
@@ -12808,8 +12859,10 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
                     const auto code = spec.samples[y * Low::width + x];
                     const auto shade = int(code) << (8 - spec.bits);
                     color = QColor(shade, shade, shade);
-                    hover = QStringLiteral("X%1 Y%2 | Mono %3 (%4)").arg(x).arg(y).arg(code)
-                        .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+                    hover = rawOpen
+                        ? QStringLiteral("X%1 Y%2 | Mono %3").arg(x).arg(y).arg(code)
+                        : QStringLiteral("X%1 Y%2 | Mono %3 (%4)").arg(x).arg(y).arg(code)
+                            .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
                 }
                 else if (formatIndex == 2)
                 {
@@ -12842,7 +12895,7 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     QCOMPARE(displayed.size(), 1);
     const auto first = viewer.activeSourceSnapshot();
     QVERIFY(first && first->root && first->root->hasImage());
-    verify(*first->root,formatIndex==3);
+    verify(*first->root, true);
     QVERIFY(verified);
     // A producer's explicit presentation must not be projected a second time.
     viewer.loadFile(typedPath);
@@ -12850,13 +12903,12 @@ void GraphicsEngineFrameRoutingTests::rawPackedAndSignedGfdOpenPreservesOriginal
     QCOMPARE(displayed.size(), 2);
     const auto latest = viewer.activeSourceSnapshot();
     QVERIFY(latest && latest->root && latest->root->hasImage());
-    verify(*latest->root,false);
+    verify(*latest->root, false);
     QVERIFY(verified);
     QCOMPARE(latest->root->firstImage()->descriptor.id, std::string("producer-view"));
-    const auto& retained = first->root->firstImage()->payload.pixels;
-    const auto& firstExpected = formatIndex == 3 ? originalSource.payload.partBytes[0] : expected.pixels;
-    QCOMPARE(retained.size(),firstExpected.size());
-    QVERIFY(std::equal(retained.begin(),retained.end(),firstExpected.begin()));
+    const auto retainedCodes = imageCodes(imageHandle(*first->root));
+    QCOMPARE(retainedCodes.size(), expectedCodes.size());
+    for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(retainedCodes[i], expectedCodes[i]);
 }
 
 void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOriginalCodes_data()
@@ -12890,15 +12942,14 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
         words.push_back(static_cast<std::uint8_t>(code & 0xFFU));
         words.push_back(static_cast<std::uint8_t>(code >> 8U));
     }
-    GraphicsImage expected;
+    ImageSamples expected;
     expected.width = High::width;
     expected.height = High::height;
     expected.stride = High::width * 2;
-    expected.bitsPerPixel = 16;
-    expected.pixelFormat = GraphicsImagePixelFormat::Mono16;
-    expected.declaredMonoSourceBits = static_cast<std::uint8_t>(spec.bits);
-    expected.pixels = builder.adopt(std::vector<std::uint8_t>(words)).value();
-    builder.addImage("producer-view", expected, originalSource.descriptor.displayName,
+    expected.format = GraphicsPixelFormat::Mono16;
+    expected.significantBits = static_cast<std::uint8_t>(spec.bits);
+    expected.bytes = words;
+    expected.addTo(builder, "producer-view", originalSource.descriptor.displayName,
         originalSource.descriptor.groupId);
     auto& descriptor = builder.content().images.back().descriptor;
     descriptor.capture = originalSource.descriptor.capture;
@@ -12908,6 +12959,8 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
             std::nullopt, originalSource.descriptor.rasterCoverage->coverage};
     const auto typed = std::move(builder).publish();
     QVERIFY(typed);
+    const auto expectedHandle = imageHandle(typed.value());
+    std::vector<double> expectedCodes(spec.samples.begin(), spec.samples.end());
 
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -12921,12 +12974,13 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
     QSignalSpy displayed(&viewer, &GraphicsViewer::fileFrameDisplayed);
 
     bool verified = false;
-    const auto verify = [&](const GraphicsFrame& frame) {
+    const auto verify = [&](const GraphicsFrame& frame, bool rawOpen) {
         verified = false;
         QCOMPARE(frame.images().size(), std::size_t(1));
-        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(frame.sourceComponents().size(), rawOpen ? std::size_t(1) : std::size_t(2));
         const auto& source = *frame.firstSourceComponent();
-        const auto& image = *frame.firstImage();
+        const auto image = imageHandle(frame);
+        const auto& imageResource = image.resource();
         QCOMPARE(source.descriptor.id, originalSource.descriptor.id);
         QVERIFY(source.payload.layout.format == originalSource.payload.layout.format);
         QCOMPARE(source.payload.layout.parts.front().raster->boundary, GraphicsSampleRowBoundary::ImageContinuous);
@@ -12935,23 +12989,48 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
         QCOMPARE(source.payload.partBytes.front().size(), spec.bytes.size());
         QVERIFY(std::equal(spec.bytes.begin(), spec.bytes.end(), source.payload.partBytes.front().begin()));
         QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, originalSource.descriptor.capture));
-        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, source.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(imageResource.descriptor.capture, source.descriptor.capture));
         QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(81));
-        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
-        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
-        QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
-        QCOMPARE(image.payload.pixelFormat, expected.pixelFormat);
-        QCOMPARE(image.payload.declaredMonoSourceBits, expected.declaredMonoSourceBits);
-        QCOMPARE(image.payload.stride, expected.stride);
-        QCOMPARE(image.payload.pixels.size(), words.size());
-        QVERIFY(std::equal(words.begin(), words.end(), image.payload.pixels.begin()));
-        QVERIFY(image.payload.data() != source.payload.partBytes.front().data());
-        const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
+        if (rawOpen)
+        {
+            QVERIFY(imageResource.descriptor.derivedFromSources.empty());
+            QCOMPARE(imageFormat(image), static_cast<GraphicsPixelFormat>(spec.code));
+            std::size_t channels = 0U;
+            for (const auto& reference : image->channels)
+                if (reference)
+                {
+                    ++channels;
+                    QCOMPARE(reference.componentId, source.descriptor.id);
+                }
+            QCOMPARE(channels, std::size_t(1));
+            const auto bytes = imageBytes(image);
+            QVERIFY(bytes.data() == source.payload.partBytes.front().data());
+            QVERIFY(bytes.allocation() == source.payload.partBytes.front().allocation());
+        }
+        else
+        {
+            QCOMPARE(imageResource.descriptor.derivedFromSources.size(), std::size_t(1));
+            QCOMPARE(imageResource.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+            QVERIFY(!imageResource.descriptor.derivedFromSources.front().partIndex);
+            QCOMPARE(imageFormat(image), GraphicsPixelFormat::Mono16);
+            QCOMPARE(image->significantBits, expectedHandle->significantBits);
+            QVERIFY(imageBytes(image).data() != source.payload.partBytes.front().data());
+        }
+        QCOMPARE(image->width, expectedHandle->width);
+        QCOMPARE(image->height, expectedHandle->height);
+        const auto codes = imageCodes(image);
+        QCOMPARE(codes.size(), expectedCodes.size());
+        for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(codes[i], expectedCodes[i]);
+        const auto coverage = frame.imageRasterCoverage(imageResource.descriptor.id);
         QCOMPARE(coverage.has_value(), reportMode != 0);
         if (coverage)
         {
-            QCOMPARE(coverage->resourceId, std::string_view(image.descriptor.id));
-            QVERIFY(!coverage->report->sourcePartIndex);
+            QCOMPARE(coverage->resourceId, rawOpen ? std::string_view(source.descriptor.id)
+                                                   : std::string_view(imageResource.descriptor.id));
+            if (rawOpen)
+                QCOMPARE(coverage->report->sourcePartIndex, originalSource.descriptor.rasterCoverage->sourcePartIndex);
+            else
+                QVERIFY(!coverage->report->sourcePartIndex);
             QVERIFY(source.descriptor.rasterCoverage &&
                 source.descriptor.rasterCoverage->sourcePartIndex ==
                     originalSource.descriptor.rasterCoverage->sourcePartIndex);
@@ -12969,7 +13048,7 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
         QTRY_COMPARE(active->widget()->image().size(), QSize(High::width, High::height));
         const auto native = active->analysisSourceNativeImage();
         QVERIFY(native);
-        QCOMPARE(native->data(), image.payload.data());
+        QVERIFY(imageBytes(native).data() == imageBytes(image).data());
         // Native acquisition preserves the current display bit window. Select
         // the high eight bits explicitly through the ordinary Viewer control
         // rather than assuming a particular initial/retained window.
@@ -12995,6 +13074,7 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
                 const QString label = reportMode && x == 2
                     ? QStringLiteral("X%1 Y%2 | %3").arg(x).arg(y).arg(y == 0
                         ? QStringLiteral("Unavailable") : QStringLiteral("Unknown coverage"))
+                    : rawOpen ? QStringLiteral("X%1 Y%2 | Mono %3").arg(x).arg(y).arg(code)
                     : QStringLiteral("X%1 Y%2 | Mono %3 (%4)").arg(x).arg(y).arg(code)
                         .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
                 const QPoint pos = view->mapFromScene(QPointF(x + 0.5, y + 0.5));
@@ -13014,7 +13094,7 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
     QCOMPARE(displayed.size(), 1);
     const auto first = viewer.activeSourceSnapshot();
     QVERIFY(first && first->root && first->root->hasImage());
-    verify(*first->root);
+    verify(*first->root, true);
     QVERIFY(verified);
 
     viewer.loadFile(typedPath);
@@ -13022,10 +13102,12 @@ void GraphicsEngineFrameRoutingTests::rawHighBitContinuousGfdOpenPreservesOrigin
     QCOMPARE(displayed.size(), 2);
     const auto latest = viewer.activeSourceSnapshot();
     QVERIFY(latest && latest->root && latest->root->hasImage());
-    verify(*latest->root);
+    verify(*latest->root, false);
     QVERIFY(verified);
     QCOMPARE(latest->root->firstImage()->descriptor.id, std::string("producer-view"));
-    QVERIFY(std::equal(words.begin(), words.end(), first->root->firstImage()->payload.pixels.begin()));
+    const auto retainedCodes = imageCodes(imageHandle(*first->root));
+    QCOMPARE(retainedCodes.size(), expectedCodes.size());
+    for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(retainedCodes[i], expectedCodes[i]);
 }
 
 void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes_data()
@@ -13051,18 +13133,31 @@ void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes
     QVERIFY(original && !original.value().hasImage());
     const auto& originalSource = *original.value().firstSourceComponent();
 
+    const GraphicsPixelFormat wordFormat = [&] {
+        const bool gr = spec.tile[0] == 'G' && spec.tile[1] == 'R';
+        const bool rg = spec.tile[0] == 'R';
+        const bool gb = spec.tile[0] == 'G' && spec.tile[1] == 'B';
+        switch (spec.depthIndex)
+        {
+        case 0: return gr ? GraphicsPixelFormat::BayerGR10 : rg ? GraphicsPixelFormat::BayerRG10
+            : gb ? GraphicsPixelFormat::BayerGB10 : GraphicsPixelFormat::BayerBG10;
+        case 1: return gr ? GraphicsPixelFormat::BayerGR12 : rg ? GraphicsPixelFormat::BayerRG12
+            : gb ? GraphicsPixelFormat::BayerGB12 : GraphicsPixelFormat::BayerBG12;
+        default: return gr ? GraphicsPixelFormat::BayerGR14 : rg ? GraphicsPixelFormat::BayerRG14
+            : gb ? GraphicsPixelFormat::BayerGB14 : GraphicsPixelFormat::BayerBG14;
+        }
+    }();
+
     GraphicsFrameAssembler builder(local);
     builder.revise(original.value());
     const auto words = Bayer::wordBytes(spec);
-    GraphicsImage expected;
+    ImageSamples expected;
     expected.width = Bayer::width;
     expected.height = Bayer::height;
     expected.stride = Bayer::width * 2;
-    expected.bitsPerPixel = 16;
-    expected.pixelFormat = spec.wordView;
-    expected.packing = GraphicsImagePacking::LowBits;
-    expected.pixels = builder.adopt(std::vector<std::uint8_t>(words)).value();
-    builder.addImage("producer-bayer", expected, originalSource.descriptor.displayName, originalSource.descriptor.groupId);
+    expected.format = wordFormat;
+    expected.bytes = words;
+    expected.addTo(builder, "producer-bayer", originalSource.descriptor.displayName, originalSource.descriptor.groupId);
     auto& descriptor = builder.content().images.back().descriptor;
     descriptor.capture = originalSource.descriptor.capture;
     descriptor.derivedFromSources.push_back({originalSource.descriptor.id, std::nullopt});
@@ -13071,6 +13166,7 @@ void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes
             std::nullopt, originalSource.descriptor.rasterCoverage->coverage};
     const auto typed = std::move(builder).publish();
     QVERIFY(typed);
+    const std::vector<double> expectedCodes(depth.samples.begin(), depth.samples.end());
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto rawPath = directory.filePath(QStringLiteral("continuous-bayer.gfd"));
@@ -13085,12 +13181,13 @@ void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes
     QImage firstRaster;
     QStringList firstHover;
     bool verified = false;
-    const auto verify = [&](const GraphicsFrame& frame, bool producerView) {
+    const auto verify = [&](const GraphicsFrame& frame, bool rawOpen) {
         verified = false;
         QCOMPARE(frame.images().size(), std::size_t(1));
-        QCOMPARE(frame.sourceComponents().size(), std::size_t(1));
+        QCOMPARE(frame.sourceComponents().size(), rawOpen ? std::size_t(1) : std::size_t(2));
         const auto& source = *frame.firstSourceComponent();
-        const auto& image = *frame.firstImage();
+        const auto image = imageHandle(frame);
+        const auto& imageResource = image.resource();
         QCOMPARE(source.descriptor.id, originalSource.descriptor.id);
         QVERIFY(source.payload.layout.format == originalSource.payload.layout.format);
         QCOMPARE(source.payload.layout.parts.front().raster->boundary, GraphicsSampleRowBoundary::ImageContinuous);
@@ -13099,23 +13196,47 @@ void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes
         QCOMPARE(source.payload.partBytes.front().size(), depth.bytes.size());
         QVERIFY(std::equal(depth.bytes.begin(), depth.bytes.end(), source.payload.partBytes.front().begin()));
         QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, originalSource.descriptor.capture));
-        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, source.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(imageResource.descriptor.capture, source.descriptor.capture));
         QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(82));
-        QCOMPARE(image.descriptor.derivedFromSources.size(), std::size_t(1));
-        QCOMPARE(image.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
-        QVERIFY(!image.descriptor.derivedFromSources.front().partIndex && image.descriptor.sampleAliases.empty());
-        QCOMPARE(image.payload.pixelFormat, spec.wordView);
-        QCOMPARE(image.payload.packing, GraphicsImagePacking::LowBits);
-        QCOMPARE(image.payload.stride, expected.stride);
-        QCOMPARE(image.payload.pixels.size(), words.size());
-        QVERIFY(std::equal(words.begin(), words.end(), image.payload.pixels.begin()));
-        QVERIFY(image.payload.data() != source.payload.partBytes.front().data());
-        const auto coverage = frame.imageRasterCoverage(image.descriptor.id);
+        if (rawOpen)
+        {
+            QVERIFY(imageResource.descriptor.derivedFromSources.empty());
+            QCOMPARE(imageFormat(image), static_cast<GraphicsPixelFormat>(spec.code));
+            std::size_t channels = 0U;
+            for (const auto& reference : image->channels)
+                if (reference)
+                {
+                    ++channels;
+                    QCOMPARE(reference.componentId, source.descriptor.id);
+                }
+            QCOMPARE(channels, std::size_t(1));
+            const auto bytes = imageBytes(image);
+            QVERIFY(bytes.data() == source.payload.partBytes.front().data());
+            QVERIFY(bytes.allocation() == source.payload.partBytes.front().allocation());
+        }
+        else
+        {
+            QCOMPARE(imageResource.descriptor.derivedFromSources.size(), std::size_t(1));
+            QCOMPARE(imageResource.descriptor.derivedFromSources.front().sourceComponentId, source.descriptor.id);
+            QVERIFY(!imageResource.descriptor.derivedFromSources.front().partIndex);
+            QCOMPARE(imageFormat(image), wordFormat);
+            QVERIFY(imageBytes(image).data() != source.payload.partBytes.front().data());
+        }
+        QCOMPARE(image->width, Bayer::width);
+        QCOMPARE(image->height, Bayer::height);
+        const auto codes = imageCodes(image);
+        QCOMPARE(codes.size(), expectedCodes.size());
+        for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(codes[i], expectedCodes[i]);
+        const auto coverage = frame.imageRasterCoverage(imageResource.descriptor.id);
         QCOMPARE(coverage.has_value(), reportMode != 0);
         if (coverage)
         {
-            QCOMPARE(coverage->resourceId, std::string_view(image.descriptor.id));
-            QVERIFY(!coverage->report->sourcePartIndex);
+            QCOMPARE(coverage->resourceId, rawOpen ? std::string_view(source.descriptor.id)
+                                                   : std::string_view(imageResource.descriptor.id));
+            if (rawOpen)
+                QCOMPARE(coverage->report->sourcePartIndex, originalSource.descriptor.rasterCoverage->sourcePartIndex);
+            else
+                QVERIFY(!coverage->report->sourcePartIndex);
             QVERIFY(source.descriptor.rasterCoverage && source.descriptor.rasterCoverage->sourcePartIndex
                 == originalSource.descriptor.rasterCoverage->sourcePartIndex);
             for (int y = 0; y < Bayer::height; ++y)
@@ -13132,11 +13253,11 @@ void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes
         QTRY_COMPARE(active->widget()->image().size(), QSize(Bayer::width, Bayer::height));
         const auto native = active->analysisSourceNativeImage();
         QVERIFY(native);
-        QCOMPARE(native->data(), image.payload.data());
+        QVERIFY(imageBytes(native).data() == imageBytes(image).data());
         QVERIFY(viewer.set2DZoom(400.0));
         QTRY_COMPARE(active->zoomPercent(), 400.0);
         QTRY_VERIFY(!active->conversionBusy());
-        if (producerView)
+        if (!rawOpen)
             QCOMPARE(active->widget()->image(), firstRaster);
         else
             firstRaster = active->widget()->image().copy();
@@ -13167,11 +13288,13 @@ void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes
             {
                 const auto cfa = QChar::fromLatin1(spec.tile[(y % 2) * 2 + x % 2]);
                 const auto code = depth.samples[y * Bayer::width + x];
-                const QString raw = QStringLiteral("X%1 Y%2 | Raw %3 %4 | RGB ").arg(x).arg(y).arg(cfa).arg(code);
+                const QString raw = rawOpen
+                    ? QStringLiteral("X%1 Y%2 | Raw %3 %4").arg(x).arg(y).arg(cfa).arg(code)
+                    : QStringLiteral("X%1 Y%2 | Raw %3 %4 | RGB ").arg(x).arg(y).arg(cfa).arg(code);
                 QTRY_VERIFY(pointer->toolTip().startsWith(raw));
             }
-            if (producerView)
-                QCOMPARE(pointer->toolTip(), firstHover.at(index));
+            if (!rawOpen)
+                QVERIFY(pointer->toolTip().startsWith(firstHover.at(index)));
             else
                 firstHover.push_back(pointer->toolTip());
             ++index;
@@ -13183,17 +13306,19 @@ void GraphicsEngineFrameRoutingTests::rawContinuousBayerGfdOpenPreservesCfaCodes
     QCOMPARE(displayed.size(), 1);
     const auto first = viewer.activeSourceSnapshot();
     QVERIFY(first && first->root && first->root->hasImage());
-    verify(*first->root, false);
+    verify(*first->root, true);
     QVERIFY(verified);
     viewer.loadFile(typedPath);
     QTRY_VERIFY(!viewer.m_fileOperations->isDecoding());
     QCOMPARE(displayed.size(), 2);
     const auto latest = viewer.activeSourceSnapshot();
     QVERIFY(latest && latest->root && latest->root->hasImage());
-    verify(*latest->root, true);
+    verify(*latest->root, false);
     QVERIFY(verified);
     QCOMPARE(latest->root->firstImage()->descriptor.id, std::string("producer-bayer"));
-    QVERIFY(std::equal(words.begin(), words.end(), first->root->firstImage()->payload.pixels.begin()));
+    const auto retainedCodes = imageCodes(imageHandle(*first->root));
+    QCOMPARE(retainedCodes.size(), expectedCodes.size());
+    for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(retainedCodes[i], expectedCodes[i]);
 }
 
 void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosticCodes_data()
@@ -13213,6 +13338,7 @@ void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosti
     QVERIFY(original && !original.value().hasImage());
     const auto& originalSource=*original.value().firstSourceComponent();
     const auto expected=words(spec);
+    const std::vector<double> expectedCodes(spec.samples.begin(), spec.samples.end());
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const auto path=dir.filePath(QStringLiteral("confidence.gfd"));
@@ -13230,18 +13356,33 @@ void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosti
     QCOMPARE(frame.images().size(),std::size_t(1));
     QVERIFY(frame.ranges().empty());
     const auto& raw=*frame.firstSourceComponent();
-    const auto& image=*frame.firstImage();
-    QCOMPARE(image.descriptor.capture.content,GraphicsContentKind::Confidence);
-    QVERIFY(image.descriptor.displayName.find("Confidence")!=std::string::npos);
+    const auto& imageResource=*frame.firstImage();
+    const auto image=imageHandle(frame);
+    QCOMPARE(imageResource.descriptor.capture.content,GraphicsContentKind::Confidence);
+    QCOMPARE(imageResource.descriptor.displayName, originalSource.descriptor.displayName);
     QVERIFY(raw.payload.layout.format==originalSource.payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(),spec.bytes.size());
     QVERIFY(std::equal(spec.bytes.begin(),spec.bytes.end(),raw.payload.partBytes[0].begin()));
-    QCOMPARE(image.payload.pixels.size(),expected.size());
-    QVERIFY(std::equal(expected.begin(),expected.end(),image.payload.pixels.begin()));
-    QCOMPARE(frame.imageRasterCoverage(image.descriptor.id).has_value(),spec.reportMode!=0);
+    QCOMPARE(imageFormat(image), static_cast<GraphicsPixelFormat>(spec.code));
+    QVERIFY(imageResource.descriptor.derivedFromSources.empty());
+    std::size_t channels = 0U;
+    for (const auto& reference : image->channels)
+        if (reference)
+        {
+            ++channels;
+            QCOMPARE(reference.componentId, raw.descriptor.id);
+        }
+    QCOMPARE(channels, std::size_t(1));
+    const auto stored = imageBytes(image);
+    QVERIFY(stored.data() == raw.payload.partBytes[0].data());
+    QVERIFY(stored.allocation() == raw.payload.partBytes[0].allocation());
+    const auto codes = imageCodes(image);
+    QCOMPARE(codes.size(), expectedCodes.size());
+    for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(codes[i], expectedCodes[i]);
+    QCOMPARE(frame.imageRasterCoverage(imageResource.descriptor.id).has_value(),spec.reportMode!=0);
     ImageViewBackend* active=nullptr;
     const auto activeId=QString::fromStdString(viewer.viewState().active2DSourceId);
-    for (auto* backend:viewer.findChildren<ImageViewBackend*>())
+    for(auto* backend:viewer.findChildren<ImageViewBackend*>())
         if(backend->property("graphicsSourceId").toString()==activeId) active=backend;
     QVERIFY(active);
     QTRY_COMPARE(active->widget()->image().size(),QSize(width,height));
@@ -13274,6 +13415,7 @@ void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosti
             const auto state=expectedCoverage(spec,x,y);
             const auto label=state==State::Unavailable ? QStringLiteral("X%1 Y%2 | Unavailable").arg(x).arg(y)
                 : state==State::Unknown ? QStringLiteral("X%1 Y%2 | Unknown coverage").arg(x).arg(y)
+                : spec.bits==8 ? QStringLiteral("X%1 Y%2 | Confidence %3").arg(x).arg(y).arg(value)
                 : QStringLiteral("X%1 Y%2 | Confidence %3 (%4)").arg(x).arg(y).arg(value)
                     .arg(QString::number(value,16).rightJustified(4,QLatin1Char('0')).toUpper());
             QTRY_COMPARE(pointer->toolTip(),label);
@@ -13287,17 +13429,14 @@ void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosti
         const auto openTyped = [&](bool confidence) {
             GraphicsFrameAssembler builder(local);
             if (confidence) builder.revise(original.value());
-            GraphicsImage image;
+            ImageSamples image;
             image.width = width;
             image.height = height;
             image.stride = width * 2;
-            image.bitsPerPixel = 16;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono16;
-            image.declaredMonoSourceBits = 8;
-            auto data = builder.copy<std::uint8_t>(expected.data(), expected.size());
-            QVERIFY(data);
-            image.pixels = data.value();
-            builder.addImage("producer-code-image", std::move(image), confidence ? "Producer confidence" : "Mono");
+            image.format = GraphicsPixelFormat::Mono16;
+            image.significantBits = 8;
+            image.bytes = expected;
+            image.addTo(builder, "producer-code-image", confidence ? "Producer confidence" : "Mono");
             auto& descriptor = builder.content().images.back().descriptor;
             if (confidence)
             {
@@ -13361,7 +13500,7 @@ void GraphicsEngineFrameRoutingTests::rawC16GfdOpenShowsExplicitDiagnosticRole()
     auto local=GraphicsFrameContext::local();
     const auto original=sourceFrame(local,spec);
     QVERIFY(original && !original.value().hasImage());
-    const auto expected=words();
+    const std::vector<double> expectedCodes(samples.begin(), samples.end());
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     const auto path=dir.filePath(QStringLiteral("coordinate.gfd"));
@@ -13379,14 +13518,29 @@ void GraphicsEngineFrameRoutingTests::rawC16GfdOpenShowsExplicitDiagnosticRole()
     QCOMPARE(frame.images().size(),std::size_t(1));
     QVERIFY(frame.ranges().empty() && frame.pointClouds().empty());
     const auto& raw=*frame.firstSourceComponent();
-    const auto& image=*frame.firstImage();
-    QCOMPARE(image.descriptor.capture.content,spec.kind);
+    const auto imageResource=frame.firstImage();
+    const auto image=imageHandle(frame);
+    QCOMPARE(imageResource->descriptor.capture.content,spec.kind);
     QVERIFY(raw.payload.layout.format==original.value().firstSourceComponent()->payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(),bytes.size());
     QVERIFY(std::equal(bytes.begin(),bytes.end(),raw.payload.partBytes[0].begin()));
-    QCOMPARE(image.payload.pixels.size(),expected.size());
-    QVERIFY(std::equal(expected.begin(),expected.end(),image.payload.pixels.begin()));
-    QCOMPARE(frame.imageRasterCoverage(image.descriptor.id).has_value(),spec.coverage);
+    QCOMPARE(imageFormat(image), GraphicsPixelFormat::Coord3D_C16);
+    QVERIFY(imageResource->descriptor.derivedFromSources.empty());
+    std::size_t channels = 0U;
+    for (const auto& reference : image->channels)
+        if (reference)
+        {
+            ++channels;
+            QCOMPARE(reference.componentId, raw.descriptor.id);
+        }
+    QCOMPARE(channels, std::size_t(1));
+    const auto stored = imageBytes(image);
+    QVERIFY(stored.data() == raw.payload.partBytes[0].data());
+    QVERIFY(stored.allocation() == raw.payload.partBytes[0].allocation());
+    const auto codes = imageCodes(image);
+    QCOMPARE(codes.size(), expectedCodes.size());
+    for (std::size_t i = 0; i < expectedCodes.size(); ++i) QCOMPARE(codes[i], expectedCodes[i]);
+    QCOMPARE(frame.imageRasterCoverage(imageResource->descriptor.id).has_value(),spec.coverage);
     const auto activeId=QString::fromStdString(viewer.viewState().active2DSourceId);
     ImageViewBackend* active=nullptr;
     for(auto* backend:viewer.findChildren<ImageViewBackend*>())
@@ -13458,14 +13612,30 @@ void GraphicsEngineFrameRoutingTests::rawContinuousMono1pGfdOpenShowsBinaryCodes
     const auto& frame = *opened->root;
     QCOMPARE(frame.images().size(), std::size_t(1));
     const auto& raw = *frame.firstSourceComponent();
-    const auto& image = *frame.firstImage();
+    const auto imageResource = frame.firstImage();
+    const auto image = imageHandle(frame);
     QVERIFY(raw.payload.layout.format == original.value().firstSourceComponent()->payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(), continuousBytes.size());
     QVERIFY(std::equal(continuousBytes.begin(), continuousBytes.end(), raw.payload.partBytes[0].begin()));
-    QCOMPARE(image.payload.pixelFormat, GraphicsImagePixelFormat::Binary);
-    QCOMPARE(image.payload.pixels.size(), binaryRows.size());
-    QVERIFY(std::equal(binaryRows.begin(), binaryRows.end(), image.payload.pixels.begin()));
-    QCOMPARE(frame.imageRasterCoverage(image.descriptor.id).has_value(), reportMode != 0);
+    QCOMPARE(imageFormat(image), GraphicsPixelFormat::Mono1p);
+    QVERIFY(imageResource->descriptor.derivedFromSources.empty());
+    std::size_t channels = 0U;
+    for (const auto& reference : image->channels)
+        if (reference)
+        {
+            ++channels;
+            QCOMPARE(reference.componentId, raw.descriptor.id);
+        }
+    QCOMPARE(channels, std::size_t(1));
+    const auto stored = imageBytes(image);
+    QVERIFY(stored.data() == raw.payload.partBytes[0].data());
+    QVERIFY(stored.allocation() == raw.payload.partBytes[0].allocation());
+    const auto imageSamples = imageCodes(image);
+    QCOMPARE(imageSamples.size(), std::size_t(width * height));
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            QCOMPARE(imageSamples[std::size_t(y * width + x)], double(codes[y][x]));
+    QCOMPARE(frame.imageRasterCoverage(imageResource->descriptor.id).has_value(), reportMode != 0);
     const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
     ImageViewBackend* active = nullptr;
     for (auto* backend : viewer.findChildren<ImageViewBackend*>())
@@ -13533,15 +13703,31 @@ void GraphicsEngineFrameRoutingTests::rawConfidence1pGfdOpenShowsBinaryCodes()
     QCOMPARE(frame.images().size(), std::size_t(1));
     QVERIFY(frame.ranges().empty());
     const auto& raw = *frame.firstSourceComponent();
-    const auto& image = *frame.firstImage();
+    const auto imageResource = frame.firstImage();
+    const auto image = imageHandle(frame);
     QVERIFY(raw.payload.layout.format == original.value().firstSourceComponent()->payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(), expected.size());
     QVERIFY(std::equal(expected.begin(), expected.end(), raw.payload.partBytes[0].begin()));
-    QCOMPARE(image.descriptor.capture.content, GraphicsContentKind::Confidence);
-    QCOMPARE(image.payload.pixelFormat, GraphicsImagePixelFormat::Binary);
-    QCOMPARE(image.payload.pixels.size(), Binary::binaryRows.size());
-    QVERIFY(std::equal(Binary::binaryRows.begin(), Binary::binaryRows.end(), image.payload.pixels.begin()));
-    QCOMPARE(frame.imageRasterCoverage(image.descriptor.id).has_value(), spec.reportMode != 0);
+    QCOMPARE(imageResource->descriptor.capture.content, GraphicsContentKind::Confidence);
+    QCOMPARE(imageFormat(image), GraphicsPixelFormat::Confidence1p);
+    QVERIFY(imageResource->descriptor.derivedFromSources.empty());
+    std::size_t channels = 0U;
+    for (const auto& reference : image->channels)
+        if (reference)
+        {
+            ++channels;
+            QCOMPARE(reference.componentId, raw.descriptor.id);
+        }
+    QCOMPARE(channels, std::size_t(1));
+    const auto stored = imageBytes(image);
+    QVERIFY(stored.data() == raw.payload.partBytes[0].data());
+    QVERIFY(stored.allocation() == raw.payload.partBytes[0].allocation());
+    const auto imageSamples = imageCodes(image);
+    QCOMPARE(imageSamples.size(), std::size_t(width * height));
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            QCOMPARE(imageSamples[std::size_t(y * width + x)], double(Binary::codes[y][x]));
+    QCOMPARE(frame.imageRasterCoverage(imageResource->descriptor.id).has_value(), spec.reportMode != 0);
     const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
     ImageViewBackend* active = nullptr;
     for (auto* backend : viewer.findChildren<ImageViewBackend*>())
@@ -13609,15 +13795,31 @@ void GraphicsEngineFrameRoutingTests::rawConfidence1GfdOpenShowsBinaryCodes()
     QCOMPARE(frame.images().size(), std::size_t(1));
     QVERIFY(frame.ranges().empty());
     const auto& raw = *frame.firstSourceComponent();
-    const auto& image = *frame.firstImage();
+    const auto imageResource = frame.firstImage();
+    const auto image = imageHandle(frame);
     QVERIFY(raw.payload.layout.format == original.value().firstSourceComponent()->payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(), expected.size());
     QVERIFY(std::equal(expected.begin(), expected.end(), raw.payload.partBytes[0].begin()));
-    QCOMPARE(image.descriptor.capture.content, GraphicsContentKind::Confidence);
-    QCOMPARE(image.payload.pixelFormat, GraphicsImagePixelFormat::Binary);
-    QCOMPARE(image.payload.pixels.size(), Binary::binaryRows.size());
-    QVERIFY(std::equal(Binary::binaryRows.begin(), Binary::binaryRows.end(), image.payload.pixels.begin()));
-    QCOMPARE(frame.imageRasterCoverage(image.descriptor.id).has_value(), spec.reportMode != 0);
+    QCOMPARE(imageResource->descriptor.capture.content, GraphicsContentKind::Confidence);
+    QCOMPARE(imageFormat(image), GraphicsPixelFormat::Confidence1);
+    QVERIFY(imageResource->descriptor.derivedFromSources.empty());
+    std::size_t channels = 0U;
+    for (const auto& reference : image->channels)
+        if (reference)
+        {
+            ++channels;
+            QCOMPARE(reference.componentId, raw.descriptor.id);
+        }
+    QCOMPARE(channels, std::size_t(1));
+    const auto stored = imageBytes(image);
+    QVERIFY(stored.data() == raw.payload.partBytes[0].data());
+    QVERIFY(stored.allocation() == raw.payload.partBytes[0].allocation());
+    const auto imageSamples = imageCodes(image);
+    QCOMPARE(imageSamples.size(), std::size_t(width * height));
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            QCOMPARE(imageSamples[std::size_t(y * width + x)], double(Binary::codes[y][x]));
+    QCOMPARE(frame.imageRasterCoverage(imageResource->descriptor.id).has_value(), spec.reportMode != 0);
     const auto activeId = QString::fromStdString(viewer.viewState().active2DSourceId);
     ImageViewBackend* active = nullptr;
     for (auto* backend : viewer.findChildren<ImageViewBackend*>())
@@ -13667,7 +13869,7 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
     namespace Wide = GraphicsStandardWideMonoSourceFixture;
     QFETCH(int, formatIndex);
     int width = 5, height = 2, stride = 7;
-    auto format = GraphicsImagePixelFormat::Mono8;
+    auto format = GraphicsPixelFormat::Mono8;
     std::size_t naturalAlignment = 1U;
     GraphicsSampleComponentLayout layout;
     std::vector<std::uint8_t> raw{0, 1, 82, 254, 255, 0xA1, 0xA2,
@@ -13687,14 +13889,14 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
     else if (formatIndex == 1)
     {
         width = Binary::width; height = Binary::height; stride = 3;
-        format = GraphicsImagePixelFormat::Binary;
+        format = GraphicsPixelFormat::Mono1p;
         layout = Binary::layout(stride);
         raw = Binary::bytes(stride);
     }
     else if (formatIndex == 2)
     {
         width = Rgb::width; height = Rgb::height; stride = Rgb::stride;
-        format = GraphicsImagePixelFormat::RGBX32;
+        format = GraphicsPixelFormat::RGB8a32;
         layout = Rgb::layout();
         raw = Rgb::bytes();
     }
@@ -13703,13 +13905,14 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
         // The existing native UInt32 fixture includes distinct codes above
         // 2^24; a direct view must preserve them, not convert to Float32.
         width = Wide::width; height = Wide::height; stride = Wide::stride;
-        format = GraphicsImagePixelFormat::Mono32;
+        format = GraphicsPixelFormat::Mono32;
         naturalAlignment = alignof(std::uint32_t);
         layout = Wide::layout(Wide::cases[0].code);
         raw = Wide::bytes(Wide::cases[0]);
     }
     layout.parts.front().source.partId = 0U;
-    QVERIFY(graphicsSourceCanAliasImage(layout, 0U, raw.size()));
+    const auto resolvedLayout = graphicsChannelLayout(layout);
+    QVERIFY(resolvedLayout.problem == nullptr);
     auto local = GraphicsFrameContext::local();
     const auto makeFrame = [&](bool typed) -> GraphicsResult<GraphicsFrame> {
         GraphicsFrameBuilder builder(local);
@@ -13719,8 +13922,7 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
         source.capture().attributes.setReal("ExposureTime", 21.5, "us");
         if (typed)
         {
-            auto view = builder.addSourceImageView("producer-image", "canonical-original", 0U,
-                "Canonical original", "capture");
+            auto view = builder.addImage("producer-image", source, "Canonical original", "capture");
             view.capture() = source.capture();
         }
         return builder.publish();
@@ -13730,7 +13932,8 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
     QVERIFY(original && !original.value().hasImage());
     QVERIFY(typed && typed.value().hasImage());
     const auto& originalSource = *original.value().firstSourceComponent();
-    QCOMPARE(typed.value().firstImage()->payload.data(), typed.value().firstSourceComponent()->payload.partBytes[0].data());
+    QVERIFY(imageBytes(imageHandle(typed.value())).data()
+        == typed.value().firstSourceComponent()->payload.partBytes[0].data());
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto rawPath = directory.filePath(QStringLiteral("original.gfd"));
@@ -13763,7 +13966,8 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
         QCOMPARE(frame.images().size(), std::size_t(1));
         QCOMPARE(frame.metadata().frameIndex.value(), std::uint64_t(101));
         const auto& source = *frame.firstSourceComponent();
-        const auto& image = *frame.firstImage();
+        const auto image = imageHandle(frame);
+        const auto& imageResource = image.resource();
         QCOMPARE(source.descriptor.id, originalSource.descriptor.id);
         QVERIFY(source.payload.layout.format == layout.format);
         QCOMPARE(source.payload.layout.parts[0].raster->rowStrideBits.value(), std::uint64_t(stride * 8));
@@ -13771,24 +13975,27 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
         QCOMPARE(source.payload.layout.parts[0].byteOrder, layout.parts[0].byteOrder);
         QCOMPARE(source.payload.layout.parts[0].bitOrder, layout.parts[0].bitOrder);
         QVERIFY(GraphicsCaptureFixture::same(source.descriptor.capture, originalSource.descriptor.capture));
-        QVERIFY(GraphicsCaptureFixture::same(image.descriptor.capture, source.descriptor.capture));
+        QVERIFY(GraphicsCaptureFixture::same(imageResource.descriptor.capture, source.descriptor.capture));
         QCOMPARE(source.payload.partBytes[0].size(), raw.size());
         QVERIFY(std::equal(raw.begin(), raw.end(), source.payload.partBytes[0].begin()));
-        QCOMPARE(image.descriptor.sampleAliases.size(), std::size_t(1));
-        const auto& alias = image.descriptor.sampleAliases.front();
-        QCOMPARE(alias.sample, GraphicsAliasedSample::ImagePixels);
-        QCOMPARE(alias.sourceComponentId, source.descriptor.id);
-        QCOMPARE(alias.partIndex, std::uint32_t(0));
-        QVERIFY(image.descriptor.derivedFromSources.empty() && image.descriptor.id != source.descriptor.id);
-        QCOMPARE(image.payload.pixelFormat, format);
-        QCOMPARE(image.payload.packing, GraphicsImagePacking::Packed);
-        QCOMPARE(image.payload.width, width);
-        QCOMPARE(image.payload.height, height);
-        QCOMPARE(image.payload.stride, stride);
-        QCOMPARE(image.payload.pixels.size(), raw.size());
-        QCOMPARE(image.payload.data(), source.payload.partBytes[0].data());
-        QVERIFY(image.payload.pixels.allocation() == source.payload.partBytes[0].allocation());
-        QCOMPARE(image.payload.pixels.allocation()->domainId(), domain);
+        QVERIFY(imageResource.descriptor.derivedFromSources.empty() && imageResource.descriptor.id != source.descriptor.id);
+        QCOMPARE(imageFormat(image), format);
+        QCOMPARE(image->width, width);
+        QCOMPARE(image->height, height);
+        QCOMPARE(GraphicsImageReader(image).stride, stride);
+        std::size_t channels = 0U;
+        for (const auto& reference : image->channels)
+            if (reference)
+            {
+                ++channels;
+                QCOMPARE(reference.componentId, source.descriptor.id);
+            }
+        QCOMPARE(channels, formatIndex == 2 ? std::size_t(3) : std::size_t(1));
+        const auto stored = imageBytes(image);
+        QCOMPARE(stored.size(), raw.size());
+        QVERIFY(stored.data() == source.payload.partBytes[0].data());
+        QVERIFY(stored.allocation() == source.payload.partBytes[0].allocation());
+        QCOMPARE(stored.allocation()->domainId(), domain);
         std::size_t spans = 0U, readable = 0U;
         auto count = [&](const auto& span, std::size_t, std::size_t) {
             if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
@@ -13808,7 +14015,7 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
         QTRY_COMPARE(active->widget()->image().size(), QSize(width, height));
         const auto native = active->analysisSourceNativeImage();
         QVERIFY(native);
-        QCOMPARE(native->data(), frame.firstSourceComponent()->payload.partBytes[0].data());
+        QVERIFY(imageBytes(native).data() == frame.firstSourceComponent()->payload.partBytes[0].data());
         // Explicit zoom and roundtrip mapping keep integer viewport positions
         // inside the intended source pixel, as with the ordinary derived Open tests.
         QVERIFY(viewer.set2DZoom(400.0));
@@ -13830,7 +14037,7 @@ void GraphicsEngineFrameRoutingTests::rawCanonicalImageGfdOpenKeepsExactAlias()
                 else if (formatIndex == 3)
                 {
                     const auto code = Wide::cases[0].values[y * width + x];
-                    QCOMPARE(graphicsImageScalarAt(*native, x, y), code);
+                    QCOMPARE(graphicsImageScalarAt(native, x, y), code);
                     if (code == 0.0 || code == 4294967295.0)
                     {
                         const int shade = code == 0.0 ? 0 : 255;
@@ -14189,13 +14396,13 @@ void GraphicsEngineFrameRoutingTests::pageTargetTracksItsOwnSource()
     QVERIFY(QTest::qWaitForWindowExposed(&backend, graphics_test::hangLimitMs));
     auto a = sourceFrame("a");
     auto b = sourceFrame("b");
-    backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
-    backend.setImage(b.payload.images().front().payload, QStringLiteral("b"), QStringLiteral("B"));
+    backend.setImage(GraphicsImageHandle(a.payload, a.payload.images().front()), QStringLiteral("a"), QStringLiteral("A"));
+    backend.setImage(GraphicsImageHandle(b.payload, b.payload.images().front()), QStringLiteral("b"), QStringLiteral("B"));
     const auto bSerial = backend.targetSerial(QStringLiteral("b"));
     QVERIFY(bSerial != 0U);
     std::optional<State> result;
     backend.observeTarget(QStringLiteral("b"), bSerial, [&](State state) { result = state; });
-    backend.setImage(a.payload.images().front().payload, QStringLiteral("a"), QStringLiteral("A"));
+    backend.setImage(GraphicsImageHandle(a.payload, a.payload.images().front()), QStringLiteral("a"), QStringLiteral("A"));
     QVERIFY(!result.has_value());
     QTRY_VERIFY(result.has_value());
     QCOMPARE(*result, State::Painted2D);
@@ -14535,7 +14742,7 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
     const auto reinstall = [&]
     {
         ++reentrantCalls;
-        backend.setImage(reinstallFrame.firstImage()->payload);
+        backend.setImage(imageHandle(reinstallFrame));
         if (!defaultBackend) return;
         reinstallSerial = defaultBackend->targetSerial();
         backend.observeTarget(QString(), reinstallSerial, [&](State state)
@@ -14624,8 +14831,8 @@ void GraphicsEngineFrameRoutingTests::defaultBackendWaiterReinstallSurvivesRetir
     {
         ++reentrantCalls;
         sawSettledBackend = !defaultBackend->hasDisplayableImage()
-            && !defaultBackend->analysisSourceNativeImage().has_value();
-        backend.setImage(reinstallFrame.firstImage()->payload);
+            && !defaultBackend->analysisSourceNativeImage();
+        backend.setImage(imageHandle(reinstallFrame));
     });
 
     backend.clearData();
@@ -14637,7 +14844,7 @@ void GraphicsEngineFrameRoutingTests::defaultBackendWaiterReinstallSurvivesRetir
     // The reinstall survives the remainder of the retained clear and presents normally.
     QTRY_VERIFY2(defaultBackend->hasDisplayableImage(),
                  "the retained clear wiped the payload reinstalled by its own waiter");
-    QVERIFY(defaultBackend->analysisSourceNativeImage().has_value());
+    QVERIFY(defaultBackend->analysisSourceNativeImage());
     QCOMPARE(defaultBackend->analysisSourceNativeImage()->width, 8);
 
     QTest::qWait(20);
@@ -14834,8 +15041,8 @@ void GraphicsEngineFrameRoutingTests::gridActiveSourceCallbackDestroysViewerSafe
     const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
         QImage image(16, 16, QImage::Format_RGB888);
         image.fill(Qt::green);
-        builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "Image A");
-        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image B");
+        addQImage(builder, "image.a", image, "Image A");
+        addQImage(builder, "image.b", image, "Image B");
     });
     QVERIFY(viewer->setFrame(frame).admitted());
     QVERIFY(viewer->setSourceLayout(GraphicsSourceLayout::Grid));
@@ -14888,16 +15095,15 @@ void GraphicsEngineFrameRoutingTests::scalarSurfaceActiveSourceCallbackDestroysV
 
     const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
         for (int i = 0; i < 2; ++i) {
-            auto region = builder.reserve<std::uint8_t>(16, alignof(float)).value();
             const float init[4] = {-2.5F, 1.0F, 2.0F, 4.0F};
-            std::memcpy(region.data(), init, sizeof(init));
-            GraphicsImage image;
-            image.pixels = builder.seal(std::move(region));
+            ImageSamples image;
             image.width = image.height = 2;
             image.stride = 8;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
-            builder.addImage("image." + std::to_string(i), image,
-                             "Image " + std::to_string(i + 1), "stack");
+            image.format = GraphicsPixelFormat::Mono32f;
+            image.bytes.resize(16);
+            std::memcpy(image.bytes.data(), init, sizeof(init));
+            image.addTo(builder, "image." + std::to_string(i),
+                        "Image " + std::to_string(i + 1), "stack");
         }
     });
     QVERIFY(viewer->setFrame(frame).admitted());
@@ -14930,16 +15136,15 @@ void GraphicsEngineFrameRoutingTests::hiddenResetCallbackDestroysViewerSafely()
     const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
         for (int i = 0; i < 2; ++i)
         {
-            auto region = builder.reserve<std::uint8_t>(16, alignof(float)).value();
             const float init[4] = {-2.5F, 1.0F, 2.0F, 4.0F};
-            std::memcpy(region.data(), init, sizeof(init));
-            GraphicsImage image;
-            image.pixels = builder.seal(std::move(region));
+            ImageSamples image;
             image.width = image.height = 2;
             image.stride = 8;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
-            builder.addImage("image." + std::to_string(i), image,
-                             "Image " + std::to_string(i + 1), "stack");
+            image.format = GraphicsPixelFormat::Mono32f;
+            image.bytes.resize(16);
+            std::memcpy(image.bytes.data(), init, sizeof(init));
+            image.addTo(builder, "image." + std::to_string(i),
+                        "Image " + std::to_string(i + 1), "stack");
         }
     });
     for (const bool viewStateQuery : {false, true})
@@ -14980,8 +15185,8 @@ void GraphicsEngineFrameRoutingTests::viewportOnlyCallbackDestroysViewerSafely()
     QVERIFY(QTest::qWaitForWindowExposed(viewer, graphics_test::hangLimitMs));
     const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
         const QImage image = solidTestImage(4, 4, 20);
-        builder.addImage("image.a", graphicsImageFromQImage(builder, image).value(), "A");
-        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "B");
+        addQImage(builder, "image.a", image, "A");
+        addQImage(builder, "image.b", image, "B");
     });
     QVERIFY(viewer->setFrame(frame).admitted());
     const auto& pages = viewer->m_sourceState.sourceSlots.front().pages;
@@ -15184,11 +15389,7 @@ void GraphicsEngineFrameRoutingTests::mixedSceneMapsResourceIdsToProducerSources
     {
         return buildFrame([value](GraphicsFrameAssembler& builder)
         {
-            builder.addImage(
-                "img",
-                graphicsImageFromQImage(builder, solidTestImage(24, 24, value)).value(),
-                "Img",
-                "g");
+            addQImage(builder, "img", solidTestImage(24, 24, value), "Img", "g");
             builder.addRange("rng", makeRange(builder), "Rng", "g");
         });
     };
@@ -16344,10 +16545,10 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
             return buildFrame([&](GraphicsFrameAssembler& builder) {
                 QImage imageB(4, 4, QImage::Format_Grayscale8);
                 imageB.fill(static_cast<uchar>(gray));
-                builder.addImage("image.b", graphicsImageFromQImage(builder, imageB).value(), "Image", "");
+                addQImage(builder, "image.b", imageB, "Image", "");
                 QImage imageC(4, 4, QImage::Format_Grayscale8);
                 imageC.fill(static_cast<uchar>(gray + 1));
-                builder.addImage("image.c", graphicsImageFromQImage(builder, imageC).value(), "Image", "");
+                addQImage(builder, "image.c", imageC, "Image", "");
                 if (includeRange)
                     builder.addRange("range.a", f2cRange(builder, 4, base), "Range", "");
             });
@@ -20370,8 +20571,7 @@ void GraphicsEngineFrameRoutingTests::f4TabReorderSurvivesReleaseBeforeSettlemen
             image.fill(Qt::green);
             for (const std::string suffix : {"a", "b", "c"})
             {
-                builder.addImage("image." + suffix, graphicsImageFromQImage(builder, image).value(),
-                                 "Image " + suffix, "");
+                addQImage(builder, "image." + suffix, image, "Image " + suffix, "");
             }
         });
     };
@@ -21314,8 +21514,8 @@ void GraphicsEngineFrameRoutingTests::f4PagePressActivatesOnlyItsOwnViewer()
         first.fill(Qt::red);
         second.fill(Qt::blue);
         return buildFrame([&](GraphicsFrameAssembler& builder) {
-            builder.addImage("image.a", graphicsImageFromQImage(builder, first).value(), "Image A", "a")
-                .addImage("image.b", graphicsImageFromQImage(builder, second).value(), "Image B", "b");
+            addQImage(builder, "image.a", first, "Image A", "a");
+            addQImage(builder, "image.b", second, "Image B", "b");
         });
     };
     const auto sourcePage = [](GraphicsViewer& engine, const QString& id) -> QWidget* {
@@ -22020,7 +22220,7 @@ void GraphicsEngineFrameRoutingTests::setSourceTitleRenamesAttachedAndDetachedTa
     const GraphicsFrame renamedResources = buildFrame([](GraphicsFrameAssembler& builder) {
         QImage image(4, 4, QImage::Format_Grayscale8);
         image.fill(20);
-        builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "New Image", "");
+        addQImage(builder, "image.b", image, "New Image", "");
         builder.addRange("range.a", f2aRange(builder, 20.0F, true), "New Range", "");
     });
     QVERIFY(setFrameForSource(engine, "dyn.a", "Renamed", renamedResources));
@@ -22363,13 +22563,13 @@ void GraphicsEngineFrameRoutingTests::ordinaryImageAnalysisCaptureKeepsExactCove
             raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
                 {0, 0, 1, 2, State::Measured}, {1, 0, 1, 2, State::Unavailable},
                 {2, 0, 1, 1, State::Unknown}}};
-        builder.addSourceImageView("alias", "original", 0U, "Reported");
+        builder.addImage("alias", raw, "Reported");
         auto own = builder.addImage("independent", GraphicsImageSource{
-            independent.data(), 3, 2, GraphicsImagePixelFormat::Mono8, 3, independent.size()}, "Independent");
+            independent.data(), 3, 2, GraphicsPixelFormat::Mono8, 3, independent.size()}, "Independent");
         own.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, Regions{
             {2, 0, 1, 2, State::Measured}}};
         builder.addImage("plain", GraphicsImageSource{
-            plain.data(), 3, 2, GraphicsImagePixelFormat::Mono8, 3, plain.size()}, "Plain");
+            plain.data(), 3, 2, GraphicsPixelFormat::Mono8, 3, plain.size()}, "Plain");
         return builder.publish();
     };
 
@@ -22402,7 +22602,7 @@ void GraphicsEngineFrameRoutingTests::ordinaryImageAnalysisCaptureKeepsExactCove
         // Exercise only the existing synchronous capture method for a
         // normally accepted page, not live scheduling or worker execution.
         const auto snapshot = viewer.captureLiveSnapshot(page, AnalysisSourceKind::Image, std::nullopt);
-        QVERIFY(snapshot && snapshot->nativeImage.has_value());
+        QVERIFY(snapshot && snapshot->nativeImage);
         QCOMPARE(snapshot->sourceId, page);
         const auto coverage = snapshot->imageRasterCoverage();
         QCOMPARE(coverage.has_value(), !authority.empty());

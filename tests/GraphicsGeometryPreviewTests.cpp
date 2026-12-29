@@ -13,37 +13,28 @@ constexpr double Pi = 3.14159265358979323846; // M_PI is not standard C++ (MSVC 
 using GeometryRangeBuilder::Plane;
 using GeometryRangeBuilder::Side;
 
-template <typename T>
-GraphicsSpan<T> makeSpan(std::vector<T> values)
-{
-    GraphicsFrameAssembler builder;
-    return builder.adopt(std::move(values)).value();
-}
-
 // A tilted 10 x 10 quad: z equals x, so Z spans 0..10 across columns.
-SurfaceMeshData tiltedQuad(const GraphicsLengthUnit unit = GraphicsLengthUnit::Millimeter)
+GraphicsSurfaceHandle tiltedQuad(const GraphicsLengthUnit unit = GraphicsLengthUnit::Millimeter)
 {
-    SurfaceMeshData mesh;
-    mesh.coordinateUnit = unit;
-    mesh.xyz = makeSpan<float>({0, 0, 0, 10, 0, 10, 10, 10, 10, 0, 10, 0});
-    mesh.triangles = makeSpan<std::uint32_t>({0, 1, 2, 0, 2, 3});
-    return mesh;
+    SurfaceSamples mesh;
+    mesh.lengthUnit = unit;
+    mesh.xyz = {0, 0, 0, 10, 0, 10, 10, 10, 10, 0, 10, 0};
+    mesh.triangles = {0, 1, 2, 0, 2, 3};
+    return publishedPoints(mesh);
 }
 
-PointCloudData sphereCloud()
+GraphicsPointCloudHandle sphereCloud()
 {
-    PointCloudData cloud;
-    cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
-    std::vector<float> xyz;
+    CloudSamples cloud;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
     for (int lat = 0; lat <= 18; ++lat)
         for (int lon = 0; lon < 36; ++lon)
         {
             const double theta = lat * Pi / 18.0, phi = lon * Pi / 18.0;
-            xyz.insert(xyz.end(), {float(5 * std::sin(theta) * std::cos(phi)),
+            cloud.xyz.insert(cloud.xyz.end(), {float(5 * std::sin(theta) * std::cos(phi)),
                 float(5 * std::sin(theta) * std::sin(phi)), float(5 * std::cos(theta))});
         }
-    cloud.xyz = makeSpan(std::move(xyz));
-    return cloud;
+    return publishedPoints(cloud);
 }
 }
 
@@ -116,17 +107,19 @@ private slots:
 
     void rejectsEmptyDegenerateAndOversizedGeometry()
     {
-        QVERIFY(makeGraphicsGeometryPreview(PointCloudData{}, {}).failure == GraphicsGeometryPreviewError::EmptyGeometry);
-        QVERIFY(makeGraphicsGeometryPreview(SurfaceMeshData{}, {}).failure == GraphicsGeometryPreviewError::EmptyGeometry);
+        QVERIFY(makeGraphicsGeometryPreview(GraphicsPointCloudHandle{}, {}).failure == GraphicsGeometryPreviewError::EmptyGeometry);
+        QVERIFY(makeGraphicsGeometryPreview(GraphicsSurfaceHandle{}, {}).failure == GraphicsGeometryPreviewError::EmptyGeometry);
 
-        SurfaceMeshData degenerate;
-        degenerate.xyz = makeSpan<float>({1, 1, 1, 1, 1, 1, 1, 1, 1});
-        degenerate.triangles = makeSpan<std::uint32_t>({0, 1, 2});
-        QVERIFY(makeGraphicsGeometryPreview(degenerate, {}).failure == GraphicsGeometryPreviewError::NoCoverage);
+        SurfaceSamples degenerate;
+        degenerate.lengthUnit = GraphicsLengthUnit::Millimeter;
+        degenerate.xyz = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+        degenerate.triangles = {0, 1, 2};
+        QVERIFY(makeGraphicsGeometryPreview(publishedPoints(degenerate), {}).failure == GraphicsGeometryPreviewError::NoCoverage);
 
-        PointCloudData nonFinite;
-        nonFinite.xyz = makeSpan<float>({0, 0, 0, std::numeric_limits<float>::quiet_NaN(), 0, 0});
-        QVERIFY(makeGraphicsGeometryPreview(nonFinite, {}).failure == GraphicsGeometryPreviewError::NonFinite);
+        CloudSamples nonFinite;
+        nonFinite.lengthUnit = GraphicsLengthUnit::Millimeter;
+        nonFinite.xyz = {0, 0, 0, std::numeric_limits<float>::quiet_NaN(), 0, 0};
+        QVERIFY(makeGraphicsGeometryPreview(publishedPoints(nonFinite), {}).failure == GraphicsGeometryPreviewError::NonFinite);
 
         GraphicsGeometryPreviewOptions options;
         options.spacing = 1e-4;
@@ -142,9 +135,10 @@ private slots:
 
     void singlePointUsesUnitSpacing()
     {
-        PointCloudData cloud;
-        cloud.xyz = makeSpan<float>({3, 4, 5});
-        const auto result = makeGraphicsGeometryPreview(cloud, {});
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = {3, 4, 5};
+        const auto result = makeGraphicsGeometryPreview(publishedPoints(cloud), {});
         QVERIFY2(result.preview.error.isEmpty(), qPrintable(result.preview.error));
         QCOMPARE(result.projection.spacing, 1.0);
         QCOMPARE(result.projection.width, 1);
@@ -161,9 +155,10 @@ private slots:
     void automaticSpacingBoundsLongestSide()
     {
         QFETCH(double, extent);
-        PointCloudData cloud;
-        cloud.xyz = makeSpan<float>({0, 0, 0, float(extent), float(extent / 3.0), 1});
-        const auto result = makeGraphicsGeometryPreview(cloud, {});
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = {0, 0, 0, float(extent), float(extent / 3.0), 1};
+        const auto result = makeGraphicsGeometryPreview(publishedPoints(cloud), {});
         QVERIFY2(result.preview.error.isEmpty(), qPrintable(result.preview.error));
         const int longest = std::max(result.projection.width, result.projection.height);
         QVERIFY(longest <= GraphicsGeometryPreviewOptions::automaticMaximumCells);

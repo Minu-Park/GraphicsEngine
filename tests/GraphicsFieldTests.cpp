@@ -341,6 +341,46 @@ void declaredMosaicIsKept()
     assert(channels.mosaic->at(0U, 5U) == GraphicsChannelRole::White);
     assert(channels.mosaic->at(3U, 0U) == GraphicsChannelRole::Blue);
 }
+
+/** An image is one channel, or the channels of one color. */
+void imagesHaveWholeColors()
+{
+    using Role = GraphicsChannelRole;
+    const std::uint8_t bytes[4] = {1U, 2U, 3U, 4U};
+    const auto reasonOf = [&](const std::vector<Role>& roles) {
+        GraphicsFrameBuilder builder;
+        auto layout = vendorLayout(1, 1);
+        layout.parts.resize(roles.size());
+        std::vector<GraphicsSamplePartSource> parts;
+        for (std::size_t i = 0U; i < roles.size(); ++i)
+        {
+            layout.channels.push_back(wordChannel<std::uint8_t>(roles[i], 1, static_cast<std::uint32_t>(i)));
+            parts.push_back({bytes + i, 1U});
+        }
+        const auto source = builder.addSourceComponent("source", layout, parts.data(), parts.size());
+        (void)builder.addImage("image", source);
+        const auto frame = builder.publish();
+        return frame ? std::string() : std::string(frame.reason());
+    };
+    const char* const refused = "an image has one channel, or red, green and blue with or without alpha, "
+                                "or luma and both chroma channels";
+    for (const Role role : {Role::Unknown, Role::Mono, Role::CoordinateC, Role::Red}) assert(reasonOf({role}).empty());
+    assert(reasonOf({Role::Red, Role::Green, Role::Blue}).empty());
+    assert(reasonOf({Role::Alpha, Role::Blue, Role::Green, Role::Red}).empty());
+    assert(reasonOf({Role::ChromaRed, Role::Luma, Role::ChromaBlue}).empty());
+    for (const auto& roles : std::vector<std::vector<Role>>{
+             {Role::Mono, Role::Confidence}, {Role::Mono, Role::Mono, Role::Mono}, {Role::Red, Role::Green},
+             {Role::Red, Role::Green, Role::Green}, {Role::Red, Role::Green, Role::Blue, Role::Blue},
+             {Role::Luma, Role::ChromaBlue, Role::ChromaRed, Role::Alpha},
+             {Role::CoordinateA, Role::CoordinateB, Role::CoordinateC}})
+        assert(reasonOf(roles).find(refused) != std::string::npos);
+
+    // The channels of a standard format are known without a declaration.
+    GraphicsFrameBuilder builder;
+    (void)builder.addImage("image", {bytes, 1, 1, static_cast<GraphicsPixelFormat>(0x021800B2U)}); // Coord3D_ABC8
+    const auto frame = builder.publish();
+    assert(!frame && std::string(frame.reason()).find(refused) != std::string::npos);
+}
 } // namespace
 
 int main()
@@ -353,4 +393,5 @@ int main()
     channelsOfOneComponentAreIndependent();
     refusedDeclarations();
     declaredMosaicIsKept();
+    imagesHaveWholeColors();
 }

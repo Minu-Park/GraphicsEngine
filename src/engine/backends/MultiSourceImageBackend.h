@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "GraphicsEngineExport.h"
 
 #include "graphics/PresentationPaintCounters.h"
@@ -43,12 +45,12 @@ class GRAPHICSENGINE_EXPORT MultiSourceImageBackend final : public QWidget
 public:
     explicit MultiSourceImageBackend(QWidget* parent = nullptr);
 
-    void setImage(const GraphicsImage& image, const QString& sourcePixelText = QString());
+    void setImage(const GraphicsImageHandle& image, const QString& sourcePixelText = QString());
     /** Adds or replaces one named image source for the multi-source preview.
      * Copies only the exact image's resolved coverage metadata, if supplied,
      * alongside its existing payload revision.
      */
-    void setImage(const GraphicsImage& image,
+    void setImage(const GraphicsImageHandle& image,
                   const QString& sourceId,
                   const QString& sourceTitle,
                   const QString& sourcePixelText = QString(),
@@ -80,7 +82,7 @@ public:
         QPointer<QWidget> page = nullptr;
         QLabel* titleLabel = nullptr;
         ImageViewBackend* backend = nullptr;
-        std::optional<GraphicsImage> latestNativeImage;
+        GraphicsImageHandle latestNativeImage;
         ImageHoverSampler::RasterCoverageSnapshotPtr latestRasterCoverage;
         GraphicsContentKind latestImageContent = GraphicsContentKind::Unspecified;
         std::optional<ImageColorView> colorView;
@@ -342,7 +344,7 @@ public:
     /** Full-resolution rendered export of the active source. */
     [[nodiscard]] QImage renderedSourceImage();
     /** Returns the active source's native payload when one is available. */
-    [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
+    [[nodiscard]] GraphicsImageHandle analysisSourceNativeImage() const;
     /** Returns the displayed RangeFrame field, when applicable. */
     [[nodiscard]] std::optional<RangeFrameChannel> analysisRangeChannel() const noexcept;
     [[nodiscard]] qreal zoomPercent() const noexcept;
@@ -410,7 +412,7 @@ private:
         QPointer<QWidget> titleLabelGuard;
         ImageViewBackend* backend = nullptr;
         QPointer<QWidget> backendGuard;
-        std::optional<GraphicsImage> latestNativeImage;
+        GraphicsImageHandle latestNativeImage;
         ImageHoverSampler::RasterCoverageSnapshotPtr latestRasterCoverage;
         GraphicsContentKind latestImageContent = GraphicsContentKind::Unspecified;
         // Source-local display preferences survive inactive-backend payload release.

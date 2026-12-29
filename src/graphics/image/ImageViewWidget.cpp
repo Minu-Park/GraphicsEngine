@@ -352,7 +352,7 @@ class ImageGraphicsItem final : public QGraphicsItem
 {
 public:
     ImageGraphicsItem() { setFlag(ItemUsesExtendedStyleOption); }
-    std::function<QString(const QPoint&)> pixelValue;
+    ImageViewWidget::NativePixelValue pixelValue;
     void setImage(
         const QImage& image,
         const QSize& logicalImageSize,
@@ -485,8 +485,9 @@ private:
         if (std::min(cellWidth, cellHeight) >= ImageViewWidget::kPixelLabelMinimumCellPixels && pixelValue) {
             painter->resetTransform();
             const QFontMetricsF metrics(painter->font());
+            std::optional<GraphicsImageReader> reader;
             for (int y = top; y < bottom; ++y) for (int x = left; x < right; ++x) {
-                const QString text = pixelValue(QPoint(x, y));
+                const QString text = pixelValue(QPoint(x, y), reader);
                 if (text.isEmpty()) continue;
                 const auto lines = text.split(QLatin1Char('\n'));
                 qreal width = 0;
@@ -540,7 +541,8 @@ ImageViewWidget::ImageViewWidget(QWidget* parent)
     layout->addWidget(m_view);
 
     m_scene->addItem(m_imageItem);
-    static_cast<ImageGraphicsItem*>(m_imageItem)->pixelValue = [this](const QPoint& pixel) {
+    static_cast<ImageGraphicsItem*>(m_imageItem)->pixelValue = [this](const QPoint& pixel, std::optional<GraphicsImageReader>& reader) {
+        if (m_nativePixelValue) return m_nativePixelValue(pixel, reader);
         if (m_pixelValueProvider) return m_pixelValueProvider(pixel);
         if (m_hoverTextProvider) return QString();
         const QImage& source = m_hoverSourceImage.isNull() ? m_image : m_hoverSourceImage;
@@ -1098,7 +1100,15 @@ void ImageViewWidget::setHoverTextProvider(std::function<QString(const QPoint&)>
 
 void ImageViewWidget::setPixelValueProvider(std::function<QString(const QPoint&)> provider)
 {
+    m_nativePixelValue = {};
     m_pixelValueProvider = std::move(provider);
+    m_imageItem->update();
+}
+
+void ImageViewWidget::setNativePixelValueProvider(NativePixelValue provider)
+{
+    m_pixelValueProvider = {};
+    m_nativePixelValue = std::move(provider);
     m_imageItem->update();
 }
 

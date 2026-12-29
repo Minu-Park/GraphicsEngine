@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file DerivedBuildPipeline.h
  * @brief GUI-thread lifecycle owner of one range-derived geometry build for GraphicsViewer.
@@ -69,8 +71,7 @@ enum class DerivedBuildKind
 /** Immutable geometry that a frame supplies directly; empty for a range-derived build. */
 struct DirectGeometry
 {
-    std::variant<std::monostate, GraphicsPointCloudHandle, GraphicsSurfaceHandle,
-                 std::shared_ptr<const GraphicsImage>> value;
+    std::variant<std::monostate, GraphicsPointCloudHandle, GraphicsSurfaceHandle, GraphicsImageHandle> value;
 
     [[nodiscard]] bool isEmpty() const noexcept { return value.index() == 0; }
     /** True for the same resource of the same frame, not for equal samples. */

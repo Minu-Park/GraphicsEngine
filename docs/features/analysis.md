@@ -45,7 +45,9 @@ native ROI/menu seeding, and validation checks.
 
 ### Analysis
 
-Analysis measures the accepted `GraphicsFrame`. `AnalysisSourceResolver` binds Histogram/Measure/Profile to a present `RangeFrame` or `GraphicsImage`; display mode only supplies the default component. Explicit mesh/cloud operations stay undefined. Range Line Profile series and statistic names use the same producer-defined field label as the Y axis.
+Analysis measures the accepted `GraphicsFrame`. A native image snapshot keeps a `GraphicsImageHandle`. The operation opens its channels once. Scalar profiles retain the original non-finite values in sequence. Only finite observations contribute to statistics or histogram counts.
+
+`AnalysisSourceResolver` binds Histogram/Measure/Profile to a present `RangeFrame` or `GraphicsImage`; display mode only supplies the default component. Explicit mesh/cloud operations stay undefined. Range Line Profile series and statistic names use the same producer-defined field label as the Y axis.
 
 - Measure table interaction selects a complete output row for both left-click and right-click. The table exposes `interactionMode="row"`, disables wrapping, and uses a fixed single-line row height; DesignSystem paints one continuous row surface instead of independent selected-cell pills. The row contract is `Target | Field | Unit | Valid / Total samples | Min | Max | Mean | StdDev (population) | Time`; units appear only when declared, and `native` remains a value domain rather than a unit. The viewport handles the context-menu event directly so row-scoped Delete and table-scoped Clear Measure Rows remain available when the host applies a custom table style.
 

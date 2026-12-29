@@ -2,7 +2,7 @@
 
 /** Qt-owned adapter for converting a QImage into the neutral image contract. */
 
-#include "engine/GraphicsFrameInternals.h"
+#include "data/GraphicsResourceAssembly.h"
 
 #include <QImage>
 #include <QRgbaFloat>
@@ -13,8 +13,8 @@
 #include <limits>
 #include <utility>
 
-/** @brief Converts a QImage into a GraphicsImage backed by @p builder without implicit context fallback. */
-[[nodiscard]] inline GraphicsResult<GraphicsImage> graphicsImageFromQImage(
+/** @brief Copies a QImage into the memory of @p builder. addGraphicsImage() adds the result. */
+[[nodiscard]] inline GraphicsResult<GraphicsStoredImage> graphicsImageFromQImage(
     GraphicsFrameAssembler& builder,
     const QImage& source)
 {
@@ -59,13 +59,12 @@
                             &value, sizeof(float));
             }
         }
-        GraphicsImage result;
-        result.pixels = builder.seal(std::move(region));
+        GraphicsStoredImage result;
+        result.samples = builder.seal(std::move(region));
         result.width = source.width();
         result.height = source.height();
-        result.stride = source.width() * 4;
-        result.bitsPerPixel = 32;
-        result.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+        result.stride = width * sizeof(float);
+        result.format = GraphicsPixelFormat::Mono32f;
         return result;
     }
 
@@ -110,26 +109,24 @@
                 dst[x * 4U + 3U] = opaque ? std::uint8_t{255U} : src[x * 4U + 3U];
             }
         }
-        GraphicsImage result;
-        result.pixels = builder.seal(std::move(region));
+        GraphicsStoredImage result;
+        result.samples = builder.seal(std::move(region));
         result.width = source.width();
         result.height = source.height();
-        result.stride = static_cast<int>(rowBytes);
-        result.bitsPerPixel = 32;
-        result.pixelFormat = GraphicsImagePixelFormat::RGBA32;
+        result.stride = rowBytes;
+        result.format = GraphicsPixelFormat::RGBa8;
         return result;
     }
 
-    GraphicsImagePixelFormat format = GraphicsImagePixelFormat::RGBA32;
-    int bitsPerPixel = 32;
+    GraphicsPixelFormat format = GraphicsPixelFormat::RGBa8;
     std::size_t alignment = 1U;
     bool needsConvert = false;
     switch (source.format())
     {
-    case QImage::Format_Grayscale8: format = GraphicsImagePixelFormat::Mono8; bitsPerPixel = 8; break;
-    case QImage::Format_Grayscale16: format = GraphicsImagePixelFormat::Mono16; bitsPerPixel = 16; alignment = alignof(std::uint16_t); break;
-    case QImage::Format_RGB888: format = GraphicsImagePixelFormat::RGB24; bitsPerPixel = 24; break;
-    case QImage::Format_BGR888: format = GraphicsImagePixelFormat::BGR24; bitsPerPixel = 24; break;
+    case QImage::Format_Grayscale8: format = GraphicsPixelFormat::Mono8; break;
+    case QImage::Format_Grayscale16: format = GraphicsPixelFormat::Mono16; alignment = alignof(std::uint16_t); break;
+    case QImage::Format_RGB888: format = GraphicsPixelFormat::RGB8; break;
+    case QImage::Format_BGR888: format = GraphicsPixelFormat::BGR8; break;
     case QImage::Format_RGBA8888: break;
     default: needsConvert = true; break;
     }
@@ -173,12 +170,11 @@
                     image.constScanLine(y), expectedRowBytes);
     }
 
-    GraphicsImage result;
-    result.pixels = builder.seal(std::move(region));
+    GraphicsStoredImage result;
+    result.samples = builder.seal(std::move(region));
     result.width = image.width();
     result.height = image.height();
-    result.stride = static_cast<int>(expectedRowBytes);
-    result.bitsPerPixel = bitsPerPixel;
-    result.pixelFormat = format;
+    result.stride = expectedRowBytes;
+    result.format = format;
     return result;
 }

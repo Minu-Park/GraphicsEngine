@@ -444,36 +444,12 @@ bool readResourceDescriptor(QDataStream& stream, GraphicsResourceDescriptor& des
         && visitCapture(reader, descriptor.capture);
 }
 
-bool writeGraphicsImage(QDataStream& stream, const GraphicsImage& image, const bool aliasedPixels)
-{
-    if (!image.isValid())
-    {
-        return false;
-    }
-
-    stream << static_cast<qint32>(image.width)
-           << static_cast<qint32>(image.height)
-           << static_cast<qint32>(image.stride)
-           << static_cast<qint32>(image.bitsPerPixel)
-           << image.declaredMonoSourceBits
-           << static_cast<qint32>(image.sourceFormat)
-           << static_cast<quint8>(image.pixelFormat);
-    if (!writeEnum(stream, image.packing, GraphicsImagePacking::PackedPairs))
-    {
-        return false;
-    }
-    stream << static_cast<quint64>(image.frameSequence);
-    return stream.status() == QDataStream::Ok
-        && writeAlignedBlob(stream, aliasedPixels ? nullptr : image.data(), aliasedPixels ? 0U : image.pixels.size());
-}
-
 /**
  * Reads a byte payload. Memory of the stream is borrowed if it has the `alignment` that is best for reading, and is
- * copied otherwise. Memory of the resolver only needs the `requiredAlignment`.
+ * copied otherwise. Memory of the resolver is used wherever it lies.
  */
 GraphicsFrameError readAlignedBlob(QDataStream& stream, GraphicsFrameAssembler& builder,
                                    GraphicsSpan<std::uint8_t>& values, const std::size_t alignment,
-                                   const std::size_t requiredAlignment,
                                    const std::shared_ptr<const void>& owner,
                                    const GraphicsSceneFileIO::StorageResolver& resolver)
 {
@@ -508,10 +484,6 @@ GraphicsFrameError readAlignedBlob(QDataStream& stream, GraphicsFrameAssembler& 
             if (auto borrowedStorage = resolver(pixels, std::size_t(size)))
             {
                 const auto* ptr = borrowedStorage.get();
-                if (reinterpret_cast<std::uintptr_t>(ptr) % requiredAlignment != 0)
-                {
-                    return GraphicsFrameError::InvalidInput;
-                }
                 auto span = builder.borrow<std::uint8_t>(
                     std::move(borrowedStorage), ptr, std::size_t(size), GraphicsBorrow::Immutable);
                 if (!span) return span.error();
@@ -550,44 +522,6 @@ GraphicsFrameError readAlignedBlob(QDataStream& stream, GraphicsFrameAssembler& 
         values = builder.seal(std::move(region).value());
     }
     return GraphicsFrameError::None;
-}
-
-GraphicsFrameError readGraphicsImage(QDataStream& stream, GraphicsFrameAssembler& builder, GraphicsImage& image,
-                                     const std::shared_ptr<const void>& owner,
-                                     const GraphicsSceneFileIO::StorageResolver& resolver,
-                                     const FileVersion& fileVersion)
-{
-    (void)fileVersion;
-    qint32 width = 0;
-    qint32 height = 0;
-    qint32 stride = 0;
-    qint32 bitsPerPixel = 0;
-    qint32 sourceFormat = 0;
-    quint8 pixelFormat = 0;
-    quint8 packing = 0;
-    quint64 frameSequence = 0;
-    stream >> width >> height >> stride >> bitsPerPixel >> image.declaredMonoSourceBits
-           >> sourceFormat >> pixelFormat >> packing >> frameSequence;
-    if (stream.status() != QDataStream::Ok
-        || pixelFormat >= graphics_image_detail::PixelFormatTable::kFormatCount
-        || packing > static_cast<quint8>(GraphicsImagePacking::PackedPairs))
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
-
-    const std::size_t alignment = graphics_image_detail::componentAlignment(
-        static_cast<GraphicsImagePixelFormat>(pixelFormat), static_cast<GraphicsImagePacking>(packing));
-    const auto error = readAlignedBlob(stream, builder, image.pixels, alignment, alignment, owner, resolver);
-    if (error != GraphicsFrameError::None) return error;
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.bitsPerPixel = bitsPerPixel;
-    image.sourceFormat = sourceFormat;
-    image.pixelFormat = static_cast<GraphicsImagePixelFormat>(pixelFormat);
-    image.packing = static_cast<GraphicsImagePacking>(packing);
-    image.frameSequence = static_cast<std::uint64_t>(frameSequence);
-    return GraphicsFrameError::None; // The complete frame validates after its source aliases are resolved.
 }
 
 // The new source section is lossless. Descriptor bytes use the same codec as
@@ -642,7 +576,7 @@ bool writeSourceComponent(QDataStream& stream, const GraphicsSampleComponent& so
     return stream.status() == QDataStream::Ok;
 }
 
-/** Writes a Range, a point cloud or a surface. Their samples are in the source components. */
+/** Writes an image, a Range, a point cloud or a surface. Their samples are in the source components. */
 template <typename Payload>
 bool writeDescription(QDataStream& stream, const Payload& payload)
 {
@@ -675,8 +609,7 @@ GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembl
     for (std::size_t i = 0U; i < source.partBytes.size(); ++i)
     {
         const auto error = readAlignedBlob(stream, builder, source.partBytes[i],
-            graphics_frame_detail::sourcePartAlignment(source, i),
-            graphics_frame_detail::sourceViewAlignment(source.layout, i), owner, resolver);
+            graphics_frame_detail::naturalPartAlignment(source.layout, i), owner, resolver);
         if (error != GraphicsFrameError::None) return error;
     }
     return source.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
@@ -684,9 +617,7 @@ GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembl
 
 bool writeSourceRelations(QDataStream& stream, const GraphicsFrame& frame)
 {
-    const auto hasRelations = [](const auto& descriptor) {
-        return !descriptor.sampleAliases.empty() || !descriptor.derivedFromSources.empty();
-    };
+    const auto hasRelations = [](const auto& descriptor) { return !descriptor.derivedFromSources.empty(); };
     std::size_t count = 0U;
     const auto measure = [&](const auto& resources) {
         for (const auto& resource : resources) if (hasRelations(resource.descriptor)) ++count;
@@ -703,7 +634,7 @@ bool writeSourceRelations(QDataStream& stream, const GraphicsFrame& frame)
             const auto& descriptor = resource.descriptor;
             if (!hasRelations(descriptor)) continue;
             std::vector<std::uint8_t> encoded;
-            if (!writeString(stream, descriptor.id) || !writeGraphicsSourceRelationsRecord(descriptor, encoded)
+            if (!writeString(stream, descriptor.id) || !writeGraphicsSourceReferencesRecord(descriptor.derivedFromSources, encoded)
                 || !writeSizedRecord(stream, encoded)) return false;
         }
         return true;
@@ -724,24 +655,13 @@ bool readSourceRelations(QDataStream& stream, GraphicsFrameContent& content)
         std::string id;
         std::vector<std::uint8_t> encoded;
         if (!readString(stream, id) || !readSizedRecord(stream, encoded)) return false;
-        auto relations = readGraphicsSourceRelationsRecord(encoded.data(), encoded.size());
-        if (!relations || (relations.value().sampleAliases.empty() && relations.value().derivedFromSources.empty()))
-            return false;
+        auto references = readGraphicsSourceReferencesRecord(encoded.data(), encoded.size());
+        if (!references || references.value().empty()) return false;
         const auto attach = [&](auto& resources) {
             const auto found = std::find_if(resources.begin(), resources.end(),
                 [&](const auto& resource) { return resource.descriptor.id == id; });
-            if (found == resources.end() || !found->descriptor.sampleAliases.empty()
-                || !found->descriptor.derivedFromSources.empty()) return false;
-            // An aliased sample is not independently stored in the typed payload.
-            if (!relations.value().sampleAliases.empty())
-            {
-                using Payload = std::decay_t<decltype(found->payload)>;
-                if constexpr (std::is_same_v<Payload, GraphicsImage>) {
-                    if (!found->payload.pixels.empty()) return false;
-                } else return false;
-            }
-            found->descriptor.sampleAliases = std::move(relations.value().sampleAliases);
-            found->descriptor.derivedFromSources = std::move(relations.value().derivedFromSources);
+            if (found == resources.end() || !found->descriptor.derivedFromSources.empty()) return false;
+            found->descriptor.derivedFromSources = std::move(references).value();
             return true;
         };
         if (!attach(content.images) && !attach(content.ranges) && !attach(content.pointClouds) && !attach(content.surfaces))
@@ -756,7 +676,6 @@ GraphicsFrameFileLoadResult readFrameRecord(
     const bool loadedFromFile,
     const std::shared_ptr<const void>& storageOwner,
     const GraphicsSceneFileIO::StorageResolver& storageResolver,
-    const FileVersion& fileVersion,
     const bool coverageSchema)
 {
     GraphicsFrameAssembler builder(context);
@@ -798,9 +717,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
         return true;
     };
     GraphicsFrameContent& content = builder.content();
-    if (!readResources(content.images, [&](QDataStream& s, auto& image) {
-            return readGraphicsImage(s, builder, image.payload, storageOwner, storageResolver, fileVersion);
-        })
+    if (!readResources(content.images, [](QDataStream& s, auto& image) { return readDescription(s, image.payload); })
         || !readResources(content.ranges, [](QDataStream& s, auto& range) { return readDescription(s, range.payload); })
         || !readResources(content.pointClouds, [](QDataStream& s, auto& cloud) { return readDescription(s, cloud.payload); })
         || !readResources(content.surfaces, [](QDataStream& s, auto& mesh) { return readDescription(s, mesh.payload); })
@@ -924,7 +841,7 @@ GraphicsSceneFileLoadResult readSceneImpl(
                                 QStringLiteral("The GraphicsFrame scene repeats a source ID."));
         }
         GraphicsFrameFileLoadResult record =
-            readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver, fileVersion, coverageSchema);
+            readFrameRecord(stream, context, loadedFromFile, storageOwner, storageResolver, coverageSchema);
         if (!record.succeeded())
         {
             GraphicsSceneFileLoadResult failed = sceneFailure(record.error, record.diagnostic, record.frameError);
@@ -993,10 +910,7 @@ GraphicsFileSaveResult writeFrameRecord(QDataStream& stream, const GraphicsFrame
         return stream.status() == QDataStream::Ok;
     };
     if (!writeFrameMetadata(stream, frame.metadata())
-        || !writeResources(frame.images(), [](QDataStream& s, const auto& image) {
-            return writeGraphicsImage(s, image.payload,
-                graphics_frame_detail::hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels));
-        })
+        || !writeResources(frame.images(), [](QDataStream& s, const auto& image) { return writeDescription(s, image.payload); })
         || !writeResources(frame.ranges(), [](QDataStream& s, const auto& range) { return writeDescription(s, range.payload); })
         || !writeResources(frame.pointClouds(), [](QDataStream& s, const auto& cloud) { return writeDescription(s, cloud.payload); })
         || !writeResources(frame.surfaces(), [](QDataStream& s, const auto& mesh) { return writeDescription(s, mesh.payload); })

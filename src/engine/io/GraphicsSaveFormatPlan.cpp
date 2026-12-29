@@ -209,12 +209,12 @@ GraphicsFileSaveResult execute(const Request& request)
         }
         if (snapshot.image.isWideScalar())
         {
-            if (!snapshot.image.nativeImage.has_value())
+            if (!snapshot.image.nativeImage)
             {
                 result.error = translateFilter("The selected format is not available for the current data.");
                 return result;
             }
-            return GraphicsImageFileWriter::saveImage(*snapshot.image.nativeImage, destination);
+            return GraphicsImageFileWriter::saveImage(snapshot.image.nativeImage, destination);
         }
         if (!GraphicsImageFileWriter::isSupportedExtension(extension))
         {

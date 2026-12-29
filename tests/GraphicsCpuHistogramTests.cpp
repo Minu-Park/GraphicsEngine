@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 
+#include "GraphicsImageFixture.h"
 #include "data/GraphicsCpuHistogram.h"
 #include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -16,21 +17,10 @@
 namespace {
 
 template <typename T>
-GraphicsImage paddedImage(GraphicsImagePixelFormat format, int width, int height, const std::vector<T>& values)
+GraphicsImageHandle image(GraphicsPixelFormat format, int width, int height, const std::vector<T>& values)
 {
-    assert(values.size() == static_cast<std::size_t>(width) * height);
-    GraphicsFrameAssembler builder;
-    GraphicsImage result;
-    result.width = width;
-    result.height = height;
-    result.stride = width * sizeof(T) + 3U;
-    result.pixelFormat = format;
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(result.stride) * height, 0xFE);
-    for (int y = 0; y < height; ++y)
-        std::memcpy(bytes.data() + static_cast<std::size_t>(y) * result.stride,
-            values.data() + static_cast<std::size_t>(y) * width, static_cast<std::size_t>(width) * sizeof(T));
-    result.pixels = builder.adopt(std::move(bytes)).value();
-    assert(result.isValid());
+    auto result = publishedImage(paddedImage(format, width, height, width * static_cast<int>(sizeof(T)) + 3, values));
+    assert(result && values.size() == static_cast<std::size_t>(width) * height);
     return result;
 }
 
@@ -45,7 +35,7 @@ HistogramBinPlanInput integralDeclared(int bits)
 
 void clippedAndDeclaredCodeHistogram()
 {
-    const auto mono8 = paddedImage<std::uint8_t>(GraphicsImagePixelFormat::Mono8, 4, 3,
+    const auto mono8 = image<std::uint8_t>(GraphicsPixelFormat::Mono8, 4, 3,
         {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
     const auto rotated = GraphicsCpu::histogramRectangle(mono8, {0, 1, 3, 1.5, 45}, integralDeclared(8)).value();
     assert(rotated.plan.valid && rotated.plan.discreteUnitBins && !rotated.plan.observedDomain);
@@ -58,15 +48,8 @@ void clippedAndDeclaredCodeHistogram()
 
     // Use explicit little-endian bytes. The selected field is 10-bit native
     // codes in 16-bit storage, not the full-frame API's storage lattice.
-    GraphicsFrameAssembler builder;
-    GraphicsImage widened;
-    widened.width = 4;
-    widened.height = 1;
-    widened.stride = 11;
-    widened.pixelFormat = GraphicsImagePixelFormat::Mono16;
-    widened.pixels = builder.adopt(std::vector<std::uint8_t>{0x00, 0x00, 0x00, 0x02, 0xFF, 0x03,
-        0xE8, 0xFD, 0xFE, 0xFE, 0xFE}).value();
-    widened.declaredMonoSourceBits = 10;
+    const auto widened = publishedImage({4, 1, GraphicsPixelFormat::Mono16,
+        {0x00, 0x00, 0x00, 0x02, 0xFF, 0x03, 0xE8, 0xFD, 0xFE, 0xFE, 0xFE}, 11, 10});
     const auto exact = GraphicsCpu::histogramRectangle(widened, {1, 0, 3, 1, 0}, integralDeclared(10)).value();
     assert(exact.plan.bins == 1024 && exact.plan.edge(1024) == 1023.5 && exact.statistics.count == 3);
     assert(exact.binCounts[0] == 1 && exact.binCounts[512] == 1 && exact.binCounts[1023] == 1);
@@ -83,13 +66,13 @@ void observedWideAndFloatHistograms()
     HistogramBinPlanInput codes;
     codes.domain = HistogramDomainRule::ObservedCodes;
     codes.integralCodes = true;
-    const auto wide = paddedImage<std::uint32_t>(GraphicsImagePixelFormat::Mono32, 3, 1,
+    const auto wide = image<std::uint32_t>(GraphicsPixelFormat::Mono32, 3, 1,
         {16777216U, 16777217U, 4000000000U});
     const auto exact = GraphicsCpu::histogramRectangle(wide, {0.5, 0, 2, 1, 0}, codes).value();
     assert(exact.plan.observedDomain && exact.plan.discreteUnitBins);
     assert(exact.plan.bins == 2 && exact.binCounts == std::vector<std::uint64_t>({1, 1}));
     assert(exact.statistics.mean == 16777216.5 && exact.plan.binIndex(16777217.0) == 1);
-    const auto signedImage = paddedImage<std::int32_t>(GraphicsImagePixelFormat::Mono32Signed, 2, 1, {-7, 8});
+    const auto signedImage = image<std::int32_t>(GraphicsPixelFormat::Data32s, 2, 1, {-7, 8});
     const auto signedResult = GraphicsCpu::histogramRectangle(signedImage, {}, codes).value();
     assert(signedResult.plan.edge(0) == -7.5 && signedResult.binCounts[0] == 1 && signedResult.binCounts[15] == 1);
 
@@ -98,7 +81,7 @@ void observedWideAndFloatHistograms()
     floating.requestedBins = 4;
     floating.domain = HistogramDomainRule::DeclaredUnlessObservedOutside;
     floating.declaredMaximum = 1.0;
-    const auto f32 = paddedImage<float>(GraphicsImagePixelFormat::Mono32Float, 6, 1,
+    const auto f32 = image<float>(GraphicsPixelFormat::Mono32f, 6, 1,
         {-100, 0.125f, 0.625f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 200});
     const auto inside = GraphicsCpu::histogramRectangle(f32, {2.5, 0, 4, 1, 0}, floating).value();
     assert(inside.statistics.total == 4 && inside.statistics.count == 2 && inside.statistics.mean == 0.375);

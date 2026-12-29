@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "GraphicsEngineExport.h"
 
 /**
@@ -48,7 +50,7 @@ public:
      *       remain available to metrology.
      */
     [[nodiscard]] static AnalysisDataset fromGraphicsImage(
-        const GraphicsImage& image,
+        const GraphicsImageReader& image,
         const AnalysisRequest& request);
 
     /** Data-only analysis of an exact native image snapshot and its explicit coverage, if present. */

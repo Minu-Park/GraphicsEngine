@@ -60,7 +60,7 @@ GraphicsFrame makeSingleImageFrame(const std::string& id, const int gray)
     GraphicsFrameAssembler builder;
     QImage image(4, 4, QImage::Format_Grayscale8);
     image.fill(static_cast<uchar>(gray));
-    builder.addImage(id, graphicsImageFromQImage(builder, image).value(), "Image", "");
+    addGraphicsImage(builder, id, graphicsImageFromQImage(builder, image).value(), "Image", "");
     return std::move(builder).publish().value();
 }
 
@@ -69,7 +69,7 @@ GraphicsFrame makeRangeImageFrame()
     GraphicsFrameAssembler builder;
     QImage image(4, 4, QImage::Format_Grayscale8);
     image.fill(20);
-    builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+    addGraphicsImage(builder, "image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
     RangeSamples range;
     range.width = 4;
     range.height = 4;

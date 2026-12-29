@@ -11,7 +11,7 @@
 
 GraphicsResult<GraphicsFrame> produceFrame();
 bool canDescribeStandardSampleLayout();
-bool canPublishStandardSourceView();
+bool canShowSourceComponent();
 bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output);
 bool produceCoverageSourceImages(GraphicsFrame& output);
 
@@ -107,6 +107,14 @@ static int verifyAffineSourceRange()
     return EXIT_SUCCESS;
 }
 
+/** The component with the samples of an image, or null if its first channel names none. */
+static const GraphicsSampleComponentResource* samplesOf(const GraphicsFrame& frame, const GraphicsImage& image)
+{
+    for (const auto& component : frame.sourceComponents())
+        if (component.descriptor.id == image.channels[0].componentId) return &component;
+    return nullptr;
+}
+
 static int verifyCoverageSourceImages()
 {
     using State = GraphicsRasterSampleCoverage;
@@ -115,13 +123,16 @@ static int verifyCoverageSourceImages()
     // The producer's local arrays and builder are gone. Read only the
     // published public frame and its explicit metadata.
     EXPECT(produceCoverageSourceImages(frame));
-    EXPECT(frame.isValid() && frame.sourceComponents().size() == 2U && frame.images().size() == 4U);
-    const auto& reported = frame.sourceComponents()[0];
-    const auto& alias = frame.images()[0];
+    EXPECT(frame.isValid() && frame.sourceComponents().size() == 4U && frame.images().size() == 4U);
+    const auto& reportedImage = frame.images()[0];
     const auto& crop = frame.images()[1];
     const auto& unknown = frame.images()[2];
-    const auto& unreported = frame.sourceComponents()[1];
-    const auto& unreportedAlias = frame.images()[3];
+    const auto& unreportedImage = frame.images()[3];
+    EXPECT(samplesOf(frame, reportedImage.payload) && samplesOf(frame, crop.payload)
+        && samplesOf(frame, unreportedImage.payload));
+    const auto& reported = *samplesOf(frame, reportedImage.payload);
+    const auto& cropSamples = *samplesOf(frame, crop.payload);
+    const auto& unreported = *samplesOf(frame, unreportedImage.payload);
 
     const GraphicsFormatIdentity expectedFormat{GraphicsFormatAuthority::GenTL, 0x01080001U, 4U, {}};
     const std::uint8_t expectedRows[]{0, 42, 0, 0, 5, 0xA1, 6, 7, 255, 9, 10, 0xB2};
@@ -138,19 +149,18 @@ static int verifyCoverageSourceImages()
         EXPECT(bytes.size() == sizeof(expectedRows));
         EXPECT(std::equal(std::begin(expectedRows), std::end(expectedRows), bytes.begin()));
     }
-    EXPECT(reported.descriptor.id == "reported" && alias.descriptor.id == "reported-alias");
-    EXPECT(unreported.descriptor.id == "unreported" && unreportedAlias.descriptor.id == "unreported-alias");
-    EXPECT(alias.payload.width == 5 && alias.payload.height == 2 && alias.payload.stride == 6);
-    EXPECT(alias.payload.pixelFormat == GraphicsImagePixelFormat::Mono8);
-    EXPECT(alias.payload.data() == reported.payload.partBytes.front().data());
-    EXPECT(unreportedAlias.payload.data() == unreported.payload.partBytes.front().data());
-    EXPECT(alias.descriptor.sampleAliases.size() == 1U && !alias.descriptor.rasterCoverage);
-    EXPECT(alias.descriptor.sampleAliases.front().sourceComponentId == reported.descriptor.id
-        && alias.descriptor.sampleAliases.front().partIndex == 0U);
+    EXPECT(reported.descriptor.id == "reported" && reportedImage.descriptor.id == "reported-image");
+    EXPECT(unreported.descriptor.id == "unreported" && unreportedImage.descriptor.id == "unreported-image");
+    EXPECT(reportedImage.payload.width == 5 && reportedImage.payload.height == 2 && !reportedImage.payload.channels[1]);
+    const auto shown = frame.read(reportedImage.payload.channels[0]);
+    EXPECT(shown && shown.isComplete() && shown.channel().bits == 8U);
+    for (int row = 0; row < 2; ++row)
+        for (int column = 0; column < 5; ++column) EXPECT(shown.value(column, row) == expectedRows[row * 6 + column]);
+    EXPECT(!reportedImage.descriptor.rasterCoverage);
     const auto* attr = reported.descriptor.capture.attributes.find("Synthetic.CoverageSource");
     EXPECT(attr && attr->type == GraphicsAttributeType::Integer && attr->integer == 0);
 
-    const auto declared = frame.imageRasterCoverage(alias.descriptor.id);
+    const auto declared = frame.imageRasterCoverage(reportedImage.descriptor.id);
     EXPECT(reported.descriptor.rasterCoverage && declared && declared->resourceId == reported.descriptor.id);
     EXPECT(declared->report == &*reported.descriptor.rasterCoverage && declared->report->sourcePartIndex == 0U);
     EXPECT(std::holds_alternative<Regions>(declared->report->coverage));
@@ -166,13 +176,14 @@ static int verifyCoverageSourceImages()
     // A crop is independently owned and has an explicit complete report of
     // its own smaller measured grid, not an implicit inheritance of raw coverage.
     EXPECT(crop.descriptor.id == "measured-crop" && crop.payload.width == 2 && crop.payload.height == 2);
-    EXPECT(crop.descriptor.sampleAliases.empty() && crop.descriptor.derivedFromSources.size() == 1U);
+    EXPECT(crop.descriptor.derivedFromSources.size() == 1U);
     EXPECT(crop.descriptor.derivedFromSources.front().sourceComponentId == reported.descriptor.id
         && crop.descriptor.derivedFromSources.front().partIndex == 0U);
-    EXPECT(crop.payload.data() != reported.payload.partBytes.front().data());
     const std::uint8_t expectedCrop[]{0, 42, 6, 7};
-    EXPECT(crop.payload.pixels.size() == sizeof(expectedCrop));
-    EXPECT(std::equal(std::begin(expectedCrop), std::end(expectedCrop), crop.payload.pixels.begin()));
+    const auto& cropBytes = cropSamples.payload.partBytes.front();
+    EXPECT(&cropSamples != &reported && cropBytes.data() != reported.payload.partBytes.front().data());
+    EXPECT(cropBytes.size() == sizeof(expectedCrop));
+    EXPECT(std::equal(std::begin(expectedCrop), std::end(expectedCrop), cropBytes.begin()));
     const auto complete = frame.imageRasterCoverage(crop.descriptor.id);
     EXPECT(crop.descriptor.rasterCoverage && complete && complete->resourceId == crop.descriptor.id);
     EXPECT(complete->report == &*crop.descriptor.rasterCoverage && !complete->report->sourcePartIndex);
@@ -188,8 +199,8 @@ static int verifyCoverageSourceImages()
     EXPECT(std::holds_alternative<Regions>(unknownCoverage->report->coverage));
     EXPECT(std::get<Regions>(unknownCoverage->report->coverage).empty());
     EXPECT(graphicsRasterCoverageAt(unknownCoverage->report->coverage, 0U, 0U) == State::Unknown);
-    EXPECT(!unreported.descriptor.rasterCoverage && !unreportedAlias.descriptor.rasterCoverage);
-    EXPECT(!frame.imageRasterCoverage(unreportedAlias.descriptor.id));
+    EXPECT(!unreported.descriptor.rasterCoverage && !unreportedImage.descriptor.rasterCoverage);
+    EXPECT(!frame.imageRasterCoverage(unreportedImage.descriptor.id));
     return EXIT_SUCCESS;
 }
 
@@ -205,7 +216,7 @@ int main(int argc, char* argv[])
     const auto coverage = verifyCoverageSourceImages();
     if (coverage != EXIT_SUCCESS) return coverage;
     EXPECT(canDescribeStandardSampleLayout());
-    EXPECT(canPublishStandardSourceView());
+    EXPECT(canShowSourceComponent());
     const auto result = produceFrame();
     EXPECT(result);
     const GraphicsFrame& frame = result.value();
@@ -213,8 +224,12 @@ int main(int argc, char* argv[])
     EXPECT(frame.pointClouds().size() == 1 && frame.surfaces().size() == 1);
 
     const GraphicsImage& image = frame.images()[0].payload;
-    EXPECT(image.width == 2 && image.height == 2 && image.stride == 2);
-    EXPECT(image.data()[0] == 1 && image.data()[1] == 2 && image.data()[2] == 3 && image.data()[3] == 4);
+    const auto pixels = frame.read(image.channels[0]);
+    EXPECT(image.width == 2 && image.height == 2 && pixels && pixels.width() == 2 && pixels.height() == 2);
+    EXPECT(pixels.value(0, 0) == 1.0 && pixels.value(1, 0) == 2.0 && pixels.value(0, 1) == 3.0 && pixels.value(1, 1) == 4.0);
+    // The builder left out the padding of the rows when it copied them.
+    const auto stored = pixels.view<std::uint8_t>();
+    EXPECT(stored && stored->rowStep == 2);
 
     const auto& range = frame.ranges()[0];
     EXPECT(range.descriptor.id == "range" && range.payload.isValid());
@@ -222,8 +237,10 @@ int main(int argc, char* argv[])
     EXPECT(heights && heights.physical(2, 1) == 2.0 && heights.value(0, 1) == 4.0 && !heights.physical(0, 1));
     EXPECT(!range.descriptor.capture.attributes.empty());
 
-    EXPECT(frame.pointClouds()[0].payload.xyz[5] == 7.0F && frame.pointClouds()[0].payload.rgb[5] == 8);
-    EXPECT(frame.surfaces()[0].payload.triangles[2] == 2U);
+    const PointCloudData& cloud = frame.pointClouds()[0].payload;
+    EXPECT(frame.read(cloud.z).physical(1, 0) == 7.0 && frame.read(cloud.color.blue).value(1, 0) == 8.0);
+    const SurfaceMeshData& surface = frame.surfaces()[0].payload;
+    EXPECT(frame.read(surface.x).physical(1, 0) == 1.0 && frame.read(surface.triangles).value(2, 0) == 2.0);
 
     const float depth[]{1.0F, 2.0F};
     const auto single = GraphicsFrame::fromRange(depth, 2, 1);

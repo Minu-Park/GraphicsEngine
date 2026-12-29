@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file ImageHoverSampler.h
  * @brief Pointer readouts for native images and RangeFrame pages.
@@ -58,7 +60,7 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * grid (if reported). Unavailable/unknown cells have distinct nonnumeric
  * labels; absent or measured coverage retains the existing formatting.
  */
-[[nodiscard]] QString nativePixelValueText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
+[[nodiscard]] QString nativePixelValueText(const GraphicsImageReader& image, const ImageDisplayPlan::Plan& plan,
                                           const QPoint& pixel,
                                           const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
 /** @brief Formats a valid range field in the selected unit, or an em dash for missing data. */
@@ -74,7 +76,7 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * grid. It does not change numerical validity or the existing encoded readout.
  * @return Empty text for an invalid image or a pixel outside it.
  */
-[[nodiscard]] QString nativeHoverText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
+[[nodiscard]] QString nativeHoverText(const GraphicsImageReader& image, const ImageDisplayPlan::Plan& plan,
                                       const QPoint& pixel, const QImage& jpegRaster = {},
                                       const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt,
                                       GraphicsContentKind content = GraphicsContentKind::Unspecified);

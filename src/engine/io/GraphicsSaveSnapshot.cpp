@@ -1,6 +1,7 @@
 #include "GraphicsSaveSnapshot.h"
 
 #include "data/GraphicsResourceAssembly.h"
+#include "engine/backends/ImageChannelConversion.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
@@ -50,7 +51,7 @@ bool GraphicsSaveImageSource::isValid() const noexcept
     switch (kind)
     {
     case GraphicsSaveImageKind::NativeImage:
-        return nativeImage.has_value() && nativeImage->isValid();
+        return nativeImage.isValid();
     case GraphicsSaveImageKind::RangeFrameSource:
         return rangeFrame && rangeFrame->isValid();
     case GraphicsSaveImageKind::QImageSource:
@@ -64,7 +65,7 @@ bool GraphicsSaveImageSource::isValid() const noexcept
 bool GraphicsSaveImageSource::isWideScalar() const noexcept
 {
     return kind == GraphicsSaveImageKind::NativeImage
-        && nativeImage.has_value() && graphicsImageHasWideScalar(nativeImage->pixelFormat);
+        && nativeImage && graphicsImageHasWideScalar(GraphicsImageReader(nativeImage).info);
 }
 
 bool GraphicsSaveImageSource::isGrayscale() const
@@ -87,25 +88,13 @@ bool GraphicsSaveImageSource::isGrayscale() const
             return false;
         }
     }
-    if (kind != GraphicsSaveImageKind::NativeImage || !nativeImage.has_value())
+    if (kind != GraphicsSaveImageKind::NativeImage || !nativeImage)
     {
         return false;
     }
-    switch (nativeImage->pixelFormat)
-    {
-    case GraphicsImagePixelFormat::Mono8:
-    case GraphicsImagePixelFormat::Mono10:
-    case GraphicsImagePixelFormat::Mono12:
-    case GraphicsImagePixelFormat::Mono14:
-    case GraphicsImagePixelFormat::Mono16:
-    case GraphicsImagePixelFormat::Mono32:
-    case GraphicsImagePixelFormat::Binary:
-    case GraphicsImagePixelFormat::Mono32Signed:
-    case GraphicsImagePixelFormat::Mono32Float:
-        return true;
-    default:
-        return false;
-    }
+    const auto info = GraphicsImageReader(nativeImage).info;
+    const auto family = info.family;
+    return info.scalar || family == GraphicsImagePixelFamily::Mono || family == GraphicsImagePixelFamily::Binary;
 }
 
 QSize GraphicsSaveImageSource::size() const
@@ -113,7 +102,7 @@ QSize GraphicsSaveImageSource::size() const
     switch (kind)
     {
     case GraphicsSaveImageKind::NativeImage:
-        return nativeImage.has_value() ? QSize(nativeImage->width, nativeImage->height) : QSize{};
+        return nativeImage ? QSize(nativeImage->width, nativeImage->height) : QSize{};
     case GraphicsSaveImageKind::RangeFrameSource:
         return rangeFrame ? QSize(rangeFrame->width, rangeFrame->height) : QSize{};
     case GraphicsSaveImageKind::QImageSource:
@@ -136,8 +125,9 @@ QImage GraphicsSaveImageSource::render() const
         // backdrop conversion state and is safe to move to a save worker later.
         QImage conversionBuffer;
         ImageDisplayTransform transform;
-        const auto plan = ImageDisplayPlan::resolve(*nativeImage, colorView);
-        transform.setNativeSourceImage(*nativeImage, plan, conversionBuffer, {}, kSaveRenderThreads, scalarWindow);
+        const GraphicsImageReader image(NativeImageConversion::displayableImage(nativeImage));
+        const auto plan = ImageDisplayPlan::resolve(image, colorView);
+        transform.setNativeSourceImage(image, plan, conversionBuffer, {}, kSaveRenderThreads, scalarWindow);
         return transform.displayImage();
     }
     QImage source;

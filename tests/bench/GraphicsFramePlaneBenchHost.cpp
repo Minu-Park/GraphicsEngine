@@ -1,3 +1,4 @@
+#include "../GraphicsImageFixture.h"
 #include "BenchAllocation.h"
 #include "BenchProcess.h"
 #include "backend/GraphicsEngine.h"
@@ -94,8 +95,8 @@ static bool run(int width, int height, double fps, int credits, double seconds, 
         for (auto& frame : batch) {
             const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
             std::lock_guard<std::mutex> lock(mutex);
-            if (frame.images().size() != 1 || frame.images()[0].payload.pixels.size() != bytes) { ++failures; continue; }
-            const auto& pixels = frame.images()[0].payload.pixels;
+            if (frame.images().size() != 1 || imageBytesRef(frame).size() != bytes) { ++failures; continue; }
+            const auto& pixels = imageBytesRef(frame);
             std::uint64_t seq = 0; std::int64_t sent = 0, copied = 0, start = 0;
             std::memcpy(&seq, pixels.data(), 8); std::memcpy(&sent, pixels.data()+8, 8); std::memcpy(&copied, pixels.data()+16, 8); std::memcpy(&start, pixels.data()+24, 8);
 

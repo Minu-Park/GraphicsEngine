@@ -58,7 +58,9 @@ struct PixelPathDistance
 
     double append(int i, int x, int y) noexcept
     {
-        if (i > 0) distance += std::hypot(static_cast<double>(x - previousX), static_cast<double>(y - previousY));
+        // Steps are at most a few pixels long, so squares are exact. std::hypot() would be a call in the sampling loop.
+        const double dx = static_cast<double>(x - previousX), dy = static_cast<double>(y - previousY);
+        if (i > 0) distance += std::sqrt(dx * dx + dy * dy);
         previousX = x;
         previousY = y;
         return distance;

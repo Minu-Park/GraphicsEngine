@@ -336,60 +336,12 @@ public:
     /** Metadata of this in-progress transaction. */
     [[nodiscard]] GraphicsFrameMetadata& metadata() { return ensureContent().metadata; }
 
-    /**
-     * Materializes no sample arrays. Reconstructs immutable typed views after
-     * the canonical physical parts have been placed or remapped.
-     * The same step is used by frame records before their structure check.
-     */
-    [[nodiscard]] static bool resolveSourceAliases(GraphicsFrameContent& content) noexcept
-    {
-        const auto sourcePart = [&](const GraphicsSampleAlias& alias,
-                                    const int width, const int height, const int stride,
-                                    const GraphicsImagePixelFormat pixelFormat,
-                                    const GraphicsImagePacking packing)
-            -> const GraphicsSpan<std::uint8_t>* {
-            const auto source = std::find_if(content.sourceComponents.begin(), content.sourceComponents.end(),
-                [&](const auto& resource) { return resource.descriptor.id == alias.sourceComponentId; });
-            if (source == content.sourceComponents.end() || alias.partIndex >= source->payload.partBytes.size())
-                return nullptr;
-            const auto shape = sourceViewShape(source->payload.layout, alias.partIndex);
-            const auto& bytes = source->payload.partBytes[alias.partIndex];
-            if (!shape || shape->width != width || shape->height != height || shape->stride != stride
-                || shape->pixelFormat != pixelFormat || shape->packing != packing || !shape->matchesReadableBytes(bytes.size()))
-                return nullptr;
-            if (reinterpret_cast<std::uintptr_t>(bytes.data()) % shape->alignment != 0U)
-                return nullptr;
-            return &bytes;
-        };
-        for (auto& resource : content.images)
-        {
-            if (resource.descriptor.sampleAliases.empty()) continue;
-            const auto& alias = resource.descriptor.sampleAliases.front();
-            auto& image = resource.payload;
-            if (resource.descriptor.sampleAliases.size() != 1U || alias.sample != GraphicsAliasedSample::ImagePixels)
-                return false;
-            const auto* bytes = sourcePart(alias, image.width, image.height, image.stride,
-                                           image.pixelFormat, image.packing);
-            if (!bytes) return false;
-            if (!image.pixels.empty() && (image.pixels.data() != bytes->data()
-                || image.pixels.size() != bytes->size() || image.pixels.allocation() != bytes->allocation())) return false;
-            image.pixels = *bytes;
-        }
-        const auto noAliases = [](const auto& resources) {
-            return std::all_of(resources.begin(), resources.end(),
-                               [](const auto& resource) { return resource.descriptor.sampleAliases.empty(); });
-        };
-        return noAliases(content.sourceComponents) && noAliases(content.ranges) && noAliases(content.pointClouds) && noAliases(content.surfaces);
-    }
-
     /** Publishes once; the write regions and content() must not be used afterwards. */
     [[nodiscard]] GraphicsResult<GraphicsFrame> publish()
     {
         if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
         GraphicsFrameContent& content = ensureContent();
-        if (!resolveSourceAliases(content))
-            return {GraphicsFrameError::InvalidInput, "A sample alias does not match the original source part."};
         if (!content.isValid()) return {GraphicsFrameError::InvalidInput, content.validationFailureReason()};
         if (m_context->isManaged() && !allSpansBelongToManagedDomain(content))
         {

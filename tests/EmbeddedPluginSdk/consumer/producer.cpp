@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,7 +22,7 @@ GraphicsResult<GraphicsFrame> produceFrame()
     source.data = rows;
     source.width = 2;
     source.height = 2;
-    source.format = GraphicsImagePixelFormat::Mono8;
+    source.format = GraphicsPixelFormat::Mono8;
     source.stride = 3;
     source.bytes = sizeof(rows);
 
@@ -31,18 +33,21 @@ GraphicsResult<GraphicsFrame> produceFrame()
     const auto z = range.addZ<std::uint16_t>();
     const auto validity = range.addValidity(range->z);
     range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
-    auto cloud = builder.addPointCloud("cloud", 2, GraphicsPointCloudChannel::Rgb);
+    auto cloud = builder.addPointCloud("cloud", 2);
+    const auto points = cloud.addXyz<float>();
+    const auto colors = cloud.addColor<std::uint8_t>();
     auto surface = builder.addSurface("surface", 3, 1);
+    const float corners[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
+    surface.addXyz(corners);
+    const auto triangles = surface.addTriangles();
     if (range && cloud && surface)
     {
         std::fill_n(z.data(), 6, std::uint16_t{4});
         std::fill_n(validity.data(), 6, std::uint8_t{1});
         validity.row(1)[0] = 0U;
-        std::fill_n(cloud.xyz(), 6, 7.0F);
-        std::fill_n(cloud.rgb(), 6, std::uint8_t{8});
-        const float corners[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
-        std::copy_n(corners, 9, surface.xyz());
-        for (std::uint32_t i = 0; i != 3; ++i) surface.triangles()[i] = i;
+        std::fill_n(points.data(), 6, 7.0F);
+        std::fill_n(colors.data(), 6, std::uint8_t{8});
+        for (std::uint32_t i = 0; i != 3; ++i) triangles.data()[i] = i;
     }
     return builder.publish();
 }
@@ -73,8 +78,8 @@ bool canDescribeStandardSampleLayout()
         && component.parts[1].rowStartBit(1U) == 48U && component.parts[2].rowStartBit(1U) == 56U;
 }
 
-// A source view is selected by its actual standard layout, not a private format ID.
-bool canPublishStandardSourceView()
+// An image shows the samples of a source component where they are, whoever named their format.
+bool canShowSourceComponent()
 {
     const std::uint8_t bytes[]{0x12U, 0x50U, 0x34U, 0xE7U};
     GraphicsSampleComponentLayout layout;
@@ -87,22 +92,26 @@ bool canPublishStandardSourceView()
     part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
     part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
     part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
-    if (!graphicsSourceCanAliasImage(layout, 0U, sizeof(bytes))) return false;
+    const auto isShown = [&bytes](const GraphicsFrame& frame, const std::string_view id) {
+        const auto& image = frame.firstImage()->payload;
+        const auto samples = frame.read(image.channels[0]);
+        return image.width == 2 && image.height == 1 && image.channels[0] == GraphicsChannelRef{std::string(id), 0U}
+            && !image.channels[1] && samples.channel().bits == 12U && samples.value(0, 0) == 0x012
+            && samples.value(1, 0) == 0x345
+            && std::all_of(frame.sourceComponents().begin(), frame.sourceComponents().end(), [&](const auto& source) {
+                   const auto& stored = source.payload.partBytes[0];
+                   return stored.size() == sizeof(bytes) && std::equal(bytes, bytes + sizeof(bytes), stored.data());
+               });
+    };
     GraphicsFrameBuilder builder;
-    builder.addSourceComponent("original", layout, {{bytes, sizeof(bytes)}});
-    const auto view = builder.addSourceImageView("view", "original", 0U);
-    if (view.data()) return false;
+    builder.addImage("view", builder.addSourceComponent("original", layout, {{bytes, sizeof(bytes)}}));
     const auto frame = builder.publish();
-    if (!frame) return false;
-    const auto& image = frame.value().firstImage()->payload;
-    const auto& original = frame.value().firstSourceComponent()->payload;
-    if (image.pixelFormat != GraphicsImagePixelFormat::Mono12 || image.packing != GraphicsImagePacking::Packed
-        || image.stride != 4 || image.data() != original.partBytes[0].data()
-        || original.layout.format != layout.format || !std::equal(bytes, bytes + sizeof(bytes), image.pixels.begin()))
+    if (!frame || frame.value().sourceComponents().size() != 1U || !isShown(frame.value(), "original")
+        || frame.value().firstSourceComponent()->payload.layout.format != layout.format)
         return false;
 
-    // A documented layout equivalent does not replace a vendor report,
-    // and a second readable source can have no reported numeric format.
+    // The name that a vendor reports stays beside the standard name of the same layout. A second component can have
+    // no reported format at all; the frame keeps it, but it cannot be shown.
     const GraphicsFormatIdentity reported{GraphicsFormatAuthority::Vendor, 0U, std::nullopt, "Example SDK"};
     const GraphicsFormatIdentity standard{GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
     layout.format = reported;
@@ -111,18 +120,16 @@ bool canPublishStandardSourceView()
     unreported.parts.resize(1U);
     GraphicsFrameBuilder next;
     next.addSourceComponent("unreported", unreported, {{bytes, sizeof(bytes)}});
-    next.addSourceComponent("vendor", layout, {{bytes, sizeof(bytes)}});
-    if (graphicsSourceCanAliasImage(unreported, 0U, sizeof(bytes))
-        || !graphicsSourceCanAliasImage(layout, 0U, sizeof(bytes))) return false;
-    next.addSourceImageView("view", "vendor", 0U);
+    next.addImage("view", next.addSourceComponent("vendor", layout, {{bytes, sizeof(bytes)}}));
     const auto result = next.publish();
-    if (!result || result.value().sourceComponents().size() != 2U) return false;
+    if (!result || result.value().sourceComponents().size() != 2U || !isShown(result.value(), "vendor")) return false;
     const auto sources = result.value().sourceComponents();
+    GraphicsFrameBuilder refused;
+    refused.addImage("view", refused.addSourceComponent("unreported", unreported, {{bytes, sizeof(bytes)}}));
     return !sources[0].payload.layout.format && !sources[0].payload.layout.standardLayoutFormat
         && sources[1].payload.layout.format == reported && sources[1].payload.layout.standardLayoutFormat == standard
-        && result.value().firstImage()->payload.data() == sources[1].payload.partBytes[0].data();
+        && !refused.publish();
 }
-
 
 // This consumer is built from the relocated public source SDK, not GE's
 // internal assembler headers. Return an ordinary physical Range whose Z refers
@@ -218,23 +225,21 @@ bool produceCoverageSourceImages(GraphicsFrame& output)
         {0, 0, 2, 2, State::Measured},
         {2, 0, 1, 2, State::Unavailable},
         {3, 0, 1, 1, State::Unknown}}};
-    builder.addSourceImageView("reported-alias", "reported", 0U);
+    builder.addImage("reported-image", original);
 
-    // A crop of the two measured columns has its own explicit complete grid.
-    // It is not an alias of the original five-column raster.
+    // A crop of the two measured columns has its own samples and its own complete grid.
     const auto derived = builder.addImage("measured-crop",
-        GraphicsImageSource{crop, 2, 2, GraphicsImagePixelFormat::Mono8, 2, sizeof(crop)});
+        GraphicsImageSource{crop, 2, 2, GraphicsPixelFormat::Mono8, 2, sizeof(crop)});
     derived.descriptor().derivedFromSources.push_back({"reported", 0U});
     derived.descriptor().rasterCoverage =
         GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}};
 
     const auto unknown = builder.addImage("explicit-unknown",
-        GraphicsImageSource{unknownSamples, 2, 2, GraphicsImagePixelFormat::Mono8, 2, sizeof(unknownSamples)});
+        GraphicsImageSource{unknownSamples, 2, 2, GraphicsPixelFormat::Mono8, 2, sizeof(unknownSamples)});
     unknown.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
 
     // Same complete source shape and ordinary bytes, but no coverage report.
-    builder.addSourceComponent("unreported", layout, {{rows, sizeof(rows)}});
-    builder.addSourceImageView("unreported-alias", "unreported", 0U);
+    builder.addImage("unreported-image", builder.addSourceComponent("unreported", layout, {{rows, sizeof(rows)}}));
     auto result = builder.publish();
     if (!result) return false;
     output = std::move(result).value();

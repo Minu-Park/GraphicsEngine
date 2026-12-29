@@ -199,9 +199,9 @@ void handlesKeepTheFrame()
     assert(handle && handle.isValid() && handle.descriptor().id == "range");
     assert(GraphicsRangeReader(handle).value(RangeFrameChannel::Range, 2, 0, kMillimeter) == 3.0);
 
-    const auto same = findGraphicsRange(handle.frame(), "range");
+    const auto same = findGraphicsResource(handle.frame(), handle.frame().ranges(), "range");
     assert(same == handle && &*same == &*handle);
-    assert(!findGraphicsRange(handle.frame(), "other"));
+    assert(!findGraphicsResource(handle.frame(), handle.frame().ranges(), "other"));
     // The same samples in another frame are another resource.
     assert(publishedRange(smallRange()) != handle);
 

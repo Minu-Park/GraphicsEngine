@@ -1,5 +1,7 @@
+#include "GraphicsImageFixture.h"
 #include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
+#include "data/detail/GraphicsRangePointIdentity.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
@@ -335,20 +337,15 @@ std::optional<ge::rhi::DrawPayload> makePointPayload(
     const std::vector<std::array<float, 3>>& points,
     const std::vector<std::array<std::uint8_t, 3>>& colors, std::uint64_t revision)
 {
-    GraphicsFrameAssembler builder;
-    std::vector<float> xyz;
-    std::vector<std::uint8_t> rgb;
+    CloudSamples cloud;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
     for (std::size_t i = 0; i < points.size(); ++i) {
-        xyz.insert(xyz.end(), points[i].begin(), points[i].end());
-        rgb.insert(rgb.end(), colors[i].begin(), colors[i].end());
+        cloud.xyz.insert(cloud.xyz.end(), points[i].begin(), points[i].end());
+        cloud.rgb.insert(cloud.rgb.end(), colors[i].begin(), colors[i].end());
     }
-    PointCloudData cloud;
-    cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
-    cloud.xyz = own<float>(builder, std::move(xyz));
-    cloud.rgb = own<std::uint8_t>(builder, std::move(rgb));
     if (cloud.xyz.empty() || cloud.rgb.empty())
         return std::nullopt;
-    return ge::rhi::makeDrawPayload(cloud, revision);
+    return ge::rhi::makeDrawPayload(publishedPoints(cloud), revision);
 }
 
 // One quad, vertices (-5,-5), (5,-5), (5,5), (-5,5) at z=0. On a 200x200
@@ -359,19 +356,16 @@ std::optional<ge::rhi::DrawPayload> makeQuadPayload(
     const std::array<std::array<std::uint8_t, 3>, 4>& colors,
     const std::array<float, 4>& scalars, std::uint64_t revision)
 {
-    GraphicsFrameAssembler builder;
-    SurfaceMeshData mesh;
-    mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
-    mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
-    mesh.triangles = own<std::uint32_t>(builder, {0, 1, 2, 0, 2, 3});
-    std::vector<std::uint8_t> rgb;
+    SurfaceSamples mesh;
+    mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+    mesh.xyz = {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0};
+    mesh.triangles = {0, 1, 2, 0, 2, 3};
     for (const auto& color : colors)
-        rgb.insert(rgb.end(), color.begin(), color.end());
-    mesh.rgb = own<std::uint8_t>(builder, std::move(rgb));
-    mesh.scalars = own<float>(builder, std::vector<float>(scalars.begin(), scalars.end()));
-    if (mesh.xyz.empty() || mesh.triangles.empty() || mesh.rgb.empty() || mesh.scalars.empty())
+        mesh.rgb.insert(mesh.rgb.end(), color.begin(), color.end());
+    mesh.scalarFields.push_back(PointFieldSamples{"Height", std::vector<float>(scalars.begin(), scalars.end()), {}});
+    if (mesh.xyz.empty() || mesh.triangles.empty() || mesh.rgb.empty() || mesh.scalarFields.empty())
         return std::nullopt;
-    return ge::rhi::makeDrawPayload(mesh, revision);
+    return ge::rhi::makeDrawPayload(publishedPoints(mesh), revision);
 }
 
 // The square of makeQuadPayload as a dense grid in one color, large enough to
@@ -381,7 +375,6 @@ std::optional<ge::rhi::DrawPayload> makeLargePayload(
     bool surface, const std::array<std::uint8_t, 3>& color, std::uint64_t revision)
 {
     const std::uint32_t side = surface ? 1250 : 1650;
-    GraphicsFrameAssembler builder;
     std::vector<float> xyz;
     std::vector<std::uint8_t> rgb;
     xyz.reserve(std::size_t{side} * side * 3);
@@ -392,11 +385,12 @@ std::optional<ge::rhi::DrawPayload> makeLargePayload(
             rgb.insert(rgb.end(), color.begin(), color.end());
         }
     if (!surface) {
-        PointCloudData cloud;
-        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
-        cloud.xyz = own<float>(builder, std::move(xyz));
-        cloud.rgb = own<std::uint8_t>(builder, std::move(rgb));
-        return cloud.xyz.empty() || cloud.rgb.empty() ? std::nullopt : ge::rhi::makeDrawPayload(cloud, revision);
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = std::move(xyz);
+        cloud.rgb = std::move(rgb);
+        return cloud.xyz.empty() || cloud.rgb.empty()
+            ? std::nullopt : ge::rhi::makeDrawPayload(publishedPoints(cloud), revision);
     }
     std::vector<std::uint32_t> triangles;
     triangles.reserve(std::size_t{side - 1} * (side - 1) * 6);
@@ -405,13 +399,13 @@ std::optional<ge::rhi::DrawPayload> makeLargePayload(
             const auto at = y * side + x;
             triangles.insert(triangles.end(), {at, at + 1, at + side + 1, at, at + side + 1, at + side});
         }
-    SurfaceMeshData mesh;
-    mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
-    mesh.xyz = own<float>(builder, std::move(xyz));
-    mesh.rgb = own<std::uint8_t>(builder, std::move(rgb));
-    mesh.triangles = own<std::uint32_t>(builder, std::move(triangles));
+    SurfaceSamples mesh;
+    mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+    mesh.xyz = std::move(xyz);
+    mesh.rgb = std::move(rgb);
+    mesh.triangles = std::move(triangles);
     return mesh.xyz.empty() || mesh.rgb.empty() || mesh.triangles.empty()
-        ? std::nullopt : ge::rhi::makeDrawPayload(mesh, revision);
+        ? std::nullopt : ge::rhi::makeDrawPayload(publishedPoints(mesh), revision);
 }
 
 std::size_t uploadPieces(const ge::rhi::DrawPayload& payload)
@@ -537,7 +531,6 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
                                                            float intensityOffset = 0.f)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN();
-    GraphicsFrameAssembler builder;
     std::vector<float> xyz, z, intensity, confidence;
     std::vector<std::uint8_t> rgb;
     for (int row = 0; row < 2; ++row)
@@ -568,34 +561,31 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
             const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(rangeHandle);
             return geometry ? ge::rhi::makeDrawPayload(*geometry, rangeHandle, revision) : std::nullopt;
         }
-        std::vector<std::size_t> rows;
-        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle, true, &rows, nullptr);
-        if (!cloud) return std::nullopt;
-        // Publishing makes the spans readable.
-        builder.addPointCloud("cloud", std::move(cloud).value(), "Cloud");
-        auto frame = std::move(builder).publish();
-        if (!frame) return std::nullopt;
-        return ge::rhi::makeDrawPayload(frame.value().pointClouds().front().payload,
-            ge::rhi::OrganizedSource{rangeHandle, std::move(rows), revision, {}, {}});
+        const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(rangeHandle, nullptr);
+        if (!rows) return std::nullopt;
+        return ge::rhi::makeDrawPayload(
+            ge::rhi::OrganizedSource{rangeHandle, *rows, revision, {}, {}});
     }
-    std::vector<ScalarField> fields;
+    std::vector<PointFieldSamples> fields;
     if (withFields) {
-        fields.push_back({"Intensity", own<float>(builder, std::move(intensity)), {}});
-        fields.push_back({"Confidence", own<float>(builder, std::move(confidence)), {}});
+        fields.push_back(PointFieldSamples{"Intensity", std::move(intensity), {}});
+        fields.push_back(PointFieldSamples{"Confidence", std::move(confidence), {}});
     }
     if (kind == 2) {
-        SurfaceMeshData mesh;
-        mesh.xyz = own<float>(builder, std::move(xyz));
-        mesh.triangles = own<std::uint32_t>(builder, {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4});
-        if (withRgb) mesh.rgb = own<std::uint8_t>(builder, std::move(rgb));
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+        mesh.xyz = std::move(xyz);
+        mesh.triangles = {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4};
+        if (withRgb) mesh.rgb = std::move(rgb);
         mesh.scalarFields = std::move(fields);
-        return ge::rhi::makeDrawPayload(mesh, revision);
+        return ge::rhi::makeDrawPayload(publishedPoints(mesh), revision);
     }
-    PointCloudData cloud;
-    cloud.xyz = own<float>(builder, std::move(xyz));
-    if (withRgb) cloud.rgb = own<std::uint8_t>(builder, std::move(rgb));
+    CloudSamples cloud;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.xyz = std::move(xyz);
+    if (withRgb) cloud.rgb = std::move(rgb);
     cloud.scalarFields = std::move(fields);
-    return ge::rhi::makeDrawPayload(cloud, revision);
+    return ge::rhi::makeDrawPayload(publishedPoints(cloud), revision);
 }
 
 void applyColors(ge::rhi::DrawCore& core, const ColorMappingSettings& settings)
@@ -651,13 +641,11 @@ bool sameFloats(const std::vector<float>& actual, const std::vector<float>& expe
 
 ge::rhi::DrawPayload colorPointPayload(bool scalarField, float value, std::uint64_t revision)
 {
-    GraphicsFrameAssembler builder;
-    PointCloudData cloud;
-    cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
-    auto xyz = builder.adopt(std::vector<float>{0.f, 0.f, scalarField ? 0.f : value});
-    if (scalarField) cloud.scalarFields.push_back({"Intensity", own<float>(builder, {value}), {}});
-    if (xyz) cloud.xyz = std::move(xyz).value();
-    auto payload = ge::rhi::makeDrawPayload(cloud, revision);
+    CloudSamples cloud;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.xyz = {0.f, 0.f, scalarField ? 0.f : value};
+    if (scalarField) cloud.scalarFields.push_back(PointFieldSamples{"Intensity", {value}, {}});
+    auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), revision);
     Q_ASSERT(payload.has_value());
     return std::move(*payload);
 }
@@ -720,14 +708,13 @@ private slots:
             }
             triangles.insert(triangles.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
         }
-        GraphicsFrameAssembler builder;
-        SurfaceMeshData mesh;
-        mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
-        mesh.xyz = own<float>(builder, std::move(xyz));
-        mesh.rgb = own<std::uint8_t>(builder, std::move(rgb));
-        mesh.triangles = own<std::uint32_t>(builder, std::move(triangles));
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+        mesh.xyz = std::move(xyz);
+        mesh.rgb = std::move(rgb);
+        mesh.triangles = std::move(triangles);
         QVERIFY(!mesh.xyz.empty() && !mesh.triangles.empty());
-        auto payload = ge::rhi::makeDrawPayload(mesh, 80);
+        auto payload = ge::rhi::makeDrawPayload(publishedPoints(mesh), 80);
         QVERIFY(payload.has_value());
 
         ge::rhi::DrawCore core;
@@ -768,7 +755,7 @@ private slots:
         QVERIFY(std::abs(vertex->position[0] + 5.0) < 1e-9
                 && std::abs(vertex->position[1] - 5.0) < 1e-9
                 && std::abs(vertex->position[2]) < 1e-9);
-        QVERIFY(vertex->scalar.has_value() && std::abs(*vertex->scalar - 44.125f) < 1e-6);
+        QVERIFY(vertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
         QVERIFY(vertex->rgb.has_value()
                 && *vertex->rgb == (std::array<std::uint8_t, 3>{250, 220, 10}));
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
@@ -794,17 +781,17 @@ private slots:
         }
         const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence,
                                    bool legacyScalar, float lastPrimary = 44.125f) {
-            GraphicsFrameAssembler builder;
-            SurfaceMeshData mesh;
-            mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
-            mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
-            mesh.triangles = own<std::uint32_t>(builder, {0,1,2,0,2,3});
-            mesh.rgb = own<std::uint8_t>(builder, {200,10,10, 10,200,10, 10,10,200, 250,220,10});
-            if (legacyScalar) mesh.scalars = own<float>(builder, {11.25f,22.5f,33.75f,lastPrimary});
-            mesh.scalarFields.push_back({"Intensity", own<float>(builder, {3+offset,4+offset,5+offset,6+offset}), {}});
+            SurfaceSamples mesh;
+            mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+            mesh.xyz = {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0};
+            mesh.triangles = {0,1,2,0,2,3};
+            mesh.rgb = {200,10,10, 10,200,10, 10,10,200, 250,220,10};
+            if (legacyScalar)
+                mesh.scalarFields.push_back(PointFieldSamples{"Height", {11.25f,22.5f,33.75f,lastPrimary}, {}});
+            mesh.scalarFields.push_back(PointFieldSamples{"Intensity", {3+offset,4+offset,5+offset,6+offset}, {}});
             if (confidence)
-                mesh.scalarFields.push_back({"Confidence", own<float>(builder, {.75f,.5f,.25f,.125f}), {}});
-            return ge::rhi::makeDrawPayload(mesh, revision);
+                mesh.scalarFields.push_back(PointFieldSamples{"Confidence", {.75f,.5f,.25f,.125f}, {}});
+            return ge::rhi::makeDrawPayload(publishedPoints(mesh), revision);
         };
         ge::rhi::DrawCore core;
         SurfaceRenderOptions options;
@@ -831,8 +818,7 @@ private slots:
         };
         const QPoint click(58,58); // Hand-derived: in the v0-v2-v3 face, nearest vertex v3.
         const auto sample = [&] { return core.inspect(click, logicalSize); };
-        const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name,
-                               std::optional<float> legacy = std::nullopt) {
+        const auto check = [&](std::uint64_t revision, const std::vector<ge::rhi::PickedScalar>& expected) {
             const auto pick = sample();
             QVERIFY(pick);
             const auto* vertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
@@ -841,15 +827,13 @@ private slots:
             QCOMPARE(vertex->vertex, std::size_t(3));
             QCOMPARE(vertex->position, (std::array<double,3>{-5.,5.,0.}));
             QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{250,220,10}}));
-            QCOMPARE(vertex->scalar, expected);
-            QCOMPARE(vertex->scalarName, name);
-            QCOMPARE(vertex->legacyScalar, legacy);
+            QVERIFY(vertex->scalars == expected);
         };
         const auto intensity = draw(true);
         QVERIFY(ok);
         if (!logicalOnly)
             QVERIFY(intensity.pixelColor(click).red() > intensity.pixelColor(click).blue());
-        check(41, 6.f, QStringLiteral("Intensity"));
+        check(41, {{QStringLiteral("Intensity"), 6.0}});
         const auto firstUploadCount = core.geometryUploads();
         QCOMPARE(firstUploadCount, std::size_t(1));
         auto previous = sample();
@@ -863,14 +847,13 @@ private slots:
         QVERIFY(ok);
         if (!logicalOnly)
             QVERIFY(confidence.pixelColor(click).blue() > confidence.pixelColor(click).red());
-        check(41, 6.f, QStringLiteral("Intensity"));
+        check(41, {{QStringLiteral("Intensity"), 6.0}});
         core.didSubmit();
-        check(41, .125f, QStringLiteral("Confidence"));
+        check(41, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}});
         auto* picked = std::get_if<ge::rhi::PickedGeometryVertex>(&*previous);
         QVERIFY(picked && core.updatePointScalar(*picked));
-        QCOMPARE(picked->scalar, std::optional<float>{.125f});
-        QCOMPARE(picked->scalarName, QStringLiteral("Confidence"));
-        QVERIFY(!picked->legacyScalar);
+        QVERIFY(picked->scalars == (std::vector<ge::rhi::PickedScalar>{
+            {QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}}));
         QCOMPARE(core.geometryUploads(), firstUploadCount);
 
         // A newer source has a primary legacy scalar and a different measured
@@ -880,16 +863,16 @@ private slots:
         core.setPayload(std::move(*second));
         static_cast<void>(draw(false));
         QVERIFY(ok);
-        check(41, .125f, QStringLiteral("Confidence"));
+        check(41, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}});
         core.didSubmit();
-        check(42, 44.125f, QString{}); // Existing primary S; absent selected Confidence.
+        check(42, {{QStringLiteral("Height"), 44.125}}); // Existing primary S; absent selected Confidence.
         QVERIFY(!core.updatePointScalar(*picked)); // A direct pick cannot follow a different source revision.
         options.scalarSource = ScalarFieldSource::Intensity;
         options.rainbowRanges.at(RainbowRangeKey::Intensity) = {13.,16.};
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, 16.f, QStringLiteral("Intensity"), 44.125f);
+        check(42, {{QStringLiteral("Height"), 44.125}, {QStringLiteral("Intensity"), 16.0}});
         auto secondPick = sample();
         QVERIFY(secondPick);
 
@@ -898,18 +881,17 @@ private slots:
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, 44.125f, QString{}); // Explicit Scalar selects the legacy primary first.
+        check(42, {{QStringLiteral("Height"), 44.125}}); // Explicit Scalar selects the legacy primary first.
         auto* secondVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*secondPick);
         QVERIFY(secondVertex && core.updatePointScalar(*secondVertex));
-        QCOMPARE(secondVertex->scalar, std::optional<float>{44.125f});
-        QVERIFY(secondVertex->scalarName.isEmpty() && !secondVertex->legacyScalar);
+        QVERIFY(secondVertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
         QCOMPARE(secondVertex->vertex, std::size_t(3));
 
         options.colorMode = ColorMode::Original;
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, 44.125f, QString{}); // Same legacy scalar, no selected named field.
+        check(42, {{QStringLiteral("Height"), 44.125}}); // Same legacy scalar, no selected named field.
 
         // A missing primary measurement is represented by NaN on an otherwise
         // valid mesh vertex. Keep that original value and its displayed meaning,
@@ -924,8 +906,7 @@ private slots:
         auto* missingVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*missingPick);
         QVERIFY(missingVertex);
         QCOMPARE(missingVertex->vertex, std::size_t(3));
-        QVERIFY(missingVertex->scalar && std::isnan(*missingVertex->scalar));
-        QVERIFY(missingVertex->scalarName.isEmpty() && !missingVertex->legacyScalar);
+        QVERIFY(missingVertex->scalars.empty());
         static_cast<void>(draw(true));
         QVERIFY(ok);
         const bool primaryChanged = core.updatePointScalar(*missingVertex);
@@ -939,9 +920,7 @@ private slots:
         static_cast<void>(draw(true));
         QVERIFY(ok);
         QVERIFY(core.updatePointScalar(*missingVertex));
-        QCOMPARE(missingVertex->scalar, std::optional<float>{26.f});
-        QCOMPARE(missingVertex->scalarName, QStringLiteral("Intensity"));
-        QVERIFY(missingVertex->legacyScalar && std::isnan(*missingVertex->legacyScalar));
+        QVERIFY(missingVertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Intensity"), 26.0}}));
         static_cast<void>(draw(true));
         QVERIFY(ok);
         const bool namedChanged = core.updatePointScalar(*missingVertex);
@@ -979,7 +958,7 @@ private slots:
                 && std::abs(vertex->position[2] - 1.0) < 1e-9);
         QVERIFY(vertex->rgb.has_value()
                 && *vertex->rgb == (std::array<std::uint8_t, 3>{12, 34, 220}));
-        QVERIFY(!vertex->scalar.has_value());
+        QVERIFY(vertex->scalars.empty());
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
     }
 
@@ -1002,15 +981,14 @@ private slots:
             GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         }
         const auto payloadFor = [](std::uint64_t revision, float offset, bool confidence) {
-            GraphicsFrameAssembler builder;
-            PointCloudData cloud;
-            cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
-            cloud.xyz = own<float>(builder, {-20,-20,-5, 20,20,0, 3,-2,1, -15,0,0});
-            cloud.rgb = own<std::uint8_t>(builder, {1,2,3, 4,5,6, 12,34,220, 7,8,9});
-            cloud.scalarFields.push_back({"Intensity", own<float>(builder, {4+offset,5+offset,6+offset,7+offset}), {}});
+            CloudSamples cloud;
+            cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+            cloud.xyz = {-20,-20,-5, 20,20,0, 3,-2,1, -15,0,0};
+            cloud.rgb = {1,2,3, 4,5,6, 12,34,220, 7,8,9};
+            cloud.scalarFields.push_back(PointFieldSamples{"Intensity", {4+offset,5+offset,6+offset,7+offset}, {}});
             if (confidence)
-                cloud.scalarFields.push_back({"Confidence", own<float>(builder, {.25f,.5f,.75f,1.f}), {}});
-            return ge::rhi::makeDrawPayload(cloud, revision);
+                cloud.scalarFields.push_back(PointFieldSamples{"Confidence", {.25f,.5f,.75f,1.f}, {}});
+            return ge::rhi::makeDrawPayload(publishedPoints(cloud), revision);
         };
         ge::rhi::DrawCore core;
         auto options = pointOptions(7);
@@ -1034,7 +1012,7 @@ private slots:
         };
         const auto click = QPointF(130,120);
         const auto sample = [&] { return core.inspect(click,logicalSize); };
-        const auto check = [&](std::uint64_t revision, std::optional<float> expected, const QString& name) {
+        const auto check = [&](std::uint64_t revision, const std::vector<ge::rhi::PickedScalar>& expected) {
             const auto pick = sample();
             QVERIFY(pick);
             const auto* vertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
@@ -1043,25 +1021,23 @@ private slots:
             QCOMPARE(vertex->vertex, std::size_t{2});
             QCOMPARE(vertex->position, (std::array<double,3>{3.,-2.,1.}));
             QCOMPARE(vertex->rgb, (std::optional<std::array<std::uint8_t,3>>{{12,34,220}}));
-            QCOMPARE(vertex->scalar, expected);
-            QCOMPARE(vertex->scalarName,name);
-            QVERIFY(!vertex->legacyScalar);
+            QVERIFY(vertex->scalars == expected);
         };
         auto image = draw(true);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
-        check(42, 6.f, QStringLiteral("Intensity"));
+        check(42, {{QStringLiteral("Intensity"), 6.0}});
         // Recoloring the same geometry changes the point's quantitative field
         // only when its new draw is actually submitted.
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
-        check(42, 6.f, QStringLiteral("Intensity"));
+        check(42, {{QStringLiteral("Intensity"), 6.0}});
         image = draw(false);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
-        check(42, 6.f, QStringLiteral("Intensity"));
+        check(42, {{QStringLiteral("Intensity"), 6.0}});
         core.didSubmit();
-        check(42, .75f, QStringLiteral("Confidence"));
+        check(42, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.75}});
 
         // An encoded but not submitted new revision is also not the source of a pick.
         options.scalarSource = ScalarFieldSource::Intensity;
@@ -1071,16 +1047,16 @@ private slots:
         core.setPayload(std::move(*second));
         static_cast<void>(draw(false));
         QVERIFY(ok);
-        check(42, .75f, QStringLiteral("Confidence"));
+        check(42, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.75}});
         core.didSubmit();
-        check(43, 16.f, QStringLiteral("Intensity"));
+        check(43, {{QStringLiteral("Intensity"), 16.0}});
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
-        check(43, 16.f, QStringLiteral("Intensity"));
+        check(43, {{QStringLiteral("Intensity"), 16.0}});
         image = draw(true);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
-        check(43, std::nullopt, {});
+        check(43, {{QStringLiteral("Intensity"), 16.0}});
     }
 
     void affineRangeUsesOriginalGridForLogicalDrawAndPick()
@@ -1548,15 +1524,9 @@ private slots:
         for (int y = 0; y < 3; ++y)
             for (int x = 0; x < 4; ++x)
                 bytes[y * 6 + x] = static_cast<std::uint8_t>(100 + 2 * x + 3 * y);
-        GraphicsFrameAssembler builder;
-        GraphicsImage image;
-        image.width = 4;
-        image.height = 3;
-        image.stride = 6;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        image.pixels = own<std::uint8_t>(builder, std::move(bytes));
-        QVERIFY(image.isValid());
-        auto payload = ge::rhi::makeScalarImagePayload(std::move(image), 44);
+        const auto image = publishedImage({4, 3, GraphicsPixelFormat::Mono8, bytes, 6});
+        QVERIFY(image);
+        auto payload = ge::rhi::makeScalarImagePayload(image, 44);
         QVERIFY(payload.has_value());
 
         GraphicsCameraState camera;
@@ -1618,7 +1588,7 @@ private slots:
         const auto* staged = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
         QVERIFY(staged);
         QCOMPARE(staged->revision, 51);
-        QVERIFY(staged->scalar.has_value() && std::abs(*staged->scalar - 44.125f) < 1e-6);
+        QVERIFY(staged->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
 
         core.didSubmit();
         pick = core.inspect(QPointF(58, 58), logicalSize);
@@ -1626,7 +1596,7 @@ private slots:
         const auto* submitted = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
         QVERIFY(submitted);
         QCOMPARE(submitted->revision, 52);
-        QVERIFY(submitted->scalar.has_value() && std::abs(*submitted->scalar - 99.5f) < 1e-6);
+        QVERIFY(submitted->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 99.5}}));
     }
 
     void pointFootprintScalesWithDevicePixelRatio_data()
@@ -1734,14 +1704,13 @@ private slots:
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         // The standard quad with reversed winding: its normal faces away
         // from the camera, so culling must remove it entirely.
-        GraphicsFrameAssembler builder;
-        SurfaceMeshData mesh;
-        mesh.coordinateUnit = GraphicsLengthUnit::Millimeter;
-        mesh.xyz = own<float>(builder, {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0});
-        mesh.triangles = own<std::uint32_t>(builder, {0, 2, 1, 0, 3, 2});
-        mesh.rgb = own<std::uint8_t>(builder, {240,30,20, 240,30,20, 240,30,20, 240,30,20});
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+        mesh.xyz = {-5,-5,0, 5,-5,0, 5,5,0, -5,5,0};
+        mesh.triangles = {0, 2, 1, 0, 3, 2};
+        mesh.rgb = {240,30,20, 240,30,20, 240,30,20, 240,30,20};
         QVERIFY(!mesh.xyz.empty() && !mesh.triangles.empty());
-        auto payload = ge::rhi::makeDrawPayload(mesh, 70);
+        auto payload = ge::rhi::makeDrawPayload(publishedPoints(mesh), 70);
         QVERIFY(payload.has_value());
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
@@ -2208,19 +2177,13 @@ private slots:
                     && workerGeometry->value.heights.empty() && workerGeometry->value.intensity.empty()
                     && workerGeometry->value.confidence.empty());
         } else {
-            const auto buildCloud = [&]() {
-                GraphicsFrameAssembler builder;
-                std::vector<std::size_t> rows;
-                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows, nullptr);
-                if (!built) return std::pair<PointCloudData, std::vector<std::size_t>>{};
-                builder.addPointCloud("derived", std::move(built).value(), "Derived Point Cloud");
-                auto published = std::move(builder).publish();
-                if (!published) return std::pair<PointCloudData, std::vector<std::size_t>>{};
-                return std::pair{published.value().pointClouds().front().payload, rows};
-            };
-            const auto [syncCloud, syncRows] = buildCloud();
+            GraphicsFrameContext context = GraphicsFrameContext::local();
+            std::vector<std::size_t> syncRows;
+            auto built = RangeFrameGeometryBuilder::buildPointCloud(context, range, true, &syncRows, nullptr);
+            QVERIFY(built);
+            const auto syncCloud = built.value();
             QVERIFY(syncCloud.isValid());
-            const auto expected = ge::rhi::makeDrawPayload(syncCloud,
+            const auto expected = ge::rhi::makeDrawPayload(
                 ge::rhi::OrganizedSource{range, syncRows, 77, {}, {}});
             QVERIFY(expected);
 
@@ -2230,7 +2193,7 @@ private slots:
             const auto worker = graphics::presentation::buildDerivedGeometry(request, &cancelled);
             const auto& holder = worker.drawPayload;
             QVERIFY(holder && holder->payload);
-            QCOMPARE(holder->pointCount, syncCloud.xyz.size() / 3U);
+            QCOMPARE(holder->pointCount, syncCloud->pointCount);
             QString why;
             QVERIFY2(drawPayloadsEquivalent(*expected, *holder->payload, &why), qPrintable(why));
             const auto& source = std::get<ge::rhi::OrganizedSource>(*holder->payload->source);
@@ -2420,20 +2383,17 @@ private slots:
             auto counter = std::make_shared<AllocationCounter>();
             auto context = GraphicsFrameContext(counter);
             const auto oldStart = Clock::now();
-            GraphicsFrameAssembler builder(context);
             std::vector<std::size_t> rows;
-            auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, request.source, true, &rows);
+            auto built = RangeFrameGeometryBuilder::buildPointCloud(context, request.source, true, &rows);
             QVERIFY(built);
-            builder.addPointCloud("derived", std::move(built).value());
-            auto published = std::move(builder).publish();
-            QVERIFY(published);
-            auto expected = ge::rhi::makeDrawPayload(published.value().pointClouds().front().payload,
+            QVERIFY(built.value().isValid());
+            auto expected = ge::rhi::makeDrawPayload(
                 ge::rhi::OrganizedSource{request.source, std::move(rows), 1, {}, {}});
             QVERIFY(expected);
             QVERIFY(ge::rhi::selectScalars(*expected, request.colors, &stop));
             oldTimes[iteration] = std::chrono::duration<double, std::milli>(Clock::now() - oldStart).count();
             QCOMPARE(counter->calls, std::size_t{4});
-            QCOMPARE(counter->requestedBytes, valid * (5U * sizeof(float) + 3U));
+            QCOMPARE(counter->requestedBytes, valid * (3U * sizeof(double) + 2U * sizeof(float) + 3U));
             const auto newStart = Clock::now();
             const auto result = buildDerivedGeometry(request, &stop);
             newTimes[iteration] = std::chrono::duration<double, std::milli>(Clock::now() - newStart).count();
@@ -2502,20 +2462,19 @@ private slots:
     void directWorkerPackingMatchesSynchronousPayloadAndCancels()
     {
         GraphicsFrameAssembler builder;
-        SurfaceMeshData mesh;
-        mesh.coordinateUnit = GraphicsLengthUnit::Micrometer;
-        mesh.xyz = own<float>(builder, {-5,-5,1, 5,-5,2, 5,5,3, -5,5,4});
-        mesh.triangles = own<std::uint32_t>(builder, {0, 1, 2, 0, 2, 3});
-        mesh.scalars = own<float>(builder, {7,8,9,10});
-        PointCloudData cloud;
-        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Micrometer;
+        mesh.xyz = {-5,-5,1, 5,-5,2, 5,5,3, -5,5,4};
+        mesh.triangles = {0, 1, 2, 0, 2, 3};
+        mesh.scalarFields.push_back(PointFieldSamples{"Height", {7,8,9,10}, {}});
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
         cloud.xyz = mesh.xyz;
-        cloud.rgb = own<std::uint8_t>(builder, {1,2,3, 4,5,6, 7,8,9, 10,11,12});
-        GraphicsImage image;
-        image.pixels = own<std::uint8_t>(builder, {1,2,3, 4,5,6, 7,8,9});
-        image.width = image.height = image.stride = 3;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        QVERIFY(mesh.isValid() && cloud.isValid() && image.isValid());
+        cloud.rgb = {1,2,3, 4,5,6, 7,8,9, 10,11,12};
+        const auto meshHandle = publishedPoints(mesh);
+        const auto cloudHandle = publishedPoints(cloud);
+        const auto image = publishedImage({3, 3, GraphicsPixelFormat::Mono8, {1,2,3, 4,5,6, 7,8,9}});
+        QVERIFY(meshHandle.isValid() && cloudHandle.isValid() && image->isValid());
 
         const auto check = [](const auto& geometry, const std::optional<ge::rhi::DrawPayload>& expected,
                               const std::size_t points, const std::size_t triangles) {
@@ -2531,13 +2490,18 @@ private slots:
             QVERIFY(cancelled && !cancelled->isDrawable());
             QCOMPARE(cancelled->pointCount, std::size_t(0));
         };
-        check(mesh, ge::rhi::makeDrawPayload(mesh, 77), 4, 2);
-        check(cloud, ge::rhi::makeDrawPayload(cloud, 77), 4, 0);
+        check(meshHandle, ge::rhi::makeDrawPayload(meshHandle, 77), 4, 2);
+        check(cloudHandle, ge::rhi::makeDrawPayload(cloudHandle, 77), 4, 0);
         check(image, ge::rhi::makeScalarImagePayload(image, 77), 0, 0);
-        const auto packed = packDirectDraw(mesh, {}, nullptr);
+        const auto packed = packDirectDraw(meshHandle, {}, nullptr);
         const auto& source = std::get<ge::rhi::GeometryVertexSource>(*packed->payload->source);
-        QCOMPARE(source.xyz.data(), mesh.xyz.data());
-        QCOMPARE(source.scalar.data(), mesh.scalars.data());
+        QVERIFY(std::holds_alternative<GraphicsSurfaceHandle>(source.geometry));
+        const auto& packedMesh = std::get<GraphicsSurfaceHandle>(source.geometry);
+        QCOMPARE(packedMesh, meshHandle);
+        QCOMPARE(samplesOf(packedMesh.frame(), packedMesh->x.samples).data(),
+                 samplesOf(meshHandle.frame(), meshHandle->x.samples).data());
+        QCOMPARE(samplesOf(packedMesh.frame(), packedMesh->scalarFields.front().values.samples).data(),
+                 samplesOf(meshHandle.frame(), meshHandle->scalarFields.front().values.samples).data());
         QCOMPARE(source.revision, kGraphicsViewerDeferredDrawRevision);
     }
 
@@ -2680,15 +2644,9 @@ private slots:
             for (int y = 0; y < 3; ++y)
                 for (int x = 0; x < 4; ++x)
                     bytes[y * 6 + x] = static_cast<std::uint8_t>(100 + 2 * x + 3 * y);
-            GraphicsFrameAssembler builder;
-            GraphicsImage image;
-            image.width = 4;
-            image.height = 3;
-            image.stride = 6;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-            image.pixels = own<std::uint8_t>(builder, std::move(bytes));
-            QVERIFY(image.isValid());
-            payload = ge::rhi::makeScalarImagePayload(std::move(image), 7);
+            const auto image = publishedImage({4, 3, GraphicsPixelFormat::Mono8, bytes, 6});
+            QVERIFY(image);
+            payload = ge::rhi::makeScalarImagePayload(image, 7);
         } else {
             const GraphicsFrame frame = workerPayloadRangeFrame(kind == 3 ? 0 : 5);
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
@@ -2698,16 +2656,10 @@ private slots:
                 QVERIFY(geometry);
                 payload = ge::rhi::makeDrawPayload(*geometry, range, 8);
             } else {
-                GraphicsFrameAssembler builder;
-                std::vector<std::size_t> rows;
-                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows, nullptr);
-                QVERIFY(built);
-                builder.addPointCloud("derived", std::move(built).value(), "Derived Point Cloud");
-                auto publishedFrame = std::move(builder).publish();
-                QVERIFY(publishedFrame);
-                const auto cloud = publishedFrame.value().pointClouds().front().payload;
-                payload = ge::rhi::makeDrawPayload(cloud,
-                    ge::rhi::OrganizedSource{range, std::move(rows), 9, {}, {}});
+                const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(range, nullptr);
+                QVERIFY(rows);
+                payload = ge::rhi::makeDrawPayload(
+                    ge::rhi::OrganizedSource{range, *rows, 9, {}, {}});
             }
         }
         QVERIFY(payload && !payload->vertices.empty());
@@ -2916,14 +2868,14 @@ private slots:
         using namespace graphics::presentation;
         const std::atomic<bool> stop{false};
         for (const auto kind : {DerivedBuildKind::Surface, DerivedBuildKind::PointCloud, DerivedBuildKind::DirectPointCloud}) {
-            GraphicsFrameAssembler builder;
             DerivedBuildRequest request;
             request.kind = kind;
             if (kind == DerivedBuildKind::DirectPointCloud) {
-                auto cloud = std::make_shared<PointCloudData>();
-                cloud->xyz = own<float>(builder, {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0});
-                cloud->scalarFields.push_back({"Intensity", own<float>(builder, {4, 5, 6, 7}), {}});
-                request.direct.value = std::shared_ptr<const PointCloudData>(std::move(cloud));
+                CloudSamples cloud;
+                cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+                cloud.xyz = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+                cloud.scalarFields.push_back(PointFieldSamples{"Intensity", {4, 5, 6, 7}, {}});
+                request.direct.value = publishedPoints(cloud);
             } else {
                 RangeSamples range;
                 range.width = range.height = 2;
@@ -2966,13 +2918,7 @@ private slots:
         OffscreenTarget fixture;
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
-        GraphicsFrameAssembler builder;
-        GraphicsImage image;
-        image.width = 3;
-        image.height = 2;
-        image.stride = 3;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        image.pixels = own<std::uint8_t>(builder, {100, 101, 102, 100, 101, 102});
+        const auto image = publishedImage({3, 2, GraphicsPixelFormat::Mono8, {100, 101, 102, 100, 101, 102}});
         ge::rhi::DrawCore core;
         // Value 100 at the origin, seen from above, 40 px per pixel.
         GraphicsCameraState camera = makeCamera(false, 2.5);
@@ -3130,11 +3076,11 @@ private slots:
         OffscreenTarget fixture;
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
-        GraphicsFrameAssembler builder;
-        PointCloudData cloud;
-        cloud.xyz = own<float>(builder, {-5, 0, 0, 0, 0, 0, 5, 0, 0});
-        cloud.scalarFields.push_back({"Intensity", own<float>(builder, {low, middle, high}), {}});
-        auto payload = ge::rhi::makeDrawPayload(cloud, 85);
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = {-5, 0, 0, 0, 0, 0, 5, 0, 0};
+        cloud.scalarFields.push_back(PointFieldSamples{"Intensity", {low, middle, high}, {}});
+        auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), 85);
         QVERIFY(payload);
         ge::rhi::DrawCore core;
         QVERIFY(core.setCamera(makeCamera()));
@@ -3146,9 +3092,10 @@ private slots:
         bool ok = false;
         const auto image = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok);
-        QCOMPARE(QColor(image.pixel(50, 100)), QColor(0, 0, 255));
+        // A non-finite stored sample is invalid and takes the invalid colour.
+        QCOMPARE(QColor(image.pixel(50, 100)), std::isinf(low) ? QColor(0, 0, 0) : QColor(0, 0, 255));
         QCOMPARE(QColor(image.pixel(150, 100)), QColor(255, 0, 0));
-        // Infinite values take the end colors and do not widen the range of 0.5 to 1.
+        // Infinite values are invalid and do not widen the range of 0.5 to 1.
         const bool infinite = std::isinf(low);
         const double position = infinite ? 0.0 : (double(middle) - low) / (double(high) - low);
         const auto expected = sampleRainbow(position);
@@ -3164,25 +3111,26 @@ private slots:
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
         for (const bool surface : {false, true}) {
-            GraphicsFrameAssembler builder;
             // The quad of makeQuadPayload behind two samples that have no position.
-            auto xyz = own<float>(builder, {nan, 0, 0, 0, inf, 0, -5, -5, 0, 5, -5, 0, 5, 5, 0, -5, 5, 0});
-            auto rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>{0, 0, 255, 0, 0, 255, 240, 30, 20,
-                                                                            240, 30, 20, 240, 30, 20, 240, 30, 20});
+            const std::vector<float> xyz{nan, 0, 0, 0, inf, 0, -5, -5, 0, 5, -5, 0, 5, 5, 0, -5, 5, 0};
+            const std::vector<std::uint8_t> rgb{0, 0, 255, 0, 0, 255, 240, 30, 20,
+                                                240, 30, 20, 240, 30, 20, 240, 30, 20};
             std::optional<ge::rhi::DrawPayload> payload;
             if (surface) {
-                SurfaceMeshData mesh;
+                SurfaceSamples mesh;
+                mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
                 mesh.xyz = xyz;
                 mesh.rgb = rgb;
-                mesh.triangles = own<std::uint32_t>(builder, {0, 2, 3, 2, 3, 4, 2, 4, 5, 3, 1, 4});
-                payload = ge::rhi::makeDrawPayload(mesh, 86);
+                mesh.triangles = {0, 2, 3, 2, 3, 4, 2, 4, 5, 3, 1, 4};
+                payload = ge::rhi::makeDrawPayload(publishedPoints(mesh), 86);
                 QVERIFY(payload);
                 QCOMPARE(payload->indices, (std::vector<std::uint32_t>{2, 3, 4, 2, 4, 5}));
             } else {
-                PointCloudData cloud;
+                CloudSamples cloud;
+                cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
                 cloud.xyz = xyz;
                 cloud.rgb = rgb;
-                payload = ge::rhi::makeDrawPayload(cloud, 86);
+                payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), 86);
                 QVERIFY(payload);
             }
             QCOMPARE(payload->vertices.size(), std::size_t{6});
@@ -3203,10 +3151,10 @@ private slots:
             QCOMPARE(std::get<ge::rhi::PickedGeometryVertex>(*pick).vertex, std::size_t{5});
         }
         // Nothing can be drawn without one valid position.
-        GraphicsFrameAssembler builder;
-        PointCloudData cloud;
-        cloud.xyz = own<float>(builder, {nan, 0, 0, 0, nan, 0});
-        QVERIFY(!ge::rhi::makeDrawPayload(cloud, 87));
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = {nan, 0, 0, 0, nan, 0};
+        QVERIFY(!ge::rhi::makeDrawPayload(publishedPoints(cloud), 87));
     }
 
     void surfaceAppearance()
@@ -3313,7 +3261,8 @@ private slots:
         QCOMPARE(vertexAt(49, 49), 3); // Beside the corner, as close.
         QCOMPARE(vertexAt(56, 56), -1);
         const auto pick = core.inspect(QPointF(51, 51), logicalSize);
-        QCOMPARE(std::get<ge::rhi::PickedGeometryVertex>(*pick).scalar, std::optional<float>(4.f));
+        QVERIFY(std::get<ge::rhi::PickedGeometryVertex>(*pick).scalars
+                == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 4.0}}));
 
         core.setSurfaceOptions({});
         QCOMPARE(vertexAt(120, 90), -1);
@@ -3345,9 +3294,11 @@ private slots:
         const std::vector<float> xyz{0,0,0, 4,0,0, 0,4,0,  0,0,4, 4,0,4, 0,4,4,
                                      0,0,2, 4,0,2, 0,4,2,  0,0,6};
         const std::vector<std::uint32_t> triangles{0, 1, 2, 3, 5, 4, 6, 7, 8};
-        const auto frame = GraphicsFrame::fromSurface(xyz.data(), xyz.size() / 3U, triangles.data(), triangles.size() / 3U);
-        QVERIFY(frame);
-        auto payload = ge::rhi::makeDrawPayload(frame.value().surfaces().front().payload, 91);
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+        mesh.xyz = xyz;
+        mesh.triangles = triangles;
+        auto payload = ge::rhi::makeDrawPayload(publishedPoints(mesh), 91);
         QVERIFY(payload);
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
@@ -3381,14 +3332,14 @@ private slots:
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         // A roof whose ridge is x = 0: the shared ridge normals face up, the outer ones sideways.
-        GraphicsFrameAssembler builder;
-        SurfaceMeshData mesh;
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
         std::vector<float> xyz{-5, -5, -5, 0, -5, 0, 5, -5, -5, -5, 5, -5, 0, 5, 0, 5, 5, -5};
         for (float& value : xyz) value = float(value * scale);
-        mesh.xyz = own<float>(builder, std::move(xyz));
-        mesh.triangles = own<std::uint32_t>(builder, {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4});
-        mesh.rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>(18, 200));
-        auto payload = ge::rhi::makeDrawPayload(mesh, 89);
+        mesh.xyz = std::move(xyz);
+        mesh.triangles = {0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4};
+        mesh.rgb = std::vector<std::uint8_t>(18, 200);
+        auto payload = ge::rhi::makeDrawPayload(publishedPoints(mesh), 89);
         QVERIFY(payload);
         ge::rhi::DrawCore core;
         core.setPayload(std::move(*payload));
@@ -3471,17 +3422,17 @@ private slots:
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
         // About 1.7 million points, more than one piece, with an intensity that grows to the right.
         constexpr int side = 1300;
-        GraphicsFrameAssembler builder;
         std::vector<float> xyz, intensity;
         for (int y = 0; y < side; ++y)
             for (int x = 0; x < side; ++x) {
                 xyz.insert(xyz.end(), {-5.f + 10.f * x / (side - 1), -5.f + 10.f * y / (side - 1), 0.f});
                 intensity.push_back(float(x));
             }
-        PointCloudData cloud;
-        cloud.xyz = own<float>(builder, std::move(xyz));
-        cloud.scalarFields.push_back({"Intensity", own<float>(builder, std::move(intensity)), {}});
-        auto payload = ge::rhi::makeDrawPayload(cloud, 91);
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = std::move(xyz);
+        cloud.scalarFields.push_back(PointFieldSamples{"Intensity", std::move(intensity), {}});
+        auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), 91);
         QVERIFY(payload);
         ge::rhi::DrawCore core;
         QVERIFY(core.setCamera(makeCamera()));
@@ -3605,13 +3556,10 @@ private slots:
         OffscreenTarget fixture;
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
-        GraphicsFrameAssembler builder;
-        PointCloudData cloud;
-        cloud.coordinateUnit = GraphicsLengthUnit::Millimeter;
-        auto xyz = builder.adopt(std::vector<float>{-3.f, 0.f, 0.f, 0.f, 0.f, float(value)});
-        QVERIFY(xyz);
-        cloud.xyz = std::move(xyz).value();
-        auto payload = ge::rhi::makeDrawPayload(cloud, 105);
+        CloudSamples cloud;
+        cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.xyz = {-3.f, 0.f, 0.f, 0.f, 0.f, float(value)};
+        auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), 105);
         QVERIFY(payload);
         ge::rhi::DrawCore core;
         ColorMappingSettings settings;
@@ -3679,15 +3627,10 @@ private slots:
             QVERIFY(prepared);
             payload = ge::rhi::makeDrawPayload(*prepared, handle, 102);
         } else {
-            GraphicsFrameAssembler cloudBuilder;
-            std::vector<std::size_t> rows;
-            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, handle, true, &rows, nullptr);
-            QVERIFY(cloud);
-            cloudBuilder.addPointCloud("derived", std::move(cloud).value(), "Derived Point Cloud");
-            auto frame = std::move(cloudBuilder).publish();
-            QVERIFY(frame);
-            payload = ge::rhi::makeDrawPayload(frame.value().pointClouds().front().payload,
-                ge::rhi::OrganizedSource{handle, std::move(rows), 102, {}, {}});
+            const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(handle, nullptr);
+            QVERIFY(rows);
+            payload = ge::rhi::makeDrawPayload(
+                ge::rhi::OrganizedSource{handle, *rows, 102, {}, {}});
         }
         QVERIFY(payload);
         QCOMPARE(payload->vertices.size(), std::size_t{9});
@@ -3707,31 +3650,31 @@ private slots:
 
     void scalarImageExactValuesThroughDrawAndPick_data()
     {
-        QTest::addColumn<int>("formatIndex");
-        QTest::addColumn<bool>("canonicalAlias");
-        QTest::newRow("Mono16") << int(GraphicsImagePixelFormat::Mono16) << false;
-        QTest::newRow("Mono32 unsigned") << int(GraphicsImagePixelFormat::Mono32) << false;
-        QTest::newRow("Mono32 signed") << int(GraphicsImagePixelFormat::Mono32Signed) << false;
-        QTest::newRow("Mono32 float") << int(GraphicsImagePixelFormat::Mono32Float) << false;
-        QTest::newRow("PFNC-Mono32-unsigned-alias") << int(GraphicsImagePixelFormat::Mono32) << true;
-        QTest::newRow("PFNC-Mono32f-alias") << int(GraphicsImagePixelFormat::Mono32Float) << true;
+        QTest::addColumn<quint32>("formatIndex");
+        QTest::addColumn<bool>("fromOriginal");
+        QTest::newRow("Mono16") << quint32(GraphicsPixelFormat::Mono16) << false;
+        QTest::newRow("Mono32 unsigned") << quint32(GraphicsPixelFormat::Mono32) << false;
+        QTest::newRow("Mono32 signed") << quint32(GraphicsPixelFormat::Data32s) << false;
+        QTest::newRow("Mono32 float") << quint32(GraphicsPixelFormat::Mono32f) << false;
+        QTest::newRow("PFNC-Mono32-unsigned-original") << quint32(GraphicsPixelFormat::Mono32) << true;
+        QTest::newRow("PFNC-Mono32f-original") << quint32(GraphicsPixelFormat::Mono32f) << true;
     }
 
     void scalarImageExactValuesThroughDrawAndPick()
     {
-        QFETCH(int, formatIndex);
-        QFETCH(bool, canonicalAlias);
-        const auto format = static_cast<GraphicsImagePixelFormat>(formatIndex);
+        QFETCH(quint32, formatIndex);
+        QFETCH(bool, fromOriginal);
+        const auto format = static_cast<GraphicsPixelFormat>(formatIndex);
         constexpr int width = 4, height = 3;
         std::vector<double> expected;
         expected.reserve(width * height);
-        if (format == GraphicsImagePixelFormat::Mono16) {
+        if (format == GraphicsPixelFormat::Mono16) {
             for (int i = 0; i < width * height; ++i) expected.push_back(65535.0 - i);
-        } else if (format == GraphicsImagePixelFormat::Mono32) {
+        } else if (format == GraphicsPixelFormat::Mono32) {
             for (int i = 0; i < width * height; ++i) expected.push_back(4294967295.0 - i);
-        } else if (format == GraphicsImagePixelFormat::Mono32Signed) {
+        } else if (format == GraphicsPixelFormat::Data32s) {
             for (int i = 0; i < width * height; ++i) expected.push_back(-2147483648.0 + i);
-        } else if (canonicalAlias) {
+        } else if (fromOriginal) {
             // Ordinary finite Float32 neighbors differ by one representable
             // code near 1.0, although both compact labels may read as 1.
             expected = {1.0, 1.0 + 1.0 / 8388608.0, 2.0, 3.0,
@@ -3746,8 +3689,7 @@ private slots:
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
 
-        GraphicsFrameAssembler builder;
-        const int bytes = format == GraphicsImagePixelFormat::Mono16 ? 2 : 4;
+        const int bytes = format == GraphicsPixelFormat::Mono16 ? 2 : 4;
         const int stride = width * bytes + 4;
         std::vector<std::uint8_t> storage(std::size_t(stride) * height, 0xEE);
         for (int y = 0; y < height; ++y)
@@ -3755,19 +3697,19 @@ private slots:
                 const double value = expected[std::size_t(y) * width + x];
                 auto* target = storage.data() + std::size_t(y) * stride + std::size_t(x) * bytes;
                 const int index = y * width + x;
-                if (format == GraphicsImagePixelFormat::Mono16) {
+                if (format == GraphicsPixelFormat::Mono16) {
                     const auto bits = static_cast<std::uint16_t>(value);
                     std::memcpy(target, &bits, sizeof(bits));
-                } else if (format == GraphicsImagePixelFormat::Mono32) {
+                } else if (format == GraphicsPixelFormat::Mono32) {
                     const auto bits = static_cast<std::uint32_t>(value);
                     std::memcpy(target, &bits, sizeof(bits));
-                } else if (format == GraphicsImagePixelFormat::Mono32Signed) {
+                } else if (format == GraphicsPixelFormat::Data32s) {
                     const auto bits = static_cast<std::int32_t>(value);
                     std::memcpy(target, &bits, sizeof(bits));
                 } else {
-                    const auto bits = static_cast<float>(format == GraphicsImagePixelFormat::Mono32Float
+                    const auto bits = static_cast<float>(format == GraphicsPixelFormat::Mono32f
                         && std::isnan(value) ? std::numeric_limits<double>::quiet_NaN() : value);
-                    if (!canonicalAlias && index == 11) {
+                    if (!fromOriginal && index == 11) {
                         const float infinity = std::numeric_limits<float>::infinity();
                         std::memcpy(target, &infinity, sizeof(infinity));
                     } else {
@@ -3775,34 +3717,25 @@ private slots:
                     }
                 }
             }
-        GraphicsImage image;
-        GraphicsFrame canonical;
-        if (canonicalAlias) {
-            // Use the actual public canonical Builder path rather than
-            // forming an independent typed copy for the draw test.
+        GraphicsImageHandle image;
+        if (fromOriginal) {
+            // Use the public Builder path of a producer whose device describes the original samples.
             GraphicsFrameBuilder originalBuilder;
             auto* reserved = originalBuilder.reserve(storage.size());
             QVERIFY(reserved);
             std::memcpy(reserved, storage.data(), storage.size());
-            const auto code = format == GraphicsImagePixelFormat::Mono32 ? 0x01200111U : 0x0120012FU;
+            const auto code = format == GraphicsPixelFormat::Mono32 ? 0x01200111U : 0x0120012FU;
             const auto layout = GraphicsStandardWideMonoSourceFixture::layout(code, width, height, stride);
-            originalBuilder.addSourceComponent("original", layout, {{reserved, storage.size()}});
-            originalBuilder.addSourceImageView("view", "original", 0U);
+            originalBuilder.addImage("view", originalBuilder.addSourceComponent("original", layout, {{reserved, storage.size()}}));
             const auto published = originalBuilder.publish();
             QVERIFY(published);
-            canonical = published.value();
-            image = canonical.firstImage()->payload;
-            QCOMPARE(image.data(), static_cast<const std::uint8_t*>(reserved));
-            QCOMPARE(image.data(), canonical.firstSourceComponent()->payload.partBytes[0].data());
-            QCOMPARE(image.pixelFormat, format);
+            image = imageHandle(published.value());
+            QCOMPARE(imageBytes(image).data(), static_cast<const std::uint8_t*>(reserved));
+            QCOMPARE(imageFormat(image), format);
         } else {
-            image.width = width;
-            image.height = height;
-            image.stride = stride;
-            image.pixelFormat = format;
-            image.pixels = own<std::uint8_t>(builder, std::move(storage));
+            image = publishedImage({width, height, format, std::move(storage), stride});
         }
-        QVERIFY(image.isValid());
+        QVERIFY(image);
         auto payload = ge::rhi::makeScalarImagePayload(image, 103);
         QVERIFY(payload);
 
@@ -3852,44 +3785,32 @@ private slots:
             QCOMPARE(pixel->pixel.value, value);
         }
         // A non-finite sample is a hole, not a rounded scalar.
-        if (format == GraphicsImagePixelFormat::Mono32Float && !canonicalAlias) {
+        if (format == GraphicsPixelFormat::Mono32f && !fromOriginal) {
             QVERIFY(!inspectWorld(3.0, 0.0).has_value());
             QVERIFY(!inspectWorld(3.0, 2.0).has_value());
         }
     }
 
-    void invalidScalarImageStorageIsRefusedWithItsStatus()
+    void imageWithoutScalarSurfaceIsRefusedWithItsStatus()
     {
-        GraphicsFrameAssembler builder;
-        struct InvalidCase {
-            GraphicsImagePixelFormat format;
+        struct Case {
+            GraphicsPixelFormat format;
             int width, height, stride;
             std::size_t bytes;
-            GraphicsImageFailure expected;
+            bool published, scalarGrid;
         };
-        const std::array<InvalidCase, 4> cases{{
-            {GraphicsImagePixelFormat::Mono16, 3, 2, 4, 8, GraphicsImageFailure::StrideBelowMinimum},
-            {GraphicsImagePixelFormat::Mono32, 2, 2, 8, 8, GraphicsImageFailure::TruncatedBytes},
-            {GraphicsImagePixelFormat::Mono32Signed, 2, 2, 8, 8, GraphicsImageFailure::TruncatedBytes},
-            {GraphicsImagePixelFormat::RGB24, 2, 2, 6, 12, GraphicsImageFailure::None},
+        // A stride shorter than a row, only one row with samples, and no scalar.
+        const std::array<Case, 4> cases{{
+            {GraphicsPixelFormat::Mono16, 3, 2, 4, 8, false, false},
+            {GraphicsPixelFormat::Mono32, 2, 2, 8, 8, true, true},
+            {GraphicsPixelFormat::Data32s, 2, 2, 8, 8, true, true},
+            {GraphicsPixelFormat::RGB8, 2, 2, 6, 12, true, false},
         }};
         for (const auto& item : cases) {
-            GraphicsImage image;
-            image.width = item.width;
-            image.height = item.height;
-            image.stride = item.stride;
-            image.pixelFormat = item.format;
-            image.pixels = own<std::uint8_t>(builder, std::vector<std::uint8_t>(item.bytes, 17));
-            const auto failure = GraphicsImageValidation::layoutFailure(
-                item.format, image.packing, item.width, item.height, item.stride, item.bytes);
-            QCOMPARE(failure, item.expected);
-            if (item.format == GraphicsImagePixelFormat::RGB24) {
-                QVERIFY(image.isValid());
-                QVERIFY(!graphicsImageCanFormSurface(image));
-            } else {
-                QVERIFY(!image.isValid());
-                QVERIFY(!graphicsImageCanFormSurface(image));
-            }
+            const auto image = publishedImage(
+                {item.width, item.height, item.format, std::vector<std::uint8_t>(item.bytes, 17), item.stride});
+            QCOMPARE(image.isValid(), item.published);
+            QCOMPARE(graphicsImageCanFormSurface(image), item.scalarGrid);
             QVERIFY(!ge::rhi::makeScalarImagePayload(image, 104));
             const auto holder = packDirectDraw(image, {}, nullptr);
             QVERIFY(holder && !holder->isDrawable());
@@ -3897,6 +3818,12 @@ private slots:
             backend.setScalarImagePayload(QSize(item.width, item.height), holder, 1);
             QCOMPARE(backend.statusSummary(), QStringLiteral("No 3D frame"));
         }
+        // The rows that arrived still form a surface.
+        const auto shortened = ge::rhi::makeScalarImagePayload(
+            publishedImage({2, 3, GraphicsPixelFormat::Mono32, std::vector<std::uint8_t>(16, 17), 8}), 104);
+        QVERIFY(shortened);
+        QCOMPARE(shortened->vertices.size(), std::size_t(4));
+        QCOMPARE(shortened->indices.size(), std::size_t(6));
     }
 
     void rangeSurfaceTopologyMatchesSerialOracle_data()

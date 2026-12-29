@@ -1,3 +1,4 @@
+#include "../GraphicsImageFixture.h"
 #include "BenchAllocation.h"
 #include "BenchProcess.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -95,11 +96,8 @@ int main(int argc, char** argv)
         std::memcpy(region.value().data() + 8, &publishNs, sizeof(publishNs));
         std::memcpy(region.value().data() + 16, &copyNs, sizeof(copyNs));
         std::memcpy(region.value().data() + 24, &startNs, sizeof(startNs));
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region).value());
-        image.width = width; image.height = height; image.stride = width; image.bitsPerPixel = 8;
-        image.pixelFormat = width == 1024 && height == 1024 ? GraphicsImagePixelFormat::Mono8 : GraphicsImagePixelFormat::BayerRG8;
-        builder.addImage("img", image);
+        const auto format = width == 1024 && height == 1024 ? GraphicsPixelFormat::Mono8 : GraphicsPixelFormat::BayerRG8;
+        ImageSamples{width, height, format}.addTo(builder, builder.seal(std::move(region).value()), "img");
         auto frame = std::move(builder).publish();
         if (!frame || session.publish(frame.value()) != GraphicsPublishResult::Sent) return 6;
         ++published;

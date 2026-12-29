@@ -6,6 +6,7 @@
 #include "engine/presentation/PresentationScheduler.h"
 #include "graphics/PresentationCompletion.h"
 #include "GraphicsResourceFixture.h"
+#include "GraphicsImageFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QCoreApplication>
@@ -97,13 +98,12 @@ void addSizedImage(
     const char* id,
     const GraphicsSpan<std::uint8_t>& span)
 {
-    GraphicsImage image;
-    image.pixels = span;
-    image.width = 2;
-    image.height = 2;
-    image.stride = 8;
-    image.pixelFormat = GraphicsImagePixelFormat::RGB24;
-    builder.addImage(id, std::move(image), id);
+    ImageSamples samples;
+    samples.width = 2;
+    samples.height = 2;
+    samples.format = GraphicsPixelFormat::RGB8;
+    samples.stride = 8;
+    samples.addTo(builder, span, id, id);
 }
 
 TestFrame sizedFrame(

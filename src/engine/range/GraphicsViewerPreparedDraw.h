@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 // Private to the Viewer worker and its 3D adapter. A payload packed on the
 // derived worker travels in this holder to the GUI thread, where the widget
 // stamps its inspection revision and resource and installs it.
@@ -134,13 +136,12 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 }
 
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const std::shared_ptr<const GraphicsImage>& source, const ColorMappingSettings& colors,
-    const std::atomic<bool>* cancelled)
+    const GraphicsImageHandle& image, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
-    const GraphicsImage& image = *source;
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    const std::size_t samples = static_cast<std::size_t>((std::max)(image.width, 0))
-        * static_cast<std::size_t>((std::max)(image.height, 0));
+    if (!image) return holder;
+    const std::size_t samples = static_cast<std::size_t>((std::max)(image->width, 0))
+        * static_cast<std::size_t>((std::max)(image->height, 0));
     packDrawPayload(*holder, samples, 0U, colors, cancelled, [&] {
         return ge::rhi::makeScalarImagePayload(image, kGraphicsViewerDeferredDrawRevision, cancelled);
     });

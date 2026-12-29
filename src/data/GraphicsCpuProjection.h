@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "GraphicsCpuProcessing.h"
 
 #include <optional>
@@ -35,7 +37,7 @@ struct RectangleProjection
 // Included pixels contribute to total even when their value is invalid.
 // A bin without a valid value has a NaN mean. Pixel positions are local bin centers.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<RectangleProjection> projectRectangle(
-    const GraphicsImage& image, const RectangleRoi& roi);
+    const GraphicsImageReader& image, const RectangleRoi& roi);
 
 // Physical coordinates are independent of the selected field's own validity.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<RectangleProjection> projectRectangle(

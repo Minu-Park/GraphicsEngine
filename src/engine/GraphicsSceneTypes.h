@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file GraphicsSceneTypes.h
  * @brief Defines the public scene contract and display option types for GraphicsEngine.
@@ -108,14 +110,14 @@ struct ImageColorView
 /** @brief Transient active-resource references derived from the accepted frame. */
 struct GraphicsFrameView
 {
-    std::optional<GraphicsImage> nativeImage;
+    GraphicsImageHandle nativeImage;
     /** Aliases the active range resource inside the engine's current frame; never a copy. */
     GraphicsRangeHandle rangeFrame;
 
 
     [[nodiscard]] bool hasValidImage() const noexcept
     {
-        return nativeImage.has_value() && nativeImage->isValid();
+        return nativeImage.isValid();
     }
 
     [[nodiscard]] bool hasValidRangeFrame() const noexcept
@@ -126,7 +128,7 @@ struct GraphicsFrameView
     /** @brief Offers a pixel-grid surface without changing the image resource kind. */
     [[nodiscard]] bool canDeriveImageSurface() const noexcept
     {
-        return nativeImage.has_value() && graphicsImageCanFormSurface(*nativeImage);
+        return nativeImage && graphicsImageCanFormSurface(nativeImage);
     }
 
     [[nodiscard]] bool canDeriveSurface() const noexcept

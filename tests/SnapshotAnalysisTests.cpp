@@ -1,4 +1,5 @@
 #include "engine/GraphicsViewer.h"
+#include "GraphicsImageFixture.h"
 #include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -21,7 +22,7 @@ std::shared_ptr<const GraphicsFrame> imageRoot()
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 4; ++x) pixels.scanLine(y)[x] = static_cast<uchar>(10 * (y * 4 + x + 1));
     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-    builder.addImage("image", graphicsImageFromQImage(builder, pixels).value());
+    addGraphicsImage(builder, "image", graphicsImageFromQImage(builder, pixels).value(), {});
     return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
 }
 
@@ -49,13 +50,13 @@ std::shared_ptr<const GraphicsFrame> coverageImageRoot(bool reported)
         raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
             {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable},
             {3, 0, 1, 1, State::Unknown}}};
-    builder.addSourceImageView("alias", "original", 0U, "Reported");
+    builder.addImage("alias", raw, "Reported");
     const auto independentImage = builder.addImage("independent", GraphicsImageSource{
-        independent.data(), 5, 2, GraphicsImagePixelFormat::Mono8, 5, independent.size()}, "Independent");
+        independent.data(), 5, 2, GraphicsPixelFormat::Mono8, 5, independent.size()}, "Independent");
     independentImage.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, Regions{
         {4, 0, 1, 2, State::Measured}, {0, 0, 1, 2, State::Unavailable}}};
     builder.addImage("plain", GraphicsImageSource{
-        plain.data(), 5, 2, GraphicsImagePixelFormat::Mono8, 5, plain.size()}, "Plain");
+        plain.data(), 5, 2, GraphicsPixelFormat::Mono8, 5, plain.size()}, "Plain");
     auto frame = builder.publish();
     return frame ? std::make_shared<const GraphicsFrame>(std::move(frame).value()) : nullptr;
 }
@@ -136,8 +137,8 @@ private slots:
         const auto raw = builder.addSourceComponent("source", layout, {{pixels.data(), pixels.size()}});
         raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
             {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable}, {3, 0, 1, 1, State::Unknown}}};
-        builder.addSourceImageView("covered", "source", 0U);
-        builder.addImage("plain", {pixels.data(), 5, 2, GraphicsImagePixelFormat::Mono8});
+        builder.addImage("covered", raw);
+        builder.addImage("plain", {pixels.data(), 5, 2, GraphicsPixelFormat::Mono8});
         auto built = builder.publish();
         QVERIFY(built);
         auto frame = std::make_shared<const GraphicsFrame>(std::move(built).value());
@@ -149,8 +150,9 @@ private slots:
         QVERIFY(!plain->imageRasterCoverage());
         const auto* originalStorage = frame->firstSourceComponent()->payload.partBytes[0].data();
         frame.reset();
-        QCOMPARE(covered->nativeImage->pixels.data(), originalStorage);
-        QVERIFY(std::equal(pixels.begin(), pixels.end(), covered->nativeImage->pixels.begin()));
+        const auto storedImage = imageBytes(covered->nativeImage);
+        QCOMPARE(storedImage.data(), originalStorage);
+        QVERIFY(std::equal(pixels.begin(), pixels.end(), storedImage.begin()));
 
         for (const auto mode : {AnalysisMode::Measure, AnalysisMode::Histogram, AnalysisMode::ProjectionProfile,
                                  AnalysisMode::LineProfile})
@@ -207,7 +209,7 @@ private slots:
         // retains independent numerical validity (nonfinite is not measured).
         const std::array<float, 4> floats{0.0F, std::numeric_limits<float>::quiet_NaN(), 3.0F, 5.0F};
         GraphicsFrameBuilder floatBuilder;
-        const auto image = floatBuilder.addImage("float", {floats.data(), 2, 2, GraphicsImagePixelFormat::Mono32Float});
+        const auto image = floatBuilder.addImage("float", {floats.data(), 2, 2, GraphicsPixelFormat::Mono32f});
         image.descriptor().rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}};
         auto floatFrame = floatBuilder.publish();
         QVERIFY(floatFrame);
@@ -508,18 +510,14 @@ private slots:
     void signed32DeclaredBitsHistogramCoversSamples()
     {
         GraphicsFrameAssembler builder;
-        GraphicsImage image;
+        ImageSamples image;
         image.width = 2;
         image.height = 1;
         image.stride = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono32Signed;
-        image.bitsPerPixel = 32;
-        image.declaredMonoSourceBits = 12;
-        const std::vector<std::int32_t> samples{-7, 8};
-        const auto* bytes = reinterpret_cast<const std::uint8_t*>(samples.data());
-        image.pixels = builder.adopt(std::vector<std::uint8_t>(
-            bytes, bytes + sizeof(std::int32_t) * samples.size())).value();
-        builder.addImage("image", std::move(image), "Image");
+        image.format = GraphicsPixelFormat::Data32s;
+        image.significantBits = 12;
+        image.bytes = bytesOf(std::vector<std::int32_t>{-7, 8});
+        image.addTo(builder, "image", "Image");
         const auto root = std::make_shared<const GraphicsFrame>(
             std::move(builder).publish().value());
         const MeasurementSnapshot snapshot = *MeasurementSnapshot::fromGraphicsFrame(

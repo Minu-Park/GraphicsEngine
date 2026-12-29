@@ -44,14 +44,15 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | --- | --- |
 | Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list), 20 source component (list) |
 | Frame number | 1 number; without this record the source gave none |
-| Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 original sample alias (list), 10 derived source reference (list), 11 raster coverage (optional) |
-| Image | 16 width, 17 height, 18 stride, 19 pixel format, 20 packing, 21 bits per pixel, 22 declared mono source bits, 23 source format, 24 frame sequence, 25 pixels |
+| Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 derived source reference (list), 10 raster coverage (optional) |
+| Image | 16 width, 17 height, 18–21 channel references, 22 color description, 23 significant bits |
+| Color description | 1 matrix, 2 range, 3 position of chroma |
 | Range | 16 width, 17 height, 18 length unit, 19 Z, 20 X/Y coordinate mode, 21–22 X and Y scale, 23–24 X and Y offset, 25 X row step, 26 Y column step, 27 X, 28 Y, 29 intensity, 30 confidence, 31–33 red, green and blue channel, 34 range field, 35 intensity field, 36 confidence field, 37 sensor type, 38 frame id |
 | Calibrated field | 1 channel of the samples, 2 scale, 3 offset, 4 invalid stored value (optional), 5 channel of the validity |
 | Channel reference | 1 source component resource id, 2 channel index; without a component id there is no channel |
-| Point cloud | 16 coordinate unit, 17 XYZ, 18 RGB, 19 scalar field (list) |
-| Surface | the fields of a point cloud, 20 triangles, 21 scalars |
-| Scalar field | 1 name, 2 field descriptor, 3 values |
+| Point cloud | 16 number of points, 17 length unit, 18 X, 19 Y, 20 Z, 21–23 red, green and blue channel, 24 scalar field (list) |
+| Surface | the fields of a point cloud, 25 number of triangles, 26 channel of the triangles |
+| Scalar field | 1 name, 2 values (calibrated field), 3 field descriptor |
 | Field descriptor | 1 id, 2 display name, 3 unit symbol, 4 domain, 5 sample kind, 6 bits per sample |
 | Capture information | 1 ticks, 2 ticks per second, 3 clock, 4 content, 5 region X, 6 region Y, 7 pose (optional), 8 pose reference id, 9 vendor, 10 model, 11 serial number, 12 calibration (optional), 13 attribute (list) |
 | Pose | 1 rotation, 2 translation |
@@ -60,7 +61,6 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Initial view | 1 look direction, 2 view up, 3 distance scale, 4 parallel projection |
 | Raster coverage | 1 schema (1), 2 ordered source part index (optional number), 3 explicit complete, 4 reported region (list) |
 | Reported region | 1 column, 2 row, 3 width, 4 height (logical pixels), 5 state (0 Unknown, 1 Measured, 2 Unavailable) |
-| Original sample alias | 1 typed sample channel (1 image pixels), 2 source component resource ID, 3 ordered part index |
 | Derived source reference | 1 source component resource ID, 2 ordered part index (optional number; absent means entire component) |
 | Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
 | Source part samples | 1 samples (bytes) |
@@ -91,18 +91,9 @@ length, not the format code or reported geometry, is the actual readable byte ex
 reported zero values remain distinct from absent facts, including optional
 reported pixel-format identity. A documented standard physical layout is a
 separate optional canonical identity; it does not replace the original report
-or add another sample array. A source part referenced by an exact typed view is still stored
-only once: image pixels (25) are omitted for that alias. A Range has no samples of its own; its fields name source
-components of the same record. The receiver reconstructs the immutable
-typed view from the source part after placement, with the format, row layout, extent, native byte order and
-alignment appropriate to the view. The supported exact views include standard single-raster Mono, Bayer and interleaved RGB/BGR in the documented
-storage layouts and a single JPEG encoded
-part with a standard GenTL payload-type or part-data-type identity and known
-positive dimensions. JPEG uses the actual compressed span length, not a
-raster-derived length, and is stored only once like other original samples.
-All other source parts can be retained independently from any interpreted representation. A genuinely
-converted resource retains its own sample array and a derived source reference; unlike a sample alias, a reference
-does not claim that its samples occupy the original storage. Zero and absent part indexes are distinct. The layout version is
+or add another sample array. No resource has samples of its own: the fields of a Range, a point cloud and a surface and the
+channels of an image name source components of the same record, so every sample is stored once. A derived source reference
+is provenance and does not claim that samples are shared. Zero and absent part indexes are distinct. The layout version is
 mandatory even in a standalone record.
 `writeGraphicsSampleLayoutRecord()` and `readGraphicsSampleLayoutRecord()` expose exactly this same nested record
 when a consumer needs layout facts independently of the physical storage references.

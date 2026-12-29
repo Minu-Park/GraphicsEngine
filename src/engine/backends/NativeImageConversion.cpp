@@ -254,7 +254,7 @@ namespace
 {
 
 [[nodiscard]] QSize conversionSizeFor(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const QSize& presentationSize)
 {
     return presentationSize.isValid()
@@ -270,7 +270,7 @@ namespace
     return GraphicsCpu::detail::nearestSourceCoordinate(outputCoordinate, outputExtent, sourceExtent);
 }
 
-[[nodiscard]] bool hasReadableRows(const GraphicsImage& frame)
+[[nodiscard]] bool hasReadableRows(const GraphicsImageReader& frame)
 {
     // GraphicsImage owns the single format-aware, overflow-safe storage and
     // row-layout contract. Keep this local name for the conversion call sites.
@@ -278,7 +278,7 @@ namespace
 }
 
 [[nodiscard]] bool hasMinimumRowBytes(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const std::size_t bytesPerPixel)
 {
     const auto width = static_cast<std::size_t>(frame.width);
@@ -289,7 +289,7 @@ namespace
 
 struct ImageStorageLease
 {
-    GraphicsAllocationRef allocation;
+    GraphicsImageHandle image;
 };
 
 void releaseImageStorage(void* lease)
@@ -298,7 +298,7 @@ void releaseImageStorage(void* lease)
 }
 
 [[nodiscard]] QImage makeImageView(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const QImage::Format format,
     const std::size_t bytesPerPixel)
 {
@@ -314,7 +314,7 @@ void releaseImageStorage(void* lease)
         frame.stride,
         format,
         releaseImageStorage,
-        new ImageStorageLease{frame.pixels.allocation()});
+        new ImageStorageLease{frame.handle});
 }
 
 void ensureConversionBuffer(QImage& buffer, const QSize size, const QImage::Format format)
@@ -327,18 +327,18 @@ void ensureConversionBuffer(QImage& buffer, const QSize size, const QImage::Form
     buffer = QImage(size, format);
 }
 
-[[nodiscard]] QImage decodeJpegImage(const GraphicsImage& frame)
+[[nodiscard]] QImage decodeJpegImage(const GraphicsImageReader& frame)
 {
     if (frame.data() == nullptr
-        || frame.pixels.empty()
-        || frame.pixels.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        || frame.size() == 0
+        || frame.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
         return {};
     }
 
     return QImage::fromData(
         reinterpret_cast<const uchar*>(frame.data()),
-        static_cast<int>(frame.pixels.size()),
+        static_cast<int>(frame.size()),
         "JPEG");
 }
 
@@ -412,10 +412,10 @@ void writeMonoRows(const MonoSourceRows& source, QImage& output, const int worke
 }
 
 template<typename MapCode>
-void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRect& rect,
+void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, const QRect& rect,
                          QImage& output, const int maxWorkerThreads, const MapCode mapCode)
 {
-    const auto storedBits = GraphicsImageValidation::storedBitsPerPixel(frame.pixelFormat, frame.packing);
+    const auto storedBits = frame.storedBits;
     const auto offset = static_cast<std::size_t>(rect.x()) * static_cast<unsigned>(storedBits) / 8U;
     const auto* firstRow = frame.data() + static_cast<std::size_t>(rect.y()) * frame.stride;
     const MonoSourceRows rows{firstRow + offset, frame.stride, rect.size()};
@@ -451,7 +451,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     }
 }
 
-[[nodiscard]] QImage convertPackedMonoImage(const GraphicsImage& frame, const Plan& plan,
+[[nodiscard]] QImage convertPackedMonoImage(const GraphicsImageReader& frame, const Plan& plan,
                                            const QSize& presentationSize, const int maxWorkerThreads)
 {
     QImage output(conversionSizeFor(frame, presentationSize), plan.sampleFormat);
@@ -465,7 +465,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 }
 
 /** Maps exact source scalars to a finite grayscale display window. */
-[[nodiscard]] QImage convertMono32Image(const GraphicsImage& frame, const QImage::Format sampleFormat,
+[[nodiscard]] QImage convertMono32Image(const GraphicsImageReader& frame, const QImage::Format sampleFormat,
                                        const QSize& presentationSize,
                                        const ImageColorView& view, const bool markUnavailableSamples)
 {
@@ -477,11 +477,12 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
     // Allocate only when an interactive presentation actually contains missing values.
     QBitArray unavailable;
     qsizetype position = 0;
+    frame.visitScalar([&](const auto& values) {
     for(int y=0;y<size.height();++y) {
         auto* row=output.scanLine(y);
         const int sy=sourceCoordinate(y,size.height(),frame.height);
         for(int x=0;x<size.width();++x,++position) {
-            const double value=graphicsImageScalarAt(frame,sourceCoordinate(x,size.width(),frame.width),sy);
+            const double value=values(sourceCoordinate(x,size.width(),frame.width),sy);
             double level=0.0;
             const bool finite = std::isfinite(value);
             if (markUnavailableSamples && !finite) {
@@ -496,6 +497,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
             row[x]=static_cast<uchar>(std::lround(level));
         }
     }
+    });
     if (unavailable.isEmpty()) return output;
     // Grayscale has no spare code distinct from a valid measured shade.
     // Only a presentation containing unavailable values needs a color raster.
@@ -514,7 +516,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 }
 
 [[nodiscard]] QImage convertBinaryImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const QImage::Format sampleFormat,
     const QSize& presentationSize,
     const int maxWorkerThreads = 0)
@@ -551,7 +553,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 }
 
 [[nodiscard]] QImage convertPackedRgbImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const int componentBits,
     const bool bgrOrder,
     const int componentCount,
@@ -600,7 +602,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 }
 
 [[nodiscard]] QImage convertInterleavedRgbImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const int componentBits,
     const bool bgrOrder,
     const int componentCount,
@@ -638,7 +640,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
             const int sourceX = sourceCoordinate(
                 x, conversionSize.width(), frame.width);
             const auto codes = readRgbCodes(input, static_cast<std::size_t>(sourceX), componentBits,
-                componentCount, bgrOrder, hasAlpha, GraphicsImagePacking::Packed);
+                componentCount, bgrOrder, hasAlpha, ImageSampleOrder::Packed);
             auto* pixel = output + static_cast<std::size_t>(x) * outputComponents;
             writeRgb888(pixel, scaleToByte(codes.red, componentBits), scaleToByte(codes.green, componentBits),
                         scaleToByte(codes.blue, componentBits), rgbMask);
@@ -663,7 +665,7 @@ void writeNativeMonoRows(const GraphicsImage& frame, const Plan& plan, const QRe
 }
 
 bool convertBayer8FullInto(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const BayerPattern pattern,
     const int maxWorkerThreads,
     QImage& output)
@@ -699,7 +701,7 @@ bool convertBayer8FullInto(
  * cheaper 2x2 cell demosaic (D5).
  */
 [[nodiscard]] QImage convertBayerImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const BayerPattern pattern,
     const int componentBits,
     const QImage::Format sampleFormat,
@@ -750,7 +752,7 @@ bool convertBayer8FullInto(
 }
 
 [[nodiscard]] QImage convertBiColorImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const BiColorPattern pattern,
     const int componentBits,
     const QImage::Format sampleFormat,
@@ -856,7 +858,7 @@ namespace NativeImageConversion
 {
 
 QImage convertGraphicsImageToQImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     QImage& conversionBuffer,
     const QSize& presentationSize,
     const int maxWorkerThreads,
@@ -870,7 +872,7 @@ QImage convertGraphicsImageToQImage(
 }
 
 QImage convertGraphicsImageToQImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const Plan& plan,
     QImage& conversionBuffer,
     const QSize& presentationSize,
@@ -918,7 +920,7 @@ QImage convertGraphicsImageToQImage(
     }
 }
 
-QImage convertNativeMonoWindow(const GraphicsImage& source, const Plan& plan,
+QImage convertNativeMonoWindow(const GraphicsImageReader& source, const Plan& plan,
                                const QRect& rect, const QSize& presentationSize,
                                const int maxWorkerThreads, ImageBufferPair* const buffers)
 {
@@ -954,7 +956,7 @@ QImage windowMonoRaster(const QImage& source, const Plan& plan, ImageBufferPair&
     return output;
 }
 
-QRect normalizedNativeTileRect(const GraphicsImage& source, const Plan& plan, QRect rect)
+QRect normalizedNativeTileRect(const GraphicsImageReader& source, const Plan& plan, QRect rect)
 {
     const auto& layout = plan.tile;
     if (layout.componentBits <= 0 || layout.componentCount <= 0)
@@ -991,7 +993,7 @@ namespace
 {
 
 [[nodiscard]] QImage convertYcbcrTile(
-    const GraphicsImage& source,
+    const GraphicsImageReader& source,
     const Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
@@ -1007,7 +1009,7 @@ namespace
     const std::size_t byteOffset = static_cast<std::size_t>(rect.y())
             * static_cast<std::size_t>(source.stride)
         + static_cast<std::size_t>(rect.x()) * 2U;
-    if (byteOffset >= source.pixels.size())
+    if (byteOffset >= source.size())
     {
         return {};
     }
@@ -1031,101 +1033,18 @@ namespace
 namespace NativeImageConversion
 {
 
-namespace
-{
-struct NativeTileSourceLayout
-{
-    QRect rect;
-    std::size_t rowBytes;
-    std::size_t sourceByteOffset;
-    std::size_t totalBytes;
-};
-
-[[nodiscard]] std::optional<NativeTileSourceLayout> describeNativeTileSource(
-    const GraphicsImage& source,
+std::optional<GraphicsImageReader> croppedNativeSource(
+    const GraphicsImageReader& source,
     const Plan& plan,
     const QRect& sourceRect)
 {
-    const auto& layout = plan.tile;
     const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
-    if (!rect.isValid() || !hasReadableRows(source))
-    {
-        return std::nullopt;
-    }
-
-    const int bitsPerPixel = layout.storedBitsPerPixel;
-    const std::size_t width = static_cast<std::size_t>(rect.width());
-    const std::size_t height = static_cast<std::size_t>(rect.height());
-    const std::size_t bitsPerPixelSize = static_cast<std::size_t>(bitsPerPixel);
-    if (bitsPerPixel <= 0
-        || width > (std::numeric_limits<std::size_t>::max)() / bitsPerPixelSize)
-    {
-        return std::nullopt;
-    }
-
-    const std::size_t rowBits = width * bitsPerPixelSize;
-    const std::size_t rowBytes = (rowBits + 7U) / 8U;
-    const std::size_t sourceBitOffset = static_cast<std::size_t>(rect.x()) * bitsPerPixelSize;
-    if ((sourceBitOffset & 7U) != 0U
-        || rowBytes == 0U
-        || rowBytes > static_cast<std::size_t>(source.stride)
-        || height > (std::numeric_limits<std::size_t>::max)() / rowBytes
-        || rowBytes > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
-    {
-        return std::nullopt;
-    }
-
-    const std::size_t sourceByteOffset = sourceBitOffset / 8U;
-    if (sourceByteOffset > static_cast<std::size_t>(source.stride)
-        || rowBytes > static_cast<std::size_t>(source.stride) - sourceByteOffset)
-    {
-        return std::nullopt;
-    }
-
-    const std::size_t totalBytes = rowBytes * height;
-    return NativeTileSourceLayout{rect, rowBytes, sourceByteOffset, totalBytes};
-}
-}
-
-std::optional<GraphicsImage> copyNativeTileSource(
-    const GraphicsImage& source,
-    const Plan& plan,
-    const QRect& sourceRect)
-{
-    const auto crop = describeNativeTileSource(source, plan, sourceRect);
-    if (!crop) return std::nullopt;
-    const auto& rect = crop->rect;
-    const auto rowBytes = crop->rowBytes;
-    const auto sourceByteOffset = crop->sourceByteOffset;
-    const auto totalBytes = crop->totalBytes;
-    GraphicsFrameAssembler builder;
-    auto reserved = builder.reserve<std::uint8_t>(totalBytes);
-    if (!reserved)
-    {
-        return std::nullopt;
-    }
-    GraphicsWriteRegion<std::uint8_t> region = std::move(reserved).value();
-    for (int y = 0; y < rect.height(); ++y)
-    {
-        const auto* sourceRow = source.data()
-            + static_cast<std::size_t>(rect.y() + y) * source.stride
-            + sourceByteOffset;
-        std::memcpy(
-            region.data() + static_cast<std::size_t>(y) * rowBytes,
-            sourceRow,
-            rowBytes);
-    }
-
-    GraphicsImage cropped = source;
-    cropped.pixels = builder.seal(std::move(region));
-    cropped.width = rect.width();
-    cropped.height = rect.height();
-    cropped.stride = static_cast<int>(rowBytes);
-    return cropped;
+    if (!rect.isValid() || !hasReadableRows(source)) return std::nullopt;
+    return source.cropped(rect.x(), rect.y(), rect.width(), rect.height());
 }
 
 QImage convertBayerTile(
-    const GraphicsImage& source,
+    const GraphicsImageReader& source,
     const Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
@@ -1149,7 +1068,7 @@ QImage convertBayerTile(
 }
 
 QImage convertNativeTile(
-    const GraphicsImage& source,
+    const GraphicsImageReader& source,
     const Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
@@ -1175,23 +1094,16 @@ QImage convertNativeTile(
         break;
     case Decoder::PackedRgb:
     {
-        // Use the same normalized crop and layout acceptance as the old
-        // materialized source tile. RGB has no neighbouring-pixel conversion;
-        // the existing packed/word reader can address the original row directly.
-        const auto crop = describeNativeTileSource(source, plan, sourceRect);
-        if (!crop || GraphicsImageValidation::layoutFailure(
-                source.pixelFormat, source.packing, crop->rect.width(), crop->rect.height(),
-                static_cast<int>(crop->rowBytes), crop->totalBytes) != GraphicsImageFailure::None
-            || static_cast<std::int64_t>(crop->rowBytes) * 8
-                < static_cast<std::int64_t>(crop->rect.width()) * plan.componentBits * plan.componentCount)
+        const QRect rect = normalizedNativeTileRect(source, plan, sourceRect);
+        if (!rect.isValid() || !hasReadableRows(source))
             return {};
         image = convertPackedRgbImage(source, plan.componentBits, plan.bgr, plan.componentCount,
-            plan.alpha, plan.sampleFormat, presentationSize, maxWorkerThreads, plan.rgbMask, crop->rect);
+            plan.alpha, plan.sampleFormat, presentationSize, maxWorkerThreads, plan.rgbMask, rect);
         break;
     }
     default:
     {
-        const auto cropped = copyNativeTileSource(source, plan, sourceRect);
+        const auto cropped = croppedNativeSource(source, plan, sourceRect);
         if (!cropped)
             return {};
 
@@ -1219,20 +1131,12 @@ QImage convertNativeTile(
     return transform.displayImage();
 }
 
-QString graphicsImageFormatName(const GraphicsImage& image)
+QString graphicsImageFormatName(const GraphicsImageReader& image)
 {
-    const auto& info = graphicsImagePixelFormatInfo(image.pixelFormat);
-    const QString name = QString::fromLatin1(info.name);
-    if (info.componentBits <= 8U || info.componentBits >= 16U)
-        return name;
-    switch (image.packing)
-    {
-    case GraphicsImagePacking::Packed: return name + QStringLiteral(" Packed");
-    case GraphicsImagePacking::PackedPairs: return name + QStringLiteral(" Packed Pairs");
-    case GraphicsImagePacking::LowBits:
-    case GraphicsImagePacking::HighBits: break;
-    }
-    return name;
+    const auto name = image.name();
+    const QString text = QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size()));
+    if (image.isStandardFormat() || image.info.componentBits == 0) return text;
+    return text + QLatin1Char(' ') + QString::number(image.info.componentBits);
 }
 
 }

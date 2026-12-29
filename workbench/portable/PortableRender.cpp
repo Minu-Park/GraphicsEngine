@@ -9,7 +9,11 @@ namespace ge::workbench::portable {
 GraphicsResult<Raster> renderImage(const GraphicsRenderSource& source, std::string_view resourceId)
 {
     for (const auto& image : source.images())
-        if (image.descriptor.id == resourceId) return imageRaster(image.payload);
+        if (image.descriptor.id == resourceId)
+        {
+            const GraphicsImageHandle handle(source.frame(), image);
+            return imageRaster(GraphicsImageReader(handle));
+        }
     return GraphicsFrameError::InvalidInput;
 }
 

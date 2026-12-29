@@ -14,13 +14,18 @@ GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision, GraphicsFrameCon
 {
     constexpr int width = 161, height = 97, stride = 168;
     const auto phase = static_cast<int>(revision % 8);
-    GraphicsFrameAssembler builder(context);
-    auto pixels = builder.reserve<std::uint8_t>(stride * height);
-    if (!pixels) return pixels.error();
+    GraphicsFrameBuilder builder(context);
+    auto image = builder.addImage(kImageResourceId, width, height, GraphicsPixelFormat::Mono8,
+                                  "Padded Mono8", {}, stride);
+    std::uint8_t* const pixels = image.data();
+    if (pixels == nullptr)
+    {
+        return builder.publish();
+    }
 
     for (int y = 0; y < height; ++y)
     {
-        auto* row = pixels.value().data() + y * stride;
+        auto* row = pixels + static_cast<std::size_t>(y) * image.stride();
         for (int x = 0; x < width; ++x)
         {
             const bool marker = x >= 14 + 3 * phase && x < 50 + 3 * phase && y >= 10 && y < 38;
@@ -30,17 +35,8 @@ GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision, GraphicsFrameCon
         std::fill(row + width, row + stride, 0xcd);
     }
 
-    GraphicsImage image;
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    image.bitsPerPixel = 8;
-    image.frameSequence = revision;
-    image.pixels = builder.seal(std::move(pixels).value());
     builder.metadata() = {"Synthetic workbench", "workbench", kImageResourceId, revision};
-    builder.addImage(kImageResourceId, std::move(image), "Padded Mono8");
-    return std::move(builder).publish();
+    return builder.publish();
 }
 
 GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision, GraphicsFrameContext& context)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /** @file GraphicsImageScalar.h
  * @brief Exact scalar reads shared by display, hover, and analysis.
  */
@@ -9,70 +11,48 @@
 #include <limits>
 #include <utility>
 
-/** @brief Reports formats with a 32-bit scalar source domain. */
-[[nodiscard]] inline bool graphicsImageHasWideScalar(const GraphicsImagePixelFormat format) noexcept
+/** @brief Whether the samples are single numbers that Mono16 cannot hold, but a 32-bit number can. */
+[[nodiscard]] inline bool graphicsImageHasWideScalar(const GraphicsImageLayout& info) noexcept
 {
-    return format == GraphicsImagePixelFormat::Mono32
-        || format == GraphicsImagePixelFormat::Mono32Signed
-        || format == GraphicsImagePixelFormat::Mono32Float;
+    return info.scalar && info.componentBits <= 32
+        && (info.type != GraphicsSampleType::Unsigned || info.componentBits > 16);
 }
 
-/** @brief Reports unpacked single-channel formats with a native scalar domain. */
-[[nodiscard]] inline bool graphicsImageHasScalar(const GraphicsImagePixelFormat format) noexcept
+[[nodiscard]] inline bool graphicsImageHasScalar(const GraphicsImageLayout& info) noexcept
 {
-    return graphicsImageHasWideScalar(format) || format == GraphicsImagePixelFormat::Mono8
-        || format == GraphicsImagePixelFormat::Mono16;
+    return info.scalar;
 }
 
 /** @brief Reports readable scalar grids eligible for exact full-resolution Surface geometry. */
-[[nodiscard]] inline bool graphicsImageCanFormSurface(const GraphicsImage& image) noexcept
+[[nodiscard]] inline bool graphicsImageCanFormSurface(const GraphicsImageReader& image) noexcept
 {
-    return graphicsImageHasScalar(image.pixelFormat) && image.isValid()
+    return graphicsImageHasScalar(image.info) && image.isValid()
         && image.width >= 2 && image.height >= 2;
 }
 
-namespace GraphicsImageScalarDetail
-{
-/** Reads one existing native-order 32-bit word as its exact numeric value. */
-template<class Word>
-[[nodiscard]] inline double readWideWord(const std::uint8_t* pixel) noexcept
-{
-    static_assert(sizeof(Word) == 4U);
-    Word value;
-    std::memcpy(&value, pixel, sizeof(value));
-    return static_cast<double>(value);
-}
-}
-
 /** @brief Reads the stored scalar code or float value exactly, including padded rows. */
-[[nodiscard]] inline double graphicsImageScalarAt(const GraphicsImage& image, int x, int y) noexcept
+[[nodiscard]] inline double graphicsImageScalarAt(const GraphicsImageReader& image, int x, int y) noexcept
 {
-    if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid()
-        || x < 0 || y < 0 || x >= image.width || y >= image.height)
+    if (!image.isValid() || x < 0 || y < 0 || x >= image.width || y >= image.height)
         return std::numeric_limits<double>::quiet_NaN();
-    const unsigned bytes = image.pixelFormat == GraphicsImagePixelFormat::Mono8 ? 1U
-        : image.pixelFormat == GraphicsImagePixelFormat::Mono16 ? 2U : 4U;
-    const auto* pixel = image.data() + static_cast<std::size_t>(y) * image.stride
-        + static_cast<std::size_t>(x) * bytes;
-    if (bytes == 1U) return *pixel;
-    if (bytes == 2U) {
-        std::uint16_t value; std::memcpy(&value, pixel, sizeof(value)); return value;
-    }
-    if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Float)
-        return GraphicsImageScalarDetail::readWideWord<float>(pixel);
-    if (image.pixelFormat == GraphicsImagePixelFormat::Mono32Signed)
-        return GraphicsImageScalarDetail::readWideWord<std::int32_t>(pixel);
-    return GraphicsImageScalarDetail::readWideWord<std::uint32_t>(pixel);
+    double value = std::numeric_limits<double>::quiet_NaN();
+    image.visitScalar([&](const auto& values) { value = values(x, y); });
+    return value;
 }
 
 /** @brief Computes the finite source range; no finite samples yield NaN endpoints. */
-[[nodiscard]] inline std::pair<double, double> graphicsImageScalarRange(const GraphicsImage& image) noexcept
+[[nodiscard]] inline std::pair<double, double> graphicsImageScalarRange(const GraphicsImageReader& image) noexcept
 {
     double low = std::numeric_limits<double>::infinity(), high = -low;
-    if (image.isValid()) for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
-        const double value = graphicsImageScalarAt(image, x, y);
-        if (std::isfinite(value)) { low = std::min(low, value); high = std::max(high, value); }
-    }
+    image.visitScalar([&](const auto& values) {
+        double minimum = low, maximum = high;
+        for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
+            const double value = values(x, y);
+            if (std::isfinite(value)) { minimum = std::min(minimum, value); maximum = std::max(maximum, value); }
+        }
+        low = minimum;
+        high = maximum;
+    });
     if (!std::isfinite(low)) low = high = std::numeric_limits<double>::quiet_NaN();
     return {low, high};
 }

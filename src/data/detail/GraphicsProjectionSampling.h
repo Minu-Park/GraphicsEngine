@@ -71,11 +71,75 @@ inline void finishProjectionAxis(ProjectionAxis& axis,
     }
 }
 
+/** Only a rectangle with samples has bins. This is a function of its own to keep the loop over the samples small. */
+inline void createProjectionBins(const RectangleRoi& roi, const int width, const int height,
+                                 RectangleProjection& result, ProjectionCoordinates* const coordinates)
+{
+    const auto columns = static_cast<std::size_t>(rectangleSlots(rectangleExtent(roi.width, width)));
+    const auto rows = static_cast<std::size_t>(rectangleSlots(rectangleExtent(roi.height, height)));
+    result.horizontal.bins.resize(columns);
+    result.vertical.bins.resize(rows);
+    if (coordinates == nullptr) return;
+    coordinates->horizontal.resize(columns);
+    coordinates->vertical.resize(rows);
+}
+
 struct NoProjectionCoordinates
 {
     [[nodiscard]] std::pair<double, double> operator()(int, int) const noexcept
     {
         return {missingProjectionValue(), missingProjectionValue()};
+    }
+};
+
+/** Adds one sample after the other to the bins of its column and its row. */
+template <typename ReadValue, typename ReadCoordinates>
+struct ProjectionCollector
+{
+    const ReadValue& readValue;
+    const ReadCoordinates& readCoordinates;
+    const RectangleRoi& roi;
+    int width;
+    int height;
+    RectangleProjection& result;
+    ProjectionCoordinates& coordinates;
+    /** Whether every sample so far has a position. */
+    bool located;
+    std::uint64_t total = 0;
+    ProjectionBin* columnBins = nullptr;
+    ProjectionBin* rowBins = nullptr;
+
+    // Always part of the loop, whose state then stays in registers.
+    GRAPHICSENGINE_SAMPLE_INLINE void operator()(const int x, const int y, const int column, const int row)
+    {
+        if (total++ == 0) {
+            createProjectionBins(roi, width, height, result, located ? &coordinates : nullptr);
+            columnBins = result.horizontal.bins.data();
+            rowBins = result.vertical.bins.data();
+        }
+        ProjectionBin& horizontal = columnBins[column];
+        ProjectionBin& vertical = rowBins[row];
+        ++horizontal.total;
+        ++vertical.total;
+        if (located) {
+            const auto [px, py] = readCoordinates(x, y);
+            // A partially supported axis does not retain physical positions.
+            located = graphics_channel_detail::isFinite(px) && graphics_channel_detail::isFinite(py);
+            if (located) {
+                auto& xBin = coordinates.horizontal[static_cast<std::size_t>(column)];
+                auto& yBin = coordinates.vertical[static_cast<std::size_t>(row)];
+                xBin.sum += px;
+                yBin.sum += py;
+                ++xBin.count;
+                ++yBin.count;
+            }
+        }
+        const auto value = static_cast<double>(readValue(x, y));
+        if (!graphics_channel_detail::isFinite(value)) return;
+        horizontal.mean += value;
+        vertical.mean += value;
+        ++horizontal.count;
+        ++vertical.count;
     }
 };
 
@@ -85,55 +149,21 @@ struct NoProjectionCoordinates
 template <typename ReadValue, typename ReadCoordinates = NoProjectionCoordinates>
 [[nodiscard]] RectangleProjection projectRectangleSamples(
     const RectangleRoi& roi, int width, int height, ReadValue readValue,
-    std::optional<GraphicsLengthUnit> coordinateUnit = std::nullopt,
+    const std::optional<GraphicsLengthUnit> coordinateUnit = std::nullopt,
     ReadCoordinates readCoordinates = {})
 {
     RectangleProjection result;
     ProjectionCoordinates coordinates;
-    visitRectangleSamples(roi, width, height, [&](int x, int y, int column, int row) {
-        if (result.total == 0) {
-            const auto columns = rectangleSlots(rectangleExtent(roi.width, width));
-            const auto rows = rectangleSlots(rectangleExtent(roi.height, height));
-            result.horizontal.bins.resize(static_cast<std::size_t>(columns));
-            result.vertical.bins.resize(static_cast<std::size_t>(rows));
-            if (coordinateUnit) {
-                coordinates.horizontal.resize(static_cast<std::size_t>(columns));
-                coordinates.vertical.resize(static_cast<std::size_t>(rows));
-            }
-        }
-        ++result.total;
-        auto& horizontal = result.horizontal.bins[static_cast<std::size_t>(column)];
-        auto& vertical = result.vertical.bins[static_cast<std::size_t>(row)];
-        ++horizontal.total;
-        ++vertical.total;
-        if (coordinateUnit) {
-            const auto [px, py] = readCoordinates(x, y);
-            if (!graphics_channel_detail::isFinite(px) || !graphics_channel_detail::isFinite(py)) {
-                // A partially supported axis does not retain physical positions.
-                coordinateUnit.reset();
-            } else {
-                auto& xBin = coordinates.horizontal[static_cast<std::size_t>(column)];
-                auto& yBin = coordinates.vertical[static_cast<std::size_t>(row)];
-                xBin.sum += px;
-                yBin.sum += py;
-                ++xBin.count;
-                ++yBin.count;
-            }
-        }
-        const double value = readValue(x, y);
-        if (!graphics_channel_detail::isFinite(value)) return;
-        ++result.count;
-        horizontal.mean += value;
-        vertical.mean += value;
-        ++horizontal.count;
-        ++vertical.count;
-    });
+    ProjectionCollector<ReadValue, ReadCoordinates> collector{
+        readValue, readCoordinates, roi, width, height, result, coordinates, coordinateUnit.has_value()};
+    visitRectangleSamples(roi, width, height, collector);
+    if (collector.total == 0) return result;
 
-    if (result.total != 0) {
-        result.coordinateUnit = coordinateUnit;
-        finishProjectionAxis(result.horizontal, coordinateUnit ? &coordinates.horizontal : nullptr);
-        finishProjectionAxis(result.vertical, coordinateUnit ? &coordinates.vertical : nullptr);
-    }
+    result.total = collector.total;
+    for (const auto& bin : result.vertical.bins) result.count += bin.count;
+    if (collector.located) result.coordinateUnit = coordinateUnit;
+    finishProjectionAxis(result.horizontal, collector.located ? &coordinates.horizontal : nullptr);
+    finishProjectionAxis(result.vertical, collector.located ? &coordinates.vertical : nullptr);
     return result;
 }
 

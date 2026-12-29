@@ -48,27 +48,25 @@ through `QSaveFile`; the caller owns staging-file cleanup. TIFF and VTK writers
 share that publication path. Decoded and native TIFF writers use the same
 platform-aware opener, preserving Unicode paths on Windows. Point-cloud and
 surface PLY exports validate their own inputs before one shared serializer. PLY
-exports include primary surface `Height` (also when a surface is saved as
-points) and named point measurement scalar properties as Float32 values. Names must be distinct single PLY property
-tokens and must not collide with the reader's built-in vertex attributes
-(or the primary surface `Height` property); a field that cannot be represented
-by its name causes the save to fail with a GFD recommendation rather than
-silently omitting the field. PLY does not retain the full GE measurement
-descriptors. VTP surface and mesh-as-points exports retain the primary Height
-and named measurements. If a separate named point array already uses Height,
-either export recommends GFD rather than replacing either measurement.
-A physical Range exported as a mesh keeps its calibrated primary Height and
+and VTP exports include every scalar field of the points, in its order and in
+the type of its samples: an 8-bit field stays 8 bits. A field with a scale, an
+offset or missing samples is written as a floating-point number that holds its
+values exactly, with NaN for a missing one. PLY names must be distinct single
+property tokens and must not collide with the reader's built-in vertex
+attributes. A name that the format cannot represent, a second field with the
+same name, or a VTP field named `RGB` next to colors causes the save to fail
+with a GFD recommendation rather than silently omitting the field. Neither
+format retains the full GE measurement descriptors.
+A physical Range exported as a mesh has its calibrated `Height` and
 the same independent Intensity and Confidence point fields as a point-cloud
 export. Missing auxiliary observations become NaN without removing valid
 geometry; complete original field descriptors and masks remain in GFD.
 GFD remains the native format for complete resource metadata.
 
-Geometry exported from a Range writes the calibrated Float64 coordinates of the
-source samples, not the Float32 millimetres of the derived cloud or mesh: PLY
-declares `double` properties with 17 significant digits, and VTP and VTS store
-Float64 points. A 1 nm pitch therefore survives far from the origin. Directly
-supplied clouds and meshes hold Float32 coordinates and are written as `float`
-with nine significant digits, which reproduces the exact value. The VTI origin
+Coordinates are written with every digit that they have. PLY declares `float`
+properties with nine significant digits if `float` holds every coordinate, and
+otherwise `double` with 17; VTP follows the same rule, and VTS stores Float64
+points. A 1 nm pitch therefore survives far from the origin. The VTI origin
 and spacing are Float64, and the organized-range `Z` point array exported in
 VTI and VTS is Float64 as well. A mesh saved as points keeps its coordinate unit. PLY
 records a known unit in a comment and loads files without it as `Unspecified`.
@@ -76,9 +74,10 @@ When a physical Range has no declared unit, its derived point cloud and surface
 keep bare coordinates and export no fabricated millimetre unit; known Range
 lengths still convert to millimetres for geometry.
 
-Import does not keep that precision for every format: PLY and VTP geometry
-loads into the Float32 coordinates of `PointCloudData` and `SurfaceMeshData`.
-Use GFD or VTS to save and reopen affine Range calibration without losing
+Import keeps the types of the file. PLY and VTP coordinates, colors and scalar
+properties become channels of the type that the file declares, and XYZ text
+loads as Float64. An ASCII PLY number outside its declared integer type is
+refused. Use GFD or VTS to save and reopen affine Range calibration without losing
 its double origin and basis. VTI export also supports the existing uniform
 axis-aligned grids and positively oriented orthogonal affine grids in the
 XY plane. The Save offer and writer share this qualification. The affine
@@ -205,15 +204,15 @@ declared size and format, so `QImageReader`'s process-wide allocation limit does
 apply and is not changed. An exception that leaves a decoder also reports
 `DecodeFailed`: the current scene stays and a waiting Open runs. Presentation ingress applies its pending queue limits after loading.
 
-`GraphicsSceneFileIO` owns the `.gfd` round-trip container. Header parsing is separate from the aligned frame-record codec, which operates at the current absolute device offset. The whole-scene container is all little-endian: the magic `GFR2` (no explicit coverage report) or `GFR3` (at least one explicit raster coverage report), followed by a zero byte (5 bytes), three `uint16` GraphicsEngine version components (major, minor, patch) identifying the version that wrote the file, a nonzero `uint32` source count, then per source a source ID blob and a display-name blob (each a `uint64` length plus bytes, empty for the implicit source), a `uint32` descriptor index, a `uint64` record length and the aligned frame record. The frame-level `writeGraphicsFrame` is the one-source scene with an empty ID, so its stream begins with the magic, the running version triplet and the source count `01 00 00 00`, followed by 16 zero bytes of empty blobs, a zero index and the record length; the container header through that first record length is 43 bytes. A file whose stored version is above the running GraphicsEngine version is refused before payload allocation as needing a newer GraphicsEngine. Any future change to this encoding must ship with a GraphicsEngine version increase and must keep reading every layout written since 1.0.0, selected by the stored GraphicsEngine version. That promise starts with the released 1.0.0 and this source-component-aware schema. No pre-release layout is imported. Each record stores all resource arrays, descriptors, registration/group and source-grid relationships, metadata with its attributes, [capture information](../architecture/frame.md#capture-information), and resource-local 3D initial views as native payloads. Each record ends with a source relationship table followed by the ordered source component list. A reader can therefore place raw bytes at the alignment actually needed by a declared typed alias; raw-only parts require only byte alignment. The source layout is the same versioned, pointer-free layout record used by FrameRecord; the declared readable bytes of each part are stored in order as aligned payload blobs, including provided row padding. Image aliases omit their independent pixel payload, retain their source-part references, and are resolved from the original source after reading. A Range is stored as its frame-record fields, which refer to source components. Converted typed resources keep their own physical samples and explicit provenance references to the original parts. Untyped source parts are preserved without inventing an image encoding. Interpreted typed sample arrays are written in little-endian host order at `alignof(T)` alignment with explicit writer padding. Original source bytes are never byte-swapped or repacked by GFD; their declared byte and bit order survive in the layout. Every image or original part payload starts at `GraphicsSceneFileIO::kPayloadAlignment` (8 bytes, a fixed format constant identical on every platform) from the stream start so an in-place slot stream anchored on its stored pixels stays aligned. Owned file/device reads reserve destination spans in the caller's `GraphicsFrameContext` and read image and sample payloads directly into them without staging buffers. On `Local` contexts, a read with an `owner` or `StorageResolver` borrows aligned arrays as `GraphicsSpan`s from the encoded `QBuffer` instead of allocating (a misaligned sample array of a point cloud or surface fails the read; a source part in the encoded stream is copied to an aligned place, and a resolver may provide it at any address; Managed contexts reject span-only `owner` borrows per the admission contract). `GraphicsImage` is written by row layout and descriptor rather than PNG/`QImage`. Display mode and active resource are viewer state and are not stored. Range-derived point clouds and surfaces are not baked into the file. Leaf export uses only the active resource cohort; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve the selected organized RangeFrame for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Range-only PLY exports use points in 2D/default modes, while VTP prefers a mesh when one can be formed. Both PLY and VTP attempt triangulation in Surface3D and fall back to valid points for sparse ranges without triangles. PointCloud3D selects points even when a surface is available. Exports without valid geometry fail rather than producing empty files.
+`GraphicsSceneFileIO` owns the `.gfd` round-trip container. Header parsing is separate from the aligned frame-record codec, which operates at the current absolute device offset. The whole-scene container is all little-endian: the magic `GFR2` (no explicit coverage report) or `GFR3` (at least one explicit raster coverage report), followed by a zero byte (5 bytes), three `uint16` GraphicsEngine version components (major, minor, patch) identifying the version that wrote the file, a nonzero `uint32` source count, then per source a source ID blob and a display-name blob (each a `uint64` length plus bytes, empty for the implicit source), a `uint32` descriptor index, a `uint64` record length and the aligned frame record. The frame-level `writeGraphicsFrame` is the one-source scene with an empty ID, so its stream begins with the magic, the running version triplet and the source count `01 00 00 00`, followed by 16 zero bytes of empty blobs, a zero index and the record length; the container header through that first record length is 43 bytes. A file whose stored version is above the running GraphicsEngine version is refused before payload allocation as needing a newer GraphicsEngine. Any future change to this encoding must ship with a GraphicsEngine version increase and must keep reading every layout written since 1.0.0, selected by the stored GraphicsEngine version. That promise starts with the released 1.0.0 and this source-component-aware schema. No pre-release layout is imported. Each record stores all resource arrays, descriptors, registration/group and source-grid relationships, metadata with its attributes, [capture information](../architecture/frame.md#capture-information), and resource-local 3D initial views as native payloads. Each record ends with a source relationship table followed by the ordered source component list. Every part is placed at the alignment with which this computer reads its samples directly. The source layout is the same versioned, pointer-free layout record used by FrameRecord; the declared readable bytes of each part are stored in order as aligned payload blobs, including provided row padding. Images, Ranges, point clouds and surfaces are stored as their frame-record fields, which refer to source components, so the file holds every sample once. A part without a known format is preserved with its bytes. Original source bytes are never byte-swapped or repacked by GFD; their declared byte and bit order survive in the layout. Every part payload starts at `GraphicsSceneFileIO::kPayloadAlignment` (8 bytes, a fixed format constant identical on every platform) from the stream start so an in-place slot stream anchored on its stored pixels stays aligned. Owned file/device reads reserve destination spans in the caller's `GraphicsFrameContext` and read the payloads directly into them without staging buffers. On `Local` contexts, a read with an `owner` or `StorageResolver` borrows aligned arrays as `GraphicsSpan`s from the encoded `QBuffer` instead of allocating (a source part in the encoded stream is copied to an aligned place if necessary, and a resolver may provide it at any address; Managed contexts reject span-only `owner` borrows per the admission contract). Display mode and active resource are viewer state and are not stored. Range-derived point clouds and surfaces are not baked into the file. Leaf export uses only the active resource cohort; VTP is the loss-preserving geometry interchange choice, while VTI and VTS preserve the selected organized RangeFrame for regular and explicit-coordinate grids. ASCII PLY and the existing image writers remain explicit export choices. Range-only PLY exports use points in 2D/default modes, while VTP prefers a mesh when one can be formed. Both PLY and VTP attempt triangulation in Surface3D and fall back to valid points for sparse ranges without triangles. PointCloud3D selects points even when a surface is available. Exports without valid geometry fail rather than producing empty files.
 
 GFR2 files retain their existing layout and do not assert measurement coverage. GFR3 adds one sized optional
 canonical raster coverage record immediately after each resource descriptor and before its initial view. The same
 tagged metadata encoding is used by FrameRecord; a report may contain at most 256 logical-pixel rectangles.
 The file metadata record has an encoding-specific size budget; it is not a sample array. An explicit complete report,
 an explicit empty Unknown region description, and no report are distinct. A scene with no report uses GFR2; a scene
-with an explicit report (including explicit Unknown) uses GFR3. Exact image aliases retain the authoritative original
-report and do not duplicate it. Independently derived images may own their own explicit coverage. Neither format
+with an explicit report (including explicit Unknown) uses GFR3. An image that refers to an original uses
+the report of the original. An image with samples of its own can have its own report. Neither format
 infers coverage from sample values, original byte length or padding.
 
 The container has no fixed limit on array bytes, points, vertices, triangles, grid samples, scalar fields, strings, resources or sources; a frame that fits in memory can be saved and loaded again. Array and string sizes are stored as `uint64`, list counts as `uint32`. Stored counts are untrusted: the reader proves that the unread bytes can hold an array or string before allocating it, and lists grow only as their items are read, so a damaged count fails without a large allocation. Counts must also agree within a resource on both sides: a RangeFrame's per-sample channels hold at most one element per grid sample and its `rgb` three, a point cloud's or surface's `rgb` holds at most three elements per point or vertex, and `scalars` and each scalar field at most one. Raw transfers are split into parts of at most 1 GiB because `QDataStream` takes an `int` length before Qt 6.7; the split does not change the file. Each point-cloud and surface record stores its coordinate unit as one byte before its arrays, and every `GraphicsLengthUnit` value including `Unspecified` round-trips; out-of-range unit bytes are refused. Loading a file refuses bytes left after the declared sources; `readGraphicsFrame()` leaves them in the device. The values of a record follow [the rules of publishing](../architecture/frame.md#validation-and-frame-content), also for VTI/VTS fields and CSV spacing, so every published frame can be saved and every saved frame loads. Header image dimensions that contradict a format-stated payload size are refused, while PGM bytes and self-consistent changes remain loadable. Strings are stored as their bytes; producers use UTF-8, which neither side checks. The file has no checksum: damage to a length, count or enumerator is usually refused, but a changed sample or text loads as it is.
@@ -280,8 +279,9 @@ alpha. The native scanline and tile reader expands the stored gray sample into
 RGB, preserves alpha, and straightens associated colors. It does not depend
 on libtiff's RGBA convenience reader for these pages.
 
-`GraphicsImageScalar.h` supplies exact uint32/int32/float32 reads to conversion,
-hover, and analysis. Display windows live in copied display options and do not
+The save snapshot keeps the image and its frame in a `GraphicsImageHandle`.
+The native writer opens a `GraphicsImageReader` and uses the channel type for
+unsigned, signed and floating-point TIFF samples. Display windows live in copied display options and do not
 modify samples. Cropped native tiles use the full source window. The image
 writer has an explicit native scalar TIFF path; regular preview conversion
 remains separate. No presentation queue or OpenMP budget is changed.

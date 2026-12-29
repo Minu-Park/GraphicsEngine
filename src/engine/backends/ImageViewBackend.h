@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "GraphicsEngineExport.h"
 
 /**
@@ -57,7 +59,7 @@ public:
      * snapshot for this source revision, alongside the existing sample view.
      */
     void setImage(
-        const GraphicsImage& image,
+        const GraphicsImageHandle& handle,
         const QString& sourcePixelText = QString(),
         ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage = {},
         GraphicsContentKind content = GraphicsContentKind::Unspecified);
@@ -140,7 +142,7 @@ public:
     /** Captures the full-resolution export source and display mapping without converting pixels. */
     [[nodiscard]] GraphicsSaveImageSource saveImageSource() const;
     /** Returns the current native source so analysis can preserve its payload values. */
-    [[nodiscard]] std::optional<GraphicsImage> analysisSourceNativeImage() const;
+    [[nodiscard]] GraphicsImageHandle analysisSourceNativeImage() const;
     /** Returns the displayed RangeFrame field, when the backend shows a RangeFrame. */
     [[nodiscard]] std::optional<RangeFrameChannel> analysisRangeChannel() const noexcept;
     [[nodiscard]] qreal zoomPercent() const noexcept;
@@ -241,7 +243,10 @@ private:
     QTimer* m_viewportRefreshTimer = nullptr;
     ImageDisplayTransform m_viewTransform;
     QImage m_nativeConversionBuffer;
-    std::optional<GraphicsImage> m_nativeSourceImage;
+    /** What the display converts: the original, or a copy of one whose rows it cannot read. */
+    GraphicsImageHandle m_nativeSourceImage;
+    /** What readouts, measurements and files read. */
+    GraphicsImageHandle m_originalImage;
     ImageHoverSampler::RasterCoverageSnapshotPtr m_nativeRasterCoverage;
     GraphicsContentKind m_nativeImageContent = GraphicsContentKind::Unspecified;
     ImageDisplayPlan::Plan m_sourcePlan;

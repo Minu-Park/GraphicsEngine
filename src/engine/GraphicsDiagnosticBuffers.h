@@ -60,7 +60,7 @@ struct GraphicsDiagnosticBuffers
         add(spans, values.data(), values.size(), derived);
     }
 
-    /** @brief Appends every part that holds samples of a Range, a point cloud or a surface. */
+    /** @brief Appends every part that holds samples of a resource. */
     template <typename Payload>
     static void addSamples(std::vector<Span>& spans, const GraphicsResourceHandle<Payload>& resource, const bool derived)
     {
@@ -76,12 +76,6 @@ struct GraphicsDiagnosticBuffers
     static void addComponent(std::vector<Span>& spans, const GraphicsSampleComponent& component, const bool derived)
     {
         for (const auto& bytes : component.partBytes) addVector(spans, bytes, derived);
-    }
-
-    /** @brief Appends the native image storage extent. */
-    static void addImage(std::vector<Span>& spans, const GraphicsImage& image, const bool derived)
-    {
-        add(spans, image.data(), image.pixels.size(), derived);
     }
 
     /** @brief Records contiguous VTK storage without materializing non-contiguous arrays. */

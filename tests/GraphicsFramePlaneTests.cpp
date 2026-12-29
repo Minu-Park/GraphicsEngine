@@ -256,7 +256,7 @@ FrameObservation observe(const GraphicsFrame& frame, const GraphicsPeerId peerId
     FrameObservation observation;
     observation.peerId = peerId;
     observation.epoch = epoch;
-    const auto& pixels = frame.images()[0].payload.pixels;
+    const auto& pixels = imageBytesRef(frame);
     observation.bytes = pixels.size();
     observation.first = pixels[0];
     observation.last = pixels[pixels.size() - 1U];
@@ -889,11 +889,8 @@ void GraphicsFramePlaneTests::stalledReaderDoesNotBlockProducerOrOtherReader()
     auto region = builder.reserve<std::uint8_t>(256U, 64U);
     QVERIFY(region);
     std::fill(region.value().begin(), region.value().end(), 0x31U);
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region).value());
-    image.width = 256; image.height = 1; image.stride = 256;
-    image.bitsPerPixel = 8; image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    for (int i = 0; i < 2000; ++i) builder.addImage("large-" + std::to_string(i), image);
+    const auto pixels = builder.seal(std::move(region).value());
+    for (int i = 0; i < 2000; ++i) FramePlaneTest::addMonoImage(builder, "large-" + std::to_string(i), pixels);
     auto frameResult = std::move(builder).publish();
     QVERIFY(frameResult);
     GraphicsFrame largeFrame = std::move(frameResult).value();
@@ -1267,19 +1264,14 @@ void GraphicsFramePlaneTests::noAllocPeerPublish()
         framePlaneNewCount = 0;
         countFramePlaneNew = true;
         std::fill(region.value().begin(), region.value().end(), static_cast<std::uint8_t>(index + 33U));
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region).value());
-        image.width = static_cast<int>(kBytes);
-        image.height = 1;
-        image.stride = static_cast<int>(kBytes);
-        image.bitsPerPixel = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+        auto pixels = builder.seal(std::move(region).value());
         countFramePlaneNew = false;
         QCOMPARE(framePlaneNewCount, std::size_t{0});
 
         framePlaneNewCount = 0;
         countFramePlaneNew = true;
-        builder.addImage("img", std::move(image));
+        FramePlaneTest::addMonoImage(builder, "img", pixels);
+        pixels = {};
         auto built = std::move(builder).publish();
         countFramePlaneNew = false;
         QVERIFY(built.hasValue());
@@ -1339,14 +1331,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBegin()
         auto reg = builder.reserve<std::uint8_t>(512U, 64U);
         if (!reg) return false;
         std::fill(reg.value().begin(), reg.value().end(), fill);
-        GraphicsImage img;
-        img.pixels = builder.seal(std::move(reg).value());
-        img.width = 512;
-        img.height = 1;
-        img.stride = 512;
-        img.bitsPerPixel = 8;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage("src", std::move(img));
+        FramePlaneTest::addMonoImage(builder, "src", builder.seal(std::move(reg).value()));
         auto built = std::move(builder).publish();
         if (!built) return false;
         return session.publish(built.value()) == GraphicsPublishResult::Sent;
@@ -1441,7 +1426,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         if (builderOpensSource) {
             GraphicsFrameBuilder builder(session.frameSource());
             const auto image = builder.addImage(
-                kImageId, 16, 16, GraphicsImagePixelFormat::Mono8, "Peer image display name", kGroupId);
+                kImageId, 16, 16, GraphicsPixelFormat::Mono8, "Peer image display name", kGroupId);
             const auto added =
                 builder.addRange(kRangeId, 8, 8, "Peer range display name", kGroupId);
             const auto z = added.addZ<float>();
@@ -1460,13 +1445,8 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         std::fill(pixels.value().begin(), pixels.value().end(), static_cast<std::uint8_t>(frameIndex));
         std::fill(heights.value().begin(), heights.value().end(), 1.5F);
 
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(pixels).value());
-        image.width = 16;
-        image.height = 16;
-        image.stride = 16;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(kImageId, std::move(image), "Peer image display name", kGroupId);
+        ImageSamples{16, 16, GraphicsPixelFormat::Mono8}.addTo(
+            builder, builder.seal(std::move(pixels).value()), kImageId, "Peer image display name", kGroupId);
 
         GraphicsResourceSamples(builder, kRangeId, kGroupId, 8, 8)
             .add(builder.seal(std::move(heights).value()), GraphicsChannelRole::CoordinateC, range.z.samples);
@@ -2092,7 +2072,7 @@ void GraphicsFramePlaneTests::writerRetentionBlocksRegrantWhileTheWorkerHoldsIts
     QVERIFY(held.isValid());
     QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
-    const std::uint32_t heldGeneration = held.images()[0].payload.pixels.allocation()->generation();
+    const std::uint32_t heldGeneration = imageBytesRef(held).allocation()->generation();
     QCOMPARE(heldGeneration, std::uint32_t{1U});
 
     // The host consumer dropped its frame, but the writer lease retains the backing: it is never regranted.
@@ -2105,9 +2085,9 @@ void GraphicsFramePlaneTests::writerRetentionBlocksRegrantWhileTheWorkerHoldsIts
     QCOMPARE(prod.acc.session->stats().grants, std::uint64_t{1U});
     QCOMPARE(broker.backingState(1U).value(), GraphicsBackingState::Shared);
     QCOMPARE(broker.backingGeneration(1U).value(), std::uint32_t{1U});
-    QCOMPARE(held.images()[0].payload.pixels[0], std::uint8_t{0x31U});
-    QCOMPARE(held.images()[0].payload.pixels[255], std::uint8_t{0x31U});
-    QCOMPARE(held.images()[0].payload.pixels.allocation()->generation(), heldGeneration);
+    QCOMPARE(imageBytesRef(held)[0], std::uint8_t{0x31U});
+    QCOMPARE(imageBytesRef(held)[255], std::uint8_t{0x31U});
+    QCOMPARE(imageBytesRef(held).allocation()->generation(), heldGeneration);
 
     // The last local holder dropping sends Release, and only then does the regrant happen.
     held = {};
@@ -2117,7 +2097,7 @@ void GraphicsFramePlaneTests::writerRetentionBlocksRegrantWhileTheWorkerHoldsIts
         next = makeFilledImageFrame(*session.context(), 0x77U);
         return next.isValid();
     }));
-    QCOMPARE(next.images()[0].payload.pixels.allocation()->generation(), std::uint32_t{2U});
+    QCOMPARE(imageBytesRef(next).allocation()->generation(), std::uint32_t{2U});
     QCOMPARE(session.publish(next), GraphicsPublishResult::Sent);
     QCOMPARE(prod.acc.session->stats().installs, std::uint64_t{1U}); // the regrant reused the installed mapping
 }
@@ -2164,7 +2144,7 @@ void GraphicsFramePlaneTests::readerHoldBlocksRegrantUntilReleased()
     {
         std::lock_guard<std::mutex> lock(readerObserver.mutex);
         QCOMPARE(readerObserver.retained.size(), std::size_t{1U});
-        QCOMPARE(readerObserver.retained[0].images()[0].payload.pixels[0], std::uint8_t{0x41U});
+        QCOMPARE(imageBytesRef(readerObserver.retained[0])[0], std::uint8_t{0x41U});
     }
 
     // The reader releasing its frame unblocks the regrant.
@@ -2178,7 +2158,7 @@ void GraphicsFramePlaneTests::readerHoldBlocksRegrantUntilReleased()
         next = makeFilledImageFrame(*session.context(), 0x77U);
         return next.isValid();
     }));
-    QCOMPARE(next.images()[0].payload.pixels.allocation()->generation(), std::uint32_t{2U});
+    QCOMPARE(imageBytesRef(next).allocation()->generation(), std::uint32_t{2U});
     QCOMPARE(session.publish(next), GraphicsPublishResult::Sent);
 }
 
@@ -2463,7 +2443,7 @@ void GraphicsFramePlaneTests::goodbyeClosesCleanlyAndLeftoverLeasesAreUncertain(
         QCOMPARE(ended->reason, GraphicsSessionEndReason::LeftoverLeases);
         QVERIFY(broker.quarantinedBackingCount() >= 1U);
         QVERIFY(waitUntil([&] { return prod.conn.session->isClosed(); }));
-        QCOMPARE(held.images()[0].payload.pixels[0], std::uint8_t{0x20U}); // the retained frame stays readable
+        QCOMPARE(imageBytesRef(held)[0], std::uint8_t{0x20U}); // the retained frame stays readable
     }
 }
 
@@ -2680,7 +2660,7 @@ void GraphicsFramePlaneTests::shutdownDuringTrafficJoinsAndNoCallbackRunsAfterwa
     std::lock_guard<std::mutex> lock(hostObserver.mutex);
     QVERIFY(!hostObserver.retained.empty());
     for (const GraphicsFrame& frame : hostObserver.retained) {
-        const auto& pixels = frame.images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(frame);
         QCOMPARE(pixels[0], pixels[pixels.size() - 1U]);
     }
 }
@@ -3267,7 +3247,7 @@ void GraphicsFramePlaneTests::demandWithPublishedBacking()
     QCOMPARE(snapshot->effectiveSlots, retainPublished ? 2U : 1U);
     QCOMPARE(prod.acc.session->stats().installs, retainPublished ? 2U : 1U);
     if (retainPublished) {
-        QCOMPARE(observer.retainedFrame(0).images()[0].payload.pixels[0], std::uint8_t{0x31U});
+        QCOMPARE(imageBytesRef(observer.retainedFrame(0))[0], std::uint8_t{0x31U});
         observer.dropRetainedFrames();
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
         QVERIFY(waitUntil([&] {
@@ -3370,11 +3350,11 @@ void GraphicsFramePlaneTests::demandRegrowsAboveRetainedBackingsAfterIdleShrink(
     const auto snapshot = prod.acc.session->classSnapshot(256U, 64U);
     QVERIFY(snapshot);
     QCOMPARE(snapshot->effectiveSlots, std::size_t{3U});
-    QCOMPARE(observer.retainedFrame(0).images()[0].payload.pixels[0], std::uint8_t{0x31U});
-    QCOMPARE(observer.retainedFrame(1).images()[0].payload.pixels[0], std::uint8_t{0x32U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(0))[0], std::uint8_t{0x31U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(1))[0], std::uint8_t{0x32U});
     QVERIFY(publishWhenCredited(peer, 0x33U));
     QVERIFY(waitUntil([&] { return observer.frameCount() == 3U; }));
-    QCOMPARE(observer.retainedFrame(2).images()[0].payload.pixels[0], std::uint8_t{0x33U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(2))[0], std::uint8_t{0x33U});
     // The host counts one received writer Release per published frame, so it has now received the
     // writer Release for the third backing too (this says nothing about the consumer's retained frames).
     QVERIFY(waitUntil([&] { return prod.acc.session->stats().releases == 3U; }));
@@ -3422,7 +3402,7 @@ void GraphicsFramePlaneTests::publishedBackingGrowthRespectsBudgetAndReclaims()
     QCOMPARE(snapshot->effectiveSlots, std::size_t{1U});
     QCOMPARE(peer.availableCreditsFor(256U, 64U), std::size_t{0U});
     QVERIFY(waitUntil([&] { return idle.conn.session->stats().reclaims > 0U; }));
-    QCOMPARE(observer.retainedFrame(0).images()[0].payload.pixels[0], std::uint8_t{0x42U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(0))[0], std::uint8_t{0x42U});
 }
 
 void GraphicsFramePlaneTests::demandGrowthCapacity()
@@ -3682,7 +3662,7 @@ void GraphicsFramePlaneTests::adaptiveCommitmentCapacityRefusalPreservesFrameAnd
     auto retained = frames.retainedFrame(0U);
     QVERIFY(retained.isValid());
     const auto retainedBytesMatch = [&] {
-        const auto& pixels = retained.images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(retained);
         return pixels.size() == kBytes && std::all_of(pixels.data(), pixels.data() + pixels.size(),
             [](std::uint8_t value) { return value == 0x41U; });
     };
@@ -3728,7 +3708,7 @@ void GraphicsFramePlaneTests::adaptiveCommitmentCapacityRefusalPreservesFrameAnd
     {
         const auto second = frames.retainedFrame(1U);
         QVERIFY(second.isValid());
-        QCOMPARE(second.images()[0].payload.pixels[0], std::uint8_t{0x42U});
+        QCOMPARE(imageBytesRef(second)[0], std::uint8_t{0x42U});
     }
     QVERIFY(retainedBytesMatch());
     frames.dropRetainedFrames();
@@ -4223,8 +4203,8 @@ void GraphicsFramePlaneTests::deactivationPreservesWritingAndRetainedBackings()
     QVERIFY(during && !during->active);
     QCOMPARE(during->globalManagedBytes, std::optional<std::size_t>{engine.stats().managedBytes});
     const auto grantsAtStop = session.stats().grants;
-    QCOMPARE(retained.images()[0].payload.pixels[255], std::uint8_t{0x5AU});
-    QCOMPARE(writing.images()[0].payload.pixels[255], std::uint8_t{0xB4U});
+    QCOMPARE(imageBytesRef(retained)[255], std::uint8_t{0x5AU});
+    QCOMPARE(imageBytesRef(writing)[255], std::uint8_t{0xB4U});
 
     // Publishing a pre-stop writer and releasing the retained backing both exercise automatic refill wakes.
     QCOMPARE(worker.publish(writing), GraphicsPublishResult::Sent);
@@ -4442,7 +4422,7 @@ void GraphicsFramePlaneTests::retainedFrameKeepsClassUntilReaderReleases()
     {
         std::lock_guard<std::mutex> lock(readerObserver.mutex);
         QCOMPARE(readerObserver.retained.size(), std::size_t{1U});
-        const auto& pixels = readerObserver.retained[0].images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(readerObserver.retained[0]);
         QCOMPARE(pixels.size(), std::size_t{256U});
         QCOMPARE(pixels[0], std::uint8_t{0x7EU});
         QCOMPARE(pixels[255], std::uint8_t{0x7EU});
@@ -6170,7 +6150,7 @@ void GraphicsFramePlaneTests::publishBatchAtomicAndBadLeaseRejection()
         hostBatchSize = batch.size();
         hostRoute.assign(batch.routeBytes().begin(), batch.routeBytes().end());
         for (const GraphicsFrame& f : batch) {
-            hostFirstPixels.push_back(f.images()[0].payload.pixels[0]);
+            hostFirstPixels.push_back(imageBytesRef(f)[0]);
         }
     };
     callbacks.onSessionEvent = [&](const GraphicsSessionEvent& ev) {
@@ -6189,7 +6169,7 @@ void GraphicsFramePlaneTests::publishBatchAtomicAndBadLeaseRejection()
         std::lock_guard<std::mutex> lock(mutex);
         readerBatchSize = batch.size();
         for (const GraphicsFrame& f : batch) {
-            readerFirstPixels.push_back(f.images()[0].payload.pixels[0]);
+            readerFirstPixels.push_back(imageBytesRef(f)[0]);
         }
     };
     auto reader = connectPeer(host, *readerInv, GraphicsPeerRole::Reader, std::move(readerOpts));
@@ -7729,14 +7709,7 @@ void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
     auto regA = builder.reserve<std::uint8_t>(1024U, 64U);
     QVERIFY(regA.hasValue());
     std::fill(regA.value().begin(), regA.value().end(), 0x6AU);
-    GraphicsImage img;
-    img.pixels = builder.seal(std::move(regA).value());
-    img.width = 1024;
-    img.height = 1;
-    img.stride = 1024;
-    img.bitsPerPixel = 8;
-    img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    builder.addImage("ch0", std::move(img));
+    ImageSamples{1024, 1, GraphicsPixelFormat::Mono8}.addTo(builder, builder.seal(std::move(regA).value()), "ch0");
 
     auto heights = builder.reserve<float>(16U * 8U, 64U);
     QVERIFY(heights.hasValue());
@@ -7756,7 +7729,7 @@ void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
     auto frameRes = std::move(builder).publish();
     QVERIFY(frameRes.hasValue());
     const GraphicsFrame& built = frameRes.value();
-    QCOMPARE(built.images()[0].payload.pixels.allocation().get(),
+    QCOMPARE(imageBytesRef(built).allocation().get(),
              samplesOf(built, built.ranges()[0].payload.z.samples).allocation().get());
     QCOMPARE(session.publish(built), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return hostObserver.frameCount() == 1U; }));
@@ -8522,8 +8495,8 @@ void GraphicsFramePlaneTests::inUseCreditAtLoweringIsRetiredAfterItsLastReleaseA
     QCOMPARE(hostSession.stats().retiredCredits, std::uint64_t{0U});
     QCOMPARE(session.availableCredits(), std::size_t{1U});
     QVERIFY(broker.backingState(inUseId).hasValue());
-    QCOMPARE(held.images()[0].payload.pixels[0], std::uint8_t{0x31U});
-    QCOMPARE(held.images()[0].payload.pixels[255], std::uint8_t{0x31U});
+    QCOMPARE(imageBytesRef(held)[0], std::uint8_t{0x31U});
+    QCOMPARE(imageBytesRef(held)[255], std::uint8_t{0x31U});
 
     // Its last release retires it instead of regranting it.
     held = {};
@@ -8740,7 +8713,7 @@ struct DualRig
 /** The broker identity of the storage a host-retained frame references (the frame's first image). */
 GraphicsBrokerBackingIdentity brokerIdentityOf(GraphicsSharedBroker& broker, const GraphicsFrame& frame)
 {
-    const auto identity = broker.identifyLocalView(*frame.images()[0].payload.pixels.allocation().get());
+    const auto identity = broker.identifyLocalView(*imageBytesRef(frame).allocation().get());
     return identity.hasValue() ? identity.value() : GraphicsBrokerBackingIdentity{};
 }
 
@@ -8895,8 +8868,8 @@ void GraphicsFramePlaneTests::exerciseBidirectionalHolders(const bool releaseWri
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
         QCOMPARE(rig.readerObserver.retained.size(), std::size_t{1U});
-        const auto& readPixels = rig.readerObserver.retained[0].images()[0].payload.pixels;
-        const auto& writePixels = held.images()[0].payload.pixels;
+        const auto& readPixels = imageBytesRef(rig.readerObserver.retained[0]);
+        const auto& writePixels = imageBytesRef(held);
         // The Reader view is its own mapping of the backing, not the writable one the peer also holds.
         QVERIFY(readPixels.data() != writePixels.data());
         QCOMPARE(readPixels[0], std::uint8_t{0x61U});
@@ -8930,14 +8903,14 @@ void GraphicsFramePlaneTests::exerciseBidirectionalHolders(const bool releaseWri
         {
             // The offered frame is intact while only the read-only mapping remains.
             std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-            QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels[0], std::uint8_t{0x61U});
+            QCOMPARE(imageBytesRef(rig.readerObserver.retained[0])[0], std::uint8_t{0x61U});
         }
         dropReader();
     } else {
         dropReader();
         QVERIFY(waitUntil([&] { return rig.broker.activeLeaseCount(allocationId) == 1U; }));
         expectNoRegrant(); // the writer lease alone still blocks the regrant
-        QCOMPARE(held.images()[0].payload.pixels[0], std::uint8_t{0x61U});
+        QCOMPARE(imageBytesRef(held)[0], std::uint8_t{0x61U});
         held = {};
     }
     // The host's own retained frame is a holder too; the last holder ending is what regrants the backing, as generation 2.
@@ -8948,7 +8921,7 @@ void GraphicsFramePlaneTests::exerciseBidirectionalHolders(const bool releaseWri
         next = makeFilledImageFrame(*session.context(), 0x77U);
         return next.isValid();
     }));
-    QCOMPARE(next.images()[0].payload.pixels.allocation()->generation(), std::uint32_t{2U});
+    QCOMPARE(imageBytesRef(next).allocation()->generation(), std::uint32_t{2U});
     QCOMPARE(session.publish(next), GraphicsPublishResult::Sent);
     // The regrant reused both installed mappings: nothing was mapped again.
     QCOMPARE(hostSession.stats().installs, std::uint64_t{2U});
@@ -8991,10 +8964,10 @@ void GraphicsFramePlaneTests::repeatedOffersOfTheSameBackingReuseTheReadOnlyMapp
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
         QCOMPARE(rig.readerObserver.retained.size(), std::size_t{3U});
-        firstReadMapping = rig.readerObserver.retained[0].images()[0].payload.pixels.data();
+        firstReadMapping = imageBytesRef(rig.readerObserver.retained[0]).data();
         for (const GraphicsFrame& frame : rig.readerObserver.retained) {
-            QCOMPARE(static_cast<const void*>(frame.images()[0].payload.pixels.data()), firstReadMapping);
-            QCOMPARE(frame.images()[0].payload.pixels[0], std::uint8_t{0x62U});
+            QCOMPARE(static_cast<const void*>(imageBytesRef(frame).data()), firstReadMapping);
+            QCOMPARE(imageBytesRef(frame)[0], std::uint8_t{0x62U});
         }
     }
 
@@ -9023,7 +8996,7 @@ void GraphicsFramePlaneTests::repeatedOffersOfTheSameBackingReuseTheReadOnlyMapp
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
         for (const GraphicsFrame& frame : rig.readerObserver.retained) {
-            QCOMPARE(static_cast<const void*>(frame.images()[0].payload.pixels.data()), firstReadMapping);
+            QCOMPARE(static_cast<const void*>(imageBytesRef(frame).data()), firstReadMapping);
         }
     }
     QCOMPARE(hostSession.stats().installs, std::uint64_t{2U});
@@ -9043,7 +9016,7 @@ void GraphicsFramePlaneTests::repeatedOffersOfTheSameBackingReuseTheReadOnlyMapp
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
         QCOMPARE(rig.readerObserver.retained.size(), std::size_t{1U});
-        QCOMPARE(static_cast<const void*>(rig.readerObserver.retained[0].images()[0].payload.pixels.data()), firstReadMapping);
+        QCOMPARE(static_cast<const void*>(imageBytesRef(rig.readerObserver.retained[0]).data()), firstReadMapping);
     }
     QCOMPARE(hostSession.stats().installs, std::uint64_t{2U});
     QCOMPARE(session.stats().mappedBackings, std::size_t{2U});
@@ -9072,8 +9045,8 @@ void GraphicsFramePlaneTests::staleGenerationAndNonReaderOffersAreRefused()
     QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels[0], std::uint8_t{0x63U});
-        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels.allocation()->generation(), std::uint32_t{1U});
+        QCOMPARE(imageBytesRef(rig.readerObserver.retained[0])[0], std::uint8_t{0x63U});
+        QCOMPARE(imageBytesRef(rig.readerObserver.retained[0]).allocation()->generation(), std::uint32_t{1U});
     }
     QCOMPARE(rig.broker.backingGeneration(ownIdentity.allocationId).value(), std::uint32_t{1U});
 
@@ -9191,11 +9164,11 @@ void GraphicsFramePlaneTests::deviceFrameOfferedToTheBidirectionalPeerIsReadOnly
     QVERIFY(ownOutput.isValid());
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        const auto& deviceView = rig.readerObserver.retained[0].images()[0].payload.pixels;
+        const auto& deviceView = imageBytesRef(rig.readerObserver.retained[0]);
         QCOMPARE(deviceView[0], std::uint8_t{0x65U});
 #ifdef Q_OS_WIN
         QCOMPARE(pageProtection(deviceView.data()), static_cast<unsigned long>(PAGE_READONLY));
-        QCOMPARE(pageProtection(ownOutput.images()[0].payload.pixels.data()), static_cast<unsigned long>(PAGE_READWRITE));
+        QCOMPARE(pageProtection(imageBytesRef(ownOutput).data()), static_cast<unsigned long>(PAGE_READWRITE));
 #endif
     }
     // Producer-only behavior is unchanged: the device session holds writable installs only and was not offered anything.
@@ -9308,8 +9281,7 @@ std::size_t uniqueBackingsOf(const GraphicsFrame& frame)
 
 using FramePlaneTest::makeAliasedImageFrame;
 using FramePlaneTest::makeReferencingFrame;
-using FramePlaneTest::monoImage;
-inline GraphicsImage monoImageOf(const GraphicsSpan<std::uint8_t>& pixels) { return monoImage(pixels); }
+using FramePlaneTest::addMonoImage;
 
 /** Two images with two distinct backings of different sizes. */
 GraphicsFrame makeTwoBackingFrame(GraphicsFrameContext& context, const std::size_t firstBytes, const std::size_t secondBytes)
@@ -9320,14 +9292,8 @@ GraphicsFrame makeTwoBackingFrame(GraphicsFrameContext& context, const std::size
         auto region = builder.reserve<std::uint8_t>(sizes[index], 64U);
         if (!region) return {};
         std::fill(region.value().begin(), region.value().end(), static_cast<std::uint8_t>(0x30U + index));
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region).value());
-        image.width = static_cast<int>(sizes[index]);
-        image.height = 1;
-        image.stride = static_cast<int>(sizes[index]);
-        image.bitsPerPixel = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(index == 0U ? "first" : "second", image);
+        ImageSamples{static_cast<int>(sizes[index]), 1, GraphicsPixelFormat::Mono8}
+            .addTo(builder, builder.seal(std::move(region).value()), index == 0U ? "first" : "second");
     }
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};
@@ -9439,7 +9405,7 @@ void GraphicsFramePlaneTests::heapFrameIsMaterializedOnceIntoBrokerVisibleStorag
     const void* remoteMapping = nullptr;
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        const auto& pixels = rig.readerObserver.retained[0].images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(rig.readerObserver.retained[0]);
         QCOMPARE(pixels.size(), std::size_t{4096U});
         QCOMPARE(pixels[0], std::uint8_t{0x5AU});
         QCOMPARE(pixels[4095], std::uint8_t{0x5AU});
@@ -9467,7 +9433,7 @@ void GraphicsFramePlaneTests::heapFrameIsMaterializedOnceIntoBrokerVisibleStorag
     QCOMPARE(session.stats().installs, std::uint64_t{1U});
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        QCOMPARE(static_cast<const void*>(rig.readerObserver.retained[1].images()[0].payload.pixels.data()), remoteMapping);
+        QCOMPARE(static_cast<const void*>(imageBytesRef(rig.readerObserver.retained[1]).data()), remoteMapping);
     }
 
     // Both offers released: the representation still holds the backing, so the next offer needs no copy either.
@@ -9499,8 +9465,8 @@ void GraphicsFramePlaneTests::heapFrameIsMaterializedOnceIntoBrokerVisibleStorag
     QCOMPARE(rig.broker.backingGeneration(backing).value(), std::uint32_t{2U});
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        QCOMPARE(rig.readerObserver.retained.back().images()[0].payload.pixels[0], std::uint8_t{0x6BU});
-        QCOMPARE(static_cast<const void*>(rig.readerObserver.retained.back().images()[0].payload.pixels.data()), remoteMapping);
+        QCOMPARE(imageBytesRef(rig.readerObserver.retained.back())[0], std::uint8_t{0x6BU});
+        QCOMPARE(static_cast<const void*>(imageBytesRef(rig.readerObserver.retained.back()).data()), remoteMapping);
     }
     QCOMPARE(session.stats().installs, std::uint64_t{1U}); // the regranted backing kept its read-only mapping
 
@@ -9546,14 +9512,16 @@ void GraphicsFramePlaneTests::materializationKeepsAliasesOffsetsAndMetadataAndCo
         QCOMPARE(QString::fromStdString(high.descriptor.id), QStringLiteral("high"));
         QCOMPARE(low.payload.width, 256);
         QCOMPARE(high.payload.width, 256);
-        QCOMPARE(low.payload.pixelFormat, GraphicsImagePixelFormat::Mono8);
+        QCOMPARE(imageFormat(imageHandle(received, 0U)), GraphicsPixelFormat::Mono8);
+        const auto& lowBytes = imageBytesRef(received, 0U);
+        const auto& highBytes = imageBytesRef(received, 1U);
         // The alias survived: both views are ranges of one remote backing, 512 bytes apart as in the source.
-        QVERIFY(low.payload.pixels.allocation() == high.payload.pixels.allocation());
-        QCOMPARE(static_cast<std::ptrdiff_t>(high.payload.pixels.data() - low.payload.pixels.data()), std::ptrdiff_t{512});
-        QCOMPARE(low.payload.pixels[0], std::uint8_t{0x11U});
-        QCOMPARE(low.payload.pixels[255], std::uint8_t{0x11U});
-        QCOMPARE(high.payload.pixels[0], std::uint8_t{0x22U});
-        QCOMPARE(high.payload.pixels[255], std::uint8_t{0x22U});
+        QVERIFY(lowBytes.allocation() == highBytes.allocation());
+        QCOMPARE(static_cast<std::ptrdiff_t>(highBytes.data() - lowBytes.data()), std::ptrdiff_t{512});
+        QCOMPARE(lowBytes[0], std::uint8_t{0x11U});
+        QCOMPARE(lowBytes[255], std::uint8_t{0x11U});
+        QCOMPARE(highBytes[0], std::uint8_t{0x22U});
+        QCOMPARE(highBytes[255], std::uint8_t{0x22U});
     }
 
     // Two frames of one offer that share a backing share one lease and one copy.
@@ -9606,7 +9574,7 @@ void GraphicsFramePlaneTests::sharedBackingsAreOfferedDirectlyWithoutCopyOrCharg
     QCOMPARE(rig.broker.activeLeaseCount(identity.allocationId), std::size_t{1U});
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        QCOMPARE(rig.readerObserver.retained[0].images()[0].payload.pixels[0], std::uint8_t{0xABU});
+        QCOMPARE(imageBytesRef(rig.readerObserver.retained[0])[0], std::uint8_t{0xABU});
     }
     // The same offer again, overlapping, is a second lease and still no copy.
     QCOMPARE(session.offerFrame(deviceFrame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
@@ -9784,7 +9752,7 @@ void GraphicsFramePlaneTests::materializedRepresentationsAreEvictedUnderTheSameB
     QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{4U});
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        QCOMPARE(rig.readerObserver.retained.back().images()[0].payload.pixels[0], std::uint8_t{0xA1U});
+        QCOMPARE(imageBytesRef(rig.readerObserver.retained.back())[0], std::uint8_t{0xA1U});
     }
 
     // A representation whose destination was lost (its epoch ended) is dropped and copied again, and counted as such.
@@ -9863,8 +9831,8 @@ void GraphicsFramePlaneTests::readerViewsCarryVerifiedDomainAndLeaseProvenanceAn
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
         received = rig.readerObserver.retained[0];
     }
-    const GraphicsSpan<std::uint8_t> low = received.images()[0].payload.pixels;
-    const GraphicsSpan<std::uint8_t> high = received.images()[1].payload.pixels;
+    const GraphicsSpan<std::uint8_t> low = imageBytesRef(received);
+    const GraphicsSpan<std::uint8_t> high = imageBytesRef(received, 1);
     const GraphicsAllocationRef allocation = low.allocation();
     QVERIFY(allocation.get() == high.allocation().get());
 
@@ -9900,14 +9868,7 @@ void GraphicsFramePlaneTests::readerViewsCarryVerifiedDomainAndLeaseProvenanceAn
         auto region = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(region.hasValue());
         std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x44U});
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region).value());
-        image.width = 256;
-        image.height = 1;
-        image.stride = 256;
-        image.bitsPerPixel = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage("other", image);
+        ImageSamples{256, 1, GraphicsPixelFormat::Mono8}.addTo(builder, builder.seal(std::move(region).value()), "other");
         lowOnly = std::move(builder).publish().value();
     }
     QCOMPARE(rig.session().offerFrame(lowOnly, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
@@ -9915,7 +9876,7 @@ void GraphicsFramePlaneTests::readerViewsCarryVerifiedDomainAndLeaseProvenanceAn
     GraphicsSpan<std::uint8_t> otherPixels;
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        otherPixels = rig.readerObserver.retained[1].images()[0].payload.pixels;
+        otherPixels = imageBytesRef(rig.readerObserver.retained[1]);
     }
     QCOMPARE(peer.checkBorrowedSpan(otherPixels.allocation(), otherPixels.data(), 256U), GraphicsBorrowCheck::Authorized);
     // A span of the first backing is not authorized through the second view and vice versa: the check follows the view's lease.
@@ -9937,7 +9898,7 @@ void GraphicsFramePlaneTests::readerViewsCarryVerifiedDomainAndLeaseProvenanceAn
     // Storage this peer never bound for an offer carries no provenance at all: a Local heap frame, the host's own view.
     GraphicsFrame localFrame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x01U, 256U);
     QVERIFY(localFrame.isValid());
-    const GraphicsSpan<std::uint8_t> localPixels = localFrame.images()[0].payload.pixels;
+    const GraphicsSpan<std::uint8_t> localPixels = imageBytesRef(localFrame);
     QCOMPARE(peer.checkBorrowedSpan(localPixels.allocation(), localPixels.data(), 256U), GraphicsBorrowCheck::NotOffered);
     QCOMPARE(peer.checkBorrowedSpan(GraphicsAllocationRef{}, localPixels.data(), 256U), GraphicsBorrowCheck::NotOffered);
 
@@ -9964,7 +9925,7 @@ void GraphicsFramePlaneTests::selfOutputReplayViewIsReadOnlyAuthorizedAndTheWrit
 
     GraphicsFrame held = makeFilledImageFrame(*session.context(), 0x67U);
     QVERIFY(held.isValid());
-    const GraphicsSpan<std::uint8_t> writable = held.images()[0].payload.pixels;
+    const GraphicsSpan<std::uint8_t> writable = imageBytesRef(held);
     QCOMPARE(session.publish(held), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
     QCOMPARE(rig.hostSession().offerFrame(rig.hostObserver.retainedFrame(0U), {}).status, GraphicsOfferStatus::Enqueued);
@@ -9972,7 +9933,7 @@ void GraphicsFramePlaneTests::selfOutputReplayViewIsReadOnlyAuthorizedAndTheWrit
     GraphicsSpan<std::uint8_t> view;
     {
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
-        view = rig.readerObserver.retained[0].images()[0].payload.pixels;
+        view = imageBytesRef(rig.readerObserver.retained[0]);
     }
 
     // The replay is a separate read-only view bound to the Reader lease; the writable output keeps its own mapping and has
@@ -10124,7 +10085,7 @@ void GraphicsFramePlaneTests::zeroWriterTransactionForwardsAnOfferedBackingWitho
 
     GraphicsFrame result = rig.hostFrame(0U);
     QVERIFY(result.isValid());
-    const auto& pixels = result.images()[0].payload.pixels;
+    const auto& pixels = imageBytesRef(result);
     QCOMPARE(pixels.size(), std::size_t{4096U});
     QCOMPARE(pixels[0], std::uint8_t{0x5AU});
     QCOMPARE(pixels[4095], std::uint8_t{0x5AU});
@@ -10173,7 +10134,7 @@ void GraphicsFramePlaneTests::mixedTransactionSealsOneWriterAndKeepsReferencesAn
     GraphicsFrame received;
     QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
     const GraphicsAllocationId inputBacking = rig.placedBacking();
-    GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
+    GraphicsSpan<std::uint8_t> input = imageBytesRef(received);
 
     // Frame A: the offered input as it is plus one new image written on a granted credit. Frame B: only the same input
     // again. The batch seals exactly one writer backing and names the input once per frame, over one storage entry.
@@ -10181,7 +10142,7 @@ void GraphicsFramePlaneTests::mixedTransactionSealsOneWriterAndKeepsReferencesAn
     GraphicsFrame frameB = makeReferencingFrame(*session.context(), {input}, -1);
     QVERIFY(frameA.isValid());
     QVERIFY(frameB.isValid());
-    QCOMPARE(frameA.images()[0].payload.pixels.allocation().get(), input.allocation().get()); // admitted by provenance, not copied
+    QCOMPARE(imageBytesRef(frameA).allocation().get(), input.allocation().get()); // admitted by provenance, not copied
     QCOMPARE(session.availableCredits(), std::size_t{2U}); // frame A holds one reserved credit
     QCOMPARE(publishTxn(session, {&frameA, &frameB}, {0x01U}), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 2U; }));
@@ -10189,9 +10150,9 @@ void GraphicsFramePlaneTests::mixedTransactionSealsOneWriterAndKeepsReferencesAn
     GraphicsFrame hostA = rig.hostFrame(0U);
     GraphicsFrame hostB = rig.hostFrame(1U);
     QCOMPARE(hostA.images().size(), std::size_t{2U});
-    const auto& referenceA = hostA.images()[0].payload.pixels;
-    const auto& writtenA = hostA.images()[1].payload.pixels;
-    const auto& referenceB = hostB.images()[0].payload.pixels;
+    const auto& referenceA = imageBytesRef(hostA);
+    const auto& writtenA = imageBytesRef(hostA, 1);
+    const auto& referenceB = imageBytesRef(hostB);
     QCOMPARE(referenceA[0], std::uint8_t{0x5AU});
     QCOMPARE(writtenA[0], std::uint8_t{0x77U});
     // Aliasing is preserved across frames of one transaction: both reference the very same host reference of the input.
@@ -10242,17 +10203,17 @@ void GraphicsFramePlaneTests::alreadyPublishedReferencesNeedNoSecondSealAndOldFr
     QCOMPARE(session.availableCredits(), std::size_t{1U});
 
     // A new frame that references the published backing consumes no credit and seals nothing.
-    GraphicsSpan<std::uint8_t> published = first.images()[0].payload.pixels;
+    GraphicsSpan<std::uint8_t> published = imageBytesRef(first);
     GraphicsFrame reference = makeReferencingFrame(*session.context(), {published}, -1);
     QVERIFY(reference.isValid());
-    QCOMPARE(reference.images()[0].payload.pixels.allocation().get(), published.allocation().get());
+    QCOMPARE(imageBytesRef(reference).allocation().get(), published.allocation().get());
     QCOMPARE(publishTxn(session, {&reference}), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 2U; }));
     QCOMPARE(session.availableCredits(), std::size_t{1U});
     {
         const GraphicsFrame hostReference = rig.hostFrame(1U);
         QCOMPARE(brokerIdentityOf(rig.broker, hostReference).allocationId, firstIdentity.allocationId);
-        QCOMPARE(hostReference.images()[0].payload.pixels[0], std::uint8_t{0x33U});
+        QCOMPARE(imageBytesRef(hostReference)[0], std::uint8_t{0x33U});
     }
     QCOMPARE(rig.hostSession().stats().transactionPublishedRefs, std::uint64_t{1U});
 
@@ -10261,7 +10222,7 @@ void GraphicsFramePlaneTests::alreadyPublishedReferencesNeedNoSecondSealAndOldFr
     QVERIFY(mixed.isValid());
     QCOMPARE(publishTxn(session, {&mixed}), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 3U; }));
-    QCOMPARE(rig.hostFrame(2U).images()[1].payload.pixels[0], std::uint8_t{0x44U});
+    QCOMPARE(imageBytesRef(rig.hostFrame(2U), 1)[0], std::uint8_t{0x44U});
     QCOMPARE(rig.hostSession().stats().transactionPublishedRefs, std::uint64_t{2U});
 
     // The lease stays held by the worker until its last frame drops: release happens once, after the last reference.
@@ -10295,10 +10256,13 @@ void GraphicsFramePlaneTests::transactionWithASurfaceArrives()
     std::memcpy(region.value().data() + sizeof(points), corners.data(), sizeof(corners));
     const GraphicsSpan<std::uint8_t> block = builder.seal(std::move(region).value());
     SurfaceMeshData surface;
-    surface.xyz = GraphicsFrameAssembler::slice<float>(block, 0U, points.size()).value();
-    surface.triangles = GraphicsFrameAssembler::slice<std::uint32_t>(block, sizeof(points), corners.size()).value();
+    surface.pointCount = 3U;
+    GraphicsResourceSamples(builder, "surface", {}, surface)
+        .addXyz(GraphicsFrameAssembler::slice<float>(block, 0U, points.size()).value(), surface);
+    addGraphicsTriangles(builder, "surface", {},
+                         GraphicsFrameAssembler::slice<std::uint32_t>(block, sizeof(points), corners.size()).value(), surface);
     builder.addSurface("surface", surface);
-    builder.addImage("input", received.images()[0].payload);
+    FramePlaneTest::addMonoImage(builder, "input", imageBytesRef(received));
     auto frame = builder.publish();
     QVERIFY(frame.hasValue());
 
@@ -10306,7 +10270,7 @@ void GraphicsFramePlaneTests::transactionWithASurfaceArrives()
     QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
     const GraphicsFrame result = rig.hostFrame(0U);
     QCOMPARE(result.surfaces().size(), std::size_t{1U});
-    const auto& triangles = result.surfaces()[0].payload.triangles;
+    const auto triangles = surfaceSamples(result).triangles;
     QCOMPARE(triangles.size(), corners.size());
     QVERIFY(std::equal(triangles.begin(), triangles.end(), corners.begin()));
 }
@@ -10328,7 +10292,7 @@ void GraphicsFramePlaneTests::transactionRefusalsAreTypedAndLeaveFramesAndCredit
         std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
         received = rig.readerObserver.retained[0];
     }
-    const GraphicsAllocationRef view = received.images()[0].payload.pixels.allocation();
+    const GraphicsAllocationRef view = imageBytesRef(received).allocation();
     const std::size_t transactionsBefore = rig.hostSession().stats().transactions;
 
     // Bytes inside the backing but outside the offered extents: a typed refusal, nothing consumed or sent.
@@ -10383,7 +10347,7 @@ void GraphicsFramePlaneTests::transactionFaultsAtEveryBoundaryNeverShowAPartialT
         GraphicsFrame source;
         GraphicsFrame received;
         QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
-        GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
+        GraphicsSpan<std::uint8_t> input = imageBytesRef(received);
 
         GraphicsFrame mixed = makeReferencingFrame(*session.context(), {input}, 0x77);
         QVERIFY(mixed.isValid());
@@ -10438,7 +10402,7 @@ void GraphicsFramePlaneTests::transactionFaultsAtEveryBoundaryNeverShowAPartialT
         GraphicsFrame received;
         QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
         const GraphicsAllocationId inputBacking = rig.placedBacking();
-        GraphicsFrame mixed = makeReferencingFrame(*session.context(), {received.images()[0].payload.pixels}, 0x77);
+        GraphicsFrame mixed = makeReferencingFrame(*session.context(), {imageBytesRef(received)}, 0x77);
         QVERIFY(mixed.isValid());
 
         armFault(entry.fault);
@@ -10693,7 +10657,7 @@ void GraphicsFramePlaneTests::materializationCacheDoesNotKeepItsHeapSourceAliveA
     GraphicsFrame received;
     QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
     QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
-    const GraphicsAllocationLifeRef sourceLife = source.images()[0].payload.pixels.allocation()->life();
+    const GraphicsAllocationLifeRef sourceLife = imageBytesRef(source).allocation()->life();
     QVERIFY(sourceLife.alive());
 
     // The owner releases the heap source: its life ends at once, with no sweep, because the cache holds it only weakly (the
@@ -10711,8 +10675,8 @@ void GraphicsFramePlaneTests::materializationCacheDoesNotKeepItsHeapSourceAliveA
     QVERIFY(rig.offerHeapFrame(&next, 4096U, 0x6BU, &nextReceived));
     QCOMPARE(rig.materializer->stats().reuseHits, hitsBefore); // a copy, never a stale reuse
     QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{2U});
-    QCOMPARE(nextReceived.images()[0].payload.pixels[0], std::uint8_t{0x6BU});
-    QCOMPARE(nextReceived.images()[0].payload.pixels[4095], std::uint8_t{0x6BU});
+    QCOMPARE(imageBytesRef(nextReceived)[0], std::uint8_t{0x6BU});
+    QCOMPARE(imageBytesRef(nextReceived)[4095], std::uint8_t{0x6BU});
     QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U}); // the expired entry was dropped at the lookup
 }
 
@@ -10910,7 +10874,7 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
     GraphicsFrame source;
     GraphicsFrame received;
     QVERIFY(rig.offerHeapFrame(&source, 4096U, 0x5AU, &received));
-    const GraphicsSpan<std::uint8_t> input = received.images()[0].payload.pixels;
+    const GraphicsSpan<std::uint8_t> input = imageBytesRef(received);
 
     // Frames per batch: exactly kMaxFrames fit, one more is a typed refusal and sends nothing.
     GraphicsFrame reference = makeReferencingFrame(*session.context(), {input}, -1);
@@ -10946,14 +10910,16 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
     QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == before + 1U; }));
     GraphicsFrame hostMany = rig.hostFrame(rig.hostObserver.retained.size() - 1U);
     QCOMPARE(hostMany.images().size(), std::size_t{1024U});
-    QCOMPARE(hostMany.images()[1023].payload.pixels.data(), hostMany.images()[0].payload.pixels.data()); // one entry, 1024 aliases
+    QCOMPARE(imageBytesRef(hostMany, 1023).data(), imageBytesRef(hostMany).data()); // one entry, 1024 aliases
 
     // Strings: one id of kMaxStringBytes fits, one byte more is refused as an encode failure and consumes nothing.
+    // The longest id is the one of the component with the samples, which has a suffix.
+    const std::size_t longestId = GraphicsFrameWire::kMaxStringBytes - graphics_frame_detail::kAddedSamples.size();
     const std::size_t creditsBefore = session.availableCredits();
     GraphicsFrame longId;
     {
         GraphicsFrameAssembler builder(*session.context());
-        builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes, 'n'), monoImageOf(input));
+        addMonoImage(builder, std::string(longestId, 'n'), input);
         auto built = std::move(builder).publish();
         QVERIFY(built.hasValue());
         longId = std::move(built).value();
@@ -10962,7 +10928,7 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
     GraphicsFrame tooLong;
     {
         GraphicsFrameAssembler builder(*session.context());
-        builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes + 1U, 'n'), monoImageOf(input));
+        addMonoImage(builder, std::string(longestId + 1U, 'n'), input);
         auto built = std::move(builder).publish();
         QVERIFY(built.hasValue());
         tooLong = std::move(built).value();
@@ -11023,8 +10989,7 @@ void GraphicsFramePlaneTests::offerEncodeFailureRollsBackProvisionalMaterializat
         auto region = builder.reserve<std::uint8_t>(256U, 64U);
         QVERIFY(region.hasValue());
         std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x66U});
-        builder.addImage(std::string(GraphicsFrameWire::kMaxStringBytes + 1U, 'x'),
-                         monoImageOf(builder.seal(std::move(region).value())));
+        addMonoImage(builder, std::string(GraphicsFrameWire::kMaxStringBytes + 1U, 'x'), builder.seal(std::move(region).value()));
         auto built = std::move(builder).publish();
         QVERIFY(built.hasValue());
         tooLong = std::move(built).value();
@@ -11081,7 +11046,7 @@ void GraphicsFramePlaneTests::foreignSessionWriterBackingIsRefusedEvenWithMatchi
     GraphicsFrame sourceB;
     GraphicsFrame receivedB;
     QVERIFY(rigB.offerHeapFrame(&sourceB, 256U, 0x33U, &receivedB));
-    const GraphicsSpan<std::uint8_t> pixelsB = receivedB.images()[0].payload.pixels;
+    const GraphicsSpan<std::uint8_t> pixelsB = imageBytesRef(receivedB);
     QCOMPARE(rigA.session().checkBorrowedSpan(pixelsB.allocation(), pixelsB.data(), 256U), GraphicsBorrowCheck::ForeignPeer);
     QCOMPARE(publishTxn(rigA.session(), {&receivedB}), GraphicsPublishResult::ReferenceNotAuthorized);
     QCOMPARE(rigA.hostObserver.frameCount(), std::size_t{1U});
@@ -11110,8 +11075,8 @@ void GraphicsFramePlaneTests::frameSourceContextEnforcesBorrowAuthorityAndReject
     QCOMPARE(localReport.sameFrame, false);
     QCOMPARE(localReport.materializedBackings, std::size_t{1U});
     QCOMPARE(localReport.materializedFor(GraphicsMaterializeReason::NotShareable), std::size_t{1U});
-    QCOMPARE(importedLocal.value().images()[0].payload.pixels[0], std::uint8_t{0x55U});
-    QCOMPARE(importedLocal.value().images()[0].payload.pixels[255], std::uint8_t{0x55U});
+    QCOMPARE(imageBytesRef(importedLocal.value())[0], std::uint8_t{0x55U});
+    QCOMPARE(imageBytesRef(importedLocal.value())[255], std::uint8_t{0x55U});
 
     auto scopedRef = GraphicsFrameContextAccess::beginFrame(rig.session().frameSource(), 256U);
     QVERIFY(scopedRef.hasValue());
@@ -11206,14 +11171,7 @@ void GraphicsFramePlaneTests::fixedBufferSetRoundTripPressureAndRelease()
         auto reserved = assembler.reserve<std::uint8_t>(kSlotBytes, 64U);
         if (!reserved) return {};
         const auto sealed = assembler.seal(std::move(reserved).value());
-        GraphicsImage img;
-        img.width = 64;
-        img.height = 64;
-        img.stride = 64;
-        img.bitsPerPixel = 8;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        img.pixels = sealed;
-        assembler.addImage("image", std::move(img));
+        ImageSamples{64, 64, GraphicsPixelFormat::Mono8}.addTo(assembler, sealed, "image");
         auto frameRes = std::move(assembler).publish();
         return frameRes ? std::move(frameRes).value() : GraphicsFrame{};
     };
@@ -11229,11 +11187,11 @@ void GraphicsFramePlaneTests::fixedBufferSetRoundTripPressureAndRelease()
     // Publish slot 0, verify Host receives exact pattern and snapshot reports withReaders == 1.
     GraphicsFrame frame0 = buildSlotFrame(0U, 0x22U);
     QVERIFY(frame0.isValid());
-    QCOMPARE(frame0.firstImage()->payload.data(), static_cast<const std::uint8_t*>(initialAddrs[0]));
+    QCOMPARE(imageBytesRef(frame0).data(), static_cast<const std::uint8_t*>(initialAddrs[0]));
     QCOMPARE(peer.publish(frame0), GraphicsPublishResult::Sent);
     frame0 = {};
     QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
-    QCOMPARE(observer.retainedFrame(0).firstImage()->payload.data()[0], std::uint8_t{0x22U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(0)).data()[0], std::uint8_t{0x22U});
 
     const auto snaps1 = hostSession.bufferSetSnapshots();
     QCOMPARE(snaps1.size(), std::size_t{1U});
@@ -11278,7 +11236,7 @@ void GraphicsFramePlaneTests::fixedBufferSetRoundTripPressureAndRelease()
     QVERIFY(releaseFinished.load(std::memory_order_acquire));
 
     // Frame held by Host stays readable after release(), and dropping it fires NO callback!
-    QCOMPARE(keptAfterRelease.firstImage()->payload.data()[0], std::uint8_t{0x44U});
+    QCOMPARE(imageBytesRef(keptAfterRelease).data()[0], std::uint8_t{0x44U});
     const std::size_t countAfterRelease = [&] {
         std::lock_guard<std::mutex> lock(retMutex);
         return returnedSlots.size();
@@ -11454,14 +11412,14 @@ void GraphicsFramePlaneTests::fixedBufferSetOverBudgetRefusedAllOrNothing()
     // Publish and retain 1 elastic frame (4096 bytes), leaving 2 x 4096 in budget.
     QVERIFY(publishWhenCredited(peer, 0x66U, kSlotBytes));
     QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
-    QCOMPARE(observer.retainedFrame(0).firstImage()->payload.data()[0], std::uint8_t{0x66U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(0)).data()[0], std::uint8_t{0x66U});
 
     // Requesting 3 x 4096 fixed buffers must be refused all-or-nothing without touching the held elastic frame.
     const auto refused = peer.createBufferSet(kSlotBytes, 4096U, 3U, [](std::size_t) {});
     QVERIFY(!refused.hasValue());
     QCOMPARE(refused.error(), GraphicsFrameError::Capacity);
     QVERIFY(hostSession.bufferSetSnapshots().empty());
-    QCOMPARE(observer.retainedFrame(0).firstImage()->payload.data()[0], std::uint8_t{0x66U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(0)).data()[0], std::uint8_t{0x66U});
 
     // Requesting 2 x 4096 fits inside the remaining budget and succeeds.
     auto accepted = peer.createBufferSet(kSlotBytes, 4096U, 2U, [](std::size_t) {});
@@ -11500,7 +11458,7 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseOrderingWithPendingPublishAnd
     QVERIFY(waitUntil([&] { return observer.frameCount() == 1U; }));
     {
         const auto* alloc = dynamic_cast<const GraphicsSharedAllocation*>(
-            observer.retainedFrame(0).firstImage()->payload.pixels.allocation().get());
+            imageBytesRef(observer.retainedFrame(0)).allocation().get());
         QVERIFY(alloc != nullptr);
         QVERIFY(!alloc->isFixedBufferSet());
     }
@@ -11517,7 +11475,7 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseOrderingWithPendingPublishAnd
         auto ctx = std::move(ctxRes).value();
         GraphicsFrameBuilder builder(ctx);
         std::memset(set->data(idx), byte, kSlotBytes);
-        builder.addImage("image", {set->data(idx), 64, 64, GraphicsImagePixelFormat::Mono8});
+        builder.addImage("image", {set->data(idx), 64, 64, GraphicsPixelFormat::Mono8});
         auto built = builder.publish();
         if (!built) return {};
         if (peer.publish(built.value()) != GraphicsPublishResult::Sent) return {};
@@ -11534,7 +11492,7 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseOrderingWithPendingPublishAnd
     QVERIFY(waitUntil([&] { return observer.frameCount() == 3U; }));
     {
         const auto* alloc = dynamic_cast<const GraphicsSharedAllocation*>(
-            observer.retainedFrame(1).firstImage()->payload.pixels.allocation().get());
+            imageBytesRef(observer.retainedFrame(1)).allocation().get());
         QVERIFY(alloc != nullptr);
         QVERIFY(alloc->isFixedBufferSet());
     }
@@ -11548,8 +11506,8 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseOrderingWithPendingPublishAnd
     // Session must stay healthy: publish another elastic frame and verify clean Goodbye with no UnknownLease!
     QVERIFY(publishWhenCredited(peer, 0x77U, kSlotBytes));
     QVERIFY(waitUntil([&] { return observer.frameCount() == 4U; }));
-    QCOMPARE(observer.retainedFrame(1).firstImage()->payload.data()[0], std::uint8_t{0x44U});
-    QCOMPARE(observer.retainedFrame(3).firstImage()->payload.data()[0], std::uint8_t{0x77U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(1)).data()[0], std::uint8_t{0x44U});
+    QCOMPARE(imageBytesRef(observer.retainedFrame(3)).data()[0], std::uint8_t{0x77U});
 
     observer.dropRetainedFrames();
     peer.goodbye();
@@ -11599,7 +11557,7 @@ void GraphicsFramePlaneTests::fixedBufferSetReleaseFromCallbackDoesNotDeadlock()
         auto ctx = std::move(ctxRes).value();
         GraphicsFrameBuilder builder(ctx);
         std::memset(set->data(idx), static_cast<int>(0x80 + idx), kSlotBytes);
-        builder.addImage("image", {set->data(idx), 64, 64, GraphicsImagePixelFormat::Mono8});
+        builder.addImage("image", {set->data(idx), 64, 64, GraphicsPixelFormat::Mono8});
         auto built = builder.publish();
         QVERIFY(built.hasValue());
         QCOMPARE(peer.publish(built.value()), GraphicsPublishResult::Sent);
@@ -11649,7 +11607,7 @@ void GraphicsFramePlaneTests::fixedBufferSetRepeatedStartStopDoesNotGrowMetadata
         auto ctx = std::move(ctxRes).value();
         GraphicsFrameBuilder builder(ctx);
         std::memset(set->data(0U), static_cast<int>(0x10 + cycle), kSlotBytes);
-        builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+        builder.addImage("image", {set->data(0U), 64, 64, GraphicsPixelFormat::Mono8});
         auto built = builder.publish();
         QVERIFY(built.hasValue());
         QCOMPARE(peer.publish(built.value()), GraphicsPublishResult::Sent);
@@ -11720,7 +11678,7 @@ void GraphicsFramePlaneTests::memoryOfAFrameKeptAfterItsBufferSetIsReportedWhenG
         QVERIFY(context.hasValue());
         GraphicsFrameBuilder builder(context.value());
         std::memset(set->data(0U), 0x42, kSlotBytes);
-        builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+        builder.addImage("image", {set->data(0U), 64, 64, GraphicsPixelFormat::Mono8});
         auto built = builder.publish();
         QVERIFY(built.hasValue());
         QCOMPARE(peer.publish(built.value()), GraphicsPublishResult::Sent);
@@ -11885,7 +11843,7 @@ void GraphicsFramePlaneTests::bufferSetRequestFromItsOwnCallbackIsRefused()
         QVERIFY(context.hasValue());
         GraphicsFrameBuilder builder(context.value());
         std::memset(set->data(0U), 0x42, 4096U);
-        builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+        builder.addImage("image", {set->data(0U), 64, 64, GraphicsPixelFormat::Mono8});
         auto built = builder.publish();
         QVERIFY(built.hasValue());
         QCOMPARE(rig.peer().publish(built.value()), GraphicsPublishResult::Sent);
@@ -11925,13 +11883,13 @@ void GraphicsFramePlaneTests::fixedBufferSetFailedPublishLeavesSlotUnsealed()
     auto ctx = std::move(ctxRes).value();
     GraphicsFrameBuilder builder(ctx);
     std::memset(set->data(0U), 0x55, kSlotBytes);
-    builder.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+    builder.addImage("image", {set->data(0U), 64, 64, GraphicsPixelFormat::Mono8});
     auto fixedBuilt = builder.publish();
     QVERIFY(fixedBuilt.hasValue());
 
     // A second frame in LocalHeap makes the batch unencodable as a fixed-buffer batch; slot 0 must stay unsealed!
     GraphicsFrameBuilder localBuilder;
-    localBuilder.addImage("local", 4, 4, GraphicsImagePixelFormat::Mono8);
+    localBuilder.addImage("local", 4, 4, GraphicsPixelFormat::Mono8);
     auto localBuilt = localBuilder.publish();
     QVERIFY(localBuilt.hasValue());
     const GraphicsFrame* batch[2] = {&fixedBuilt.value(), &localBuilt.value()};
@@ -11945,7 +11903,7 @@ void GraphicsFramePlaneTests::fixedBufferSetFailedPublishLeavesSlotUnsealed()
     auto ctx2 = std::move(ctx2Res).value();
     GraphicsFrameBuilder builder2(ctx2);
     std::memset(set->data(0U), 0x66, kSlotBytes);
-    builder2.addImage("image", {set->data(0U), 64, 64, GraphicsImagePixelFormat::Mono8});
+    builder2.addImage("image", {set->data(0U), 64, 64, GraphicsPixelFormat::Mono8});
     auto fixedBuilt2 = builder2.publish();
     QVERIFY(fixedBuilt2.hasValue());
     QCOMPARE(peer.publish(fixedBuilt2.value()), GraphicsPublishResult::Sent);

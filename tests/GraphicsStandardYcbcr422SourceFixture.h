@@ -15,12 +15,12 @@ inline constexpr int width = 4, height = 2, stride = 11;
 struct Case
 {
     std::uint32_t code;
-    GraphicsImagePixelFormat format;
+    GraphicsPixelFormat format;
     bool cbFirst;
 };
 inline constexpr Case cases[] = {
-    {0x0210003BU, GraphicsImagePixelFormat::YCbCr422_8, false},
-    {0x02100043U, GraphicsImagePixelFormat::YCbCr422_8_CbYCrY, true},
+    {0x0210003BU, GraphicsPixelFormat::YCbCr422_8, false},
+    {0x02100043U, GraphicsPixelFormat::YCbCr422_8_CbYCrY, true},
 };
 struct Codes { int y, cb, cr; };
 inline constexpr Codes codes[] = {

@@ -257,7 +257,7 @@ void host(const std::filesystem::path& executable)
     GraphicsAllocationLifeRef life;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        const auto& pixels = retained.images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(retained);
         require(pixels.size() == 256U && pixels[0] == 0x5aU && pixels[255] == 0x5aU,
                 "retained payload changed when its producer exited");
         life = pixels.allocation()->life();
@@ -378,7 +378,7 @@ void hostFrameBridge(const std::filesystem::path& executable)
     };
     const auto validate = [&](const GraphicsFrame& frame, std::uint8_t expected) {
         require(frame.isValid() && frame.images().size() == 1U, "FrameBridge did not deliver one image");
-        const auto& pixels = frame.images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(frame);
         require(pixels.size() == kBridgeClass.bytes && std::all_of(pixels.begin(), pixels.end(),
                     [expected](std::uint8_t value) { return value == expected; }),
                 "FrameBridge retained pixels differ from the child publication");
@@ -403,10 +403,10 @@ void hostFrameBridge(const std::filesystem::path& executable)
     const auto firstEpoch = start(firstChild, "frame-bridge-first");
     auto first = takeFrame(0U, firstEpoch);
     validate(first, kBridgeFirstPixel);
-    require(owner->broker.identifyLocalView(*first.images()[0].payload.pixels.allocation().get()).hasValue(),
+    require(owner->broker.identifyLocalView(*imageBytesRef(first).allocation().get()).hasValue(),
             "the first publication was not current before the child exited");
     auto last = first;
-    const auto oldLife = last.images()[0].payload.pixels.allocation()->life();
+    const auto oldLife = imageBytesRef(last).allocation()->life();
     killAndConfirm(firstChild, firstEpoch);
     validate(first, kBridgeFirstPixel);
     require(oldLife.alive() && owner->engine.stats().publishedBytes == kBridgeClass.bytes
@@ -467,7 +467,7 @@ constexpr std::uint8_t kReaderRoute = 0x40U;
 void checkPixels(const GraphicsFrame& frame, std::uint8_t expected)
 {
     require(frame.images().size() == 1U, "expected one FrameBridge image");
-    const auto& pixels = frame.images()[0].payload.pixels;
+    const auto& pixels = imageBytesRef(frame);
     require(pixels.size() == kBridgeClass.bytes
                 && std::all_of(pixels.begin(), pixels.end(), [expected](auto pixel) { return pixel == expected; }),
             "the FrameBridge transfer changed the fixture pixels");
@@ -476,7 +476,7 @@ void checkPixels(const GraphicsFrame& frame, std::uint8_t expected)
 void checkReadView(const GraphicsFrameBridge::Peer& peer, const GraphicsFrame& frame, std::uint8_t expected)
 {
     checkPixels(frame, expected);
-    const auto& pixels = frame.images()[0].payload.pixels;
+    const auto& pixels = imageBytesRef(frame);
     const auto* allocation = dynamic_cast<const GraphicsSharedAllocation*>(pixels.allocation().get());
     require(allocation && allocation->isReadOnlyView() && peer.mayBorrow(pixels.allocation(), pixels.data(), pixels.size()),
             "an offer must deliver an authorized read-only view, not a copy or writer mapping");
@@ -571,7 +571,7 @@ int readWritePeer(const std::string& token, bool reconnect)
         std::lock_guard<std::mutex> lock(mutex);
         require(!invalidOffer, "malformed ReadWrite offer or wrong route");
         checkReadView(*peer, offered, firstPixel);
-        require(offered.images()[0].payload.pixels.data() != written.images()[0].payload.pixels.data(),
+        require(imageBytesRef(offered).data() != imageBytesRef(written).data(),
                 "the offer must be distinct from the writer's mapping");
         require(peer->availableCredits() == 0U, "another writer credit was available while the first backing was held");
         offered = {};
@@ -729,14 +729,14 @@ void hostReadWrite(const std::filesystem::path& executable)
         const auto epoch = worker->epoch();
         auto first = take(0U, epoch);
         checkPixels(first, reconnect ? kReconnectFirstPixel : kFirstPixel);
-        const auto firstBacking = owner->broker.identifyLocalView(*first.images()[0].payload.pixels.allocation().get());
+        const auto firstBacking = owner->broker.identifyLocalView(*imageBytesRef(first).allocation().get());
         require(firstBacking.hasValue(), "cannot identify the first broker backing");
         if (reader) checkReader(readerChild, *reader, first);
         const auto offerId = offer(*worker, first, kOfferRoute);
         first = {};
         auto next = take(1U, epoch);
         checkPixels(next, reconnect ? kReconnectSecondPixel : kSecondPixel);
-        const auto secondBacking = owner->broker.identifyLocalView(*next.images()[0].payload.pixels.allocation().get());
+        const auto secondBacking = owner->broker.identifyLocalView(*imageBytesRef(next).allocation().get());
         require(secondBacking.hasValue() && secondBacking.value().allocationId == firstBacking.value().allocationId
                     && secondBacking.value().generation == firstBacking.value().generation + 1U,
                 "the sole released backing was not regranted at the next generation");

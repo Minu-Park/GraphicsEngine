@@ -1,3 +1,4 @@
+#include "GraphicsImageFixture.h"
 #include "QtTestHangLimit.h"
 #include "GraphicsResourceFixture.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
@@ -241,53 +242,389 @@ const float* rangeZData(const GraphicsRangeHandle& handle)
     return reinterpret_cast<const float*>(samplesOf(handle.frame(), handle->z.samples).data());
 }
 
+using Role = GraphicsChannelRole;
+using Order = ImageSampleOrder;
+
+constexpr GraphicsPixelFormat kRgbx32 = static_cast<GraphicsPixelFormat>(0xFFFF0001U);
+constexpr GraphicsPixelFormat kRgbx10 = static_cast<GraphicsPixelFormat>(0xFFFF0002U);
+constexpr GraphicsPixelFormat kRgbx12 = static_cast<GraphicsPixelFormat>(0xFFFF0003U);
+constexpr GraphicsPixelFormat kRgbx14 = static_cast<GraphicsPixelFormat>(0xFFFF0004U);
+constexpr GraphicsPixelFormat kBiColorRgbg8 = static_cast<GraphicsPixelFormat>(0xFFFF0005U);
+
+SampleArrangement slotArrangement(const std::initializer_list<Role> roles, const unsigned bits,
+                                 const unsigned slotBits = 0U, const bool highBits = false,
+                                 const unsigned columns = 1U)
+{
+    SampleArrangement arrangement;
+    arrangement.slotRoles.assign(roles.begin(), roles.end());
+    arrangement.bits = bits;
+    arrangement.slotBits = slotBits;
+    arrangement.highBits = highBits;
+    arrangement.columns = columns;
+    return arrangement;
+}
+
+SampleArrangement mosaicArrangement(const Role mosaicRole, const unsigned bits, const unsigned slotBits,
+                                    const bool highBits, const GraphicsMosaicPattern& pattern)
+{
+    SampleArrangement arrangement = slotArrangement({mosaicRole}, bits, slotBits, highBits);
+    arrangement.mosaic = pattern;
+    return arrangement;
+}
+
+GraphicsMosaicPattern bayerPattern(const int pattern)
+{
+    const Role r = Role::Red, g = Role::Green, b = Role::Blue;
+    GraphicsMosaicPattern result;
+    result.columns = result.rows = 2U;
+    switch (pattern)
+    {
+    case 0: result.colors = {r, g, g, b}; break; // RGGB
+    case 1: result.colors = {g, r, b, g}; break; // GRBG
+    case 2: result.colors = {g, b, r, g}; break; // GBRG
+    default: result.colors = {b, g, g, r}; break; // BGGR
+    }
+    return result;
+}
+
+struct PixelLayout
+{
+    GraphicsPixelFormat format = GraphicsPixelFormat::Unknown;
+    std::optional<SampleArrangement> arrangement;
+    int bits = 0;
+    int count = 0;
+    int storedBits = 0;
+};
+
+PixelLayout arrangedLayout(const SampleArrangement& arrangement, const int bits, const int count)
+{
+    PixelLayout layout;
+    layout.arrangement = arrangement;
+    layout.bits = bits;
+    layout.count = count;
+    const unsigned slot = arrangement.slotBits != 0U ? arrangement.slotBits : arrangement.bits;
+    layout.storedBits = static_cast<int>(slot * arrangement.slotRoles.size() / arrangement.columns);
+    return layout;
+}
+
+PixelLayout standardLayout(const GraphicsPixelFormat format, const int bits, const int count, const int storedBits)
+{
+    PixelLayout layout;
+    layout.format = format;
+    layout.bits = bits;
+    layout.count = count;
+    layout.storedBits = storedBits;
+    return layout;
+}
+
+PixelLayout bayerLayout(const int pattern, const int bits, const Order order)
+{
+    const bool low = order == Order::LowBits;
+    const bool high = order == Order::HighBits;
+    const bool pairs = order == Order::PackedPairs;
+    if (low || high || pairs)
+    {
+        if (pairs)
+        {
+            const int stored = 12;
+            switch (pattern)
+            {
+            case 0: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerRG10Packed : GraphicsPixelFormat::BayerRG12Packed,
+                                          bits, 1, stored);
+            case 1: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerGR10Packed : GraphicsPixelFormat::BayerGR12Packed,
+                                          bits, 1, stored);
+            case 2: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerGB10Packed : GraphicsPixelFormat::BayerGB12Packed,
+                                          bits, 1, stored);
+            default: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerBG10Packed : GraphicsPixelFormat::BayerBG12Packed,
+                                           bits, 1, stored);
+            }
+        }
+        if (high)
+            return arrangedLayout(mosaicArrangement(Role::Mosaic, static_cast<unsigned>(bits), 16U, true,
+                                                    bayerPattern(pattern)), bits, 1);
+        switch (pattern)
+        {
+        case 0: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerRG10
+                                                  : bits == 12 ? GraphicsPixelFormat::BayerRG12 : GraphicsPixelFormat::BayerRG14,
+                                      bits, 1, 16);
+        case 1: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerGR10
+                                                  : bits == 12 ? GraphicsPixelFormat::BayerGR12 : GraphicsPixelFormat::BayerGR14,
+                                      bits, 1, 16);
+        case 2: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerGB10
+                                                  : bits == 12 ? GraphicsPixelFormat::BayerGB12 : GraphicsPixelFormat::BayerGB14,
+                                      bits, 1, 16);
+        default: return standardLayout(bits == 10 ? GraphicsPixelFormat::BayerBG10
+                                                   : bits == 12 ? GraphicsPixelFormat::BayerBG12 : GraphicsPixelFormat::BayerBG14,
+                                       bits, 1, 16);
+        }
+    }
+    switch (pattern)
+    {
+    case 0: return standardLayout(bits == 8 ? GraphicsPixelFormat::BayerRG8
+                                   : bits == 10 ? GraphicsPixelFormat::BayerRG10p
+                                   : bits == 12 ? GraphicsPixelFormat::BayerRG12p
+                                   : bits == 14 ? GraphicsPixelFormat::BayerRG14p : GraphicsPixelFormat::BayerRG16,
+                               bits, 1, bits);
+    case 1: return standardLayout(bits == 8 ? GraphicsPixelFormat::BayerGR8
+                                   : bits == 10 ? GraphicsPixelFormat::BayerGR10p
+                                   : bits == 12 ? GraphicsPixelFormat::BayerGR12p
+                                   : bits == 14 ? GraphicsPixelFormat::BayerGR14p : GraphicsPixelFormat::BayerGR16,
+                               bits, 1, bits);
+    case 2: return standardLayout(bits == 8 ? GraphicsPixelFormat::BayerGB8
+                                   : bits == 10 ? GraphicsPixelFormat::BayerGB10p
+                                   : bits == 12 ? GraphicsPixelFormat::BayerGB12p
+                                   : bits == 14 ? GraphicsPixelFormat::BayerGB14p : GraphicsPixelFormat::BayerGB16,
+                               bits, 1, bits);
+    default: return standardLayout(bits == 8 ? GraphicsPixelFormat::BayerBG8
+                                    : bits == 10 ? GraphicsPixelFormat::BayerBG10p
+                                    : bits == 12 ? GraphicsPixelFormat::BayerBG12p
+                                    : bits == 14 ? GraphicsPixelFormat::BayerBG14p : GraphicsPixelFormat::BayerBG16,
+                                bits, 1, bits);
+    }
+}
+
+PixelLayout rgbGenericLayout(const int bits, const bool bgr, const bool alpha, const bool padding, const Order order)
+{
+    const std::initializer_list<Role> roles = alpha || padding
+        ? (bgr ? std::initializer_list<Role>{Role::Blue, Role::Green, Role::Red, padding ? Role::Unknown : Role::Alpha}
+               : std::initializer_list<Role>{Role::Red, Role::Green, Role::Blue, padding ? Role::Unknown : Role::Alpha})
+        : (bgr ? std::initializer_list<Role>{Role::Blue, Role::Green, Role::Red}
+               : std::initializer_list<Role>{Role::Red, Role::Green, Role::Blue});
+    const int count = alpha || padding ? 4 : 3;
+    if (padding || bits == 14 || (bits == 14 && order == Order::Packed))
+    {
+        if (padding && bits == 8 && order == Order::Packed)
+            return arrangedLayout(slotArrangement(roles, 8), 8, count);
+        if (bits == 14 && order == Order::Packed)
+            return arrangedLayout(slotArrangement(roles, 14), 14, count);
+    }
+    if (padding)
+    {
+        const unsigned slotBits = order == Order::Packed ? 0U : 16U;
+        return arrangedLayout(slotArrangement(roles, static_cast<unsigned>(bits), slotBits, order == Order::HighBits),
+                              bits, count);
+    }
+    if (bits == 16)
+        return standardLayout(alpha ? (bgr ? GraphicsPixelFormat::BGRa16 : GraphicsPixelFormat::RGBa16)
+                                    : (bgr ? GraphicsPixelFormat::BGR16 : GraphicsPixelFormat::RGB16), 16, count, 48);
+    if (order == Order::HighBits)
+        return arrangedLayout(slotArrangement(roles, static_cast<unsigned>(bits), 16U, true), bits, count);
+    if (bits == 14 && order == Order::Packed)
+        return arrangedLayout(slotArrangement(roles, 14), 14, count);
+    if (order == Order::LowBits)
+    {
+        if (bits == 10)
+            return standardLayout(alpha ? (bgr ? GraphicsPixelFormat::BGRa10 : GraphicsPixelFormat::RGBa10)
+                                        : (bgr ? GraphicsPixelFormat::BGR10 : GraphicsPixelFormat::RGB10), 10, count, 16 * count);
+        if (bits == 12)
+            return standardLayout(alpha ? (bgr ? GraphicsPixelFormat::BGRa12 : GraphicsPixelFormat::RGBa12)
+                                        : (bgr ? GraphicsPixelFormat::BGR12 : GraphicsPixelFormat::RGB12), 12, count, 16 * count);
+        return standardLayout(alpha ? (bgr ? GraphicsPixelFormat::BGRa14 : GraphicsPixelFormat::RGBa14)
+                                    : (bgr ? GraphicsPixelFormat::BGR14 : GraphicsPixelFormat::RGB14), 14, count, 16 * count);
+    }
+    if (bits == 10)
+        return standardLayout(alpha ? (bgr ? GraphicsPixelFormat::BGRa10p : GraphicsPixelFormat::RGBa10p)
+                                    : (bgr ? GraphicsPixelFormat::BGR10p : GraphicsPixelFormat::RGB10p), 10, count, 10 * count);
+    if (bits == 12)
+        return standardLayout(alpha ? (bgr ? GraphicsPixelFormat::BGRa12p : GraphicsPixelFormat::RGBa12p)
+                                    : (bgr ? GraphicsPixelFormat::BGR12p : GraphicsPixelFormat::RGB12p), 12, count, 12 * count);
+    return arrangedLayout(slotArrangement(roles, 14), 14, count);
+}
+
+PixelLayout pixelLayout(const GraphicsPixelFormat format, const Order order = Order::Packed)
+{
+    if (format == kBiColorRgbg8)
+        return arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Green}, 8, 0, false, 2), 8, 2);
+    if (format == kRgbx32) return arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Unknown}, 8), 8, 4);
+    if (format == kRgbx10 || format == kRgbx12 || format == kRgbx14)
+    {
+        const unsigned bits = format == kRgbx10 ? 10U : format == kRgbx12 ? 12U : 14U;
+        const unsigned slotBits = order == Order::Packed ? 0U : 16U;
+        return arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Unknown}, bits, slotBits,
+                                              order == Order::HighBits), static_cast<int>(bits), 4);
+    }
+    if (format == GraphicsPixelFormat::Mono10 || format == GraphicsPixelFormat::Mono12 || format == GraphicsPixelFormat::Mono14)
+    {
+        const int bits = format == GraphicsPixelFormat::Mono10 ? 10 : format == GraphicsPixelFormat::Mono12 ? 12 : 14;
+        if (order == Order::Packed)
+            return standardLayout(bits == 10 ? GraphicsPixelFormat::Mono10p
+                                              : bits == 12 ? GraphicsPixelFormat::Mono12p : GraphicsPixelFormat::Mono14p,
+                                  bits, 1, bits);
+        if (order == Order::LowBits)
+            return standardLayout(format, bits, 1, 16);
+        if (order == Order::HighBits)
+            return arrangedLayout(slotArrangement({Role::Mono}, static_cast<unsigned>(bits), 16U, true), bits, 1);
+        return standardLayout(bits == 10 ? GraphicsPixelFormat::Mono10Packed : GraphicsPixelFormat::Mono12Packed,
+                              bits, 1, 12);
+    }
+    if (format == GraphicsPixelFormat::BayerRG10 || format == GraphicsPixelFormat::BayerRG12 || format == GraphicsPixelFormat::BayerRG14)
+        return bayerLayout(0, format == GraphicsPixelFormat::BayerRG10 ? 10 : format == GraphicsPixelFormat::BayerRG12 ? 12 : 14, order);
+    if (format == GraphicsPixelFormat::BayerGR10 || format == GraphicsPixelFormat::BayerGR12 || format == GraphicsPixelFormat::BayerGR14)
+        return bayerLayout(1, format == GraphicsPixelFormat::BayerGR10 ? 10 : format == GraphicsPixelFormat::BayerGR12 ? 12 : 14, order);
+    if (format == GraphicsPixelFormat::BayerGB10 || format == GraphicsPixelFormat::BayerGB12 || format == GraphicsPixelFormat::BayerGB14)
+        return bayerLayout(2, format == GraphicsPixelFormat::BayerGB10 ? 10 : format == GraphicsPixelFormat::BayerGB12 ? 12 : 14, order);
+    if (format == GraphicsPixelFormat::BayerBG10 || format == GraphicsPixelFormat::BayerBG12 || format == GraphicsPixelFormat::BayerBG14)
+        return bayerLayout(3, format == GraphicsPixelFormat::BayerBG10 ? 10 : format == GraphicsPixelFormat::BayerBG12 ? 12 : 14, order);
+    if (format == GraphicsPixelFormat::RGB10 || format == GraphicsPixelFormat::RGB12 || format == GraphicsPixelFormat::RGB14)
+        return rgbGenericLayout(format == GraphicsPixelFormat::RGB10 ? 10 : format == GraphicsPixelFormat::RGB12 ? 12 : 14, false, false, false, order);
+    if (format == GraphicsPixelFormat::BGR10 || format == GraphicsPixelFormat::BGR12 || format == GraphicsPixelFormat::BGR14)
+        return rgbGenericLayout(format == GraphicsPixelFormat::BGR10 ? 10 : format == GraphicsPixelFormat::BGR12 ? 12 : 14, true, false, false, order);
+    if (format == GraphicsPixelFormat::RGBa10 || format == GraphicsPixelFormat::RGBa12 || format == GraphicsPixelFormat::RGBa14)
+        return rgbGenericLayout(format == GraphicsPixelFormat::RGBa10 ? 10 : format == GraphicsPixelFormat::RGBa12 ? 12 : 14, false, true, false, order);
+    if (format == GraphicsPixelFormat::BGRa10 || format == GraphicsPixelFormat::BGRa12 || format == GraphicsPixelFormat::BGRa14)
+        return rgbGenericLayout(format == GraphicsPixelFormat::BGRa10 ? 10 : format == GraphicsPixelFormat::BGRa12 ? 12 : 14, true, true, false, order);
+
+    switch (format)
+    {
+    case GraphicsPixelFormat::Mono1p: return standardLayout(format, 1, 1, 1);
+    case GraphicsPixelFormat::Mono8: return standardLayout(format, 8, 1, 8);
+    case GraphicsPixelFormat::Mono16: return standardLayout(format, 16, 1, 16);
+    case GraphicsPixelFormat::Mono32: return standardLayout(format, 32, 1, 32);
+    case GraphicsPixelFormat::Mono32f: return standardLayout(format, 32, 1, 32);
+    case GraphicsPixelFormat::Data32s: return standardLayout(format, 32, 1, 32);
+    case GraphicsPixelFormat::Mono10p: return standardLayout(format, 10, 1, 10);
+    case GraphicsPixelFormat::Mono12p: return standardLayout(format, 12, 1, 12);
+    case GraphicsPixelFormat::Mono14p: return standardLayout(format, 14, 1, 14);
+    case GraphicsPixelFormat::RGB8: return standardLayout(format, 8, 3, 24);
+    case GraphicsPixelFormat::BGR8: return standardLayout(format, 8, 3, 24);
+    case GraphicsPixelFormat::RGB16: return standardLayout(format, 16, 3, 48);
+    case GraphicsPixelFormat::BGR16: return standardLayout(format, 16, 3, 48);
+    case GraphicsPixelFormat::RGBa8: return standardLayout(format, 8, 4, 32);
+    case GraphicsPixelFormat::BGRa8: return standardLayout(format, 8, 4, 32);
+    case GraphicsPixelFormat::RGBa16: return standardLayout(format, 16, 4, 64);
+    case GraphicsPixelFormat::BGRa16: return standardLayout(format, 16, 4, 64);
+    case GraphicsPixelFormat::RGB10p: return standardLayout(format, 10, 3, 30);
+    case GraphicsPixelFormat::BGR10p: return standardLayout(format, 10, 3, 30);
+    case GraphicsPixelFormat::RGB12p: return standardLayout(format, 12, 3, 36);
+    case GraphicsPixelFormat::BGR12p: return standardLayout(format, 12, 3, 36);
+    case GraphicsPixelFormat::RGBa10p: return standardLayout(format, 10, 4, 40);
+    case GraphicsPixelFormat::BGRa10p: return standardLayout(format, 10, 4, 40);
+    case GraphicsPixelFormat::RGBa12p: return standardLayout(format, 12, 4, 48);
+    case GraphicsPixelFormat::BGRa12p: return standardLayout(format, 12, 4, 48);
+    case GraphicsPixelFormat::YCbCr422_8: return standardLayout(format, 8, 2, 16);
+    case GraphicsPixelFormat::YCbCr422_8_CbYCrY: return standardLayout(format, 8, 2, 16);
+    case GraphicsPixelFormat::BiColorRGBG8: return standardLayout(format, 8, 2, 16);
+    case GraphicsPixelFormat::BiColorBGRG8: return standardLayout(format, 8, 2, 16);
+    case GraphicsPixelFormat::BayerRG8: return bayerLayout(0, 8, Order::Packed);
+    case GraphicsPixelFormat::BayerGR8: return bayerLayout(1, 8, Order::Packed);
+    case GraphicsPixelFormat::BayerGB8: return bayerLayout(2, 8, Order::Packed);
+    case GraphicsPixelFormat::BayerBG8: return bayerLayout(3, 8, Order::Packed);
+    case GraphicsPixelFormat::BayerRG16: return bayerLayout(0, 16, Order::Packed);
+    case GraphicsPixelFormat::BayerGR16: return bayerLayout(1, 16, Order::Packed);
+    case GraphicsPixelFormat::BayerGB16: return bayerLayout(2, 16, Order::Packed);
+    case GraphicsPixelFormat::BayerBG16: return bayerLayout(3, 16, Order::Packed);
+    case GraphicsPixelFormat::Mono10:
+    case GraphicsPixelFormat::Mono12:
+    case GraphicsPixelFormat::Mono14:
+        break;
+    default: break;
+    }
+    return standardLayout(format, 8, 3, 24);
+}
+
+int rowBytesFor(const PixelLayout& layout, const int width)
+{
+    if (layout.format != GraphicsPixelFormat::Unknown)
+    {
+        graphics_frame_detail::StandardImagePlan plan;
+        if (graphics_frame_detail::planStandardImage(layout.format, width, 1, 0, plan) == nullptr)
+            return static_cast<int>(plan.rowBytes);
+    }
+    if (layout.arrangement)
+    {
+        const auto& arrangement = *layout.arrangement;
+        const std::uint64_t slot = arrangement.slotBits != 0U ? arrangement.slotBits : arrangement.bits;
+        const std::uint64_t groupBits = slot * arrangement.slotRoles.size();
+        return static_cast<int>((static_cast<std::uint64_t>(width) * groupBits / arrangement.columns + 7U) / 8U);
+    }
+    return 0;
+}
+
+struct AlphaCase
+{
+    const char* name;
+    PixelLayout layout;
+    bool alpha;
+};
+
+const std::vector<AlphaCase>& alphaCases()
+{
+    static const std::vector<AlphaCase> cases = {
+        {"RGBa8", pixelLayout(GraphicsPixelFormat::RGBa8), true},
+        {"BGRa8", pixelLayout(GraphicsPixelFormat::BGRa8), true},
+        {"RGBa10p", pixelLayout(GraphicsPixelFormat::RGBa10p), true},
+        {"BGRa10p", pixelLayout(GraphicsPixelFormat::BGRa10p), true},
+        {"RGBa12p", pixelLayout(GraphicsPixelFormat::RGBa12p), true},
+        {"BGRa12p", pixelLayout(GraphicsPixelFormat::BGRa12p), true},
+        {"RGBa16", pixelLayout(GraphicsPixelFormat::RGBa16), true},
+        {"BGRa16", pixelLayout(GraphicsPixelFormat::BGRa16), true},
+        {"RGBa14 packed", arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Alpha}, 14), 14, 4), true},
+        {"BGRa14 packed", arrangedLayout(slotArrangement({Role::Blue, Role::Green, Role::Red, Role::Alpha}, 14), 14, 4), true},
+        {"RGBX8", pixelLayout(kRgbx32), false},
+        {"RGBX10 packed", arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Unknown}, 10), 10, 4), false},
+        {"RGBX12 packed", arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Unknown}, 12), 12, 4), false},
+        {"RGBX14 packed", arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Unknown}, 14), 14, 4), false},
+        {"RGBX16", arrangedLayout(slotArrangement({Role::Red, Role::Green, Role::Blue, Role::Unknown}, 16, 16), 16, 4), false},
+    };
+    return cases;
+}
+
+ImageSamples floatScalarSource(const std::vector<float>& values, const int width, const int height)
+{
+    ImageSamples image;
+    image.width = width;
+    image.height = height;
+    image.stride = width * sizeof(float);
+    image.format = GraphicsPixelFormat::Mono32f;
+    image.bytes = bytesOf(values);
+    return image;
+}
+
 template <typename Writer>
-GraphicsImage buildNativeImage(
-    const GraphicsImagePixelFormat format,
+ImageSamples buildNativeImage(
+    const GraphicsPixelFormat format,
     const int width,
     const int height,
     const int stride,
     Writer&& writer,
-    const GraphicsImagePacking alignment = GraphicsImagePacking::Packed)
+    const Order alignment = Order::Packed)
 {
+    const PixelLayout layout = pixelLayout(format, alignment);
     const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
-    const std::size_t align = graphics_image_detail::componentAlignment(format, alignment);
-    GraphicsFrameAssembler builder;
-    auto region = builder.reserve<std::uint8_t>(size, align).value();
-    std::memset(region.data(), 0, size);
-    writer(region.data());
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
+    ImageSamples image;
     image.width = width;
     image.height = height;
+    image.format = layout.format;
+    image.arrangement = layout.arrangement;
     image.stride = stride;
-    image.pixelFormat = format;
-    image.packing = alignment;
+    image.bytes.assign(size, 0U);
+    writer(image.bytes.data());
     return image;
 }
 
-GraphicsImage makeNativeImage(
-    const GraphicsImagePixelFormat format,
+ImageSamples makeNativeImage(
+    const GraphicsPixelFormat format,
     const int width,
     const int height,
-    const GraphicsImagePacking packing = GraphicsImagePacking::Packed)
+    const Order packing = Order::Packed)
 {
-    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(format, packing, width));
+    const PixelLayout layout = pixelLayout(format, packing);
+    const int stride = rowBytesFor(layout, width);
     return buildNativeImage(format, width, height, stride, [](std::uint8_t*) {}, packing);
 }
 
-GraphicsImage makeBayerImage(const int width, const int height)
+ImageSamples makeBayerImage(const int width, const int height)
 {
-    return makeNativeImage(GraphicsImagePixelFormat::BayerRG8, width, height);
+    return makeNativeImage(GraphicsPixelFormat::BayerRG8, width, height);
 }
 
-GraphicsImage makeSolidRgba32(
+ImageSamples makeSolidRgba32(
     const int width,
     const int height,
     const std::uint8_t red,
     const std::uint8_t green,
     const std::uint8_t blue,
-    const GraphicsImagePixelFormat format = GraphicsImagePixelFormat::RGBA32)
+    const GraphicsPixelFormat format = GraphicsPixelFormat::RGBa8)
 {
     return buildNativeImage(
         format, width, height, width * 4,
@@ -309,14 +646,13 @@ GraphicsImage makeSolidRgba32(
 }
 
 template <typename Value>
-void fillBayerRg8(GraphicsImage& image, Value value)
+void fillBayerRg8(ImageSamples& image, Value value)
 {
-    auto* bytes = const_cast<std::uint8_t*>(image.data());
     for (int y = 0; y < image.height; ++y)
     {
         for (int x = 0; x < image.width; ++x)
         {
-            bytes[static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride) + static_cast<std::size_t>(x)] =
+            image.bytes[static_cast<std::size_t>(y) * static_cast<std::size_t>(image.stride) + static_cast<std::size_t>(x)] =
                 static_cast<std::uint8_t>(value(x, y));
         }
     }
@@ -468,16 +804,16 @@ private slots:
 
     void adaptiveRenderingProfilesEveryBayer8Phase_data()
     {
-        QTest::addColumn<GraphicsImagePixelFormat>("format");
-        QTest::newRow("gr") << GraphicsImagePixelFormat::BayerGR8;
-        QTest::newRow("gb") << GraphicsImagePixelFormat::BayerGB8;
-        QTest::newRow("bg") << GraphicsImagePixelFormat::BayerBG8;
+        QTest::addColumn<GraphicsPixelFormat>("format");
+        QTest::newRow("gr") << GraphicsPixelFormat::BayerGR8;
+        QTest::newRow("gb") << GraphicsPixelFormat::BayerGB8;
+        QTest::newRow("bg") << GraphicsPixelFormat::BayerBG8;
     }
 
     void adaptiveRenderingProfilesEveryBayer8Phase()
     {
         // The four 8-bit CFA phases share one demosaic kernel and profile.
-        QFETCH(GraphicsImagePixelFormat, format);
+        QFETCH(GraphicsPixelFormat, format);
         ImageViewBackend backend;
         backend.resize(1440, 900);
         backend.show();
@@ -488,7 +824,7 @@ private slots:
             QSKIP("The screen cannot host a 1440x900 viewport.");
         backend.widget()->setZoomFactor(1.0);
         constexpr int side = 1024;
-        backend.setImage(makeNativeImage(format, side, side));
+        backend.setImage(publishedImage(makeNativeImage(format, side, side)));
         QTRY_VERIFY(!backend.conversionBusy());
         QCOMPARE(backend.selectNativeRenderingPath(), ImageRenderingPolicy::Path::FullFrame);
         QVERIFY(!backend.nativeTileDisplayed());
@@ -497,14 +833,14 @@ private slots:
 
     void adaptiveRenderingPreservesNativeSamples_data()
     {
-        QTest::addColumn<GraphicsImagePixelFormat>("format");
-        QTest::newRow("bayer") << GraphicsImagePixelFormat::BayerRG8;
-        QTest::newRow("mono") << GraphicsImagePixelFormat::Mono12;
+        QTest::addColumn<GraphicsPixelFormat>("format");
+        QTest::newRow("bayer") << GraphicsPixelFormat::BayerRG8;
+        QTest::newRow("mono") << GraphicsPixelFormat::Mono12p;
     }
 
     void adaptiveRenderingPreservesNativeSamples()
     {
-        QFETCH(GraphicsImagePixelFormat, format);
+        QFETCH(GraphicsPixelFormat, format);
         ImageViewBackend backend;
         backend.resize(1440, 900);
         backend.show();
@@ -514,7 +850,7 @@ private slots:
         if (!QTest::qWaitFor([view] { return view->viewport()->size() == QSize(1440, 900); }, graphics_test::hangLimitMs))
             QSKIP("The screen cannot host a 1440x900 viewport.");
         backend.widget()->setZoomFactor(1.0);
-        const bool bayer = format == GraphicsImagePixelFormat::BayerRG8;
+        const bool bayer = format == GraphicsPixelFormat::BayerRG8;
         constexpr int side = 1024;
         const auto source = buildNativeImage(format, side, side, bayer ? side : side * 3 / 2,
             [bayer](std::uint8_t* bytes)
@@ -560,7 +896,7 @@ private slots:
                 return emission.at(0).toString() == expectedText;
             });
         };
-        backend.setImage(source);
+        backend.setImage(publishedImage(source));
         QVERIFY(!backend.conversionBusy());
         QCOMPARE(backend.widget()->image().size(), QSize(side, side));
         const QColor fullPixel = backend.widget()->image().pixelColor(sample);
@@ -622,8 +958,8 @@ private slots:
             QVERIFY(!backend.nativeTileDisplayed());
         }
 
-        backend.setImage(makeNativeImage(format, 2048, 2048));
-        backend.setImage(source);
+        backend.setImage(publishedImage(makeNativeImage(format, 2048, 2048)));
+        backend.setImage(publishedImage(source));
         QTRY_VERIFY(!backend.conversionBusy());
         QVERIFY(!backend.nativeTileDisplayed());
         QCOMPARE(backend.widget()->image().pixelColor(sample), fullPixel);
@@ -634,14 +970,14 @@ private slots:
         ImageViewBackend backend;
         backend.resize(320, 240);
         backend.widget()->setFitMode(true);
-        const auto source = buildNativeImage(GraphicsImagePixelFormat::Mono12, 2, 1, 3,
+        const auto source = buildNativeImage(GraphicsPixelFormat::Mono12p, 2, 1, 3,
             [](std::uint8_t* row) {
                 // Mono codes 0x52B and 0x720. The initial window drops the upper bits.
                 row[0] = 0x2B;
                 row[1] = 0x05;
                 row[2] = 0x72;
             });
-        backend.setImage(source);
+        backend.setImage(publishedImage(source));
         QCOMPARE(backend.selectNativeRenderingPath(), ImageRenderingPolicy::Path::FullFrame);
         const QImage previous = backend.widget()->image();
         QCOMPARE(previous.format(), QImage::Format_Grayscale8);
@@ -670,27 +1006,27 @@ private slots:
         const auto samples = [&](const char* key) {
             return backend.diagnosticTiming().value(key).toObject().value("samples").toString();
         };
-        backend.setImage(pixels, "a", "A");
+        backend.setImage(publishedImage(pixels), "a", "A");
         QTest::qWait(50);
         QCOMPARE(samples("fitConversion"), QString("0"));
 
         backend.setDiagnosticsEnabled(true);
-        backend.setImage(pixels, "a", "A");
+        backend.setImage(publishedImage(pixels), "a", "A");
         QTRY_COMPARE(samples("fitConversion"), QString("1"));
 
         // A source created while Debug is enabled inherits the policy.
-        backend.setImage(pixels, "b", "B");
+        backend.setImage(publishedImage(pixels), "b", "B");
         backend.setActiveSource("b");
         QTRY_COMPARE(samples("fitConversion"), QString("1"));
 
         // Disabling stops collection; re-enabling starts a fresh epoch.
         backend.setDiagnosticsEnabled(false);
-        backend.setImage(pixels, "b", "B");
+        backend.setImage(publishedImage(pixels), "b", "B");
         QTest::qWait(50);
         QCOMPARE(samples("fitConversion"), QString("1"));
         backend.setDiagnosticsEnabled(true);
         QCOMPARE(samples("fitConversion"), QString("0"));
-        backend.setImage(pixels, "b", "B");
+        backend.setImage(publishedImage(pixels), "b", "B");
         QTRY_COMPARE(samples("fitConversion"), QString("1"));
     }
 
@@ -700,15 +1036,15 @@ private slots:
         QTest::addColumn<bool>("labelsVisible");
         QTest::addColumn<int>("format");
         const double threshold = ImageViewWidget::kPixelLabelMinimumCellPixels;
-        for (const auto format : {GraphicsImagePixelFormat::Mono8, GraphicsImagePixelFormat::Mono32}) {
+        for (const auto format : {GraphicsPixelFormat::Mono8, GraphicsPixelFormat::Mono32}) {
             const auto name = QString::number(int(format));
             QTest::newRow(qPrintable(name + "-below")) << threshold - 0.5 << false << int(format);
             QTest::newRow(qPrintable(name + "-at")) << threshold << true << int(format);
             QTest::newRow(qPrintable(name + "-above")) << threshold + 0.5 << true << int(format);
         }
-        QTest::newRow("bayer-below") << threshold - 0.5 << false << int(GraphicsImagePixelFormat::BayerRG8);
+        QTest::newRow("bayer-below") << threshold - 0.5 << false << int(GraphicsPixelFormat::BayerRG8);
         // Bayer includes the Raw/channel qualifier; leave room for the whole label.
-        QTest::newRow("bayer-readable") << 128.0 << true << int(GraphicsImagePixelFormat::BayerRG8);
+        QTest::newRow("bayer-readable") << 128.0 << true << int(GraphicsPixelFormat::BayerRG8);
     }
 
     void nativePixelLabelCaptureMatchesPaintThreshold()
@@ -718,9 +1054,9 @@ private slots:
         QFETCH(int, format);
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat(format), 64, 64));
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat(format), 64, 64)));
         QTRY_VERIFY(!backend.widget()->image().isNull());
-        if (GraphicsImagePixelFormat(format) != GraphicsImagePixelFormat::Mono8)
+        if (GraphicsPixelFormat(format) != GraphicsPixelFormat::Mono8)
             QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setZoomFactor(zoom);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
@@ -913,43 +1249,54 @@ private slots:
 
     void nativeAlphaSurvivesConversion_data()
     {
-        QTest::addColumn<int>("format");
-        for (const auto& info : graphics_image_detail::PixelFormatTable::kFormats)
-            if (info.family == GraphicsImagePixelFamily::Rgb && info.componentCount == 4)
-                QTest::newRow(info.name) << static_cast<int>(info.format);
+        QTest::addColumn<int>("caseIndex");
+        for (std::size_t i = 0U; i < alphaCases().size(); ++i)
+            QTest::newRow(alphaCases()[i].name) << static_cast<int>(i);
     }
 
     void nativeAlphaSurvivesConversion()
     {
-        QFETCH(int, format);
-        const auto nativeFormat = static_cast<GraphicsImagePixelFormat>(format);
-        const auto& info = graphicsImagePixelFormatInfo(nativeFormat);
-        auto image = makeNativeImage(nativeFormat, 3, 2);
-        const unsigned maximum = (1U << info.componentBits) - 1U;
-        auto* bytes = const_cast<std::uint8_t*>(image.data());
+        QFETCH(int, caseIndex);
+        const auto& entry = alphaCases()[static_cast<std::size_t>(caseIndex)];
+        const PixelLayout& layout = entry.layout;
+        const int componentBits = layout.bits;
+        const int stride = rowBytesFor(layout, 3);
+        ImageSamples image;
+        image.width = 3;
+        image.height = 2;
+        image.format = layout.format;
+        image.arrangement = layout.arrangement;
+        image.stride = stride;
+        image.bytes.assign(static_cast<std::size_t>(stride * 2), 0U);
+        const unsigned maximum = (1U << componentBits) - 1U;
         for (int y = 0; y < image.height; ++y)
             for (int x = 0; x < image.width; ++x)
                 for (int component = 0; component < 4; ++component)
                 {
                     const unsigned value = component == 3 ? (x == 0 ? 0 : x == 1 ? maximum / 2 : maximum) : maximum;
-                    for (unsigned bit = 0; bit < info.componentBits; ++bit)
+                    for (int bit = 0; bit < componentBits; ++bit)
                     {
-                        const unsigned offset = (x * 4 + component) * info.componentBits + bit;
-                        bytes[y * image.stride + offset / 8] |= ((value >> bit) & 1U) << (offset % 8);
+                        const int offset = (x * 4 + component) * componentBits + bit;
+                        if (((value >> bit) & 1U) != 0U)
+                            image.bytes[static_cast<std::size_t>(y * stride + offset / 8)] |=
+                                static_cast<std::uint8_t>(1U << (offset % 8));
                     }
                 }
+        const auto handle = publishedImage(image);
+        QVERIFY(handle);
+        const GraphicsImageReader reader(handle);
         QImage buffer;
-        const QImage converted = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize(3, 2));
+        const QImage converted = NativeImageConversion::convertGraphicsImageToQImage(reader, buffer, QSize(3, 2));
         QVERIFY(!converted.isNull());
         const ImageColorView redOnly{ColorLayerModel::RGB, 0x01U};
         const QSize tileSize(3, 2);
-        const auto plan = ImageDisplayPlan::resolve(image, redOnly, tileSize);
+        const auto plan = ImageDisplayPlan::resolve(reader, redOnly, tileSize);
         const QImage tile = NativeImageConversion::convertNativeTile(
-            image, plan, QRect(QPoint(), tileSize), tileSize, redOnly, 0);
+            reader, plan, QRect(QPoint(), tileSize), tileSize, redOnly, 0);
         QVERIFY(!tile.isNull());
         for (int x = 0; x < 3; ++x)
         {
-            const int alpha = info.alpha ? (x == 0 ? 0 : x == 1 ? 127 : 255) : 255;
+            const int alpha = entry.alpha ? (x == 0 ? 0 : x == 1 ? 127 : 255) : 255;
             QCOMPARE(converted.pixelColor(x, 0).alpha(), alpha);
             QCOMPARE(tile.pixelColor(x, 0).alpha(), alpha);
             QCOMPARE(tile.pixelColor(x, 0).red(), 255);
@@ -964,56 +1311,73 @@ private slots:
         const std::array<std::uint8_t, 4> sample{17, 123, 231, 67};
         std::copy(sample.begin(), sample.end(), owner->begin() + 16);
         const std::weak_ptr<const std::vector<std::uint8_t>> storage = owner;
-        GraphicsImage source;
-        source.pixelFormat = GraphicsImagePixelFormat::RGBA32;
-        source.width = 2;
-        source.height = 2;
-        source.stride = 12;
-        {
-            GraphicsFrameAssembler builder;
-            source.pixels = builder.borrow<std::uint8_t>(
-                owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
-        }
+        GraphicsFrameAssembler builder;
+        auto borrowed = builder.borrow<std::uint8_t>(
+            owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
+        ImageSamples samples;
+        samples.width = 2;
+        samples.height = 2;
+        samples.stride = 12;
+        samples.format = GraphicsPixelFormat::RGBa8;
+        samples.addTo(builder, borrowed, "image");
+        const auto* const sourceData = borrowed.data();
+        borrowed = {};
+        auto frame = std::move(builder).publish().value();
+        GraphicsImageHandle handle(frame, frame.images().front());
 
         QImage scratch;
-        QImage view = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize());
-        QCOMPARE(view.format(), QImage::Format_RGBA8888);
-        QCOMPARE(view.constBits(), source.data());
-        QCOMPARE(view.bytesPerLine(), 12);
-        QCOMPARE(view.pixelColor(1, 1), QColor(17, 123, 231, 67));
-        QImage uniqueView = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize());
-        QVERIFY(uniqueView.bits() != source.data());
-        source = {};
+        QImage view;
+        QImage uniqueView;
+        {
+            const GraphicsImageReader reader(handle);
+            view = NativeImageConversion::convertGraphicsImageToQImage(reader, scratch, QSize());
+            QCOMPARE(view.format(), QImage::Format_RGBA8888);
+            QCOMPARE(view.constBits(), sourceData);
+            QCOMPARE(view.bytesPerLine(), 12);
+            QCOMPARE(view.pixelColor(1, 1), QColor(17, 123, 231, 67));
+            uniqueView = NativeImageConversion::convertGraphicsImageToQImage(reader, scratch, QSize());
+            QVERIFY(uniqueView.bits() != sourceData);
+        }
+        handle.reset();
+        frame = {};
         owner.reset();
         QVERIFY(!storage.expired());
 
+        uniqueView = {};
+        QVERIFY(!storage.expired()); // The view holds the source frame while it exists.
         QImage shared = view;
         view.scanLine(1)[4] = 99;
         QCOMPARE(view.pixelColor(1, 1), QColor(99, 123, 231, 67));
         QCOMPARE(shared.pixelColor(1, 1), QColor(17, 123, 231, 67));
+        QVERIFY(!storage.expired());
         shared = {};
         QVERIFY(storage.expired());
+        QCOMPARE(view.pixelColor(1, 1), QColor(99, 123, 231, 67));
     }
 
     void rgba32ViewFallsBackForOddStrideAndMask()
     {
         const auto source = buildNativeImage(
-            GraphicsImagePixelFormat::RGBA32, 1, 2, 5, [](std::uint8_t* pixels) {
+            GraphicsPixelFormat::RGBa8, 1, 2, 5, [](std::uint8_t* pixels) {
                 const std::array<std::uint8_t, 4> sample{17, 123, 231, 67};
                 std::copy(sample.begin(), sample.end(), pixels + 5);
             });
         QImage scratch;
-        const auto copied = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize());
-        QVERIFY(copied.constBits() != source.data());
+        const auto sourceHandle = publishedImage(source);
+        const GraphicsImageReader sourceReader(sourceHandle);
+        const auto copied = NativeImageConversion::convertGraphicsImageToQImage(sourceReader, scratch, QSize());
+        QVERIFY(copied.constBits() != sourceReader.data());
         QCOMPARE(copied.pixelColor(0, 1), QColor(17, 123, 231, 67));
 
         const auto aligned = makeSolidRgba32(2, 2, 17, 123, 231);
+        const auto alignedHandle = publishedImage(aligned);
+        const GraphicsImageReader alignedReader(alignedHandle);
         const auto masked = NativeImageConversion::convertGraphicsImageToQImage(
-            aligned, scratch, QSize(), 0, 0x05U);
-        QVERIFY(masked.constBits() != aligned.data());
+            alignedReader, scratch, QSize(), 0, 0x05U);
+        QVERIFY(masked.constBits() != alignedReader.data());
         QCOMPARE(masked.pixelColor(1, 1), QColor(17, 0, 231));
         const auto sampled = NativeImageConversion::convertGraphicsImageToQImage(
-            aligned, scratch, QSize(1, 1));
+            alignedReader, scratch, QSize(1, 1));
         QCOMPARE(sampled.size(), QSize(1, 1));
         QCOMPARE(sampled.pixelColor(0, 0), QColor(17, 123, 231));
     }
@@ -1025,8 +1389,8 @@ private slots:
         backend.show();
         backend.widget()->setFitMode(false);
         backend.widget()->setZoomFactor(64);
-        const auto image = makeSolidRgba32(256, 256, 50, 50, 50, GraphicsImagePixelFormat::RGBX32);
-        backend.setImage(image);
+        const auto image = makeSolidRgba32(256, 256, 50, 50, 50, kRgbx32);
+        backend.setImage(publishedImage(image));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         const auto render = [&]() {
@@ -1045,7 +1409,7 @@ private slots:
         }
         for (int frame = 0; frame < 20; ++frame)
         {
-            backend.setImage(image);
+            backend.setImage(publishedImage(image));
             const QImage pending = render();
             QCOMPARE(pending, accepted);
             if (frame == 0 && !captures.isEmpty())
@@ -1073,13 +1437,13 @@ private slots:
         QFETCH(QSize, nextSize);
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeSolidRgba32(800, 600, 30, 60, 90, GraphicsImagePixelFormat::RGBX32));
+        backend.setImage(publishedImage(makeSolidRgba32(800, 600, 30, 60, 90, kRgbx32)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setZoomFactor(zoom);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         const auto oldTransform = view->viewportTransform();
         QSignalSpy displayChanges(&backend, &ImageViewBackend::nativeTileDisplayedChanged);
-        backend.setImage(makeSolidRgba32(nextSize.width(), nextSize.height(), 40, 70, 100, GraphicsImagePixelFormat::RGBX32));
+        backend.setImage(publishedImage(makeSolidRgba32(nextSize.width(), nextSize.height(), 40, 70, 100, kRgbx32)));
         QVERIFY2(!backend.widget()->image().isNull(),
                  "Replacing image geometry must not expose an empty viewport while a tile is pending.");
         QCOMPARE(view->viewportTransform(), oldTransform);
@@ -1112,16 +1476,21 @@ private slots:
             (*owner)[i + 3] = 255;
         }
         GraphicsFrameAssembler builder;
-        GraphicsImage source;
-        source.pixels = builder.borrow<std::uint8_t>(owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
+        auto borrowed = builder.borrow<std::uint8_t>(owner, owner->data(), owner->size(), GraphicsBorrow::Immutable).value();
+        ImageSamples source;
         source.width = 800;
         source.height = 600;
         source.stride = 3200;
-        source.pixelFormat = GraphicsImagePixelFormat::RGBA32;
+        source.format = GraphicsPixelFormat::RGBa8;
+        source.addTo(builder, borrowed, "image");
+        borrowed = {};
+        auto frame = std::move(builder).publish().value();
         const std::weak_ptr<const std::vector<std::uint8_t>> storage = owner;
         owner.reset();
         NativeTileScheduler::Request request;
-        request.source = std::move(source);
+        request.source = imageHandle(frame, 0U);
+        request.original = request.source;
+        frame = {};
         request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         request.sourceRect = QRect(10, 20, 2, 2);
         request.presentationSize = QSize(128, 128);
@@ -1170,22 +1539,23 @@ private slots:
             for (int x = 0; x < 1920; ++x)
                 (*values)[y * 1920 + x] = x < 960 ? -10.0F : 10.0F;
         GraphicsFrameAssembler builder;
-        GraphicsImage image;
-        image.pixels = builder.borrow<std::uint8_t>(
+        const auto borrowed = builder.borrow<std::uint8_t>(
             values,
             reinterpret_cast<const std::uint8_t*>(values->data()),
             values->size() * sizeof(float),
             GraphicsBorrow::Immutable).value();
+        ImageSamples image;
         image.width = 1920;
         image.height = 1280;
         image.stride = 1920 * sizeof(float);
-        image.bitsPerPixel = 32;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
+        image.format = GraphicsPixelFormat::Mono32f;
+        image.addTo(builder, borrowed, "image");
+        const auto imageHandleValue = imageHandle(std::move(builder).publish().value(), 0U);
         ImageViewBackend backend;
         backend.resize(50, 50);
         backend.show();
         QTest::qWait(30);
-        backend.setImage(image);
+        backend.setImage(imageHandleValue);
         QCOMPARE(backend.widget()->image().pixelColor(0, 0).red(), 0);
         GraphicsDisplayOptions options;
         options.imageScalarAutoRange = false;
@@ -1209,7 +1579,7 @@ private slots:
         backend.resize(50, 50);
         backend.show();
         QTest::qWait(30);
-        backend.setImage(makeSolidRgba32(1920, 1280, 200, 40, 80));
+        backend.setImage(publishedImage(makeSolidRgba32(1920, 1280, 200, 40, 80)));
         const auto initialKey = backend.widget()->image().cacheKey();
         // Deliver the burst in one event-loop turn. Timer delivery cannot race
         // these assertions, even if a slow runner exceeds the debounce interval.
@@ -1229,7 +1599,7 @@ private slots:
         backend.clearData();
         QTest::qWait(100);
         QVERIFY(backend.widget()->image().isNull());
-        backend.setImage(makeSolidRgba32(1920, 1280, 10, 20, 30));
+        backend.setImage(publishedImage(makeSolidRgba32(1920, 1280, 10, 20, 30)));
         backend.resize(1000, 700);
         QImage replacement(8, 8, QImage::Format_RGB32);
         replacement.fill(Qt::green);
@@ -1243,7 +1613,7 @@ private slots:
         backend.resize(50, 50);
         backend.show();
         QTest::qWait(30);
-        backend.setImage(makeSolidRgba32(1920, 1280, 200, 40, 80));
+        backend.setImage(publishedImage(makeSolidRgba32(1920, 1280, 200, 40, 80)));
         const int initialWidth = backend.widget()->image().width();
         QVERIFY(initialWidth < 200);
         backend.resize(640, 480);
@@ -1289,13 +1659,13 @@ private slots:
     void nativeMaximumZoomRasterBudget_data()
     {
         QTest::addColumn<int>("format");
-        QTest::newRow("mono8") << int(GraphicsImagePixelFormat::Mono8);
-        QTest::newRow("rgb24") << int(GraphicsImagePixelFormat::RGB24);
-        QTest::newRow("mono12-packed") << int(GraphicsImagePixelFormat::Mono12);
-        QTest::newRow("rgb48") << int(GraphicsImagePixelFormat::RGB48);
-        QTest::newRow("bayer-rg8") << int(GraphicsImagePixelFormat::BayerRG8);
-        QTest::newRow("ycbcr422-ycbycr") << int(GraphicsImagePixelFormat::YCbCr422_8);
-        QTest::newRow("ycbcr422-cbycry") << int(GraphicsImagePixelFormat::YCbCr422_8_CbYCrY);
+        QTest::newRow("mono8") << int(GraphicsPixelFormat::Mono8);
+        QTest::newRow("rgb24") << int(GraphicsPixelFormat::RGB8);
+        QTest::newRow("mono12-packed") << int(GraphicsPixelFormat::Mono12p);
+        QTest::newRow("rgb48") << int(GraphicsPixelFormat::RGB16);
+        QTest::newRow("bayer-rg8") << int(GraphicsPixelFormat::BayerRG8);
+        QTest::newRow("ycbcr422-ycbycr") << int(GraphicsPixelFormat::YCbCr422_8);
+        QTest::newRow("ycbcr422-cbycry") << int(GraphicsPixelFormat::YCbCr422_8_CbYCrY);
     }
 
     void nativeMaximumZoomRasterBudget()
@@ -1306,31 +1676,36 @@ private slots:
         backend.show();
         backend.widget()->setFitMode(false);
         backend.widget()->setZoomFactor(1024);
-        auto source = makeNativeImage(static_cast<GraphicsImagePixelFormat>(format), 4096, 4096);
-        const auto& info = graphicsImagePixelFormatInfo(source.pixelFormat);
-        const bool verifyColor = source.pixelFormat == GraphicsImagePixelFormat::BayerRG8
-            || info.family == GraphicsImagePixelFamily::YCbCr422;
-        if (source.pixelFormat == GraphicsImagePixelFormat::BayerRG8) {
+        const auto nativeFormat = static_cast<GraphicsPixelFormat>(format);
+        auto source = makeNativeImage(nativeFormat, 4096, 4096);
+        const bool ycbcr = nativeFormat == GraphicsPixelFormat::YCbCr422_8
+            || nativeFormat == GraphicsPixelFormat::YCbCr422_8_CbYCrY;
+        const bool verifyColor = nativeFormat == GraphicsPixelFormat::BayerRG8 || ycbcr;
+        if (nativeFormat == GraphicsPixelFormat::BayerRG8) {
             fillBayerRg8(source, [](int x, int y) {
                 if (!(x & 1) && !(y & 1)) return 40 + (x / 2 % 4) * 40;
                 if ((x & 1) && (y & 1)) return 180 - (x / 2 % 4) * 20;
                 return 80 + (y / 2 % 4) * 20;
             });
-        } else if (info.family == GraphicsImagePixelFamily::YCbCr422) {
-            auto* bytes = const_cast<std::uint8_t*>(source.data());
+        } else if (ycbcr) {
+            const bool cbFirst = nativeFormat == GraphicsPixelFormat::YCbCr422_8_CbYCrY;
+            auto* bytes = source.bytes.data();
             for (int y = 0; y < source.height; ++y) for (int x = 0; x < source.width; x += 2) {
                 auto* pair = bytes + y * source.stride + x * 2;
                 const quint8 y0 = 60 + (x / 2 % 4) * 20, y1 = y0 + 10;
                 const quint8 cb = 90 + (x / 2 % 3) * 15, cr = 150 + (y % 3) * 15;
-                pair[0] = info.cbFirst ? cb : y0;
-                pair[1] = info.cbFirst ? y0 : cb;
-                pair[2] = info.cbFirst ? cr : y1;
-                pair[3] = info.cbFirst ? y1 : cr;
+                pair[0] = cbFirst ? cb : y0;
+                pair[1] = cbFirst ? y0 : cb;
+                pair[2] = cbFirst ? cr : y1;
+                pair[3] = cbFirst ? y1 : cr;
             }
         }
+        const auto sourceHandle = publishedImage(source);
+        QVERIFY(sourceHandle);
+        const GraphicsImageReader sourceReader(sourceHandle);
         QImage referenceBuffer;
         const QImage reference = verifyColor ? NativeImageConversion::convertGraphicsImageToQImage(
-            source, referenceBuffer, QSize(source.width, source.height), 1) : QImage();
+            sourceReader, referenceBuffer, QSize(source.width, source.height), 1) : QImage();
         if (verifyColor) QVERIFY(!reference.isNull()); // Excluded from the timed native path.
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
@@ -1339,7 +1714,7 @@ private slots:
         for (int frame = 0; frame < 24; ++frame) {
             QElapsedTimer timer;
             timer.start();
-            backend.setImage(source);
+            backend.setImage(sourceHandle);
             const std::array<QPointF, 4> corners{QPointF(0, 0), QPointF(4096, 4096), QPointF(0, 4096), QPointF(4096, 0)};
             const QPointF center = frame < 4 ? corners[frame] : QPointF(2000.25 + frame * 3.25, 2000.75 + frame * 2.25);
             QVERIFY(backend.widget()->setViewportCenter(center));
@@ -1355,12 +1730,12 @@ private slots:
             if (frame >= 4) milliseconds.append(timer.nsecsElapsed() / 1000000.0);
             const auto& raster = backend.widget()->image();
             QVERIFY(!raster.isNull());
-            if (source.pixelFormat == GraphicsImagePixelFormat::Mono8
-                || source.pixelFormat == GraphicsImagePixelFormat::Mono16
-                || source.pixelFormat == GraphicsImagePixelFormat::RGB24
-                || source.pixelFormat == GraphicsImagePixelFormat::BGR24) {
+            if (nativeFormat == GraphicsPixelFormat::Mono8
+                || nativeFormat == GraphicsPixelFormat::Mono16
+                || nativeFormat == GraphicsPixelFormat::RGB8
+                || nativeFormat == GraphicsPixelFormat::BGR8) {
                 QVERIFY(!backend.nativeTileDisplayed());
-                QCOMPARE(raster.constBits(), source.data());
+                QCOMPARE(raster.constBits(), sourceReader.data());
                 continue; // The raster aliases source storage and adds no tile allocation.
             }
             QVERIFY(backend.nativeTileDisplayed());
@@ -1436,78 +1811,80 @@ private slots:
 
     void bayerPixelLabelsPreserveOriginalSamples_data()
     {
-        QTest::addColumn<int>("format");
         QTest::addColumn<int>("bits");
         QTest::addColumn<int>("alignment");
         QTest::addColumn<QString>("phase");
-        using F = GraphicsImagePixelFormat;
-        const std::array<std::array<F, 5>, 4> formats = {{
-            {F::BayerRG8, F::BayerRG10, F::BayerRG12, F::BayerRG14, F::BayerRG16},
-            {F::BayerGR8, F::BayerGR10, F::BayerGR12, F::BayerGR14, F::BayerGR16},
-            {F::BayerGB8, F::BayerGB10, F::BayerGB12, F::BayerGB14, F::BayerGB16},
-            {F::BayerBG8, F::BayerBG10, F::BayerBG12, F::BayerBG14, F::BayerBG16}
-        }};
+        QTest::addColumn<int>("pattern");
         const std::array<QString, 4> phases = {"RGGB", "GRBG", "GBRG", "BGGR"};
         const std::array<int, 5> depths = {8, 10, 12, 14, 16};
         for (int pattern = 0; pattern < 4; ++pattern)
-            for (int depth = 0; depth < 5; ++depth)
-                for (const auto alignment : {GraphicsImagePacking::Packed, GraphicsImagePacking::LowBits,
-                        GraphicsImagePacking::HighBits, GraphicsImagePacking::PackedPairs}) {
-                    if (!GraphicsImageValidation::supportsPacking(formats[pattern][depth], alignment)) continue;
-                    const auto name = QString("%1-%2-%3").arg(phases[pattern]).arg(depths[depth]).arg(int(alignment));
-                    QTest::newRow(qPrintable(name)) << int(formats[pattern][depth]) << depths[depth]
-                        << int(alignment) << phases[pattern];
+            for (const int depth : depths)
+                for (const auto alignment : {ImageSampleOrder::Packed, ImageSampleOrder::LowBits,
+                        ImageSampleOrder::HighBits, ImageSampleOrder::PackedPairs}) {
+                    const bool hasGaps = depth > 8 && depth < 16;
+                    const bool supported = alignment == ImageSampleOrder::Packed
+                        || ((alignment == ImageSampleOrder::LowBits || alignment == ImageSampleOrder::HighBits) && hasGaps)
+                        || (alignment == ImageSampleOrder::PackedPairs && hasGaps && depth <= 12);
+                    if (!supported) continue;
+                    const auto name = QString("%1-%2-%3").arg(phases[pattern]).arg(depth).arg(int(alignment));
+                    QTest::newRow(qPrintable(name)) << depth << int(alignment) << phases[pattern] << pattern;
                 }
     }
 
     void bayerPixelLabelsPreserveOriginalSamples()
     {
-        QFETCH(int, format);
         QFETCH(int, bits);
         QFETCH(int, alignment);
         QFETCH(QString, phase);
+        QFETCH(int, pattern);
         const auto expectedCode = [bits](int x, int y) {
             return ((1U << bits) - 1U - 19U * x - 23U * y) & ((1U << bits) - 1U);
         };
-        const bool pairs = alignment == int(GraphicsImagePacking::PackedPairs);
-        const bool words = bits > 8 && !pairs && alignment != int(GraphicsImagePacking::Packed);
-        const int stride = int(GraphicsImageValidation::minimumRowBytes(
-            GraphicsImagePixelFormat(format), GraphicsImagePacking(alignment), 7)) + 7;
-        auto source = buildNativeImage(
-            GraphicsImagePixelFormat(format), 7, 5, stride,
-            [&](std::uint8_t* data) {
-                for (int y = 0; y < 5; ++y) {
-                    auto* row = data + y * stride;
-                    for (int x = 0; x < 7; ++x) {
-                        unsigned code = expectedCode(x, y);
-                        if (pairs) {
-                            // Two samples share three bytes: the low bits of both lie in the middle one.
-                            auto* pair = row + x / 2 * 3;
-                            pair[x % 2 * 2] = std::uint8_t(code >> (bits - 8));
-                            pair[1] |= std::uint8_t((code & ((1U << (bits - 8)) - 1U)) << (x % 2 * 4));
-                            continue;
-                        }
-                        if (words && alignment == int(GraphicsImagePacking::HighBits)) code <<= 16 - bits;
-                        const int storedBits = words ? 16 : bits;
-                        for (int bit = 0; bit < storedBits; ++bit)
-                            if (code & (1U << bit)) row[(x * storedBits + bit) / 8] |= 1U << ((x * storedBits + bit) % 8);
-                    }
+        const auto order = static_cast<Order>(alignment);
+        const bool pairs = order == Order::PackedPairs;
+        const bool words = bits > 8 && !pairs && order != Order::Packed;
+        const PixelLayout layout = bayerLayout(pattern, bits, order);
+        const int stride = rowBytesFor(layout, 7) + 7;
+        ImageSamples source;
+        source.width = 7;
+        source.height = 5;
+        source.format = layout.format;
+        source.arrangement = layout.arrangement;
+        source.stride = stride;
+        source.bytes.assign(static_cast<std::size_t>(stride * 5), 0U);
+        for (int y = 0; y < 5; ++y) {
+            auto* row = source.bytes.data() + y * stride;
+            for (int x = 0; x < 7; ++x) {
+                unsigned code = expectedCode(x, y);
+                if (pairs) {
+                    // Two samples share three bytes: the low bits of both lie in the middle one.
+                    auto* pair = row + x / 2 * 3;
+                    pair[x % 2 * 2] = std::uint8_t(code >> (bits - 8));
+                    pair[1] |= std::uint8_t((code & ((1U << (bits - 8)) - 1U)) << (x % 2 * 4));
+                    continue;
                 }
-            },
-            GraphicsImagePacking(alignment));
-        QVERIFY(source.isValid());
+                if (words && order == Order::HighBits) code <<= 16 - bits;
+                const int storedBits = words ? 16 : bits;
+                for (int bit = 0; bit < storedBits; ++bit)
+                    if (code & (1U << bit)) row[(x * storedBits + bit) / 8] |= 1U << ((x * storedBits + bit) % 8);
+            }
+        }
+        const auto handle = publishedImage(source);
+        QVERIFY(handle);
+        const GraphicsImageReader reader(handle);
+        QVERIFY(reader.isValid());
         const auto expected = [&](QPoint p) {
             return QString("Raw %1 %2").arg(phase[(p.y() % 2) * 2 + p.x() % 2]).arg(expectedCode(p.x(), p.y()));
         };
-        const auto plan = ImageDisplayPlan::resolve(source, {});
+        const auto plan = ImageDisplayPlan::resolve(reader, {});
         for (int y = 0; y < source.height; ++y)
             for (int x = 0; x < source.width; ++x) {
                 const QPoint p(x, y);
-                QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, p), expected(p));
-                QVERIFY(ImageHoverSampler::nativeHoverText(source, plan, p).contains(expected(p)));
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(reader, plan, p), expected(p));
+                QVERIFY(ImageHoverSampler::nativeHoverText(reader, plan, p).contains(expected(p)));
             }
-        QVERIFY(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(-1, 0)).isEmpty());
-        QVERIFY(ImageHoverSampler::nativePixelValueText(source, plan, QPoint(7, 0)).isEmpty());
+        QVERIFY(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(-1, 0)).isEmpty());
+        QVERIFY(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(7, 0)).isEmpty());
 
         // An odd requested ROI keeps the source CFA phase and code after tile alignment.
         QObject context;
@@ -1520,10 +1897,11 @@ private slots:
                 return true;
             }, []() {}, []() {});
         NativeTileScheduler::Request request;
-        request.source = source;
+        request.source = handle;
+        request.original = handle;
         request.plan = plan;
         const QRect roi(1, 1, 3, 3);
-        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, roi);
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(reader, plan, roi);
         request.presentationSize = request.sourceRect.size();
         request.capturePixelValues = true;
         scheduler.request(request, request.sourceRect, false);
@@ -1533,10 +1911,12 @@ private slots:
         for (int y = 1; y < 4; ++y)
             for (int x = 1; x < 4; ++x) QCOMPARE(labels(QPoint(x, y)), expected(QPoint(x, y)));
         QImage buffer;
-        const auto reference = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize());
+        const auto reference = NativeImageConversion::convertGraphicsImageToQImage(reader, buffer, QSize());
         QCOMPARE(raster, reference.copy(request.sourceRect));
         QVERIFY(labels(QPoint(-1, 1)).isEmpty());
-        request.source = makeBayerImage(7, 5); // A separately owned revision, with zero codes.
+        const auto revision = publishedImage(makeBayerImage(7, 5));
+        request.source = revision; // A separately owned revision, with zero codes.
+        request.original = revision;
         request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         ++request.sourceSerial;
         scheduler.request(request, request.sourceRect, false);
@@ -1550,28 +1930,18 @@ private slots:
 
     void floatingScalarUnavailableIsDistinctFromValidBlack()
     {
-        const auto source = [](const bool unavailable) {
-            auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{
-                0.0F, unavailable ? std::numeric_limits<float>::quiet_NaN() : 0.0F,
-                1.0F, 0.5F});
-            GraphicsFrameAssembler builder;
-            GraphicsImage image;
-            image.pixels = builder.borrow<std::uint8_t>(values,
-                reinterpret_cast<const std::uint8_t*>(values->data()),
-                values->size() * sizeof(float), GraphicsBorrow::Immutable).value();
-            image.width = image.height = 2;
-            image.stride = 2 * sizeof(float);
-            image.bitsPerPixel = 32;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
-            return image;
+        const auto source = [this](const bool unavailable) {
+            return floatScalarSource({0.0F, unavailable ? std::numeric_limits<float>::quiet_NaN() : 0.0F,
+                                      1.0F, 0.5F}, 2, 2);
         };
         ImageViewBackend backend;
         backend.resize(320, 240);
         backend.show();
         backend.widget()->setFitMode(false);
         const auto image = source(true);
-        QVERIFY(image.isValid());
-        backend.setImage(image);
+        const auto handle = publishedImage(image);
+        QVERIFY(handle);
+        backend.setImage(handle);
         QTRY_VERIFY(!backend.conversionBusy());
         const auto displayed = backend.widget()->image();
         QCOMPARE(displayed.size(), QSize(2, 2));
@@ -1580,26 +1950,27 @@ private slots:
         QVERIFY(missing != QColor(Qt::black));
         QVERIFY(missing.red() != missing.green() || missing.green() != missing.blue());
         QCOMPARE(displayed.pixelColor(0, 1), QColor(Qt::white));
-        const auto plan = ImageDisplayPlan::resolve(image, {});
+        const GraphicsImageReader reader(handle);
+        const auto plan = ImageDisplayPlan::resolve(reader, {});
         auto tilePlan = plan;
         tilePlan.markUnavailableSamples = true;
         const auto tile = NativeImageConversion::convertNativeTile(
-            image, tilePlan, QRect(0, 0, 2, 2), QSize(2, 2), {}, 1);
+            reader, tilePlan, QRect(0, 0, 2, 2), QSize(2, 2), {}, 1);
         QVERIFY(!tile.isNull());
         QCOMPARE(tile.pixelColor(0, 0), QColor(Qt::black));
         QCOMPARE(tile.pixelColor(1, 0), missing);
         QCOMPARE(tile.pixelColor(0, 1), QColor(Qt::white));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0)), QStringLiteral("0"));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)), QString::fromUtf8("—"));
-        const auto measured = GraphicsCpu::measureRectangle(image, {1., 0., 1., 1., 0.});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(0, 0)), QStringLiteral("0"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(1, 0)), QString::fromUtf8("—"));
+        const auto measured = GraphicsCpu::measureRectangle(reader, {1., 0., 1., 1., 0.});
         QVERIFY(measured);
         QCOMPARE(measured.value().count, std::uint64_t(0));
-        const auto measuredZero = GraphicsCpu::measureRectangle(image, {0., 0., 1., 1., 0.});
+        const auto measuredZero = GraphicsCpu::measureRectangle(reader, {0., 0., 1., 1., 0.});
         QVERIFY(measuredZero);
         QCOMPARE(measuredZero.value().count, std::uint64_t(1));
         QCOMPARE(measuredZero.value().mean, 0.0);
-        QCOMPARE(graphicsImageScalarAt(image, 0, 0), 0.0);
-        QVERIFY(std::isnan(graphicsImageScalarAt(image, 1, 0)));
+        QCOMPARE(graphicsImageScalarAt(reader, 0, 0), 0.0);
+        QVERIFY(std::isnan(graphicsImageScalarAt(reader, 1, 0)));
         // The distinct marker is the interactive presentation, not the saved
         // raster or the measured native samples.
         const auto exported = backend.renderedSourceImage();
@@ -1607,7 +1978,7 @@ private slots:
         QCOMPARE(exported.pixelColor(1, 0), QColor(Qt::black));
 
         const auto finite = source(false);
-        backend.setImage(finite);
+        backend.setImage(publishedImage(finite));
         QTRY_VERIFY(!backend.conversionBusy());
         QCOMPARE(backend.widget()->image().format(), QImage::Format_Grayscale8);
         QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(Qt::black));
@@ -1618,24 +1989,16 @@ private slots:
     void floatingScalarUnavailablePositionsAcrossRows()
     {
         const float unavailable = std::numeric_limits<float>::quiet_NaN();
-        auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{
+        const ImageSamples image = floatScalarSource({
             unavailable, 0.0F, unavailable, 0.5F, 1.0F, unavailable,
-            0.0F, 1.0F, 0.5F, unavailable, 0.0F, unavailable});
-        GraphicsFrameAssembler builder;
-        GraphicsImage image;
-        image.pixels = builder.borrow<std::uint8_t>(values,
-            reinterpret_cast<const std::uint8_t*>(values->data()),
-            values->size() * sizeof(float), GraphicsBorrow::Immutable).value();
-        image.width = 4;
-        image.height = 3;
-        image.stride = 4 * sizeof(float);
-        image.bitsPerPixel = 32;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono32Float;
-        QVERIFY(image.isValid());
-        auto plan = ImageDisplayPlan::resolve(image, {});
+            0.0F, 1.0F, 0.5F, unavailable, 0.0F, unavailable}, 4, 3);
+        const auto imageValue = publishedImage(image);
+        QVERIFY(imageValue);
+        const GraphicsImageReader reader(imageValue);
+        auto plan = ImageDisplayPlan::resolve(reader, {});
         plan.markUnavailableSamples = true;
         const auto full = NativeImageConversion::convertNativeTile(
-            image, plan, QRect(0, 0, 4, 3), QSize(4, 3), {}, 1);
+            reader, plan, QRect(0, 0, 4, 3), QSize(4, 3), {}, 1);
         QCOMPARE(full.size(), QSize(4, 3));
         const QColor expected[] = {Qt::magenta, Qt::black, Qt::magenta, QColor(128, 128, 128),
             Qt::white, Qt::magenta, Qt::black, Qt::white,
@@ -1644,7 +2007,7 @@ private slots:
             for (int x = 0; x < 4; ++x)
                 QCOMPARE(full.pixelColor(x, y), expected[y * 4 + x]);
         const auto crop = NativeImageConversion::convertNativeTile(
-            image, plan, QRect(1, 0, 2, 3), QSize(2, 3), {}, 1);
+            reader, plan, QRect(1, 0, 2, 3), QSize(2, 3), {}, 1);
         QCOMPARE(crop.size(), QSize(2, 3));
         for (int y = 0; y < 3; ++y)
             for (int x = 0; x < 2; ++x)
@@ -1653,22 +2016,31 @@ private slots:
 
     void pixelLabelsReadRawCodesAndPhysicalRange()
     {
-        auto mono = makeNativeImage(GraphicsImagePixelFormat::Mono16, 2, 2);
+        auto mono = makeNativeImage(GraphicsPixelFormat::Mono16, 2, 2);
         const quint16 code = 54321;
-        std::memcpy(const_cast<std::uint8_t*>(mono.data()), &code, sizeof(code));
-        const auto monoPlan = ImageDisplayPlan::resolve(mono, {});
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(mono, monoPlan, QPoint(0, 0)), QString("54321"));
-        auto scalar = makeNativeImage(GraphicsImagePixelFormat::Mono32Float, 2, 2);
+        std::memcpy(mono.bytes.data(), &code, sizeof(code));
+        const auto monoHandle = publishedImage(mono);
+        const GraphicsImageReader monoReader(monoHandle);
+        const auto monoPlan = ImageDisplayPlan::resolve(monoReader, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(monoReader, monoPlan, QPoint(0, 0)), QString("54321"));
+        auto scalar = makeNativeImage(GraphicsPixelFormat::Mono32f, 2, 2);
         const float value = -123.456F;
-        std::memcpy(const_cast<std::uint8_t*>(scalar.data()), &value, sizeof(value));
-        const auto scalarPlan = ImageDisplayPlan::resolve(scalar, {});
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, scalarPlan, QPoint(0, 0)), QString("-123.5"));
+        std::memcpy(scalar.bytes.data(), &value, sizeof(value));
+        const auto scalarHandle = publishedImage(scalar);
+        const GraphicsImageReader scalarReader(scalarHandle);
+        const auto scalarPlan = ImageDisplayPlan::resolve(scalarReader, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalarReader, scalarPlan, QPoint(0, 0)), QString("-123.5"));
         const float invalid = std::numeric_limits<float>::quiet_NaN();
-        std::memcpy(const_cast<std::uint8_t*>(scalar.data()), &invalid, sizeof(invalid));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalar, scalarPlan, QPoint(0, 0)), QString::fromUtf8("—"));
+        auto scalarInvalid = scalar;
+        std::memcpy(scalarInvalid.bytes.data(), &invalid, sizeof(invalid));
+        const auto scalarInvalidHandle = publishedImage(scalarInvalid);
+        const GraphicsImageReader scalarInvalidReader(scalarInvalidHandle);
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(scalarInvalidReader, scalarPlan, QPoint(0, 0)), QString::fromUtf8("—"));
         const auto rgb = makeSolidRgba32(2, 2, 17, 123, 231);
-        const auto rgbPlan = ImageDisplayPlan::resolve(rgb, {});
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(rgb, rgbPlan, QPoint(0, 0)), QString("R 17\nG 123\nB 231"));
+        const auto rgbHandle = publishedImage(rgb);
+        const GraphicsImageReader rgbReader(rgbHandle);
+        const auto rgbPlan = ImageDisplayPlan::resolve(rgbReader, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(rgbReader, rgbPlan, QPoint(0, 0)), QString("R 17\nG 123\nB 231"));
         RangeSamples range;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
@@ -1695,10 +2067,11 @@ private slots:
             auto frame = make();
             QVERIFY(frame);
             const QPoint pixel(3, 1);
-            const auto source = frame.value().firstImage()->payload;
-            const auto plan = ImageDisplayPlan::resolve(source, {});
-            QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, pixel), QString("Y 20\nCb 0\nCr 255"));
-            QVERIFY(ImageHoverSampler::nativeHoverText(source, plan, pixel).contains(QString("YCbCr 20 0 255")));
+            const GraphicsImageHandle source = imageHandle(frame.value(), 0U);
+            const GraphicsImageReader sourceReader(source);
+            const auto plan = ImageDisplayPlan::resolve(sourceReader, {});
+            QCOMPARE(ImageHoverSampler::nativePixelValueText(sourceReader, plan, pixel), QString("Y 20\nCb 0\nCr 255"));
+            QVERIFY(ImageHoverSampler::nativeHoverText(sourceReader, plan, pixel).contains(QString("YCbCr 20 0 255")));
             QObject context;
             NativeTileScheduler::PixelValues labels;
             QImage raster;
@@ -1710,8 +2083,9 @@ private slots:
                 }, []() {}, []() {});
             NativeTileScheduler::Request request;
             request.source = source;
+            request.original = source;
             request.plan = plan;
-            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, QRect(pixel, QSize(1, 1)));
+            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(sourceReader, plan, QRect(pixel, QSize(1, 1)));
             QCOMPARE(request.sourceRect, QRect(2, 1, 2, 1));
             request.presentationSize = request.sourceRect.size();
             request.capturePixelValues = true;
@@ -1724,7 +2098,8 @@ private slots:
             raw[stride + 6 + (fixture.cbFirst ? 1 : 0)] = 50;
             auto next = make();
             QVERIFY(next);
-            request.source = next.value().firstImage()->payload;
+            request.source = imageHandle(next.value(), 0U);
+            request.original = request.source;
             request.plan = ImageDisplayPlan::resolve(request.source, {});
             ++request.sourceSerial;
             scheduler.request(request, request.sourceRect, false);
@@ -1741,38 +2116,41 @@ private slots:
         const std::array<std::int32_t, 4> expected{-16777217, -16777216, 0, 16777217};
         // Use the existing reserved native image path: copied source ingress
         // can compact the rows, while the readers must also handle padded rows.
-        const auto image = buildNativeImage(GraphicsImagePixelFormat::Mono32Signed, width, height, stride,
+        const auto image = buildNativeImage(GraphicsPixelFormat::Data32s, width, height, stride,
             [&](std::uint8_t* bytes) {
                 std::memset(bytes, 0xAD, stride * height);
                 for (int y = 0; y < height; ++y)
                     std::memcpy(bytes + y * stride, expected.data() + y * width, width * sizeof(std::int32_t));
             });
-        QVERIFY(image.isValid());
+        const auto handle = publishedImage(image);
+        QVERIFY(handle);
+        const GraphicsImageReader imageReader(handle);
+        QVERIFY(imageReader.isValid());
         QCOMPARE(image.stride, stride);
-        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::Mono32Signed);
-        const auto plan = ImageDisplayPlan::resolve(image, {});
-        const auto bounds = graphicsImageScalarRange(image);
+        QCOMPARE(image.format, GraphicsPixelFormat::Data32s);
+        const auto plan = ImageDisplayPlan::resolve(imageReader, {});
+        const auto bounds = graphicsImageScalarRange(imageReader);
         QCOMPARE(bounds.first, double(expected.front()));
         QCOMPARE(bounds.second, double(expected.back()));
         QImage conversionBuffer;
         const auto displayed = NativeImageConversion::convertGraphicsImageToQImage(
-            image, conversionBuffer, {}, 1);
+            imageReader, conversionBuffer, {}, 1);
         QCOMPARE(displayed.size(), QSize(width, height));
 
         using Channel = GraphicsCpu::AnalysisPixelChannel;
         for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
         {
             const auto value = expected[static_cast<std::size_t>(y * width + x)];
-            QCOMPARE(graphicsImageScalarAt(image, x, y), double(value));
-            const auto original = GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Raw);
+            QCOMPARE(graphicsImageScalarAt(imageReader, x, y), double(value));
+            const auto original = GraphicsCpu::sampleAnalysisPixel(imageReader, x, y, Channel::Raw);
             QVERIFY(original && *original == double(value));
-            const auto measured = GraphicsCpu::measureRectangle(image, {double(x), double(y), 1., 1., 0.});
+            const auto measured = GraphicsCpu::measureRectangle(imageReader, {double(x), double(y), 1., 1., 0.});
             QVERIFY(measured);
             QCOMPARE(measured.value().count, std::uint64_t(1));
             QCOMPARE(measured.value().mean, double(value));
             const auto text = QString::number(value);
-            QCOMPARE(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(x, y)), text);
-            QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, y)),
+            QCOMPARE(ImageHoverSampler::nativePixelValueText(imageReader, plan, QPoint(x, y)), text);
+            QCOMPARE(ImageHoverSampler::nativeHoverText(imageReader, plan, QPoint(x, y)),
                      QStringLiteral("X%1 Y%2 | Mono %3").arg(x).arg(y).arg(text));
             const auto shade = int(std::lround(255.0 * (value - double(expected.front()))
                 / (double(expected.back()) - double(expected.front()))));
@@ -1781,8 +2159,8 @@ private slots:
         // These independent adjacent stored values lie above Float32's
         // exact integer domain but may share the same display shade.
         QCOMPARE(displayed.pixelColor(0, 0), displayed.pixelColor(1, 0));
-        QVERIFY(ImageHoverSampler::nativePixelValueText(image, plan, QPoint(0, 0))
-            != ImageHoverSampler::nativePixelValueText(image, plan, QPoint(1, 0)));
+        QVERIFY(ImageHoverSampler::nativePixelValueText(imageReader, plan, QPoint(0, 0))
+            != ImageHoverSampler::nativePixelValueText(imageReader, plan, QPoint(1, 0)));
     }
 
     void mono1pTileLabelsKeepSubmittedOriginalCodes()
@@ -1791,16 +2169,17 @@ private slots:
         constexpr int stride = 3;
         auto raw = bytes(stride);
         const auto make = [&]() {
-            const GraphicsImageSource source{raw.data(), width, height, GraphicsImagePixelFormat::Binary, stride, raw.size()};
+            const GraphicsImageSource source{raw.data(), width, height, GraphicsPixelFormat::Mono1p, stride, raw.size()};
             return GraphicsFrame::fromImage(source);
         };
         auto frame = make();
         QVERIFY(frame);
         const QPoint pixel(12, 1);
-        const auto source = frame.value().firstImage()->payload;
-        const auto plan = ImageDisplayPlan::resolve(source, {});
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, pixel), QString("1"));
-        QCOMPARE(ImageHoverSampler::nativeHoverText(source, plan, pixel), QString("X12 Y1 | Mono 1"));
+        const GraphicsImageHandle source = imageHandle(frame.value(), 0U);
+        const GraphicsImageReader sourceReader(source);
+        const auto plan = ImageDisplayPlan::resolve(sourceReader, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(sourceReader, plan, pixel), QString("1"));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(sourceReader, plan, pixel), QString("X12 Y1 | Mono 1"));
         QObject context;
         NativeTileScheduler::PixelValues labels;
         QImage raster;
@@ -1812,8 +2191,9 @@ private slots:
             }, []() {}, []() {});
         NativeTileScheduler::Request request;
         request.source = source;
+        request.original = source;
         request.plan = plan;
-        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, QRect(pixel, QSize(1, 1)));
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(sourceReader, plan, QRect(pixel, QSize(1, 1)));
         QCOMPARE(request.sourceRect, QRect(8, 1, 5, 1));
         request.presentationSize = request.sourceRect.size();
         request.capturePixelValues = true;
@@ -1826,7 +2206,8 @@ private slots:
         raw[stride + 1] &= 0xEFU; // The last measured sample becomes zero; other bits are unchanged.
         auto next = make();
         QVERIFY(next);
-        request.source = next.value().firstImage()->payload;
+        request.source = imageHandle(next.value(), 0U);
+        request.original = request.source;
         request.plan = ImageDisplayPlan::resolve(request.source, {});
         ++request.sourceSerial;
         scheduler.request(request, request.sourceRect, false);
@@ -1841,16 +2222,17 @@ private slots:
         using namespace GraphicsStandardRgbAlignedSourceFixture;
         auto raw = bytes();
         const auto make = [&]() {
-            const GraphicsImageSource source{raw.data(), width, height, GraphicsImagePixelFormat::RGBX32, stride, raw.size()};
+            const GraphicsImageSource source{raw.data(), width, height, GraphicsPixelFormat::RGB8a32, stride, raw.size()};
             return GraphicsFrame::fromImage(source);
         };
         auto frame = make();
         QVERIFY(frame);
         const QPoint pixel(2, 1);
-        const auto source = frame.value().firstImage()->payload;
-        const auto plan = ImageDisplayPlan::resolve(source, {});
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(source, plan, pixel), QString("R 8\nG 90\nB 170"));
-        QCOMPARE(ImageHoverSampler::nativeHoverText(source, plan, pixel), QString("X2 Y1 | RGB 8 90 170"));
+        const GraphicsImageHandle source = imageHandle(frame.value(), 0U);
+        const GraphicsImageReader sourceReader(source);
+        const auto plan = ImageDisplayPlan::resolve(sourceReader, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(sourceReader, plan, pixel), QString("R 8\nG 90\nB 170"));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(sourceReader, plan, pixel), QString("X2 Y1 | RGB 8 90 170"));
         QObject context;
         NativeTileScheduler::PixelValues labels;
         QImage raster;
@@ -1862,8 +2244,9 @@ private slots:
             }, []() {}, []() {});
         NativeTileScheduler::Request request;
         request.source = source;
+        request.original = source;
         request.plan = plan;
-        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, plan, QRect(pixel, QSize(1, 1)));
+        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(sourceReader, plan, QRect(pixel, QSize(1, 1)));
         QCOMPARE(request.sourceRect, QRect(2, 1, 1, 1));
         request.presentationSize = request.sourceRect.size();
         request.capturePixelValues = true;
@@ -1875,7 +2258,8 @@ private slots:
         raw[stride + 4 * 2] = 9;
         auto next = make();
         QVERIFY(next);
-        request.source = next.value().firstImage()->payload;
+        request.source = imageHandle(next.value(), 0U);
+        request.original = request.source;
         request.plan = ImageDisplayPlan::resolve(request.source, {});
         ++request.sourceSerial;
         scheduler.request(request, request.sourceRect, false);
@@ -1890,9 +2274,17 @@ private slots:
         using namespace GraphicsStandardRgbPlanarSourceFixture;
         auto context = GraphicsFrameContext::local();
         const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
-            const auto source = sourceFrame(context, bytes(next), next);
-            if (!source) return source.error();
-            return GraphicsCpu::deriveRgbPlanarView(context, source.value(), "rgb-source", "rgb-view");
+            const auto original = bytes(next);
+            GraphicsFrameBuilder builder(context);
+            builder.metadata().frameIndex = next ? 12U : 11U;
+            std::array<GraphicsSamplePartSource, 3> parts{};
+            for (std::size_t i = 0; i < parts.size(); ++i)
+                parts[i] = {original[i].data(), original[i].size()};
+            auto source = builder.addSourceComponent("rgb-source", layout(), parts.data(), parts.size(),
+                                                     "RGB planes", "capture");
+            source.capture().attributes.setReal("ExposureTime", 32.5, "us");
+            builder.addImage("image", source, "RGB planes", "capture");
+            return builder.publish();
         };
         const auto frame = make(false);
         QVERIFY(frame);
@@ -1902,15 +2294,16 @@ private slots:
         backend.widget()->setFitMode(false);
         backend.widget()->setZoomFactor(64);
         const QPoint pixel(2, 1);
-        const auto original = frame.value().firstImage()->payload;
+        const GraphicsImageHandle original = imageHandle(frame.value(), 0U);
+        const GraphicsImageReader originalReader(original);
         backend.setImage(original);
         QVERIFY(!backend.nativeTileDisplayed());
         QCOMPARE(backend.widget()->image().size(), QSize(width, height));
         QCOMPARE(backend.widget()->image().pixelColor(pixel), QColor(8, 90, 170, 255));
         const auto accepted = backend.widget()->image();
-        QCOMPARE(ImageHoverSampler::nativeHoverText(original, ImageDisplayPlan::resolve(original, {}), pixel),
-                 QString("X2 Y1 | RGB 8 90 170"));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(original, ImageDisplayPlan::resolve(original, {}), pixel),
+        QCOMPARE(ImageHoverSampler::nativeHoverText(originalReader, ImageDisplayPlan::resolve(originalReader, {}), pixel),
+                 QString("X2 Y1 | R 8 G 90 B 170"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(originalReader, ImageDisplayPlan::resolve(originalReader, {}), pixel),
                  QString("R 8\nG 90\nB 170"));
 
         // RGB24 normally installs directly, rather than queuing a native
@@ -1918,13 +2311,14 @@ private slots:
         // together on the next ordinary source revision.
         auto next = make(true);
         QVERIFY(next);
-        const auto replacement = next.value().firstImage()->payload;
+        const GraphicsImageHandle replacement = imageHandle(next.value(), 0U);
+        const GraphicsImageReader replacementReader(replacement);
         backend.setImage(replacement);
         QVERIFY(!backend.nativeTileDisplayed());
         QCOMPARE(backend.widget()->image().pixelColor(pixel), QColor(230, 11, 14, 255));
-        QCOMPARE(ImageHoverSampler::nativeHoverText(replacement, ImageDisplayPlan::resolve(replacement, {}), pixel),
-                 QString("X2 Y1 | RGB 230 11 14"));
-        QCOMPARE(ImageHoverSampler::nativePixelValueText(replacement, ImageDisplayPlan::resolve(replacement, {}), pixel),
+        QCOMPARE(ImageHoverSampler::nativeHoverText(replacementReader, ImageDisplayPlan::resolve(replacementReader, {}), pixel),
+                 QString("X2 Y1 | R 230 G 11 B 14"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(replacementReader, ImageDisplayPlan::resolve(replacementReader, {}), pixel),
                  QString("R 230\nG 11\nB 14"));
         QCOMPARE(accepted.pixelColor(pixel), QColor(8, 90, 170, 255));
     }
@@ -1944,9 +2338,17 @@ private slots:
         const auto& spec = wordCases[wordCase];
         auto frameContext = GraphicsFrameContext::local();
         const auto make = [&](bool next) -> GraphicsResult<GraphicsFrame> {
-            const auto source = sourceFrame(frameContext, wordBytes(spec, next), wordLayout(spec), next);
-            if (!source) return source.error();
-            return GraphicsCpu::deriveRgbPlanarView(frameContext, source.value(), "rgb-source", "rgb-view");
+            const auto original = wordBytes(spec, next);
+            GraphicsFrameBuilder builder(frameContext);
+            builder.metadata().frameIndex = next ? 12U : 11U;
+            std::array<GraphicsSamplePartSource, 3> parts{};
+            for (std::size_t i = 0; i < parts.size(); ++i)
+                parts[i] = {original[i].data(), original[i].size()};
+            auto source = builder.addSourceComponent("rgb-source", wordLayout(spec), parts.data(), parts.size(),
+                                                     "RGB planes", "capture");
+            source.capture().attributes.setReal("ExposureTime", 32.5, "us");
+            builder.addImage("image", source, "RGB planes", "capture");
+            return builder.publish();
         };
         const auto frame = make(false);
         QVERIFY(frame);
@@ -1957,37 +2359,41 @@ private slots:
                 .arg(wordCode(spec, pixel.x(), pixel.y(), 1, next))
                 .arg(wordCode(spec, pixel.x(), pixel.y(), 2, next));
         };
-        QObject context;
-        NativeTileScheduler::PixelValues labels;
-        QImage raster;
-        NativeTileScheduler scheduler(&context,
-            [&](const QImage& image, const QRect&, NativeTileScheduler::PixelValues values) {
-                raster = image;
-                labels = std::move(values);
-                return true;
-            }, []() {}, []() {});
-        NativeTileScheduler::Request request;
-        request.source = frame.value().firstImage()->payload;
-        request.plan = ImageDisplayPlan::resolve(request.source, {});
-        request.sourceRect = NativeImageConversion::normalizedNativeTileRect(request.source, request.plan, QRect(pixel, QSize(1, 1)));
-        QCOMPARE(request.sourceRect, QRect(2, 1, 1, 1));
-        request.presentationSize = request.sourceRect.size();
-        request.capturePixelValues = true;
-        scheduler.request(request, request.sourceRect, false);
-        QTRY_VERIFY(bool(labels));
-        QCOMPARE(labels(pixel), expected(false));
-        const auto accepted = labels;
-        const auto acceptedColor = raster.pixelColor(0, 0);
-        const auto next = make(true);
+        const GraphicsImageHandle original = imageHandle(frame.value(), 0U);
+        const GraphicsImageReader originalReader(original);
+        const auto plan = ImageDisplayPlan::resolve(originalReader, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(originalReader, plan, pixel), expected(false));
+        const auto expectedHover = [&](bool next) {
+            return QStringLiteral("X2 Y1 | R %1 G %2 B %3")
+                .arg(wordCode(spec, 2, 1, 0, next))
+                .arg(wordCode(spec, 2, 1, 1, next))
+                .arg(wordCode(spec, 2, 1, 2, next));
+        };
+        QCOMPARE(ImageHoverSampler::nativeHoverText(originalReader, plan, pixel), expectedHover(false));
+        const auto accepted = expected(false);
+        ImageViewBackend backend;
+        backend.resize(320, 240);
+        backend.show();
+        backend.widget()->setFitMode(false);
+        backend.widget()->setZoomFactor(64);
+        backend.setImage(original);
+        QTRY_VERIFY(!backend.widget()->image().isNull());
+        QCOMPARE(backend.widget()->image().pixelColor(pixel), QColor(8, 90, 170, 255));
+        QTRY_COMPARE(backend.nativeHoverText(pixel), expectedHover(false));
+
+        auto next = make(true);
         QVERIFY(next);
-        request.source = next.value().firstImage()->payload;
-        request.plan = ImageDisplayPlan::resolve(request.source, {});
-        ++request.sourceSerial;
-        scheduler.request(request, request.sourceRect, false);
-        QCOMPARE(labels(pixel), expected(false));
-        QTRY_COMPARE(labels(pixel), expected(true));
-        QCOMPARE(raster.pixelColor(0, 0), acceptedColor);
-        QCOMPARE(accepted(pixel), expected(false));
+        const GraphicsImageHandle replacement = imageHandle(next.value(), 0U);
+        const GraphicsImageReader replacementReader(replacement);
+        const auto nextPlan = ImageDisplayPlan::resolve(replacementReader, {});
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(replacementReader, nextPlan, pixel), expected(true));
+        QVERIFY(expected(true) != expected(false));
+        QCOMPARE(ImageHoverSampler::nativeHoverText(replacementReader, nextPlan, pixel), expectedHover(true));
+        const auto acceptedColor = backend.widget()->image().pixelColor(pixel);
+        backend.setImage(replacement);
+        QTRY_COMPARE(backend.nativeHoverText(pixel), expectedHover(true));
+        QCOMPARE(backend.widget()->image().pixelColor(pixel), acceptedColor);
+        QCOMPARE(accepted, expected(false));
     }
 
     void unitlessRangeLabelsShowBareNumbers()
@@ -2404,26 +2810,26 @@ private slots:
         ImageViewBackend backend;
         backend.resize(640, 480);
         backend.show();
-        const QVector<GraphicsImagePixelFormat> formats = {
-            GraphicsImagePixelFormat::Mono8, GraphicsImagePixelFormat::Mono16,
-            GraphicsImagePixelFormat::Mono32Float, GraphicsImagePixelFormat::RGBA32};
+        const QVector<GraphicsPixelFormat> formats = {
+            GraphicsPixelFormat::Mono8, GraphicsPixelFormat::Mono16,
+            GraphicsPixelFormat::Mono32f, GraphicsPixelFormat::RGBa8};
         const QStringList names = {"mono8", "mono16", "float32", "rgb"};
         for (int index = 0; index < formats.size(); ++index) {
             auto image = makeNativeImage(formats[index], 8, 6);
-            auto* bytes = const_cast<std::uint8_t*>(image.data());
+            auto* bytes = image.bytes.data();
             for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
                 auto* row = bytes + y * image.stride;
-                if (formats[index] == GraphicsImagePixelFormat::Mono8) row[x] = 25 + x * 25;
-                else if (formats[index] == GraphicsImagePixelFormat::Mono16) {
+                if (formats[index] == GraphicsPixelFormat::Mono8) row[x] = 25 + x * 25;
+                else if (formats[index] == GraphicsPixelFormat::Mono16) {
                     const quint16 value = 1000 + x * 7000; std::memcpy(row + x * 2, &value, 2);
-                } else if (formats[index] == GraphicsImagePixelFormat::Mono32Float) {
+                } else if (formats[index] == GraphicsPixelFormat::Mono32f) {
                     const float value = x == 3 ? std::numeric_limits<float>::quiet_NaN() : -2.5F + x;
                     std::memcpy(row + x * 4, &value, 4);
                 } else {
                     row[x * 4] = 20 + x * 25; row[x * 4 + 1] = 60; row[x * 4 + 2] = 220 - x * 25; row[x * 4 + 3] = 255;
                 }
             }
-            backend.setImage(image);
+            backend.setImage(publishedImage(image));
             backend.widget()->setZoomFactor(64);
             QTRY_VERIFY(!backend.widget()->image().isNull());
             QTest::qWait(50);
@@ -2502,8 +2908,8 @@ private slots:
         MultiSourceImageBackend backend;
         backend.setSources({{"a", "A"}, {"b", "B"}});
         const auto pixels = makeSolidRgba32(20, 10, 0, 0, 0);
-        backend.setImage(pixels, "a", "A");
-        backend.setImage(pixels, "b", "B");
+        backend.setImage(publishedImage(pixels), "a", "A");
+        backend.setImage(publishedImage(pixels), "b", "B");
         backend.setSourceLayout(GraphicsSourceLayout::Grid);
         const auto widgets = backend.findChildren<ImageViewWidget*>();
         QVector<ImageViewWidget*> populated;
@@ -2521,7 +2927,7 @@ private slots:
     void activeRoiResolvesTheEmptyDefaultPageIdentity()
     {
         MultiSourceImageBackend backend;
-        backend.setImage(makeSolidRgba32(20, 10, 0, 0, 0));
+        backend.setImage(publishedImage(makeSolidRgba32(20, 10, 0, 0, 0)));
         backend.setSourceLayout(GraphicsSourceLayout::Grid);
         AnalysisRegion line; line.shape = AnalysisRegionShape::Line; line.line = QLine(1, 1, 8, 8);
         const auto made = backend.widget()->createAnalysisRegion(line); QVERIFY(made.record);
@@ -2573,11 +2979,13 @@ private slots:
     {
         GraphicsFrameAssembler builder;
         auto values = std::make_shared<std::vector<float>>(std::initializer_list<float>{-10,0,10,std::numeric_limits<float>::quiet_NaN()});
-        GraphicsImage image;
-        image.pixels = builder.borrow<std::uint8_t>(
+        const auto borrowed = builder.borrow<std::uint8_t>(
             values, reinterpret_cast<const std::uint8_t*>(values->data()), 16U, GraphicsBorrow::Immutable).value();
-        image.width=4;image.height=1;image.stride=16;image.bitsPerPixel=32;image.pixelFormat=GraphicsImagePixelFormat::Mono32Float;
-        ImageViewBackend backend; backend.resize(400,200); backend.show(); backend.setImage(image);
+        ImageSamples image;
+        image.width=4;image.height=1;image.stride=16;image.format=GraphicsPixelFormat::Mono32f;
+        image.addTo(builder, borrowed, "image");
+        const auto handle = imageHandle(std::move(builder).publish().value(), 0U);
+        ImageViewBackend backend; backend.resize(400,200); backend.show(); backend.setImage(handle);
         QTRY_COMPARE(backend.widget()->image().pixelColor(0,0).red(),0);
         QTRY_COMPARE(backend.widget()->image().pixelColor(2,0).red(),255);
         GraphicsDisplayOptions options;options.imageScalarAutoRange=false;
@@ -2636,46 +3044,46 @@ private slots:
         QTest::addColumn<int>("format");
         QTest::addColumn<int>("declaredBits");
         QTest::addColumn<QString>("expected");
-        QTest::addColumn<GraphicsImagePacking>("packing");
+        QTest::addColumn<ImageSampleOrder>("packing");
 
         QTest::newRow("mono8")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono8) << 0 << QStringLiteral("Mono 8") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono8) << 0 << QStringLiteral("Mono8") << ImageSampleOrder::Packed;
         QTest::newRow("mono10-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono10) << 0 << QStringLiteral("Mono 10 Packed") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono10) << 0 << QStringLiteral("Mono10p") << ImageSampleOrder::Packed;
         QTest::newRow("mono12-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12 Packed") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono12) << 0 << QStringLiteral("Mono12p") << ImageSampleOrder::Packed;
         QTest::newRow("mono14-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono14) << 0 << QStringLiteral("Mono 14 Packed") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono14) << 0 << QStringLiteral("Mono14p") << ImageSampleOrder::Packed;
         QTest::newRow("mono12-low-bits")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12") << GraphicsImagePacking::LowBits;
+            << static_cast<int>(GraphicsPixelFormat::Mono12) << 0 << QStringLiteral("Mono12") << ImageSampleOrder::LowBits;
         QTest::newRow("mono12-high-bits")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12") << GraphicsImagePacking::HighBits;
+            << static_cast<int>(GraphicsPixelFormat::Mono12) << 0 << QStringLiteral("Mono 12") << ImageSampleOrder::HighBits;
         QTest::newRow("mono12-packed-pairs")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 0 << QStringLiteral("Mono 12 Packed Pairs") << GraphicsImagePacking::PackedPairs;
+            << static_cast<int>(GraphicsPixelFormat::Mono12) << 0 << QStringLiteral("Mono12Packed") << ImageSampleOrder::PackedPairs;
         QTest::newRow("mono16")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 0 << QStringLiteral("Mono 16") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono16) << 0 << QStringLiteral("Mono16") << ImageSampleOrder::Packed;
         QTest::newRow("mono12-in-16")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 12 << QStringLiteral("Mono 12") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono16) << 12 << QStringLiteral("Mono 12") << ImageSampleOrder::Packed;
         QTest::newRow("mono32")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 0 << QStringLiteral("Mono 32") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono32) << 0 << QStringLiteral("Mono32") << ImageSampleOrder::Packed;
         QTest::newRow("mono24-in-32")
-            << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 24 << QStringLiteral("Mono 24") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono32) << 24 << QStringLiteral("Mono 24") << ImageSampleOrder::Packed;
         QTest::newRow("binary")
-            << static_cast<int>(GraphicsImagePixelFormat::Binary) << 0 << QStringLiteral("Binary") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::Mono1p) << 0 << QStringLiteral("Mono1p") << ImageSampleOrder::Packed;
         QTest::newRow("ycbcr422")
-            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8) << 0 << QStringLiteral("YCbCr 422 8") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::YCbCr422_8) << 0 << QStringLiteral("YCbCr422_8") << ImageSampleOrder::Packed;
         QTest::newRow("ycbcr422-cbycry")
-            << static_cast<int>(GraphicsImagePixelFormat::YCbCr422_8_CbYCrY) << 0 << QStringLiteral("YCbCr 422 CbYCrY 8") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::YCbCr422_8_CbYCrY) << 0 << QStringLiteral("YCbCr422_8_CbYCrY") << ImageSampleOrder::Packed;
         QTest::newRow("bayer-rg8")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG8) << 0 << QStringLiteral("Bayer RG 8") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::BayerRG8) << 0 << QStringLiteral("BayerRG8") << ImageSampleOrder::Packed;
         QTest::newRow("bayer-rg10-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG10) << 0 << QStringLiteral("Bayer RG 10 Packed") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::BayerRG10) << 0 << QStringLiteral("BayerRG10p") << ImageSampleOrder::Packed;
         QTest::newRow("bayer-rg12-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG12) << 0 << QStringLiteral("Bayer RG 12 Packed") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::BayerRG12) << 0 << QStringLiteral("BayerRG12p") << ImageSampleOrder::Packed;
         QTest::newRow("bayer-rg14-packed")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG14) << 0 << QStringLiteral("Bayer RG 14 Packed") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::BayerRG14) << 0 << QStringLiteral("BayerRG14p") << ImageSampleOrder::Packed;
         QTest::newRow("bayer-rg16")
-            << static_cast<int>(GraphicsImagePixelFormat::BayerRG16) << 0 << QStringLiteral("Bayer RG 16") << GraphicsImagePacking::Packed;
+            << static_cast<int>(GraphicsPixelFormat::BayerRG16) << 0 << QStringLiteral("BayerRG16") << ImageSampleOrder::Packed;
     }
 
     void nativeFormatTextUsesSourceFormat()
@@ -2683,7 +3091,7 @@ private slots:
         QFETCH(int, format);
         QFETCH(int, declaredBits);
         QFETCH(QString, expected);
-        QFETCH(GraphicsImagePacking, packing);
+        QFETCH(ImageSampleOrder, packing);
 
         for (const bool fit : {true, false})
         {
@@ -2691,10 +3099,10 @@ private slots:
             backend.resize(160, 120);
             backend.show();
             backend.widget()->setFitMode(fit);
-            GraphicsImage image = makeNativeImage(
-                static_cast<GraphicsImagePixelFormat>(format), 640, 480, packing);
-            image.declaredMonoSourceBits = static_cast<std::uint8_t>(declaredBits);
-            backend.setImage(image);
+            ImageSamples image = makeNativeImage(
+                static_cast<GraphicsPixelFormat>(format), 640, 480, packing);
+            image.significantBits = static_cast<std::uint8_t>(declaredBits);
+            backend.setImage(publishedImage(image));
 
             QTRY_VERIFY(!backend.widget()->image().isNull());
             QCOMPARE(backend.colorViewText(), expected);
@@ -2704,9 +3112,9 @@ private slots:
     void declaredMonoBitsIgnoreEightBitContainers_data()
     {
         QTest::addColumn<int>("format");
-        QTest::newRow("mono8") << static_cast<int>(GraphicsImagePixelFormat::Mono8);
-        QTest::newRow("mono32") << static_cast<int>(GraphicsImagePixelFormat::Mono32);
-        QTest::newRow("binary") << static_cast<int>(GraphicsImagePixelFormat::Binary);
+        QTest::newRow("mono8") << static_cast<int>(GraphicsPixelFormat::Mono8);
+        QTest::newRow("mono32") << static_cast<int>(GraphicsPixelFormat::Mono32);
+        QTest::newRow("binary") << static_cast<int>(GraphicsPixelFormat::Mono1p);
     }
 
     // GE-28: these formats decode to Grayscale8. A declared 12-bit code must
@@ -2722,10 +3130,10 @@ private slots:
             backend.resize(160, 120);
             backend.show();
             backend.widget()->setFitMode(fit);
-            GraphicsImage image = makeNativeImage(
-                static_cast<GraphicsImagePixelFormat>(format), 64, 48);
-            image.declaredMonoSourceBits = 12U;
-            backend.setImage(image);
+            ImageSamples image = makeNativeImage(
+                static_cast<GraphicsPixelFormat>(format), 64, 48);
+            image.significantBits = 12U;
+            backend.setImage(publishedImage(image));
 
             QTRY_VERIFY(!backend.widget()->image().isNull());
             const ImageColorView view = backend.colorView();
@@ -2740,13 +3148,13 @@ private slots:
     {
         QTest::addColumn<int>("format");
         QTest::addColumn<int>("expectedBits");
-        QTest::newRow("mono8") << static_cast<int>(GraphicsImagePixelFormat::Mono8) << 0;
-        QTest::newRow("mono10p") << static_cast<int>(GraphicsImagePixelFormat::Mono10) << 10;
-        QTest::newRow("mono12p") << static_cast<int>(GraphicsImagePixelFormat::Mono12) << 12;
-        QTest::newRow("mono14p") << static_cast<int>(GraphicsImagePixelFormat::Mono14) << 14;
-        QTest::newRow("mono16") << static_cast<int>(GraphicsImagePixelFormat::Mono16) << 16;
-        QTest::newRow("mono32") << static_cast<int>(GraphicsImagePixelFormat::Mono32) << 0;
-        QTest::newRow("binary") << static_cast<int>(GraphicsImagePixelFormat::Binary) << 0;
+        QTest::newRow("mono8") << static_cast<int>(GraphicsPixelFormat::Mono8) << 0;
+        QTest::newRow("mono10p") << static_cast<int>(GraphicsPixelFormat::Mono10p) << 10;
+        QTest::newRow("mono12p") << static_cast<int>(GraphicsPixelFormat::Mono12p) << 12;
+        QTest::newRow("mono14p") << static_cast<int>(GraphicsPixelFormat::Mono14p) << 14;
+        QTest::newRow("mono16") << static_cast<int>(GraphicsPixelFormat::Mono16) << 16;
+        QTest::newRow("mono32") << static_cast<int>(GraphicsPixelFormat::Mono32) << 0;
+        QTest::newRow("binary") << static_cast<int>(GraphicsPixelFormat::Mono1p) << 0;
     }
 
     void declaredMonoWidthComesFromFormatTable()
@@ -2754,15 +3162,18 @@ private slots:
         QFETCH(int, format);
         QFETCH(int, expectedBits);
 
-        GraphicsImage image = makeNativeImage(
-            static_cast<GraphicsImagePixelFormat>(format), 8, 8);
-        const auto windowBits = [](const GraphicsImage& source) {
-            const auto plan = ImageDisplayPlan::resolve(source, {});
+        ImageSamples image = makeNativeImage(
+            static_cast<GraphicsPixelFormat>(format), 8, 8);
+        const auto windowBits = [](const ImageSamples& source) {
+            const auto handle = publishedImage(source);
+            if (!handle) return -1;
+            const GraphicsImageReader reader(handle);
+            const auto plan = ImageDisplayPlan::resolve(reader, {});
             return plan.stage == ImageDisplayPlan::Stage::MonoWindow ? int(plan.monoSourceBits) : 0;
         };
         QCOMPARE(windowBits(image), expectedBits);
 
-        image.declaredMonoSourceBits = 12U;
+        image.significantBits = 12U;
         QCOMPARE(windowBits(image), expectedBits == 0 ? 0 : 12);
     }
 
@@ -2879,28 +3290,28 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setImage(
-            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+            publishedImage(makeSolidRgba32(800, 600, 10, 20, 30, kRgbx32)));
         QVERIFY(backend.conversionBusy());
 
         bool sawClearedBackend = false;
         int completions = 0;
-        const GraphicsImage reinstall =
-            makeSolidRgba32(64, 48, 200, 40, 50, GraphicsImagePixelFormat::RGBX32);
+        const ImageSamples reinstall =
+            makeSolidRgba32(64, 48, 200, 40, 50, kRgbx32);
         backend.whenPresented([&]
         {
             ++completions;
             // A waiter that runs because of a mutation must observe the mutation's result.
             sawClearedBackend = !backend.hasDisplayableImage()
-                && !backend.analysisSourceNativeImage().has_value()
+                && !backend.analysisSourceNativeImage()
                 && !backend.analysisRangeChannel().has_value();
-            backend.setImage(reinstall);
+            backend.setImage(publishedImage(reinstall));
         });
 
         backend.clearData();
 
         QCOMPARE(completions, 1);
         QVERIFY2(sawClearedBackend, "clearData ran its waiter before the reset finished");
-        QVERIFY(backend.analysisSourceNativeImage().has_value());
+        QVERIFY(backend.analysisSourceNativeImage());
         QCOMPARE(backend.analysisSourceNativeImage()->width, 64);
         QTRY_VERIFY(backend.nativeTileDisplayed());
         QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 50));
@@ -2913,24 +3324,24 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setImage(
-            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+            publishedImage(makeSolidRgba32(800, 600, 10, 20, 30, kRgbx32)));
         QVERIFY(backend.conversionBusy());
 
         int completions = 0;
-        const GraphicsImage older =
-            makeSolidRgba32(800, 600, 80, 90, 100, GraphicsImagePixelFormat::RGBX32);
-        const GraphicsImage newest =
-            makeSolidRgba32(64, 48, 200, 40, 50, GraphicsImagePixelFormat::RGBX32);
+        const ImageSamples older =
+            makeSolidRgba32(800, 600, 80, 90, 100, kRgbx32);
+        const ImageSamples newest =
+            makeSolidRgba32(64, 48, 200, 40, 50, kRgbx32);
         backend.whenPresented([&]
         {
             ++completions;
-            backend.setImage(newest);
+            backend.setImage(publishedImage(newest));
         });
 
-        backend.setImage(older);
+        backend.setImage(publishedImage(older));
 
         QCOMPARE(completions, 1);
-        QVERIFY(backend.analysisSourceNativeImage().has_value());
+        QVERIFY(backend.analysisSourceNativeImage());
         QCOMPARE(backend.analysisSourceNativeImage()->width, 64);
         QTRY_VERIFY(backend.nativeTileDisplayed());
         QCOMPARE(backend.widget()->image().pixelColor(0, 0), QColor(200, 40, 50));
@@ -2951,12 +3362,12 @@ private slots:
         QVERIFY(backend.conversionBusy());
 
         int completions = 0;
-        const GraphicsImage newest =
-            makeSolidRgba32(64, 48, 200, 40, 50, GraphicsImagePixelFormat::RGBX32);
+        const ImageSamples newest =
+            makeSolidRgba32(64, 48, 200, 40, 50, kRgbx32);
         backend.whenPresented([&]
         {
             ++completions;
-            backend.setImage(newest);
+            backend.setImage(publishedImage(newest));
         });
 
         RangeSamples replacement;
@@ -2967,7 +3378,7 @@ private slots:
         backend.setRangeFrame(publishedRange(replacement), RangeFrameChannel::Intensity);
 
         QCOMPARE(completions, 1);
-        QVERIFY(backend.analysisSourceNativeImage().has_value());
+        QVERIFY(backend.analysisSourceNativeImage());
         QCOMPARE(backend.analysisSourceNativeImage()->width, 64);
         QVERIFY(!backend.analysisRangeChannel().has_value());
         QTRY_VERIFY(backend.nativeTileDisplayed());
@@ -2979,7 +3390,7 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setImage(
-            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+            publishedImage(makeSolidRgba32(800, 600, 10, 20, 30, kRgbx32)));
         QVERIFY(backend.conversionBusy());
 
         int throwingCompletions = 0;
@@ -2997,7 +3408,7 @@ private slots:
         QCOMPARE(throwingCompletions, 1);
         QVERIFY(laterOrder.isEmpty());
         QVERIFY(!backend.hasDisplayableImage());
-        QVERIFY(!backend.analysisSourceNativeImage().has_value());
+        QVERIFY(!backend.analysisSourceNativeImage());
         QVERIFY(!backend.analysisRangeChannel().has_value());
 
         // The remaining batch survives the failed drain and runs once, in order, on the next
@@ -3013,7 +3424,7 @@ private slots:
         auto backend = std::make_unique<ImageViewBackend>();
         prepareManualZoomView(*backend);
         backend->setImage(
-            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+            publishedImage(makeSolidRgba32(800, 600, 10, 20, 30, kRgbx32)));
         QVERIFY(backend->conversionBusy());
 
         int throwingCompletions = 0;
@@ -3040,7 +3451,7 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setImage(
-            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+            publishedImage(makeSolidRgba32(800, 600, 10, 20, 30, kRgbx32)));
         QVERIFY(backend.conversionBusy());
 
         QString order;
@@ -3086,7 +3497,7 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setImage(
-            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+            publishedImage(makeSolidRgba32(800, 600, 10, 20, 30, kRgbx32)));
         QVERIFY(backend.conversionBusy());
 
         QString order;
@@ -3113,7 +3524,7 @@ private slots:
                 // A live conversion keeps the scheduler busy so whenPresented() queues on
                 // the backend rather than running on the widget.
                 backend.setImage(
-                    makeSolidRgba32(1200, 900, 40, 50, 60, GraphicsImagePixelFormat::RGBX32));
+                    publishedImage(makeSolidRgba32(1200, 900, 40, 50, 60, kRgbx32)));
                 registeredOnBackendQueue = backend.conversionBusy();
                 backend.whenPresented([&order] { order += QLatin1Char('X'); });
                 throw std::runtime_error("mutation body failed");
@@ -3139,7 +3550,7 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setImage(
-            makeSolidRgba32(800, 600, 10, 20, 30, GraphicsImagePixelFormat::RGBX32));
+            publishedImage(makeSolidRgba32(800, 600, 10, 20, 30, kRgbx32)));
         QVERIFY(backend.conversionBusy());
 
         QString order;
@@ -3208,10 +3619,10 @@ private slots:
         backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
         QVERIFY(backend.analysisRangeChannel().has_value());
 
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono8, 8, 8),
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::Mono8, 8, 8)),
                          QStringLiteral("a"), QStringLiteral("A"));
         backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
-        QTRY_VERIFY(backend.analysisSourceNativeImage().has_value());
+        QTRY_VERIFY(backend.analysisSourceNativeImage());
     }
 
     void rgba32ChannelSubsetUsesNativeTile()
@@ -3220,8 +3631,9 @@ private slots:
         prepareManualZoomView(backend);
 
         const auto source = makeSolidRgba32(64, 48, 200, 40, 80);
-        backend.setImage(source);
-        QCOMPARE(backend.widget()->image().constBits(), source.data());
+        const auto sourceHandle = publishedImage(source);
+        backend.setImage(sourceHandle);
+        QCOMPARE(backend.widget()->image().constBits(), GraphicsImageReader(sourceHandle).data());
 
         backend.setColorView({ColorLayerModel::RGB, 0x01U});
         QTRY_VERIFY(!backend.widget()->image().isNull());
@@ -3253,13 +3665,12 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
 
-        GraphicsImage source = makeBayerImage(32, 32);
-        auto* bytes = const_cast<std::uint8_t*>(source.data());
-        for (std::size_t index = 0; index < source.pixels.size(); ++index)
+        ImageSamples source = makeBayerImage(32, 32);
+        for (std::size_t index = 0; index < source.bytes.size(); ++index)
         {
-            bytes[index] = 0xFF;
+            source.bytes[index] = 0xFF;
         }
-        backend.setImage(source);
+        backend.setImage(publishedImage(source));
         backend.setColorView({ColorLayerModel::RGB, 0x01U});
 
         QTRY_VERIFY(!backend.widget()->image().isNull());
@@ -3277,9 +3688,9 @@ private slots:
         backend.show();
         backend.widget()->setFitMode(false);
 
-        backend.setImage(makeBayerImage(640, 480));
+        backend.setImage(publishedImage(makeBayerImage(640, 480)));
         const QSize nextSize(100, 80);
-        backend.setImage(makeBayerImage(nextSize.width(), nextSize.height()));
+        backend.setImage(publishedImage(makeBayerImage(nextSize.width(), nextSize.height())));
 
         const QRect visible = backend.widget()->visibleLogicalRect();
         QVERIFY(visible.isValid());
@@ -3311,7 +3722,7 @@ private slots:
         backend.widget()->setFitMode(false);
         // The dark fixture keeps white 64x pixel-label glyphs in view. Exposure is
         // detected with a sentinel background that no fixture, label or grid produces.
-        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90, GraphicsImagePixelFormat::RGBX32));
+        backend.setImage(publishedImage(makeSolidRgba32(1024, 1024, 30, 60, 90, kRgbx32)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         backend.widget()->setPixelAspectRatio(aspect);
         backend.widget()->setZoomFactor(zoom);
@@ -3498,7 +3909,7 @@ private slots:
         backend.resize(160, 120);
         backend.show();
         backend.widget()->setFitMode(false);
-        backend.setImage(makeSolidRgba32(1024, 1024, 30, 60, 90, GraphicsImagePixelFormat::RGBX32));
+        backend.setImage(publishedImage(makeSolidRgba32(1024, 1024, 30, 60, 90, kRgbx32)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view != nullptr);
@@ -3530,8 +3941,8 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
 
-        const GraphicsImage source = makeBayerImage(800, 600);
-        backend.setImage(source);
+        const ImageSamples source = makeBayerImage(800, 600);
+        backend.setImage(publishedImage(source));
 
         QTRY_VERIFY(backend.nativeTileDisplayed());
         const QRect tile = backend.displayedNativeTileRect();
@@ -3550,7 +3961,7 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
 
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::YCbCr422_8, 800, 600));
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::YCbCr422_8, 800, 600)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         QRect tile = backend.displayedNativeTileRect();
         QVERIFY(tile.isValid());
@@ -3559,7 +3970,7 @@ private slots:
         QCOMPARE(tile.left() % 2, 0);
         QCOMPARE(tile.width() % 2, 0);
 
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB10, 800, 600));
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::RGB10p, 800, 600)));
         // Same-size live frames keep the previous tile visible until the new
         // crop is accepted. Both formats may align to the same source rect;
         // completion, rather than a geometry change, identifies the new tile.
@@ -3580,7 +3991,7 @@ private slots:
         backend.show();
         backend.widget()->setFitMode(true);
 
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono8, 1280, 1024));
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::Mono8, 1280, 1024)));
         QTRY_VERIFY(backend.widget()->fitPresentationSize(QSize(1280, 1024)) != QSize(1280, 1024));
         QVERIFY(!backend.fitSamplingDisplayed());
         QCOMPARE(backend.widget()->image().size(), QSize(1280, 1024));
@@ -3591,7 +4002,7 @@ private slots:
         ImageViewBackend backend;
         prepareManualZoomView(backend);
 
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB24, 800, 600));
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::RGB8, 800, 600)));
         QTest::qWait(80);
         QVERIFY(!backend.nativeTileDisplayed());
         QVERIFY(backend.displayedNativeTileRect().isNull());
@@ -3605,7 +4016,7 @@ private slots:
         backend.widget()->setFitMode(false);
 
         QSignalSpy stateSpy(&backend, &ImageViewBackend::nativeTileDisplayedChanged);
-        backend.setImage(makeBayerImage(640, 480));
+        backend.setImage(publishedImage(makeBayerImage(640, 480)));
 
         QTRY_VERIFY(backend.nativeTileDisplayed());
         QVERIFY(!stateSpy.isEmpty());
@@ -3620,11 +4031,11 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeBayerImage(800, 600));
+        backend.setImage(publishedImage(makeBayerImage(800, 600)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
 
         QSignalSpy stateSpy(&backend, &ImageViewBackend::nativeTileDisplayedChanged);
-        backend.setImage(makeBayerImage(800, 600));
+        backend.setImage(publishedImage(makeBayerImage(800, 600)));
 
         QVERIFY(backend.nativeTileDisplayed());
         QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), graphics_test::hangLimitMs);
@@ -3641,7 +4052,7 @@ private slots:
 
         for (int frame = 0; frame < 8; ++frame)
         {
-            backend.setImage(makeBayerImage(2000, 1500));
+            backend.setImage(publishedImage(makeBayerImage(2000, 1500)));
         }
 
         QTRY_VERIFY_WITH_TIMEOUT(backend.nativeTileDisplayed(), graphics_test::hangLimitMs);
@@ -3652,7 +4063,7 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, 2000, 1500));
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::Mono32, 2000, 1500)));
 
         ImageColorView first = backend.colorView();
         first.model = ColorLayerModel::Mono;
@@ -3695,13 +4106,13 @@ private slots:
                 raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
                     {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable},
                     {3, 0, 1, 1, State::Unknown}}};
-            builder.addSourceImageView("alias", "original", 0U, "Reported");
+            builder.addImage("alias", raw, "Reported");
             auto independent = builder.addImage("independent", GraphicsImageSource{
-                independentBytes, 5, 2, GraphicsImagePixelFormat::Mono8, 5, sizeof(independentBytes)},
+                independentBytes, 5, 2, GraphicsPixelFormat::Mono8, 5, sizeof(independentBytes)},
                 "Independent");
             independent.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
             builder.addImage("plain", GraphicsImageSource{
-                plainBytes, 5, 2, GraphicsImagePixelFormat::Mono8, 5, sizeof(plainBytes)}, "Plain");
+                plainBytes, 5, 2, GraphicsPixelFormat::Mono8, 5, sizeof(plainBytes)}, "Plain");
             return builder.publish();
         };
         const auto first = makeFrame(true);
@@ -3800,7 +4211,7 @@ private slots:
         raw.descriptor().rasterCoverage = GraphicsRasterCoverageReport{0U, Regions{
             {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable},
             {3, 0, 1, 1, State::Unknown}}};
-        aBuilder.addSourceImageView("image", "original", 0U);
+        aBuilder.addImage("image", raw);
         const auto a = aBuilder.publish();
         QVERIFY(a);
         const auto coverage = a.value().imageRasterCoverage("image");
@@ -3810,13 +4221,13 @@ private slots:
         const std::uint8_t bBytes[]{11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
         GraphicsFrameBuilder bBuilder;
         bBuilder.addImage("image", GraphicsImageSource{bBytes, 5, 2,
-            GraphicsImagePixelFormat::Mono8, 5, sizeof(bBytes)});
+            GraphicsPixelFormat::Mono8, 5, sizeof(bBytes)});
         const auto b = bBuilder.publish();
         QVERIFY(b);
         QVERIFY(!b.value().imageRasterCoverage("image"));
 
         ImageViewBackend backend;
-        backend.setImage(a.value().firstImage()->payload, {}, ImageHoverSampler::captureRasterCoverage(coverage));
+        backend.setImage(GraphicsImageHandle(a.value(), *a.value().firstImage()), {}, ImageHoverSampler::captureRasterCoverage(coverage));
         QVERIFY(!backend.widget()->image().isNull());
         QVERIFY(!backend.nativeTileDisplayed());
         QCOMPARE(backend.nativeHoverText(QPoint(0, 0)), QStringLiteral("X0 Y0 | Mono 0"));
@@ -3824,7 +4235,7 @@ private slots:
         QCOMPARE(backend.nativeHoverText(QPoint(3, 0)), QStringLiteral("X3 Y0 | Unknown coverage"));
         QCOMPARE(backend.widget()->image().pixelColor(2, 0), QColor(0, 0, 0));
 
-        backend.setImage(b.value().firstImage()->payload);
+        backend.setImage(GraphicsImageHandle(b.value(), *b.value().firstImage()));
         QVERIFY(!backend.widget()->image().isNull());
         QCOMPARE(backend.nativeHoverText(QPoint(2, 0)), QStringLiteral("X2 Y0 | Mono 13"));
         QCOMPARE(backend.nativeHoverText(QPoint(3, 0)), QStringLiteral("X3 Y0 | Mono 14"));
@@ -3851,10 +4262,12 @@ private slots:
         const int width = path == 2 ? 512 : 96;
         const int height = width / 2;
         const auto source = path == 0
-            ? makeNativeImage(GraphicsImagePixelFormat::Mono8, width, height)
-            : makeSolidRgba32(width, height, 0, 0, 0, GraphicsImagePixelFormat::RGBX32);
-        QVERIFY(source.isValid());
-        const std::vector<std::uint8_t> original(source.pixels.begin(), source.pixels.end());
+            ? makeNativeImage(GraphicsPixelFormat::Mono8, width, height)
+            : makeSolidRgba32(width, height, 0, 0, 0, kRgbx32);
+        const auto sourceHandle = publishedImage(source);
+        QVERIFY(sourceHandle);
+        const GraphicsImageReader sourceReader(sourceHandle);
+        const std::vector<std::uint8_t> original(source.bytes.begin(), source.bytes.end());
         const auto quarter = static_cast<std::uint64_t>(width / 4);
         const auto rows = static_cast<std::uint64_t>(height);
         const GraphicsRasterCoverageReport report{std::nullopt, Regions{
@@ -3873,7 +4286,7 @@ private slots:
         const auto apply = [&](const GraphicsRasterCoverageReport* value) {
             const auto metadata = value == nullptr ? std::nullopt
                 : std::optional<GraphicsRasterCoverageView>{GraphicsRasterCoverageView{"image", value}};
-            backend.setImage(source, {}, ImageHoverSampler::captureRasterCoverage(metadata));
+            backend.setImage(sourceHandle, {}, ImageHoverSampler::captureRasterCoverage(metadata));
             if (path == 3)
             {
                 QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
@@ -3912,7 +4325,7 @@ private slots:
         const QImage painted = render();
         QCOMPARE(backend.widget()->image(), plainRaster);
         QCOMPARE(backend.renderedSourceImage(), plainSave);
-        QVERIFY(std::equal(original.begin(), original.end(), source.pixels.begin()));
+        QVERIFY(std::equal(original.begin(), original.end(), sourceReader.data()));
         QCOMPARE(painted.copy(areas[0]), plain.copy(areas[0]));
 
         const auto unavailable = painted.copy(areas[1]);
@@ -3939,7 +4352,7 @@ private slots:
         QCOMPARE(render(), plain);
         QCOMPARE(backend.widget()->image(), plainRaster);
         QCOMPARE(backend.renderedSourceImage(), plainSave);
-        QVERIFY(std::equal(original.begin(), original.end(), source.pixels.begin()));
+        QVERIFY(std::equal(original.begin(), original.end(), sourceReader.data()));
     }
 
     void declaredCoveragePaintsEachInstalledRasterOwnRegion()
@@ -4018,9 +4431,11 @@ private slots:
     {
         using State = GraphicsRasterSampleCoverage;
         using Regions = std::vector<GraphicsRasterCoverageRegion>;
-        const auto a = makeSolidRgba32(64, 64, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
-        const auto b = makeSolidRgba32(64, 64, 30, 60, 90, GraphicsImagePixelFormat::RGBX32);
-        QVERIFY(a.isValid() && b.isValid());
+        const auto a = makeSolidRgba32(64, 64, 8, 90, 170, kRgbx32);
+        const auto b = makeSolidRgba32(64, 64, 30, 60, 90, kRgbx32);
+        const auto aHandle = publishedImage(a);
+        const auto bHandle = publishedImage(b);
+        QVERIFY(aHandle && bHandle);
         const GraphicsRasterCoverageReport report{std::nullopt, Regions{
             {0, 0, 31, 64, State::Measured}, {31, 0, 1, 64, State::Unavailable},
             {32, 0, 32, 64, State::Unknown}}};
@@ -4030,7 +4445,7 @@ private slots:
         backend.resize(480, 320);
         backend.show();
         backend.widget()->setFitMode(false);
-        backend.setImage(a, {}, ImageHoverSampler::captureRasterCoverage(coverage));
+        backend.setImage(aHandle, {}, ImageHoverSampler::captureRasterCoverage(coverage));
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         const auto revisionCoverage = backend.m_nativeRasterCoverage;
         QVERIFY(revisionCoverage);
@@ -4081,7 +4496,7 @@ private slots:
 
         // New complete source, no report; actual accepted tile labels return
         // to the ordinary measured values and do not inherit the metadata.
-        backend.setImage(b);
+        backend.setImage(bHandle);
         QTRY_VERIFY(currentLabels());
         QVERIFY(!backend.m_nativeRasterCoverage);
         const auto rectB = backend.displayedNativeTileRect();
@@ -4098,9 +4513,11 @@ private slots:
         using Regions = std::vector<GraphicsRasterCoverageRegion>;
         // A complete ordinary RGBX raster: measured colors are unchanged;
         // coverage is supplied independently of the stored channel values.
-        const auto a = makeSolidRgba32(8, 4, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
-        const auto b = makeSolidRgba32(8, 4, 30, 60, 90, GraphicsImagePixelFormat::RGBX32);
-        QVERIFY(a.isValid() && b.isValid());
+        const auto a = makeSolidRgba32(8, 4, 8, 90, 170, kRgbx32);
+        const auto b = makeSolidRgba32(8, 4, 30, 60, 90, kRgbx32);
+        const auto aHandle = publishedImage(a);
+        const auto bHandle = publishedImage(b);
+        QVERIFY(aHandle && bHandle);
 
         const auto report = GraphicsRasterCoverageReport{std::nullopt, Regions{
             {0, 0, 2, 4, State::Measured},
@@ -4118,8 +4535,9 @@ private slots:
                 return true;
             }, []() {}, []() {});
         NativeTileScheduler::Request request;
-        request.source = a;
-        request.plan = ImageDisplayPlan::resolve(a, {});
+        request.source = aHandle;
+        request.original = aHandle;
+        request.plan = ImageDisplayPlan::resolve(aHandle, {});
         request.colorView = request.plan.view;
         request.sourceRect = QRect(0, 0, a.width, a.height);
         request.presentationSize = request.sourceRect.size();
@@ -4134,8 +4552,9 @@ private slots:
         QCOMPARE(raster.pixelColor(2, 0), QColor(8, 90, 170));
         const auto acceptedLabels = labels;
 
-        request.source = b;
-        request.plan = ImageDisplayPlan::resolve(b, {});
+        request.source = bHandle;
+        request.original = bHandle;
+        request.plan = ImageDisplayPlan::resolve(bHandle, {});
         request.colorView = request.plan.view;
         request.rasterCoverage.reset();
         ++request.sourceSerial;
@@ -4150,31 +4569,37 @@ private slots:
 
     void nativeTileHoverWaitsForAcceptedSource_data()
     {
-        QTest::addColumn<bool>("planarWordView");
+        QTest::addColumn<bool>("packedRgb10");
         QTest::newRow("typed-rgbx8") << false;
-        QTest::newRow("projected-rgb10") << true;
+        QTest::newRow("packed-rgb10") << true;
     }
 
     void nativeTileHoverWaitsForAcceptedSource()
     {
-        QFETCH(bool, planarWordView);
-        using namespace GraphicsStandardRgbPlanarSourceFixture;
-        auto context = GraphicsFrameContext::local();
-        const auto make = [&](bool next) -> GraphicsImage {
-            if (!planarWordView)
-                return next ? makeSolidRgba32(64, 64, 230, 11, 14, GraphicsImagePixelFormat::RGBX32)
-                            : makeSolidRgba32(64, 64, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
-            const auto& spec = wordCases[0];
-            const auto source = sourceFrame(context, wordBytes(spec, next), wordLayout(spec), next);
-            if (!source) return {};
-            const auto projected = GraphicsCpu::deriveRgbPlanarView(context, source.value(), "rgb-source", "rgb-view");
-            return projected ? projected.value().firstImage()->payload : GraphicsImage{};
+        QFETCH(bool, packedRgb10);
+        const auto make = [&](const bool next) -> ImageSamples {
+            if (!packedRgb10)
+                return next ? makeSolidRgba32(64, 64, 230, 11, 14, kRgbx32)
+                            : makeSolidRgba32(64, 64, 8, 90, 170, kRgbx32);
+            ImageSamples image = makeNativeImage(GraphicsPixelFormat::RGB10p, 3, 2);
+            const unsigned values[3] = {next ? 33U : 32U, next ? 361U : 360U, next ? 681U : 680U};
+            auto* const row = image.bytes.data() + image.stride;
+            for (int component = 0; component < 3; ++component)
+                for (int bit = 0; bit < 10; ++bit)
+                {
+                    const int offset = (2 * 3 + component) * 10 + bit;
+                    if (((values[component] >> bit) & 1U) != 0U)
+                        row[offset / 8] |= static_cast<std::uint8_t>(1U << (offset % 8));
+                }
+            return image;
         };
         const auto a = make(false), b = make(true);
-        QVERIFY(a.isValid() && b.isValid());
+        const auto aHandle = publishedImage(a);
+        const auto bHandle = publishedImage(b);
+        QVERIFY(aHandle && bHandle);
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(a);
+        backend.setImage(aHandle);
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         auto& scheduler = backend.m_tileScheduler;
         const auto displayedA = scheduler.displayedSourceSerial();
@@ -4185,16 +4610,16 @@ private slots:
         QVERIFY(!oldRaster.isNull());
 
         // Original numeric codes, not the RGB shown by the reduced display raster.
-        const QString expectedA = planarWordView ? QStringLiteral("X2 Y1 | RGB 32 360 680")
-                                                : QStringLiteral("X2 Y1 | RGB 8 90 170");
-        const QString expectedB = planarWordView ? QStringLiteral("X2 Y1 | RGB 33 361 681")
-                                                : QStringLiteral("X2 Y1 | RGB 230 11 14");
+        const QString expectedA = packedRgb10 ? QStringLiteral("X2 Y1 | RGB 32 360 680")
+                                              : QStringLiteral("X2 Y1 | RGB 8 90 170");
+        const QString expectedB = packedRgb10 ? QStringLiteral("X2 Y1 | RGB 33 361 681")
+                                              : QStringLiteral("X2 Y1 | RGB 230 11 14");
         QCOMPARE(backend.nativeHoverText(pixel), expectedA);
         QSemaphore entered, release;
         scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
         QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
-        backend.setImage(b);
+        backend.setImage(bHandle);
         QVERIFY(scheduler.busy());
         QVERIFY(backend.m_nativeSourceSerial != *displayedA);
         QCOMPARE(scheduler.displayedSourceSerial(), displayedA);
@@ -4205,7 +4630,7 @@ private slots:
         QTRY_VERIFY(!backend.conversionBusy());
         QCOMPARE(scheduler.displayedSourceSerial(), std::optional<std::uint64_t>(backend.m_nativeSourceSerial));
         QCOMPARE(backend.nativeHoverText(pixel), expectedB);
-        QCOMPARE(backend.widget()->image() == oldRaster, planarWordView);
+        QCOMPARE(backend.widget()->image() == oldRaster, packedRgb10);
         QCOMPARE(hoverWhileAIsDisplayed, QStringLiteral("X2 Y1 | Unavailable"));
     }
 
@@ -4213,10 +4638,10 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        const auto a = makeSolidRgba32(800, 600, 8, 90, 170, GraphicsImagePixelFormat::RGBX32);
-        const auto b = makeSolidRgba32(800, 600, 230, 11, 14, GraphicsImagePixelFormat::RGBX32);
-        const auto c = makeSolidRgba32(800, 600, 17, 180, 25, GraphicsImagePixelFormat::RGBX32);
-        backend.setImage(a);
+        const auto a = makeSolidRgba32(800, 600, 8, 90, 170, kRgbx32);
+        const auto b = makeSolidRgba32(800, 600, 230, 11, 14, kRgbx32);
+        const auto c = makeSolidRgba32(800, 600, 17, 180, 25, kRgbx32);
+        backend.setImage(publishedImage(a));
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
@@ -4236,7 +4661,7 @@ private slots:
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
         QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         hover.clear();
-        backend.setImage(b);
+        backend.setImage(publishedImage(b));
         QVERIFY(backend.conversionBusy());
         // No further pointer event: the existing stationary hover cadence must
         // publish the unavailable state while A remains the shown raster.
@@ -4244,7 +4669,7 @@ private slots:
         QVERIFY(!hasSuffix(QStringLiteral(" | RGB 230 11 14")));
         // Replace B before it can be accepted. No intermediate B readout may
         // be published over A or C, and C must not require a new mouse move.
-        backend.setImage(c);
+        backend.setImage(publishedImage(c));
         QVERIFY(backend.conversionBusy());
         release.release();
         QTRY_VERIFY(!backend.conversionBusy());
@@ -4375,7 +4800,7 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeSolidRgba32(800, 600, 8, 90, 170, GraphicsImagePixelFormat::RGBX32));
+        backend.setImage(publishedImage(makeSolidRgba32(800, 600, 8, 90, 170, kRgbx32)));
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         QVERIFY(backend.widget()->setViewportCenter(QPointF(300, 250)));
         QTRY_VERIFY(!backend.conversionBusy());
@@ -4388,7 +4813,7 @@ private slots:
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
         QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         QVERIFY(backend.widget()->setViewportCenter(QPointF(360, 250)));
-        backend.setImage(makeSolidRgba32(800, 600, 230, 11, 14, GraphicsImagePixelFormat::RGBX32));
+        backend.setImage(publishedImage(makeSolidRgba32(800, 600, 230, 11, 14, kRgbx32)));
         release.release();
         QTRY_VERIFY(!backend.conversionBusy());
         const auto currentRect = backend.displayedNativeTileRect();
@@ -4419,7 +4844,7 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeBayerImage(800, 600));
+        backend.setImage(publishedImage(makeBayerImage(800, 600)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
 
         auto* view = backend.widget()->findChild<QGraphicsView*>();
@@ -4445,23 +4870,24 @@ private slots:
 
     void nativeIntegerConversionPreservesSeparateDisplayAndCodePrecision()
     {
-        using Format = GraphicsImagePixelFormat;
-        using Alignment = GraphicsImagePacking;
+        using Format = GraphicsPixelFormat;
+        using Alignment = ImageSampleOrder;
         struct Fixture { Format format; int bits, count; bool bgr, alpha; };
         const Fixture cases[]{
             {Format::Mono10, 10, 1, false, false},
             {Format::Mono12, 12, 1, false, false},
             {Format::Mono14, 14, 1, false, false},
-            {Format::BGRA12, 12, 4, true, true},
-            {Format::RGBX10, 10, 4, false, false},
-            {Format::BGR48, 16, 3, true, false},
+            {Format::BGRa12, 12, 4, true, true},
+            {kRgbx10, 10, 4, false, false},
+            {Format::BGR16, 16, 3, true, false},
         };
         constexpr int width = 5, height = 3;
         for (const auto& entry : cases)
             for (const auto alignment : {Alignment::Packed, Alignment::LowBits, Alignment::HighBits})
                 {
-                    if (!GraphicsImageValidation::supportsPacking(entry.format, alignment))
+                    if (alignment != Alignment::Packed && !(entry.bits > 8 && entry.bits < 16))
                         continue;
+                    const PixelLayout layout = pixelLayout(entry.format, alignment);
                     const bool word = alignment != Alignment::Packed;
                     const unsigned mask = (1U << entry.bits) - 1U;
                     const auto code = [&](int x, int y, int c) {
@@ -4470,6 +4896,7 @@ private slots:
                     const int storageBits = word ? 16 : entry.bits;
                     const int rowBytes = (width * entry.count * storageBits + 7) / 8;
                     const int stride = rowBytes + 3;
+                    QCOMPARE(rowBytesFor(layout, width), rowBytes);
                     const auto source = buildNativeImage(entry.format, width, height, stride,
                         [&](std::uint8_t* bytes) {
                             for (int y = 0; y < height; ++y)
@@ -4493,11 +4920,15 @@ private slots:
                                 std::fill(row + rowBytes, row + stride, std::uint8_t{0xe1});
                             }
                         }, alignment);
+                    const auto handle = publishedImage(source);
+                    QVERIFY(handle);
+                    const GraphicsImageReader reader(handle);
+                    QVERIFY(reader.isValid());
 
                     QImage buffer;
                     for (const auto size : {QSize(width, height), QSize(3, 2)})
                     {
-                        const auto output = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, size, 1);
+                        const auto output = NativeImageConversion::convertGraphicsImageToQImage(reader, buffer, size, 1);
                         QCOMPARE(output.size(), size);
                         for (int y = 0; y < size.height(); ++y)
                             for (int x = 0; x < size.width(); ++x)
@@ -4524,30 +4955,32 @@ private slots:
 
     void packedRgbTileMatchesOriginalRowsAndCopiedReference_data()
     {
-        using Format = GraphicsImagePixelFormat;
-        using Packing = GraphicsImagePacking;
         QTest::addColumn<int>("format");
         QTest::addColumn<int>("packing");
-        QTest::newRow("RGB10-packed") << int(Format::RGB10) << int(Packing::Packed);
-        QTest::newRow("BGR12-packed") << int(Format::BGR12) << int(Packing::Packed);
-        QTest::newRow("BGRA12-packed") << int(Format::BGRA12) << int(Packing::Packed);
-        QTest::newRow("RGBX10-low-words") << int(Format::RGBX10) << int(Packing::LowBits);
-        QTest::newRow("RGB14-high-words") << int(Format::RGB14) << int(Packing::HighBits);
+        QTest::newRow("RGB10-packed") << int(GraphicsPixelFormat::RGB10) << int(ImageSampleOrder::Packed);
+        QTest::newRow("BGR12-packed") << int(GraphicsPixelFormat::BGR12) << int(ImageSampleOrder::Packed);
+        QTest::newRow("BGRA12-packed") << int(GraphicsPixelFormat::BGRa12) << int(ImageSampleOrder::Packed);
+        QTest::newRow("RGBX10-low-words") << int(kRgbx10) << int(ImageSampleOrder::LowBits);
+        QTest::newRow("RGB14-high-words") << int(GraphicsPixelFormat::RGB14) << int(ImageSampleOrder::HighBits);
     }
 
     void packedRgbTileMatchesOriginalRowsAndCopiedReference()
     {
         QFETCH(int, format);
         QFETCH(int, packing);
-        const auto pixelFormat = static_cast<GraphicsImagePixelFormat>(format);
-        const auto alignment = static_cast<GraphicsImagePacking>(packing);
-        const auto info = graphicsImagePixelFormatInfo(pixelFormat);
-        QVERIFY(GraphicsImageValidation::supportsPacking(pixelFormat, alignment));
+        const auto pixelFormat = static_cast<GraphicsPixelFormat>(format);
+        const auto alignment = static_cast<ImageSampleOrder>(packing);
+        const PixelLayout layout = pixelLayout(pixelFormat, alignment);
+        const int componentBits = layout.bits;
+        const int componentCount = layout.count;
+        const bool bgr = pixelFormat == GraphicsPixelFormat::BGR12 || pixelFormat == GraphicsPixelFormat::BGRa12;
+        const bool alpha = pixelFormat == GraphicsPixelFormat::BGRa12;
         constexpr int width = 9, height = 4;
-        const unsigned codeMask = (1U << info.componentBits) - 1U;
-        const bool word = alignment != GraphicsImagePacking::Packed;
-        const int storageBits = word ? 16 : info.componentBits;
-        const int rowBytes = (width * info.componentCount * storageBits + 7) / 8;
+        const unsigned codeMask = (1U << componentBits) - 1U;
+        const bool word = alignment != ImageSampleOrder::Packed;
+        const int storageBits = word ? 16 : componentBits;
+        const int rowBytes = (width * componentCount * storageBits + 7) / 8;
+        QCOMPARE(rowBytesFor(layout, width), rowBytes);
         const int stride = rowBytes + 3;
         const auto code = [&](int x, int y, int c) {
             return (619U * x + 131U * y + 97U * c + 0x47U) & codeMask;
@@ -4558,14 +4991,14 @@ private slots:
                 for (int y = 0; y < height; ++y) {
                     auto* row = bytes + y * stride;
                     for (int x = 0; x < width; ++x)
-                        for (int c = 0; c < info.componentCount; ++c) {
+                        for (int c = 0; c < componentCount; ++c) {
                             auto value = code(x, y, c);
                             if (word)
-                                value = alignment == GraphicsImagePacking::HighBits
-                                    ? (value << (16 - info.componentBits)) | ((1U << (16 - info.componentBits)) - 1U)
+                                value = alignment == ImageSampleOrder::HighBits
+                                    ? (value << (16 - componentBits)) | ((1U << (16 - componentBits)) - 1U)
                                     : value | (0xFFFFU ^ codeMask);
                             for (int bit = 0; bit < storageBits; ++bit) {
-                                const int offset = (x * info.componentCount + c) * storageBits + bit;
+                                const int offset = (x * componentCount + c) * storageBits + bit;
                                 if (value & (1U << bit))
                                     row[offset / 8] |= static_cast<std::uint8_t>(1U << (offset % 8));
                             }
@@ -4573,81 +5006,85 @@ private slots:
                     std::fill(row + rowBytes, row + stride, std::uint8_t{0xE1});
                 }
             }, alignment);
-        QVERIFY(source.isValid());
-        QCOMPARE(source.stride, stride);
-        const std::vector<std::uint8_t> original(source.pixels.begin(), source.pixels.end());
+        const auto handle = publishedImage(source);
+        QVERIFY(handle);
+        const GraphicsImageReader reader(handle);
+        QVERIFY(reader.isValid());
+        QCOMPARE(reader.stride, stride);
+        const std::vector<std::uint8_t> original(source.bytes.begin(), source.bytes.end());
         const QRect requested(7, 2, 2, 2); // Nonzero tile origin, including the right/bottom edge.
         for (const auto mask : {quint8{0x07U}, quint8{0x05U}}) {
             ImageColorView view;
             view.model = ColorLayerModel::RGB;
             view.mask = mask;
-            const auto plan = ImageDisplayPlan::resolve(source, view);
+            const auto plan = ImageDisplayPlan::resolve(reader, view);
             QCOMPARE(plan.decoder, ImageDisplayPlan::Decoder::PackedRgb);
-            const QRect rect = NativeImageConversion::normalizedNativeTileRect(source, plan, requested);
+            const QRect rect = NativeImageConversion::normalizedNativeTileRect(reader, plan, requested);
             QVERIFY(rect.isValid() && rect.contains(requested));
             QVERIFY(rect.x() > 0 && rect.y() > 0);
             QCOMPARE(rect.right(), width - 1);
             QCOMPARE(rect.bottom(), height - 1);
 
-            // Reference the existing materialized-crop contract without
-            // changing its eligibility or original source storage.
-            const auto cropped = NativeImageConversion::copyNativeTileSource(source, plan, requested);
+            // The tile reads the original rows in place; no projected copy exists.
+            const auto cropped = NativeImageConversion::croppedNativeSource(reader, plan, requested);
             QVERIFY(cropped && cropped->isValid());
-            QVERIFY(cropped->pixels.allocation() != source.pixels.allocation());
-            const auto croppedBytes = static_cast<std::size_t>(
-                (rect.width() * info.componentCount * storageBits + 7) / 8) * rect.height();
-            QCOMPARE(cropped->pixels.sizeBytes(), croppedBytes);
+            QCOMPARE(cropped->width, rect.width());
+            QCOMPARE(cropped->height, rect.height());
+            QCOMPARE(cropped->handle, handle);
+            QVERIFY(cropped->data() >= reader.data() && cropped->data() < reader.data() + reader.size());
             for (const auto outputSize : {rect.size(), QSize(2, 1)}) {
                 const auto decodePlan = ImageDisplayPlan::forNativeDecode(plan, *cropped, outputSize, plan.rgbMask);
                 QImage buffer;
                 const auto expected = NativeImageConversion::convertGraphicsImageToQImage(
                     *cropped, decodePlan, buffer, outputSize, 1, view);
                 const auto actual = NativeImageConversion::convertNativeTile(
-                    source, plan, requested, outputSize, view, 1);
+                    reader, plan, requested, outputSize, view, 1);
                 QCOMPARE(actual.size(), outputSize);
                 QCOMPARE(actual, expected);
                 for (int y = 0; y < outputSize.height(); ++y)
                     for (int x = 0; x < outputSize.width(); ++x) {
                         const int sx = rect.x() + x * rect.width() / outputSize.width();
                         const int sy = rect.y() + y * rect.height() / outputSize.height();
-                        const auto sample = [&](int c) { return int(code(sx, sy, c) >> (info.componentBits - 8)); };
+                        const auto sample = [&](int c) { return int(code(sx, sy, c) >> (componentBits - 8)); };
                         QCOMPARE(actual.pixelColor(x, y), QColor(
-                            mask & 0x01U ? sample(info.bgr ? 2 : 0) : 0,
+                            mask & 0x01U ? sample(bgr ? 2 : 0) : 0,
                             mask & 0x02U ? sample(1) : 0,
-                            mask & 0x04U ? sample(info.bgr ? 0 : 2) : 0,
-                            info.alpha ? sample(3) : 255));
+                            mask & 0x04U ? sample(bgr ? 0 : 2) : 0,
+                            alpha ? sample(3) : 255));
                     }
             }
-            QVERIFY(std::equal(original.begin(), original.end(), source.pixels.begin()));
+            QVERIFY(std::equal(original.begin(), original.end(), reader.data()));
         }
     }
 
     void nativeParallelWritersMatchSingleWorkerRows()
     {
-        using Format = GraphicsImagePixelFormat;
+        using Format = GraphicsPixelFormat;
         struct Fixture { Format format; QColor first; };
         const Fixture cases[]{
-            {Format::Binary, QColor(255, 255, 255)},
-            {Format::BGR10, QColor(150, 90, 105)},
-            {Format::BGRA64, QColor(165, 165, 165, 165)},
+            {Format::Mono1p, QColor(255, 255, 255)},
+            {Format::BGR10p, QColor(150, 90, 105)},
+            {Format::BGRa16, QColor(165, 165, 165, 165)},
             {Format::BayerRG8, QColor(165, 165, 165)},
-            {Format::BayerRG12, QColor(90, 128, 165)},
-            {Format::BiColorRGBG8, QColor(165, 165, 165)},
+            {Format::BayerRG12p, QColor(90, 128, 165)},
+            {kBiColorRgbg8, QColor(165, 165, 165)},
         };
 
         // Cross even the lightweight parallel threshold and keep odd row tails.
         constexpr int width = 1025, height = 1025;
         for (const auto& entry : cases)
         {
-            const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(
-                entry.format, GraphicsImagePacking::Packed, width)) + 3;
+            const int stride = rowBytesFor(pixelLayout(entry.format), width) + 3;
             const auto source = buildNativeImage(entry.format, width, height, stride,
                 [&](std::uint8_t* bytes) { std::memset(bytes, 0xa5, static_cast<std::size_t>(stride) * height); });
+            const auto handle = publishedImage(source);
+            QVERIFY(handle);
+            const GraphicsImageReader reader(handle);
             QImage scratch;
-            const auto serial = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize(), 1);
+            const auto serial = NativeImageConversion::convertGraphicsImageToQImage(reader, scratch, QSize(), 1);
             QVERIFY(!serial.isNull());
             QCOMPARE(serial.pixelColor(0, 0), entry.first);
-            const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(source, scratch, QSize(), 4);
+            const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(reader, scratch, QSize(), 4);
             QCOMPARE(parallel.size(), serial.size());
             QCOMPARE(parallel.format(), serial.format());
             // QImage output padding is not part of the pixel contract.
@@ -4662,7 +5099,7 @@ private slots:
         // Distinct low four bits make raw-rounding vs preview-byte averaging observable.
         const std::array<std::uint16_t, 16> codes{
             15, 15, 16, 16, 16, 256, 47, 272, 31, 32, 48, 63, 49, 512, 64, 528};
-        const auto source = buildNativeImage(GraphicsImagePixelFormat::BayerRG12, 4, 4, 7,
+        const auto source = buildNativeImage(GraphicsPixelFormat::BayerRG12p, 4, 4, 7,
             [&](std::uint8_t* bytes) {
                 for (int y = 0; y < 4; ++y)
                 {
@@ -4679,7 +5116,7 @@ private slots:
                 }
             });
         QImage buffer;
-        const auto half = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(2, 2), 1);
+        const auto half = NativeImageConversion::convertGraphicsImageToQImage(publishedImage(source), buffer, QSize(2, 2), 1);
         QCOMPARE(half.size(), QSize(2, 2));
         QCOMPARE(half.pixelColor(0, 0), QColor(0, 1, 16));
         QCOMPARE(half.pixelColor(1, 0), QColor(1, 1, 16));
@@ -4687,26 +5124,29 @@ private slots:
         QCOMPARE(half.pixelColor(1, 1), QColor(3, 3, 24));
         // Rows that are too short for 16-bit words are refused, not read as packed ones.
         auto tooShort = source;
-        tooShort.packing = GraphicsImagePacking::HighBits;
-        QVERIFY(NativeImageConversion::convertGraphicsImageToQImage(tooShort, buffer, QSize(2, 2), 1).isNull());
-        const auto preview = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(1, 2), 1);
+        tooShort.format = GraphicsPixelFormat::BayerRG12;
+        const auto tooShortHandle = publishedImage(tooShort);
+        QVERIFY(!tooShortHandle);
+        const GraphicsImageReader tooShortReader(tooShortHandle);
+        QVERIFY(NativeImageConversion::convertGraphicsImageToQImage(tooShortReader, buffer, QSize(2, 2), 1).isNull());
+        const auto preview = NativeImageConversion::convertGraphicsImageToQImage(publishedImage(source), buffer, QSize(1, 2), 1);
         QCOMPARE(preview.size(), QSize(1, 2));
         QCOMPARE(preview.pixelColor(0, 0), QColor(0, 0, 16));
         QCOMPARE(preview.pixelColor(0, 1), QColor(1, 2, 32));
 
-        const auto plan = ImageDisplayPlan::resolve(source, {});
+        const auto plan = ImageDisplayPlan::resolve(publishedImage(source), {});
         const QRect request(3, 1, 1, 2);
-        QCOMPARE(NativeImageConversion::normalizedNativeTileRect(source, plan, request), QRect(2, 0, 2, 4));
+        QCOMPARE(NativeImageConversion::normalizedNativeTileRect(publishedImage(source), plan, request), QRect(2, 0, 2, 4));
         const auto tile = NativeImageConversion::convertBayerTile(
-            source, plan, request, QSize(1, 2), 1, NativeImageConversion::kAllRgbChannels);
+            publishedImage(source), plan, request, QSize(1, 2), 1, NativeImageConversion::kAllRgbChannels);
         QCOMPARE(tile.size(), QSize(1, 2));
         // The first tile pixel needs the green sample to the left of its aligned extent.
         QCOMPARE(tile.pixelColor(0, 0), QColor(1, 1, 16));
         QCOMPARE(tile.pixelColor(0, 1), QColor(3, 3, 24));
 
-        const auto one = buildNativeImage(GraphicsImagePixelFormat::BayerRG12, 1, 1, 2,
+        const auto one = buildNativeImage(GraphicsPixelFormat::BayerRG12p, 1, 1, 2,
             [](std::uint8_t* bytes) { bytes[0] = 0x50; bytes[1] = 0x0A; });
-        const auto isolated = NativeImageConversion::convertGraphicsImageToQImage(one, buffer, QSize(), 1);
+        const auto isolated = NativeImageConversion::convertGraphicsImageToQImage(publishedImage(one), buffer, QSize(), 1);
         QCOMPARE(isolated.size(), QSize(1, 1));
         QCOMPARE(isolated.pixelColor(0, 0), QColor(165, 0, 0));
     }
@@ -4720,46 +5160,55 @@ private slots:
     // must equal the same pixel of the whole demosaiced frame, borders included.
     void bayerTilesMatchTheFullConversion()
     {
-        QFETCH(int, format);
         QFETCH(int, bits);
         QFETCH(int, alignment);
+        QFETCH(int, pattern);
         constexpr int width = 23;
         constexpr int height = 13;
-        const int stride = int(GraphicsImageValidation::minimumRowBytes(
-            GraphicsImagePixelFormat(format), GraphicsImagePacking(alignment), width)) + 5;
-        const auto source = buildNativeImage(
-            GraphicsImagePixelFormat(format), width, height, stride,
-            [&](std::uint8_t* bytes) {
-                std::uint32_t state = 2463534242U;
-                for (int i = 0; i < stride * height; ++i)
-                {
-                    state ^= state << 13;
-                    state ^= state >> 17;
-                    state ^= state << 5;
-                    bytes[i] = static_cast<std::uint8_t>(state >> 24);
-                }
-                if (alignment == int(GraphicsImagePacking::LowBits))
-                    for (int y = 0; y < height; ++y)
-                        for (int x = 0; x < width; ++x)
-                            bytes[y * stride + x * 2 + 1] &= static_cast<std::uint8_t>((1U << (bits - 8)) - 1U);
-            },
-            GraphicsImagePacking(alignment));
+        const auto order = static_cast<Order>(alignment);
+        const PixelLayout layout = bayerLayout(pattern, bits, order);
+        const int stride = rowBytesFor(layout, width) + 5;
+        ImageSamples source;
+        source.width = width;
+        source.height = height;
+        source.format = layout.format;
+        source.arrangement = layout.arrangement;
+        source.stride = stride;
+        source.bytes.assign(static_cast<std::size_t>(stride * height), 0U);
+        {
+            std::uint32_t state = 2463534242U;
+            for (int i = 0; i < stride * height; ++i)
+            {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                source.bytes[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(state >> 24);
+            }
+            if (order == Order::LowBits)
+                for (int y = 0; y < height; ++y)
+                    for (int x = 0; x < width; ++x)
+                        source.bytes[static_cast<std::size_t>(y * stride + x * 2 + 1)] &=
+                            static_cast<std::uint8_t>((1U << (bits - 8)) - 1U);
+        }
+        const auto handle = publishedImage(source);
+        QVERIFY(handle);
+        const GraphicsImageReader reader(handle);
         QImage buffer;
-        const auto full = NativeImageConversion::convertGraphicsImageToQImage(source, buffer, QSize(), 1);
+        const auto full = NativeImageConversion::convertGraphicsImageToQImage(reader, buffer, QSize(), 1);
         QCOMPARE(full.size(), QSize(width, height));
-        const auto plan = ImageDisplayPlan::resolve(source, {});
+        const auto plan = ImageDisplayPlan::resolve(reader, {});
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < width; ++x)
             {
                 const QColor color = full.pixelColor(x, y);
-                QVERIFY(ImageHoverSampler::nativeHoverText(source, plan, QPoint(x, y)).endsWith(
+                QVERIFY(ImageHoverSampler::nativeHoverText(reader, plan, QPoint(x, y)).endsWith(
                     QStringLiteral(" | RGB %1 %2 %3").arg(color.red()).arg(color.green()).arg(color.blue())));
                 for (const QSize extent : {QSize(1, 1), QSize(5, 3), QSize(width, height)})
                 {
                     const QRect request = QRect(QPoint(x, y), extent).intersected(QRect(0, 0, width, height));
-                    const QRect rect = NativeImageConversion::normalizedNativeTileRect(source, plan, request);
+                    const QRect rect = NativeImageConversion::normalizedNativeTileRect(reader, plan, request);
                     const auto tile = NativeImageConversion::convertBayerTile(
-                        source, plan, request, QSize(), 1, NativeImageConversion::kAllRgbChannels);
+                        reader, plan, request, QSize(), 1, NativeImageConversion::kAllRgbChannels);
                     QVERIFY(rect.contains(request));
                     QCOMPARE(tile, full.copy(rect));
                 }
@@ -4768,19 +5217,19 @@ private slots:
 
     void biColorAndYcbcrKeepFixedPixels()
     {
-        using Format = GraphicsImagePixelFormat;
+        using Format = GraphicsPixelFormat;
         const auto bicolor = buildNativeImage(Format::BiColorRGBG8, 4, 3, 9, [](std::uint8_t* bytes) {
             constexpr std::uint8_t rows[]{10,21,52,83,31,42,63,74,255, 91,103,112,125,130,141,152,163,255,
                                           170,181,192,203,214,225,236,247,255};
             std::copy_n(rows, sizeof rows, bytes);
         });
         QImage buffer;
-        const auto full = NativeImageConversion::convertGraphicsImageToQImage(bicolor, buffer, QSize(), 1);
+        const auto full = NativeImageConversion::convertGraphicsImageToQImage(publishedImage(bicolor), buffer, QSize(), 1);
         QCOMPARE(full.size(), QSize(4, 3));
         QCOMPARE(full.pixelColor(1, 0), QColor(20, 83, 52));
         QCOMPARE(full.pixelColor(2, 1), QColor(130, 141, 132));
         const auto masked = NativeImageConversion::convertGraphicsImageToQImage(
-            bicolor, buffer, QSize(2, 3), 1, 0x05);
+            publishedImage(bicolor), buffer, QSize(2, 3), 1, 0x05);
         QCOMPARE(masked.pixelColor(1, 0), QColor(31, 0, 57));
         QCOMPARE(masked.pixelColor(1, 1), QColor(130, 0, 132));
 
@@ -4792,8 +5241,8 @@ private slots:
                     for (int sample = 0; sample < extent * 2; ++sample)
                         bytes[y * extent * 2 + sample] = (sample & 1) ? 73 : (sample & 2) ? 181 : 19;
             });
-        const auto serial = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 1);
-        const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(large, buffer, QSize(), 2);
+        const auto serial = NativeImageConversion::convertGraphicsImageToQImage(publishedImage(large), buffer, QSize(), 1);
+        const auto parallel = NativeImageConversion::convertGraphicsImageToQImage(publishedImage(large), buffer, QSize(), 2);
         QVERIFY(!serial.isNull() && !parallel.isNull());
         QCOMPARE(parallel.pixelColor(extent - 1, extent - 1), QColor(19, 73, 181));
         QCOMPARE(parallel, serial);
@@ -4812,17 +5261,17 @@ private slots:
                             std::swap(bytes[y * 11 + i], bytes[y * 11 + i + 1]);
             });
             const auto scaled = NativeImageConversion::convertGraphicsImageToQImage(
-                ycbcr, buffer, QSize(5, 3), 1);
+                publishedImage(ycbcr), buffer, QSize(5, 3), 1);
             QCOMPARE(scaled.size(), QSize(5, 3));
             QCOMPARE(scaled.pixelColor(2, 0), QColor(235, 235, 235, 255));
             QCOMPARE(scaled.pixelColor(4, 0), QColor(63, 255, 255, 255));
             QCOMPARE(scaled.pixelColor(4, 2), QColor(198, 0, 0, 255));
 
-            const auto plan = ImageDisplayPlan::resolve(ycbcr, {});
+            const auto plan = ImageDisplayPlan::resolve(publishedImage(ycbcr), {});
             const QRect lastPixel(3, 1, 1, 1);
-            QCOMPARE(NativeImageConversion::normalizedNativeTileRect(ycbcr, plan, lastPixel),
+            QCOMPARE(NativeImageConversion::normalizedNativeTileRect(publishedImage(ycbcr), plan, lastPixel),
                      QRect(2, 1, 2, 1));
-            const auto tile = NativeImageConversion::convertNativeTile(ycbcr, plan, lastPixel, QSize(2, 1), {}, 1);
+            const auto tile = NativeImageConversion::convertNativeTile(publishedImage(ycbcr), plan, lastPixel, QSize(2, 1), {}, 1);
             QCOMPARE(tile.size(), QSize(2, 1));
             QCOMPARE(tile.pixelColor(0, 0), QColor(255, 203, 23, 255));
             QCOMPARE(tile.pixelColor(1, 0), QColor(198, 0, 0, 255));
@@ -4834,14 +5283,14 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        GraphicsImage source = makeBayerImage(7, 5);
+        ImageSamples source = makeBayerImage(7, 5);
         fillBayerRg8(source, [](const int x, const int y)
         {
             const bool oddX = (x & 1) != 0;
             const bool oddY = (y & 1) != 0;
             return !oddX && !oddY ? 200 : (oddX && oddY ? 50 : 100); // R, B, G
         });
-        backend.setImage(source);
+        backend.setImage(publishedImage(source));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         const QImage image = backend.widget()->image();
         QVERIFY(image.width() >= 7 && image.height() >= 5);
@@ -4860,9 +5309,9 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        GraphicsImage source = makeBayerImage(16, 8);
+        ImageSamples source = makeBayerImage(16, 8);
         fillBayerRg8(source, [](const int x, const int) { return 10 * x; });
-        backend.setImage(source);
+        backend.setImage(publishedImage(source));
         QTRY_VERIFY(backend.nativeTileDisplayed());
         const QImage image = backend.widget()->image();
         const QRect tileRect = backend.displayedNativeTileRect();
@@ -4897,7 +5346,7 @@ private slots:
         ImageViewBackend backend;
         backend.resize(400, 300);
         backend.show();
-        backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB24, 640, 480));
+        backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::RGB8, 640, 480)));
 
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view != nullptr);
@@ -4909,7 +5358,7 @@ private slots:
         for (int frame = 0; frame < 3; ++frame)
         {
             hoverSpy.clear();
-            backend.setImage(makeNativeImage(GraphicsImagePixelFormat::RGB24, 640, 480));
+            backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::RGB8, 640, 480)));
             QTest::qWait(150);
             QCoreApplication::processEvents();
             QVERIFY(!hoverSpy.isEmpty());
@@ -4925,7 +5374,7 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setImage(makeBayerImage(800, 600));
+        backend.setImage(publishedImage(makeBayerImage(800, 600)));
         QTRY_VERIFY(backend.nativeTileDisplayed());
 
         auto* view = backend.widget()->findChild<QGraphicsView*>();
@@ -4941,7 +5390,7 @@ private slots:
         for (int frame = 0; frame < 3; ++frame)
         {
             hoverSpy.clear();
-            backend.setImage(makeBayerImage(800, 600));
+            backend.setImage(publishedImage(makeBayerImage(800, 600)));
             QTRY_VERIFY(backend.nativeTileDisplayed());
             QTest::qWait(150);
             QCoreApplication::processEvents();
@@ -5010,7 +5459,7 @@ private slots:
         request.mode = AnalysisMode::Histogram;
         backend.widget()->analysisRequestCreated(request);
 
-        QVERIFY(captured.has_value());
+        QVERIFY(bool(captured));
         QCOMPARE(captured->colorView.model, greenView.model);
         QCOMPARE(captured->colorView.mask, greenView.mask);
     }
@@ -5039,7 +5488,7 @@ private slots:
         request.mode = AnalysisMode::Histogram;
         backend.widget()->analysisRequestCreated(request);
 
-        QVERIFY(captured.has_value());
+        QVERIFY(bool(captured));
         QVERIFY(!captured->sourceKind.has_value());
         QCOMPARE(captured->rangeChannel,
                  std::optional<RangeFrameChannel>(RangeFrameChannel::Confidence));
@@ -5048,15 +5497,16 @@ private slots:
     void analysisSourceRetainsNativePayload()
     {
         ImageViewBackend backend;
-        const GraphicsImage source = makeBayerImage(4, 3);
-        backend.setImage(source);
+        const ImageSamples source = makeBayerImage(4, 3);
+        backend.setImage(publishedImage(source));
 
-        const std::optional<GraphicsImage> captured = backend.analysisSourceNativeImage();
-        QVERIFY(captured.has_value());
+        const GraphicsImageHandle captured = backend.analysisSourceNativeImage();
+        QVERIFY(bool(captured));
         QCOMPARE(captured->width, source.width);
         QCOMPARE(captured->height, source.height);
-        QCOMPARE(captured->stride, source.stride);
-        QCOMPARE(captured->pixelFormat, source.pixelFormat);
+        const GraphicsImageReader capturedReader(captured);
+        QCOMPARE(capturedReader.stride, source.stride);
+        QCOMPARE(imageFormat(captured), GraphicsPixelFormat::BayerRG8);
     }
 
     void menuActionsKeepTheSelectedRegionIdentity_data()
@@ -5438,7 +5888,7 @@ private slots:
         engine.show();
 
         GraphicsFrameAssembler builder;
-        builder.addImage("image", makeSolidRgba32(256, 256, 17, 123, 231), "Image");
+        makeSolidRgba32(256, 256, 17, 123, 231).addTo(builder, "image", "Image");
         engine.setFrame(std::move(builder).publish().value());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 
@@ -5479,7 +5929,7 @@ private slots:
         engine.show();
 
         GraphicsFrameAssembler builder;
-        builder.addImage("image", makeBayerImage(800, 600), "Image");
+        makeBayerImage(800, 600).addTo(builder, "image", "Image");
         engine.setFrame(std::move(builder).publish().value());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 
@@ -5621,11 +6071,11 @@ private slots:
             } else {
                 const std::uint32_t sample = value;
                 auto image = buildNativeImage(
-                    GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                    GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                     [sample](std::uint8_t* pixels) {
                         for (int pixel = 0; pixel < 64; ++pixel) std::memcpy(pixels + pixel * 4, &sample, 4);
                     });
-                sources.setImage(image);
+                sources.setImage(publishedImage(image));
             }
         };
         int shown = 0;
@@ -5710,7 +6160,7 @@ private slots:
         if (range) QCOMPARE(rangeZData(backend->m_rangeHoverFrame)[0], 31.0F);
         if (!range) {
             QVERIFY(latest);
-            QCOMPARE(graphicsImageScalarAt(*backend->analysisSourceNativeImage(), 0, 0), 31.0);
+            QCOMPARE(graphicsImageScalarAt(backend->analysisSourceNativeImage(), 0, 0), 31.0);
         }
         // Clear cannot revive the deferred latest source through an idle callback.
         replace(32); replace(33);
@@ -5751,7 +6201,7 @@ private slots:
                 RangeSamples frame; frame.lengthUnit = GraphicsLengthUnit::Millimeter; frame.width = width; frame.height = 8;
                 frame.zValues = makeSpan<float>(std::vector<float>(width * 8, float(value)));
                 backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
-            } else backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, width, 8));
+            } else backend.setImage(publishedImage(makeNativeImage(GraphicsPixelFormat::Mono32, width, 8)));
         };
         backend.widget()->setFitMode(false);
         replace(8, 10);
@@ -5784,7 +6234,7 @@ private slots:
             if (++conversions == 1) throw std::bad_alloc();
         };
         NativeTileScheduler::Request request;
-        request.source = makeBayerImage(8, 8);
+        request.source = publishedImage(makeBayerImage(8, 8));
         request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         request.sourceRect = QRect(0, 0, 8, 8);
         request.presentationSize = QSize(8, 8);
@@ -5821,7 +6271,7 @@ private slots:
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
         QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
         NativeTileScheduler::Request request;
-        request.source = makeBayerImage(8, 8);
+        request.source = publishedImage(makeBayerImage(8, 8));
         request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         if (range) {
             RangeSamples frame;
@@ -5858,27 +6308,28 @@ private slots:
     void fullResolutionRenderedExportPreservesNativeAnalysis_data()
     {
         QTest::addColumn<int>("format");
-        QTest::newRow("unsigned") << int(GraphicsImagePixelFormat::Mono32);
-        QTest::newRow("signed") << int(GraphicsImagePixelFormat::Mono32Signed);
-        QTest::newRow("float") << int(GraphicsImagePixelFormat::Mono32Float);
+        QTest::newRow("unsigned") << int(GraphicsPixelFormat::Mono32);
+        QTest::newRow("signed") << int(GraphicsPixelFormat::Data32s);
+        QTest::newRow("float") << int(GraphicsPixelFormat::Mono32f);
     }
 
     void fullResolutionRenderedExportPreservesNativeAnalysis()
     {
         QFETCH(int, format);
         auto image = buildNativeImage(
-            GraphicsImagePixelFormat(format), 4, 1, 16,
+            GraphicsPixelFormat(format), 4, 1, 16,
             [format](std::uint8_t* data) {
                 for (int i = 0; i < 4; ++i) {
-                    if (format == int(GraphicsImagePixelFormat::Mono32Float)) {
+                    if (format == int(GraphicsPixelFormat::Mono32f)) {
                         const float value = 10.25F + i * 10; std::memcpy(data + 4 * i, &value, 4);
                     } else {
                         const std::int32_t value = 10 + i * 10; std::memcpy(data + 4 * i, &value, 4);
                     }
                 }
             });
+        const auto sourceHandle = publishedImage(image);
         ImageViewBackend backend;
-        backend.setImage(image);
+        backend.setImage(sourceHandle);
         GraphicsDisplayOptions options;
         options.imageScalarAutoRange = false;
         options.imageScalarMinimum = 0; options.imageScalarMaximum = 100;
@@ -5890,11 +6341,12 @@ private slots:
         const auto rendered = backend.renderedSourceImage().copy();
         QCOMPARE(rendered.size(), QSize(4, 1));
         QCOMPARE(rendered.pixelColor(0, 0).red(), 26);
-        QCOMPARE(rendered.pixelColor(3, 0).red(), qRound((format == int(GraphicsImagePixelFormat::Mono32Float) ? 40.25 : 40.0) * 255 / 100));
+        QCOMPARE(rendered.pixelColor(3, 0).red(), qRound((format == int(GraphicsPixelFormat::Mono32f) ? 40.25 : 40.0) * 255 / 100));
         const auto native = backend.analysisSourceNativeImage();
         QVERIFY(native);
-        QCOMPARE(std::memcmp(native->data(), image.data(), image.pixels.size()), 0);
-        QCOMPARE(graphicsImageScalarAt(*native, 0, 0), format == int(GraphicsImagePixelFormat::Mono32Float) ? 10.25 : 10.0);
+        const GraphicsImageReader nativeReader(native);
+        QCOMPARE(std::memcmp(nativeReader.data(), image.bytes.data(), image.bytes.size()), 0);
+        QCOMPARE(graphicsImageScalarAt(nativeReader, 0, 0), format == int(GraphicsPixelFormat::Mono32f) ? 10.25 : 10.0);
         options.imageScalarAutoRange = true;
         backend.setDisplayOptions(options);
         const auto automatic = backend.renderedSourceImage().copy();
@@ -5929,13 +6381,14 @@ private slots:
     void tileSchedulerDefersIdleUntilReentrantRequestIsShown()
     {
         QObject context;
-        const GraphicsImage source = makeBayerImage(16, 8);
+        const ImageSamples source = makeBayerImage(16, 8);
+        const auto sourceHandle = publishedImage(source);
         const QRect first(0, 0, 8, 8);
         const QRect next(8, 0, 8, 8);
-        const auto tileRequest = [&source](const QRect& rect)
+        const auto tileRequest = [&sourceHandle](const QRect& rect)
         {
             NativeTileScheduler::Request request;
-            request.source = source;
+            request.source = sourceHandle;
             request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
             request.sourceRect = rect;
             request.presentationSize = rect.size();
@@ -5991,13 +6444,15 @@ private slots:
             [&shown]() { ++shown; },
             [&idle]() { ++idle; });
 
-        const GraphicsImage source = makeBayerImage(2000, 1500);
-        const auto tileRequest = [&source](const QRect& rect)
+        const ImageSamples source = makeBayerImage(2000, 1500);
+        const auto sourceHandle = publishedImage(source);
+        const GraphicsImageReader sourceReader(sourceHandle);
+        const auto tileRequest = [&sourceHandle, &sourceReader](const QRect& rect)
         {
             NativeTileScheduler::Request request;
-            request.source = source;
+            request.source = sourceHandle;
             request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
-            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(source, request.plan, rect);
+            request.sourceRect = NativeImageConversion::normalizedNativeTileRect(sourceReader, request.plan, rect);
             request.presentationSize = request.sourceRect.size();
             request.sourceSerial = 1U;
             return request;
@@ -6259,7 +6714,7 @@ private slots:
         }
         const GraphicsRangeHandle originalRange = publishedRange(*rangeShared);
         hostA.setRangeFrame(originalRange, RangeFrameChannel::Range, QStringLiteral("page.1.1"), QStringLiteral("Range A"));
-        hostA.setImage(makeSolidRgba32(64, 64, 200, 40, 80), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+        hostA.setImage(publishedImage(makeSolidRgba32(64, 64, 200, 40, 80)), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
         waitPresented(hostA);
         QCOMPARE(hostA.activeSource(), QStringLiteral("page.1.1"));
 
@@ -6386,8 +6841,8 @@ private slots:
             host->setDisplayOptions(pacing);
             host->show();
             Q_ASSERT(QTest::qWaitForWindowExposed(host, graphics_test::hangLimitMs));
-            host->setImage(makeSolidRgba32(64, 64, 200, 40, 80), QStringLiteral("page.1.1"), QStringLiteral("Range A"));
-            host->setImage(makeSolidRgba32(64, 64, 40, 200, 80), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+            host->setImage(publishedImage(makeSolidRgba32(64, 64, 200, 40, 80)), QStringLiteral("page.1.1"), QStringLiteral("Range A"));
+            host->setImage(publishedImage(makeSolidRgba32(64, 64, 40, 200, 80)), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
             bool presented = false;
             host->whenPresented([&presented] { presented = true; });
             for (int attempt = 0; attempt < 1000 && !presented; ++attempt)
@@ -6421,7 +6876,7 @@ private slots:
             });
             // Pending target: suspend, queue a fresh payload, observe its exact serial.
             host->setPresentationSuspended(true);
-            host->setImage(makeSolidRgba32(64, 64, 10, 20, 30), QStringLiteral("page.1.1"), QStringLiteral("Range A"));
+            host->setImage(publishedImage(makeSolidRgba32(64, 64, 10, 20, 30)), QStringLiteral("page.1.1"), QStringLiteral("Range A"));
             bool callbackRan = false;
             bool sawDetachedCancelled = false;
             int cancelledCount = 0;
@@ -6462,7 +6917,7 @@ private slots:
             QVERIFY(detached.has_value());
             QVERIFY(acted);
             QVERIFY(!host->hasDisplayableImage());
-            host->setImage(makeSolidRgba32(32, 32, 1, 2, 3), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+            host->setImage(publishedImage(makeSolidRgba32(32, 32, 1, 2, 3)), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
             bool presented = false;
             host->whenPresented([&presented] { presented = true; });
             QTRY_VERIFY(presented);
@@ -6484,7 +6939,7 @@ private slots:
             QVERIFY(acted);
             QVERIFY(!host->hasSourcePage(QStringLiteral("page.1.1")));
             QVERIFY(!host->hasSourcePage(QStringLiteral("page.1.2")));
-            host->setImage(makeSolidRgba32(32, 32, 9, 9, 9), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
+            host->setImage(publishedImage(makeSolidRgba32(32, 32, 9, 9, 9)), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
             QVERIFY(host->hasSourcePage(QStringLiteral("page.1.2")));
         }
 
@@ -6496,7 +6951,7 @@ private slots:
                     [&](const QString& activeId) {
                         if (acted || activeId != QStringLiteral("page.1.2")) return;
                         acted = true;
-                        host->setImage(makeSolidRgba32(32, 32, 77, 88, 99), QStringLiteral("page.1.2"), QStringLiteral("Image B2"));
+                        host->setImage(publishedImage(makeSolidRgba32(32, 32, 77, 88, 99)), QStringLiteral("page.1.2"), QStringLiteral("Image B2"));
                     });
             auto detached = host->takeSourcePage(QStringLiteral("page.1.1"));
             QVERIFY(detached.has_value());
@@ -6604,7 +7059,7 @@ private slots:
             QVERIFY(detached.has_value());
             const QPointer<QWidget> pageGuard(detached->page.data());
             LambdaEventFilter competeOnPropChange(QEvent::DynamicPropertyChange, [&dest]() {
-                dest->setImage(makeSolidRgba32(32, 32, 11, 22, 33),
+                dest->setImage(publishedImage(makeSolidRgba32(32, 32, 11, 22, 33)),
                                QStringLiteral("page.1.1"), QStringLiteral("Competing"));
             });
             detached->page->setProperty("graphicsSourceId", QStringLiteral("in-transit"));
@@ -6644,7 +7099,7 @@ private slots:
             QVERIFY(!dest->hasSourcePage(QStringLiteral("page.1.1")));
             QVERIFY(pageGuard == nullptr);
             // Re-registering page.1.1 afterwards must succeed cleanly.
-            dest->setImage(makeSolidRgba32(32, 32, 44, 55, 66),
+            dest->setImage(publishedImage(makeSolidRgba32(32, 32, 44, 55, 66)),
                            QStringLiteral("page.1.1"), QStringLiteral("Recovered"));
             QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
             QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.1")) != nullptr);
@@ -6719,9 +7174,9 @@ private slots:
             QVERIFY(waitedCompletion);
             QVERIFY(pageGuard == nullptr);
             // The host remains usable: both pages re-register and present cleanly.
-            dest->setImage(makeSolidRgba32(32, 32, 44, 55, 66),
+            dest->setImage(publishedImage(makeSolidRgba32(32, 32, 44, 55, 66)),
                            QStringLiteral("page.1.1"), QStringLiteral("Recovered A"));
-            dest->setImage(makeSolidRgba32(32, 32, 77, 88, 99),
+            dest->setImage(publishedImage(makeSolidRgba32(32, 32, 77, 88, 99)),
                            QStringLiteral("page.1.2"), QStringLiteral("Recovered B"));
             QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
             QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.2")));
@@ -6773,7 +7228,7 @@ private slots:
             QVERIFY(dest->hasDisplayableImage());
             QVERIFY(pageGuard == nullptr);
             // Re-registering page.1.1 succeeds and the queued waiter settles cleanly.
-            dest->setImage(makeSolidRgba32(32, 32, 44, 55, 66),
+            dest->setImage(publishedImage(makeSolidRgba32(32, 32, 44, 55, 66)),
                            QStringLiteral("page.1.1"), QStringLiteral("Recovered"));
             QVERIFY(dest->hasSourcePage(QStringLiteral("page.1.1")));
             QVERIFY(focusedBackend(*dest, QStringLiteral("page.1.1")) != nullptr);
@@ -6797,7 +7252,7 @@ private slots:
                             return;
                         replaced = true;
                         dest->removeSource(QStringLiteral("page.1.1"));
-                        dest->setImage(makeSolidRgba32(32, 32, 77, 88, 99),
+                        dest->setImage(publishedImage(makeSolidRgba32(32, 32, 77, 88, 99)),
                                        QStringLiteral("page.1.1"), QStringLiteral("Replacement"));
                     });
             QVERIFY(!dest->attachSourcePage(std::move(*detached)));
@@ -6842,7 +7297,7 @@ private slots:
         };
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
-                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                 [sample](std::uint8_t* pixels) {
                     for (int pixel = 0; pixel < 64; ++pixel)
                         std::memcpy(pixels + pixel * 4, &sample, 4);
@@ -6864,8 +7319,8 @@ private slots:
         // Manual zoom forces the tile-conversion path the parked pool blocks.
         backendD->widget()->setFitMode(false);
 
-        host.setImage(makeImage(11));
-        host.setImage(makeImage(22));
+        host.setImage(publishedImage(makeImage(11)));
+        host.setImage(publishedImage(makeImage(22)));
         QVERIFY(backendD->conversionBusy());
 
         bool clearFired = false;
@@ -6878,14 +7333,14 @@ private slots:
         });
         host.whenPresented([&] { ++siblingWaiters; });
         // Transfer both waiters onto the default entry's deferred completions.
-        host.setImage(makeImage(22));
+        host.setImage(publishedImage(makeImage(22)));
         QVERIFY(!clearFired && siblingWaiters == 0);
 
         // The empty replacement applies through the backend-clear branch; the
         // layout repair it triggers re-applies the retained default entry,
         // whose drained completion runs clearData() synchronously inside the
         // apply, retiring sibling sources a and b mid-flight.
-        host.setImage(GraphicsImage{});
+        host.setImage(GraphicsImageHandle{});
         QVERIFY(clearFired);
         QCOMPARE(siblingWaiters, 1);
         QVERIFY(!host.hasSourcePage(QStringLiteral("a")));
@@ -6893,11 +7348,11 @@ private slots:
         QVERIFY(host.hasSourcePage(QString()));
 
         // The host stays usable: b re-registers and presents its fresh payload.
-        host.setImage(makeImage(77), QStringLiteral("b"), QStringLiteral("B"));
+        host.setImage(publishedImage(makeImage(77)), QStringLiteral("b"), QStringLiteral("B"));
         ImageViewBackend* recoveredB = backendFor(host, QStringLiteral("b"));
         QVERIFY(recoveredB != nullptr);
-        QTRY_VERIFY(recoveredB->analysisSourceNativeImage().has_value());
-        QCOMPARE(graphicsImageScalarAt(*recoveredB->analysisSourceNativeImage(), 0, 0), 77.0);
+        QTRY_VERIFY(recoveredB->analysisSourceNativeImage());
+        QCOMPARE(graphicsImageScalarAt(recoveredB->analysisSourceNativeImage(), 0, 0), 77.0);
     }
 
     void reentrantReplacementDuringApplyKeepsReplacementDirtyUntilPresented()
@@ -6916,7 +7371,7 @@ private slots:
 
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
-                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                 [sample](std::uint8_t* pixels) {
                     for (int pixel = 0; pixel < 64; ++pixel)
                         std::memcpy(pixels + pixel * 4, &sample, 4);
@@ -6934,8 +7389,8 @@ private slots:
         QVERIFY(enteredD.tryAcquire(1, graphics_test::hangLimitMs));
         backendD->widget()->setFitMode(false);
 
-        host.setImage(makeImage(11));
-        host.setImage(makeImage(22));
+        host.setImage(publishedImage(makeImage(11)));
+        host.setImage(publishedImage(makeImage(22)));
         QVERIFY(backendD->conversionBusy());
 
         bool replacementFired = false;
@@ -6945,26 +7400,26 @@ private slots:
             // Suspend first so the fresh payload stays dirty (scheduled
             // presentation is deferred) when the outer apply revalidates.
             host.setPresentationSuspended(true);
-            host.setImage(makeImage(33));
+            host.setImage(publishedImage(makeImage(33)));
         });
         host.whenPresented([&] { ++siblingWaiters; });
         // Transfer both waiters onto the default entry's deferred completions.
-        host.setImage(makeImage(22));
+        host.setImage(publishedImage(makeImage(22)));
         QVERIFY(!replacementFired && siblingWaiters == 0);
 
         // The empty replacement applies through the backend-clear branch; its
         // drained completion overwrites this same entry synchronously inside
         // the apply, which must then refuse to clear the new payload's flag.
-        host.setImage(GraphicsImage{});
+        host.setImage(GraphicsImageHandle{});
         QVERIFY(replacementFired);
         QCOMPARE(siblingWaiters, 1);
-        QVERIFY(!backendD->analysisSourceNativeImage().has_value());
+        QVERIFY(!backendD->analysisSourceNativeImage());
 
         // Resuming presents the replacement payload that survived the apply.
         releaseD.release();
         host.setPresentationSuspended(false);
-        QTRY_VERIFY(backendD->analysisSourceNativeImage().has_value());
-        QCOMPARE(graphicsImageScalarAt(*backendD->analysisSourceNativeImage(), 0, 0), 33.0);
+        QTRY_VERIFY(backendD->analysisSourceNativeImage());
+        QCOMPARE(graphicsImageScalarAt(backendD->analysisSourceNativeImage(), 0, 0), 33.0);
     }
 
     void reentrantCompletionDestructionSettlesRemainingWaiters()
@@ -6975,7 +7430,7 @@ private slots:
         // waiters still settle exactly once and no dead host is touched.
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
-                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                 [sample](std::uint8_t* pixels) {
                     for (int pixel = 0; pixel < 64; ++pixel)
                         std::memcpy(pixels + pixel * 4, &sample, 4);
@@ -7005,10 +7460,10 @@ private slots:
             QVERIFY(QTest::qWaitForWindowExposed(host, graphics_test::hangLimitMs));
             const QPointer<MultiSourceImageBackend> hostGuard(host);
             MultiSourceImageBackend* const rawHost = host;
-            host->setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+            host->setImage(publishedImage(makeImage(11)), QStringLiteral("a"), QStringLiteral("A"));
             // Empty replacement: dirty, timer-scheduled, applied through the
             // backend-clear branch so each forwarded share settles synchronously.
-            host->setImage(GraphicsImage{}, QStringLiteral("a"), QStringLiteral("A"));
+            host->setImage(GraphicsImageHandle{}, QStringLiteral("a"), QStringLiteral("A"));
 
             auto siblingWaiters = std::make_shared<int>(0);
             auto lastWaiter = std::make_shared<int>(0);
@@ -7028,12 +7483,12 @@ private slots:
             host.resize(640, 240);
             host.show();
             QVERIFY(QTest::qWaitForWindowExposed(&host, graphics_test::hangLimitMs));
-            host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+            host.setImage(publishedImage(makeImage(11)), QStringLiteral("a"), QStringLiteral("A"));
             ImageViewBackend* backendA = backendFor(host, QStringLiteral("a"));
             QVERIFY(backendA != nullptr);
             QTRY_VERIFY(!backendA->conversionBusy());
 
-            host.setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+            host.setImage(publishedImage(makeImage(22)), QStringLiteral("a"), QStringLiteral("A"));
             int waiters = 0;
             host.whenPresented([&] { ++waiters; });
             host.whenPresented([&] { ++waiters; });
@@ -7051,11 +7506,11 @@ private slots:
             QVERIFY(!host.hasSourcePage(QStringLiteral("a")));
 
             // The host stays usable afterwards.
-            host.setImage(makeImage(33), QStringLiteral("a"), QStringLiteral("A"));
+            host.setImage(publishedImage(makeImage(33)), QStringLiteral("a"), QStringLiteral("A"));
             ImageViewBackend* recoveredA = backendFor(host, QStringLiteral("a"));
             QVERIFY(recoveredA != nullptr);
-            QTRY_VERIFY(recoveredA->analysisSourceNativeImage().has_value());
-            QCOMPARE(graphicsImageScalarAt(*recoveredA->analysisSourceNativeImage(), 0, 0), 33.0);
+            QTRY_VERIFY(recoveredA->analysisSourceNativeImage());
+            QCOMPARE(graphicsImageScalarAt(recoveredA->analysisSourceNativeImage(), 0, 0), 33.0);
         }
     }
 
@@ -7067,7 +7522,7 @@ private slots:
         // ensureSource() on the destroyed host.
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
-                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                 [sample](std::uint8_t* pixels) {
                     for (int pixel = 0; pixel < 64; ++pixel)
                         std::memcpy(pixels + pixel * 4, &sample, 4);
@@ -7082,11 +7537,11 @@ private slots:
         GraphicsDisplayOptions options;
         options.limitToMonitorRefresh = true;
         host->setDisplayOptions(options);
-        host->setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        host->setImage(publishedImage(makeImage(11)), QStringLiteral("a"), QStringLiteral("A"));
         // Second admission takes the timer-scheduled path, so the waiter below
         // queues in the host presentation completions (no event loop runs
         // before setSources(), so the timer cannot fire first).
-        host->setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+        host->setImage(publishedImage(makeImage(22)), QStringLiteral("a"), QStringLiteral("A"));
         auto callbackFired = std::make_shared<bool>(false);
         host->whenPresented([rawHost, callbackFired] {
             *callbackFired = true;
@@ -7109,7 +7564,7 @@ private slots:
         // pass 2.
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
-                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                 [sample](std::uint8_t* pixels) {
                     for (int pixel = 0; pixel < 64; ++pixel)
                         std::memcpy(pixels + pixel * 4, &sample, 4);
@@ -7139,13 +7594,13 @@ private slots:
         options.limitToMonitorRefresh = true;
         host.setDisplayOptions(options);
         host.setSourceLayout(GraphicsSourceLayout::Grid);
-        host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        host.setImage(publishedImage(makeImage(11)), QStringLiteral("a"), QStringLiteral("A"));
         ImageViewBackend* backendA = backendFor(host, QStringLiteral("a"));
         QVERIFY(backendA != nullptr);
         QTRY_VERIFY(!backendA->conversionBusy());
 
         // Timer-scheduled replacement: pass 1 presents this revision.
-        host.setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+        host.setImage(publishedImage(makeImage(22)), QStringLiteral("a"), QStringLiteral("A"));
         bool waiter1Settled = false;
         bool waiter2Settled = false;
         host.whenPresented([&] { waiter1Settled = true; });
@@ -7159,7 +7614,7 @@ private slots:
             registeredB = true;
             // Register and admit a new source that has NOT presented yet,
             // then queue a waiter for it, all inside pass 1.
-            host.setImage(makeImage(33), QStringLiteral("b"), QStringLiteral("B"));
+            host.setImage(publishedImage(makeImage(33)), QStringLiteral("b"), QStringLiteral("B"));
             host.whenPresented([&] { waiter2Settled = true; });
         });
 
@@ -7176,12 +7631,12 @@ private slots:
 
         ImageViewBackend* backendB = backendFor(host, QStringLiteral("b"));
         QVERIFY(backendB != nullptr);
-        QVERIFY(!backendB->analysisSourceNativeImage().has_value());
+        QVERIFY(!backendB->analysisSourceNativeImage());
 
         fireTimer(host); // Pass 2 presents "b".
         QTRY_VERIFY(waiter2Settled);
-        QTRY_VERIFY(backendB->analysisSourceNativeImage().has_value());
-        QCOMPARE(graphicsImageScalarAt(*backendB->analysisSourceNativeImage(), 0, 0), 33.0);
+        QTRY_VERIFY(backendB->analysisSourceNativeImage());
+        QCOMPARE(graphicsImageScalarAt(backendB->analysisSourceNativeImage(), 0, 0), 33.0);
     }
 
     void emptyVisibleBackendsStillDrainsEntryDeferredWaiters()
@@ -7192,7 +7647,7 @@ private slots:
         // the empty-backend cancellation path so those deferred waiters settle.
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
-                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                 [sample](std::uint8_t* pixels) {
                     for (int pixel = 0; pixel < 64; ++pixel)
                         std::memcpy(pixels + pixel * 4, &sample, 4);
@@ -7221,7 +7676,7 @@ private slots:
         GraphicsDisplayOptions options;
         options.limitToMonitorRefresh = false;
         host.setDisplayOptions(options);
-        host.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
+        host.setImage(publishedImage(makeImage(11)), QStringLiteral("a"), QStringLiteral("A"));
         ImageViewBackend* backendA = backendFor(host, QStringLiteral("a"));
         QVERIFY(backendA != nullptr);
         QTRY_VERIFY(!backendA->conversionBusy());
@@ -7246,12 +7701,12 @@ private slots:
         // `host.whenPresented()` queue into `m_presentationCompletions`, and the
         // next pass transfers that waiter onto entry "a"'s `deferredCompletions`
         // (leaving `m_presentationCompletions` empty).
-        host.setImage(makeImage(22), QStringLiteral("a"), QStringLiteral("A"));
+        host.setImage(publishedImage(makeImage(22)), QStringLiteral("a"), QStringLiteral("A"));
         QVERIFY(backendA->conversionBusy());
-        host.setImage(makeImage(23), QStringLiteral("a"), QStringLiteral("A"));
+        host.setImage(publishedImage(makeImage(23)), QStringLiteral("a"), QStringLiteral("A"));
         bool deferredSettled = false;
         host.whenPresented([&] { deferredSettled = true; });
-        host.setImage(makeImage(33), QStringLiteral("a"), QStringLiteral("A"));
+        host.setImage(publishedImage(makeImage(33)), QStringLiteral("a"), QStringLiteral("A"));
         QVERIFY(!deferredSettled);
 
         // Switch to timer-paced mode so we trigger the pass directly, finish
@@ -7284,8 +7739,8 @@ private slots:
             gridOpts.limitToMonitorRefresh = false;
             gridHost.setDisplayOptions(gridOpts);
             gridHost.setSourceLayout(GraphicsSourceLayout::Grid);
-            gridHost.setImage(makeImage(11), QStringLiteral("a"), QStringLiteral("A"));
-            gridHost.setImage(makeImage(12), QStringLiteral("b"), QStringLiteral("B"));
+            gridHost.setImage(publishedImage(makeImage(11)), QStringLiteral("a"), QStringLiteral("A"));
+            gridHost.setImage(publishedImage(makeImage(12)), QStringLiteral("b"), QStringLiteral("B"));
             ImageViewBackend* gridA = backendFor(gridHost, QStringLiteral("a"));
             ImageViewBackend* gridB = backendFor(gridHost, QStringLiteral("b"));
             QVERIFY(gridA != nullptr && gridB != nullptr);
@@ -7316,12 +7771,12 @@ private slots:
             // deferredCompletions (leaving m_presentationCompletions empty).
             // Wait for gridA's share of the CompletionGroup to settle first so
             // only "b"'s entry-deferred share remains pending.
-            gridHost.setImage(makeImage(22), QStringLiteral("b"), QStringLiteral("B"));
+            gridHost.setImage(publishedImage(makeImage(22)), QStringLiteral("b"), QStringLiteral("B"));
             QVERIFY(gridB->conversionBusy());
-            gridHost.setImage(makeImage(23), QStringLiteral("b"), QStringLiteral("B"));
+            gridHost.setImage(publishedImage(makeImage(23)), QStringLiteral("b"), QStringLiteral("B"));
             bool midPassDeferredSettled = false;
             gridHost.whenPresented([&] { midPassDeferredSettled = true; });
-            gridHost.setImage(makeImage(33), QStringLiteral("b"), QStringLiteral("B"));
+            gridHost.setImage(publishedImage(makeImage(33)), QStringLiteral("b"), QStringLiteral("B"));
             {
                 bool aShareSettled = false;
                 gridA->whenPresented([&] { aShareSettled = true; });
@@ -7334,7 +7789,7 @@ private slots:
             // visibleBackends, presents "a", and emits activeImagePresented.
             gridOpts.limitToMonitorRefresh = true;
             gridHost.setDisplayOptions(gridOpts);
-            gridHost.setImage(makeImage(44), QStringLiteral("a"), QStringLiteral("A"));
+            gridHost.setImage(publishedImage(makeImage(44)), QStringLiteral("a"), QStringLiteral("A"));
 
             // Grid presents every registered page, including the host's default
             // page, so all of their backends are snapshotted into
@@ -7385,7 +7840,7 @@ private slots:
         //       bounded per-frame conversion count (no extra pass-queue growth).
         const auto makeImage = [](const std::uint32_t sample) {
             return buildNativeImage(
-                GraphicsImagePixelFormat::Mono32, 8, 8, 8 * 4,
+                GraphicsPixelFormat::Mono32, 8, 8, 8 * 4,
                 [sample](std::uint8_t* pixels) {
                     for (int pixel = 0; pixel < 64; ++pixel)
                         std::memcpy(pixels + pixel * 4, &sample, 4);
@@ -7417,7 +7872,7 @@ private slots:
 
         const QString sourceId = QStringLiteral("a");
         const QString sourceTitle = QStringLiteral("A");
-        host.setImage(makeImage(11), sourceId, sourceTitle);
+        host.setImage(publishedImage(makeImage(11)), sourceId, sourceTitle);
         bool presented = false;
         host.whenPresented([&] { presented = true; });
         QTRY_VERIFY(presented);
@@ -7468,8 +7923,8 @@ private slots:
         // `MultiSourceImageBackend::setImage()` + timer pass path, verifying
         // every frame reached `backendA` and `MultiSourceImageBackend` adds
         // zero extra `operator new` calls over direct `ImageViewBackend::setImage()`.
-        std::array<GraphicsImage, 8> directFrames;
-        std::array<GraphicsImage, 8> multiFrames;
+        std::array<ImageSamples, 8> directFrames;
+        std::array<ImageSamples, 8> multiFrames;
         for (std::size_t i = 0; i < directFrames.size(); ++i)
         {
             directFrames[i] = makeImage(static_cast<std::uint32_t>(20U + i));
@@ -7477,7 +7932,7 @@ private slots:
         }
 
         // Same-build direct ImageViewBackend::setImage() baseline (warmed first).
-        backendA->setImage(makeImage(18));
+        backendA->setImage(publishedImage(makeImage(18)));
         QTRY_VERIFY(!backendA->conversionBusy());
         QCoreApplication::processEvents();
         std::size_t directMaxAllocs = 0;
@@ -7488,21 +7943,21 @@ private slots:
             std::size_t count = 0;
             {
                 ScopedPresentAllocationCounter counter;
-                backendA->setImage(directFrames[i]);
+                backendA->setImage(publishedImage(directFrames[i]));
                 count = counter.count();
                 directOtherThreadAllocs += counter.otherThreadCount();
             }
             directMinAllocs = std::min(directMinAllocs, count);
             directMaxAllocs = std::max(directMaxAllocs, count);
             QTRY_VERIFY(!backendA->conversionBusy());
-            QTRY_VERIFY(backendA->analysisSourceNativeImage().has_value());
-            QCOMPARE(graphicsImageScalarAt(*backendA->analysisSourceNativeImage(), 0, 0),
+            QTRY_VERIFY(backendA->analysisSourceNativeImage());
+            QCOMPARE(graphicsImageScalarAt(backendA->analysisSourceNativeImage(), 0, 0),
                      static_cast<double>(20U + i));
             QCoreApplication::processEvents();
         }
 
         // Warm one MultiSourceImageBackend continuous replacement pass before measuring.
-        host.setImage(makeImage(39), sourceId, sourceTitle);
+        host.setImage(publishedImage(makeImage(39)), sourceId, sourceTitle);
         fireTimer(host);
         QTRY_VERIFY(!backendA->conversionBusy());
         QCoreApplication::processEvents();
@@ -7516,7 +7971,7 @@ private slots:
             std::size_t count = 0;
             {
                 ScopedPresentAllocationCounter counter;
-                host.setImage(multiFrames[i], sourceId, sourceTitle);
+                host.setImage(publishedImage(multiFrames[i]), sourceId, sourceTitle);
                 ok = QMetaObject::invokeMethod(
                     presentationTimer, "timeout", Qt::DirectConnection);
                 count = counter.count();
@@ -7526,8 +7981,8 @@ private slots:
             multiMinAllocs = std::min(multiMinAllocs, count);
             multiMaxAllocs = std::max(multiMaxAllocs, count);
             QTRY_VERIFY(!backendA->conversionBusy());
-            QTRY_VERIFY(backendA->analysisSourceNativeImage().has_value());
-            QCOMPARE(graphicsImageScalarAt(*backendA->analysisSourceNativeImage(), 0, 0),
+            QTRY_VERIFY(backendA->analysisSourceNativeImage());
+            QCOMPARE(graphicsImageScalarAt(backendA->analysisSourceNativeImage(), 0, 0),
                      static_cast<double>(40U + i));
             QCoreApplication::processEvents();
         }

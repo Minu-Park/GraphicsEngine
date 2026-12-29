@@ -23,6 +23,7 @@ target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuRangeProfile.cpp sr
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuImageProfile.cpp src/data/GraphicsCpuImageProfile.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuProjection.cpp src/data/GraphicsCpuProjection.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuHistogram.cpp src/data/GraphicsCpuHistogram.h)
+target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsImageReader.h src/data/detail/GraphicsImageReaderOpen.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuUnpack.cpp src/data/GraphicsCpuUnpack.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuBayer.cpp src/data/GraphicsCpuBayer.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuColorDecode.cpp src/data/GraphicsCpuColorDecode.h)

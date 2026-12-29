@@ -32,7 +32,7 @@ MeasurementSnapshot MeasurementSnapshot::fromImage(
 MeasurementSnapshot MeasurementSnapshot::fromGraphicsImage(
     const QString& sourceId,
     const std::uint64_t generation,
-    const GraphicsImage& image,
+    const GraphicsImageHandle& image,
     const QString& sourceFormat)
 {
     MeasurementSnapshot snapshot = snapshotMetadata(MeasurementSnapshotKind::Image, sourceId, generation, sourceFormat);
@@ -60,7 +60,7 @@ std::optional<MeasurementSnapshot> MeasurementSnapshot::fromGraphicsFrame(
     std::optional<MeasurementSnapshot> result;
     if (kind == AnalysisSourceKind::Image) {
         for (const auto& item : frame->images()) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()) {
-            result = fromGraphicsImage(sourceId, 0, item.payload);
+            result = fromGraphicsImage(sourceId, 0, GraphicsImageHandle(*frame, item));
             if (const auto coverage = frame->imageRasterCoverage(item.descriptor.id))
             {
                 result->rasterCoverage = OwnedRasterCoverage{
@@ -91,5 +91,5 @@ bool MeasurementSnapshot::isValid() const noexcept
     }
 
     return (image.has_value() && !image->isNull())
-        || (nativeImage.has_value() && nativeImage->isValid());
+        || (nativeImage.isValid());
 }

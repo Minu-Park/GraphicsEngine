@@ -1,3 +1,4 @@
+#include "GraphicsImageFixture.h"
 #include "engine/GraphicsImageQtAdapter.h"
 
 #include "engine/GraphicsFrameInternals.h"
@@ -12,6 +13,17 @@
 
 namespace
 {
+GraphicsImageHandle storedImageHandle(const GraphicsStoredImage& stored)
+{
+    ImageSamples samples;
+    samples.width = stored.width;
+    samples.height = stored.height;
+    samples.format = stored.format;
+    samples.stride = static_cast<int>(stored.stride);
+    samples.bytes.assign(stored.samples.begin(), stored.samples.end());
+    return publishedImage(samples);
+}
+
 class ManagedTestAllocator final : public GraphicsFrameAllocator,
                                    public std::enable_shared_from_this<ManagedTestAllocator>
 {
@@ -124,10 +136,11 @@ private slots:
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const auto image = graphicsImageFromQImage(builder, source);
         QVERIFY(image.hasValue());
-        QCOMPARE(image.value().pixelFormat, GraphicsImagePixelFormat::Mono32Float);
-        QCOMPARE(graphicsImageScalarAt(image.value(), 0, 0), -10.0);
-        QCOMPARE(graphicsImageScalarAt(image.value(), 1, 0), static_cast<double>(1e30F));
-        QVERIFY(std::isnan(graphicsImageScalarAt(image.value(), 2, 0)));
+        QCOMPARE(image.value().format, GraphicsPixelFormat::Mono32f);
+        const GraphicsImageReader reader(storedImageHandle(image.value()));
+        QCOMPARE(graphicsImageScalarAt(reader, 0, 0), -10.0);
+        QCOMPARE(graphicsImageScalarAt(reader, 1, 0), static_cast<double>(1e30F));
+        QVERIFY(std::isnan(graphicsImageScalarAt(reader, 2, 0)));
 
         row[0] = QRgbaFloat32{1, 2, 3, 1};
         const auto invalid = graphicsImageFromQImage(builder, source);
@@ -143,10 +156,11 @@ private slots:
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         const auto image = graphicsImageFromQImage(builder, source);
         QVERIFY(image.hasValue());
-        QCOMPARE(image.value().pixelFormat, GraphicsImagePixelFormat::Mono16);
-        QCOMPARE(image.value().bitsPerPixel, 16);
-        QCOMPARE(image.value().stride, source.bytesPerLine());
-        QCOMPARE(image.value().pixels.size(),
+        QCOMPARE(image.value().format, GraphicsPixelFormat::Mono16);
+        const GraphicsImageReader reader(storedImageHandle(image.value()));
+        QCOMPARE(reader.info.componentBits, 16);
+        QCOMPARE(image.value().stride, static_cast<std::size_t>(source.bytesPerLine()));
+        QCOMPARE(image.value().samples.size(),
                  static_cast<std::size_t>(source.bytesPerLine() * source.height()));
     }
 
@@ -156,23 +170,23 @@ private slots:
         QImage rgb(2, 1, QImage::Format_RGB888);
         const auto rgbRes = graphicsImageFromQImage(builder, rgb);
         QVERIFY(rgbRes.hasValue());
-        QCOMPARE(rgbRes.value().pixelFormat, GraphicsImagePixelFormat::RGB24);
+        QCOMPARE(rgbRes.value().format, GraphicsPixelFormat::RGB8);
 
         QImage rgba(2, 1, QImage::Format_RGBA8888);
         const auto rgbaRes = graphicsImageFromQImage(builder, rgba);
         QVERIFY(rgbaRes.hasValue());
-        QCOMPARE(rgbaRes.value().pixelFormat, GraphicsImagePixelFormat::RGBA32);
+        QCOMPARE(rgbaRes.value().format, GraphicsPixelFormat::RGBa8);
 
         QImage argb(2, 1, QImage::Format_ARGB32);
         argb.setPixelColor(0, 0, QColor(10, 20, 30, 40));
         argb.setPixelColor(1, 0, QColor(200, 150, 100, 255));
         const auto argbRes = graphicsImageFromQImage(builder, argb);
         QVERIFY(argbRes.hasValue());
-        QCOMPARE(argbRes.value().pixelFormat, GraphicsImagePixelFormat::RGBA32);
-        QCOMPARE(argbRes.value().data()[0], std::uint8_t(10));
-        QCOMPARE(argbRes.value().data()[1], std::uint8_t(20));
-        QCOMPARE(argbRes.value().data()[2], std::uint8_t(30));
-        QCOMPARE(argbRes.value().data()[3], std::uint8_t(40));
+        QCOMPARE(argbRes.value().format, GraphicsPixelFormat::RGBa8);
+        QCOMPARE(argbRes.value().samples[0], std::uint8_t(10));
+        QCOMPARE(argbRes.value().samples[1], std::uint8_t(20));
+        QCOMPARE(argbRes.value().samples[2], std::uint8_t(30));
+        QCOMPARE(argbRes.value().samples[3], std::uint8_t(40));
     }
 
     void managedContextCapacityAllocationAndDisconnectedErrors()
@@ -188,9 +202,9 @@ private slots:
                 GraphicsFrameAssembler builder(context);
                 auto imageRes = graphicsImageFromQImage(builder, source);
                 QVERIFY(imageRes.hasValue());
-                QCOMPARE(imageRes.value().pixels.allocation()->origin(), GraphicsAllocationOrigin::Managed);
-                QCOMPARE(imageRes.value().pixels.allocation()->domainId(), std::uint64_t(101));
-                builder.addImage("image", std::move(imageRes).value(), "Image");
+                QCOMPARE(imageRes.value().samples.allocation()->origin(), GraphicsAllocationOrigin::Managed);
+                QCOMPARE(imageRes.value().samples.allocation()->domainId(), std::uint64_t(101));
+                addGraphicsImage(builder, "image", imageRes.value(), "Image");
                 auto frame = std::move(builder).publish();
                 QVERIFY(frame.hasValue());
                 QCOMPARE(allocator->publishedBytes(), std::size_t(256));

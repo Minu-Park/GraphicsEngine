@@ -84,7 +84,8 @@ struct GraphicsBitRange
  * where n is the number of ranges of one sample, `bitRanges.size() / groupColumns`. Without ranges the last term is 0.
  *
  * With LeastSignificantFirst, bit 0 is the least significant bit of a word of `wordBits`, and `byteOrder` orders the
- * bytes inside each word. With MostSignificantFirst, bit 0 is the most significant bit of the first byte, and the
+ * bytes inside each word. The words follow each other from the start of each row, or from the start of the part if
+ * `rowStepBits` is not a multiple of 8. With MostSignificantFirst, bit 0 is the most significant bit of the first byte, and the
  * first bit of a range is its most significant one.
  */
 struct GraphicsSamplePosition

@@ -1,5 +1,6 @@
 #include "WorkbenchRhiChecks.h"
 #include "WorkbenchFixtures.h"
+#include "../../tests/GraphicsImageFixture.h"
 #include "data/GraphicsRangeGeometry.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -429,35 +430,33 @@ int verifyRangePickImpl(QApplication& app, bool surface, bool pixelGrid = false)
 }
 
 template<class Code>
-std::optional<DrawPayload> scalarPickFrame(Code first, GraphicsImagePixelFormat format,
+std::optional<DrawPayload> scalarPickFrame(Code first, GraphicsPixelFormat format,
                                            std::uint64_t revision)
 {
     constexpr int stride = 12;
-    std::vector<std::uint8_t> bytes(2 * stride, 0xee);
+    ImageSamples image;
+    image.width = image.height = 2;
+    image.stride = stride;
+    image.format = format;
+    image.bytes.assign(2 * stride, 0xee);
     const Code row0[] = {first, static_cast<Code>(first - 1)};
     const auto row1 = [&] {
         if constexpr (std::is_signed_v<Code>) return std::array<Code,2>{first + 1, first + 2};
         else return std::array<Code,2>{first - 2, first - 3};
     }();
-    std::memcpy(bytes.data(), row0, sizeof(row0));
-    std::memcpy(bytes.data() + stride, row1.data(), sizeof(row1));
-    GraphicsFrameAssembler builder;
-    GraphicsImage image;
-    image.width = image.height = 2;
-    image.stride = stride;
-    image.pixelFormat = format;
-    image.pixels = own<std::uint8_t>(builder, std::move(bytes));
-    return ge::rhi::makeScalarImagePayload(std::move(image), revision);
+    std::memcpy(image.bytes.data(), row0, sizeof(row0));
+    std::memcpy(image.bytes.data() + stride, row1.data(), sizeof(row1));
+    return ge::rhi::makeScalarImagePayload(publishedImage(image), revision);
 }
 
 int verifyScalarImagePickImpl(QApplication& app, bool signedCodes)
 {
     constexpr auto max = std::uint32_t{4294967295U};
     constexpr auto min = std::int32_t{-2147483647};
-    auto a = signedCodes ? scalarPickFrame(min,GraphicsImagePixelFormat::Mono32Signed,1)
-                         : scalarPickFrame(max,GraphicsImagePixelFormat::Mono32,1);
-    auto b = signedCodes ? scalarPickFrame(min+1,GraphicsImagePixelFormat::Mono32Signed,2)
-                         : scalarPickFrame(max-1,GraphicsImagePixelFormat::Mono32,2);
+    auto a = signedCodes ? scalarPickFrame(min,GraphicsPixelFormat::Data32s,1)
+                         : scalarPickFrame(max,GraphicsPixelFormat::Mono32,1);
+    auto b = signedCodes ? scalarPickFrame(min+1,GraphicsPixelFormat::Data32s,2)
+                         : scalarPickFrame(max-1,GraphicsPixelFormat::Mono32,2);
     if (!a || !b) return 7;
     const double first = signedCodes ? double(min) : double(max);
     const double second = first + (signedCodes ? 1 : -1);

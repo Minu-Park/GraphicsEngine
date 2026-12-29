@@ -193,7 +193,7 @@ void straightenTiffAlpha(std::uint8_t* pixels, const std::size_t size) noexcept
     }
 }
 
-GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const std::uint64_t fileBytes,
+GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const std::uint64_t fileBytes,
                            std::uint64_t& storedTotal, QString& error, GraphicsFrameError& frameError)
 {
     frameError = GraphicsFrameError::None;
@@ -207,17 +207,17 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
     TIFFGetFieldDefaulted(tiff, TIFFTAG_PLANARCONFIG, &planar);
     TIFFGetFieldDefaulted(tiff, TIFFTAG_PHOTOMETRIC, &photo);
     TIFFGetFieldDefaulted(tiff, TIFFTAG_ORIENTATION, &orientation);
-    GraphicsImagePixelFormat format = GraphicsImagePixelFormat::Unknown;
+    GraphicsPixelFormat format = GraphicsPixelFormat::Unknown;
     if (samples == 1 && (photo == PHOTOMETRIC_MINISBLACK || photo == PHOTOMETRIC_MINISWHITE)) {
-        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 8) format = GraphicsImagePixelFormat::Mono8;
-        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 16) format = GraphicsImagePixelFormat::Mono16;
-        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 32) format = GraphicsImagePixelFormat::Mono32;
-        if (sampleFormat == SAMPLEFORMAT_INT && bits == 32) format = GraphicsImagePixelFormat::Mono32Signed;
-        if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 32) format = GraphicsImagePixelFormat::Mono32Float;
+        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 8) format = GraphicsPixelFormat::Mono8;
+        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 16) format = GraphicsPixelFormat::Mono16;
+        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 32) format = GraphicsPixelFormat::Mono32;
+        if (sampleFormat == SAMPLEFORMAT_INT && bits == 32) format = GraphicsPixelFormat::Data32s;
+        if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 32) format = GraphicsPixelFormat::Mono32f;
     }
     if (sampleFormat == SAMPLEFORMAT_UINT && photo == PHOTOMETRIC_RGB && (samples == 3 || samples == 4)) {
-        if (bits == 8) format = samples == 3 ? GraphicsImagePixelFormat::RGB24 : GraphicsImagePixelFormat::RGBA32;
-        if (bits == 16) format = samples == 3 ? GraphicsImagePixelFormat::RGB48 : GraphicsImagePixelFormat::RGBA64;
+        if (bits == 8) format = samples == 3 ? GraphicsPixelFormat::RGB8 : GraphicsPixelFormat::RGBa8;
+        if (bits == 16) format = samples == 3 ? GraphicsPixelFormat::RGB16 : GraphicsPixelFormat::RGBa16;
     }
     // Explicit 8-bit MINISBLACK Gray+A is already an RGBA presentation. Decode
     // the two stored channels through the shared native scanline/tile path:
@@ -231,8 +231,8 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
         && TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &grayExtraCount, &grayExtraKinds)
         && grayExtraCount == 1 && grayExtraKinds
         && (grayExtraKinds[0] == EXTRASAMPLE_ASSOCALPHA || grayExtraKinds[0] == EXTRASAMPLE_UNASSALPHA);
-    if (grayAlpha) format = GraphicsImagePixelFormat::RGBA32;
-    if (format == GraphicsImagePixelFormat::Unknown && sampleFormat==SAMPLEFORMAT_UINT && bits<=8
+    if (grayAlpha) format = GraphicsPixelFormat::RGBa8;
+    if (format == GraphicsPixelFormat::Unknown && sampleFormat==SAMPLEFORMAT_UINT && bits<=8
         && orientation>=1 && orientation<=4 && width && height
         && width<=static_cast<uint32_t>((std::numeric_limits<int>::max)())/4U
         && height<=static_cast<uint32_t>((std::numeric_limits<int>::max)())
@@ -258,11 +258,10 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
             rgba[i*4+2]=static_cast<std::uint8_t>(TIFFGetB(packed)); rgba[i*4+3]=static_cast<std::uint8_t>(TIFFGetA(packed));
         }
         GraphicsSpan<std::uint32_t> u32Span = builder.seal(std::move(raster));
-        GraphicsImage image; image.pixels = GraphicsFrameAssembler::asBytes(u32Span);
-        image.width=static_cast<int>(width); image.height=static_cast<int>(height); image.stride=static_cast<int>(width*4U);
-        image.bitsPerPixel=32; image.pixelFormat=GraphicsImagePixelFormat::RGBA32; return image;
+        return {GraphicsFrameAssembler::asBytes(u32Span), static_cast<int>(width), static_cast<int>(height),
+                static_cast<std::size_t>(width) * 4U, GraphicsPixelFormat::RGBa8};
     }
-    if (format == GraphicsImagePixelFormat::Unknown) {
+    if (format == GraphicsPixelFormat::Unknown) {
         error = QStringLiteral("Unsupported TIFF sample layout: %1 bits, sample format %2, %3 channels. No lossy conversion was performed.").arg(bits).arg(sampleFormat).arg(samples);
         return {};
     }
@@ -291,8 +290,8 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
     // float pages have no white point and keep their samples, as do MINISBLACK/color pages.
     // The low-bit RGBA path above already returns min-is-black through libtiff.
     const bool invertMono = photo == PHOTOMETRIC_MINISWHITE
-        && (format == GraphicsImagePixelFormat::Mono8 || format == GraphicsImagePixelFormat::Mono16
-            || format == GraphicsImagePixelFormat::Mono32);
+        && (format == GraphicsPixelFormat::Mono8 || format == GraphicsPixelFormat::Mono16
+            || format == GraphicsPixelFormat::Mono32);
     const auto store = [&](uint32_t x, uint32_t y, uint16_t component, const unsigned char* value) {
         uint32_t dx=x, dy=y;
         switch (orientation) {
@@ -363,21 +362,19 @@ GraphicsImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const st
                 store(x,y,planes>1?p:c,line.data()+(x*lineComponents+c)*componentBytes);
         }
     }
-    if (format == GraphicsImagePixelFormat::RGBA32 || format == GraphicsImagePixelFormat::RGBA64) {
+    if (format == GraphicsPixelFormat::RGBa8 || format == GraphicsPixelFormat::RGBa16) {
         uint16_t extraCount = 0;
         uint16_t* extraKinds = nullptr;
         if (TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &extraCount, &extraKinds)
             && extraCount == 1 && extraKinds && extraKinds[0] == EXTRASAMPLE_ASSOCALPHA) {
-            if (format == GraphicsImagePixelFormat::RGBA32)
+            if (format == GraphicsPixelFormat::RGBa8)
                 straightenTiffAlpha<std::uint8_t>(storage.data(), size);
             else
                 straightenTiffAlpha<std::uint16_t>(storage.data(), size);
         }
     }
-    GraphicsImage image; image.pixels = builder.seal(std::move(storage));
-    image.width=static_cast<int>(outWidth); image.height=static_cast<int>(outHeight);
-    image.stride=static_cast<int>(outWidth*pixelBytes); image.bitsPerPixel=static_cast<int>(pixelBytes*8U); image.pixelFormat=format;
-    return image;
+    return {builder.seal(std::move(storage)), static_cast<int>(outWidth), static_cast<int>(outHeight),
+            static_cast<std::size_t>(outWidth) * pixelBytes, format};
 }
 
 GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& context)
@@ -399,15 +396,15 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& 
     do {
         QString error;
         GraphicsFrameError frameError = GraphicsFrameError::None;
-        GraphicsImage image=loadTiffPage(tiff.get(),builder,fileBytes,storedTotal,error,frameError);
-        if(!image.isValid()) {
+        const auto image=loadTiffPage(tiff.get(),builder,fileBytes,storedTotal,error,frameError);
+        if(!image) {
             return GraphicsFrameFileLoadResult::frameFailure(
                 frameError, QStringLiteral("TIFF page %1: %2").arg(page+1).arg(error),
                 GraphicsSceneFileKind::GraphicsFrameFile, GraphicsSceneFileError::DecodeFailed);
         }
         char* title=nullptr; TIFFGetField(tiff.get(),TIFFTAG_PAGENAME,&title);
         const std::string name=title && *title ? std::string(title) : "Image "+std::to_string(page+1);
-        builder.addImage("image."+std::to_string(page),std::move(image),name,group);
+        addGraphicsImage(builder,"image."+std::to_string(page),image,name,group);
         ++page;
         if (TIFFLastDirectory(tiff.get())) break;
         if (!TIFFReadDirectory(tiff.get())) return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,QStringLiteral("Could not decode the next TIFF directory."));
@@ -622,7 +619,7 @@ bool prevalidateImageFile(const QString& path, QString& diagnostic)
 
 struct DirectQtDecodeSpec
 {
-    GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown;
+    GraphicsPixelFormat pixelFormat = GraphicsPixelFormat::Unknown;
     int bitsPerPixel = 0;
     bool inPlaceBgraToRgba = false;
     bool opaqueAlpha = false;
@@ -633,19 +630,19 @@ bool directQtDecodeSpec(const QImage::Format qFormat, DirectQtDecodeSpec& spec) 
     switch (qFormat)
     {
     case QImage::Format_Grayscale8:
-        spec = {GraphicsImagePixelFormat::Mono8, 8, false, false};
+        spec = {GraphicsPixelFormat::Mono8, 8, false, false};
         return true;
     case QImage::Format_Grayscale16:
-        spec = {GraphicsImagePixelFormat::Mono16, 16, false, false};
+        spec = {GraphicsPixelFormat::Mono16, 16, false, false};
         return true;
     case QImage::Format_RGB888:
-        spec = {GraphicsImagePixelFormat::RGB24, 24, false, false};
+        spec = {GraphicsPixelFormat::RGB8, 24, false, false};
         return true;
     case QImage::Format_BGR888:
-        spec = {GraphicsImagePixelFormat::BGR24, 24, false, false};
+        spec = {GraphicsPixelFormat::BGR8, 24, false, false};
         return true;
     case QImage::Format_RGBA8888:
-        spec = {GraphicsImagePixelFormat::RGBA32, 32, false, false};
+        spec = {GraphicsPixelFormat::RGBa8, 32, false, false};
         return true;
     case QImage::Format_RGB32:
     case QImage::Format_ARGB32:
@@ -653,14 +650,14 @@ bool directQtDecodeSpec(const QImage::Format qFormat, DirectQtDecodeSpec& spec) 
         {
             return false;
         }
-        spec = {GraphicsImagePixelFormat::RGBA32, 32, true, qFormat == QImage::Format_RGB32};
+        spec = {GraphicsPixelFormat::RGBa8, 32, true, qFormat == QImage::Format_RGB32};
         return true;
     default:
         return false;
     }
 }
 
-GraphicsImage tryDirectQtDecode(
+GraphicsStoredImage tryDirectQtDecode(
     QImageReader& reader,
     GraphicsFrameAssembler& builder,
     bool& attempted,
@@ -734,14 +731,7 @@ GraphicsImage tryDirectQtDecode(
                 }
             }
         }
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region));
-        image.width = size.width();
-        image.height = size.height();
-        image.stride = static_cast<int>(stride);
-        image.bitsPerPixel = spec.bitsPerPixel;
-        image.pixelFormat = spec.pixelFormat;
-        return image;
+        return {builder.seal(std::move(region)), size.width(), size.height(), stride, spec.pixelFormat};
     }
 
     // The Qt plugin reallocated target; release the unused write region and convert once.
@@ -796,10 +786,10 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
     bool directAttempted = false;
     GraphicsFrameError directFrameError = GraphicsFrameError::None;
     QString directError;
-    GraphicsImage native = tryDirectQtDecode(reader, builder, directAttempted, directFrameError, directError);
+    GraphicsStoredImage native = tryDirectQtDecode(reader, builder, directAttempted, directFrameError, directError);
     if (directAttempted)
     {
-        if (!native.isValid())
+        if (!native)
         {
             return GraphicsFrameFileLoadResult::frameFailure(
                 directFrameError, directError,
@@ -834,7 +824,7 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
         native = std::move(converted).value();
     }
     GraphicsFrameFileLoadResult result; result.kind=GraphicsSceneFileKind::GraphicsFrameFile;
-    builder.addImage("image",std::move(native),"Image");
+    addGraphicsImage(builder,"image",native,"Image");
     GraphicsFileIO::setFileMetadata(builder, filePath, GraphicsFrameComponent::Image);
     auto published = std::move(builder).publish();
     if (!published) {
@@ -850,16 +840,16 @@ QImage GraphicsInputFileLoader::loadImage(const QString& filePath)
 {
     auto result=loadFrame(filePath, GraphicsFrameContext::local());
     if(!result.succeeded() || result.frame.images().size()!=1) return {};
-    const auto& image=result.frame.images().front().payload;
+    const GraphicsImageReader image(GraphicsImageHandle(result.frame,result.frame.images().front()));
+    const auto& info=image.info;
+    const bool color=info.family==GraphicsImagePixelFamily::Rgb;
     QImage::Format format=QImage::Format_Invalid;
-    switch(image.pixelFormat) {
-    case GraphicsImagePixelFormat::Mono8: format=QImage::Format_Grayscale8; break;
-    case GraphicsImagePixelFormat::Mono16: format=QImage::Format_Grayscale16; break;
-    case GraphicsImagePixelFormat::RGB24: format=QImage::Format_RGB888; break;
-    case GraphicsImagePixelFormat::BGR24: format=QImage::Format_BGR888; break;
-    case GraphicsImagePixelFormat::RGBA32: format=QImage::Format_RGBA8888; break;
-    case GraphicsImagePixelFormat::RGBA64: format=QImage::Format_RGBA64; break;
-    case GraphicsImagePixelFormat::RGB48: {
+    if(info.mono(8)) format=QImage::Format_Grayscale8;
+    else if(info.mono(16)) format=QImage::Format_Grayscale16;
+    else if(info.raster()) format=info.bgr ? QImage::Format_BGR888 : QImage::Format_RGB888;
+    else if(info.rgba32()) format=QImage::Format_RGBA8888;
+    else if(color && info.componentBits==16 && info.alpha) format=QImage::Format_RGBA64;
+    else if(color && info.componentBits==16) {
         QImage rgbImage(image.width,image.height,QImage::Format_RGBX64);
         for(int y=0;y<image.height;++y) {
             auto* target=reinterpret_cast<QRgba64*>(rgbImage.scanLine(y));
@@ -871,7 +861,6 @@ QImage GraphicsInputFileLoader::loadImage(const QString& filePath)
         }
         return rgbImage;
     }
-    default: return {};
-    }
+    else return {};
     return QImage(image.data(),image.width,image.height,image.stride,format).copy();
 }

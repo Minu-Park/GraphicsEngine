@@ -1479,7 +1479,7 @@ graphics::presentation::DirectGeometry GraphicsViewer::activeDirectGeometry(
             if (QStringView(m_activeView.activeImageResourceId)
                     .compare(QUtf8StringView(image.descriptor.id.data(), image.descriptor.id.size())) == 0)
             {
-                return {std::shared_ptr<const GraphicsImage>(m_activeView.root, &image.payload)};
+                return {GraphicsImageHandle(*m_activeView.root, image)};
             }
         }
         break;
@@ -1667,7 +1667,7 @@ void GraphicsViewer::showDirectGeometry(graphics::presentation::DerivedBuildResu
     }
     else
     {
-        const auto image = std::get<std::shared_ptr<const GraphicsImage>>(result.direct.value);
+        const auto image = std::get<GraphicsImageHandle>(result.direct.value);
         m_view3DBackend->setScalarImagePayload(
             QSize(image->width, image->height), std::move(result.drawPayload), result.conversionRevision);
     }
@@ -2883,7 +2883,7 @@ std::optional<GraphicsViewState> GraphicsViewer::viewStateForSource(const Graphi
     const bool hasRange = range != nullptr;
     const bool hasSurface = surfaceResource != nullptr
         || (range != nullptr && range->payload.canDeriveSurface())
-        || (image != nullptr && graphicsImageCanFormSurface(image->payload));
+        || (image != nullptr && graphicsImageCanFormSurface(GraphicsImageHandle(root, *image)));
     const bool hasPointCloud = cloud != nullptr
         || (range != nullptr && range->payload.canDerivePointCloud());
     if (hasImage) state.availableModes.push_back(GraphicsDisplayMode::Image2D);
@@ -4298,7 +4298,7 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
             [&resourceId](const GraphicsImageResource& r) { return r.descriptor.id == resourceId; });
         if (resource != root.images().end())
         {
-            m_imageBackend->setImage(resource->payload, pageId, title, {},
+            m_imageBackend->setImage(GraphicsImageHandle(root, *resource), pageId, title, {},
                                      root.imageRasterCoverage(resource->descriptor.id), resource->descriptor.capture.content);
         }
         return;
@@ -4334,7 +4334,7 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
             {
                 return;
             }
-            m_imageBackend->setImage(resource->payload, pageId, title, {},
+            m_imageBackend->setImage(GraphicsImageHandle(root, *resource), pageId, title, {},
                                      root.imageRasterCoverage(resource->descriptor.id), resource->descriptor.capture.content);
             return;
         }
@@ -6077,7 +6077,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
         }
         const QString pageId = page->pageId;
         const QString title = page->title;
-        m_imageBackend->setImage(resource.payload, pageId, title, {},
+        m_imageBackend->setImage(GraphicsImageHandle(root, resource), pageId, title, {},
                                  root.imageRasterCoverage(resource.descriptor.id), resource.descriptor.capture.content);
         if (!self)
         {
@@ -6152,7 +6152,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
                 }
                 if (findTabEntry(*afterGridPage, pageId) != nullptr)
                 {
-                    m_imageBackend->setImage(resource->payload, pageId, title, {},
+                    m_imageBackend->setImage(GraphicsImageHandle(root, *resource), pageId, title, {},
                                              root.imageRasterCoverage(resource->descriptor.id), resource->descriptor.capture.content);
                     if (!self)
                     {
@@ -7075,7 +7075,7 @@ GraphicsFrameView GraphicsViewer::currentFrameView() const
 
     for (const auto& image : m_activeView.root->images())
         if (QStringView(m_activeView.activeImageResourceId).compare(QUtf8StringView(image.descriptor.id.data(), image.descriptor.id.size())) == 0)
-        { view.nativeImage = image.payload; break; }
+        { view.nativeImage = {*m_activeView.root, image}; break; }
     for (const auto& range : m_activeView.root->ranges())
         if (QStringView(m_activeView.activeRangeResourceId).compare(QUtf8StringView(range.descriptor.id.data(), range.descriptor.id.size())) == 0)
         { view.rangeFrame = GraphicsRangeHandle(*m_activeView.root, range); break; }
@@ -9795,7 +9795,7 @@ AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
     }
 
     if (snapshot.kind == MeasurementSnapshotKind::Image
-        && snapshot.nativeImage.has_value())
+        && snapshot.nativeImage)
     {
         const GraphicsImage& image = *snapshot.nativeImage;
         if (request.region.shape == AnalysisRegionShape::Rectangle
@@ -9868,7 +9868,7 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
                 || (canonicalSource == QStringLiteral("__default__") && frame->images().size() == 1))
             {
                 snapshot = MeasurementSnapshot::fromGraphicsImage(
-                    canonicalSource, generation, resource.payload);
+                    canonicalSource, generation, GraphicsImageHandle(*frame, resource));
                 if (const auto coverage = frame->imageRasterCoverage(resource.descriptor.id))
                 {
                     snapshot->rasterCoverage = MeasurementSnapshot::OwnedRasterCoverage{
@@ -10854,7 +10854,7 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
     for (const SourceSlot& slot : m_sourceState.sourceSlots)
         if (slot.active && slot.root != nullptr && slot.root != m_activeView.root)
             GraphicsDiagnosticBuffers::addFrame(buffers.spans, *slot.root, false);
-    if (currentFrameView().nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *currentFrameView().nativeImage, false);
+    if (currentFrameView().nativeImage) GraphicsDiagnosticBuffers::addSamples(buffers.spans, currentFrameView().nativeImage, false);
     GraphicsDiagnosticBuffers::addSamples(buffers.spans, currentFrameView().rangeFrame, false);
     GraphicsDiagnosticBuffers::addSamples(buffers.spans, m_activeView.pointCloud, false);
     GraphicsDiagnosticBuffers::addSamples(buffers.spans, m_activeView.surfaceMesh, false);

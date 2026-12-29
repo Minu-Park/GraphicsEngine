@@ -70,7 +70,7 @@ struct LiveBindingFixture
         QImage pixels(4, 2, QImage::Format_Grayscale8);
         pixels.fill(7);
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        builder.addImage("image", graphicsImageFromQImage(builder, pixels).value());
+        addGraphicsImage(builder, "image", graphicsImageFromQImage(builder, pixels).value(), {});
         return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
     }
 

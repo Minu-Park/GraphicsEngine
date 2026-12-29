@@ -1,4 +1,5 @@
 #include "TestHangLimit.h"
+#include "GraphicsImageFixture.h"
 #include "framebridge/GraphicsFrameBridge.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -168,7 +169,7 @@ std::filesystem::path ownExecutable(const char* argv0)
 void pixelsEqual(const GraphicsFrame& frame, std::uint8_t pixel)
 {
     check(frame.isValid() && frame.images().size() == 1U, "expected one FrameBridge image");
-    const auto& pixels = frame.images()[0].payload.pixels;
+    const auto pixels = imageBytes(frame);
     check(pixels.size() == kClass.bytes
               && std::all_of(pixels.begin(), pixels.end(), [pixel](auto value) { return pixel == value; }),
           "FrameBridge lost or changed pixels");
@@ -182,14 +183,8 @@ GraphicsFrame makeFrame(bridge::Peer& peer, std::uint8_t pixel)
     auto backing = builder.reserve<std::uint8_t>(kClass.bytes, kClass.alignment);
     check(backing.hasValue(), "FrameBridge peer could not reserve its granted memory");
     std::fill(backing.value().begin(), backing.value().end(), pixel);
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(backing).value());
-    image.width = static_cast<int>(kClass.bytes);
-    image.height = 1;
-    image.stride = image.width;
-    image.bitsPerPixel = 8;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    builder.addImage("sample", std::move(image));
+    const GraphicsSpan<std::uint8_t> pixels = builder.seal(std::move(backing).value());
+    ImageSamples{static_cast<int>(kClass.bytes), 1, GraphicsPixelFormat::Mono8}.addTo(builder, pixels, "sample");
     auto frame = std::move(builder).publish();
     check(frame.hasValue(), "FrameBridge peer could not publish its image builder");
     return std::move(frame).value();
@@ -224,8 +219,8 @@ int runChild(const char* token, std::uint8_t pixel)
         std::lock_guard<std::mutex> lock(mutex);
         check(!badOffer, "FrameBridge peer received the wrong offer");
         pixelsEqual(offered, pixel);
-        const auto& read = offered.images()[0].payload.pixels;
-        const auto& write = sent.images()[0].payload.pixels;
+        const auto read = imageBytes(offered);
+        const auto write = imageBytes(sent);
         check(read.data() != write.data() && peer->mayBorrow(read.allocation(), read.data(), read.size()),
               "FrameBridge offer was not a distinct authorized read view");
         offered = {};
@@ -393,8 +388,10 @@ int runTransactionChild(const char* token)
         borrowed = std::exchange(offered, {});
     }
     pixelsEqual(borrowed, kFirst);
-    const auto& input = borrowed.images()[0].payload.pixels;
-    check(peer->mayBorrow(input.allocation(), input.data(), input.size()), "transaction lost its authorized input");
+    {
+        const auto input = imageBytes(borrowed);
+        check(peer->mayBorrow(input.allocation(), input.data(), input.size()), "transaction lost its authorized input");
+    }
 
     // Each refusal precedes a valid submission of the very same writer frame.
     const GraphicsFrame* invalid[]{&next, nullptr};
@@ -488,7 +485,7 @@ int runTransactionParent(const std::filesystem::path& executable)
     pixelsEqual(retainedInput, kFirst);
     pixelsEqual(batch[0], kFirst);
     pixelsEqual(batch[1], kSecond);
-    check(batch[0].images()[0].payload.pixels.data() == retainedInput.images()[0].payload.pixels.data(),
+    check(imageBytes(batch[0]).data() == imageBytes(retainedInput).data(),
           "transaction input was copied instead of retaining the original backing");
     std::cout << "FrameBridge received one routed writer and one atomic mixed batch; "
                  "both backings survived child and host exit\n";

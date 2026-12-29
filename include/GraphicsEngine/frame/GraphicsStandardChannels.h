@@ -10,7 +10,7 @@
 
 #include "GraphicsFormatRegistry.h"
 #include "GraphicsSampleChannels.h"
-#include "GraphicsSourceView.h"
+#include "GraphicsSourceFormat.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -410,6 +410,35 @@ template <std::size_t Size>
     return count;
 }
 
+/** Calls visit(sample) for each channel in its order. Samples with the same letter in one plane belong to one channel. */
+template <typename Visit>
+constexpr void forEachChannel(const Format& format, Visit&& visit)
+{
+    std::size_t plane = 0U;
+    for (std::size_t i = 0U; i < format.samples.size(); ++i)
+    {
+        const char sample = format.samples[i];
+        if (sample == '|') plane = i + 1U;
+        else if (sample != 'x' && format.samples.find(sample, plane) == i) visit(sample);
+    }
+}
+
+[[nodiscard]] constexpr std::size_t channelCount(const Format& format) noexcept
+{
+    std::size_t count = 0U;
+    forEachChannel(format, [&count](char) { ++count; });
+    return count;
+}
+
+/** The role of a channel, or Unknown if there is no such channel. */
+[[nodiscard]] constexpr GraphicsChannelRole channelRole(const Format& format, const std::size_t channel) noexcept
+{
+    std::size_t next = 0U;
+    char found = '?';
+    forEachChannel(format, [&](const char sample) { if (next++ == channel) found = sample; });
+    return role(found);
+}
+
 /** Adds the channels of one plane. Their positions still lack what only the part knows. */
 inline void addPlane(const Format& format, const std::string_view samples, const std::uint32_t part,
                      GraphicsChannelLayout& result)
@@ -526,13 +555,18 @@ inline void addPlane(const Format& format, const std::string_view samples, const
 
 namespace graphics_frame_detail
 {
+/** The standard format whose arrangement decides the channels of a component, or null if the declared ones count. */
+[[nodiscard]] inline const graphics_channel_table::Format* describedFormat(const GraphicsSampleComponentLayout& component) noexcept
+{
+    const auto* const registered = registeredSourceFormat(component);
+    return registered != nullptr ? graphics_channel_table::find(*registered) : nullptr;
+}
+
 /** Why a producer cannot declare the channels of this component itself, or null. */
 [[nodiscard]] inline const char* channelDeclarationProblem(const GraphicsSampleComponentLayout& component) noexcept
 {
     if (component.channels.empty() || component.parts.empty()) return nullptr;
-    const auto* registered = registeredSourceFormat(component);
-    return registered != nullptr && graphics_channel_table::find(*registered) != nullptr
-        ? "a standard format has its own channels" : nullptr;
+    return describedFormat(component) != nullptr ? "a standard format has its own channels" : nullptr;
 }
 } // namespace graphics_frame_detail
 
@@ -576,7 +610,7 @@ namespace graphics_frame_detail
     if (component.parts.empty()) return result;
 
     const auto* registered = graphics_frame_detail::registeredSourceFormat(component);
-    const Format* format = registered != nullptr ? find(*registered) : nullptr;
+    const Format* format = graphics_frame_detail::describedFormat(component);
     if (format == nullptr && !component.channels.empty())
     {
         result.channels = component.channels;
@@ -641,6 +675,24 @@ namespace graphics_frame_detail
     return bits / 8U;
 }
 
+/** How many channels a resource can name. Counted without a channel layout, so that publishing a frame allocates nothing. */
+[[nodiscard]] inline std::size_t channelCount(const GraphicsSampleComponentLayout& component) noexcept
+{
+    const auto* const format = describedFormat(component);
+    const std::size_t count = format != nullptr ? graphics_channel_table::channelCount(*format) : component.channels.size();
+    if (count != 0U || component.parts.empty()) return count;
+    // Compressed samples have no channels before they are decoded. The first one stands for all of them.
+    return component.parts.front().kind == GraphicsSampleStorageKind::Encoded ? 1U : 0U;
+}
+
+/** What a channel holds. Looked up without a channel layout, so that publishing a frame allocates nothing. */
+[[nodiscard]] inline GraphicsChannelRole channelRole(const GraphicsSampleComponentLayout& component, const std::size_t channel) noexcept
+{
+    const auto* const format = describedFormat(component);
+    if (format != nullptr) return graphics_channel_table::channelRole(*format, channel);
+    return channel < component.channels.size() ? component.channels[channel].role : GraphicsChannelRole::Unknown;
+}
+
 /**
  * Why a grid of this size cannot refer to a channel of @p component, or null. A channel whose samples or whose size are
  * not known is not a problem: the frame keeps it, and its reader tells the reason.
@@ -648,10 +700,7 @@ namespace graphics_frame_detail
 [[nodiscard]] inline const char* channelReferenceProblem(const GraphicsSampleComponentLayout& component,
                                                          const std::size_t channel, const int width, const int height)
 {
-    // Declared channels are examined in place, so that publishing a frame of new samples allocates nothing.
-    const std::size_t channels = component.channels.empty() ? graphicsChannelLayout(component).channels.size()
-                                                            : component.channels.size();
-    if (channel >= channels) return "a field refers to a channel that does not exist";
+    if (channel >= channelCount(component)) return "a field refers to a channel that does not exist";
     std::uint64_t columns = 0U;
     std::uint64_t rows = 0U;
     if (componentSize(component, columns, rows) != nullptr) return nullptr;

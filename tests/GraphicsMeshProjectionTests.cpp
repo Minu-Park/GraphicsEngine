@@ -21,17 +21,14 @@ namespace
 using GraphicsRangeGeometry::ProjectionPlane;
 using GraphicsRangeGeometry::ProjectionSide;
 
-template <typename T>
-GraphicsSpan<T> samples(GraphicsFrameAssembler& builder, std::vector<T> values)
+double heightAt(const GraphicsHeightGrid& grid, const std::size_t index)
 {
-    auto storage = builder.adopt(std::move(values));
-    assert(storage);
-    return std::move(storage).value();
+    return std::visit([index](const auto& heights) { return static_cast<double>(heights[index]); }, grid.heights);
 }
 
-SurfaceMeshData makeMesh(GraphicsFrameAssembler& builder, ProjectionPlane plane,
-                         const std::vector<float>& uvDepth, std::vector<std::uint32_t> indices,
-                         GraphicsLengthUnit unit = GraphicsLengthUnit::Micrometer)
+GraphicsSurfaceHandle makeMesh(ProjectionPlane plane,
+                               const std::vector<float>& uvDepth, std::vector<std::uint32_t> indices,
+                               GraphicsLengthUnit unit = GraphicsLengthUnit::Micrometer)
 {
     std::vector<float> xyz;
     xyz.reserve(uvDepth.size());
@@ -44,11 +41,11 @@ SurfaceMeshData makeMesh(GraphicsFrameAssembler& builder, ProjectionPlane plane,
         if (plane == ProjectionPlane::XZ) xyz.insert(xyz.end(), {u, z, v});
         if (plane == ProjectionPlane::YZ) xyz.insert(xyz.end(), {z, u, v});
     }
-    SurfaceMeshData result;
-    result.coordinateUnit = unit;
-    result.xyz = samples(builder, std::move(xyz));
-    result.triangles = samples(builder, std::move(indices));
-    return result;
+    SurfaceSamples result;
+    result.lengthUnit = unit;
+    result.xyz = std::move(xyz);
+    result.triangles = std::move(indices);
+    return publishedPoints(result);
 }
 
 class TrackingAllocator final : public GraphicsFrameAllocator
@@ -79,13 +76,13 @@ void allPlanesSidesAndLifetime()
         GraphicsAllocationLifeRef donor;
         GraphicsRangeHandle retained;
         {
-            GraphicsFrameAssembler source;
             // Includes both CCW and CW windings on the foreground layer.
             const auto surface = makeMesh(
-                source, plane,
+                plane,
                 {-4, 6, -5, -2, 6, -1, -4, 8, 3, -4, 6, 6, -2, 6, 10, -4, 8, 14},
                 {0, 1, 2, 3, 5, 4, 3, 4, 5});
-            donor = surface.xyz.allocation()->life();
+            const auto surfaceXyz = samplesOf(surface.frame(), surface->x.samples);
+            donor = surfaceXyz.allocation()->life();
 
             GraphicsFrameAssembler destination(context);
             const auto back = GraphicsMeshProjection::project(destination, surface, {plane, ProjectionSide::Negative, 1.0});
@@ -96,7 +93,7 @@ void allPlanesSidesAndLifetime()
             {
                 const RangeFrame& range = output->range;
                 assert(range.lengthUnit == GraphicsLengthUnit::Micrometer);
-                assert(range.width == 3 && range.height == 3 && output->heights.size() == 9U);
+                assert(range.width == 3 && range.height == 3 && output->size() == 9U);
                 assert(range.xOffset == -4.0 && range.yOffset == 6.0);
                 assert(range.xScale == 1.0 && range.yScale == 1.0 && range.z.scale == 1.0 && range.z.offset == 0.0);
                 for (std::size_t i = 0; i < 9U; ++i)
@@ -104,16 +101,17 @@ void allPlanesSidesAndLifetime()
                     if (covered[i])
                     {
                         const float expected = nearDepth[i] + (output == &front.value() ? 11.0F : 0.0F);
-                        assert(std::abs(output->heights[i] - expected) < 1.0e-5F);
+                        assert(std::abs(heightAt(*output, i) - expected) < 1.0e-5F);
                     }
                     else
                     {
-                        assert(std::isnan(output->heights[i]));
+                        assert(std::isnan(heightAt(*output, i)));
                     }
                 }
             }
 
-            assert(front.value().heights.allocation().get() != surface.xyz.allocation().get());
+            assert(std::visit([](const auto& heights) { return heights.allocation().get(); }, front.value().heights)
+                   != surfaceXyz.allocation().get());
             addGraphicsRange(destination, "mesh-rays", front.value(), {});
             const auto frame = std::move(destination).publish();
             assert(frame);
@@ -129,16 +127,16 @@ void allPlanesSidesAndLifetime()
 void deterministicBoundaryAndSharedEdges()
 {
     // Shared diagonal edge x + y == 2 between two adjacent triangles forming a sloped plane z = 2*x + 3*y + 1.
-    GraphicsFrameAssembler source;
     const auto quad = makeMesh(
-        source, ProjectionPlane::XY,
+        ProjectionPlane::XY,
         {0, 0, 1, 2, 0, 5, 0, 2, 7, 2, 2, 11},
         {0, 1, 2, 1, 3, 2});
     GraphicsFrameAssembler destination;
     const auto projected = GraphicsMeshProjection::project(
         destination, quad, {ProjectionPlane::XY, ProjectionSide::Positive, 0.5});
     assert(projected);
-    const auto& [range, heights] = projected.value();
+    const auto& output = projected.value();
+    const RangeFrame& range = output.range;
     assert(range.width == 5 && range.height == 5);
     for (int row = 0; row < range.height; ++row)
     {
@@ -149,7 +147,7 @@ void deterministicBoundaryAndSharedEdges()
             const double x = range.xOffset + col * range.xScale;
             const double y = range.yOffset + row * range.yScale;
             const float expected = static_cast<float>(2.0 * x + 3.0 * y + 1.0);
-            assert(std::abs(heights[idx] - expected) < 1.0e-5F);
+            assert(std::abs(heightAt(output, idx) - expected) < 1.0e-5F);
         }
     }
 
@@ -157,7 +155,7 @@ void deterministicBoundaryAndSharedEdges()
     // Exact on-edge sample (0.5, 0.5) is included (z = 10); genuinely outside sample (0.500000001, 0.500000001)
     // is excluded from the foreground triangle and cleanly hits the background (z = 0).
     const auto layered = makeMesh(
-        source, ProjectionPlane::XY,
+        ProjectionPlane::XY,
         {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 10, 1, 0, 10, 0, 1, 10},
         {0, 1, 2, 1, 3, 2, 4, 5, 6});
     const auto onEdge = GraphicsMeshProjection::project(
@@ -167,8 +165,8 @@ void deterministicBoundaryAndSharedEdges()
     assert(onEdge && outsideEdge);
     assert(onEdge.value().range.width == 3 && outsideEdge.value().range.width == 3);
     const std::size_t diagIdx = 1U + static_cast<std::size_t>(onEdge.value().range.width);
-    assert(onEdge.value().heights[diagIdx] == 10.0F);
-    assert(outsideEdge.value().heights[diagIdx] == 0.0F);
+    assert(heightAt(onEdge.value(), diagIdx) == 10.0);
+    assert(heightAt(outsideEdge.value(), diagIdx) == 0.0);
 }
 
 void offRayDonorTrianglesDoNotAffectHits()
@@ -196,17 +194,17 @@ void offRayDonorTrianglesDoNotAffectHits()
                 tris.insert(tris.end(), {base, base + 1U, base + 2U});
             }
         }
-        GraphicsFrameAssembler source;
-        const auto surface = makeMesh(source, ProjectionPlane::XY, coords, std::move(tris));
+        const auto surface = makeMesh(ProjectionPlane::XY, coords, std::move(tris));
         GraphicsFrameAssembler destination;
         const auto result = GraphicsMeshProjection::project(
             destination, surface, {ProjectionPlane::XY, ProjectionSide::Positive, 1.0});
         assert(result);
-        const auto& [range, heights] = result.value();
+        const auto& output = result.value();
+        const RangeFrame& range = output.range;
         const int col = static_cast<int>(-range.xOffset);
         assert(range.yOffset == 0.0 && col >= 0 && col < range.width && range.height > 1);
         const std::size_t idx = static_cast<std::size_t>(range.width) + static_cast<std::size_t>(col);
-        return heights[idx];
+        return static_cast<float>(heightAt(output, idx));
     };
 
     // When foreground triangle reaches x == 0, sample (0, 1) hits +10 with or without donor triangles.
@@ -223,13 +221,12 @@ void offRayDonorTrianglesDoNotAffectHits()
 
 void degenerateAndNonFiniteInputs()
 {
-    GraphicsFrameAssembler source;
     GraphicsFrameAssembler destination;
 
     // Coincident / collinear / vertical-in-XY triangles alone produce no coverage -> InvalidInput.
-    const auto coincident = makeMesh(source, ProjectionPlane::XY, {1, 1, 5, 1, 1, 5, 1, 1, 5}, {0, 1, 2});
-    const auto collinear = makeMesh(source, ProjectionPlane::XY, {0, 0, 1, 1, 1, 2, 2, 2, 3}, {0, 1, 2});
-    const auto verticalWall = makeMesh(source, ProjectionPlane::XY, {0, 0, 0, 0, 2, 0, 0, 2, 5}, {0, 1, 2});
+    const auto coincident = makeMesh(ProjectionPlane::XY, {1, 1, 5, 1, 1, 5, 1, 1, 5}, {0, 1, 2});
+    const auto collinear = makeMesh(ProjectionPlane::XY, {0, 0, 1, 1, 1, 2, 2, 2, 3}, {0, 1, 2});
+    const auto verticalWall = makeMesh(ProjectionPlane::XY, {0, 0, 0, 0, 2, 0, 0, 2, 5}, {0, 1, 2});
     assert(GraphicsMeshProjection::project(destination, coincident, {}).error() == GraphicsFrameError::InvalidInput);
     assert(GraphicsMeshProjection::project(destination, collinear, {}).error() == GraphicsFrameError::InvalidInput);
     assert(GraphicsMeshProjection::project(destination, verticalWall, {}).error() == GraphicsFrameError::InvalidInput);
@@ -237,19 +234,19 @@ void degenerateAndNonFiniteInputs()
 
     // Degenerate triangle mixed with a valid triangle is skipped cleanly.
     const auto mixed = makeMesh(
-        source, ProjectionPlane::XY,
+        ProjectionPlane::XY,
         {0, 0, 0, 0, 2, 0, 0, 2, 5, 0, 0, 3, 2, 0, 3, 0, 2, 3},
         {0, 1, 2, 3, 4, 5});
     const auto mixedRes = GraphicsMeshProjection::project(
         destination, mixed, {ProjectionPlane::XY, ProjectionSide::Positive, 1.0});
-    assert(mixedRes && mixedRes.value().heights[0] == 3.0F);
+    assert(mixedRes && heightAt(mixedRes.value(), 0U) == 3.0);
 
     // Non-finite vertex coordinates (NaN / +Inf / -Inf) are rejected with InvalidInput.
     for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
                             std::numeric_limits<float>::infinity(),
                             -std::numeric_limits<float>::infinity()})
     {
-        const auto badMesh = makeMesh(source, ProjectionPlane::XY, {0, 0, bad, 2, 0, 1, 0, 2, 1}, {0, 1, 2});
+        const auto badMesh = makeMesh(ProjectionPlane::XY, {0, 0, bad, 2, 0, 1, 0, 2, 1}, {0, 1, 2});
         assert(GraphicsMeshProjection::project(destination, badMesh, {}).error() == GraphicsFrameError::InvalidInput);
         assert(destination.openWriteRegions() == 0U);
     }
@@ -257,8 +254,7 @@ void degenerateAndNonFiniteInputs()
 
 void failuresAndCancellationDoNotPublish()
 {
-    GraphicsFrameAssembler source;
-    const auto surface = makeMesh(source, ProjectionPlane::XY, {0, 0, 0, 2, 0, 0, 0, 2, 0}, {0, 1, 2});
+    const auto surface = makeMesh(ProjectionPlane::XY, {0, 0, 0, 2, 0, 0, 0, 2, 0}, {0, 1, 2});
 
     {
         auto allocator = std::make_shared<TrackingAllocator>();

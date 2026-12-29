@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file MeasurementSnapshot.h
  * @brief Defines the bounded source snapshot passed to analysis calculation.
@@ -41,7 +43,7 @@ struct MeasurementSnapshot
     /** RangeFrame field captured for this snapshot, when applicable. */
     std::optional<RangeFrameChannel> rangeChannel;
     std::optional<QImage> image;
-    std::optional<GraphicsImage> nativeImage;
+    GraphicsImageHandle nativeImage;
     GraphicsRangeHandle rangeFrame;
 
     /** Exact selected image's explicit coverage, owned as metadata only. */
@@ -79,12 +81,12 @@ struct MeasurementSnapshot
      * @param image Native image payload and layout metadata.
      * @param sourceFormat Optional producer pixel-format description.
      * @return An owned native image snapshot.
-     * @note The payload storage remains shared through GraphicsImage ownership.
+     * @note The payload storage remains shared through the frame handle.
      */
     [[nodiscard]] static MeasurementSnapshot fromGraphicsImage(
         const QString& sourceId,
         std::uint64_t generation,
-        const GraphicsImage& image,
+        const GraphicsImageHandle& image,
         const QString& sourceFormat = QString());
 
     /** @brief Retains an immutable range resource together with its frame, without copying sample arrays. */
