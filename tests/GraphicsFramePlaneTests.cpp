@@ -14,7 +14,8 @@
 #include "frameplane/GraphicsFrameWire.h"
 #include "framerecord/GraphicsFrameRecord.h"
 #include "frameplane/GraphicsPeerProcess.h"
-#include "graphics/data/GraphicsRangeFrameWriter.h"
+#include "GraphicsRangeFixture.h"
+#include "data/GraphicsRangeReader.h"
 #include "ipc/NativeIpcChannel.h"
 #include "ipc/NativeSharedRegion.h"
 
@@ -1410,6 +1411,10 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
     intensityField.id = "frameplane.zero-alloc.intensity-field";
     intensityField.displayName = "Frame-plane intensity display name";
 
+    RangeFrame range;
+    range.width = 8;
+    range.height = 8;
+
     std::uint64_t frameIndex = 0;
     // One frame: beginFrame, write and seal an image and a range, add them, publish, send, then release it. The host
     // grants the credit again on its own thread after its Release, so wait for it without allocating.
@@ -1419,15 +1424,16 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
             if (std::chrono::steady_clock::now() > deadline) return false;
             std::this_thread::yield();
         }
-        const auto finish = [&](auto& builder, RangeFrame& range) {
-            range.intensityField = intensityField;
+        const auto finish = [&](auto& builder, RangeFrame& added) {
+            added.intensityField = intensityField;
             metadata.frameIndex = ++frameIndex;
             builder.metadata() = metadata;
             auto published = builder.publish();
             if (!published) return false;
             const GraphicsFrame& frame = published.value();
             return frame.isValid() && frame.metadata().frameIndex == frameIndex
-                && frame.ranges()[0].payload.zValues[63] == 1.5F
+                && GraphicsFrameAssembler::slice<float>(
+                       samplesOf(frame, frame.ranges()[0].payload.z.samples), 63U * sizeof(float), 1U).value()[0] == 1.5F
                 && frame.ranges()[0].payload.intensityField.id == intensityField.id
                 && frame.images()[0].descriptor.groupId == kGroupId
                 && session.publish(frame) == GraphicsPublishResult::Sent;
@@ -1436,12 +1442,13 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
             GraphicsFrameBuilder builder(session.frameSource());
             const auto image = builder.addImage(
                 kImageId, 16, 16, GraphicsImagePixelFormat::Mono8, "Peer image display name", kGroupId);
-            const auto range =
-                builder.addRange(kRangeId, 8, 8, GraphicsRangeChannel::None, "Peer range display name", kGroupId);
-            if (!range) return false;
+            const auto added =
+                builder.addRange(kRangeId, 8, 8, "Peer range display name", kGroupId);
+            const auto z = added.addZ<float>();
+            if (!added) return false;
             std::fill_n(image.data(), 256U, static_cast<std::uint8_t>(frameIndex));
-            std::fill_n(range.z(), 64U, 1.5F);
-            return finish(builder, *range);
+            std::fill_n(z.data(), 64U, 1.5F);
+            return finish(builder, *added);
         }
 
         auto contextResult = GraphicsFrameContextAccess::beginFrame(session.frameSource(), 1024U);
@@ -1461,11 +1468,9 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         image.pixelFormat = GraphicsImagePixelFormat::Mono8;
         builder.addImage(kImageId, std::move(image), "Peer image display name", kGroupId);
 
-        RangeFrame range;
-        range.width = 8;
-        range.height = 8;
-        range.zValues = builder.seal(std::move(heights).value());
-        builder.addRange(kRangeId, std::move(range), "Peer range display name", kGroupId);
+        GraphicsRangeSamples(builder, kRangeId, kGroupId, 8, 8)
+            .add(builder.seal(std::move(heights).value()), GraphicsChannelRole::CoordinateC, range.z.samples);
+        builder.addRange(kRangeId, range, "Peer range display name", kGroupId);
         return finish(builder, builder.content().ranges.back().payload);
     };
 
@@ -7733,12 +7738,15 @@ void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
     img.pixelFormat = GraphicsImagePixelFormat::Mono8;
     builder.addImage("ch0", std::move(img));
 
-    GraphicsRangeFrameWriter rangeWriter(builder, GraphicsRangeFrameLayout{16, 8, {}});
-    QVERIFY(rangeWriter.isValid());
-    float* const zOut = rangeWriter.zData();
-    QVERIFY(zOut != nullptr);
-    std::fill_n(zOut, 16 * 8, 1.5f);
-    builder.addRange("rng0", rangeWriter.takeFrame());
+    auto heights = builder.reserve<float>(16U * 8U, 64U);
+    QVERIFY(heights.hasValue());
+    std::fill(heights.value().begin(), heights.value().end(), 1.5F);
+    RangeFrame range;
+    range.width = 16;
+    range.height = 8;
+    GraphicsRangeSamples(builder, "rng0", {}, 16, 8)
+        .add(builder.seal(std::move(heights).value()), GraphicsChannelRole::CoordinateC, range.z.samples);
+    builder.addRange("rng0", std::move(range));
 
     // Attempting to exceed sampleBytes (2048) returns Capacity immediately, leaving builder valid.
     auto overflow = builder.reserve<std::uint8_t>(1024U, 64U);
@@ -7749,7 +7757,7 @@ void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
     QVERIFY(frameRes.hasValue());
     const GraphicsFrame& built = frameRes.value();
     QCOMPARE(built.images()[0].payload.pixels.allocation().get(),
-             built.ranges()[0].payload.zValues.allocation().get());
+             samplesOf(built, built.ranges()[0].payload.z.samples).allocation().get());
     QCOMPARE(session.publish(built), GraphicsPublishResult::Sent);
     QVERIFY(waitUntil([&] { return hostObserver.frameCount() == 1U; }));
 }
@@ -11341,22 +11349,24 @@ void GraphicsFramePlaneTests::fixedRangeSourceKeepsLastReader()
 
     {
         GraphicsFrameBuilder builder(source);
-        const auto range = builder.addRange("height", {3, 2, slotAddress}, GraphicsRangeChannel::ValidMask);
+        const auto range = builder.addRange("height", 3, 2);
+        range.addZ(reinterpret_cast<const float*>(slotAddress));
         range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range->lengthUnit = GraphicsLengthUnit::Micrometer;
         range->xScale = 0.5;
         range->yScale = 1.5;
-        range->zScale = 2.0;
-        range->zOffset = 10.0;
+        range->z.scale = 2.0;
+        range->z.offset = 10.0;
         builder.metadata().frameIndex = 101U;
-        auto* const writableMask = range.validMask();
-        QVERIFY(writableMask != nullptr);
-        std::memcpy(writableMask, mask.data(), sizeof(mask));
+        const auto validity = range.addValidity(range->z);
+        QVERIFY(static_cast<bool>(range));
+        std::memcpy(validity.data(), mask.data(), sizeof(mask));
         auto frame = builder.publish();
         QVERIFY2(frame.hasValue(), frame.reason().c_str());
         const auto& r = frame.value().firstRange()->payload;
-        QCOMPARE(static_cast<const void*>(r.zValues.data()), static_cast<const void*>(slotAddress));
-        QCOMPARE(r.validMask.allocation().get(), r.zValues.allocation().get());
+        const auto stored = samplesOf(frame.value(), r.z.samples);
+        QCOMPARE(static_cast<const void*>(stored.data()), static_cast<const void*>(slotAddress));
+        QCOMPARE(samplesOf(frame.value(), r.z.validity).allocation().get(), stored.allocation().get());
         QCOMPARE(peer.publish(frame.value()), GraphicsPublishResult::Sent);
     }
 
@@ -11372,24 +11382,33 @@ void GraphicsFramePlaneTests::fixedRangeSourceKeepsLastReader()
     QVERIFY(first.firstRange() != nullptr);
     QVERIFY(first.metadata().frameIndex == 101U);
     const auto& r = first.firstRange()->payload;
-    const auto* backing = dynamic_cast<const GraphicsSharedAllocation*>(r.zValues.allocation().get());
+    auto stored = samplesOf(first, r.z.samples);
+    auto storedMask = samplesOf(first, r.z.validity);
+    const auto* backing = dynamic_cast<const GraphicsSharedAllocation*>(stored.allocation().get());
     QVERIFY(backing != nullptr && backing->isFixedBufferSet());
-    QCOMPARE(r.validMask.allocation().get(), r.zValues.allocation().get());
-    QVERIFY(std::equal(z.begin(), z.end(), r.zValues.begin()));
-    QVERIFY(std::equal(mask.begin(), mask.end(), r.validMask.begin()));
-    QVERIFY(std::isnan(r.physicalZAt(2, 0)));
-    QCOMPARE(r.physicalZAt(0U, GraphicsLengthUnit::Micrometer), 13.0F);
-    QCOMPARE(r.physicalXAt(5U, 2, GraphicsLengthUnit::Micrometer), 1.0F);
-    QCOMPARE(r.physicalYAt(5U, 1, GraphicsLengthUnit::Micrometer), 1.5F);
+    QCOMPARE(storedMask.allocation().get(), stored.allocation().get());
+    QCOMPARE(stored.size(), sizeof(z));
+    QVERIFY(std::memcmp(stored.data(), z.data(), sizeof(z)) == 0);
+    QVERIFY(std::equal(mask.begin(), mask.end(), storedMask.begin(), storedMask.end()));
+    {
+        const GraphicsRangeReader reader(GraphicsRangeHandle(first, *first.firstRange()));
+        QVERIFY(!reader.position(2, 0));
+        QCOMPARE(reader.value(RangeFrameChannel::Range, 0, 0, GraphicsLengthUnit::Micrometer), std::optional<double>(13.0));
+        const auto place = reader.physicalXY(2, 1, GraphicsLengthUnit::Micrometer);
+        QCOMPARE(place.x, 1.0);
+        QCOMPARE(place.y, 1.5);
+    }
 
     // Fan-out of the same source retains the actual reader backing until the final reference goes.
     GraphicsFrame second = first;
     first = {};
+    stored = {};
+    storedMask = {};
     const auto held = hostSession.bufferSetSnapshots();
     QCOMPARE(held.size(), std::size_t{1U});
     QCOMPARE(held.front().withReaders, std::size_t{1U});
     QCOMPARE(returned.load(), std::size_t{0U});
-    QCOMPARE(second.firstRange()->payload.zValues[3U], -3.5F);
+    QCOMPARE(second.read(second.firstRange()->payload.z.samples).value(0, 1), -3.5);
     second = {};
     QVERIFY(waitUntil([&] { return returned.load() == 1U; }));
     QCOMPARE(lastSlot.load(), std::size_t{0U});

@@ -29,9 +29,9 @@ static int verifyAffineSourceRange()
     {
         GraphicsFrame frame;
         // Producer-owned local arrays are gone after this call. Inspect the
-        // exact published original bytes and their same-storage Range alias.
+        // exact published original bytes and the Range that refers to them.
         EXPECT(produceAffineSourceRange(unit, frame));
-        EXPECT(frame.isValid() && frame.sourceComponents().size() == 1U && frame.ranges().size() == 1U);
+        EXPECT(frame.isValid() && frame.sourceComponents().size() == 2U && frame.ranges().size() == 1U);
         const auto& source = *frame.firstSourceComponent();
         const auto& resource = *frame.firstRange();
         const auto& geometry = resource.payload;
@@ -44,56 +44,51 @@ static int verifyAffineSourceRange()
         const auto& part = original.layout.parts.front();
         EXPECT(part.source.partId == 0U && part.source.reportedXOffset == 0U && !part.source.reportedYOffset);
         EXPECT(part.raster && part.raster->rowStrideBits == 64U && part.rowStartBit(1U) == 64U);
-        EXPECT(resource.descriptor.sampleAliases.size() == 1U);
-        const auto& alias = resource.descriptor.sampleAliases.front();
-        EXPECT(alias.sample == GraphicsAliasedSample::RangeZ
-            && alias.sourceComponentId == "height" && alias.partIndex == 0U);
+        EXPECT(geometry.z.samples == (GraphicsChannelRef{"height", 0U}));
+        // The samples that the producer added belong to one more component.
+        const auto& added = frame.sourceComponents()[1];
+        EXPECT(geometry.z.validity.componentId == added.descriptor.id && geometry.confidence.samples.componentId == added.descriptor.id);
         EXPECT(geometry.width == 2 && geometry.height == 2 && geometry.hasAffinePhysicalXY());
-        EXPECT(geometry.lengthUnit == unit && geometry.xValues.empty() && geometry.yValues.empty());
+        EXPECT(geometry.lengthUnit == unit && !geometry.x && !geometry.y && !geometry.color);
         EXPECT(geometry.xOffset == 100.000001 && geometry.yOffset == -20.25);
         EXPECT(geometry.xScale == 3. && geometry.yColumnStep == 4.
             && geometry.xRowStep == -8. && geometry.yScale == 6.);
-        EXPECT(geometry.zScale == 2.5 && geometry.zOffset == -5.);
-        EXPECT(geometry.zValues.size() == 4U && original.partBytes.front().size() == 4U * sizeof(float));
-        EXPECT(static_cast<const void*>(geometry.zValues.data()) == original.partBytes.front().data());
+        EXPECT(geometry.z.scale == 2.5 && geometry.z.offset == -5. && !geometry.z.invalidValue);
+        EXPECT(original.partBytes.front().size() == 4U * sizeof(float));
 
         const float z[]{10.F, 20.F, 30.F, 40.F};
-        const std::uint16_t raw[]{100, 200, 300, 400};
-        const float intensity[]{12.5F, 0.F, 20.25F, 33.F};
-        const float confidence[]{.25F, .5F, .75F, 1.F};
+        const double intensity[]{12.5, 0., 20., 33.};
+        const double confidence[]{.25, .5, .75, 1.};
         const bool valid[]{true, false, true, true};
         const bool intensityValid[]{true, true, false, true};
         const bool confidenceValid[]{false, true, true, true};
-        const double x[]{100.000001, 103.000001, 92.000001, 95.000001};
-        const double y[]{-20.25, -16.25, -14.25, -10.25};
         const double calibratedZ[]{20., 45., 70., 95.};
         EXPECT(std::memcmp(original.partBytes.front().data(), z, sizeof(z)) == 0);
-        EXPECT(geometry.intensity.size() == 4U && geometry.confidence.size() == 4U
-            && geometry.rangeRaw.size() == 4U
-            && geometry.validMask.size() == 4U && geometry.intensityValidMask.size() == 4U
-            && geometry.confidenceValidMask.size() == 4U);
-        const double factor = unit == GraphicsLengthUnit::Micrometer ? .001 : 1.;
-        const auto near = [](double actual, double expected) {
-            return std::abs(actual - expected) < 1.e-10;
-        };
-        for (std::size_t i = 0; i < 4U; ++i)
+        // Every field is read the same way, whatever type its samples have.
+        const auto heights = frame.read(geometry.z);
+        const auto intensities = frame.read(geometry.intensity);
+        const auto confidences = frame.read(geometry.confidence);
+        EXPECT(heights && intensities && confidences && heights.width() == 2 && heights.height() == 2);
+        EXPECT(intensities.samples().view<std::uint16_t>() && confidences.samples().view<double>());
+        for (int i = 0; i < 4; ++i)
         {
-            EXPECT(geometry.zValues[i] == z[i] && geometry.rangeRaw[i] == raw[i]);
-            EXPECT(geometry.intensity[i] == intensity[i] && geometry.confidence[i] == confidence[i]);
-            EXPECT(geometry.rangeSampleIsValid(i) == valid[i]);
-            EXPECT(geometry.intensitySampleIsValid(i) == intensityValid[i]);
-            EXPECT(geometry.confidenceSampleIsValid(i) == confidenceValid[i]);
-            const auto xy = geometry.precisePhysicalXYAt(i, GraphicsLengthUnit::Millimeter);
-            EXPECT(near(xy[0], x[i] * factor) && near(xy[1], y[i] * factor));
-            // The public indexed Z accessor calibrates the stored sample,
-            // while the coordinate overload explicitly observes validity.
-            // Both remain Float32 compatibility views; raw samples and double
-            // coefficients above retain their precise original meaning.
-            const auto expectedHeight = static_cast<float>(calibratedZ[i] * factor);
-            EXPECT(geometry.physicalZAt(i, GraphicsLengthUnit::Millimeter) == expectedHeight);
-            const auto validHeight = geometry.physicalZAt(static_cast<int>(i % 2), static_cast<int>(i / 2));
-            EXPECT(valid[i] ? validHeight == expectedHeight : std::isnan(validHeight));
+            const int column = i % 2, row = i / 2;
+            const auto is = [&](const GraphicsFieldReader& field, const bool isValid, const double expected) {
+                const auto value = field.physical(column, row);
+                return isValid ? value && *value == expected : !value;
+            };
+            EXPECT(heights.value(column, row) == static_cast<double>(z[i]));
+            EXPECT(is(heights, valid[i], calibratedZ[i]));
+            EXPECT(is(intensities, intensityValid[i], intensity[i]));
+            EXPECT(is(confidences, confidenceValid[i], confidence[i]));
         }
+        int visits = 0;
+        heights.visit([&](const auto& values) {
+            ++visits;
+            for (int i = 0; i < 4; ++i)
+                if (valid[i] ? values(i % 2, i / 2) != calibratedZ[i] : !std::isnan(values(i % 2, i / 2))) visits = -10;
+        });
+        EXPECT(visits == 1);
         EXPECT(geometry.intensityField.id == "reflectance"
             && geometry.intensityField.displayName == "Reflectance"
             && geometry.intensityField.unitSymbol == "count" && geometry.intensityField.bitsPerSample == 16);
@@ -223,7 +218,8 @@ int main(int argc, char* argv[])
 
     const auto& range = frame.ranges()[0];
     EXPECT(range.descriptor.id == "range" && range.payload.isValid());
-    EXPECT(range.payload.zScale == 0.5 && range.payload.zValues[5] == 4.0F && range.payload.validMask[5] == 1);
+    const auto heights = frame.read(range.payload.z);
+    EXPECT(heights && heights.physical(2, 1) == 2.0 && heights.value(0, 1) == 4.0 && !heights.physical(0, 1));
     EXPECT(!range.descriptor.capture.attributes.empty());
 
     EXPECT(frame.pointClouds()[0].payload.xyz[5] == 7.0F && frame.pointClouds()[0].payload.rgb[5] == 8);
@@ -231,17 +227,16 @@ int main(int argc, char* argv[])
 
     const float depth[]{1.0F, 2.0F};
     const auto single = GraphicsFrame::fromRange(depth, 2, 1);
-    EXPECT(single && single.value().ranges()[0].payload.zValues[1] == 2.0F);
+    EXPECT(single && single.value().read(single.value().ranges()[0].payload.z).physical(1, 0) == 2.0);
     EXPECT(!GraphicsFrame::fromRange(nullptr, 2, 1));
 
     GraphicsFrameBuilder builder;
     auto* const reserved = builder.reserve(sizeof(depth));
     EXPECT(reserved);
     std::memcpy(reserved, depth, sizeof(depth));
-    const auto fromSource = builder.addRange("source", {2, 1, reserved});
-    EXPECT(fromSource.z() == nullptr);
+    builder.addRange("source", 2, 1).addZ(reinterpret_cast<const float*>(reserved));
     const auto retained = builder.publish();
-    EXPECT(retained && retained.value().firstRange()->payload.zValues[1] == 2.0F);
-    EXPECT(static_cast<const void*>(retained.value().firstRange()->payload.zValues.data()) == reserved);
+    EXPECT(retained && retained.value().read(retained.value().firstRange()->payload.z).physical(1, 0) == 2.0);
+    EXPECT(retained.value().firstSourceComponent()->payload.partBytes[0].data() == reserved);
     return EXIT_SUCCESS;
 }

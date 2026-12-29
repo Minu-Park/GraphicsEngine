@@ -26,15 +26,18 @@ GraphicsResult<GraphicsFrame> produceFrame()
 
     GraphicsFrameBuilder builder;
     builder.addImage("image", source);
-    auto range = builder.addRange("range", 3, 2, GraphicsRangeChannel::ValidMask);
-    range->zScale = 0.5;
+    const auto range = builder.addRange("range", 3, 2);
+    range->z.scale = 0.5;
+    const auto z = range.addZ<std::uint16_t>();
+    const auto validity = range.addValidity(range->z);
     range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
     auto cloud = builder.addPointCloud("cloud", 2, GraphicsPointCloudChannel::Rgb);
     auto surface = builder.addSurface("surface", 3, 1);
     if (range && cloud && surface)
     {
-        std::fill_n(range.z(), 6, 4.0F);
-        std::fill_n(range.validMask(), 6, std::uint8_t{1});
+        std::fill_n(z.data(), 6, std::uint16_t{4});
+        std::fill_n(validity.data(), 6, std::uint8_t{1});
+        validity.row(1)[0] = 0U;
         std::fill_n(cloud.xyz(), 6, 7.0F);
         std::fill_n(cloud.rgb(), 6, std::uint8_t{8});
         const float corners[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
@@ -122,8 +125,8 @@ bool canPublishStandardSourceView()
 
 
 // This consumer is built from the relocated public source SDK, not GE's
-// internal assembler headers. Return an ordinary physical Range whose Z view
-// shares a canonical native Float32 original owned by the published frame.
+// internal assembler headers. Return an ordinary physical Range whose Z refers
+// to a standard Float32 component of the published frame.
 bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
 {
     const float z[]{10.F, 20.F, 30.F, 40.F};
@@ -143,7 +146,6 @@ bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
     std::uint8_t firstByte = 0U;
     std::memcpy(&firstByte, &one, sizeof(firstByte));
     part.byteOrder = firstByte == 1U ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
-    if (!graphicsSourceCanAliasRangeZ(layout, 0U, sizeof(z))) return false;
 
     GraphicsFrameBuilder builder;
     const auto original = builder.addSourceComponent("height", layout, {{z, sizeof(z)}});
@@ -153,10 +155,8 @@ bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
     original.capture().attributes.setBoolean("Synthetic.Calibrated", true);
     original.capture().attributes.setText("Synthetic.Source", "native height");
 
-    const auto range = builder.addSourceRangeView("affine", "height", 0U,
-        GraphicsRangeChannel::ValidMask | GraphicsRangeChannel::Intensity
-        | GraphicsRangeChannel::IntensityValidMask | GraphicsRangeChannel::Confidence
-        | GraphicsRangeChannel::ConfidenceValidMask | GraphicsRangeChannel::RangeRaw);
+    const auto range = builder.addRange("affine", 2, 2);
+    range->z = {original.channel(0U), 2.5, -5., std::nullopt, {}};
     range->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
     range->lengthUnit = unit;
     range->xOffset = 100.000001;
@@ -164,25 +164,23 @@ bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
     // Two orthogonal, oriented basis vectors with length 5 and 10.
     range->xScale = 3.; range->yColumnStep = 4.;
     range->xRowStep = -8.; range->yScale = 6.;
-    range->zScale = 2.5; range->zOffset = -5.;
     range->intensityField = {"reflectance", "Reflectance", "count", MeasurementValueDomain::Native,
                              MeasurementSampleKind::GridSample, 16};
     range->confidenceField.displayName = "Quality";
-    if (range.z() != nullptr || !range) return false;
     const std::uint8_t validity[]{1, 0, 1, 1};
-    const float intensity[]{12.5F, 0.F, 20.25F, 33.F};
+    const std::uint16_t intensity[]{25, 0, 40, 66};
     const std::uint8_t intensityValidity[]{1, 1, 0, 1};
-    const float confidence[]{.25F, .5F, .75F, 1.F};
+    const double confidence[]{.25, .5, .75, 1.};
     const std::uint8_t confidenceValidity[]{0, 1, 1, 1};
-    const std::uint16_t raw[]{100, 200, 300, 400};
-    if (!range.validMask() || !range.intensity() || !range.intensityValidMask()
-        || !range.confidence() || !range.confidenceValidMask() || !range.rangeRaw()) return false;
-    std::copy_n(validity, 4, range.validMask());
-    std::copy_n(intensity, 4, range.intensity());
-    std::copy_n(intensityValidity, 4, range.intensityValidMask());
-    std::copy_n(confidence, 4, range.confidence());
-    std::copy_n(confidenceValidity, 4, range.confidenceValidMask());
-    std::copy_n(raw, 4, range.rangeRaw());
+    // Samples that exist are added as they are; others are written into the memory of the frame.
+    range.addValidity(range->z, validity);
+    range.addIntensity(intensity);
+    range->intensity.scale = 0.5;
+    range.addValidity(range->intensity, intensityValidity);
+    const auto confidenceSamples = range.addConfidence<double>();
+    range.addValidity(range->confidence, confidenceValidity);
+    if (!range) return false;
+    for (int row = 0; row < 2; ++row) std::copy_n(confidence + row * 2, 2, confidenceSamples.row(row));
     auto result = builder.publish();
     if (!result) return false;
     output = std::move(result).value();

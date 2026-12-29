@@ -10,7 +10,6 @@
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "engine/GraphicsFrameInternals.h"
 
-#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -50,11 +49,11 @@ public:
     GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes, std::size_t alignment) noexcept override
     {
         auto allocation = GraphicsFrameContext::local().allocate(bytes, alignment);
-        if (allocation && count < regions.size()) regions[count++] = allocation.value().backing->life();
+        if (allocation && count++ == 0U) heights = allocation.value().backing->life();
         return allocation;
     }
 
-    std::array<GraphicsAllocationLifeRef, 2> regions{};
+    GraphicsAllocationLifeRef heights;
     std::size_t count = 0;
 };
 
@@ -80,16 +79,15 @@ void rejectsCancellationAfterRaster(Project project, std::size_t sampleIndex)
     projectionStop = nullptr;
     assert(projectionPulses == 1 && stop.load(std::memory_order_relaxed));
     assert(!stopped && stopped.error() == GraphicsFrameError::InvalidInput);
-    assert(output.openWriteRegions() == 0 && allocator->count == 2);
-    for (const auto& region : allocator->regions) assert(region && !region.alive());
+    assert(output.openWriteRegions() == 0 && allocator->count == 1);
+    assert(allocator->heights && !allocator->heights.alive());
 
     stop.store(false, std::memory_order_relaxed);
     auto retry = project(output, &stop);
     assert(retry && output.openWriteRegions() == 0);
-    auto& range = retry.value();
-    assert(range.isValid() && sampleIndex < range.zValues.size());
-    assert(range.validMask[sampleIndex] && range.zValues[sampleIndex] == 7);
-    output.addRange("retry", std::move(range));
+    auto& grid = retry.value();
+    assert(sampleIndex < grid.heights.size() && grid.heights[sampleIndex] == 7);
+    addGraphicsRange(output, "retry", std::move(grid), {});
     const auto published = std::move(output).publish();
     assert(published && published.value().ranges().size() == 1);
 }
@@ -164,20 +162,9 @@ int main()
 #endif
     for (const bool dense : {true, false})
     {
-        GraphicsFrameAssembler source;
-        RangeFrame frame;
+        RangeSamples frame(2, 4, {1, 2, 3, 4, 5, 6, 7, 8});
         frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-        frame.width = 2;
-        frame.height = 4;
-        auto z = source.adopt(std::vector<float>{1, 2, 3, 4, 5, 6, 7, 8});
-        assert(z);
-        frame.zValues = std::move(z).value();
-        if (!dense)
-        {
-            auto mask = source.adopt(std::vector<std::uint8_t>{0, 1, 1, 1, 1, 1, 1, 1});
-            assert(mask);
-            frame.validMask = std::move(mask).value();
-        }
+        if (!dense) frame.validMask = {0, 1, 1, 1, 1, 1, 1, 1};
 
         const auto handle = publishedRange(frame);
         const auto allocator = std::make_shared<TrackingAllocator>();

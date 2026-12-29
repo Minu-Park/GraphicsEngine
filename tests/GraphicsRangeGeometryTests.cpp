@@ -10,6 +10,7 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #endif
 #include "GraphicsRangeFixture.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
@@ -29,26 +30,26 @@ GraphicsSpan<T> samples(GraphicsFrameAssembler& builder, std::vector<T> values)
     return std::move(owned).value();
 }
 
-RangeFrame sparseGrid(GraphicsFrameAssembler& builder)
+RangeSamples sparseGrid()
 {
-    RangeFrame grid;
+    RangeSamples grid;
     grid.width = grid.height = 3;
     grid.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     grid.lengthUnit = GraphicsLengthUnit::Micrometer;
-    grid.zScale = 2;
-    grid.zOffset = -250;
-    grid.xValues = samples<float>(builder, {-500, -250, 0, -625, -375, -125, -750, -500, -250});
-    grid.yValues = samples<float>(builder, {1000, 1000, 1000, 1250, 1250, 1250,
-        std::numeric_limits<float>::quiet_NaN(), 1500, 1500});
-    grid.zValues = samples<float>(builder, {250, 375, 500, 625, 750, 875, 1000, 1125, 1250});
+    grid.z.scale = 2;
+    grid.z.offset = -250;
+    grid.xValues = {-500, -250, 0, -625, -375, -125, -750, -500, -250};
+    grid.yValues = {1000, 1000, 1000, 1250, 1250, 1250,
+        std::numeric_limits<float>::quiet_NaN(), 1500, 1500};
+    grid.zValues = {250, 375, 500, 625, 750, 875, 1000, 1125, 1250};
     // Index 2 has finite coordinates but is masked; index 6 is unmasked but not finite.
-    grid.validMask = samples<std::uint8_t>(builder, {1, 1, 0, 1, 1, 1, 1, 1, 1});
-    grid.rgb = samples<std::uint8_t>(builder, {1, 41, 81, 2, 42, 82, 3, 43, 83, 4, 44, 84,
-        5, 45, 85, 6, 46, 86, 7, 47, 87, 8, 48, 88, 9, 49, 89});
-    grid.intensity = samples<float>(builder, {1, 2, 3, 4, 5, 6, 7, 8, 9});
-    grid.intensityValidMask = samples<std::uint8_t>(builder, {1, 0, 1, 1, 1, 1, 1, 1, 1});
-    grid.confidence = samples<float>(builder, {10, 20, 30, 40, 50, 60, 70, 80, 90});
-    grid.confidenceValidMask = samples<std::uint8_t>(builder, {1, 1, 1, 0, 1, 1, 1, 0, 1});
+    grid.validMask = {1, 1, 0, 1, 1, 1, 1, 1, 1};
+    grid.rgb = {1, 41, 81, 2, 42, 82, 3, 43, 83, 4, 44, 84,
+        5, 45, 85, 6, 46, 86, 7, 47, 87, 8, 48, 88, 9, 49, 89};
+    grid.intensityValues = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    grid.intensityValidMask = {1, 0, 1, 1, 1, 1, 1, 1, 1};
+    grid.confidenceValues = {10, 20, 30, 40, 50, 60, 70, 80, 90};
+    grid.confidenceValidMask = {1, 1, 1, 0, 1, 1, 1, 0, 1};
     grid.intensityField = {"return-strength", "Return Strength", "count", MeasurementValueDomain::Native,
         MeasurementSampleKind::GridSample, 12};
     return grid;
@@ -58,6 +59,13 @@ template <typename T>
 std::vector<T> values(const GraphicsSpan<T>& span)
 {
     return {span.begin(), span.end()};
+}
+
+/** The heights as they are stored. */
+std::vector<float> heightsOf(const GraphicsRangeHandle& range)
+{
+    const auto bytes = samplesOf(range.frame(), range->z.samples);
+    return values(GraphicsFrameAssembler::slice<float>(bytes, 0U, bytes.size() / sizeof(float)).value());
 }
 
 void signedReferencePlaneDistanceUsesCalibratedMillimetres()
@@ -114,10 +122,9 @@ void calibratedGeometryAndLifetime()
     PointCloudData cloud;
     SurfaceMeshData mesh;
     {
-        GraphicsFrameAssembler source;
-        const auto grid = sparseGrid(source);
-        const auto gridHandle = publishedRange(grid);
-        sourceLife = grid.zValues.allocation()->life();
+        const auto gridHandle = publishedRange(sparseGrid());
+        const auto heights = samplesOf(gridHandle.frame(), gridHandle->z.samples);
+        sourceLife = heights.allocation()->life();
         assert(sourceLife && sourceLife.alive());
 
         GraphicsFrameAssembler output;
@@ -132,7 +139,7 @@ void calibratedGeometryAndLifetime()
         assert(published);
         cloud = published.value().firstPointCloud()->payload;
         mesh = published.value().firstSurface()->payload;
-        assert(cloud.xyz.allocation().get() != grid.zValues.allocation().get());
+        assert(cloud.xyz.allocation().get() != heights.allocation().get());
     }
     assert(!sourceLife.alive());
     assert(cloud.isValid() && mesh.isValid());
@@ -163,14 +170,13 @@ void cellPerimeterTriangulatesEveryValidityMask()
     // Bits are row-major TL, TR, BL, BR. Enumerate expected compact indices
     // independently to pin the TL-to-BR diagonal and the triangle order.
     for (unsigned mask = 0; mask != 16; ++mask) {
-        GraphicsFrameAssembler source;
-        RangeFrame grid;
+        RangeSamples grid;
         grid.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         grid.width = grid.height = 2;
         grid.lengthUnit = GraphicsLengthUnit::Millimeter;
-        grid.zValues = samples<float>(source, {3, 1, 4, 2});
-        grid.validMask = samples<std::uint8_t>(source, {std::uint8_t(bool(mask & 1U)),
-            std::uint8_t(bool(mask & 2U)), std::uint8_t(bool(mask & 4U)), std::uint8_t(bool(mask & 8U))});
+        grid.zValues = {3, 1, 4, 2};
+        grid.validMask = {std::uint8_t(bool(mask & 1U)),
+            std::uint8_t(bool(mask & 2U)), std::uint8_t(bool(mask & 4U)), std::uint8_t(bool(mask & 8U))};
         GraphicsFrameAssembler output;
         const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, publishedRange(grid));
         switch (mask) {
@@ -192,13 +198,12 @@ void cellPerimeterTriangulatesEveryValidityMask()
 
 void centerHoleKeepsCompactSurfaceTriangles()
 {
-    GraphicsFrameAssembler source;
-    RangeFrame grid;
+    RangeSamples grid;
     grid.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     grid.width = grid.height = 3;
     grid.lengthUnit = GraphicsLengthUnit::Millimeter;
-    grid.zValues = samples<float>(source, {2, 3, 5, 7, 11, 13, 17, 19, 23});
-    grid.validMask = samples<std::uint8_t>(source, {1, 1, 1, 1, 0, 1, 1, 1, 1});
+    grid.zValues = {2, 3, 5, 7, 11, 13, 17, 19, 23};
+    grid.validMask = {1, 1, 1, 1, 0, 1, 1, 1, 1};
     GraphicsFrameAssembler output;
     const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, publishedRange(grid));
     assert(mesh && mesh.value().isValid() && mesh.value().xyz.size() == 8 * 3);
@@ -209,22 +214,21 @@ void centerHoleKeepsCompactSurfaceTriangles()
 
 void preservesSignedCalibrationAndMaskedRowOrder()
 {
-    GraphicsFrameAssembler source;
-    RangeFrame grid;
+    RangeSamples grid;
     grid.width = 2;
     grid.height = 3;
     grid.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     grid.lengthUnit = GraphicsLengthUnit::Micrometer;
-    grid.zScale = -2;
-    grid.zOffset = 3000;
+    grid.z.scale = -2;
+    grid.z.offset = 3000;
     // Explicit coordinates are not sorted: row 0 moves left and downward,
     // row 2 reverses both directions. The middle row has no valid geometry.
-    grid.xValues = samples<float>(source, {-500, -1250, 0, 0, -1750, 250});
-    grid.yValues = samples<float>(source, {500, -250, 0, 0, -1500, -750});
-    grid.zValues = samples<float>(source, {500, 1000, 1500, 2000, 2500, 3000});
-    grid.validMask = samples<std::uint8_t>(source, {1, 1, 0, 0, 1, 1});
-    grid.rgb = samples<std::uint8_t>(source, {11, 12, 13, 21, 22, 23, 31, 32, 33,
-        41, 42, 43, 51, 52, 53, 61, 62, 63});
+    grid.xValues = {-500, -1250, 0, 0, -1750, 250};
+    grid.yValues = {500, -250, 0, 0, -1500, -750};
+    grid.zValues = {500, 1000, 1500, 2000, 2500, 3000};
+    grid.validMask = {1, 1, 0, 0, 1, 1};
+    grid.rgb = {11, 12, 13, 21, 22, 23, 31, 32, 33,
+        41, 42, 43, 51, 52, 53, 61, 62, 63};
 
     const auto gridHandle = publishedRange(grid);
     GraphicsFrameAssembler output;
@@ -288,21 +292,19 @@ public:
 void preparesNativeSurfaceWithOriginalSamplesAndUnits()
 {
     using GraphicsRangeGeometry::detail::prepareRangeSurface;
-    GraphicsFrameAssembler source;
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 3;
     frame.height = 2;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
     frame.lengthUnit = GraphicsLengthUnit::Micrometer;
-    frame.zScale = 2;
-    frame.zOffset = -1000;
-    frame.zValues = samples<float>(source, {500, 9999, 1000, 1500, 2000, 2500});
-    frame.rangeRaw = samples<std::uint16_t>(source, {50, 99, 100, 150, 200, 250});
-    frame.validMask = samples<std::uint8_t>(source, {1, 0, 1, 1, 1, 1});
-    frame.intensity = samples<float>(source, {20, 999, 22, 70, 24, 25});
-    frame.intensityValidMask = samples<std::uint8_t>(source, {1, 1, 1, 0, 1, 1});
-    frame.confidence = samples<float>(source, {10, 999, 30, 40, 50, 60});
-    frame.rgb = samples<std::uint8_t>(source, {1,2,3, 4,5,6, 7,8,9, 10,11,12, 13,14,15, 16,17,18});
+    frame.z.scale = 2;
+    frame.z.offset = -1000;
+    frame.zValues = {500, 9999, 1000, 1500, 2000, 2500};
+    frame.validMask = {1, 0, 1, 1, 1, 1};
+    frame.intensityValues = {20, 999, 22, 70, 24, 25};
+    frame.intensityValidMask = {1, 1, 1, 0, 1, 1};
+    frame.confidenceValues = {10, 999, 30, 40, 50, 60};
+    frame.rgb = {1,2,3, 4,5,6, 7,8,9, 10,11,12, 13,14,15, 16,17,18};
 
     const auto pixels = prepareRangeSurface(publishedRange(frame));
     assert(pixels && pixels->topology->width == 3 && pixels->topology->height == 2);
@@ -322,22 +324,22 @@ void preparesNativeSurfaceWithOriginalSamplesAndUnits()
     // The copied arrays are render coordinates; the original sample is still
     // addressable through both topology directions without measuring the mesh.
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    frame.xValues = samples<float>(source, {-1000, 1000, 2000, -4000, 5000, 6000});
-    frame.yValues = samples<float>(source, {-2000, 0, 0, 3000, 4000, 5000});
+    frame.xValues = {-1000, 1000, 2000, -4000, 5000, 6000};
+    frame.yValues = {-2000, 0, 0, 3000, 4000, 5000};
     const auto physical = prepareRangeSurface(publishedRange(frame), pixels->topology);
     assert(physical && physical->topology != pixels->topology && physical->topology->explicitCoordinates);
     assert((physical->xyz == std::vector<float>{-1,-2,0, 2,0,1, -4,3,2, 5,4,3, 6,5,4}));
     const auto sample = physical->topology->validIndices[2];
     assert(sample == 3 && physical->topology->pointIds[sample] == 2);
-    assert(frame.zValues[sample] == 1500 && frame.rangeRaw[sample] == 150);
+    assert(frame.zValues[sample] == 1500);
 
     // Reuse does not substitute stale measurement values. When a hole closes,
     // this source sample changes point ID, but not its row-major identity.
-    frame.zValues = samples<float>(source, {500, 9999, 1000, 3500, 2000, 2500});
+    frame.zValues = {500, 9999, 1000, 3500, 2000, 2500};
     const auto updated = prepareRangeSurface(publishedRange(frame), physical->topology);
     assert(updated && updated->topology == physical->topology);
     assert(updated->heights[2] == 6 && physical->heights[2] == 2);
-    frame.validMask = samples<std::uint8_t>(source, {1, 1, 1, 1, 1, 1});
+    frame.validMask = {1, 1, 1, 1, 1, 1};
     const auto filled = prepareRangeSurface(publishedRange(frame), updated->topology);
     assert(filled && filled->topology != updated->topology);
     assert(filled->topology->validIndices[3] == sample && filled->topology->pointIds[sample] == 3);
@@ -361,9 +363,7 @@ void observedCancellationDoesNotResumeAfterReset()
 
 void rejectsAndReleasesUnpublishedStorage()
 {
-    GraphicsFrameAssembler source;
-    const auto grid = sparseGrid(source);
-    const auto gridHandle = publishedRange(grid);
+    const auto gridHandle = publishedRange(sparseGrid());
     for (const bool cancel : {false, true}) {
         auto allocator = std::make_shared<TrackingAllocator>();
         std::atomic<bool> stop{false};
@@ -409,7 +409,7 @@ PointCloudData shuffledGridCloud(GraphicsFrameAssembler& source)
 void restoresShuffledUniformGridAndMesh()
 {
     GraphicsAllocationLifeRef sourceLife;
-    RangeFrame cloudRange, meshRange;
+    GraphicsRangeHandle cloudRange, meshRange;
     const auto allocator = std::make_shared<TrackingAllocator>();
     {
         GraphicsFrameAssembler source;
@@ -427,23 +427,23 @@ void restoresShuffledUniformGridAndMesh()
         auto restoredCloud = GraphicsRangeGeometry::restoreGrid(output, cloud);
         auto restoredMesh = GraphicsRangeGeometry::restoreGrid(output, mesh);
         assert(restoredCloud && restoredMesh && allocator->calls == 2 && output.openWriteRegions() == 0);
-        output.addRange("cloud", std::move(restoredCloud).value());
-        output.addRange("mesh", std::move(restoredMesh).value());
+        addGraphicsRange(output, "cloud", std::move(restoredCloud).value(), {});
+        addGraphicsRange(output, "mesh", std::move(restoredMesh).value(), {});
         auto published = std::move(output).publish();
         assert(published);
-        cloudRange = published.value().ranges()[0].payload;
-        meshRange = published.value().ranges()[1].payload;
+        cloudRange = GraphicsRangeHandle(published.value(), published.value().ranges()[0]);
+        meshRange = GraphicsRangeHandle(published.value(), published.value().ranges()[1]);
     }
     assert(!sourceLife.alive());
-    assert(cloudRange.lengthUnit == GraphicsLengthUnit::Nanometer);
-    assert(meshRange.lengthUnit == GraphicsLengthUnit::Unspecified);
-    for (const auto* grid : {&cloudRange, &meshRange}) {
+    assert(cloudRange->lengthUnit == GraphicsLengthUnit::Nanometer);
+    assert(meshRange->lengthUnit == GraphicsLengthUnit::Unspecified);
+    for (const auto& grid : {cloudRange, meshRange}) {
         assert(grid->isValid() && grid->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
-        assert(grid->width == 3 && grid->height == 2 && grid->validMask.empty());
+        assert(grid->width == 3 && grid->height == 2 && !grid->z.validity);
         assert(grid->xOffset == static_cast<double>(0.1F) && grid->yOffset == 10);
         assert(grid->xScale == (static_cast<double>(0.3F) - static_cast<double>(0.1F)) / 2 && grid->yScale == 4);
-        assert(grid->zScale == 1 && grid->zOffset == 0);
-        assert((values(grid->zValues) == std::vector<float>{10, 20, 30, 40, 50, 60}));
+        assert(grid->z.scale == 1 && grid->z.offset == 0);
+        assert((heightsOf(grid) == std::vector<float>{10, 20, 30, 40, 50, 60}));
     }
 }
 
@@ -497,7 +497,7 @@ void projectsUnorganizedPointsWithoutRetainingTheirBacking()
     using namespace GraphicsRangeGeometry;
     const auto allocator = std::make_shared<TrackingAllocator>();
     GraphicsAllocationLifeRef sourceLife;
-    RangeFrame retained;
+    GraphicsRangeHandle retained;
     {
         GraphicsFrameAssembler source;
         const auto cloud = unorganizedProjectionCloud(source);
@@ -509,37 +509,37 @@ void projectsUnorganizedPointsWithoutRetainingTheirBacking()
         const auto upper = project(output, cloud, {ProjectionPlane::XY, ProjectionSide::Positive, 1});
         const auto lower = project(output, cloud, {ProjectionPlane::XY, ProjectionSide::Negative, 1});
         assert(upper && lower);
-        for (const auto* range : {&upper.value(), &lower.value()}) {
-            assert(range->isValid() && range->lengthUnit == GraphicsLengthUnit::Micrometer);
+        for (const auto* grid : {&upper.value(), &lower.value()}) {
+            const auto* const range = &grid->range;
+            const auto& heights = grid->heights;
+            assert(range->lengthUnit == GraphicsLengthUnit::Micrometer);
             assert(range->xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical);
             assert(range->width == 3 && range->height == 3);
             assert(range->xOffset == -4 && range->yOffset == 10 && range->xScale == 1 && range->yScale == 1);
-            assert(range->zScale == 1 && range->zOffset == 0);
-            assert((values(range->validMask) == std::vector<std::uint8_t>{1, 1, 1, 0, 0, 0, 0, 0, 1}));
-            assert(range->zValues[1] == 4 && range->zValues[2] == 0 && std::signbit(range->zValues[2]));
-            assert(std::isnan(range->zValues[4]) && range->zValues[8] == 3);
+            assert(range->z.scale == 1 && range->z.offset == 0);
+            assert(heights.size() == 9U && heights[1] == 4 && heights[2] == 0 && std::signbit(heights[2]));
+            for (std::size_t empty = 3; empty != 8; ++empty) assert(std::isnan(heights[empty]));
+            assert(heights[8] == 3);
         }
-        assert(upper.value().zValues[0] == 5 && lower.value().zValues[0] == -1);
+        assert(upper.value().heights[0] == 5 && lower.value().heights[0] == -1);
         const auto xz = project(output, cloud, {ProjectionPlane::XZ, ProjectionSide::Negative, 1});
         const auto yz = project(output, cloud, {ProjectionPlane::YZ, ProjectionSide::Positive, 1});
         assert(xz && yz);
-        assert(xz.value().xOffset == -4 && yz.value().xOffset == 10);
-        for (const auto* range : {&xz.value(), &yz.value()}) {
-            assert(range->width == 3 && range->height == 7 && range->yOffset == -1);
-            assert(range->validMask[14] == 1);
-        }
-        assert(xz.value().zValues[14] == 12 && yz.value().zValues[14] == -2);
-        assert(xz.value().zValues[5] == 10 && yz.value().zValues[3] == -2);
-        assert(allocator->calls == 8 && output.openWriteRegions() == 0);
+        assert(xz.value().range.xOffset == -4 && yz.value().range.xOffset == 10);
+        for (const auto* grid : {&xz.value(), &yz.value()})
+            assert(grid->range.width == 3 && grid->range.height == 7 && grid->range.yOffset == -1);
+        assert(xz.value().heights[14] == 12 && yz.value().heights[14] == -2);
+        assert(xz.value().heights[5] == 10 && yz.value().heights[3] == -2);
+        assert(allocator->calls == 4 && output.openWriteRegions() == 0);
 
-        output.addRange("projected", upper.value());
+        addGraphicsRange(output, "projected", upper.value(), {});
         const auto published = std::move(output).publish();
         assert(published);
-        retained = published.value().ranges().front().payload;
-        assert(retained.zValues.allocation().get() != cloud.xyz.allocation().get());
+        retained = GraphicsRangeHandle(published.value(), published.value().ranges().front());
+        assert(samplesOf(retained.frame(), retained->z.samples).allocation().get() != cloud.xyz.allocation().get());
     }
-    assert(!sourceLife.alive() && retained.zValues.allocation()->state() == GraphicsAllocationState::Published);
-    assert(retained.isValid() && retained.zValues[0] == 5 && std::isnan(retained.zValues[4]));
+    assert(!sourceLife.alive() && samplesOf(retained.frame(), retained->z.samples).allocation()->state() == GraphicsAllocationState::Published);
+    assert(retained.isValid() && heightsOf(retained)[0] == 5 && std::isnan(heightsOf(retained)[4]));
 }
 
 void rejectsPointProjectionAndReleasesReservations()
@@ -576,8 +576,7 @@ void rejectsPointProjectionAndReleasesReservations()
     check(malformed, {}, GraphicsFrameError::InvalidInput, 0); // One cell beyond the cap.
     malformed.xyz = samples<float>(source, {0, 0, 1, 1'999'999, 0, 2});
     check(malformed, {}, GraphicsFrameError::Capacity, 1, 1); // Exactly at the cap; asks for storage.
-    check(cloud, {}, GraphicsFrameError::Capacity, 2, 2); // Z was reserved; mask was refused.
-    check(cloud, {}, GraphicsFrameError::InvalidInput, 2, 0, true); // Stop during allocation.
+    check(cloud, {}, GraphicsFrameError::InvalidInput, 1, 0, true); // Stop during allocation.
     check(cloud, {}, GraphicsFrameError::InvalidInput, 0, 0, false, true);
 
     GraphicsFrameContext disconnected(nullptr);

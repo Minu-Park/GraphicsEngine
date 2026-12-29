@@ -2,7 +2,9 @@
 #undef NDEBUG
 #endif
 
+#include "GraphicsRangeFixture.h"
 #include "data/GraphicsMeshProjection.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
@@ -68,14 +70,14 @@ public:
 void allPlanesSidesAndLifetime()
 {
     constexpr float nearDepth[]{-5.0F, -3.0F, -1.0F, -1.0F, 1.0F, 0.0F, 3.0F, 0.0F, 0.0F};
-    constexpr std::uint8_t mask[]{1, 1, 1, 1, 1, 0, 1, 0, 0};
+    constexpr bool covered[]{true, true, true, true, true, false, true, false, false};
 
     for (const auto plane : {ProjectionPlane::XY, ProjectionPlane::XZ, ProjectionPlane::YZ})
     {
         auto allocator = std::make_shared<TrackingAllocator>();
         GraphicsFrameContext context(allocator);
         GraphicsAllocationLifeRef donor;
-        RangeFrame retained;
+        GraphicsRangeHandle retained;
         {
             GraphicsFrameAssembler source;
             // Includes both CCW and CW windings on the foreground layer.
@@ -88,37 +90,39 @@ void allPlanesSidesAndLifetime()
             GraphicsFrameAssembler destination(context);
             const auto back = GraphicsMeshProjection::project(destination, surface, {plane, ProjectionSide::Negative, 1.0});
             const auto front = GraphicsMeshProjection::project(destination, surface, {plane, ProjectionSide::Positive, 1.0});
-            assert(back && front && allocator->count == 4U && destination.openWriteRegions() == 0U);
+            assert(back && front && allocator->count == 2U && destination.openWriteRegions() == 0U);
 
             for (const auto* output : {&back.value(), &front.value()})
             {
-                assert(output->isValid() && output->lengthUnit == GraphicsLengthUnit::Micrometer);
-                assert(output->width == 3 && output->height == 3);
-                assert(output->xOffset == -4.0 && output->yOffset == 6.0);
-                assert(output->xScale == 1.0 && output->yScale == 1.0 && output->zScale == 1.0 && output->zOffset == 0.0);
+                const RangeFrame& range = output->range;
+                assert(range.lengthUnit == GraphicsLengthUnit::Micrometer);
+                assert(range.width == 3 && range.height == 3 && output->heights.size() == 9U);
+                assert(range.xOffset == -4.0 && range.yOffset == 6.0);
+                assert(range.xScale == 1.0 && range.yScale == 1.0 && range.z.scale == 1.0 && range.z.offset == 0.0);
                 for (std::size_t i = 0; i < 9U; ++i)
                 {
-                    assert(output->validMask[i] == mask[i]);
-                    if (mask[i])
+                    if (covered[i])
                     {
                         const float expected = nearDepth[i] + (output == &front.value() ? 11.0F : 0.0F);
-                        assert(std::abs(output->zValues[i] - expected) < 1.0e-5F);
+                        assert(std::abs(output->heights[i] - expected) < 1.0e-5F);
                     }
                     else
                     {
-                        assert(std::isnan(output->zValues[i]));
+                        assert(std::isnan(output->heights[i]));
                     }
                 }
             }
 
-            assert(front.value().zValues.allocation().get() != surface.xyz.allocation().get());
-            destination.addRange("mesh-rays", front.value());
+            assert(front.value().heights.allocation().get() != surface.xyz.allocation().get());
+            addGraphicsRange(destination, "mesh-rays", front.value(), {});
             const auto frame = std::move(destination).publish();
             assert(frame);
-            retained = frame.value().ranges().front().payload;
+            retained = GraphicsRangeHandle(frame.value(), frame.value().ranges().front());
         }
         assert(!donor.alive() && retained.isValid());
-        assert(retained.zValues[4] == 12.0F && std::isnan(retained.zValues[8]));
+        const GraphicsRangeReader reader(retained);
+        assert(reader.value(RangeFrameChannel::Range, 1, 1, GraphicsLengthUnit::Micrometer) == 12.0);
+        assert(!reader.value(RangeFrameChannel::Range, 2, 2, GraphicsLengthUnit::Micrometer));
     }
 }
 
@@ -134,7 +138,7 @@ void deterministicBoundaryAndSharedEdges()
     const auto projected = GraphicsMeshProjection::project(
         destination, quad, {ProjectionPlane::XY, ProjectionSide::Positive, 0.5});
     assert(projected);
-    const auto& range = projected.value();
+    const auto& [range, heights] = projected.value();
     assert(range.width == 5 && range.height == 5);
     for (int row = 0; row < range.height; ++row)
     {
@@ -142,11 +146,10 @@ void deterministicBoundaryAndSharedEdges()
         {
             const std::size_t idx = static_cast<std::size_t>(row) * static_cast<std::size_t>(range.width)
                 + static_cast<std::size_t>(col);
-            assert(range.validMask[idx] == 1U);
             const double x = range.xOffset + col * range.xScale;
             const double y = range.yOffset + row * range.yScale;
             const float expected = static_cast<float>(2.0 * x + 3.0 * y + 1.0);
-            assert(std::abs(range.zValues[idx] - expected) < 1.0e-5F);
+            assert(std::abs(heights[idx] - expected) < 1.0e-5F);
         }
     }
 
@@ -162,10 +165,10 @@ void deterministicBoundaryAndSharedEdges()
     const auto outsideEdge = GraphicsMeshProjection::project(
         destination, layered, {ProjectionPlane::XY, ProjectionSide::Positive, 0.500000001});
     assert(onEdge && outsideEdge);
-    assert(onEdge.value().width == 3 && outsideEdge.value().width == 3);
-    const std::size_t diagIdx = 1U + static_cast<std::size_t>(onEdge.value().width);
-    assert(onEdge.value().validMask[diagIdx] == 1U && onEdge.value().zValues[diagIdx] == 10.0F);
-    assert(outsideEdge.value().validMask[diagIdx] == 1U && outsideEdge.value().zValues[diagIdx] == 0.0F);
+    assert(onEdge.value().range.width == 3 && outsideEdge.value().range.width == 3);
+    const std::size_t diagIdx = 1U + static_cast<std::size_t>(onEdge.value().range.width);
+    assert(onEdge.value().heights[diagIdx] == 10.0F);
+    assert(outsideEdge.value().heights[diagIdx] == 0.0F);
 }
 
 void offRayDonorTrianglesDoNotAffectHits()
@@ -199,30 +202,23 @@ void offRayDonorTrianglesDoNotAffectHits()
         const auto result = GraphicsMeshProjection::project(
             destination, surface, {ProjectionPlane::XY, ProjectionSide::Positive, 1.0});
         assert(result);
-        const auto& range = result.value();
+        const auto& [range, heights] = result.value();
         const int col = static_cast<int>(-range.xOffset);
         assert(range.yOffset == 0.0 && col >= 0 && col < range.width && range.height > 1);
         const std::size_t idx = static_cast<std::size_t>(range.width) + static_cast<std::size_t>(col);
-        return std::make_pair(range.validMask[idx], range.zValues[idx]);
+        return heights[idx];
     };
 
     // When foreground triangle reaches x == 0, sample (0, 1) hits +10 with or without donor triangles.
-    const auto [mNoDonors, zNoDonors] = evaluate(false, true, true);
-    const auto [mWithDonors, zWithDonors] = evaluate(true, true, true);
-    assert(mNoDonors == 1U && zNoDonors == 10.0F);
-    assert(mWithDonors == 1U && zWithDonors == 10.0F);
+    assert(evaluate(false, true, true) == 10.0F);
+    assert(evaluate(true, true, true) == 10.0F);
 
     // When foreground stops at -1e-6, sample (0, 1) cleanly falls through to back (0) or misses (NaN),
     // identically with or without donor triangles.
-    const auto [mBackNoDonors, zBackNoDonors] = evaluate(false, true, false);
-    const auto [mBackWithDonors, zBackWithDonors] = evaluate(true, true, false);
-    assert(mBackNoDonors == 1U && zBackNoDonors == 0.0F);
-    assert(mBackWithDonors == 1U && zBackWithDonors == 0.0F);
-
-    const auto [mMissNoDonors, zMissNoDonors] = evaluate(false, false, false);
-    const auto [mMissWithDonors, zMissWithDonors] = evaluate(true, false, false);
-    assert(mMissNoDonors == 0U && std::isnan(zMissNoDonors));
-    assert(mMissWithDonors == 0U && std::isnan(zMissWithDonors));
+    assert(evaluate(false, true, false) == 0.0F);
+    assert(evaluate(true, true, false) == 0.0F);
+    assert(std::isnan(evaluate(false, false, false)));
+    assert(std::isnan(evaluate(true, false, false)));
 }
 
 void degenerateAndNonFiniteInputs()
@@ -246,7 +242,7 @@ void degenerateAndNonFiniteInputs()
         {0, 1, 2, 3, 4, 5});
     const auto mixedRes = GraphicsMeshProjection::project(
         destination, mixed, {ProjectionPlane::XY, ProjectionSide::Positive, 1.0});
-    assert(mixedRes && mixedRes.value().validMask[0] == 1U && mixedRes.value().zValues[0] == 3.0F);
+    assert(mixedRes && mixedRes.value().heights[0] == 3.0F);
 
     // Non-finite vertex coordinates (NaN / +Inf / -Inf) are rejected with InvalidInput.
     for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
@@ -264,14 +260,13 @@ void failuresAndCancellationDoNotPublish()
     GraphicsFrameAssembler source;
     const auto surface = makeMesh(source, ProjectionPlane::XY, {0, 0, 0, 2, 0, 0, 0, 2, 0}, {0, 1, 2});
 
-    for (const unsigned denied : {1U, 2U})
     {
         auto allocator = std::make_shared<TrackingAllocator>();
-        allocator->denied = denied;
+        allocator->denied = 1U;
         GraphicsFrameContext context(allocator);
         GraphicsFrameAssembler destination(context);
         assert(GraphicsMeshProjection::project(destination, surface, {}).error() == GraphicsFrameError::Capacity);
-        assert(allocator->count == denied && !allocator->first.alive() && destination.openWriteRegions() == 0U);
+        assert(allocator->count == 1U && destination.openWriteRegions() == 0U);
     }
 
     auto allocator = std::make_shared<TrackingAllocator>();
