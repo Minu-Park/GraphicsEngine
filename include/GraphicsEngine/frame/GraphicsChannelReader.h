@@ -194,7 +194,7 @@ public:
     [[nodiscard]] int height() const noexcept { return m_height; }
     [[nodiscard]] const GraphicsChannel& channel() const noexcept { return m_channel; }
 
-    /** Whether the component holds every sample. A shortened transfer can end earlier. */
+    /** Whether the component holds every sample of this channel. A shortened transfer can end earlier. */
     [[nodiscard]] bool isComplete() const noexcept { return m_complete; }
 
     /** The stored value. Nothing for a pixel outside the component or a sample beyond the received bytes. */
@@ -292,6 +292,10 @@ public:
     }
 
 private:
+    static constexpr std::uint64_t kMaximumSize = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
+    /** Leaves room to add a few positions without an overflow. */
+    static constexpr std::int64_t kMaximumBit = (std::numeric_limits<std::int64_t>::max)() / 8;
+
     /** How visit() reads samples that are not ordinary numbers of the computer. */
     enum class Loop : std::uint8_t
     {
@@ -354,10 +358,6 @@ private:
     {
         using ByteOrder = GraphicsSampleByteOrder;
         using Type = GraphicsSampleType;
-        constexpr auto kMaximumSize = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
-        // Leaves room to add a few positions without an overflow.
-        constexpr std::int64_t kMaximumBit = (std::numeric_limits<std::int64_t>::max)() / 8;
-
         if (index >= layout.channels.size())
             return layout.problem != nullptr ? layout.problem : "the component has no such channel";
         m_channel = layout.channels[index];
