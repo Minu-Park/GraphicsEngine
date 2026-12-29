@@ -732,6 +732,11 @@ void testHandWrittenLayouts() {
     auto threeFx = makeHandSingle(9, 1, {10, 30, 20, 40, 60, 50, 70, 90, 80}, makeChannel(GraphicsChannelRole::Mono,
         GraphicsSampleType::Unsigned, 8, position(0U, 0U, 24U, 3U, {{0U, 8U}, {16U, 8U}, {8U, 8U}}, 72)));
     checkChannel(threeFx.reader(), {{10, 20, 30, 40, 50, 60, 70, 80, 90}});
+    // One sample for all pixels, shared by more columns than a shift of the column can count together with the group.
+    std::vector<GraphicsBitRange> manyRanges(4U, GraphicsBitRange{0U, 8U});
+    auto sharedFx = makeHandSingle(3, 1, {77, 0, 0, 0, 0, 0, 0, 0}, makeChannel(GraphicsChannelRole::Mono,
+        GraphicsSampleType::Unsigned, 8, position(0U, 0U, 32U, 4U, manyRanges, 32), 1U << 30U));
+    checkChannel(sharedFx.reader(), {{77, 77, 77}});
     // Two ranges in groups from the bottom up. The last row begins before the part, but its samples do not.
     auto splitFx = makeHandSingle(1, 2, {0xA5, 0x3C, 0x7E, 0, 0, 0, 0, 0, 0}, makeChannel(GraphicsChannelRole::Mono,
         GraphicsSampleType::Unsigned, 12, position(0U, 0U, 24U, 1U, {{12U, 4U}, {16U, 8U}}, -8)));

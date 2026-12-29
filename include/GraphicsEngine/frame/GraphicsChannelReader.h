@@ -83,14 +83,26 @@ struct WordSamples
 };
 
 /** Eight bytes around a bit, without leaving the readable bytes. The part has at least eight of them. */
+struct LoadedBits
+{
+    std::uint64_t word;
+    /** Where the bit is in the word. */
+    unsigned shift;
+
+    LoadedBits(const std::uint8_t* bytes, const std::int64_t lastLoad, const std::int64_t bit) noexcept
+    {
+        const std::int64_t byte = bit >> 3;
+        const std::int64_t load = byte < lastLoad ? byte : lastLoad;
+        std::memcpy(&word, bytes + load, sizeof(word));
+        shift = static_cast<unsigned>(bit - load * 8);
+    }
+};
+
 [[nodiscard]] inline std::uint64_t bitsAt(const std::uint8_t* bytes, const std::int64_t lastLoad,
                                           const std::int64_t bit, const std::uint64_t mask) noexcept
 {
-    const std::int64_t byte = bit >> 3;
-    const std::int64_t load = byte < lastLoad ? byte : lastLoad;
-    std::uint64_t word;
-    std::memcpy(&word, bytes + load, sizeof(word));
-    return word >> static_cast<unsigned>(bit - load * 8) & mask;
+    const LoadedBits loaded(bytes, lastLoad, bit);
+    return loaded.word >> loaded.shift & mask;
 }
 
 /** Unsigned samples of up to 32 bits that begin at any bit, at a fixed distance. */
@@ -111,60 +123,54 @@ struct BitSamples
     }
 };
 
-/** The group of columns of a pixel. Every count is a power of two, because a division for each sample is slow. */
-struct SampleGroups
-{
-    std::int64_t firstBit;
-    std::int64_t rowStep;
-    std::int64_t groupStep;
-    unsigned rowShift;
-    unsigned columnShift;
-    unsigned groupShift;
-    unsigned lastInGroup;
-
-    [[nodiscard]] std::int64_t groupAt(const int column, const int row) const noexcept
-    {
-        return firstBit + (row >> rowShift) * rowStep + (column >> columnShift >> groupShift) * groupStep;
-    }
-    [[nodiscard]] std::size_t indexInGroup(const int column) const noexcept
-    {
-        return static_cast<unsigned>(column) >> columnShift & lastInGroup;
-    }
-};
-
-/** Unsigned samples of up to 32 bits in groups of columns, or shared by several pixels. */
+/**
+ * Unsigned samples of up to 32 bits in groups of columns, or shared by several pixels. Every count is a power of two,
+ * because a division for each sample is slow.
+ */
 struct GroupSamples
 {
     const std::uint8_t* bytes;
     std::int64_t lastLoad;
-    SampleGroups groups;
+    std::int64_t firstBit;
+    std::int64_t rowStep;
+    std::int64_t groupStep;
     const GraphicsBitRange* ranges;
     std::uint64_t mask;
+    unsigned rowShift;
+    unsigned columnShift;
+    /** From the pixel to the group. */
+    unsigned groupShift;
+    unsigned lastInGroup;
 
     [[nodiscard]] double operator()(const int column, const int row) const noexcept
     {
-        const std::int64_t bit = groups.groupAt(column, row) + ranges[groups.indexInGroup(column)].firstBit;
-        return static_cast<double>(static_cast<std::int64_t>(bitsAt(bytes, lastLoad, bit, mask)));
+        const auto& range = ranges[static_cast<unsigned>(column) >> columnShift & lastInGroup];
+        const std::int64_t group = firstBit + (row >> rowShift) * rowStep + (column >> groupShift) * groupStep;
+        return static_cast<double>(static_cast<std::int64_t>(bitsAt(bytes, lastLoad, group + range.firstBit, mask)));
     }
 };
 
-/** Unsigned samples of up to 32 bits in two ranges. One load of eight bytes covers a group. */
+/** Unsigned samples of up to 32 bits in two ranges, one for each pixel. One load of eight bytes covers a group. */
 struct SplitSamples
 {
     const std::uint8_t* bytes;
     std::int64_t lastLoad;
-    SampleGroups groups;
+    std::int64_t firstBit;
+    std::int64_t rowStep;
+    std::int64_t groupStep;
     const GraphicsBitRange* ranges;
     std::uint64_t lowMask;
     std::uint64_t highMask;
     unsigned lowBits;
+    unsigned groupShift;
+    unsigned lastInGroup;
 
     [[nodiscard]] double operator()(const int column, const int row) const noexcept
     {
-        const std::uint64_t group = bitsAt(bytes, lastLoad, groups.groupAt(column, row), ~std::uint64_t{0U});
-        const auto* range = ranges + groups.indexInGroup(column) * 2U;
-        const std::uint64_t low = group >> range[0].firstBit & lowMask;
-        const std::uint64_t high = group >> range[1].firstBit & highMask;
+        const LoadedBits group(bytes, lastLoad, firstBit + row * rowStep + (column >> groupShift) * groupStep);
+        const auto* range = ranges + std::size_t{static_cast<unsigned>(column) & lastInGroup} * 2U;
+        const std::uint64_t low = group.word >> (group.shift + range[0].firstBit) & lowMask;
+        const std::uint64_t high = group.word >> (group.shift + range[1].firstBit) & highMask;
         return static_cast<double>(static_cast<std::int64_t>(low | high << lowBits));
     }
 };
@@ -307,15 +313,21 @@ public:
         }
         else if (m_loop == Loop::Groups)
         {
-            body(GroupSamples{m_bytes.data(), lastLoad, sampleGroups(), m_channel.position->bitRanges.data(),
-                              (std::uint64_t{1U} << m_channel.bits) - 1U});
+            const auto& position = *m_channel.position;
+            const unsigned columnShift = shiftOf(m_channel.columnsPerSample);
+            body(GroupSamples{m_bytes.data(), lastLoad, static_cast<std::int64_t>(position.firstBit), m_rowStepBits,
+                              static_cast<std::int64_t>(position.groupStepBits), position.bitRanges.data(),
+                              (std::uint64_t{1U} << m_channel.bits) - 1U, shiftOf(m_channel.rowsPerSample), columnShift,
+                              columnShift + shiftOf(position.groupColumns), position.groupColumns - 1U});
         }
         else if (m_loop == Loop::Split)
         {
-            const auto* ranges = m_channel.position->bitRanges.data();
-            body(SplitSamples{m_bytes.data(), lastLoad, sampleGroups(), ranges,
+            const auto& position = *m_channel.position;
+            const auto* ranges = position.bitRanges.data();
+            body(SplitSamples{m_bytes.data(), lastLoad, static_cast<std::int64_t>(position.firstBit), m_rowStepBits,
+                              static_cast<std::int64_t>(position.groupStepBits), ranges,
                               (std::uint64_t{1U} << ranges[0].bits) - 1U, (std::uint64_t{1U} << ranges[1].bits) - 1U,
-                              ranges[0].bits});
+                              ranges[0].bits, shiftOf(position.groupColumns), position.groupColumns - 1U});
         }
         else
         {
@@ -345,14 +357,6 @@ private:
         unsigned shift = 0U;
         while (powerOfTwo >> shift > 1U) ++shift;
         return shift;
-    }
-
-    [[nodiscard]] graphics_channel_detail::SampleGroups sampleGroups() const noexcept
-    {
-        const auto& position = *m_channel.position;
-        return {static_cast<std::int64_t>(position.firstBit), m_rowStepBits,
-                static_cast<std::int64_t>(position.groupStepBits), shiftOf(m_channel.rowsPerSample),
-                shiftOf(m_channel.columnsPerSample), shiftOf(position.groupColumns), position.groupColumns - 1U};
     }
 
     /** Calls `body` if the samples are of one of these types. */
@@ -515,12 +519,12 @@ private:
         return true;
     }
 
-    /** Whether SplitSamples can read the samples: the same two sizes in each column, and all of them in one load. */
+    /** Whether SplitSamples can read them: one for each pixel, two sizes for all columns, and a group in one load. */
     [[nodiscard]] bool isSplit() const noexcept
     {
         constexpr std::uint64_t kLoadedBits = 57U; // Eight bytes from the byte of any bit.
         const auto& ranges = m_channel.position->bitRanges;
-        if (m_rangesPerSample != 2U) return false;
+        if (m_rangesPerSample != 2U || m_channel.columnsPerSample != 1U || m_channel.rowsPerSample != 1U) return false;
         for (std::size_t i = 0U; i < ranges.size(); ++i)
         {
             const std::uint64_t end = std::uint64_t{ranges[i].firstBit} + ranges[i].bits;
@@ -542,7 +546,8 @@ private:
         if (m_bytes.size() < 8U) return;
         if (even) m_loop = Loop::Bits;
         else if (isPowerOfTwo(m_channel.columnsPerSample) && isPowerOfTwo(m_channel.rowsPerSample)
-                 && isPowerOfTwo(m_channel.position->groupColumns))
+                 && isPowerOfTwo(m_channel.position->groupColumns)
+                 && std::uint64_t{m_channel.columnsPerSample} * m_channel.position->groupColumns <= kMaximumSize)
         {
             if (m_rangesPerSample == 1U) m_loop = Loop::Groups;
             else if (groupsBeginInside && isSplit()) m_loop = Loop::Split;
