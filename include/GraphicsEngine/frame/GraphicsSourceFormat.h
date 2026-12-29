@@ -49,9 +49,13 @@ struct SourceLayoutResolution
     if (!isCanonicalStandardLayoutFormat(*standardLayout)) return {nullptr, true};
     const auto* standard = sourceRegisteredPixelFormat(*standardLayout);
     if (!standard) return {nullptr, true};
-    // A reported standard code (even an unknown one) is not a vendor code
+    // GigE Vision has formats in common with PFNC, under the same codes. The registry lists only its own ones.
+    const bool shared = reported && !actual && reported->code == standardLayout->code
+        && sourcePixelAuthority(*reported) == GraphicsFormatAuthority::GigEVision
+        && sourcePixelAuthority(*standardLayout) == GraphicsFormatAuthority::Pfnc;
+    // Any other reported standard code (even an unknown one) is not a vendor code
     // that can be given another standard layout by an adapter.
-    if (reported && !sourcePixelAuthority(*reported).empty() && actual != standard)
+    if (reported && !sourcePixelAuthority(*reported).empty() && actual != standard && !shared)
         return {nullptr, true};
     return {standard, false};
 }

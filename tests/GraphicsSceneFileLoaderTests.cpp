@@ -6180,7 +6180,8 @@ void GraphicsSceneFileLoaderTests::standardConfidence32fGfdKeepsOriginalValues()
         QImage buffer;
         const auto raster=NativeImageConversion::convertGraphicsImageToQImage(displayable,buffer,{},1);
         QCOMPARE(raster,referenceRaster);
-        const auto role=explicitRole?QStringLiteral("Confidence"):QStringLiteral("Mono");
+        // Without a declared content the channel names the value.
+        const auto role=QStringLiteral("Confidence");
         for(int y=0;y<height;++y)
             for(int x=0;x<width;++x)
             {

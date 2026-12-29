@@ -678,11 +678,12 @@ namespace graphics_frame_detail
 /** How many channels a resource can name. Counted without a channel layout, so that publishing a frame allocates nothing. */
 [[nodiscard]] inline std::size_t channelCount(const GraphicsSampleComponentLayout& component) noexcept
 {
+    if (component.parts.empty()) return 0U;
+    // Compressed samples have no channels before they are decoded, even if the format of the decoded ones is known. The
+    // first one stands for all of them.
+    if (component.parts.front().kind == GraphicsSampleStorageKind::Encoded) return 1U;
     const auto* const format = describedFormat(component);
-    const std::size_t count = format != nullptr ? graphics_channel_table::channelCount(*format) : component.channels.size();
-    if (count != 0U || component.parts.empty()) return count;
-    // Compressed samples have no channels before they are decoded. The first one stands for all of them.
-    return component.parts.front().kind == GraphicsSampleStorageKind::Encoded ? 1U : 0U;
+    return format != nullptr ? graphics_channel_table::channelCount(*format) : component.channels.size();
 }
 
 /** What a channel holds. Looked up without a channel layout, so that publishing a frame allocates nothing. */

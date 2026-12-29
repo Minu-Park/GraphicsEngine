@@ -19,6 +19,9 @@ the data contract. This page does not say what a camera can deliver.
 
 - A frame keeps the samples of every format, also of an unknown one, and never converts them. A format that the table does
   not describe needs declared channels, or its bytes stay without a meaning.
+- GigE Vision shares many codes with PFNC. The registry has only the formats that GigE Vision defines itself. For a shared
+  one, a producer that reports the GigE Vision namespace sets `standardLayoutFormat` to the PFNC format with the same code.
+- A compressed part has one channel, whatever format is reported for the decoded image.
 - Hover, pixel labels and analysis read the original, whether the view shows it directly or through a copy.
   Only the colors on the screen come from the copy.
 - `direct` holds for rows with padding or without. An image-continuous source whose rows do not begin at a byte, words of
