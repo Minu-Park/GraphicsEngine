@@ -1170,6 +1170,22 @@ void checkInvalidReaderLayout(const GraphicsSampleComponent& component, const Gr
     double output[4] = {};
     require(!called && !reader.readRow(0, 0, output, 4), "an invalid hand-written reader used data");
 }
+void testChannelWithoutBitRanges() {
+    g_context = "channel without bit ranges";
+    std::vector<u8> bytes(16U);
+    for (usize i = 0; i < bytes.size(); ++i) bytes[i] = u8(17U * i + 3U);
+    const auto fixture = makeHandSingle(4, 2, bytes, makeChannel(GraphicsChannelRole::Mono,
+        GraphicsSampleType::Unsigned, 16, position(0U, 0U, 16U, 1U, {{0U, 16U}}, 64, 16)));
+    GraphicsChannelLayout layout = fixture.channels;
+    layout.channels[0].position->bitRanges.clear();
+    const auto expected = fixture.reader();
+    const GraphicsChannelReader reader(fixture.component(), layout, 0U);
+    require(static_cast<bool>(reader) && reader.isComplete(), "a sample whose bits follow each other was refused");
+    require(reader.view<std::uint16_t>().has_value() == expected.view<std::uint16_t>().has_value(), "the view differs");
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 4; ++x)
+            require(reader.value(x, y) && reader.value(x, y) == expected.value(x, y), "a value differs");
+}
 void testInvalidHandWrittenLayouts() {
     auto baseFixture = makeHandSingle(4, 2, std::vector<u8>(64U, 0U), makeChannel(GraphicsChannelRole::Mono,
         GraphicsSampleType::Unsigned, 16, position(0U, 0U, 16U, 1U, {{0U, 16U}}, 64, 16)));
@@ -1181,7 +1197,10 @@ void testInvalidHandWrittenLayouts() {
         checkInvalidReaderLayout(component, layout, 0U, label);
     };
     check("zero groupColumns", [](auto& l) { l.channels[0].position->groupColumns = 0U; });
-    check("empty ranges", [](auto& l) { l.channels[0].position->bitRanges.clear(); });
+    check("empty ranges of two columns", [](auto& l) {
+        l.channels[0].position->bitRanges.clear();
+        l.channels[0].position->groupColumns = 2U;
+    });
     check("ranges do not add up", [](auto& l) { l.channels[0].position->bitRanges = {{0U, 8U}}; });
     check("two ranges do not add up", [](auto& l) { l.channels[0].position->bitRanges = {{0U, 8U}, {16U, 4U}}; });
     for (const i64 step : std::array<i64, 4>{(std::numeric_limits<i64>::max)(), (std::numeric_limits<i64>::max)() - 7,
@@ -1238,6 +1257,7 @@ int main() {
     testTruncation();
     testReadRowRules();
     testViews();
+    testChannelWithoutBitRanges();
     testInvalidHandWrittenLayouts();
     testReaderOutlivesFrame();
     std::printf("all sample channel checks passed\n");
