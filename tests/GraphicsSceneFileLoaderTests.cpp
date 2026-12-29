@@ -1249,6 +1249,7 @@ private slots:
     void standardContinuousBayerDerivedViewKeepsCfaCodes();
     void standardIntensityGfdOpenKeepsExplicitRole_data();
     void standardIntensityGfdOpenKeepsExplicitRole();
+    void confidence32fRoleSelectionUsesStandaloneConfidence();
     void standardConfidence32fGfdKeepsOriginalValues_data();
     void standardConfidence32fGfdKeepsOriginalValues();
     void standardConfidenceDiagnosticGfdRoundTrip_data();
@@ -5826,19 +5827,35 @@ void GraphicsSceneFileLoaderTests::standardConfidenceDiagnosticGfdRoundTrip()
     check(restored.frame);
 }
 
+void GraphicsSceneFileLoaderTests::confidence32fRoleSelectionUsesStandaloneConfidence()
+{
+    // PFNC's exact Confidence component designation is not a Range or
+    // Disparity measurement. Check the actual typed-selection predicate on
+    // the ordinary content categories, independently of any raw source.
+    using Kind=GraphicsContentKind;
+    QVERIFY(GraphicsCpu::hasConfidence32fContent(Kind::Unspecified));
+    QVERIFY(GraphicsCpu::hasConfidence32fContent(Kind::Confidence));
+    QVERIFY(!GraphicsCpu::hasConfidence32fContent(Kind::Range));
+    QVERIFY(!GraphicsCpu::hasConfidence32fContent(Kind::Disparity));
+    QVERIFY(!GraphicsCpu::hasConfidence32fContent(Kind::Intensity));
+}
+
 void GraphicsSceneFileLoaderTests::standardConfidence32fGfdKeepsOriginalValues_data()
 {
     QTest::addColumn<int>("reportMode");
     QTest::addColumn<bool>("explicitRole");
-    QTest::newRow("absent-role-and-coverage") << 0 << false;
-    QTest::newRow("part-coverage-explicit-role") << 1 << true;
-    QTest::newRow("whole-coverage") << 2 << false;
+    QTest::addColumn<bool>("alternateOrder");
+    QTest::newRow("absent-role-and-coverage") << 0 << false << false;
+    QTest::newRow("part-coverage-explicit-role") << 1 << true << false;
+    QTest::newRow("whole-coverage") << 2 << false << false;
+    QTest::newRow("reported-other-word-order") << 1 << true << true;
 }
 
 void GraphicsSceneFileLoaderTests::standardConfidence32fGfdKeepsOriginalValues()
 {
     QFETCH(int,reportMode);
     QFETCH(bool,explicitRole);
+    QFETCH(bool,alternateOrder);
     using State=GraphicsRasterSampleCoverage;
     using Kind=GraphicsContentKind;
     using C=GraphicsCpu::AnalysisPixelChannel;
@@ -5849,8 +5866,19 @@ void GraphicsSceneFileLoaderTests::standardConfidence32fGfdKeepsOriginalValues()
     constexpr Wide::Case fixture{0x012000C8U,GraphicsImagePixelFormat::Mono32Float,true,
         {0x00000000U,0x3F000000U,0x3F000001U,0x3F800000U,0x00000000U,0x00000000U},
         {0.0,0.5,0.5+1.0/16777216.0,1.0,0.0,0.0}};
-    const auto raw=Wide::bytes(fixture);
+    auto raw=Wide::bytes(fixture);
     auto declared=Wide::layout(fixture.code);
+    if(alternateOrder)
+    {
+        // PFNC does not prescribe multi-byte word order. This complete
+        // original actually encodes the same IEEE values in the explicitly
+        // reported opposite word order; row padding is unchanged.
+        declared.parts[0].byteOrder=Wide::nativeOrder()==GraphicsSampleByteOrder::LittleEndian
+            ?GraphicsSampleByteOrder::BigEndian:GraphicsSampleByteOrder::LittleEndian;
+        for(int y=0;y<height;++y)
+            for(int x=0;x<width;++x)
+                std::reverse(raw.begin()+y*stride+x*4,raw.begin()+y*stride+x*4+4);
+    }
     declared.parts[0].bitOrder=GraphicsSampleBitOrder::NotApplicable;
     declared.parts[0].source.partId=14U;
     auto context=GraphicsFrameContext::local();
@@ -5882,6 +5910,29 @@ void GraphicsSceneFileLoaderTests::standardConfidence32fGfdKeepsOriginalValues()
     QVERIFY2(opened.succeeded(),qPrintable(opened.diagnostic));
     QCOMPARE(opened.sources.size(),std::size_t(1));
     const auto& frame=*opened.sources.front().root;
+    if(alternateOrder)
+    {
+        // This valid original is outside the explicit native-order view
+        // contract. Preserve it with its actual report; do not byte-swap
+        // implicitly or present it as a native diagnostic.
+        QVERIFY(!GraphicsCpu::canDeriveConfidence32fView(originalResource.payload));
+        QVERIFY(!frame.hasImage() && frame.ranges().empty());
+        QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
+        const auto& kept=*frame.firstSourceComponent();
+        QVERIFY(kept.payload.layout.format==declared.format);
+        QCOMPARE(kept.payload.layout.parts[0].byteOrder,declared.parts[0].byteOrder);
+        QCOMPARE(kept.payload.layout.parts[0].raster->rowStrideBits.value(),std::uint64_t(stride*8));
+        QCOMPARE(kept.payload.partBytes[0].size(),raw.size());
+        QVERIFY(std::equal(raw.begin(),raw.end(),kept.payload.partBytes[0].begin()));
+        QVERIFY(GraphicsCaptureFixture::same(kept.descriptor.capture,originalResource.descriptor.capture));
+        QVERIFY(kept.descriptor.rasterCoverage && originalResource.descriptor.rasterCoverage);
+        QVERIFY(kept.descriptor.rasterCoverage->sourcePartIndex==originalResource.descriptor.rasterCoverage->sourcePartIndex);
+        for(int y=0;y<height;++y)
+            for(int x=0;x<width;++x)
+                QCOMPARE(graphicsRasterCoverageAt(kept.descriptor.rasterCoverage->coverage,x,y),
+                    graphicsRasterCoverageAt(originalResource.descriptor.rasterCoverage->coverage,x,y));
+        return;
+    }
     QCOMPARE(frame.images().size(),std::size_t(1));
     // Independent ordinary native Float32 typed control, using the original
     // measured values without interpreting them as a normalized confidence.
