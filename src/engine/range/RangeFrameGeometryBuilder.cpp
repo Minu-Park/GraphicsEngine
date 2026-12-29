@@ -2,8 +2,8 @@
 
 #include "data/GraphicsRangeGeometry.h"
 
-GraphicsResult<PointCloudData> RangeFrameGeometryBuilder::buildPointCloud(
-    GraphicsFrameAssembler& builder,
+GraphicsResult<GraphicsPointCloudHandle> RangeFrameGeometryBuilder::buildPointCloud(
+    GraphicsFrameContext& context,
     const GraphicsRangeHandle& frame,
     const bool includeColors,
     std::vector<std::size_t>* const rowPointStarts,
@@ -11,11 +11,11 @@ GraphicsResult<PointCloudData> RangeFrameGeometryBuilder::buildPointCloud(
     const bool includeScalarFields)
 {
     return GraphicsRangeGeometry::buildPointCloud(
-        builder, frame, includeColors, rowPointStarts, cancelled, includeScalarFields);
+        context, frame, includeColors, rowPointStarts, cancelled, includeScalarFields);
 }
 
-GraphicsResult<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(
-    GraphicsFrameAssembler& builder, const GraphicsRangeHandle& frame)
+GraphicsResult<GraphicsSurfaceHandle> RangeFrameGeometryBuilder::buildSurfaceMesh(
+    GraphicsFrameContext& context, const GraphicsRangeHandle& frame)
 {
-    return GraphicsRangeGeometry::buildSurfaceMesh(builder, frame);
+    return GraphicsRangeGeometry::buildSurfaceMesh(context, frame);
 }

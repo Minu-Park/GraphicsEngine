@@ -1,11 +1,13 @@
 #include "GraphicsSceneFileIO.h"
+#include "VtkSampleReading.h"
 #include "VtkXmlValidator.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsResourceAssembly.h"
+#include "data/GraphicsPointReader.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -59,6 +61,9 @@
 
 namespace
 {
+using GraphicsVtkSamples::addVtkSamples;
+using GraphicsVtkSamples::vtkIntegerSample;
+
 GraphicsFileSaveResult failure(const QString& error)
 {
     GraphicsFileSaveResult result;
@@ -159,26 +164,6 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
     }
 }
 
-template <typename Values>
-void addFloatArray(vtkPointData* pointData,
-                   const char* name,
-                   const Values& values)
-{
-    if (!pointData || values.empty())
-    {
-        return;
-    }
-    auto array = vtkSmartPointer<vtkFloatArray>::New();
-    array->SetName(name);
-    array->SetNumberOfComponents(1);
-    array->SetNumberOfTuples(static_cast<vtkIdType>(values.size()));
-    for (std::size_t index = 0; index < values.size(); ++index)
-    {
-        array->SetValue(static_cast<vtkIdType>(index), values[index]);
-    }
-    pointData->AddArray(array);
-}
-
 /** Adds the stored values of a channel in the array type that holds them all. */
 template <typename Array>
 void addSamplesAs(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples)
@@ -227,43 +212,75 @@ void addValidity(vtkPointData* pointData, const char* name, const GraphicsChanne
     pointData->AddArray(array);
 }
 
-template <typename Values>
-void addRgbArray(vtkPointData* pointData, const Values& values)
+/** Adds the colors as bytes, which programs that read VTK files expect. */
+void addColors(vtkPointData* pointData, const GraphicsColorReader& colors, const int width, const int height)
 {
-    if (!pointData || values.empty() || values.size() % 3U != 0U)
-    {
-        return;
-    }
+    if (!colors) return;
     auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
     array->SetName("RGB");
     array->SetNumberOfComponents(3);
-    array->SetNumberOfTuples(static_cast<vtkIdType>(values.size() / 3U));
-    for (std::size_t index = 0; index < values.size() / 3U; ++index)
-    {
-        array->SetTuple3(static_cast<vtkIdType>(index),
-                         values[index * 3U],
-                         values[index * 3U + 1U],
-                         values[index * 3U + 2U]);
-    }
+    array->SetNumberOfTuples(static_cast<vtkIdType>(width) * height);
+    unsigned char* bytes = array->GetPointer(0);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x, bytes += 3)
+        {
+            const GraphicsColorBytes color = colors.at(x, y);
+            bytes[0] = color.red;
+            bytes[1] = color.green;
+            bytes[2] = color.blue;
+        }
     pointData->AddArray(array);
 }
 
-const char* vtkScalarFieldName(const ScalarField& field)
+/** A scalar field for a file format that knows neither calibration nor validity. */
+struct ExportField
 {
-    if (!field.name.empty()) return field.name.c_str();
-    return field.descriptor.id.empty() ? "ScalarField" : field.descriptor.id.c_str();
+    std::string name;
+    GraphicsFieldReader values;
+    /** The VTK type that holds all calibrated values exactly, and NaN if a value can be missing. */
+    int type = VTK_DOUBLE;
+};
+
+int exportType(const GraphicsField& field, const GraphicsFieldReader& reader)
+{
+    const GraphicsChannel& channel = reader.samples().channel();
+    const bool isStored = field.scale == 1.0 && field.offset == 0.0;
+    const bool isComplete = !field.invalidValue && !field.validity && reader.samples().isComplete();
+    if (channel.type == GraphicsSampleType::Float || !isStored || !isComplete || channel.bits > 32U)
+        return graphicsValuesFitFloat(field, reader) ? VTK_FLOAT : VTK_DOUBLE;
+    const bool isSigned = channel.type == GraphicsSampleType::Signed;
+    if (channel.bits <= 8U) return isSigned ? VTK_SIGNED_CHAR : VTK_UNSIGNED_CHAR;
+    if (channel.bits <= 16U) return isSigned ? VTK_SHORT : VTK_UNSIGNED_SHORT;
+    return isSigned ? VTK_INT : VTK_UNSIGNED_INT;
 }
 
-void addScalarFields(vtkPointData* pointData, const std::vector<ScalarField>& fields)
+/** Adds the calibrated values of the first row of a field. */
+template <typename Value>
+void addFieldAs(vtkPointData* pointData, const ExportField& field, const std::size_t count)
 {
-    for (std::size_t index = 0; index < fields.size(); ++index)
+    auto array = vtkSmartPointer<vtkDataArray>::Take(vtkDataArray::CreateDataArray(field.type));
+    array->SetName(field.name.c_str());
+    array->SetNumberOfTuples(static_cast<vtkIdType>(count));
+    auto* const target = static_cast<Value*>(array->GetVoidPointer(0));
+    field.values.visit([&](const auto& values) {
+        for (std::size_t point = 0U; point < count; ++point)
+            target[point] = static_cast<Value>(values(static_cast<int>(point), 0));
+    });
+    pointData->AddArray(array);
+}
+
+void addField(vtkPointData* pointData, const ExportField& field, const std::size_t count)
+{
+    switch (field.type)
     {
-        const ScalarField& field = fields[index];
-        if (field.values.empty())
-        {
-            continue;
-        }
-        addFloatArray(pointData, vtkScalarFieldName(field), field.values);
+    case VTK_SIGNED_CHAR: return addFieldAs<signed char>(pointData, field, count);
+    case VTK_UNSIGNED_CHAR: return addFieldAs<unsigned char>(pointData, field, count);
+    case VTK_SHORT: return addFieldAs<short>(pointData, field, count);
+    case VTK_UNSIGNED_SHORT: return addFieldAs<unsigned short>(pointData, field, count);
+    case VTK_INT: return addFieldAs<int>(pointData, field, count);
+    case VTK_UNSIGNED_INT: return addFieldAs<unsigned int>(pointData, field, count);
+    case VTK_FLOAT: return addFieldAs<float>(pointData, field, count);
+    default: return addFieldAs<double>(pointData, field, count);
     }
 }
 
@@ -301,24 +318,7 @@ void addRangePointData(vtkPointData* pointData,
         if (field) addSamples(pointData, names.samples, frame.read(field.samples));
         if (field.validity) addValidity(pointData, names.validity, frame.read(field.validity));
     }
-    if (const GraphicsRangeReader reader(range); reader.color())
-    {
-        // Programs that read VTK files expect bytes.
-        auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
-        array->SetName("RGB");
-        array->SetNumberOfComponents(3);
-        array->SetNumberOfTuples(count);
-        unsigned char* bytes = array->GetPointer(0);
-        for (int y = 0; y < range->height; ++y)
-            for (int x = 0; x < range->width; ++x, bytes += 3)
-            {
-                const GraphicsColorBytes color = reader.color().at(x, y);
-                bytes[0] = color.red;
-                bytes[1] = color.green;
-                bytes[2] = color.blue;
-            }
-        pointData->AddArray(array);
-    }
+    addColors(pointData, GraphicsRangeReader(range).color(), range->width, range->height);
     addRangeMetadata(fieldData, *range);
 }
 
@@ -369,113 +369,65 @@ GraphicsFileSaveResult writeVtkData(Writer* writer,
     return result;
 }
 
-/** Geometry to export; retain the source of derived coordinates or primary mesh measurements. */
-template <typename Geometry>
+/** Points to export, and the triangles between them if there are any. */
 struct ExportGeometry
 {
-    Geometry data;
-    GraphicsRangeHandle range;
-    // Set when exporting a supplied mesh as points, whose primary scalar is
-    // separate from its named fields. No sample storage is copied here.
-    const SurfaceMeshData* surfaceAsPoints = nullptr;
+    explicit ExportGeometry(const GraphicsPointCloudHandle& cloud) : ExportGeometry(cloud.frame(), *cloud) {}
+    explicit ExportGeometry(const GraphicsSurfaceHandle& surface)
+        : ExportGeometry(surface.frame(), *surface)
+    {
+        triangles = GraphicsTriangleReader(surface);
+    }
+    /** Reads points that belong to `frame`. */
+    ExportGeometry(const GraphicsFrame& frame, const GraphicsPointSet& source)
+        : points(frame, source)
+    {
+        fields.reserve(source.scalarFields.size());
+        for (const ScalarField& field : source.scalarFields)
+        {
+            auto values = frame.read(field.values);
+            const int type = exportType(field.values, values);
+            fields.push_back({field.name.empty() ? field.descriptor.id : field.name, std::move(values), type});
+        }
+    }
+
+    GraphicsPointReader points;
+    std::vector<ExportField> fields;
+    GraphicsTriangleReader triangles;
 };
 
-/**
- * The export coordinates, one point after the other. Range-derived geometry has
- * a point per renderable sample in row order; it is read from the range again,
- * because its own coordinates are absolute Float32 millimetres, which cannot
- * hold a nanometre pitch away from the origin.
- */
-class ExportPositions
+std::optional<ExportGeometry> pointsForExport(const GraphicsFrame& frame)
 {
-public:
-    ExportPositions(const GraphicsSpan<float>& xyz, const GraphicsRangeHandle& range) : m_xyz(xyz)
+    if (const auto* resource = frame.firstPointCloud())
+        return ExportGeometry(GraphicsPointCloudHandle(frame, *resource));
+    if (const auto* resource = frame.firstRange())
     {
-        if (range) m_range.emplace(range);
-    }
-
-    [[nodiscard]] std::size_t count() const { return m_xyz.size() / 3U; }
-    [[nodiscard]] bool isDouble() const { return m_range.has_value(); }
-    [[nodiscard]] std::array<double, 3> next()
-    {
-        if (!m_range)
+        auto context = GraphicsFrameContext::local();
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(context, {frame, *resource});
+        if (cloud)
         {
-            const std::size_t base = 3U * m_next++;
-            return {m_xyz[base], m_xyz[base + 1U], m_xyz[base + 2U]};
-        }
-        for (;;)
-        {
-            const auto position = m_range->position(m_column, m_row);
-            if (++m_column == m_range->width()) m_column = 0, ++m_row;
-            if (position) return position.xyz();
+            noteGraphicsSaveScratchPointCloud(cloud.value().frame());
+            return ExportGeometry(cloud.value());
         }
     }
-
-private:
-    const GraphicsSpan<float>& m_xyz;
-    std::optional<GraphicsRangeReader> m_range;
-    std::size_t m_next = 0U;
-    int m_column = 0;
-    int m_row = 0;
-};
-
-std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
-    const GraphicsFrame& frame,
-    const std::optional<GraphicsDisplayMode> displayMode)
-{
-    if (displayMode == GraphicsDisplayMode::Surface3D)
-    {
-        return std::nullopt;
-    }
-    if (const auto* resource = frame.firstPointCloud(); resource != nullptr)
-    {
-        return ExportGeometry<PointCloudData>{resource->payload};
-    }
-    if (const auto* resource = frame.firstRange(); resource != nullptr)
-    {
-        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, {frame, *resource});
-        if (cloud && cloud.value().isValid())
-        {
-            noteGraphicsSaveScratchPointCloud(cloud.value());
-            return ExportGeometry<PointCloudData>{std::move(cloud).value(), {frame, *resource}};
-        }
-    }
-    if (const auto* resource = frame.firstSurface(); resource != nullptr)
-    {
-        PointCloudData cloud;
-        cloud.coordinateUnit = resource->payload.coordinateUnit;
-        cloud.xyz = resource->payload.xyz;
-        cloud.rgb = resource->payload.rgb;
-        cloud.scalarFields = resource->payload.scalarFields;
-        if (cloud.isValid())
-        {
-            return ExportGeometry<PointCloudData>{std::move(cloud), {}, &resource->payload};
-        }
-    }
+    if (const auto* resource = frame.firstSurface()) return ExportGeometry(frame, resource->payload);
     return std::nullopt;
 }
 
-std::optional<ExportGeometry<SurfaceMeshData>> surfaceForExport(
+std::optional<ExportGeometry> surfaceForExport(
     const GraphicsFrame& frame,
     const std::optional<GraphicsDisplayMode> displayMode)
 {
-    if (displayMode == GraphicsDisplayMode::PointCloud3D)
+    if (displayMode == GraphicsDisplayMode::PointCloud3D) return std::nullopt;
+    if (const auto* resource = frame.firstSurface()) return ExportGeometry(GraphicsSurfaceHandle(frame, *resource));
+    if (const auto* resource = frame.firstRange())
     {
-        return std::nullopt;
-    }
-    if (const auto* resource = frame.firstSurface(); resource != nullptr)
-    {
-        return ExportGeometry<SurfaceMeshData>{resource->payload};
-    }
-    if (const auto* resource = frame.firstRange(); resource != nullptr)
-    {
-        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, {frame, *resource});
+        auto context = GraphicsFrameContext::local();
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(context, {frame, *resource});
         if (mesh)
         {
-            noteGraphicsSaveScratchSurface(mesh.value());
-            return ExportGeometry<SurfaceMeshData>{std::move(mesh).value(), {frame, *resource}};
+            noteGraphicsSaveScratchSurface(mesh.value().frame());
+            return ExportGeometry(mesh.value());
         }
     }
     return std::nullopt;
@@ -509,60 +461,6 @@ std::optional<double> vtkDoubleField(vtkFieldData* fieldData, const char* name)
     return field->GetComponent(0, 0);
 }
 
-/** @brief Converts a stored sample to an integer channel; a NaN has no integer value and becomes zero. */
-template <typename Value>
-Value vtkIntegerSample(const double value) noexcept
-{
-    static_assert(std::is_integral_v<Value> && sizeof(Value) <= 4U, "Every value must be exact as double.");
-    if (std::isnan(value)) return Value{};
-    return static_cast<Value>(std::clamp(value, static_cast<double>(std::numeric_limits<Value>::lowest()),
-                                         static_cast<double>(std::numeric_limits<Value>::max())));
-}
-
-/**
- * Adds the first values of each tuple in the type of the array, one for each of `channels`. An integer type that has no
- * samples of its own is read as double.
- */
-GraphicsFrameError addVtkSamples(GraphicsFrameAssembler& builder, GraphicsRangeSamples& samples, vtkDataArray& array,
-                                 const std::initializer_list<GraphicsRangeSamples::Channel> channels)
-{
-    const auto addAs = [&](auto zero) {
-        using Value = decltype(zero);
-        const auto tuples = static_cast<std::size_t>(array.GetNumberOfTuples());
-        const auto components = static_cast<std::size_t>(array.GetNumberOfComponents());
-        if (tuples > (std::numeric_limits<std::size_t>::max)() / channels.size()) return GraphicsFrameError::Capacity;
-        auto region = builder.reserve<Value>(tuples * channels.size());
-        if (!region) return region.error();
-        Value* target = region.value().data();
-        const auto* const stored = array.HasStandardMemoryLayout() && array.GetDataTypeSize() == int(sizeof(Value))
-            ? static_cast<const Value*>(array.GetVoidPointer(0)) : nullptr;
-        for (std::size_t tuple = 0U; tuple < tuples; ++tuple)
-            for (std::size_t channel = 0U; channel < channels.size(); ++channel)
-                *target++ = stored != nullptr
-                    ? stored[tuple * components + channel]
-                    : static_cast<Value>(array.GetComponent(static_cast<vtkIdType>(tuple), static_cast<int>(channel)));
-        samples.add(builder.seal(std::move(region).value()), channels);
-        return GraphicsFrameError::None;
-    };
-    switch (array.GetDataType())
-    {
-    case VTK_CHAR: return std::is_signed_v<char> ? addAs(std::int8_t{}) : addAs(std::uint8_t{});
-    case VTK_SIGNED_CHAR: return addAs(std::int8_t{});
-    case VTK_UNSIGNED_CHAR: return addAs(std::uint8_t{});
-    case VTK_SHORT: return addAs(std::int16_t{});
-    case VTK_UNSIGNED_SHORT: return addAs(std::uint16_t{});
-    case VTK_INT: return addAs(std::int32_t{});
-    case VTK_UNSIGNED_INT: return addAs(std::uint32_t{});
-    case VTK_FLOAT: return addAs(float{});
-    default: break;
-    }
-    // An array of 64-bit integers has the size of a double, but its bits are no doubles.
-    if (array.GetDataType() == VTK_DOUBLE) return addAs(double{});
-    auto numbers = vtkSmartPointer<vtkDoubleArray>::New();
-    numbers->DeepCopy(&array);
-    return addVtkSamples(builder, samples, *numbers, channels);
-}
-
 /** An array with one value for each sample, or null. */
 vtkDataArray* vtkScalars(vtkPointData* pointData, const char* name, const vtkIdType count)
 {
@@ -572,7 +470,7 @@ vtkDataArray* vtkScalars(vtkPointData* pointData, const char* name, const vtkIdT
 
 /** Adds the colors of the file, which are bytes in a numeric array of any type. */
 GraphicsFrameError addVtkColors(GraphicsFrameAssembler& builder,
-                                GraphicsRangeSamples& samples,
+                                GraphicsResourceSamples& samples,
                                 vtkPointData* pointData,
                                 const vtkIdType count,
                                 GraphicsColorField& color)
@@ -731,7 +629,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                            QStringLiteral("The VTK structured data could not allocate %1 storage.").arg(QLatin1String(what)),
                            GraphicsSceneFileKind::DepthRaster);
     };
-    GraphicsRangeSamples samples(builder, "range", {}, width, height);
+    GraphicsResourceSamples samples(builder, "range", {}, width, height);
     for (const auto& names : kVtkRangeFields)
     {
         GraphicsField& field = frame.*names.field;
@@ -815,12 +713,6 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     return result;
 }
 
-struct PlyScalarColumn
-{
-    QString name;
-    GraphicsSpan<float> values;
-};
-
 // PLY names are single property tokens. Names used for built-in vertex
 // attributes are interpreted by the reader, not as measurement fields.
 bool acceptsPlyScalarName(const std::string& originalName, const QString& name)
@@ -833,63 +725,73 @@ bool acceptsPlyScalarName(const std::string& originalName, const QString& name)
         && std::find(std::begin(attributes), std::end(attributes), originalName) == std::end(attributes);
 }
 
-bool writePlyHeader(QTextStream& stream, const std::size_t pointCount,
-                    const bool isDouble, const bool hasRgb, const std::size_t triangleCount,
-                    const GraphicsLengthUnit unit, const std::vector<PlyScalarColumn>& columns)
+const char* plyType(const int vtkType) noexcept
 {
-    const char* type = isDouble ? "double" : "float";
+    switch (vtkType)
+    {
+    case VTK_SIGNED_CHAR: return "char";
+    case VTK_UNSIGNED_CHAR: return "uchar";
+    case VTK_SHORT: return "short";
+    case VTK_UNSIGNED_SHORT: return "ushort";
+    case VTK_INT: return "int";
+    case VTK_UNSIGNED_INT: return "uint";
+    case VTK_FLOAT: return "float";
+    default: return "double";
+    }
+}
+
+/** Writes a number with as many digits as its type needs to be read back unchanged. */
+void writePlyNumber(QTextStream& stream, const double value, const int type)
+{
+    if (type == VTK_FLOAT || type == VTK_DOUBLE)
+    {
+        stream.setRealNumberPrecision(type == VTK_FLOAT ? std::numeric_limits<float>::max_digits10
+                                                        : std::numeric_limits<double>::max_digits10);
+        stream << value;
+    }
+    else
+        stream << static_cast<qint64>(value);
+}
+
+bool writePlyHeader(QTextStream& stream, const ExportGeometry& geometry, const int positionType)
+{
+    const char* const type = plyType(positionType);
     stream << "ply\nformat ascii 1.0\n";
-    if (unit != GraphicsLengthUnit::Unspecified)
+    if (const auto unit = geometry.points.lengthUnit(); unit != GraphicsLengthUnit::Unspecified)
     {
         stream << "comment PlaygroundCoordinateUnit " << graphicsLengthUnitSymbol(unit) << "\n";
     }
-    stream << (triangleCount == 0U ? "obj_info is_mesh 0\n" : "obj_info is_mesh 1\n");
-    stream << "element vertex " << pointCount << "\n"
+    stream << (geometry.triangles ? "obj_info is_mesh 1\n" : "obj_info is_mesh 0\n");
+    stream << "element vertex " << geometry.points.count() << "\n"
            << "property " << type << " x\nproperty " << type << " y\nproperty " << type << " z\n";
-    if (hasRgb)
+    if (geometry.points.color())
     {
         stream << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
     }
-    for (const auto& column : columns)
+    for (const auto& field : geometry.fields)
     {
-        stream << "property float " << column.name << '\n';
+        stream << "property " << plyType(field.type) << ' ' << QString::fromStdString(field.name) << '\n';
     }
-    if (triangleCount > 0U)
+    if (geometry.triangles)
     {
-        stream << "element face " << triangleCount << "\n"
+        stream << "element face " << geometry.triangles.count() << "\n"
                << "property list uchar uint vertex_indices\n";
     }
     stream << "end_header\n";
     return stream.status() == QTextStream::Status::Ok;
 }
 
-/** @brief Atomically writes validated vertex data and optional triangle cells. */
-GraphicsFileSaveResult writePly(ExportPositions positions,
-                               const GraphicsSpan<std::uint8_t>& rgb,
-                               const GraphicsSpan<std::uint32_t>& triangles,
-                               const GraphicsLengthUnit unit,
-                               const GraphicsSpan<float>& heights,
-                               const std::vector<ScalarField>& fields,
-                               const QString& filePath)
+/** @brief Atomically writes vertex data and optional triangle cells. */
+GraphicsFileSaveResult writePly(const ExportGeometry& geometry, const QString& filePath)
 {
-    std::vector<PlyScalarColumn> columns;
-    columns.reserve(fields.size() + (heights.empty() ? 0U : 1U));
-    if (!heights.empty())
+    if (!geometry.points) return failure(QStringLiteral("No exportable 3D geometry is available."));
+    for (auto field = geometry.fields.begin(); field != geometry.fields.end(); ++field)
     {
-        columns.push_back({QStringLiteral("Height"), heights});
-    }
-    for (const auto& field : fields)
-    {
-        const QString name = QString::fromStdString(field.name);
-        // The PLY mesh reader restores Height to the primary surface scalar array.
-        if (!acceptsPlyScalarName(field.name, name)
-            || (!triangles.empty() && name == QStringLiteral("Height"))
-            || std::any_of(columns.begin(), columns.end(),
-                           [&name](const auto& column) { return column.name == name; }))
+        if (!acceptsPlyScalarName(field->name, QString::fromStdString(field->name))
+            || std::any_of(geometry.fields.begin(), field, [&](const auto& other) { return other.name == field->name; }))
         {
             return failure(QStringLiteral("A scalar field name cannot be preserved in PLY. Save as GFD instead."));
         }
-        columns.push_back({name, field.values});
     }
 
     GraphicsSaveProfiler::StageTimer totalStage("writer.ply.total");
@@ -900,41 +802,43 @@ GraphicsFileSaveResult writePly(ExportPositions positions,
     }
     QTextStream stream(&file);
     stream.setLocale(QLocale::c());
-    // Enough significant digits to read back the same Float32 or double value.
-    const int digits = positions.isDouble() ? std::numeric_limits<double>::max_digits10
-                                            : std::numeric_limits<float>::max_digits10;
     stream.setRealNumberNotation(QTextStream::SmartNotation);
-    stream.setRealNumberPrecision(digits);
-    const std::size_t pointCount = positions.count();
-    const std::size_t triangleCount = triangles.size() / 3U;
+    const GraphicsPointReader& points = geometry.points;
+    const int positionType = points.fitFloat() ? VTK_FLOAT : VTK_DOUBLE;
     {
         GraphicsSaveProfiler::StageTimer stage("writer.ply.encode");
-        if (!writePlyHeader(stream, pointCount, positions.isDouble(), !rgb.empty(), triangleCount, unit, columns))
+        if (!writePlyHeader(stream, geometry, positionType))
         {
             return failure(QStringLiteral("Could not write the PLY header."));
         }
-        for (std::size_t point = 0; point < pointCount; ++point)
+        for (std::size_t point = 0; point < points.count(); ++point)
         {
-            const std::size_t base = point * 3U;
-            const auto position = positions.next();
-            stream << position[0] << ' ' << position[1] << ' ' << position[2];
-            if (!rgb.empty())
+            const int column = static_cast<int>(point);
+            const GraphicsPointPosition position = points.position(point);
+            writePlyNumber(stream, position.x, positionType);
+            stream << ' ';
+            writePlyNumber(stream, position.y, positionType);
+            stream << ' ';
+            writePlyNumber(stream, position.z, positionType);
+            if (points.color())
             {
-                stream << ' ' << static_cast<unsigned int>(rgb[base])
-                       << ' ' << static_cast<unsigned int>(rgb[base + 1U])
-                       << ' ' << static_cast<unsigned int>(rgb[base + 2U]);
+                const GraphicsColorBytes color = points.color().at(column, 0);
+                stream << ' ' << static_cast<unsigned int>(color.red)
+                       << ' ' << static_cast<unsigned int>(color.green)
+                       << ' ' << static_cast<unsigned int>(color.blue);
             }
-            for (const auto& column : columns)
+            for (const auto& field : geometry.fields)
             {
-                stream << ' ' << column.values[point];
+                stream << ' ';
+                writePlyNumber(stream, field.values.physical(column, 0).value_or(
+                    std::numeric_limits<double>::quiet_NaN()), field.type);
             }
             stream << '\n';
         }
-        for (std::size_t triangle = 0; triangle < triangleCount; ++triangle)
+        for (std::size_t triangle = 0; triangle < geometry.triangles.count(); ++triangle)
         {
-            const std::size_t base = triangle * 3U;
-            stream << "3 " << triangles[base] << ' '
-                   << triangles[base + 1U] << ' ' << triangles[base + 2U] << '\n';
+            const auto corners = geometry.triangles[triangle];
+            stream << "3 " << corners[0] << ' ' << corners[1] << ' ' << corners[2] << '\n';
         }
     }
     {
@@ -951,31 +855,6 @@ GraphicsFileSaveResult writePly(ExportPositions positions,
     totalStage.setBytes(QFileInfo(result.filePath).size());
     return result;
 }
-
-/** @brief Validates point-cloud data before the shared PLY serializer. */
-GraphicsFileSaveResult savePointCloudPly(const ExportGeometry<PointCloudData>& cloud, const QString& filePath)
-{
-    if (!cloud.data.isValid())
-    {
-        return failure(QStringLiteral("No valid point cloud is available."));
-    }
-    const GraphicsSpan<float> heights = cloud.surfaceAsPoints ? cloud.surfaceAsPoints->scalars
-                                                              : GraphicsSpan<float>{};
-    return writePly({cloud.data.xyz, cloud.range}, cloud.data.rgb, {}, cloud.data.coordinateUnit,
-                    heights, cloud.data.scalarFields, filePath);
-}
-
-/** @brief Validates mesh data before the shared PLY serializer. */
-GraphicsFileSaveResult saveSurfacePly(const ExportGeometry<SurfaceMeshData>& mesh, const QString& filePath)
-{
-    if (!mesh.data.isValid())
-    {
-        return failure(QStringLiteral("No valid surface mesh is available."));
-    }
-    return writePly({mesh.data.xyz, mesh.range}, mesh.data.rgb, mesh.data.triangles,
-                    mesh.data.coordinateUnit, mesh.data.scalars, mesh.data.scalarFields, filePath);
-}
-/** Reads one aligned frame record from the current stream position. */
 } // namespace
 
 namespace GraphicsSceneFileIO
@@ -994,14 +873,14 @@ GraphicsFileSaveResult savePly(const GraphicsFrame& frame,
     {
         if (const auto mesh = surfaceForExport(frame, displayMode); mesh.has_value())
         {
-            return saveSurfacePly(*mesh, filePath);
+            return writePly(*mesh, filePath);
         }
     }
     // Sparse ranges can contain valid points without any triangles. PLY
     // supports those points even when Surface3D cannot produce a mesh.
-    if (const auto cloud = pointCloudForExport(frame, GraphicsDisplayMode::PointCloud3D); cloud.has_value())
+    if (const auto points = pointsForExport(frame); points.has_value())
     {
-        return savePointCloudPly(*cloud, filePath);
+        return writePly(*points, filePath);
     }
     return failure(QStringLiteral("No exportable 3D geometry is available."));
 }
@@ -1010,73 +889,57 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
                    const QString& filePath,
                    const std::optional<GraphicsDisplayMode> displayMode)
 {
-    const auto exportedMesh = surfaceForExport(frame, displayMode);
     // The Save offer accepts ranges with valid points even when no triangles
     // can be formed. Retain those points when the preferred mesh is absent.
-    const auto exportedCloud = exportedMesh.has_value() ? std::optional<ExportGeometry<PointCloudData>>{}
-        : pointCloudForExport(frame, GraphicsDisplayMode::PointCloud3D);
-    if (!exportedMesh.has_value() && !exportedCloud.has_value())
+    auto exported = surfaceForExport(frame, displayMode);
+    if (!exported) exported = pointsForExport(frame);
+    if (!exported || !exported->points)
     {
         return failure(QStringLiteral("No exportable 3D geometry is available."));
+    }
+    const GraphicsPointReader& source = exported->points;
+
+    // VTK replaces an array with the same name, so a measurement would be lost without a word.
+    std::vector<ExportField>& fields = exported->fields;
+    for (auto field = fields.begin(); field != fields.end(); ++field)
+    {
+        if (field->name.empty()) field->name = "ScalarField";
+        if ((source.color() && field->name == "RGB")
+            || std::any_of(fields.begin(), field, [&](const auto& other) { return other.name == field->name; }))
+        {
+            return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
+        }
     }
 
     auto polyData = vtkSmartPointer<vtkPolyData>::New();
     auto points = vtkSmartPointer<vtkPoints>::New();
-    const SurfaceMeshData* mesh = exportedMesh ? &exportedMesh->data : nullptr;
-    const PointCloudData* cloud = exportedCloud ? &exportedCloud->data : nullptr;
-    const SurfaceMeshData* sourceSurface = mesh ? mesh : exportedCloud->surfaceAsPoints;
-    // VTK replaces a same-named point array. Check the actual serialized
-    // names before writing either surface representation so neither
-    // independent measurement can be silently replaced.
-    if (sourceSurface && !sourceSurface->scalars.empty()
-        && std::any_of(sourceSurface->scalarFields.begin(), sourceSurface->scalarFields.end(),
-                       [](const ScalarField& field) {
-                           return !field.values.empty()
-                               && std::string_view(vtkScalarFieldName(field)) == "Height";
-                       }))
-    {
-        return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
-    }
-    ExportPositions positions(mesh ? mesh->xyz : cloud->xyz, mesh ? exportedMesh->range : exportedCloud->range);
-    if (positions.isDouble()) points->SetDataTypeToDouble();
-    const std::size_t pointCount = positions.count();
+    if (!source.fitFloat()) points->SetDataTypeToDouble();
+    const std::size_t pointCount = source.count();
     points->SetNumberOfPoints(static_cast<vtkIdType>(pointCount));
-    for (std::size_t point = 0; point < pointCount; ++point)
-    {
-        points->SetPoint(static_cast<vtkIdType>(point), positions.next().data());
-    }
+    source.visitPositions([&](const auto& positions) {
+        for (std::size_t point = 0; point < pointCount; ++point)
+        {
+            const GraphicsPointPosition position = positions(point);
+            points->SetPoint(static_cast<vtkIdType>(point), position.x, position.y, position.z);
+        }
+    });
     polyData->SetPoints(points);
-
-    if (mesh)
+    if (exported->triangles)
     {
         auto polys = vtkSmartPointer<vtkCellArray>::New();
-        for (std::size_t triangle = 0; triangle < mesh->triangles.size(); triangle += 3U)
+        for (std::size_t triangle = 0; triangle < exported->triangles.count(); ++triangle)
         {
-            vtkIdType ids[3]{
-                static_cast<vtkIdType>(mesh->triangles[triangle]),
-                static_cast<vtkIdType>(mesh->triangles[triangle + 1U]),
-                static_cast<vtkIdType>(mesh->triangles[triangle + 2U])};
+            const auto corners = exported->triangles[triangle];
+            const vtkIdType ids[3]{static_cast<vtkIdType>(corners[0]), static_cast<vtkIdType>(corners[1]),
+                                   static_cast<vtkIdType>(corners[2])};
             polys->InsertNextCell(3, ids);
         }
         polyData->SetPolys(polys);
-        addRgbArray(polyData->GetPointData(), mesh->rgb);
-        addFloatArray(polyData->GetPointData(), "Height", mesh->scalars);
-        addScalarFields(polyData->GetPointData(), mesh->scalarFields);
-        addVtkStringField(polyData->GetFieldData(), kVtkFormatField, "SurfaceMesh");
     }
-    else
-    {
-        auto* pointData = polyData->GetPointData();
-        addRgbArray(pointData, cloud->rgb);
-        addScalarFields(pointData, cloud->scalarFields);
-        if (sourceSurface)
-        {
-            addFloatArray(pointData, "Height", sourceSurface->scalars);
-        }
-        addVtkStringField(polyData->GetFieldData(), kVtkFormatField, "PointCloud");
-    }
-    const auto unit = mesh ? mesh->coordinateUnit : cloud->coordinateUnit;
-    addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(unit));
+    addColors(polyData->GetPointData(), source.color(), static_cast<int>(pointCount), 1);
+    for (const ExportField& field : fields) addField(polyData->GetPointData(), field, pointCount);
+    addVtkStringField(polyData->GetFieldData(), kVtkFormatField, exported->triangles ? "SurfaceMesh" : "PointCloud");
+    addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(source.lengthUnit()));
 
     auto writer = vtkSmartPointer<vtkXMLPolyDataWriter>::New();
     return writeVtkData(writer.GetPointer(), polyData.GetPointer(), filePath,

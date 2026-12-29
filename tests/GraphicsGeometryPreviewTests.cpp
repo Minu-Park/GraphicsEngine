@@ -1,5 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QtTest/QtTest>

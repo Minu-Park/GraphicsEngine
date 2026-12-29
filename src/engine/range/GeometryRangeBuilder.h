@@ -1,11 +1,14 @@
 #pragma once
 
 #include "GraphicsEngineExport.h"
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsPointReader.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
+#include <array>
 #include <atomic>
 #include <optional>
+#include <string>
 
 
 namespace GeometryRangeBuilder
@@ -50,26 +53,26 @@ struct ProjectionEstimate
 };
 
 [[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<ProjectionBounds> projectionBounds(
-    const GraphicsSpan<float>& xyz);
+    const GraphicsPointReader& points);
 [[nodiscard]] GRAPHICSENGINE_EXPORT ProjectionEstimate estimateProjection(
     const ProjectionBounds& bounds, const ProjectionOptions& options);
 
 /** Restores a complete, single-height, uniform XY grid from the original vertices. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> restoreGrid(
-    GraphicsFrameAssembler& builder, const PointCloudData& cloud);
+    GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud);
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> restoreGrid(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh);
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh);
 
 /** Estimates dimensions without allocating the output raster. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT std::optional<ProjectionGrid> projectionGrid(
-    const GraphicsSpan<float>& xyz, const ProjectionOptions& options);
+    const GraphicsPointReader& points, const ProjectionOptions& options);
 
 /** Samples the first triangle hit or nearest-depth point per cell; leaves absent cells invalid. */
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> project(
-    GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> project(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 
 /** Appends a projected range in the source's group. Failed attempts preserve the frame. */

@@ -10,10 +10,12 @@ namespace GraphicsSceneFileLoaderDetail
 using GraphicsFileIO::kImportedGeometryGroup;
 using GraphicsFileIO::setFileMetadata;
 
-GraphicsFrameFileLoadResult finishPointCloudLoad(
-    GraphicsFrameAssembler& builder,
-    const QString& path,
-    PointCloudData cloud);
+/**
+ * Publishes the point cloud or surface of a file, the only resource of `builder`. If its points form a regular grid,
+ * the frame also gets the Range that has these heights.
+ */
+GraphicsFrameFileLoadResult finishGeometryLoad(
+    GraphicsFrameContext& context, GraphicsFrameAssembler& builder, const QString& path);
 
 bool validDepthImportOptions(const DepthRasterImportOptions& options);
 
@@ -56,22 +58,6 @@ GraphicsFrameFileLoadResult finishDepthRaster(
     std::uint8_t significantBits,
     const DepthRasterImportOptions& options,
     DepthRasterSamples&& samples);
-
-template <typename Geometry>
-GraphicsFrameError tryAddOrganizedRange(
-    GraphicsFrameAssembler& builder,
-    const Geometry& geometry)
-{
-    auto range = GeometryRangeBuilder::restoreGrid(builder, geometry);
-    if (!range)
-    {
-        return range.error() == GraphicsFrameError::InvalidInput
-            ? GraphicsFrameError::None
-            : range.error();
-    }
-    addGraphicsRange(builder, "range", std::move(range).value(), "Range", kImportedGeometryGroup);
-    return GraphicsFrameError::None;
-}
 
 GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameContext& context);
 

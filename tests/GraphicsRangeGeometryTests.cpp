@@ -9,7 +9,7 @@
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #endif
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 

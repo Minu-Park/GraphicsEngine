@@ -40,7 +40,7 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
             {
                 if constexpr (!std::is_same_v<std::decay_t<decltype(geometry)>, std::monostate>)
                 {
-                    if (geometry) result.drawPayload = packDirectDraw(*geometry, request.colors, cancelled);
+                    if (geometry) result.drawPayload = packDirectDraw(geometry, request.colors, cancelled);
                 }
             },
             request.direct.value);

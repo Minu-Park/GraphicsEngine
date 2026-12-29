@@ -1,5 +1,6 @@
 #pragma once
 
+#include "data/GraphicsPointReader.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "data/detail/GraphicsScalarImageSurface.h"
 #include <GraphicsEngine/GraphicsFrame.h>
@@ -68,15 +69,21 @@ struct ScalarImageSource
     std::array<double, 3> renderOrigin{};
 };
 
+/** Points that a frame supplies directly. A vertex of the draw is the point with the same index. */
 struct GeometryVertexSource
 {
-    GraphicsSpan<float> xyz;
-    GraphicsSpan<std::uint8_t> rgb;
-    GraphicsSpan<float> scalar;
-    std::vector<ScalarField> scalarFields;
-    GraphicsLengthUnit coordinateUnit;
+    std::variant<GraphicsPointCloudHandle, GraphicsSurfaceHandle> geometry;
     std::uint64_t revision;
     std::array<double, 3> renderOrigin;
+
+    [[nodiscard]] const GraphicsPointSet& points() const
+    {
+        return std::visit([](const auto& handle) -> const GraphicsPointSet& { return *handle; }, geometry);
+    }
+    [[nodiscard]] const GraphicsFrame& frame() const
+    {
+        return std::visit([](const auto& handle) -> const GraphicsFrame& { return handle.frame(); }, geometry);
+    }
 };
 
 using InspectionSource = std::variant<OrganizedSource, ScalarImageSource, GeometryVertexSource>;
@@ -144,16 +151,21 @@ struct PickedScalarImagePixel
     std::uint64_t revision;
     GraphicsGeometryDetail::ScalarSurfacePixel pixel;
 };
+struct PickedScalar
+{
+    QString name;
+    double value;
+
+    [[nodiscard]] bool operator==(const PickedScalar& other) const { return name == other.name && value == other.value; }
+};
 struct PickedGeometryVertex
 {
     std::uint64_t revision;
     std::size_t vertex;
     std::array<double, 3> position; // Original coordinates, converted to mm if it has a unit.
     GraphicsLengthUnit lengthUnit;     // Of the source.
-    std::optional<float> scalar;
     std::optional<std::array<std::uint8_t, 3>> rgb;
-    QString scalarName; // Selected original named field; empty for the mesh's primary scalar.
-    std::optional<float> legacyScalar; // Independent primary S when scalar is a named measurement.
+    std::vector<PickedScalar> scalars; // Valid values of the first field and of the one that the colors show.
 };
 using InspectionSample = std::variant<PickedRangeSample, PickedScalarImagePixel, PickedGeometryVertex>;
 
@@ -166,15 +178,13 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
 // Positions and RGB do not depend on the color settings; DrawCore maps the colors.
 // A directly supplied cloud or mesh keeps its samples without a finite position,
 // so that indices stay source indices, but does not draw them.
-// An optional revision retains the exact original views for native inspection.
-[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const PointCloudData&, std::uint64_t revision = 0,
+// An optional revision keeps the source for native inspection.
+[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const GraphicsPointCloudHandle&, std::uint64_t revision = 0,
     const std::atomic<bool>* cancelled = nullptr);
-[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(
-    const PointCloudData&, OrganizedSource, const std::atomic<bool>* cancelled = nullptr);
 /** Packs organized point positions and RGB straight from the retained Range. */
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(
     OrganizedSource, const std::atomic<bool>* cancelled = nullptr);
-[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData&, std::uint64_t revision = 0,
+[[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const GraphicsSurfaceHandle&, std::uint64_t revision = 0,
     const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface&,
     GraphicsRangeHandle, std::uint64_t revision,

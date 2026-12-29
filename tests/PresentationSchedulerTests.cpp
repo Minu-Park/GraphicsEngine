@@ -5,7 +5,7 @@
 #include "engine/presentation/LivePresentationCycle.h"
 #include "engine/presentation/PresentationScheduler.h"
 #include "graphics/PresentationCompletion.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QCoreApplication>

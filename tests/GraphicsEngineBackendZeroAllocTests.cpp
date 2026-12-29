@@ -7,7 +7,7 @@
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -723,7 +723,7 @@ GraphicsFrame buildImportInput(GraphicsFrameContext& context)
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+    GraphicsResourceSamples rangeSamples(builder, "range", {}, 4, 4);
     rangeSamples.add(GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value(),
                      GraphicsChannelRole::CoordinateC, range.z.samples);
     GraphicsImage image;
@@ -783,7 +783,7 @@ void runImportAllocTests()
             RangeFrame range;
             range.width = 4;
             range.height = 4;
-            GraphicsRangeSamples rangeSamples(builder, "adopted", {}, 4, 4);
+            GraphicsResourceSamples rangeSamples(builder, "adopted", {}, 4, 4);
             rangeSamples.add(builder.adopt(std::move(samples)).value(), GraphicsChannelRole::CoordinateC,
                              range.z.samples);
             builder.addRange("adopted", std::move(range));

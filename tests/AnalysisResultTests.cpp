@@ -1,6 +1,6 @@
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisResultStore.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 

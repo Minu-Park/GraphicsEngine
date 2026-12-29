@@ -8,7 +8,7 @@
  * public rendering API stays sensor-independent.
  */
 
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cstddef>

@@ -5,7 +5,7 @@
 
 #include <GraphicsEngine/GraphicsFrame.h>
 
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsSceneTypes.h"
@@ -332,7 +332,7 @@ int main()
     validRange.width = 2;
     validRange.height = 2;
     const auto heights = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}).value();
-    GraphicsRangeSamples(builder, "range", "primary", 2, 2)
+    GraphicsResourceSamples(builder, "range", "primary", 2, 2)
         .add(heights, GraphicsChannelRole::CoordinateC, validRange.z.samples);
 
     builder.addImage("image", image, "Image", "primary")

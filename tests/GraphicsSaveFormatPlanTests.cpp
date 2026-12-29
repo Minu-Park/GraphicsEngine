@@ -1,6 +1,6 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "backend/GraphicsEngine.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImagePreview.h"
@@ -284,8 +284,9 @@ void GraphicsSaveFormatPlanTests::sceneWritersPreserveFrameScope()
     else
     {
         QCOMPARE(loaded.frame.pointClouds().size(), std::size_t(1));
-        QCOMPARE(loaded.frame.pointClouds().front().payload.xyz.size(), std::size_t(12));
-        QCOMPARE(loaded.frame.pointClouds().front().payload.xyz[2], 10.F);
+        const CloudSamples samples = cloudSamples(loaded.frame, 0U);
+        QCOMPARE(samples.xyz.size(), std::size_t(12));
+        QCOMPARE(samples.xyz[2], 10.F);
     }
 }
 
@@ -533,7 +534,7 @@ void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAc
     const void* expectedZAlloc = nullptr;
     const std::uint8_t* expectedZData = nullptr;
     const void* expectedXyzAlloc = nullptr;
-    const float* expectedXyzData = nullptr;
+    const std::uint8_t* expectedXyzData = nullptr;
 
     {
         GraphicsEngine engine({1024U * 1024U});
@@ -544,28 +545,24 @@ void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAc
         GraphicsFrameAssembler builder(producer.context());
         smallRange({1.0F, 2.0F, 3.0F, 4.0F}).addTo(builder, "range", "Range", "group");
 
-        SurfaceMeshData mesh;
-        const std::array<float, 9> meshXyz{0.0F, 0.0F, 1.0F,
-                                           1.0F, 0.0F, 2.0F,
-                                           0.0F, 1.0F, 3.0F};
-        mesh.xyz = builder.copy<float>(meshXyz.data(), meshXyz.size()).value();
-        const std::array<std::uint32_t, 3> meshTris{0U, 1U, 2U};
-        mesh.triangles = builder.copy<std::uint32_t>(meshTris.data(), meshTris.size()).value();
-
-        builder.addSurface("surface", mesh, "Surface", "group");
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+        mesh.xyz = {0.0F, 0.0F, 1.0F,
+                    1.0F, 0.0F, 2.0F,
+                    0.0F, 1.0F, 3.0F};
+        mesh.triangles = {0U, 1U, 2U};
+        mesh.addTo(builder, "surface", "Surface", "group");
         const GraphicsFrame published = std::move(builder).publish().value();
 
         expectedZAlloc = samplesOf(published, published.ranges().front().payload.z.samples).allocation().get();
         expectedZData = samplesOf(published, published.ranges().front().payload.z.samples).data();
-        expectedXyzAlloc = published.surfaces().front().payload.xyz.allocation().get();
-        expectedXyzData = published.surfaces().front().payload.xyz.data();
+        expectedXyzAlloc = samplesOf(published, published.surfaces().front().payload.x.samples).allocation().get();
+        expectedXyzData = samplesOf(published, published.surfaces().front().payload.x.samples).data();
 
         snapshot.frame = std::make_shared<const GraphicsFrame>(published);
         snapshot.selected.rangeId = "range";
         snapshot.selected.rangeView = snapshot.frame->ranges().front().initialView;
         snapshot.selected.surfaceId = "surface";
-        snapshot.selected.surface = std::shared_ptr<const SurfaceMeshData>(
-            snapshot.frame, &snapshot.frame->surfaces().front().payload);
         snapshot.selected.surfaceView = snapshot.frame->surfaces().front().initialView;
         QVERIFY(!snapshot.hasFrameOverrides());
 
@@ -578,14 +575,14 @@ void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAc
     const GraphicsFrame materialized = snapshot.materializeFrame();
     QCOMPARE(samplesOf(materialized, materialized.ranges().front().payload.z.samples).allocation().get(), expectedZAlloc);
     QCOMPARE(samplesOf(materialized, materialized.ranges().front().payload.z.samples).data(), expectedZData);
-    QCOMPARE(materialized.surfaces().front().payload.xyz.allocation().get(), expectedXyzAlloc);
-    QCOMPARE(materialized.surfaces().front().payload.xyz.data(), expectedXyzData);
+    QCOMPARE(samplesOf(materialized, materialized.surfaces().front().payload.x.samples).allocation().get(), expectedXyzAlloc);
+    QCOMPARE(samplesOf(materialized, materialized.surfaces().front().payload.x.samples).data(), expectedXyzData);
 
     const GraphicsFrame selection = snapshot.materializeSelection();
     QCOMPARE(samplesOf(selection, selection.ranges().front().payload.z.samples).allocation().get(), expectedZAlloc);
     QCOMPARE(samplesOf(selection, selection.ranges().front().payload.z.samples).data(), expectedZData);
-    QCOMPARE(selection.surfaces().front().payload.xyz.allocation().get(), expectedXyzAlloc);
-    QCOMPARE(selection.surfaces().front().payload.xyz.data(), expectedXyzData);
+    QCOMPARE(samplesOf(selection, selection.surfaces().front().payload.x.samples).allocation().get(), expectedXyzAlloc);
+    QCOMPARE(samplesOf(selection, selection.surfaces().front().payload.x.samples).data(), expectedXyzData);
 
     for (const QString& ext : {"gfd", "vti", "vtp", "ply"})
     {
@@ -667,7 +664,8 @@ void GraphicsSaveFormatPlanTests::saveScratchCopyCountsPerFormat()
     QCOMPARE(ply.materializeSelection.bytes, std::uint64_t(0));
     QCOMPARE(ply.pointCloudExport.calls, std::uint64_t(1));
     QCOMPARE(ply.pointCloudExport.copies, std::uint64_t(1));
-    QCOMPARE(ply.pointCloudExport.bytes, std::uint64_t(48));
+    // Geometry derived from a Range stores double coordinates: 4 points x 3 x 8 bytes.
+    QCOMPARE(ply.pointCloudExport.bytes, std::uint64_t(96));
     QCOMPARE(ply.surfaceExport.calls, std::uint64_t(0));
 
     GraphicsSaveScratchTotals vtp;
@@ -675,8 +673,10 @@ void GraphicsSaveFormatPlanTests::saveScratchCopyCountsPerFormat()
     QCOMPARE(vtp.materializeSelection.calls, std::uint64_t(1));
     QCOMPARE(vtp.materializeSelection.copies, std::uint64_t(0));
     QCOMPARE(vtp.surfaceExport.calls, std::uint64_t(1));
-    QCOMPARE(vtp.surfaceExport.copies, std::uint64_t(3));
-    QCOMPARE(vtp.surfaceExport.bytes, std::uint64_t(88));
+    // Double coordinates (4 points x 3 x 8 bytes) and triangle indices (2 x 3 x 4 bytes); the
+    // Height field shares the Z samples, so it adds no allocation.
+    QCOMPARE(vtp.surfaceExport.copies, std::uint64_t(2));
+    QCOMPARE(vtp.surfaceExport.bytes, std::uint64_t(120));
     QCOMPARE(vtp.pointCloudExport.calls, std::uint64_t(0));
 
     for (const QString extension : {QStringLiteral("vti"), QStringLiteral("vts")})
@@ -706,12 +706,12 @@ void GraphicsSaveFormatPlanTests::saveScratchCopyCountsPerFormat()
     QCOMPARE(pngTotals.geometryPreview.calls, std::uint64_t(0));
 
     resetGraphicsSaveScratchTotals();
-    GraphicsFrameAssembler cloudBuilder;
-    PointCloudData cloud;
-    cloud.xyz = cloudBuilder.adopt(std::vector<float>{0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 1.F, 1.F, 1.F}).value();
+    CloudSamples cloud;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.xyz = {0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F, 1.F, 1.F, 1.F};
     GraphicsGeometryPreviewOptions options;
     options.spacing = 1.0;
-    const GraphicsGeometryPreview preview = makeGraphicsGeometryPreview(cloud, options);
+    const GraphicsGeometryPreview preview = makeGraphicsGeometryPreview(publishedPoints(cloud), options);
     QVERIFY2(preview.failure == GraphicsGeometryPreviewError::None, qPrintable(preview.preview.error));
     const GraphicsSaveScratchTotals previewTotals = graphicsSaveScratchTotals();
     qInfo("scratch format=geometry-preview copies=%llu bytes=%llu",

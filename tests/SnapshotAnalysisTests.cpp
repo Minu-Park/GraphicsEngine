@@ -1,5 +1,5 @@
 #include "engine/GraphicsViewer.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"

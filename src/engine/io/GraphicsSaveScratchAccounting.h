@@ -13,9 +13,6 @@
 #include <cstdint>
 
 struct GraphicsFrame;
-struct PointCloudData;
-struct SurfaceMeshData;
-struct RangeFrame;
 
 /** One Local scratch site. `copies` is new allocations; `bytes` is their backing capacity. */
 struct GraphicsSaveScratchSite
@@ -40,6 +37,6 @@ GRAPHICSENGINE_EXPORT GraphicsSaveScratchTotals graphicsSaveScratchTotals();
 
 void noteGraphicsSaveScratchMaterializeFrame(const GraphicsFrame& source, const GraphicsFrame& published);
 void noteGraphicsSaveScratchMaterializeSelection(const GraphicsFrame& source, const GraphicsFrame& published);
-void noteGraphicsSaveScratchPointCloud(const PointCloudData& cloud);
-void noteGraphicsSaveScratchSurface(const SurfaceMeshData& mesh);
+void noteGraphicsSaveScratchPointCloud(const GraphicsFrame& derived);
+void noteGraphicsSaveScratchSurface(const GraphicsFrame& derived);
 void noteGraphicsSaveScratchPreview(const GraphicsFrame& projected);

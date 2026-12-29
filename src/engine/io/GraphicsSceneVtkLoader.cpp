@@ -169,61 +169,33 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
 
     if (pointOnly)
     {
-        auto cloud = VtkPolyDataGeometry::pointCloudFrom(builder, polyData);
-        if (!cloud)
+        const auto error = VtkPolyDataGeometry::addPointCloud(
+            builder, "point-cloud", "Point Cloud", kImportedGeometryGroup, polyData, coordinateUnit(polyData));
+        if (error != GraphicsFrameError::None)
         {
             return GraphicsFrameFileLoadResult::frameFailure(
-                cloud.error(),
+                error,
                 QStringLiteral("The point cloud contains invalid point data."),
                 GraphicsSceneFileKind::PointCloud,
                 GraphicsSceneFileError::InvalidData);
         }
-
-        cloud.value().coordinateUnit = coordinateUnit(polyData);
-        return finishPointCloudLoad(builder, filePath, std::move(cloud).value());
+        return finishGeometryLoad(context, builder, filePath);
     }
 
-    auto mesh = VtkPolyDataGeometry::surfaceMeshFrom(builder, polyData);
-    if (!mesh)
+    const auto error = VtkPolyDataGeometry::addSurface(
+        builder, "surface", "Surface", kImportedGeometryGroup, polyData, coordinateUnit(polyData));
+    if (error != GraphicsFrameError::None)
     {
-        const GraphicsSceneFileError fallbackError =
-            (mesh.error() == GraphicsFrameError::InvalidInput
-             && polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0)
-            ? GraphicsSceneFileError::UnsupportedTopology
-            : GraphicsSceneFileError::InvalidData;
+        const bool lines = error == GraphicsFrameError::InvalidInput
+            && polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0;
         return GraphicsFrameFileLoadResult::frameFailure(
-            mesh.error(),
-            fallbackError == GraphicsSceneFileError::UnsupportedTopology
-                ? QStringLiteral("Line-only geometry is not supported as a surface.")
-                : QStringLiteral("The surface mesh contains invalid point or triangle data."),
+            error,
+            lines ? QStringLiteral("Line-only geometry is not supported as a surface.")
+                  : QStringLiteral("The surface mesh contains invalid point or triangle data."),
             GraphicsSceneFileKind::SurfaceMesh,
-            fallbackError);
+            lines ? GraphicsSceneFileError::UnsupportedTopology : GraphicsSceneFileError::InvalidData);
     }
-
-    GraphicsFrameFileLoadResult result;
-    result.kind = GraphicsSceneFileKind::SurfaceMesh;
-    mesh.value().coordinateUnit = coordinateUnit(polyData);
-    if (const auto err = tryAddOrganizedRange(builder, mesh.value()); err != GraphicsFrameError::None)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            err,
-            QStringLiteral("Could not admit the restored range storage."),
-            GraphicsSceneFileKind::SurfaceMesh);
-    }
-    builder.addSurface("surface", std::move(mesh).value(), "Surface", kImportedGeometryGroup);
-    if (!builder.content().ranges.empty())
-        builder.content().surfaces.back().descriptor.sourceGridResourceId = builder.content().ranges.back().descriptor.id;
-    setFileMetadata(builder, filePath, GraphicsFrameComponent::Surface);
-    auto published = std::move(builder).publish();
-    if (!published)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            published.error(),
-            QStringLiteral("The surface mesh frame is invalid."),
-            GraphicsSceneFileKind::SurfaceMesh);
-    }
-    result.frame = std::move(published).value();
-    return result;
+    return finishGeometryLoad(context, builder, filePath);
 }
 
 /** @brief PNG header fields and validated grayscale precision metadata. */

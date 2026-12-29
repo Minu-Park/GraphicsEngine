@@ -217,7 +217,7 @@ bool RhiViewerWidget::installPreparedDrawPayload(std::optional<DrawPayload> payl
     return visible;
 }
 
-void RhiViewerWidget::setPointCloud(PointCloudData&& points, const std::uint64_t revision)
+void RhiViewerWidget::setPointCloud(const GraphicsPointCloudHandle& points, const std::uint64_t revision)
 {
     present(makeDrawPayload(points, ++m_internalRevision), revision);
 }
@@ -228,14 +228,7 @@ void RhiViewerWidget::setInitialViewHint(std::optional<InitialView3D> hint)
     m_hint = std::move(hint);
 }
 
-void RhiViewerWidget::setPointCloud(PointCloudData&& points, GraphicsRangeHandle source,
-                                   std::vector<std::size_t> rows, const std::uint64_t revision)
-{
-    present(makeDrawPayload(points, {std::move(source),std::move(rows),
-            ++m_internalRevision, {}, std::exchange(m_nextRangeInspectionResource, {})}), revision);
-}
-
-void RhiViewerWidget::setSurfaceMesh(SurfaceMeshData&& mesh, const std::uint64_t revision)
+void RhiViewerWidget::setSurfaceMesh(const GraphicsSurfaceHandle& mesh, const std::uint64_t revision)
 {
     present(makeDrawPayload(mesh, ++m_internalRevision), revision);
 }
@@ -595,12 +588,8 @@ QString RhiViewerWidget::inspectionText(const InspectionSample& sample) const
              graphics::lengthReadoutNumber(vertex.position[1], unit),
              graphics::lengthReadoutNumber(vertex.position[2], unit));
     if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
-    if (vertex.legacyScalar)
-        detail += tr("  S %1").arg(*vertex.legacyScalar, 0, 'g', 9);
-    if (vertex.scalar) {
-        if (vertex.scalarName.isEmpty()) detail += tr("  S %1").arg(*vertex.scalar, 0, 'g', 9);
-        else detail += QStringLiteral("  %1 %2").arg(vertex.scalarName, QString::number(*vertex.scalar, 'g', 9));
-    }
+    for (const auto& scalar : vertex.scalars)
+        detail += QStringLiteral("  %1 %2").arg(scalar.name, QString::number(scalar.value, 'g', 9));
     if (vertex.rgb) detail += tr("  RGB [%1, %2, %3]")
         .arg((*vertex.rgb)[0]).arg((*vertex.rgb)[1]).arg((*vertex.rgb)[2]);
     return detail;
@@ -1213,13 +1202,10 @@ void RhiViewerWidget::appendDiagnosticBuffers(GraphicsDiagnosticBuffers& buffers
         if (const auto* image = std::get_if<ScalarImageSource>(&*payload.source))
             Buffers::addImage(buffers.spans, image->image, false);
         else if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
-            Buffers::addRange(buffers.spans, organized->range, false);
+            Buffers::addSamples(buffers.spans, organized->range, false);
         else {
             const auto& geometry = std::get<GeometryVertexSource>(*payload.source);
-            Buffers::addVector(buffers.spans, geometry.xyz, false);
-            Buffers::addVector(buffers.spans, geometry.rgb, false);
-            Buffers::addVector(buffers.spans, geometry.scalar, false);
-            for (const auto& field : geometry.scalarFields) Buffers::addVector(buffers.spans, field.values, false);
+            std::visit([&](const auto& handle) { Buffers::addSamples(buffers.spans, handle, false); }, geometry.geometry);
         }
     });
 }

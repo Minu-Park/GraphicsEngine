@@ -27,32 +27,40 @@ namespace GraphicsSceneFileLoaderDetail
 using GraphicsLoadFormatPlan::Context;
 using GraphicsLoadFormatPlan::Route;
 
-GraphicsFrameFileLoadResult finishPointCloudLoad(
-    GraphicsFrameAssembler& builder,
-    const QString& path,
-    PointCloudData cloud)
+GraphicsFrameFileLoadResult finishGeometryLoad(
+    GraphicsFrameContext& context, GraphicsFrameAssembler& builder, const QString& path)
 {
+    const bool isSurface = !builder.content().surfaces.empty();
+    const auto kind = isSurface ? GraphicsSceneFileKind::SurfaceMesh : GraphicsSceneFileKind::PointCloud;
+    setFileMetadata(builder, path, isSurface ? GraphicsFrameComponent::Surface : GraphicsFrameComponent::PointCloud);
+    const auto refused = [&](const GraphicsFrameError error) {
+        return GraphicsFrameFileLoadResult::frameFailure(
+            error, isSurface ? QStringLiteral("The surface mesh frame is invalid.")
+                             : QStringLiteral("The point cloud frame is invalid."), kind);
+    };
+    auto geometry = std::move(builder).publish();
+    if (!geometry) return refused(geometry.error());
     GraphicsFrameFileLoadResult result;
-    result.kind = GraphicsSceneFileKind::PointCloud;
-    if (const auto err = tryAddOrganizedRange(builder, cloud); err != GraphicsFrameError::None)
+    result.kind = kind;
+    result.frame = std::move(geometry).value();
+
+    GraphicsFrameAssembler organized(context);
+    organized.revise(result.frame);
+    auto grid = isSurface
+        ? GeometryRangeBuilder::restoreGrid(organized, GraphicsSurfaceHandle(result.frame, result.frame.surfaces().front()))
+        : GeometryRangeBuilder::restoreGrid(
+              organized, GraphicsPointCloudHandle(result.frame, result.frame.pointClouds().front()));
+    if (!grid)
     {
+        if (grid.error() == GraphicsFrameError::InvalidInput) return result;
         return GraphicsFrameFileLoadResult::frameFailure(
-            err,
-            QStringLiteral("Could not admit the restored range storage."),
-            GraphicsSceneFileKind::PointCloud);
+            grid.error(), QStringLiteral("Could not admit the restored range storage."), kind);
     }
-    builder.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", kImportedGeometryGroup);
-    if (!builder.content().ranges.empty())
-        builder.content().pointClouds.back().descriptor.sourceGridResourceId = builder.content().ranges.back().descriptor.id;
-    setFileMetadata(builder, path, GraphicsFrameComponent::PointCloud);
-    auto published = std::move(builder).publish();
-    if (!published)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            published.error(),
-            QStringLiteral("The point cloud frame is invalid."),
-            GraphicsSceneFileKind::PointCloud);
-    }
+    addGraphicsRange(organized, "range", std::move(grid).value(), "Range", kImportedGeometryGroup);
+    auto& content = organized.content();
+    (isSurface ? content.surfaces.front().descriptor : content.pointClouds.front().descriptor).sourceGridResourceId = "range";
+    auto published = std::move(organized).publish();
+    if (!published) return refused(published.error());
     result.frame = std::move(published).value();
     return result;
 }
@@ -63,7 +71,7 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path, GraphicsFrameContext& c
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::OpenFailed, file.errorString());
 
-    std::vector<float> xyz;
+    std::vector<double> xyz;
     while (!file.atEnd())
     {
         const QByteArray line = file.readLine().simplified();
@@ -75,7 +83,7 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path, GraphicsFrameContext& c
         for (const auto& coordinate : coordinates)
         {
             bool ok = false;
-            const float value = coordinate.toFloat(&ok);
+            const double value = coordinate.toDouble(&ok);
             if (!ok || !std::isfinite(value))
                 return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                     QStringLiteral("An XYZ coordinate is not a finite number."));
@@ -100,12 +108,10 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path, GraphicsFrameContext& c
             GraphicsSceneFileError::DecodeFailed);
     }
     PointCloudData cloud;
-    cloud.coordinateUnit = GraphicsLengthUnit::Unspecified;
-    cloud.xyz = std::move(adopted).value();
-    if (!cloud.isValid())
-        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
-            QStringLiteral("The XYZ file did not contain any points."));
-    return finishPointCloudLoad(builder, path, std::move(cloud));
+    cloud.pointCount = adopted.value().size() / 3U;
+    GraphicsResourceSamples(builder, "point-cloud", kImportedGeometryGroup, cloud).addXyz(adopted.value(), cloud);
+    builder.addPointCloud("point-cloud", std::move(cloud), "Point Cloud", kImportedGeometryGroup);
+    return finishGeometryLoad(context, builder, path);
 }
 
 bool readPgmToken(QFile& file, QByteArray& token)
@@ -248,7 +254,7 @@ GraphicsFrameFileLoadResult finishDepthRaster(
         significantBits};
     frame.sensorType = "Depth raster";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
-    GraphicsRangeSamples added(builder, "range", {}, width, height);
+    GraphicsResourceSamples added(builder, "range", {}, width, height);
     const auto addHeights = [&](auto& region) {
         added.add(builder.seal(std::move(region)), GraphicsChannelRole::CoordinateC, frame.z.samples);
     };

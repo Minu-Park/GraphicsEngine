@@ -96,8 +96,8 @@ struct GraphicsGeometryPreview {
  * appear. Input is only read, so it is safe on a retained immutable snapshot. Failures set preview.error.
  */
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsGeometryPreview makeGraphicsGeometryPreview(
-    const SurfaceMeshData& mesh, const GraphicsGeometryPreviewOptions& options,
+    const GraphicsSurfaceHandle& mesh, const GraphicsGeometryPreviewOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsGeometryPreview makeGraphicsGeometryPreview(
-    const PointCloudData& cloud, const GraphicsGeometryPreviewOptions& options,
+    const GraphicsPointCloudHandle& cloud, const GraphicsGeometryPreviewOptions& options,
     const std::atomic_bool* cancelled = nullptr);

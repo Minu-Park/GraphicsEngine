@@ -4,7 +4,7 @@
 #include <QFile>
 
 #include <vtkCellArray.h>
-#include <vtkDoubleArray.h>
+#include <vtkDataArray.h>
 #include <vtkFieldData.h>
 #include <vtkFloatArray.h>
 #include <vtkPointData.h>
@@ -66,6 +66,28 @@ bool plyTypeIsInteger(const PlyType type) noexcept
 bool plyTypeIsSigned(const PlyType type) noexcept
 {
     return type == PlyType::Int8 || type == PlyType::Int16 || type == PlyType::Int32 || type == PlyType::Int64;
+}
+
+/** Whether `float` holds every value of the type. */
+bool plyTypeFitsFloat(const PlyType type) noexcept
+{
+    return type == PlyType::Float32 || (plyTypeIsInteger(type) && plyTypeSize(type) <= 2U);
+}
+
+/** The VTK type for values of the type. Values are read as double, which holds all but the 64-bit integers. */
+int plyArrayType(const PlyType type) noexcept
+{
+    switch (type)
+    {
+    case PlyType::Int8: return VTK_SIGNED_CHAR;
+    case PlyType::UInt8: return VTK_UNSIGNED_CHAR;
+    case PlyType::Int16: return VTK_SHORT;
+    case PlyType::UInt16: return VTK_UNSIGNED_SHORT;
+    case PlyType::Int32: return VTK_INT;
+    case PlyType::UInt32: return VTK_UNSIGNED_INT;
+    case PlyType::Float32: return VTK_FLOAT;
+    default: return VTK_DOUBLE;
+    }
 }
 
 struct PlyProperty
@@ -304,6 +326,7 @@ bool readPlyInteger(PlyStream& stream, const bool ascii, const PlyType type,
     if (!plyTypeIsInteger(type)) return false;
     if (ascii)
     {
+        const std::uint64_t largest = (std::numeric_limits<std::uint64_t>::max)() >> (64U - 8U * plyTypeSize(type));
         std::string token;
         if (!stream.nextToken(token)) return false;
         if (plyTypeIsSigned(type))
@@ -314,13 +337,14 @@ bool readPlyInteger(PlyStream& stream, const bool ascii, const PlyType type,
             magnitude = negative
                 ? static_cast<std::uint64_t>(-(signedValue + 1)) + 1U
                 : static_cast<std::uint64_t>(signedValue);
-            return true;
+            // The most negative number has one more than the largest.
+            return magnitude <= largest / 2U + (negative ? 1U : 0U);
         }
         std::uint64_t unsignedValue = 0U;
         if (!parsePlyUnsignedToken(token, unsignedValue)) return false;
         negative = false;
         magnitude = unsignedValue;
-        return true;
+        return magnitude <= largest;
     }
     const std::size_t size = plyTypeSize(type);
     unsigned char bytes[8]{};
@@ -417,7 +441,7 @@ struct PlyVertexTargets
     bool hasNormals = false;
     bool hasTexcoords = false;
     std::vector<int> roles;
-    std::vector<vtkSmartPointer<vtkDoubleArray>> scalarArrays;
+    std::vector<vtkSmartPointer<vtkDataArray>> scalarArrays;
     vtkSmartPointer<vtkUnsignedCharArray> colorArray;
     vtkSmartPointer<vtkFloatArray> normalArray;
     vtkSmartPointer<vtkFloatArray> texcoordArray;
@@ -824,7 +848,11 @@ bool readPlyGeometry(const QString& filePath, GraphicsSceneFileError& error,
     targets.roles.reserve(vertexElement.properties.size());
     const vtkIdType vertexCount = static_cast<vtkIdType>(vertexElement.count);
     auto points = vtkSmartPointer<vtkPoints>::New();
-    points->SetDataTypeToDouble();
+    points->SetDataType(std::all_of(vertexElement.properties.begin(), vertexElement.properties.end(),
+                                    [](const PlyProperty& property) {
+                                        const bool isCoordinate = property.name == "x" || property.name == "y" || property.name == "z";
+                                        return !isCoordinate || plyTypeFitsFloat(property.scalarType);
+                                    }) ? VTK_FLOAT : VTK_DOUBLE);
     points->SetNumberOfPoints(vertexCount);
     if (hasRgb)
     {
@@ -870,7 +898,7 @@ bool readPlyGeometry(const QString& filePath, GraphicsSceneFileError& error,
         else
         {
             role = PlyVertexRole::Scalar;
-            auto array = vtkSmartPointer<vtkDoubleArray>::New();
+            auto array = vtkSmartPointer<vtkDataArray>::Take(vtkDataArray::CreateDataArray(plyArrayType(property.scalarType)));
             array->SetName(property.name.c_str());
             array->SetNumberOfComponents(1);
             array->SetNumberOfTuples(vertexCount);
@@ -957,7 +985,7 @@ bool readPlyGeometry(const QString& filePath, GraphicsSceneFileError& error,
                         {
                             if (static_cast<PlyVertexRole>(targets.roles[earlier]) == PlyVertexRole::Scalar) ++slot;
                         }
-                        targets.scalarArrays[slot]->SetValue(static_cast<vtkIdType>(record), value);
+                        targets.scalarArrays[slot]->SetComponent(static_cast<vtkIdType>(record), 0, value);
                         break;
                     }
                     case PlyVertexRole::Ignore: break;

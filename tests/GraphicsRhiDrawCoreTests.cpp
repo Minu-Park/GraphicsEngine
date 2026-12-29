@@ -1,4 +1,4 @@
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -2592,7 +2592,7 @@ private slots:
         auto region = builder.reserve<float>(2000U * 1500U).value();
         for (std::size_t i = 0; i < 2000U * 1500U; ++i)
             region.data()[i] = static_cast<float>(i % 97U) * 0.01F;
-        GraphicsRangeSamples(builder, "primary", {}, large.width, large.height)
+        GraphicsResourceSamples(builder, "primary", {}, large.width, large.height)
             .add(builder.seal(std::move(region)), GraphicsChannelRole::CoordinateC, large.z.samples);
         builder.addRange("primary", large);
         auto published = std::move(builder).publish();

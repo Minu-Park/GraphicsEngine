@@ -1,5 +1,5 @@
 #include "QtTestHangLimit.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardColorCoverageSourceFixture.h"
@@ -636,7 +636,7 @@ RangeFrame makeRange(GraphicsFrameAssembler& builder)
     frame.height = 2;
     frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     const auto z = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
-    GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+    GraphicsResourceSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
         .add(z, GraphicsChannelRole::CoordinateC, frame.z.samples);
     return frame;
 }
@@ -699,7 +699,7 @@ RangeFrame makeRangeGrid(GraphicsFrameAssembler& builder, const int width, const
         region.data()[index] = zBase + static_cast<float>(index % 97U) * 0.01F;
     }
     const auto z = builder.seal(std::move(region));
-    GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, width, height)
+    GraphicsResourceSamples(builder, nextRangeSourceId(builder), {}, width, height)
         .add(z, GraphicsChannelRole::CoordinateC, frame.z.samples);
     return frame;
 }
@@ -748,17 +748,33 @@ GraphicsFrame directFrame(const QString& kind, const int width, const bool overf
                 const auto below = index + static_cast<std::uint32_t>(width);
                 triangles.insert(triangles.end(), {index, index + 1U, below});
             }
+        const auto pointCount = static_cast<std::size_t>(width) * height;
         if (kind == QLatin1String("mesh"))
         {
             SurfaceMeshData mesh;
-            mesh.xyz = builder.adopt(std::move(xyz)).value();
-            mesh.triangles = builder.adopt(std::move(triangles)).value();
+            mesh.pointCount = pointCount;
+            mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {},
+                                            static_cast<int>(pointCount), 1);
+            samples.add(builder.adopt(std::move(xyz)).value(),
+                        {{GraphicsChannelRole::CoordinateA, &mesh.x.samples},
+                         {GraphicsChannelRole::CoordinateB, &mesh.y.samples},
+                         {GraphicsChannelRole::CoordinateC, &mesh.z.samples}});
+            addGraphicsTriangles(builder, nextRangeSourceId(builder), {},
+                                 builder.adopt(std::move(triangles)).value(), mesh);
             builder.addSurface("content", std::move(mesh), "Content");
         }
         else if (kind == QLatin1String("cloud"))
         {
             PointCloudData cloud;
-            cloud.xyz = builder.adopt(std::move(xyz)).value();
+            cloud.pointCount = pointCount;
+            cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {},
+                                            static_cast<int>(pointCount), 1);
+            samples.add(builder.adopt(std::move(xyz)).value(),
+                        {{GraphicsChannelRole::CoordinateA, &cloud.x.samples},
+                         {GraphicsChannelRole::CoordinateB, &cloud.y.samples},
+                         {GraphicsChannelRole::CoordinateC, &cloud.z.samples}});
             builder.addPointCloud("content", std::move(cloud), "Content");
         }
         else
@@ -799,28 +815,28 @@ bool usesRhiViewer(const GraphicsViewer& engine)
 PointCloudData makeCloud(GraphicsFrameAssembler& builder)
 {
     PointCloudData cloud;
-    cloud.xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
+    cloud.pointCount = 3U;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    const auto xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
+    GraphicsResourceSamples(builder, nextRangeSourceId(builder), {}, 3, 1)
+        .add(xyz, {{GraphicsChannelRole::CoordinateA, &cloud.x.samples},
+                   {GraphicsChannelRole::CoordinateB, &cloud.y.samples},
+                   {GraphicsChannelRole::CoordinateC, &cloud.z.samples}});
     return cloud;
-}
-
-PointCloudData makeCloud()
-{
-    GraphicsFrameAssembler builder;
-    return makeCloud(builder);
 }
 
 SurfaceMeshData makeSurface(GraphicsFrameAssembler& builder)
 {
     SurfaceMeshData mesh;
-    mesh.xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
-    mesh.triangles = copySpan(builder, {0U, 1U, 2U});
+    mesh.pointCount = 3U;
+    mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+    const auto xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F});
+    GraphicsResourceSamples(builder, nextRangeSourceId(builder), {}, 3, 1)
+        .add(xyz, {{GraphicsChannelRole::CoordinateA, &mesh.x.samples},
+                   {GraphicsChannelRole::CoordinateB, &mesh.y.samples},
+                   {GraphicsChannelRole::CoordinateC, &mesh.z.samples}});
+    addGraphicsTriangles(builder, nextRangeSourceId(builder), {}, copySpan(builder, {0U, 1U, 2U}), mesh);
     return mesh;
-}
-
-SurfaceMeshData makeSurface()
-{
-    GraphicsFrameAssembler builder;
-    return makeSurface(builder);
 }
 
 bool hasComponent(const int mask, const int bit)
@@ -2669,10 +2685,11 @@ private slots:
         projected.addTo(builder, "projected", "Projected Range",
                         GraphicsFileIO::kImportedGeometryGroup);
 
-        SurfaceMeshData mesh;
-        mesh.xyz = copySpan(builder, {0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 2.0F, 0.0F, 1.0F, 3.0F, 1.0F, 1.0F, 4.0F});
-        mesh.triangles = copySpan(builder, {0U, 1U, 3U, 0U, 3U, 2U});
-        builder.addSurface("surface", std::move(mesh), "Surface", GraphicsFileIO::kImportedGeometryGroup);
+        SurfaceSamples mesh;
+        mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+        mesh.xyz = {0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 2.0F, 0.0F, 1.0F, 3.0F, 1.0F, 1.0F, 4.0F};
+        mesh.triangles = {0U, 1U, 3U, 0U, 3U, 2U};
+        mesh.addTo(builder, "surface", "Surface", GraphicsFileIO::kImportedGeometryGroup);
         builder.content().surfaces.back().descriptor.sourceGridResourceId = "range";
         builder.content().fileOrigin.loaded = true;
         GraphicsFrame frame = std::move(builder).publish().value();
@@ -2736,12 +2753,10 @@ private slots:
     void sourceGridReferenceValidationAndLeafClosure()
     {
         const GraphicsFrame frame = buildFrame([](GraphicsFrameAssembler& builder) {
-            PointCloudData cloud;
-            cloud.xyz = makeSurface(builder).xyz;
             builder.addRange("grid", makeRange(builder), "Grid", "cohort")
                 .addRange("other", makeRange(builder), "Other", "other")
                 .addSurface("mesh", makeSurface(builder), "Mesh", "cohort")
-                .addPointCloud("cloud", std::move(cloud), "Cloud", "cohort");
+                .addPointCloud("cloud", makeCloud(builder), "Cloud", "cohort");
             builder.content().surfaces.front().descriptor.sourceGridResourceId = "grid";
             builder.content().pointClouds.front().descriptor.sourceGridResourceId = "grid";
         });
@@ -2792,11 +2807,10 @@ private slots:
         first.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         first.xScale = 1.0; first.yScale = 1.0;
         auto second = first; second.xScale = -1.0;
-        PointCloudData cloud; cloud.xyz = makeSurface(builder).xyz;
         builder.addRange("first", first, "First", "cohort")
             .addRange("second", second, "Second", "cohort")
             .addSurface("mesh", makeSurface(builder), "Mesh", "cohort")
-            .addPointCloud("cloud", std::move(cloud), "Cloud", "cohort");
+            .addPointCloud("cloud", makeCloud(builder), "Cloud", "cohort");
         builder.content().surfaces.front().descriptor.sourceGridResourceId = "second";
         builder.content().pointClouds.front().descriptor.sourceGridResourceId = "first";
         builder.content().fileOrigin.loaded = true;
@@ -2830,16 +2844,17 @@ private slots:
         QFETCH(bool, surface);
         GraphicsFrame frame = buildFrame([surface](GraphicsFrameAssembler& builder) {
             const std::vector<float> xyz{0, 0, 0, 2, 0, 1, 0, 2, 3, 3, 2, 4};
-            const auto xyzSpan = adoptSpan(builder, xyz);
             if (surface) {
-                SurfaceMeshData mesh;
-                mesh.xyz = xyzSpan;
-                mesh.triangles = copySpan(builder, {0U, 1U, 2U, 1U, 3U, 2U});
-                builder.addSurface("geometry", std::move(mesh), "Surface", "geometry-group");
+                SurfaceSamples mesh;
+                mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+                mesh.xyz = xyz;
+                mesh.triangles = {0U, 1U, 2U, 1U, 3U, 2U};
+                mesh.addTo(builder, "geometry", "Surface", "geometry-group");
             } else {
-                PointCloudData cloud;
-                cloud.xyz = xyzSpan;
-                builder.addPointCloud("geometry", std::move(cloud), "Cloud", "geometry-group");
+                CloudSamples cloud;
+                cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+                cloud.xyz = xyz;
+                cloud.addTo(builder, "geometry", "Cloud", "geometry-group");
             }
             builder.content().fileOrigin.loaded = true;
         });
@@ -2971,17 +2986,19 @@ private slots:
             range.xScale = 1.0;
             range.yScale = 1.0;
             const auto z = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
-            GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+            GraphicsResourceSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
                 .add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
-            SurfaceMeshData mesh;
-            mesh.xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F});
-            mesh.triangles = copySpan(builder, {0U, 1U, 3U, 0U, 3U, 2U});
-            PointCloudData cloud;
+            SurfaceSamples mesh;
+            mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+            mesh.xyz = {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F};
+            mesh.triangles = {0U, 1U, 3U, 0U, 3U, 2U};
+            CloudSamples cloud;
+            cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
             cloud.xyz = mesh.xyz;
 
             builder.addRange("range", range, "Range", "pair");
-            builder.addSurface("surface", mesh, "Surface", "pair");
-            builder.addPointCloud("cloud", cloud, "Point Cloud", "pair");
+            mesh.addTo(builder, "surface", "Surface", "pair");
+            cloud.addTo(builder, "cloud", "Point Cloud", "pair");
             builder.content().ranges.back().initialView = adapterHint;
             builder.content().surfaces.back().initialView = adapterHint;
             builder.content().pointClouds.back().initialView = neutralHint;
@@ -6819,9 +6836,10 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     QVERIFY(host.exposed());
     const auto cloudFrame = [](const float x) {
         return buildFrame([x](GraphicsFrameAssembler& builder) {
-            PointCloudData cloud;
-            cloud.xyz = copySpan(builder, {x, 0.0F, 0.0F, x + 1.0F, 0.0F, 0.0F, x, 1.0F, 0.0F});
-            builder.addPointCloud("cloud", std::move(cloud), "Cloud");
+            CloudSamples cloud;
+            cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+            cloud.xyz = {x, 0.0F, 0.0F, x + 1.0F, 0.0F, 0.0F, x, 1.0F, 0.0F};
+            cloud.addTo(builder, "cloud", "Cloud");
         });
     };
     auto* view = rhiView(engine);
@@ -6829,7 +6847,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDefers3DConversionUntilReveal(
     const std::uint64_t serialBefore = engine.m_view3DBackend->targetSerial();
     engine.setFrame(cloudFrame(10.0F));
     QVERIFY(submitFrame(engine, FrameInput{cloudFrame(20.0F)}, Lane::Configured));
-    QTRY_COMPARE(activeRoot(engine).pointClouds().front().payload.xyz[0], 20.0F);
+    QTRY_COMPARE(cloudSamples(activeRoot(engine)).xyz[0], 20.0F);
     engine.setFrame(cloudFrame(30.0F));
     // Mode resolution follows the committed scene while hidden; the 3D build does not.
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
@@ -7417,9 +7435,11 @@ void GraphicsEngineFrameRoutingTests::activeResourcesAliasCurrentFrame()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
     QVERIFY(selectResourceById(engine, QStringLiteral("cloud")));
-    QCOMPARE(engine.m_activeView.pointCloudData.get(), &activeRoot(engine).pointClouds().front().payload);
+    QCOMPARE(engine.m_activeView.pointCloud,
+             GraphicsPointCloudHandle(activeRoot(engine), activeRoot(engine).pointClouds().front()));
     QVERIFY(selectResourceById(engine, QStringLiteral("surface")));
-    QCOMPARE(engine.m_activeView.surfaceMeshData.get(), &activeRoot(engine).surfaces().front().payload);
+    QCOMPARE(engine.m_activeView.surfaceMesh,
+             GraphicsSurfaceHandle(activeRoot(engine), activeRoot(engine).surfaces().front()));
     QVERIFY(selectResourceById(engine, QStringLiteral("range")));
     const GraphicsRangeHandle retained = engine.currentFrameView().rangeFrame;
     QCOMPARE(payloadOf(retained), &activeRoot(engine).ranges().front().payload);
@@ -7446,7 +7466,8 @@ void GraphicsEngineFrameRoutingTests::preservesResourceLocalViewsInSaveSnapshot(
     const GraphicsSaveSnapshot saved = engine.saveSnapshotForSave();
     QVERIFY(saved.frame);
     QCOMPARE(payloadOf(saved.selectedRange()), &saved.frame->ranges().front().payload);
-    QCOMPARE(saved.selected.surface.get(), &saved.frame->surfaces().front().payload);
+    QVERIFY(saved.selectedSurface());
+    QCOMPARE(&*saved.selectedSurface(), &saved.frame->surfaces().front().payload);
     QVERIFY(!saved.hasFrameOverrides());
     QVERIFY(saved.selected.rangeView.has_value());
     QVERIFY(saved.selected.surfaceView.has_value());
@@ -7900,10 +7921,8 @@ void GraphicsEngineFrameRoutingTests::presentsMixedSourceFrames()
         builder.revise(mixed);
         auto& content = builder.content();
         content.ranges.front().descriptor.groupId = "cohort";
-        PointCloudData cloud;
-        cloud.xyz = makeSurface(builder).xyz;
         builder.addSurface("mesh", makeSurface(builder), "Mesh", "cohort");
-        builder.addPointCloud("cloud", std::move(cloud), "Cloud", "cohort");
+        builder.addPointCloud("cloud", makeCloud(builder), "Cloud", "cohort");
         content.surfaces.front().descriptor.sourceGridResourceId = "range";
         content.pointClouds.front().descriptor.sourceGridResourceId = "range";
     });
@@ -8527,8 +8546,12 @@ void GraphicsEngineFrameRoutingTests::directBuildKeepsTheRestoredTabCamera()
     engine.resize(320, 240);
     engine.show();
     QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
-    engine.setFrame(buildFrame([](GraphicsFrameAssembler& builder) {
-        builder.addSurface("mesh", directFrame(QStringLiteral("mesh"), 20).surfaces().front().payload, "Mesh");
+    const GraphicsFrame meshFrame = directFrame(QStringLiteral("mesh"), 20);
+    engine.setFrame(buildFrame([&meshFrame](GraphicsFrameAssembler& builder) {
+        builder.revise(meshFrame);
+        auto& surface = builder.content().surfaces.front().descriptor;
+        surface.id = "mesh";
+        surface.displayName = "Mesh";
         QImage pixels(4, 4, QImage::Format_Grayscale8);
         pixels.fill(10);
         builder.addImage("image", graphicsImageFromQImage(builder, pixels).value(), "Image");
@@ -9435,7 +9458,7 @@ void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame(
         shifted.width = 2; shifted.height = 2;
         shifted.lengthUnit = GraphicsLengthUnit::Millimeter;
         const auto z = copySpan(builder, {101.0F, 102.0F, 103.0F, 104.0F});
-        GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+        GraphicsResourceSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
             .add(z, GraphicsChannelRole::CoordinateC, shifted.z.samples);
         builder.addRange("range", std::move(shifted));
     });
@@ -9759,11 +9782,12 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
     else
     {
         const auto frame = buildFrame([](GraphicsFrameAssembler& builder) {
-            SurfaceMeshData mesh;
-            mesh.xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 2.0F, 0.0F, 1.0F,
-                0.0F, 2.0F, 3.0F, 3.0F, 2.0F, 4.0F});
-            mesh.triangles = copySpan(builder, {0U, 1U, 2U, 1U, 3U, 2U});
-            builder.addSurface("surface", std::move(mesh), "Surface");
+            SurfaceSamples mesh;
+            mesh.lengthUnit = GraphicsLengthUnit::Millimeter;
+            mesh.xyz = {0.0F, 0.0F, 0.0F, 2.0F, 0.0F, 1.0F,
+                        0.0F, 2.0F, 3.0F, 3.0F, 2.0F, 4.0F};
+            mesh.triangles = {0U, 1U, 2U, 1U, 3U, 2U};
+            mesh.addTo(builder, "surface", "Surface");
         });
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, path).success);
     }
@@ -9783,7 +9807,8 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         viewer.show();
         viewer.loadFile(path);
         QTRY_VERIFY(activeRoot(viewer).hasSurfaceMesh());
-        QCOMPARE(activeRoot(viewer).surfaces().front().payload.xyz.allocation()->domainId(), domainId);
+        QCOMPARE(samplesOf(activeRoot(viewer), activeRoot(viewer).surfaces().front().payload.x.samples)
+                     .allocation()->domainId(), domainId);
         QVERIFY(backend.stats().publishedBytes > 0U);
 
         GeometryRangeBuilder::ProjectionOptions projOpts;
@@ -10012,7 +10037,7 @@ GraphicsFrame f1MultiResourceFrame(const std::string& imageId, const QColor& col
         for (std::size_t index = 0; index < 4; ++index)
             region.data()[index] = zBase + static_cast<float>(index);
         const auto z = builder.seal(std::move(region));
-        GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+        GraphicsResourceSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
             .add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
         builder.addRange(rangeId, std::move(range), "Range");
     });
@@ -10436,7 +10461,7 @@ RangeFrame f2aRange(GraphicsFrameAssembler& builder, const float base, const boo
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 0.1;
     range.yScale = 0.1;
-    GraphicsRangeSamples rangeSamples(builder, nextRangeSourceId(builder), {}, 4, 4);
+    GraphicsResourceSamples rangeSamples(builder, nextRangeSourceId(builder), {}, 4, 4);
     auto z = builder.reserve<float>(16).value();
     for (std::size_t i = 0; i < 16; ++i) z.data()[i] = base + static_cast<float>(i);
     rangeSamples.add(builder.seal(std::move(z)), GraphicsChannelRole::CoordinateC, range.z.samples);
@@ -11490,7 +11515,7 @@ RangeFrame f2cRange(GraphicsFrameAssembler& builder, const int size, const float
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 0.1;
     range.yScale = 0.1;
-    GraphicsRangeSamples rangeSamples(builder, nextRangeSourceId(builder), {}, size, size);
+    GraphicsResourceSamples rangeSamples(builder, nextRangeSourceId(builder), {}, size, size);
     auto z = builder.reserve<float>(static_cast<std::size_t>(size * size)).value();
     for (std::size_t i = 0; i < z.size(); ++i) z.data()[i] = base + static_cast<float>(i % 16);
     rangeSamples.add(builder.seal(std::move(z)), GraphicsChannelRole::CoordinateC, range.z.samples);
@@ -12308,7 +12333,7 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
     {
         GraphicsFrameAssembler builder;
         PointCloudData cloud = makeCloud(builder);
-        cloud.coordinateUnit = unit;
+        cloud.lengthUnit = unit;
         builder.addPointCloud("cloud", std::move(cloud), "Cloud");
         const GraphicsFrame frame = std::move(builder).publish().value();
         QByteArray encoded;
@@ -12328,20 +12353,30 @@ void GraphicsEngineFrameRoutingTests::failedFileOpenPreservesCommittedScene()
         const QByteArray millimeter = encodeCloud(GraphicsLengthUnit::Millimeter);
         const QByteArray nanometer = encodeCloud(GraphicsLengthUnit::Nanometer);
         QVERIFY(!millimeter.isEmpty());
-        QCOMPARE(millimeter.size(), nanometer.size());
-        qsizetype differing = -1;
-        int differences = 0;
-        for (qsizetype index = 0; index < millimeter.size(); ++index)
-        {
-            if (millimeter[index] != nanometer[index])
-            {
-                differing = index;
-                ++differences;
-            }
-        }
-        QCOMPARE(differences, 1);
-        QByteArray corrupted = millimeter;
-        corrupted[differing] = static_cast<char>(200);
+        QVERIFY(!nanometer.isEmpty());
+        // A zero-valued tag record field is omitted, so Millimeter adds no length-unit
+        // field and Nanometer adds one 8-byte header and 8-byte value.
+        QCOMPARE(nanometer.size(), millimeter.size() + 16);
+        // A zero-valued tag record field is omitted, so Millimeter has no unit field
+        // and Nanometer adds field 17 (8 bytes, value 2) in the point cloud description.
+        const char unitField[] = {17, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0};
+        const auto findField = [&unitField](const QByteArray& bytes) {
+            qsizetype found = -1;
+            int matches = 0;
+            for (qsizetype at = 0; at + 16 <= bytes.size(); ++at)
+                if (std::memcmp(bytes.constData() + at, unitField, sizeof(unitField)) == 0)
+                {
+                    found = at;
+                    ++matches;
+                }
+            return std::pair<qsizetype, int>{found, matches};
+        };
+        const auto [found, matches] = findField(nanometer);
+        QCOMPARE(matches, 1);
+        QVERIFY(found >= 0);
+        QCOMPARE(findField(millimeter).second, 0);
+        QByteArray corrupted = nanometer;
+        corrupted[found + 8] = static_cast<char>(200);
         brokenPayloads.push_back(corrupted);
     }
     int opens = 0;

@@ -1,5 +1,5 @@
 #include "QtTestHangLimit.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/settings/GraphicsFrameBufferBar.h"

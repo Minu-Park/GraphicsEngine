@@ -1,5 +1,5 @@
 #include "QtTestHangLimit.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "GraphicsCaptureFixture.h"
 #include "GraphicsFixedSourceFixture.h"
 #include "GraphicsJpegSourceFixture.h"
@@ -616,7 +616,7 @@ void addPlacedRange(GraphicsFrameAssembler& builder, const std::string_view id, 
                     const std::string_view groupId = {})
 {
     using Role = GraphicsChannelRole;
-    GraphicsRangeSamples samples(builder, id, groupId, range.width, range.height);
+    GraphicsResourceSamples samples(builder, id, groupId, range.width, range.height);
     samples.add(heights, Role::CoordinateC, range.z.samples);
     if (!intensity.empty()) samples.add(intensity, Role::Intensity, range.intensity.samples);
     if (!rgb.empty())

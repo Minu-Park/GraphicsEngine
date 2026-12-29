@@ -105,37 +105,39 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 }
 
 // Packs geometry that a frame supplies directly on the calling (worker)
-// thread. The payload shares the frame's immutable samples for picking. The
-// counts stay zero when packing fails, so the view is cleared.
+// thread. The payload keeps the frame for picking. The counts stay zero when
+// packing fails, so the view is cleared.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const PointCloudData& cloud, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
+    const GraphicsPointCloudHandle& cloud, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    packDrawPayload(*holder, cloud.xyz.size() / 3U, 0U, colors, cancelled, [&] {
+    packDrawPayload(*holder, cloud->pointCount, 0U, colors, cancelled, [&] {
         return ge::rhi::makeDrawPayload(cloud, kGraphicsViewerDeferredDrawRevision, cancelled);
     });
-    if (holder->payload) holder->pointCount = cloud.xyz.size() / 3U;
+    if (holder->payload) holder->pointCount = cloud->pointCount;
     return holder;
 }
 
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const SurfaceMeshData& mesh, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
+    const GraphicsSurfaceHandle& mesh, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
-    packDrawPayload(*holder, mesh.xyz.size() / 3U, mesh.triangles.size(), colors, cancelled, [&] {
+    packDrawPayload(*holder, mesh->pointCount, mesh->triangleCount * 3U, colors, cancelled, [&] {
         return ge::rhi::makeDrawPayload(mesh, kGraphicsViewerDeferredDrawRevision, cancelled);
     });
     if (holder->payload)
     {
-        holder->pointCount = mesh.xyz.size() / 3U;
-        holder->triangleCount = mesh.triangles.size() / 3U;
+        holder->pointCount = mesh->pointCount;
+        holder->triangleCount = mesh->triangleCount;
     }
     return holder;
 }
 
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const GraphicsImage& image, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
+    const std::shared_ptr<const GraphicsImage>& source, const ColorMappingSettings& colors,
+    const std::atomic<bool>* cancelled)
 {
+    const GraphicsImage& image = *source;
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     const std::size_t samples = static_cast<std::size_t>((std::max)(image.width, 0))
         * static_cast<std::size_t>((std::max)(image.height, 0));

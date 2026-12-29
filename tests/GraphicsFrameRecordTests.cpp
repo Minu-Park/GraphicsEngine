@@ -11,7 +11,7 @@
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
 #include "TaggedRecordFixture.h"
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "data/GraphicsRangeReader.h"
 #include "framerecord/GraphicsFrameRecord.h"
 
@@ -383,7 +383,7 @@ void affineRangeRoundTrip()
     range.yScale = 0.0;
     range.xRowStep = -1.5;
     range.yColumnStep = 0.25;
-    GraphicsRangeSamples samples(builder, "affine", {}, 3, 2);
+    GraphicsResourceSamples samples(builder, "affine", {}, 3, 2);
     samples.add(storage.put<float>(0U, 32U, {10.F, 11.F, 12.F, 13.F, 14.F, 15.F}), GraphicsChannelRole::CoordinateC,
                 range.z.samples);
     samples.add(storage.put<float>(0U, 56U, {20.F, 22.F, 24.F, 26.F, 28.F, 30.F}), GraphicsChannelRole::Intensity,

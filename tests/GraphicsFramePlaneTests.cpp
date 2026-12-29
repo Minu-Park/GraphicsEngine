@@ -14,7 +14,7 @@
 #include "frameplane/GraphicsFrameWire.h"
 #include "framerecord/GraphicsFrameRecord.h"
 #include "frameplane/GraphicsPeerProcess.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "ipc/NativeIpcChannel.h"
 #include "ipc/NativeSharedRegion.h"
@@ -1468,7 +1468,7 @@ void GraphicsFramePlaneTests::noAllocFrameSourceBuildPublishRelease()
         image.pixelFormat = GraphicsImagePixelFormat::Mono8;
         builder.addImage(kImageId, std::move(image), "Peer image display name", kGroupId);
 
-        GraphicsRangeSamples(builder, kRangeId, kGroupId, 8, 8)
+        GraphicsResourceSamples(builder, kRangeId, kGroupId, 8, 8)
             .add(builder.seal(std::move(heights).value()), GraphicsChannelRole::CoordinateC, range.z.samples);
         builder.addRange(kRangeId, range, "Peer range display name", kGroupId);
         return finish(builder, builder.content().ranges.back().payload);
@@ -7744,7 +7744,7 @@ void GraphicsFramePlaneTests::frameSourceSingleCreditSuballocationAndOverflow()
     RangeFrame range;
     range.width = 16;
     range.height = 8;
-    GraphicsRangeSamples(builder, "rng0", {}, 16, 8)
+    GraphicsResourceSamples(builder, "rng0", {}, 16, 8)
         .add(builder.seal(std::move(heights).value()), GraphicsChannelRole::CoordinateC, range.z.samples);
     builder.addRange("rng0", std::move(range));
 

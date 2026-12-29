@@ -25,7 +25,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
-#include "../GraphicsRangeFixture.h"
+#include "../GraphicsResourceFixture.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -522,7 +522,7 @@ RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int width, cons
             }
         }
     }
-    GraphicsRangeSamples samples(builder, "range", {}, width, height);
+    GraphicsResourceSamples samples(builder, "range", {}, width, height);
     samples.add(builder.seal(std::move(zWrite)), GraphicsChannelRole::CoordinateC, frame.z.samples);
     samples.add(builder.seal(std::move(iWrite)), GraphicsChannelRole::Intensity, frame.intensity.samples);
     samples.add(builder.seal(std::move(mWrite)), GraphicsChannelRole::Validity, frame.intensity.validity);
@@ -909,48 +909,46 @@ void runPointCloudWorkload(Runner& runner)
     const GraphicsFrame frameB = makeRangeFrameFixture(4000, 3000, 11U, 0.7);
     const GraphicsRangeHandle handleA(frameA, frameA.ranges().front());
     const GraphicsRangeHandle handleB(frameB, frameB.ranges().front());
-    PointCloudData built;
+    GraphicsPointCloudHandle built;
     runner.run({workload, names[0], true, {},
                 [&](const int i) {
-                    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                     built = RangeFrameGeometryBuilder::buildPointCloud(
-                        builder, i % 2 == 0 ? handleA : handleB).value();
+                        GraphicsFrameContext::local(), i % 2 == 0 ? handleA : handleB).value();
                 },
                 [&]()
                 {
-                    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-                    const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, handleA).value();
-                    return fnv1a(cloud.xyz.data(), cloud.xyz.size() * sizeof(float));
+                    const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                        GraphicsFrameContext::local(), handleA).value();
+                    const CloudSamples samples = pointSamples(cloud);
+                    return fnv1a(samples.xyz.data(), samples.xyz.size() * sizeof(float));
                 },
                 QStringLiteral("RangeFrameGeometryBuilder::buildPointCloud")});
     {
-        GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
         std::vector<std::size_t> rowsA;
-        const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(
-            builderA, handleA, true, &rowsA).value();
-        GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
+        const auto cloudA = RangeFrameGeometryBuilder::buildPointCloud(
+            GraphicsFrameContext::local(), handleA, true, &rowsA).value();
         std::vector<std::size_t> rowsB;
-        const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(
-            builderB, handleB, true, &rowsB).value();
+        const auto cloudB = RangeFrameGeometryBuilder::buildPointCloud(
+            GraphicsFrameContext::local(), handleB, true, &rowsB).value();
+        (void)cloudA;
+        (void)cloudB;
         const GraphicsRangeHandle sourceA = handleA;
         const GraphicsRangeHandle sourceB = handleB;
-        PointCloudData next;
         GraphicsRangeHandle nextSource;
         std::vector<std::size_t> nextRows;
         std::optional<ge::rhi::DrawPayload> lastPayload;
         runner.run({workload, names[1], true,
                     [&](const int i) {
-                        next = i % 2 == 0 ? cloudA : cloudB;
                         nextSource = i % 2 == 0 ? sourceA : sourceB;
                         nextRows = i % 2 == 0 ? rowsA : rowsB;
                     },
                     [&](const int) {
-                        lastPayload = ge::rhi::makeDrawPayload(next,
+                        lastPayload = ge::rhi::makeDrawPayload(
                             ge::rhi::OrganizedSource{nextSource, std::move(nextRows), 1, {}, {}});
                     },
                     [&]() {
                         std::vector<std::size_t> rows = rowsA;
-                        const auto payload = ge::rhi::makeDrawPayload(cloudA,
+                        const auto payload = ge::rhi::makeDrawPayload(
                             ge::rhi::OrganizedSource{sourceA, std::move(rows), 1, {}, {}});
                         return payload ? hashDrawPayload(*payload) : 0U;
                     },
@@ -1812,8 +1810,8 @@ void runConcurrentWorkload(Runner& runner)
     {
         while (!stop.load())
         {
-            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-            const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, handle).value();
+            const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                GraphicsFrameContext::local(), handle).value();
             (void)cloud;
             cloudBuilds.fetch_add(1);
         }

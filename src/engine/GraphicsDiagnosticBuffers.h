@@ -1,4 +1,6 @@
 #pragma once
+#include "data/GraphicsResourceHandle.h"
+
 #include <GraphicsEngine/GraphicsFrame.h>
 #include <algorithm>
 #include <limits>
@@ -58,12 +60,13 @@ struct GraphicsDiagnosticBuffers
         add(spans, values.data(), values.size(), derived);
     }
 
-    /** @brief Appends every part that holds samples of a Range. */
-    static void addRange(std::vector<Span>& spans, const GraphicsRangeHandle& range, const bool derived)
+    /** @brief Appends every part that holds samples of a Range, a point cloud or a surface. */
+    template <typename Payload>
+    static void addSamples(std::vector<Span>& spans, const GraphicsResourceHandle<Payload>& resource, const bool derived)
     {
-        if (!range) return;
-        graphics_frame_detail::forEachChannelRef(*range, [&](const GraphicsChannelRef& reference) {
-            for (const auto& source : range.frame().sourceComponents())
+        if (!resource) return;
+        graphics_frame_detail::forEachChannelRef(*resource, [&](const GraphicsChannelRef& reference) {
+            for (const auto& source : resource.frame().sourceComponents())
                 if (source.descriptor.id == reference.componentId)
                     addComponent(spans, source.payload, derived);
         });
@@ -73,24 +76,6 @@ struct GraphicsDiagnosticBuffers
     static void addComponent(std::vector<Span>& spans, const GraphicsSampleComponent& component, const bool derived)
     {
         for (const auto& bytes : component.partBytes) addVector(spans, bytes, derived);
-    }
-
-    /** @brief Appends point coordinates, colors and scalar field buffers. */
-    static void addCloud(std::vector<Span>& spans, const PointCloudData& cloud, const bool derived)
-    {
-        addVector(spans, cloud.xyz, derived);
-        addVector(spans, cloud.rgb, derived);
-        for (const ScalarField& field : cloud.scalarFields) addVector(spans, field.values, derived);
-    }
-
-    /** @brief Appends mesh coordinates, topology, colors and scalar buffers. */
-    static void addSurface(std::vector<Span>& spans, const SurfaceMeshData& surface, const bool derived)
-    {
-        addVector(spans, surface.xyz, derived);
-        addVector(spans, surface.triangles, derived);
-        addVector(spans, surface.scalars, derived);
-        addVector(spans, surface.rgb, derived);
-        for (const ScalarField& field : surface.scalarFields) addVector(spans, field.values, derived);
     }
 
     /** @brief Appends the native image storage extent. */

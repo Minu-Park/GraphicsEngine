@@ -6,7 +6,7 @@
 #ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
 #include "data/GraphicsMeshProjection.h"
 #endif
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "engine/GraphicsFrameInternals.h"
 

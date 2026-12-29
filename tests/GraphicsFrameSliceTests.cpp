@@ -1,7 +1,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "backend/GraphicsEngine.h"
@@ -85,7 +85,7 @@ void sharedSlices()
     GraphicsImage image; image.width = 3; image.height = 1; image.stride = 3; image.bitsPerPixel = 8;
     image.pixelFormat = GraphicsImagePixelFormat::Mono8; image.pixels = pixels;
     RangeFrame range; range.width = 3; range.height = 1;
-    GraphicsRangeSamples samples(builder, "range", {}, 3, 1);
+    GraphicsResourceSamples samples(builder, "range", {}, 3, 1);
     samples.add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
     samples.add(intensity, GraphicsChannelRole::Intensity, range.intensity.samples);
     PointCloudData cloud; cloud.xyz = xyz; cloud.rgb = colors;

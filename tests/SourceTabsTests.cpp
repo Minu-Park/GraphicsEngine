@@ -1,4 +1,4 @@
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/source/SourceTabs.h"
 #include "engine/source/TabLayout.h"
 
@@ -30,9 +30,6 @@ constexpr auto kSurface = DataTabAnchorKind::Surface;
 std::shared_ptr<const GraphicsFrame> makeRoot(const std::vector<Resource>& resources)
 {
     GraphicsFrameAssembler builder;
-    const auto points = [&builder] {
-        return builder.adopt(std::vector<float>{0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F}).value();
-    };
     for (const Resource& resource : resources)
     {
         switch (resource.kind)
@@ -59,17 +56,17 @@ std::shared_ptr<const GraphicsFrame> makeRoot(const std::vector<Resource>& resou
         }
         case kCloud:
         {
-            PointCloudData cloud;
-            cloud.xyz = points();
-            builder.addPointCloud(resource.id, std::move(cloud), {}, resource.group);
+            CloudSamples cloud;
+            cloud.xyz = {0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F};
+            cloud.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         case kSurface:
         {
-            SurfaceMeshData mesh;
-            mesh.xyz = points();
-            mesh.triangles = builder.adopt(std::vector<std::uint32_t>{0U, 1U, 2U}).value();
-            builder.addSurface(resource.id, std::move(mesh), {}, resource.group);
+            SurfaceSamples mesh;
+            mesh.xyz = {0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F};
+            mesh.triangles = {0U, 1U, 2U};
+            mesh.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         }

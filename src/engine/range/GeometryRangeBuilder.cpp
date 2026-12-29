@@ -33,29 +33,29 @@ GraphicsRangeGeometry::ProjectionOptions pointProjectionOptions(const Projection
 }
 
 GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::restoreGrid(
-    GraphicsFrameAssembler& builder, const PointCloudData& cloud)
+    GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, cloud);
 }
 
 GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::restoreGrid(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh)
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, mesh);
 }
 
 std::optional<GeometryRangeBuilder::ProjectionGrid> GeometryRangeBuilder::projectionGrid(
-    const GraphicsSpan<float>& xyz, const ProjectionOptions& options)
+    const GraphicsPointReader& points, const ProjectionOptions& options)
 {
-    const auto layout = GraphicsRangeGeometry::detail::describeProjection(xyz, pointProjectionOptions(options));
+    const auto layout = GraphicsRangeGeometry::detail::describeProjection(points, pointProjectionOptions(options));
     if (!layout) return std::nullopt;
     return ProjectionGrid{layout->grid.width, layout->grid.height};
 }
 
 std::optional<GeometryRangeBuilder::ProjectionBounds> GeometryRangeBuilder::projectionBounds(
-    const GraphicsSpan<float>& xyz)
+    const GraphicsPointReader& points)
 {
-    const auto bounds = GraphicsRangeGeometry::detail::projectionBounds(xyz);
+    const auto bounds = GraphicsRangeGeometry::detail::projectionBounds(points);
     if (!bounds) return std::nullopt;
     return ProjectionBounds{bounds->low, bounds->high};
 }
@@ -69,7 +69,7 @@ GeometryRangeBuilder::ProjectionEstimate GeometryRangeBuilder::estimateProjectio
 }
 
 GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::project(
-    GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
     return GraphicsRangeGeometry::project(builder, cloud, pointProjectionOptions(options), cancelled);
@@ -81,16 +81,16 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
 {
     GraphicsFrameAssembler builder(context);
     builder.revise(frame);
-    const auto append = [&](auto& resource) -> GraphicsResult<std::string> {
-        auto range = project(builder, resource.payload, options, cancelled);
+    const auto append = [&](const auto& source, GraphicsResourceDescriptor& descriptor) -> GraphicsResult<std::string> {
+        auto range = project(builder, GraphicsResourceHandle(frame, source), options, cancelled);
         if (!range) return range.error();
         if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
         const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
-        auto group = resource.descriptor.groupId.empty() ? id : resource.descriptor.groupId;
+        auto group = descriptor.groupId.empty() ? id : descriptor.groupId;
         addGraphicsRange(builder, id, std::move(range).value(), "Projected Range", group);
         // The samples still come from the same capture, but no longer lie on the pixels of the camera.
         GraphicsCaptureInfo& capture = builder.content().ranges.back().descriptor.capture;
-        capture = resource.descriptor.capture;
+        capture = descriptor.capture;
         capture.content = GraphicsContentKind::Range;
         capture.region = {};
         capture.camera.calibration.reset();
@@ -100,21 +100,24 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
             capture.pose.reset();
             capture.poseReferenceId.clear();
         }
-        resource.descriptor.groupId = std::move(group);
+        descriptor.groupId = std::move(group);
         auto published = std::move(builder).publish();
         if (!published) return published.error();
         frame = std::move(published).value();
         return id;
     };
-    for (auto& resource : builder.content().surfaces)
-        if (resource.descriptor.id == sourceId) return append(resource);
-    for (auto& resource : builder.content().pointClouds)
-        if (resource.descriptor.id == sourceId) return append(resource);
+    // The new content has the resources of the frame in the same order.
+    auto& content = builder.content();
+    for (std::size_t i = 0U; i < content.surfaces.size(); ++i)
+        if (content.surfaces[i].descriptor.id == sourceId) return append(frame.surfaces()[i], content.surfaces[i].descriptor);
+    for (std::size_t i = 0U; i < content.pointClouds.size(); ++i)
+        if (content.pointClouds[i].descriptor.id == sourceId)
+            return append(frame.pointClouds()[i], content.pointClouds[i].descriptor);
     return GraphicsFrameError::InvalidInput;
 }
 
 GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::project(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
     return GraphicsMeshProjection::project(builder, mesh, pointProjectionOptions(options), cancelled);

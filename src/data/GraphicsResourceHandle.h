@@ -60,11 +60,16 @@ private:
 };
 
 using GraphicsRangeHandle = GraphicsResourceHandle<RangeFrame>;
+using GraphicsPointCloudHandle = GraphicsResourceHandle<PointCloudData>;
+using GraphicsSurfaceHandle = GraphicsResourceHandle<SurfaceMeshData>;
 
-/** The Range with this id, or an empty handle. */
-[[nodiscard]] inline GraphicsRangeHandle findGraphicsRange(const GraphicsFrame& frame, const std::string_view id) noexcept
+/** The element of `resources`, a list of `frame`, with this id, or an empty handle. */
+template <typename Payload>
+[[nodiscard]] GraphicsResourceHandle<Payload> findGraphicsResource(
+    const GraphicsFrame& frame, const GraphicsResourceView<GraphicsResource<Payload>> resources,
+    const std::string_view id) noexcept
 {
-    for (const auto& range : frame.ranges())
-        if (range.descriptor.id == id) return {frame, range};
+    for (const auto& resource : resources)
+        if (resource.descriptor.id == id) return {frame, resource};
     return {};
 }

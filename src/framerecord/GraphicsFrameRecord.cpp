@@ -440,7 +440,14 @@ void describeCalibratedField(Io& io, const FieldId id, Field& field)
     });
 }
 
-/** A Range has no samples of its own, so its record is complete without the storages of a frame. */
+template <typename Io, typename Color>
+void describeColorRefs(Io& io, const FieldId first, Color& color)
+{
+    describeChannelRef(io, first, color.red);
+    describeChannelRef(io, static_cast<FieldId>(first + 1U), color.green);
+    describeChannelRef(io, static_cast<FieldId>(first + 2U), color.blue);
+}
+
 template <typename Io, typename Range>
 void describeRange(Io& io, Range& range)
 {
@@ -459,9 +466,7 @@ void describeRange(Io& io, Range& range)
     describeCalibratedField(io, 28U, range.y);
     describeCalibratedField(io, 29U, range.intensity);
     describeCalibratedField(io, 30U, range.confidence);
-    describeChannelRef(io, 31U, range.color.red);
-    describeChannelRef(io, 32U, range.color.green);
-    describeChannelRef(io, 33U, range.color.blue);
+    describeColorRefs(io, 31U, range.color);
     describeField(io, 34U, range.rangeField);
     describeField(io, 35U, range.intensityField);
     describeField(io, 36U, range.confidenceField);
@@ -470,16 +475,19 @@ void describeRange(Io& io, Range& range)
 }
 
 /** The fields that point clouds and surfaces share. */
-template <typename Io, typename Geometry>
-void describePoints(Io& io, Geometry& geometry)
+template <typename Io, typename Points>
+void describePoints(Io& io, Points& points)
 {
-    io.value(16U, geometry.coordinateUnit);
-    io.samples(17U, geometry.xyz);
-    io.samples(18U, geometry.rgb);
-    io.list(19U, geometry.scalarFields, kMaximumScalarFields, [&io](auto& field) {
+    io.value(16U, points.pointCount);
+    io.value(17U, points.lengthUnit);
+    describeCalibratedField(io, 18U, points.x);
+    describeCalibratedField(io, 19U, points.y);
+    describeCalibratedField(io, 20U, points.z);
+    describeColorRefs(io, 21U, points.color);
+    io.list(24U, points.scalarFields, kMaximumScalarFields, [&io](auto& field) {
         io.text(1U, field.name);
-        describeField(io, 2U, field.descriptor);
-        io.samples(3U, field.values);
+        describeCalibratedField(io, 2U, field.values);
+        describeField(io, 3U, field.descriptor);
     });
 }
 
@@ -487,8 +495,17 @@ template <typename Io, typename Surface>
 void describeSurface(Io& io, Surface& surface)
 {
     describePoints(io, surface);
-    io.samples(20U, surface.triangles);
-    io.samples(21U, surface.scalars);
+    io.value(25U, surface.triangleCount);
+    describeChannelRef(io, 26U, surface.triangles);
+}
+
+template <typename Io, typename Payload>
+void describePayload(Io& io, Payload& payload)
+{
+    using Plain = std::remove_const_t<Payload>;
+    if constexpr (std::is_same_v<Plain, RangeFrame>) describeRange(io, payload);
+    else if constexpr (std::is_same_v<Plain, SurfaceMeshData>) describeSurface(io, payload);
+    else describePoints(io, payload);
 }
 
 template <typename Io, typename Resources, typename Describe>
@@ -517,9 +534,9 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
         describeImage(io, image.payload,
             graphics_frame_detail::hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels));
     });
-    describeResources(io, 17U, ranges, [&io](auto& range) { describeRange(io, range.payload); });
-    describeResources(io, 18U, clouds, [&io](auto& cloud) { describePoints(io, cloud.payload); });
-    describeResources(io, 19U, surfaces, [&io](auto& surface) { describeSurface(io, surface.payload); });
+    describeResources(io, 17U, ranges, [&io](auto& range) { describePayload(io, range.payload); });
+    describeResources(io, 18U, clouds, [&io](auto& cloud) { describePayload(io, cloud.payload); });
+    describeResources(io, 19U, surfaces, [&io](auto& surface) { describePayload(io, surface.payload); });
     describeResources(io, 20U, sources, [&io](auto& source) { describeSourceComponent(io, source.payload); });
 }
 
@@ -601,25 +618,34 @@ GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
     return layout;
 }
 
-GraphicsResult<std::size_t> writeGraphicsRangeRecord(const RangeFrame& range, std::vector<std::uint8_t>& output)
+template <typename Payload>
+GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const Payload& payload, std::vector<std::uint8_t>& output)
 {
     TaggedRecord::RecordWriter writer(output);
-    describeRange(writer, range);
+    describePayload(writer, payload);
     if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
     return writer.size();
 }
 
-GraphicsResult<RangeFrame> readGraphicsRangeRecord(const void* const data, const std::size_t size)
+template <typename Payload>
+GraphicsResult<Payload> readGraphicsPayloadRecord(const void* const data, const std::size_t size)
 {
     TaggedRecord::RecordReader reader(data, size);
-    RangeFrame range;
-    describeRange(reader, range);
+    Payload payload;
+    describePayload(reader, payload);
     if (const Problem problem = reader.finish(); problem != Problem::None)
         return {errorOf(problem), textOf(problem)};
-    if (const char* const problem = graphics_frame_detail::payloadProblem(range))
+    if (const char* const problem = graphics_frame_detail::payloadProblem(payload))
         return {GraphicsFrameError::InvalidInput, problem};
-    return range;
+    return payload;
 }
+
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const RangeFrame&, std::vector<std::uint8_t>&);
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const PointCloudData&, std::vector<std::uint8_t>&);
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const SurfaceMeshData&, std::vector<std::uint8_t>&);
+template GraphicsResult<RangeFrame> readGraphicsPayloadRecord(const void*, std::size_t);
+template GraphicsResult<PointCloudData> readGraphicsPayloadRecord(const void*, std::size_t);
+template GraphicsResult<SurfaceMeshData> readGraphicsPayloadRecord(const void*, std::size_t);
 
 GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
     const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output)

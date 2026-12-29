@@ -4,7 +4,7 @@
 #endif
 
 #include "TestHangLimit.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
@@ -79,7 +79,7 @@ void addRangeWithZ(GraphicsFrameAssembler& builder, const std::string_view id, c
     RangeFrame range;
     range.width = width;
     range.height = height;
-    GraphicsRangeSamples samples(builder, id, {}, width, height);
+    GraphicsResourceSamples samples(builder, id, {}, width, height);
     samples.add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
     builder.addRange(id, std::move(range));
 }
@@ -1106,7 +1106,7 @@ void managedConstructionWithNoFallback()
         RangeFrame rng;
         rng.width = 4;
         rng.height = 4;
-        GraphicsRangeSamples rangeSamples(builder, "rng", {}, 4, 4);
+        GraphicsResourceSamples rangeSamples(builder, "rng", {}, 4, 4);
         rangeSamples.add(borrowed.value(), GraphicsChannelRole::CoordinateC, rng.z.samples);
         builder.addImage("img", img).addRange("rng", std::move(rng));
         auto frame = std::move(builder).publish();
@@ -1282,7 +1282,7 @@ void disjointAndOverlappingSpansCountedOnce()
     range.width = 4;
     range.height = 4;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    GraphicsRangeSamples samples(builder, "rng", {}, 4, 4);
+    GraphicsResourceSamples samples(builder, "rng", {}, 4, 4);
     samples.add(s1, GraphicsChannelRole::CoordinateC, range.z.samples);
     samples.add(s2, GraphicsChannelRole::CoordinateA, range.x.samples);
     samples.add(s3, GraphicsChannelRole::CoordinateB, range.y.samples);
@@ -1335,7 +1335,7 @@ void multipleAllocationsInOneFrame()
 
         RangeFrame range;
         range.width = 4; range.height = 3;
-        GraphicsRangeSamples rangeSamples(builder, "r1", {}, 4, 3);
+        GraphicsResourceSamples rangeSamples(builder, "r1", {}, 4, 3);
         rangeSamples.add(borrowedSpan, GraphicsChannelRole::CoordinateC, range.z.samples);
         rangeSamples.add(borrowedSlice, GraphicsChannelRole::Intensity, range.intensity.samples);
         rangeSamples.add(adoptedSpan.subspan(0U, 12U), GraphicsChannelRole::Confidence, range.confidence.samples);
@@ -1550,7 +1550,7 @@ void abortedBuilderReturnsBlocks()
 
         RangeFrame rng;
         rng.width = 4; rng.height = 2;
-        GraphicsRangeSamples rangeSamples(builder, "r", {}, 4, 2);
+        GraphicsResourceSamples rangeSamples(builder, "r", {}, 4, 2);
         rangeSamples.add(borrowed, GraphicsChannelRole::CoordinateC, rng.z.samples);
         builder.addRange("r", std::move(rng));
 
@@ -1599,7 +1599,7 @@ void shutdownWithRetainedFrameAndLateRelease()
         builder.addImage("img", makeMonoImage(builder, 8, 8, 55U));
         RangeFrame rng;
         rng.width = 4; rng.height = 4;
-        GraphicsRangeSamples rangeSamples(builder, "rng", {}, 4, 4);
+        GraphicsResourceSamples rangeSamples(builder, "rng", {}, 4, 4);
         rangeSamples.add(builder.borrow<float>(borrowedBacking, 0U, owner->samples.size()).value(),
                          GraphicsChannelRole::CoordinateC, rng.z.samples);
         rangeSamples.add(builder.adopt(std::vector<std::uint8_t>(16U, 1U)).value(),
@@ -1712,7 +1712,7 @@ void concurrentProducersAndShutdownQuiescence()
                         {
                             RangeFrame r;
                             r.width = 4; r.height = 4;
-                            GraphicsRangeSamples rangeSamples(builder, "r", {}, 4, 4);
+                            GraphicsResourceSamples rangeSamples(builder, "r", {}, 4, 4);
                             rangeSamples.add(std::move(adopted).value(), GraphicsChannelRole::CoordinateC,
                                              r.z.samples);
                             builder.addRange("r", std::move(r));
@@ -1959,7 +1959,7 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
             RangeFrame r1;
             r1.width = 4;
             r1.height = 4;
-            GraphicsRangeSamples rangeSamples(b1, "r1", {}, 4, 4);
+            GraphicsResourceSamples rangeSamples(b1, "r1", {}, 4, 4);
             rangeSamples.add(z1, GraphicsChannelRole::CoordinateC, r1.z.samples);
             rangeSamples.add(mask1, GraphicsChannelRole::Validity, r1.z.validity);
             b1.addRange("r1", std::move(r1));
@@ -2111,7 +2111,7 @@ void managedPublishDomainCheck()
         RangeFrame rng;
         rng.width = 2;
         rng.height = 2;
-        GraphicsRangeSamples rangeSamples(sameEngineRevise, "a2-rng", {}, 2, 2);
+        GraphicsResourceSamples rangeSamples(sameEngineRevise, "a2-rng", {}, 2, 2);
         rangeSamples.add(sameEngineRevise.borrow<float>(extBacking, 0U, 4U).value(),
                          GraphicsChannelRole::CoordinateC, rng.z.samples);
         sameEngineRevise.addRange("a2-rng", std::move(rng));
@@ -2205,7 +2205,7 @@ void sharedAllocationLifecycleAndReadOnlyViews()
             RangeFrame rng;
             rng.width = 8;
             rng.height = 8;
-            GraphicsRangeSamples rangeSamples(readerBuilder, "ro-rng", {}, 8, 8);
+            GraphicsResourceSamples rangeSamples(readerBuilder, "ro-rng", {}, 8, 8);
             rangeSamples.add(GraphicsFrameAssembler::slice<float>(importedBytes.value(), 0U, 64U).value(),
                              GraphicsChannelRole::CoordinateC, rng.z.samples);
             readerBuilder.addRange("ro-rng", std::move(rng));
@@ -2582,7 +2582,7 @@ GraphicsFrame buildAliasedFrame(GraphicsFrameContext& context, const std::uint8_
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+    GraphicsResourceSamples rangeSamples(builder, "range", {}, 4, 4);
     rangeSamples.add(GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value(),
                      GraphicsChannelRole::CoordinateC, range.z.samples);
     rangeSamples.add(GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value(),
@@ -2697,7 +2697,7 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
         RangeFrame range;
         range.width = 4;
         range.height = 4;
-        GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+        GraphicsResourceSamples rangeSamples(builder, "range", {}, 4, 4);
         rangeSamples.add(builder.adopt(std::move(samples)).value(), GraphicsChannelRole::CoordinateC,
                          range.z.samples);
         rangeSamples.add(builder.borrow<std::uint8_t>(backing, 0U, 16U).value(),
@@ -2862,7 +2862,7 @@ void importFrameMaterializesForOwnershipAndShareability()
             RangeFrame range;
             range.width = 4;
             range.height = 4;
-            GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+            GraphicsResourceSamples rangeSamples(builder, "range", {}, 4, 4);
             rangeSamples.add(builder.adopt(std::move(samples)).value(), GraphicsChannelRole::CoordinateC,
                              range.z.samples);
             rangeSamples.add(builder.borrow<std::uint8_t>(ownerBacking, 0U, 16U).value(),

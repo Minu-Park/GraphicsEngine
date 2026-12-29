@@ -3,7 +3,7 @@
 #undef NDEBUG
 #endif
 
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -321,7 +321,7 @@ void addExplicitRange(GraphicsFrameAssembler& builder, const GraphicsSpan<float>
     range.width = 2;
     range.height = 2;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    GraphicsRangeSamples samples(builder, "r", {}, 2, 2);
+    GraphicsResourceSamples samples(builder, "r", {}, 2, 2);
     samples.add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
     samples.add(xy, GraphicsChannelRole::CoordinateA, range.x.samples);
     samples.add(xy, GraphicsChannelRole::CoordinateB, range.y.samples);
@@ -472,7 +472,7 @@ void abortedBuilderFreesEverything()
         RangeFrame range;
         range.width = 4;
         range.height = 4;
-        GraphicsRangeSamples(builder, "r", {}, 4, 4).add(span, GraphicsChannelRole::CoordinateC, range.z.samples);
+        GraphicsResourceSamples(builder, "r", {}, 4, 4).add(span, GraphicsChannelRole::CoordinateC, range.z.samples);
         builder.addRange("r", range);
     }
 
@@ -697,7 +697,7 @@ void externalBackingTokenContractAndLocalBorrow()
         RangeFrame rng;
         rng.width = 2;
         rng.height = 2;
-        GraphicsRangeSamples added(localBuilder, "rng", {}, 2, 2);
+        GraphicsResourceSamples added(localBuilder, "rng", {}, 2, 2);
         added.add(first.value(), GraphicsChannelRole::CoordinateC, rng.z.samples);
         added.add(second.value(), GraphicsChannelRole::Intensity, rng.intensity.samples);
         localBuilder.addRange("rng", rng);
@@ -764,7 +764,7 @@ struct SteadyProducer
         builder.addImage(kLongImageId, std::move(image), "Contract image display name", kLongGroupId);
 
         const auto heights = builder.borrow<float>(backing, 256U, 16U).value();
-        GraphicsRangeSamples(builder, kLongRangeId, kLongGroupId, 4, 4)
+        GraphicsResourceSamples(builder, kLongRangeId, kLongGroupId, 4, 4)
             .add(heights, GraphicsChannelRole::CoordinateC, rangeTemplate.z.samples);
         builder.addRange(kLongRangeId, rangeTemplate, "Contract range display name", kLongGroupId);
 
@@ -935,7 +935,7 @@ void recycledContentCarriesNoStaleState()
         RangeFrame range;
         range.width = 4;
         range.height = 4;
-        GraphicsRangeSamples(builder, "stale.range", "stale.group", 4, 4)
+        GraphicsResourceSamples(builder, "stale.range", "stale.group", 4, 4)
             .add(builder.borrow<float>(backing, 256U, 16U).value(), GraphicsChannelRole::CoordinateC, range.z.samples);
         range.intensityField.id = kLongFieldId;
         range.sensorType = "stale.sensor";

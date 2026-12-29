@@ -2,7 +2,7 @@
 #include "data/GraphicsResourceHandle.h"
 #include "data/GraphicsRangeReader.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsFileDialog.h"
 #include "graphics/rhi/RhiViewerWidget.h"
@@ -173,7 +173,7 @@ GraphicsFrame explicitRangeFrame(std::vector<float> xs, std::vector<float> ys, s
     auto y = builder.adopt(std::move(ys));
     auto z = builder.adopt(std::move(zs));
     if (!x || !y || !z) return {};
-    GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, range.height);
+    GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 2, range.height);
     samples.add(x.value(), GraphicsChannelRole::CoordinateA, range.x.samples);
     samples.add(y.value(), GraphicsChannelRole::CoordinateB, range.y.samples);
     samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
@@ -216,7 +216,7 @@ GraphicsFrame rangeFrame(float depth, float intensity)
     auto signal = builder.adopt(std::vector<float>{intensity,2,3,4,5,6,7,8,9});
     auto mask = builder.adopt(std::vector<std::uint8_t>{1,1,1,1,1,0,1,0,0});
     if (!x || !y || !z || !signal || !mask) return {};
-    GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 3, 3);
+    GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 3, 3);
     samples.add(x.value(), GraphicsChannelRole::CoordinateA, range.x.samples);
     samples.add(y.value(), GraphicsChannelRole::CoordinateB, range.y.samples);
     samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
@@ -244,7 +244,7 @@ GraphicsFrame cornerlessRangeFrame(std::size_t corner)
         auto z = builder.adopt(std::vector<float>(9, 0.f));
         auto mask = builder.adopt(std::move(valid));
         if (!x || !y || !z || !mask) return false;
-        GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 3, 3);
+        GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 3, 3);
         samples.add(x.value(), GraphicsChannelRole::CoordinateA, range.x.samples);
         samples.add(y.value(), GraphicsChannelRole::CoordinateB, range.y.samples);
         samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
@@ -297,7 +297,7 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = 
             grid.xScale = grid.yScale = 1000;
             auto depth = builder.adopt(std::vector<float>(4, -1000.f));
             if (!depth) return {};
-            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
             samples.add(depth.value(), GraphicsChannelRole::CoordinateC, grid.z.samples);
             builder.content().surfaces.back().descriptor.groupId = "file-grid";
             builder.content().surfaces.back().descriptor.sourceGridResourceId = "grid";
@@ -1778,7 +1778,7 @@ private slots:
             grid.xScale = grid.yScale = 2000.;
             auto depth = builder.adopt(std::vector<float>(4,0.f));
             QVERIFY(depth);
-            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
             samples.add(depth.value(), GraphicsChannelRole::CoordinateC, grid.z.samples);
             auto& source = builder.content().surfaces.back();
             source.descriptor.groupId = "file-grid";
@@ -1949,7 +1949,7 @@ private slots:
             GraphicsFrameAssembler builder;
             auto z = builder.adopt(std::vector<float>(4,depth));
             if (!z) return GraphicsFrame{};
-            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
             samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
             if (firstColor) {
                 auto rgb = builder.adopt(std::vector<std::uint8_t>{
@@ -2534,7 +2534,7 @@ private slots:
         range.xOffset = range.yOffset = -2. * pitch;
         auto z = builder.adopt(std::vector<float>(25, 3.f));
         QVERIFY(z);
-        GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 5, 5);
+        GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 5, 5);
         samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
         builder.addRange("primary", std::move(range));
         builder.content().ranges.back().initialView = InitialView3D{{0,0,-1},{0,1,0},1.0,parallel};
@@ -3031,7 +3031,7 @@ private slots:
             auto z=builder.adopt(std::vector<float>(valid.size(),depth));
             auto mask=builder.adopt(std::move(valid));
             if (!z || !mask) return GraphicsFrame{};
-            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, width, 3);
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, width, 3);
             samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
             samples.add(mask.value(), GraphicsChannelRole::Validity, range.z.validity);
             builder.addRange(id,std::move(range));
@@ -3244,7 +3244,7 @@ private slots:
             auto z=builder.adopt(std::move(depth));
             auto valid=builder.adopt(std::move(mask));
             if (!z || !valid) return GraphicsFrame{};
-            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 5, 5);
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, 5, 5);
             samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
             samples.add(valid.value(), GraphicsChannelRole::Validity, range.z.validity);
             builder.addRange("primary",std::move(range));
@@ -3498,7 +3498,7 @@ private slots:
             auto heights = builder.adopt(std::move(z));
             auto values = builder.adopt(std::move(intensity));
             if (!heights || !values) return false;
-            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, side, side);
+            GraphicsResourceSamples samples(builder, nextRangeSourceId(builder), {}, side, side);
             samples.add(heights.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
             samples.add(values.value(), GraphicsChannelRole::Intensity, range.intensity.samples);
             builder.addRange("primary",std::move(range));

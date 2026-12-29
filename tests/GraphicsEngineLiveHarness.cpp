@@ -147,7 +147,7 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
             intensityData[index] = static_cast<float>((x / 16 + y / 16) % 256);
         }
     }
-    GraphicsRangeSamples samples(
+    GraphicsResourceSamples samples(
         builder, "live.range." + std::to_string(builder.content().sourceComponents.size()), {},
         kLargeRangeWidth, kLargeRangeHeight);
     samples.add(builder.seal(std::move(zRegion)), GraphicsChannelRole::CoordinateC, frame.z.samples);
@@ -200,7 +200,7 @@ RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int sourceIndex
             }
         }
     }
-    GraphicsRangeSamples samples(
+    GraphicsResourceSamples samples(
         builder, "live.range." + std::to_string(builder.content().sourceComponents.size()), {},
         kRangeWidth, kRangeHeight);
     samples.add(builder.seal(std::move(zRegion)), GraphicsChannelRole::CoordinateC, frame.z.samples);
@@ -218,7 +218,9 @@ RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int sourceIndex
 PointCloudData makePointCloud(GraphicsFrameAssembler& builder, const double zOffset, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
-    const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.pointCount = static_cast<std::size_t>(kCloudSide) * kCloudSide;
+    const std::size_t count = cloud.pointCount * 3U;
     auto xyzRegion = builder.reserve<float>(count).value();
     float* out = xyzRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.1;
@@ -232,7 +234,13 @@ PointCloudData makePointCloud(GraphicsFrameAssembler& builder, const double zOff
                 zOffset + 20.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06));
         }
     }
-    cloud.xyz = builder.seal(std::move(xyzRegion));
+    GraphicsResourceSamples(builder,
+                            "live.cloud." + std::to_string(builder.content().sourceComponents.size()), {},
+                            static_cast<int>(cloud.pointCount), 1)
+        .add(builder.seal(std::move(xyzRegion)),
+             {{GraphicsChannelRole::CoordinateA, &cloud.x.samples},
+              {GraphicsChannelRole::CoordinateB, &cloud.y.samples},
+              {GraphicsChannelRole::CoordinateC, &cloud.z.samples}});
     return cloud;
 }
 
@@ -244,7 +252,9 @@ PointCloudData makePointCloud(GraphicsFrameAssembler& builder, const double zOff
 PointCloudData makeOffsetOriginCloud(GraphicsFrameAssembler& builder, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
-    const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.pointCount = static_cast<std::size_t>(kCloudSide) * kCloudSide;
+    const std::size_t count = cloud.pointCount * 3U;
     auto xyzRegion = builder.reserve<float>(count).value();
     float* out = xyzRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.05;
@@ -257,7 +267,13 @@ PointCloudData makeOffsetOriginCloud(GraphicsFrameAssembler& builder, const std:
             *out++ = static_cast<float>(2.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06));
         }
     }
-    cloud.xyz = builder.seal(std::move(xyzRegion));
+    GraphicsResourceSamples(builder,
+                            "live.cloud." + std::to_string(builder.content().sourceComponents.size()), {},
+                            static_cast<int>(cloud.pointCount), 1)
+        .add(builder.seal(std::move(xyzRegion)),
+             {{GraphicsChannelRole::CoordinateA, &cloud.x.samples},
+              {GraphicsChannelRole::CoordinateB, &cloud.y.samples},
+              {GraphicsChannelRole::CoordinateC, &cloud.z.samples}});
     return cloud;
 }
 

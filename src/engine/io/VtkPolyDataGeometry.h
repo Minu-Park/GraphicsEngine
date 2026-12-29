@@ -2,24 +2,25 @@
 
 #include "engine/GraphicsFrameInternals.h"
 
+#include <string>
+
 class QString;
 class vtkPolyData;
 
 /**
- * @brief Copies VTK polydata into owned neutral geometry snapshots.
+ * @brief Adds VTK polydata to a frame: points, colors, scalar fields and complete triangle topology.
  *
- * Used by file loading and engine Save to preserve source RGB, Height,
- * scalar fields, and complete triangle topology.
+ * Samples keep the type that VTK has for them.
  */
 namespace VtkPolyDataGeometry
 {
 /** @brief Recognizes PLY headers explicitly declaring point-cloud geometry. */
 [[nodiscard]] bool plyHeaderDeclaresPointCloud(const QString& filePath);
 
-[[nodiscard]] GraphicsResult<PointCloudData> pointCloudFrom(
-    GraphicsFrameAssembler& builder,
-    vtkPolyData* data);
-[[nodiscard]] GraphicsResult<SurfaceMeshData> surfaceMeshFrom(
-    GraphicsFrameAssembler& builder,
-    vtkPolyData* data);
+[[nodiscard]] GraphicsFrameError addPointCloud(
+    GraphicsFrameAssembler& builder, const std::string& id, const std::string& displayName, const std::string& groupId,
+    vtkPolyData* data, GraphicsLengthUnit unit);
+[[nodiscard]] GraphicsFrameError addSurface(
+    GraphicsFrameAssembler& builder, const std::string& id, const std::string& displayName, const std::string& groupId,
+    vtkPolyData* data, GraphicsLengthUnit unit);
 }

@@ -1,5 +1,5 @@
 #include "TestHangLimit.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsFixedFrameDetach.h"

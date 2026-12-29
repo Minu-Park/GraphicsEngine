@@ -1,5 +1,6 @@
 #include "WorkbenchFixtures.h"
 
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -70,12 +71,13 @@ GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision, GraphicsFrameCon
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 250.0;
     range.yScale = 500.0;
-    range.zScale = 125.0;
+    range.z.scale = 125.0;
+    range.z.offset = -500.0;
     range.xOffset = -1000.0;
     range.yOffset = 2000.0;
-    range.zOffset = -500.0;
-    range.zValues = builder.seal(std::move(z).value());
-    range.validMask = builder.seal(std::move(mask).value());
+    GraphicsResourceSamples samples(builder, kRangeResourceId, {}, width, height);
+    samples.add(builder.seal(std::move(z).value()), GraphicsChannelRole::CoordinateC, range.z.samples);
+    samples.add(builder.seal(std::move(mask).value()), GraphicsChannelRole::Validity, range.z.validity);
     builder.metadata() = {"Synthetic workbench", "workbench", kRangeResourceId, revision};
     builder.addRange(kRangeResourceId, std::move(range), "Calibrated height map");
     return std::move(builder).publish();

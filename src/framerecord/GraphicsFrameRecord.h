@@ -76,12 +76,17 @@ public:
 [[nodiscard]] GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
     const void* data, std::size_t size);
 
-/** Writes a Range as frame records hold it: its description and the channels that it refers to, without samples. */
-[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsRangeRecord(
-    const RangeFrame& range, std::vector<std::uint8_t>& output);
+/**
+ * Writes a Range, a point cloud or a surface as frame records hold it: its description and the channels that it refers
+ * to. None of them has samples of its own, so the record is complete without the storages of a frame.
+ */
+template <typename Payload>
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsPayloadRecord(
+    const Payload& payload, std::vector<std::uint8_t>& output);
 
 /** Reads the same record. Only the frame can check that the channels exist. */
-[[nodiscard]] GraphicsResult<RangeFrame> readGraphicsRangeRecord(const void* data, std::size_t size);
+template <typename Payload>
+[[nodiscard]] GraphicsResult<Payload> readGraphicsPayloadRecord(const void* data, std::size_t size);
 
 /** Source relationships decoded independently of the containing resource descriptor. */
 struct GraphicsSourceRelationsRecord

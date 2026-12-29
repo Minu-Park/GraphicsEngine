@@ -121,21 +121,28 @@ std::array<std::optional<DrawPayload>,3> makeInputs()
     auto context = GraphicsFrameContext::local();
     const auto fixture = ge::workbench::makeSyntheticFrame(ge::workbench::FixtureKind::Range, 0, context);
     if (!fixture) return {};
-    GraphicsFrameAssembler builder(context);
-    auto range = std::make_shared<const RangeFrame>(fixture.value().ranges().front().payload);
-    const auto surface = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
-    const auto points = GraphicsRangeGeometry::buildPointCloud(builder, *range);
+    const GraphicsRangeHandle range(fixture.value(), fixture.value().ranges().front());
+    const auto surface = GraphicsRangeGeometry::detail::prepareRangeSurface(range);
+    const auto points = GraphicsRangeGeometry::buildPointCloud(context, range);
     if (!surface || !points) return {};
 
     // Two overlapping squares in known submission order. The front is red
     // and the back blue; drawing the blue second must not replace the centre.
-    SurfaceMeshData depth;
-    depth.xyz = own<float>(builder, {-6,-6,2,6,-6,2,6,6,2,-6,6,2,-6,-6,0,6,-6,0,6,6,0,-6,6,0});
-    depth.triangles = own<std::uint32_t>(builder, {0,1,2,0,2,3,4,5,6,4,6,7});
-    depth.rgb = own<std::uint8_t>(builder, {240,44,34,240,44,34,240,44,34,240,44,34,
-                                          32,70,245,32,70,245,32,70,245,32,70,245});
-    return {ge::rhi::makeDrawPayload(*surface,std::move(range),1),ge::rhi::makeDrawPayload(points.value()),
-            ge::rhi::makeDrawPayload(depth)};
+    GraphicsFrameBuilder depthBuilder(context);
+    auto depth = depthBuilder.addSurface("depth", 8, 4);
+    depth->lengthUnit = GraphicsLengthUnit::Millimeter;
+    const float depthXyz[] = {-6,-6,2,6,-6,2,6,6,2,-6,6,2,-6,-6,0,6,-6,0,6,6,0,-6,6,0};
+    const std::uint32_t depthTriangles[] = {0,1,2,0,2,3,4,5,6,4,6,7};
+    const std::uint8_t depthRgb[] = {240,44,34,240,44,34,240,44,34,240,44,34,
+                                     32,70,245,32,70,245,32,70,245,32,70,245};
+    depth.addXyz<float>(depthXyz);
+    depth.addTriangles(depthTriangles);
+    depth.addColor<std::uint8_t>(depthRgb);
+    auto depthFrame = std::move(depthBuilder).publish();
+    if (!depthFrame) return {};
+    const GraphicsSurfaceHandle depthHandle(depthFrame.value(), depthFrame.value().surfaces().front());
+    return {ge::rhi::makeDrawPayload(*surface, range, 1), ge::rhi::makeDrawPayload(points.value()),
+            ge::rhi::makeDrawPayload(depthHandle)};
 }
 
 GraphicsCameraState cameraFor(std::size_t pane)
@@ -172,31 +179,39 @@ GraphicsCameraState inspectionCamera(bool surface, bool pixelGrid)
 
 std::optional<DrawPayload> pointPickFrame(std::uint64_t revision)
 {
-    GraphicsFrameAssembler builder;
-    auto frame = std::make_shared<RangeFrame>();
-    frame->width = 3;
-    frame->height = 2;
-    frame->xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    frame->lengthUnit = GraphicsLengthUnit::Micrometer;
-    frame->zScale = -2;
-    frame->zOffset = 12000;
+    GraphicsFrameBuilder builder;
+    auto range = builder.addRange("range", 3, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    range->lengthUnit = GraphicsLengthUnit::Micrometer;
+    range->z.scale = -2;
+    range->z.offset = 12000;
     // Far sample 1 and near sample 3 share the screen location; sample 0
     // would also be visible but is masked. Sample 3 retains grid identity.
     constexpr float x = 1000 * pointPickOriginX;
     constexpr float y = 1000 * pointPickOriginY;
-    frame->xValues = own<float>(builder, {x-5000,x,x,x,x+5000,x});
-    frame->yValues = own<float>(builder, {y,y,y,y,y,y});
-    frame->zValues = own<float>(builder, {3000,8000,4000,revision == 1 ? 5000.f : 3000.f,4500,0});
-    frame->intensity = own<float>(builder, {2,20,4,revision == 1 ? 55.f : 91.f,5,9});
-    frame->validMask = own<std::uint8_t>(builder, {0,1,0,1,1,0});
-    frame->rgb = own<std::uint8_t>(builder, {255,255,255,40,40,245,0,0,0,
+    const float xValues[] = {x-5000,x,x,x,x+5000,x};
+    const float yValues[] = {y,y,y,y,y,y};
+    const float zValues[] = {3000,8000,4000,revision == 1 ? 5000.f : 3000.f,4500,0};
+    const float intensityValues[] = {2,20,4,revision == 1 ? 55.f : 91.f,5,9};
+    const std::uint8_t validMask[] = {0,1,0,1,1,0};
+    const std::uint8_t colors[] = {255,255,255,40,40,245,0,0,0,
         static_cast<std::uint8_t>(revision == 1 ? 244 : 20),
-        static_cast<std::uint8_t>(revision == 1 ? 20 : 244),35,100,150,180,0,0,0});
+        static_cast<std::uint8_t>(revision == 1 ? 20 : 244),35,100,150,180,0,0,0};
+    range.addX<float>(xValues);
+    range.addY<float>(yValues);
+    range.addZ<float>(zValues);
+    range.addIntensity<float>(intensityValues);
+    range.addValidity(range->z, validMask);
+    range.addColor<std::uint8_t>(colors);
+    auto published = std::move(builder).publish();
+    if (!published) return std::nullopt;
+    const GraphicsFrame frame = std::move(published).value();
+    const GraphicsRangeHandle rangeHandle(frame, frame.ranges().front());
 
     std::vector<std::size_t> rows;
-    auto cloud = GraphicsRangeGeometry::buildPointCloud(builder, *frame, true, &rows);
+    auto cloud = GraphicsRangeGeometry::buildPointCloud(GraphicsFrameContext::local(), rangeHandle, true, &rows);
     if (!cloud) return std::nullopt;
-    return ge::rhi::makeDrawPayload(cloud.value(), {std::move(frame), std::move(rows), revision});
+    return ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{rangeHandle, std::move(rows), revision});
 }
 
 
@@ -260,22 +275,19 @@ int verifyPointSizeUploadReuseImpl(QApplication& app)
 
 std::optional<DrawPayload> surfacePickFrame(std::uint64_t revision, bool pixelGrid)
 {
-    GraphicsFrameAssembler builder;
-    auto frame = std::make_shared<RangeFrame>();
-    frame->width = 7;
-    frame->height = 3;
-    frame->xyCoordinateMode = pixelGrid ? RangeFrameXYCoordinateMode::PixelGrid
+    GraphicsFrameBuilder builder;
+    auto range = builder.addRange("range", 7, 3);
+    range->xyCoordinateMode = pixelGrid ? RangeFrameXYCoordinateMode::PixelGrid
                                         : RangeFrameXYCoordinateMode::ExplicitXY;
-    frame->lengthUnit = GraphicsLengthUnit::Micrometer;
-    frame->zScale = -2;
-    frame->zOffset = 12000;
+    range->lengthUnit = GraphicsLengthUnit::Micrometer;
+    range->z.scale = -2;
+    range->z.offset = 12000;
     // Two disconnected 3x3 source tiles. In physical XY they overlap on
     // screen: near red/green and far blue. Both leave a masked center.
     std::vector<float> x, y, z, intensity;
     std::vector<std::uint8_t> valid, colors;
-    std::vector<std::uint16_t> raw;
-    for (int row = 0; row < frame->height; ++row) {
-        for (int col = 0; col < frame->width; ++col) {
+    for (int row = 0; row < range->height; ++row) {
+        for (int col = 0; col < range->width; ++col) {
             const bool front = col < 3;
             const int tileColumn = front ? col : col - 4;
             const bool mask = col != 3 && !(row == 1 && tileColumn == 1);
@@ -285,23 +297,27 @@ std::optional<DrawPayload> surfacePickFrame(std::uint64_t revision, bool pixelGr
             }
             z.push_back(front ? (revision == 1 ? 5000.f : 3000.f) : 8000.f);
             intensity.push_back(front ? (revision == 1 ? 55.f : 91.f) : 120.f);
-            raw.push_back(front ? (revision == 1 ? 155 : 255) : 1200);
             valid.push_back(mask);
             colors.push_back(front ? (revision == 1 ? 244 : 20) : 40);
             colors.push_back(front ? (revision == 1 ? 20 : 244) : 40);
             colors.push_back(front ? 35 : 245);
         }
     }
-    frame->xValues = own<float>(builder, std::move(x));
-    frame->yValues = own<float>(builder, std::move(y));
-    frame->zValues = own<float>(builder, std::move(z));
-    frame->intensity = own<float>(builder, std::move(intensity));
-    frame->rangeRaw = own<std::uint16_t>(builder, std::move(raw));
-    frame->validMask = own<std::uint8_t>(builder, std::move(valid));
-    frame->rgb = own<std::uint8_t>(builder, std::move(colors));
-    const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
+    if (!pixelGrid) {
+        range.addX<float>(x.data());
+        range.addY<float>(y.data());
+    }
+    range.addZ<float>(z.data());
+    range.addIntensity<float>(intensity.data());
+    range.addValidity(range->z, valid.data());
+    range.addColor<std::uint8_t>(colors.data());
+    auto published = std::move(builder).publish();
+    if (!published) return std::nullopt;
+    const GraphicsFrame frame = std::move(published).value();
+    const GraphicsRangeHandle rangeHandle(frame, frame.ranges().front());
+    const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(rangeHandle);
     if (!prepared) return std::nullopt;
-    return ge::rhi::makeDrawPayload(*prepared, std::move(frame), revision);
+    return ge::rhi::makeDrawPayload(*prepared, rangeHandle, revision);
 }
 
 std::optional<ge::rhi::InspectionSample> inspectClick(View& view, QPointF position)
@@ -337,12 +353,10 @@ int verifyRangePickImpl(QApplication& app, bool surface, bool pixelGrid = false)
         const bool initial = revision == 1;
         const double x = pixelGrid ? 2.0 : (surface ? surfacePickOriginX + 4 : pointPickOriginX);
         const double y = pixelGrid ? 0.0 : (surface ? surfacePickOriginY + 4 : pointPickOriginY);
-        const auto sensor = surface ? std::optional<std::uint16_t>(initial ? 155 : 255) : std::nullopt;
         return result && result->pixelGridXY == pixelGrid && result->revision == revision
             && result->sample == (surface ? 2U : 3U)
             && result->position == std::array<double,3>{x,y,initial ? 2.0 : 6.0}
             && result->depthSample == (initial ? 5000 : 3000)
-            && result->rawSensorDepth == sensor
             && result->intensity == (initial ? 55 : 91)
             && result->rgb == (initial ? std::array<std::uint8_t,3>{244,20,35}
                                        : std::array<std::uint8_t,3>{20,244,35});

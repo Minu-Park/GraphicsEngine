@@ -4,7 +4,7 @@
 #endif
 
 #include "GraphicsCaptureFixture.h"
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
@@ -141,7 +141,7 @@ struct Scene final
         RangeFrame range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = range.height = 2;
-        GraphicsRangeSamples(builder, "range", {}, 2, 2)
+        GraphicsResourceSamples(builder, "range", {}, 2, 2)
             .add(span<float>(4U), GraphicsChannelRole::CoordinateC, range.z.samples);
         content.addRange("range", range);
         PointCloudData cloud;

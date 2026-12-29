@@ -1,5 +1,5 @@
 #include "QtTestHangLimit.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
 #include "GraphicsStandardMono1pSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
@@ -6062,7 +6062,7 @@ private slots:
                 z.data()[index] = base + static_cast<float>(index % 97U);
                 samples.data()[index] = base * 2.0F + static_cast<float>(index % 89U);
             }
-            GraphicsRangeSamples rangeSamples(
+            GraphicsResourceSamples rangeSamples(
                 builder, "graphics.test.range." + std::to_string(builder.content().sourceComponents.size()),
                 {}, 64, 64);
             rangeSamples.add(builder.seal(std::move(z)), GraphicsChannelRole::CoordinateC, range.z.samples);

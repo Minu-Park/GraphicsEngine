@@ -153,10 +153,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
 #if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
     const GraphicsRangeHandle range = snapshot.selectedRange();
     const bool hasRangeExport = range && range->canDerivePointCloud();
-    prepared.offer.hasPly = (snapshot.selected.surface != nullptr
-                             && snapshot.selected.surface->isValid())
-        || (snapshot.selected.pointCloud != nullptr
-            && snapshot.selected.pointCloud->isValid())
+    prepared.offer.hasPly = snapshot.selectedSurface().isValid() || snapshot.selectedPointCloud().isValid()
         || hasRangeExport;
     prepared.offer.hasVtp = prepared.offer.hasPly;
     prepared.offer.hasVts = hasRangeExport;

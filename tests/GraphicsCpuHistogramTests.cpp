@@ -3,7 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuHistogram.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>

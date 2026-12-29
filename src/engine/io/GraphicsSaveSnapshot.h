@@ -57,18 +57,16 @@ struct GraphicsSaveSelection
     std::string rangeId;
     std::optional<InitialView3D> rangeView;
     std::string pointCloudId;
-    std::shared_ptr<const PointCloudData> pointCloud;
     std::optional<InitialView3D> pointCloudView;
     std::string surfaceId;
-    std::shared_ptr<const SurfaceMeshData> surface;
     std::optional<InitialView3D> surfaceView;
 };
 
 /**
  * @brief Immutable frame, selection and still-image owners for one Save action.
- * @details The base frame is shared, never deep-copied at capture time. Derived
- *          active payloads and their views are held separately and are applied
- *          only when a selected writer requires a materialized frame.
+ * @details The base frame is shared, never deep-copied at capture time. The
+ *          active views are held separately and are applied only when a selected
+ *          writer requires a materialized frame.
  */
 struct GraphicsSaveSnapshot
 {
@@ -80,10 +78,12 @@ struct GraphicsSaveSnapshot
 
     [[nodiscard]] bool hasFrame() const noexcept;
     [[nodiscard]] bool hasScene() const noexcept { return !scene.sources.empty(); }
-    /** The selected Range of the frame, or an empty handle. */
+    /** The selected resources of the frame, or empty handles. */
     [[nodiscard]] GraphicsRangeHandle selectedRange() const noexcept;
+    [[nodiscard]] GraphicsPointCloudHandle selectedPointCloud() const noexcept;
+    [[nodiscard]] GraphicsSurfaceHandle selectedSurface() const noexcept;
     [[nodiscard]] bool hasFrameOverrides() const;
-    /** Returns the complete frame with active payload/view overrides, sharing immutable samples without copying. */
+    /** Returns the complete frame with active views, sharing immutable samples without copying. */
     [[nodiscard]] GraphicsFrame materializeFrame() const;
     /** Returns only the active resources for geometry/scene exports, sharing immutable samples without copying. */
     [[nodiscard]] GraphicsFrame materializeSelection() const;

@@ -27,7 +27,7 @@ namespace GraphicsMeshProjection
  * The mesh's coordinate unit is preserved and its backing is not retained.
  */
 [[nodiscard]] GraphicsResult<GraphicsHeightGrid> project(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh,
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh,
     const GraphicsRangeGeometry::ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 }

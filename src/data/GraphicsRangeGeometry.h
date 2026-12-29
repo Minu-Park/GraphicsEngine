@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GraphicsRangeAssembly.h"
+#include "GraphicsResourceAssembly.h"
 #include "GraphicsResourceHandle.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -37,47 +37,46 @@ struct ProjectionOptions
  *  Depth is written directly into the caller's reservation.
  */
 [[nodiscard]] GraphicsResult<GraphicsHeightGrid> project(
-    GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
+    GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 
 /**
- * Derives physical XYZ in row-major order using the RangeFrame calibration and
- * geometry mask. RGB follows the surviving points; invalid scalar observations
- * become NaN without removing geometry. All samples are reserved and sealed via
- * the caller's builder; there is no fallback allocator or source retention.
+ * Derives a frame with one point cloud: physical XYZ in row-major order using the RangeFrame calibration and geometry
+ * mask. Colors follow the surviving points; invalid scalar observations become NaN without removing geometry. The
+ * samples belong to @p context; there is no fallback allocator or source retention.
  *
  * @param rowPointStarts Optional prefix table of height + 1 entries, including
  *        the total point count as the last entry. Cleared on failure.
  * @param cancelled Optional stop flag, valid for the duration of the call.
- *        Cancellation returns InvalidInput without transferring output samples.
+ *        Cancellation returns InvalidInput without a frame.
  *        Once observed, resetting the flag cannot resume this call.
- * @param includeScalarFields When false, only RGB is retained if includeColors.
+ * @param includeScalarFields When false, only colors are retained if includeColors.
  */
-[[nodiscard]] GraphicsResult<PointCloudData> buildPointCloud(
-    GraphicsFrameAssembler& builder,
+[[nodiscard]] GraphicsResult<GraphicsPointCloudHandle> buildPointCloud(
+    GraphicsFrameContext& context,
     const GraphicsRangeHandle& frame,
     bool includeColors = true,
     std::vector<std::size_t>* rowPointStarts = nullptr,
     const std::atomic<bool>* cancelled = nullptr,
     bool includeScalarFields = true);
 
-/** Derives a physical mesh, taking each complete triangle of a grid cell.
- *  Retains independent Intensity and Confidence as named point fields with
- *  their validity and measurement descriptors, in addition to calibrated Height.
- *  Shares the builder and calibration contract of buildPointCloud; grid-height
+/** Derives a frame with one physical mesh, taking each complete triangle of a grid cell.
+ *  Its first scalar field is the Height; independent Intensity and Confidence follow with
+ *  their validity and measurement descriptors.
+ *  Shares the calibration contract of buildPointCloud; grid-height
  *  display surfaces with pixel-only X/Y do not produce physical meshes here.
  */
-[[nodiscard]] GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
-    GraphicsFrameAssembler& builder, const GraphicsRangeHandle& frame);
+[[nodiscard]] GraphicsResult<GraphicsSurfaceHandle> buildSurfaceMesh(
+    GraphicsFrameContext& context, const GraphicsRangeHandle& frame);
 
 /** Restores a complete uniform XY grid with one finite height per location.
  *  Exact duplicate positions with the same height are accepted. Writes rows in
  *  ascending Y, then X, into the caller's builder and preserves coordinate units.
  */
 [[nodiscard]] GraphicsResult<GraphicsHeightGrid> restoreGrid(
-    GraphicsFrameAssembler& builder, const PointCloudData& cloud);
+    GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud);
 
 /** Also requires two triangles meeting on a diagonal in every grid cell. */
 [[nodiscard]] GraphicsResult<GraphicsHeightGrid> restoreGrid(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh);
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh);
 }

@@ -225,11 +225,6 @@ public:
         && left->parallelProjection == right->parallelProjection;
 }
 
-[[nodiscard]] bool hasSurfaceMeshData(const std::shared_ptr<const SurfaceMeshData>& mesh) noexcept
-{
-    return mesh != nullptr;
-}
-
 [[nodiscard]] View3DBackend* createView3DBackend(QWidget* parent)
 {
     return new View3DBackend(parent);
@@ -1174,12 +1169,13 @@ std::optional<GraphicsRangeProjectionSource> GraphicsViewer::rangeProjectionSour
             return resource.descriptor.id == id;
         });
         if (entry == resources.end()) return std::nullopt;
-        const auto bounds = GeometryRangeBuilder::projectionBounds(entry->payload.xyz);
+        const auto bounds = GeometryRangeBuilder::projectionBounds(
+            GraphicsPointReader(*m_activeView.root, entry->payload));
         if (!bounds) return std::nullopt;
         const auto label = QFileInfo(QString::fromStdString(m_activeView.root->metadata().sourceName)).fileName();
         return GraphicsRangeProjectionSource{resourceId,
             label.isEmpty() ? QString::fromStdString(entry->descriptor.displayName) : label,
-            surface, entry->payload.coordinateUnit, *bounds};
+            surface, entry->payload.lengthUnit, *bounds};
     };
     return surface ? from(m_activeView.root->surfaces()) : from(m_activeView.root->pointClouds());
 }
@@ -1212,8 +1208,8 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
     const GraphicsSourceBinding projectionSource = m_sourceState.sourceSlots[m_activeView.activeSlot].binding;
     const GraphicsSourceRevision sourceRevision{projectionSource, m_sourceState.sourceSlots[m_activeView.activeSlot].revision};
     const bool fileOrigin = m_sourceState.fileOrigin.has_value() && *m_sourceState.fileOrigin == sourceRevision;
-    const auto mesh = projectionUsesSurface() ? m_activeView.surfaceMeshData : nullptr;
-    const auto cloud = !mesh ? m_activeView.pointCloudData : nullptr;
+    const auto mesh = projectionUsesSurface() ? m_activeView.surfaceMesh : GraphicsSurfaceHandle();
+    const auto cloud = !mesh ? m_activeView.pointCloud : GraphicsPointCloudHandle();
     if (!mesh && !cloud) return fail(Error::NoGeometry);
     auto cancelled = std::make_shared<std::atomic_bool>(false);
     m_rangeProjectionCancellation = cancelled;
@@ -1241,9 +1237,9 @@ QFuture<GraphicsRangeProjectionResult> GraphicsViewer::projectRange(
 #endif
             try
             {
-                const auto& xyz = mesh ? mesh->xyz : cloud->xyz;
+                const GraphicsPointReader points = mesh ? GraphicsPointReader(mesh) : GraphicsPointReader(cloud);
                 if (cancelled->load(std::memory_order_relaxed)) return {{Error::SourceChanged}, {}};
-                const auto grid = GeometryRangeBuilder::projectionGrid(xyz, options);
+                const auto grid = GeometryRangeBuilder::projectionGrid(points, options);
                 if (!grid) return {{Error::InvalidGrid}, {}};
                 auto frame = std::make_shared<GraphicsFrame>(*current);
                 const auto output = GeometryRangeBuilder::projectIntoFrame(
@@ -1442,7 +1438,7 @@ std::optional<graphics::presentation::DerivedBuildKind> GraphicsViewer::activeDe
     using Kind = graphics::presentation::DerivedBuildKind;
     if (m_displayMode == GraphicsDisplayMode::PointCloud3D)
     {
-        if (m_activeView.pointCloudData)
+        if (m_activeView.pointCloud)
         {
             return Kind::DirectPointCloud;
         }
@@ -1457,7 +1453,7 @@ std::optional<graphics::presentation::DerivedBuildKind> GraphicsViewer::activeDe
     case SurfaceDisplaySource::RangeFrame:
         return Kind::Surface;
     case SurfaceDisplaySource::SurfaceMesh:
-        return m_activeView.surfaceMeshData ? std::optional(Kind::DirectSurfaceMesh) : std::nullopt;
+        return m_activeView.surfaceMesh ? std::optional(Kind::DirectSurfaceMesh) : std::nullopt;
     case SurfaceDisplaySource::ScalarImage:
         return Kind::DirectScalarImage;
     case SurfaceDisplaySource::None:
@@ -1473,9 +1469,9 @@ graphics::presentation::DirectGeometry GraphicsViewer::activeDirectGeometry(
     switch (kind)
     {
     case Kind::DirectPointCloud:
-        return {m_activeView.pointCloudData};
+        return {m_activeView.pointCloud};
     case Kind::DirectSurfaceMesh:
-        return {m_activeView.surfaceMeshData};
+        return {m_activeView.surfaceMesh};
     case Kind::DirectScalarImage:
         // Aliases the image inside the current frame, as the range resource does.
         for (const auto& image : m_activeView.root->images())
@@ -6808,7 +6804,6 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
         {
             return false;
         }
-        m_activeView.hasLiveSurfaceMeshData = false;
         m_activeView.imageSourcePixelText.clear();
     }
     // #854 F2b: after ordinary selection maintenance, apply Grid eligibility
@@ -7254,21 +7249,16 @@ void GraphicsViewer::activateFrameResource(const QString& resourceId)
     assignResourceId(m_activeView.activeRangeResourceId, range);
     assignResourceId(m_activeView.activePointCloudResourceId, cloud);
     assignResourceId(m_activeView.activeSurfaceResourceId, surface);
-    m_activeView.pointCloudData = cloud
-        ? std::shared_ptr<const PointCloudData>(m_activeView.root, &cloud->payload) : nullptr;
-    m_activeView.surfaceMeshData = surface
-        ? std::shared_ptr<const SurfaceMeshData>(m_activeView.root, &surface->payload) : nullptr;
+    m_activeView.pointCloud = cloud ? GraphicsPointCloudHandle(*m_activeView.root, *cloud) : GraphicsPointCloudHandle();
+    m_activeView.surfaceMesh = surface ? GraphicsSurfaceHandle(*m_activeView.root, *surface) : GraphicsSurfaceHandle();
     m_activeView.rangeInitialView = range ? range->initialView : std::nullopt;
     // A range-derived cloud uses its source range's view, as Surface3D does.
     m_activeView.pointCloudInitialView = cloud ? cloud->initialView : m_activeView.rangeInitialView;
     m_activeView.surfaceInitialView = surface ? surface->initialView
         : m_activeView.rangeInitialView;
-    m_activeView.pointCloudPointCount = m_activeView.pointCloudData != nullptr
-        ? m_activeView.pointCloudData->xyz.size() / 3U : 0U;
-    m_activeView.surfaceMeshPointCount = m_activeView.surfaceMeshData != nullptr
-        ? m_activeView.surfaceMeshData->xyz.size() / 3U : 0U;
-    m_activeView.surfaceMeshTriangleCount = m_activeView.surfaceMeshData != nullptr
-        ? m_activeView.surfaceMeshData->triangles.size() / 3U : 0U;
+    m_activeView.pointCloudPointCount = cloud ? cloud->payload.pointCount : 0U;
+    m_activeView.surfaceMeshPointCount = surface ? surface->payload.pointCount : 0U;
+    m_activeView.surfaceMeshTriangleCount = surface ? surface->payload.triangleCount : 0U;
     if (activeTab != nullptr)
     {
         const auto assignTabResourceId = [](std::string& target, const QString& value)
@@ -8897,7 +8887,7 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
             return {};
         }
     }
-    else if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_activeView.pointCloudData)
+    else if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_activeView.pointCloud)
     {
         range = sourceGridForResource(m_activeView.root->pointClouds(), m_activeView.activePointCloudResourceId);
         if (!range) return {};
@@ -9146,12 +9136,12 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         else if (surfaceSource == SurfaceDisplaySource::SurfaceMesh)
         {
-            if (hasSurfaceMeshData(m_activeView.surfaceMeshData))
+            if (m_activeView.surfaceMesh)
             {
                 m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
                 if (buildKind) submitDirectGeometry(*buildKind);
             }
-            else if (!m_activeView.hasLiveSurfaceMeshData)
+            else
             {
                 m_view3DBackend->clearData();
             }
@@ -9166,7 +9156,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
 
     case GraphicsDisplayMode::PointCloud3D:
         m_stackedLayout->setCurrentWidget(m_view3DBackend);
-        if (m_activeView.pointCloudData == nullptr && !currentFrameView().canDerivePointCloud())
+        if (!m_activeView.pointCloud && !currentFrameView().canDerivePointCloud())
         {
             m_view3DBackend->clearData();
         }
@@ -9174,7 +9164,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         {
             // Deferred until shown; the previous geometry stays in the hidden 3D view.
         }
-        else if (m_activeView.pointCloudData != nullptr)
+        else if (m_activeView.pointCloud)
         {
             m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
             if (buildKind) submitDirectGeometry(*buildKind);
@@ -9339,7 +9329,7 @@ bool GraphicsViewer::hasThreeDimensionalPayload() const noexcept
 {
     return currentFrameView().hasValidRangeFrame()
         || currentFrameView().canDeriveImageSurface()
-        || m_activeView.pointCloudData != nullptr
+        || m_activeView.pointCloud
         || hasSurfaceMeshPayload();
 }
 
@@ -9353,13 +9343,13 @@ bool GraphicsViewer::hasImageDisplayResource() const noexcept
 
 bool GraphicsViewer::hasPointCloudData() const noexcept
 {
-    return m_activeView.pointCloudData != nullptr
+    return m_activeView.pointCloud
         || currentFrameView().canDerivePointCloud();
 }
 
 bool GraphicsViewer::hasSurfaceMeshPayload() const noexcept
 {
-    return m_activeView.hasLiveSurfaceMeshData || hasSurfaceMeshData(m_activeView.surfaceMeshData);
+    return static_cast<bool>(m_activeView.surfaceMesh);
 }
 
 bool GraphicsViewer::sceneSupportsDisplayMode(const GraphicsDisplayMode mode) const noexcept
@@ -9664,10 +9654,8 @@ GraphicsSaveSnapshot GraphicsViewer::saveSnapshotForSave() const
     snapshot.selected.rangeId = m_activeView.activeRangeResourceId.toStdString();
     snapshot.selected.rangeView = m_activeView.rangeInitialView;
     snapshot.selected.pointCloudId = m_activeView.activePointCloudResourceId.toStdString();
-    snapshot.selected.pointCloud = m_activeView.pointCloudData;
     snapshot.selected.pointCloudView = m_activeView.pointCloudInitialView;
     snapshot.selected.surfaceId = m_activeView.activeSurfaceResourceId.toStdString();
-    snapshot.selected.surface = m_activeView.surfaceMeshData;
     snapshot.selected.surfaceView = m_activeView.surfaceInitialView;
     return snapshot;
 }
@@ -9727,7 +9715,7 @@ AnalysisSourceResolver GraphicsViewer::analysisSourceResolver() const
     }
     const bool hasStandaloneGeometry = !scene.hasValidImage()
         && !scene.hasValidRangeFrame()
-        && (hasSurfaceMeshPayload() || m_activeView.pointCloudData != nullptr);
+        && (hasSurfaceMeshPayload() || m_activeView.pointCloud);
     return AnalysisSourceResolver({
         m_displayMode,
         std::move(scene),
@@ -10867,10 +10855,10 @@ QJsonObject GraphicsViewer::diagnosticSnapshot() const
         if (slot.active && slot.root != nullptr && slot.root != m_activeView.root)
             GraphicsDiagnosticBuffers::addFrame(buffers.spans, *slot.root, false);
     if (currentFrameView().nativeImage) GraphicsDiagnosticBuffers::addImage(buffers.spans, *currentFrameView().nativeImage, false);
-    GraphicsDiagnosticBuffers::addRange(buffers.spans, currentFrameView().rangeFrame, false);
-    if (m_activeView.pointCloudData) GraphicsDiagnosticBuffers::addCloud(buffers.spans, *m_activeView.pointCloudData, false);
-    if (m_activeView.surfaceMeshData) GraphicsDiagnosticBuffers::addSurface(buffers.spans, *m_activeView.surfaceMeshData, false);
-    GraphicsDiagnosticBuffers::addRange(buffers.spans, m_displayedDerivedSource, false);
+    GraphicsDiagnosticBuffers::addSamples(buffers.spans, currentFrameView().rangeFrame, false);
+    GraphicsDiagnosticBuffers::addSamples(buffers.spans, m_activeView.pointCloud, false);
+    GraphicsDiagnosticBuffers::addSamples(buffers.spans, m_activeView.surfaceMesh, false);
+    GraphicsDiagnosticBuffers::addSamples(buffers.spans, m_displayedDerivedSource, false);
 
     m_view3DBackend->appendDiagnosticBuffers(buffers);
     const auto totals = buffers.totals();

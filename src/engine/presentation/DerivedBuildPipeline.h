@@ -69,7 +69,7 @@ enum class DerivedBuildKind
 /** Immutable geometry that a frame supplies directly; empty for a range-derived build. */
 struct DirectGeometry
 {
-    std::variant<std::monostate, std::shared_ptr<const PointCloudData>, std::shared_ptr<const SurfaceMeshData>,
+    std::variant<std::monostate, GraphicsPointCloudHandle, GraphicsSurfaceHandle,
                  std::shared_ptr<const GraphicsImage>> value;
 
     [[nodiscard]] bool isEmpty() const noexcept { return value.index() == 0; }

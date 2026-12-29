@@ -7,7 +7,7 @@
 #include "data/detail/Bayer8RowDemosaic.h"
 #include "data/detail/GraphicsAnalysisPixelReader.h"
 #include "data/detail/GraphicsScalarImageSurface.h"
-#include "GraphicsRangeFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsImageWriter.h"
 
 #include <algorithm>

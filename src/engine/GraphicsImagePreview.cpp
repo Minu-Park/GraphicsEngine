@@ -111,14 +111,14 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
     auto& error = result.preview.error;
     projection.plane = options.plane;
     projection.side = options.side;
-    projection.unit = geometry.coordinateUnit;
     if (options.maximumDimension < 0 || options.maximumDimension > 2048) {
         result.failure = GraphicsGeometryPreviewError::InvalidArgument; error = "Invalid preview dimension."; return result;
     }
     if (!geometry.isValid()) {
         result.failure = GraphicsGeometryPreviewError::EmptyGeometry; error = "The geometry is empty or inconsistent."; return result;
     }
-    const auto bounds = GeometryRangeBuilder::projectionBounds(geometry.xyz);
+    projection.unit = geometry->lengthUnit;
+    const auto bounds = GeometryRangeBuilder::projectionBounds(GraphicsPointReader(geometry));
     if (!bounds) { result.failure = GraphicsGeometryPreviewError::NonFinite; error = "The geometry has non-finite coordinates."; return result; }
     projection.low = bounds->low;
     projection.high = bounds->high;
@@ -179,12 +179,12 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
 }
 }
 
-GraphicsGeometryPreview makeGraphicsGeometryPreview(const SurfaceMeshData& mesh,
+GraphicsGeometryPreview makeGraphicsGeometryPreview(const GraphicsSurfaceHandle& mesh,
     const GraphicsGeometryPreviewOptions& options, const std::atomic_bool* cancelled) {
     return previewGeometry(mesh, options, cancelled);
 }
 
-GraphicsGeometryPreview makeGraphicsGeometryPreview(const PointCloudData& cloud,
+GraphicsGeometryPreview makeGraphicsGeometryPreview(const GraphicsPointCloudHandle& cloud,
     const GraphicsGeometryPreviewOptions& options, const std::atomic_bool* cancelled) {
     return previewGeometry(cloud, options, cancelled);
 }

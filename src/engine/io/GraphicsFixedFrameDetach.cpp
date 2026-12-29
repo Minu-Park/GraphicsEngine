@@ -1,6 +1,6 @@
 #include "engine/io/GraphicsFixedFrameDetach.h"
 
-#include "data/GraphicsRangeAssembly.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 
@@ -154,19 +154,6 @@ private:
     return std::make_shared<const GraphicsFrame>(std::move(detached).value());
 }
 
-/** The payload with local copies, or nothing when it stays as it is. */
-template <typename Payload, typename Add, typename Extract>
-[[nodiscard]] std::optional<Payload> detachPayload(const Payload& payload, LocalSpanCopies& copies, Add&& add,
-                                                   Extract&& extract)
-{
-    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
-    add(assembler, payload);
-    if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return std::nullopt;
-    const auto published = std::move(assembler).publish();
-    if (!published) return std::nullopt;
-    return extract(published.value());
-}
-
 void detach(GraphicsRangeHandle& range, LocalSpanCopies& copies)
 {
     if (!range) return;
@@ -182,31 +169,14 @@ void detach(GraphicsRangeHandle& range, LocalSpanCopies& copies)
     range = GraphicsRangeHandle(published.value(), published.value().ranges().front());
 }
 
-void detach(std::shared_ptr<const PointCloudData>& cloud, LocalSpanCopies& copies)
-{
-    if (!cloud) return;
-    auto detached = detachPayload(
-        *cloud, copies, [](GraphicsFrameAssembler& a, const PointCloudData& p) { a.addPointCloud("cloud", p); },
-        [](const GraphicsFrame& f) { return f.pointClouds().front().payload; });
-    if (detached) cloud = std::make_shared<const PointCloudData>(std::move(*detached));
-}
-
-void detach(std::shared_ptr<const SurfaceMeshData>& surface, LocalSpanCopies& copies)
-{
-    if (!surface) return;
-    auto detached = detachPayload(
-        *surface, copies, [](GraphicsFrameAssembler& a, const SurfaceMeshData& s) { a.addSurface("surface", s); },
-        [](const GraphicsFrame& f) { return f.surfaces().front().payload; });
-    if (detached) surface = std::make_shared<const SurfaceMeshData>(std::move(*detached));
-}
-
 void detach(std::optional<GraphicsImage>& image, LocalSpanCopies& copies)
 {
     if (!image) return;
-    auto detached = detachPayload(
-        *image, copies, [](GraphicsFrameAssembler& a, const GraphicsImage& i) { a.addImage("image", i); },
-        [](const GraphicsFrame& f) { return f.images().front().payload; });
-    if (detached) image = std::move(detached);
+    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
+    assembler.addImage("image", *image);
+    if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return;
+    const auto published = std::move(assembler).publish();
+    if (published) image = published.value().images().front().payload;
 }
 
 } // namespace
@@ -235,8 +205,6 @@ void detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
         else
             detachRoot(source.root);
     }
-    detach(snapshot.selected.pointCloud, copies);
-    detach(snapshot.selected.surface, copies);
     detach(snapshot.image.nativeImage, copies);
     detach(snapshot.image.rangeFrame, copies);
 }

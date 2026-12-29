@@ -1383,7 +1383,7 @@ private:
      * (or a shared empty frame) and is never null, so mirrors alias resources instead of
      * copying payloads. `syncActiveViewProjection()` and `clearActiveViewProjection()` own
      * root, slot and cohort selection projection; derived-geometry completion and primary
-     * commit/reset paths update derived counts and transient live-mesh/pixel-text mirrors.
+     * commit/reset paths update derived counts and the transient pixel-text mirror.
      * Once an active source is selected, an inactive source commit leaves it untouched.
      */
     struct ActiveViewProjection
@@ -1397,17 +1397,16 @@ private:
         QString activeRangeResourceId;
         QString activePointCloudResourceId;
         QString activeSurfaceResourceId;
-        /** Alias of the active point-cloud resource in `root`. */
-        std::shared_ptr<const PointCloudData> pointCloudData;
-        /** Alias of the active surface resource in `root`. */
-        std::shared_ptr<const SurfaceMeshData> surfaceMeshData;
+        /** The active point cloud of `root`. */
+        GraphicsPointCloudHandle pointCloud;
+        /** The active surface of `root`. */
+        GraphicsSurfaceHandle surfaceMesh;
         std::optional<InitialView3D> rangeInitialView;
         std::optional<InitialView3D> surfaceInitialView;
         std::optional<InitialView3D> pointCloudInitialView;
         std::size_t pointCloudPointCount = 0;
         std::size_t surfaceMeshPointCount = 0;
         std::size_t surfaceMeshTriangleCount = 0;
-        bool hasLiveSurfaceMeshData = false;
         QString imageSourcePixelText;
     };
 
