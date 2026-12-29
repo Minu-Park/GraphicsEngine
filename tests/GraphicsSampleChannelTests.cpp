@@ -499,14 +499,15 @@ bool isUndescribed(const std::string_view name) {
     for (const char* const value : kUndescribed) if (name == value) return true;
     return false;
 }
-usize g_formatsChecked = 0U, g_samplesChecked = 0U;
-void checkStandardFormat(const GraphicsRegisteredFormat& registered) {
+usize g_samplesChecked = 0U;
+// Without padding, a row is exactly as long as its groups: the shortest distance that must not be refused.
+void checkStandardFormat(const GraphicsRegisteredFormat& registered, const int padBytes) {
     char code[24];
     std::snprintf(code, sizeof(code), " 0x%08llX", static_cast<unsigned long long>(registered.code));
     g_context = std::string(registered.authority) + "/" + std::string(registered.name) + code;
     const TestFormat format = deriveFormat(std::string(registered.name));
     constexpr int width = 16, height = 6;
-    const EncodedStandard encoded = encodeStandard(format, width, height, 3);
+    const EncodedStandard encoded = encodeStandard(format, width, height, padBytes);
     const auto planes = splitPlanes(format.samples);
     std::vector<GraphicsSampleExtent> extents;
     for (usize p = 0U; p < planes.size(); ++p) {
@@ -552,7 +553,6 @@ void checkStandardFormat(const GraphicsRegisteredFormat& registered) {
         checkChannel(reader, gridFromEncoded(encoded, i, width, height));
         g_samplesChecked += usize(width) * height;
     }
-    ++g_formatsChecked;
 }
 struct OpaqueFixture { std::vector<std::vector<u8>> parts; GraphicsSampleComponentLayout layout; };
 OpaqueFixture opaqueFixture(const int width, const int height, std::vector<std::vector<u8>> parts) {
@@ -1211,7 +1211,7 @@ void testReaderOutlivesFrame() {
 }
 } // namespace
 int main() {
-    usize registered = 0U, undescribed = 0U;
+    usize registered = 0U, described = 0U, undescribed = 0U;
     for (const auto* it = GraphicsFormatRegistry::begin(); it != GraphicsFormatRegistry::end(); ++it) {
         ++registered; if (isUndescribed(it->name)) { ++undescribed;
             g_context = std::string(it->authority) + "/" + std::string(it->name) + " undescribed";
@@ -1225,10 +1225,12 @@ int main() {
             require(!reader && reader.problem() != nullptr, "an undescribed format produced a reader");
             continue;
         }
-        checkStandardFormat(*it);
+        checkStandardFormat(*it, 3);
+        checkStandardFormat(*it, 0);
+        ++described;
     }
     std::printf("checked %zu registered formats: %zu described with values, %zu explicitly undescribed; %zu value() results\n",
-        registered, g_formatsChecked, undescribed, g_samplesChecked);
+        registered, described, undescribed, g_samplesChecked);
     std::fflush(stdout);
     testHandWrittenLayouts();
     testPackingVariants();
