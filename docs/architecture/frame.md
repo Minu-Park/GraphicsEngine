@@ -476,6 +476,10 @@ The headers need C++17 or newer, and files of different language modes can meet 
 `GraphicsResourceDescriptor::capture` holds when, by which camera, from which position
 and under which conditions a resource was taken. `GraphicsCaptureInfo.h` declares it.
 Every part is optional, and an empty value means that it is not known.
+The append-only `GraphicsContentKind::DisparityError` (value 10) describes a
+reported disparity-error diagnostic. Its code is independent of disparity,
+Confidence, Intensity, inferred physical units and raster coverage. Capture
+content does not establish a source encoding or decoder.
 
 - A producer sets only what the device reported with the frame, or a setting that cannot
   have changed since. Otherwise it leaves the value out.
