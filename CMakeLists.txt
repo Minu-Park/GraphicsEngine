@@ -199,6 +199,7 @@ include(cmake/GraphicsEngineInstall.cmake)
 add_library(GraphicsEngineFrameRecord STATIC
     src/framerecord/GraphicsFrameRecord.cpp
     src/framerecord/GraphicsFrameRecord.h
+    src/framerecord/GraphicsSampleBlock.h
     src/framerecord/TaggedRecord.h)
 add_library(GraphicsEngine::FrameRecord ALIAS GraphicsEngineFrameRecord)
 if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)

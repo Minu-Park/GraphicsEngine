@@ -1173,7 +1173,7 @@ private:
         const graphics_frame_detail::GraphicsAllocation* fixedAlloc;
         std::uintptr_t fixedBaseAddr;
         std::vector<FixedRange>& gaps;
-        std::vector<std::size_t> offsets;
+        std::vector<std::size_t> offsets = {};
         bool failedFit = false;
 
         [[nodiscard]] bool tryReserve(const std::size_t bytes, const std::size_t spanAlignment, std::size_t& outOffset)
