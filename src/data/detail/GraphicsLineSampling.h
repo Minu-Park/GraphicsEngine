@@ -7,7 +7,6 @@
 
 namespace GraphicsCpu::detail {
 
-struct PixelPoint { int x = 0, y = 0; };
 struct SampledLine { PixelLine line; int count = 0; };
 struct ProfileLine { PixelLine reported; SampledLine sampled; };
 
@@ -38,6 +37,8 @@ struct ProfileLine { PixelLine reported; SampledLine sampled; };
     return {reported, sampledLine(reported, width, height)};
 }
 
+// Calls callback(index, x, y). The coordinates are two numbers and not a struct: if the compiler does not inline the
+// call, a struct of two int is written in two halves and read as one word, and x64 processors stall on that.
 template<class Callback>
 void visitLine(const SampledLine& sampled, Callback&& callback)
 {
@@ -45,21 +46,21 @@ void visitLine(const SampledLine& sampled, Callback&& callback)
     const int dx = line.x2 - line.x1, dy = line.y2 - line.y1;
     for (int i = 0; i < sampled.count; ++i) {
         const double t = sampled.count == 1 ? 0.0 : static_cast<double>(i) / (sampled.count - 1);
-        callback(i, PixelPoint{static_cast<int>(std::round(line.x1 + dx * t)),
-                                static_cast<int>(std::round(line.y1 + dy * t))});
+        callback(i, static_cast<int>(std::round(line.x1 + dx * t)),
+                 static_cast<int>(std::round(line.y1 + dy * t)));
     }
 }
 
 struct PixelPathDistance
 {
-    PixelPoint previous{};
+    int previousX = 0, previousY = 0;
     double distance = 0.0;
 
-    double append(int i, PixelPoint point) noexcept
+    double append(int i, int x, int y) noexcept
     {
-        if (i > 0) distance += std::hypot(static_cast<double>(point.x - previous.x),
-                                          static_cast<double>(point.y - previous.y));
-        previous = point;
+        if (i > 0) distance += std::hypot(static_cast<double>(x - previousX), static_cast<double>(y - previousY));
+        previousX = x;
+        previousY = y;
         return distance;
     }
 };
