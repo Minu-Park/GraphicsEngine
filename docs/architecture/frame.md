@@ -342,8 +342,27 @@ identities.
   identity, full bytes, row padding, capture and applicable same-grid
   coverage remain intact with whole-component provenance. This is not an
   exact 422 storage alias or additional independent chroma measurements.
-  Distinct BT.601/709 interpretations and other group layouts remain raw-only;
-  no Live projection or change to the original source contract.
+  Distinct BT.601/709 color interpretations use the separate RGB presentation
+  below; other unsupported layouts stay raw-only. No Live projection or change
+  to the original source contract.
+- Complete line-padded PFNC YCbCr8 and YCbCr8_CbYCr (generic 444);
+  YCbCr601_8_CbYCr and YCbCr709_8_CbYCr (limited 444);
+  YCbCr601_422_8, YCbCr709_422_8 and their CbYCrY variants;
+  YCbCr601_411_8_CbYYCrYY and YCbCr709_411_8_CbYYCrYY have separate
+  RGB24 color presentations for explicit single-original GFD Open.
+  PFNC 2.5 §§3.1.2–4 and 8.2.1–3 specify the independent three-code
+  pixels of 444, co-sited two-/four-column groups of 422/411,
+  and the distinct generic full-scale versus BT.601/709 nominal-range
+  Y' (16–235), Cb/Cr (16–240) color transforms (Equations 5 and 9 for
+  limited input to full-scale RGB). The generic 444 transform reuses
+  the existing generic color computation. Limited transforms round to
+  the nearest 8-bit RGB code and saturate, without modifying original
+  codes or substituting generic colorimetry. Original identity, capture,
+  bytes/padding and applicable same-grid coverage remain intact with
+  whole-component provenance. RGB hover reports derived RGB values,
+  not original Y/Cb/Cr codes. This is partial color-presentation support;
+  original-code readout, other depths/colorimetries and Live acquisition
+  remain separate.
 - Complete PFNC Coord3D_ABC32f and Coord3D_ABC32f_Planar originals can
   explicitly open one independent organized ExplicitXY Range when the
   source-local calibration establishes Cartesian millimetre XYZ with identity

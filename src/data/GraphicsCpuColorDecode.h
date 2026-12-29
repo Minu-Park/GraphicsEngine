@@ -99,4 +99,11 @@ struct ColorDecodeOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveRgb10p32View(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
+/** Separate full-scale RGB presentation for exact standard 8-bit YCbCr
+ *  444 and limited BT.601/709 422/411 identities with complete byte rows.
+ *  Original Y/Cb/Cr stays on the source; RGB is derived color only. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveYcbcrRgbPresentation(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveYcbcrRgbPresentation(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
 } // namespace GraphicsCpu
