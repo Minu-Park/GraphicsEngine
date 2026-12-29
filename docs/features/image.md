@@ -148,6 +148,13 @@ Range or Disparity content can likewise open as a standalone raw code
 raster with the corresponding Range code or Disparity code label. No
 physical calibration, units or validity semantics are inferred. A C16
 original with no reported role remains raw-only.
+An existing native unsigned scalar image explicitly described as
+DisparityError reports the stored value as a Disparity error code in full
+hover. The compact numeric labels and independent coverage remain unchanged.
+A code of zero alone does not establish physical validity; neither disparity
+units nor depth uncertainty are inferred. This semantic role is not a raw
+vendor decoder or a standard pixel-format identity. An explicitly authored
+code view retains its original source identity and provenance.
 An explicitly projected PFNC Mono8s resource instead uses the existing signed
 Mono32 scalar display and original integer readout. Signed values from -128 to
 127 are preserved; changing the grayscale window changes only the display,

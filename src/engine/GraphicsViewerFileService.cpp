@@ -155,6 +155,9 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "bayer-continuous-view", "bayer-continuous-image", "The original continuous Bayer view could not be prepared."},
         {GraphicsCpu::canDeriveConfidenceView, GraphicsCpu::deriveConfidenceView,
             "confidence-view", "confidence-image", "The original Confidence diagnostic view could not be prepared."},
+        {GraphicsCpu::canDeriveConfidence32fView, GraphicsCpu::deriveConfidence32fView,
+            "confidence32f-view", "confidence32f-image", "The original Confidence32f view could not be prepared.",
+            GraphicsCpu::hasConfidence32fContent},
         {GraphicsCpu::canDeriveC16DiagnosticView, GraphicsCpu::deriveC16DiagnosticView,
             "coordinate-code-view", "coordinate-code-image", "The original C16 diagnostic view could not be prepared.",
             GraphicsCpu::hasC16DiagnosticContent},
@@ -165,10 +168,16 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "mono-signed-view", "mono-signed-image", "The original signed Mono view could not be prepared."},
         {GraphicsCpu::canDeriveYcbcr420View, GraphicsCpu::deriveYcbcr420View,
             "ycbcr420-view", "ycbcr420-image", "The original YCbCr420 view could not be prepared."},
+        {GraphicsCpu::canDeriveYcbcr422SemiplanarView, GraphicsCpu::deriveYcbcr422SemiplanarView,
+            "ycbcr422-semiplanar-view", "ycbcr422-semiplanar-image", "The original YCbCr422 semiplanar view could not be prepared."},
         {GraphicsCpu::canDeriveBgrAlignedView, GraphicsCpu::deriveBgrAlignedView,
             "bgr-aligned-view", "bgr-aligned-image", "The original BGR aligned view could not be prepared."},
         {GraphicsCpu::canDeriveYcbcr411View, GraphicsCpu::deriveYcbcr411View,
             "ycbcr411-view", "ycbcr411-image", "The original YCbCr411 view could not be prepared."},
+        {GraphicsCpu::canDeriveRgb10p32View, GraphicsCpu::deriveRgb10p32View,
+            "rgb10p32-view", "rgb10p32-image", "The original RGB10p32 view could not be prepared."},
+        {GraphicsCpu::canDeriveYcbcrRgbPresentation, GraphicsCpu::deriveYcbcrRgbPresentation,
+            "ycbcr-rgb-view", "ycbcr-rgb-image", "The original YCbCr RGB presentation could not be prepared."},
     };
     const Projection* projection = nullptr;
     for (const auto& candidate : projections)

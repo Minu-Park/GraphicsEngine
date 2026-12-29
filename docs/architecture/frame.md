@@ -195,7 +195,7 @@ identities.
   components per logical pixel in the original horizontal phase. The YCbCr
   identities preserve the actual Y, Cb and Cr codes, including chroma shared
   by each pair; limited-range YCbCr601/709 and planar/semiplanar layouts are
-  not projected through the generic full-scale decoder.
+  not directly aliased to the generic 422 storage layout.
   Ten additional GigE Vision Mono/Bayer 10/12-bit packed-pair IDs use their
   own standard namespace and the existing grouped-pair reader, restricted
   to complete two-pixel groups in byte-strided rows. The table is keyed by
@@ -245,6 +245,17 @@ identities.
   BGR8a32 a report of part zero describes the same grid. A report of an
   individual RGB plane remains on the original and is not inferred to
   describe coverage of all three channels. An absent report remains absent.
+- The separate PFNC RGB10p32 identity (0x0220001D, §6.3.1 Figure 6-7)
+  describes three successive 10-bit RGB codes followed by two alignment
+  bits in every 32-bit pixel, not the densely packed RGB10p layout. A
+  complete explicitly little-endian, LSB-first, line-padded raster qualifies
+  for a separate RGB10 LowBits image on explicit single-original GFD Open.
+  The existing full-depth RGB readout retains the exact three measured
+  codes independently of 8-bit display quantization. The alignment bits
+  and row padding stay in the immutable original, and an applicable
+  explicit same-grid component/part-zero coverage report is retained
+  on the derived image. No direct alias, new alpha channel, or automatic
+  Live interpretation is implied.
 - When a typed representation genuinely requires conversion, its descriptor
   may declare `derivedFromSources` referring to the original component ID and
   optionally its ordered part index (zero is distinct from the whole component).
@@ -299,6 +310,16 @@ identities.
   provenance retained. Same-grid coverage remains independent of numeric
   confidence zero. It is not an intensity image, a Range validity mask, a
   direct alias or an inferred association with another component.
+- A complete PFNC Confidence32f (0x012000C8) raster with explicitly
+  native-order IEEE binary32 words can explicitly open one separate
+  Mono32Float diagnostic code image. The exact Confidence identity
+  supplies this standalone role; an independently reported conflicting
+  content role is not re-labelled. The original typed words, padding,
+  capture and applicable same-grid coverage remain untouched. The
+  existing full-precision Confidence hover retains the measured floating
+  value while compact text remains intentionally short. No normalized
+  confidence scale, Range association, validity inference, physical
+  measurement or automatic storage alias is introduced.
 - A complete explicitly LSB-first PFNC Confidence1p original with byte-strided
   lines or image-continuous packing can similarly open as an independent
   existing row-packed Binary code image. Its descriptor names Confidence;
@@ -342,8 +363,38 @@ identities.
   identity, full bytes, row padding, capture and applicable same-grid
   coverage remain intact with whole-component provenance. This is not an
   exact 422 storage alias or additional independent chroma measurements.
-  Distinct BT.601/709 interpretations and other group layouts remain raw-only;
-  no Live projection or change to the original source contract.
+  Distinct BT.601/709 color interpretations use the separate RGB presentation
+  below; other unsupported layouts stay raw-only. No Live projection or change
+  to the original source contract.
+- Complete line-padded PFNC YCbCr8 and YCbCr8_CbYCr (generic 444);
+  YCbCr601_8_CbYCr and YCbCr709_8_CbYCr (limited 444);
+  YCbCr601_422_8, YCbCr709_422_8 and their CbYCrY variants;
+  YCbCr601_411_8_CbYYCrYY and YCbCr709_411_8_CbYYCrYY have separate
+  RGB24 color presentations for explicit single-original GFD Open.
+  PFNC 2.5 §§3.1.2–4 and 8.2.1–3 specify the independent three-code
+  pixels of 444, co-sited two-/four-column groups of 422/411,
+  and the distinct generic full-scale versus BT.601/709 nominal-range
+  Y' (16–235), Cb/Cr (16–240) color transforms (Equations 5 and 9 for
+  limited input to full-scale RGB). The generic 444 transform reuses
+  the existing generic color computation. Limited transforms round to
+  the nearest 8-bit RGB code and saturate, without modifying original
+  codes or substituting generic colorimetry. Original identity, capture,
+  bytes/padding and applicable same-grid coverage remain intact with
+  whole-component provenance. RGB hover reports derived RGB values,
+  not original Y/Cb/Cr codes. This is partial color-presentation support;
+  original-code readout, other depths/colorimetries and Live acquisition
+  remain separate.
+- Complete generic PFNC YCbCr420_8 and YCbCr422_8 semiplanar originals in
+  either documented YY_CbCr or YY_CrCb plane order can explicitly project
+  a separate YCbCr422_8 code image on single-original GFD Open. The exact
+  enclosing identity defines the ordered Y and interleaved chroma planes in
+  this qualified declaration. The chroma grid is half-width, and half-height
+  for 420 or full-height for 422. Chroma is associated with the corresponding
+  original luma pairs; only 420 repeats its co-sited chroma on the second
+  logical row. No additional independent chroma measurements are created.
+  Original planes, padding, capture and any applicable explicit whole-grid
+  coverage remain intact with a whole-component derived reference. This is
+  not a storage alias, a new vendor-format mapping or a Live conversion.
 - Complete PFNC Coord3D_ABC32f and Coord3D_ABC32f_Planar originals can
   explicitly open one independent organized ExplicitXY Range when the
   source-local calibration establishes Cartesian millimetre XYZ with identity
@@ -468,6 +519,10 @@ The headers need C++17 or newer, and files of different language modes can meet 
 `GraphicsResourceDescriptor::capture` holds when, by which camera, from which position
 and under which conditions a resource was taken. `GraphicsCaptureInfo.h` declares it.
 Every part is optional, and an empty value means that it is not known.
+The append-only `GraphicsContentKind::DisparityError` (value 10) describes a
+reported disparity-error diagnostic. Its code is independent of disparity,
+Confidence, Intensity, inferred physical units and raster coverage. Capture
+content does not establish a source encoding or decoder.
 
 - A producer sets only what the device reported with the frame, or a setting that cannot
   have changed since. Otherwise it leaves the value out.
