@@ -10,9 +10,10 @@ presentation and physical acquisition acceptance are different facts.
 
 ## Snapshot and counts
 
-Source baseline GE `b75030cd18ed7ba0b395b338de40b80a0c071380` (including
-the accepted generic YCbCr411, YCbCr420 and qualified Cartesian ABC32f
-projections), plus the exact native BGRX32 alias for PFNC BGR8a32.
+Source baseline GE `8c9129ce1f8d5cfbd354d22d5c4e50915d84de0d` (including
+the accepted generic YCbCr411, YCbCr420, qualified Cartesian ABC32f and
+BGRX32 projections), plus the separate qualified 8-bit generic/BT.601/709
+YCbCr RGB presentations.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -29,19 +30,20 @@ names and numbers, not a separately invented format schema.
 | Active imaging / coordinate / confidence | 272 |
 | Exact native raster alias only | 78 |
 | Exact raster alias and separate qualified derived layout | 17 |
-| Derived raster only | 15 |
+| Derived raster only | 25 |
 | Exact Range Z alias (not a raster or automatic raw Open) | 1 |
 | Derived calibrated Cartesian Range only | 2 |
-| Active identities with no independent standardized GE interpretation established | 159 |
+| Active identities with no independent standardized GE interpretation established | 149 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
-Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **32**
+Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **42**
 derived raster IDs, with 17 IDs in both sets because their byte-strided and
 continuous layouts can have different interpretations or an explicit
 separate three-channel derived view remains available. The distinct raster union is
-110; adding the single Range Z alias and two derived organized Range IDs
-makes **113 of 272 active IDs with at least one specific implemented
-interpretation**. This is not complete PFNC
+120; adding the single Range Z alias and two derived organized Range IDs
+makes **123 of 272 active IDs with at least one specific implemented
+interpretation**, including ten generic/BT.601/709 RGB presentation-only IDs
+without an original-code readout. This is not complete PFNC
 support, all-layout conformance, performance or physical model certification.
 
 ## How to use the matrix
@@ -104,7 +106,10 @@ formal standards certification or physical acquisition was run for this matrix.
   one stated interpretation of that identity. `Z`: original Float32 Z and
   independent Range scale/offset/mask tested; no inferred calibration.
   `XYZ+H`: exact native XYZ and physical unit, independent source/derived
-  provenance and full physical-coordinate Range hover.
+  provenance and full physical-coordinate Range hover. `RGB`: original
+  code bytes are retained, and separately derived full-scale RGB values
+  and presentation hover are tested. This does not claim direct Y/Cb/Cr
+  code readout or a lossless color transform.
 - Render `2D`: per-ID ordinary raster/presentation or comparison against
   an independently authored corresponding typed view. Bayer and BiColor
   interpolate display colors, not new measured components. Generic 4:2:2
@@ -152,7 +157,8 @@ must not be inferred to have run from this inventory.
 | W | `standardWideMonoAliasesKeepOriginalValues`, [wide Mono fixture](../../tests/GraphicsStandardWideMonoSourceFixture.h): UInt32 and Float32 original values, precise hover, raster and GFD. |
 | Y | `standardYcbcr422AliasesKeepOriginalValues`, [YCbCr fixture](../../tests/GraphicsStandardYcbcr422SourceFixture.h): both exact generic full-scale orders, original shared chroma, raster and GFD. |
 | Y411 | `standardYcbcr411GfdKeepsSharedChroma`: both exact generic 4:1:1 orders, complete four-column line groups, actual direct CPU projection and GFD Open service, shared chroma associations, exact original bytes and coverage, typed reopen and relocated record. |
-| Y411-limit | `standardYcbcr411OtherColorimetryStaysOriginal`: complete normal BT.601 and BT.709 4:1:1 originals retain their actual identity and bytes on GFD Open without the generic color interpretation. |
+| Y411-limit | `standardYcbcr411OtherColorimetryStaysDistinct`: original complete BT.601 and BT.709 4:1:1 inputs retain exact identity and bytes and open a distinct derived RGB (not generic 422). |
+| YRGB | `standardYcbcrGfdDerivesDistinctRgbPresentation`: all ten SDK-enumerated generic/BT.601/709 444 and limited 422/411 identities, complete groups and separate byte orders, exact original/padding/coverage and distinct full-scale RGB vectors (PFNC §8.2.1 and equations 5/9), normal GFD Open/typed reopen and relocated frame record. RGB hover is derived; original color-code hover remains separate work. |
 | Y420 | `dartESemiplanarGfdProjectsOriginalColorCodes`, `--standard-ycbcr420` and [semiplanar fixture](../../tests/GraphicsStandardYcbcr420SourceFixture.h): PFNC 2.5 §§7.2,9.1; complete two-plane dense/padded source, derived 4:2:2 shared chroma, RGB/readout and normal GFD Open/roundtrip. No Live or direct alias claim. |
 | ABC | `standardCartesianAbcGfdKeepsCalibratedCoordinates`: exact native interleaved C0 / ordered planar C1, explicitly calibrated Cartesian identity subset, original bytes and per-part identities, Range XYZ/hover/cloud/mesh, typed GFD and relocated record; no-report and whole Complete remain independent of numeric validity. Other reported calibration, configured invalid marker, unreported scale and noncomplete or plane-only coverage stay original-only. |
 | ABC-part | The same planar parent fixture retains its exact individually identified A32f, B32f and C32f parts; A/B do not acquire independent interpreters. |
@@ -195,17 +201,24 @@ registry rows. Producer integration and physical acceptance remain separate.
 | 1: Basler Camera | [Area/line model list](https://docs.baslerweb.com/pixel-format): audited 440 model rows, 50 display labels after removing footnote markers (some spelling artifacts, not 50 distinct PFNC IDs). Actual Mono/Bayer depths, RGB/BGR, BiColor and generic YCbCr422 families; [blaze](https://docs.baslerweb.com/pixel-format-(blaze)) Mono16 Intensity, C16/ABC32f and Confidence16; [stereo ace](https://docs.baslerweb.com/pixel-format-(stereo-ace)) and [stereo mini](https://docs.baslerweb.com/pixel-format-(stereo-mini)) documented intensity, disparity, confidence or specialized coordinate resources. Camera owner [5712df89](https://github.com/Minu-Park/Camera/tree/5712df8997c91fe66601fcb7f7c079c63dcd7a48) retains explicitly reported original roles. | Qualified ordinary listed raster layouts and standalone C16/Confidence diagnostics as in the matrix. Do not infer coordinate calibration, paired Range validity or physical coverage. A model-listed Mono14 does not prove the producer can report that exact layout through the current pylon enum. [rc_cube](https://docs.baslerweb.com/stereovisard/rc_cube/pdf/rc_cube_manual_en.pdf#page=396) color Intensity/IntensityCombined YCbCr411_8 now has an explicit GFD Open projection for qualified complete line-padded four-column groups, retaining original and associated codes in the separate typed 422 image. Other group layouts and actual producer/physical acceptance remain separate. [dart E](https://docs.baslerweb.com/pixel-format-(dart-e)) documents YCbCr420 semiplanar on daA2500-60mci and daA4200-30mci with i.MX8M Mini. The exact two-plane GFD projection preserves original codes and replicates shared chroma vertically into a separate derived 4:2:2 view. Legacy YUV order/range and vendor Error8/BslMJPG, compound 3D and provider calibration require their own qualified evidence. The organized C0/C1 Cartesian identity subset now has an explicitly authored native Float32 Range projection in GE; Camera already interprets blaze interleaved data independently, but PFNC identity and the manufacturer’s [millimetre XYZ description](https://docs.baslerweb.com/processing-measurement-results) alone do not establish all selected A/B/C calibration and invalid-data facts for generic raw-only Open. Do not infer Stereo mini units or claim physical activation. |
 | 1: Basler Framegrabber | [CXP area applet](https://docs.baslerweb.com/pdf/cxp12-ic-2c/Acq_SingleCXP12Area_fglib.pdf#page=101) and [line applet](https://ja.docs.baslerweb.com/frame-grabbers/pdf/if-cxp12-p/Acq_PentaCXP12Line_fglib.pdf#page=117) document 38 and 24 nominal DMA output entries (44 distinct names together). Accepted adapter [d05fc77b](https://github.com/Minu-Park/Framegrabber/tree/d05fc77b5cddea02088d1dfdcb2fb338a0e81b63) names 44 conditional canonical identity candidates including alternate word/packed RGB choices. These counts are different objects, not a physical acceptance count. | Existing exact Mono/Bayer/RGB/BGR/alpha/BiColor interpretation when actual advertised layout and bit alignment qualify. Actual 42-bit RGB/BGR14p is a vendor-derived output, not a new invented standard ID; a 48-bit alternative is distinct. FG YUV byte order and matrix/range cannot be established from the applet display label alone. |
 | 2: Heliotis C4 plugin | Official [H8](https://www.heliotis.com/en/h8/) and [H8/H9 documentation](https://www.heliotis.com/en/dl_documentation/) establish WLI height; accepted plugin [f49dbd3d](https://github.com/Minu-Park/HeliotisC4/tree/f49dbd3dabcf1d0283aa0b41cba68b0d5cf6b341) describes H8 normal Range/Reflectance with actual C4Hdl UInt16/Float64 host arrays and reported vendor facts. The separate [heliCam C4](https://www.heliotis.com/en/c4/) I/Q, amplitude and phase capabilities are not proof of H8 wire formats. | Existing calibrated Range/native integer Intensity, floating auxiliary measurements as Range channels. No per-ID PFNC priority flag: native host arrays and vendor identities must not be relabelled as standard wire packing. Obtain the actual model/part/getter contract and reported calibration, not assumed Phase/Confidence or standalone Float64 semantics. Manufacturer [programming documentation](https://www.heliotis.com/en/tutorial/getting-started-with-the-heliotis-gen4-sdk-part-2-programming-examples-and-documentation/) identifies installed feature documents; exact standalone part formats are unverified here. |
-| 3: LMI Gocator | [GoPxL intensity output](https://em.lmi3d.com/manuals/gopxl/gopxl-1.0/G5/Content/WebInterface/Acquire/DataViewer/IntensityOutput.htm) documents ordinary per-point 8-bit data; [G2520 example](https://support.lmi3d.com/hc/en-us/articles/360033663351-Maximum-number-of-frames-that-can-be-stored-on-a-Gocator-sensor) distinguishes uniform height and nonuniform XYZ plus intensity. Accepted native GDP adapter [b940d49a](https://github.com/Minu-Park/Gocator/tree/b940d49a17fe4161698df6695ab0d5e10c9ed378) handles image, range/surface/profile data and vendor-native tuples; SDK GoGdpPixelFormat.h has 74 distinct numeric standard ID candidates. Model-family support and enum values do not prove actual data output. | Native typed GE Mono/RGB/Range, calibrated Float32 physical Z and independent intensity when produced. Preserve the actual SDK-reported original IntensityPixelFormat metadata when available; a producer-owner task, not a new synthetic PFNC alias. SDK includes both generic 4:1:1 orders and separate BT.601/709 colors, so the same qualified generic 411 interpretation can benefit this producer when actual layout/identity is established; the other colorimetries remain distinct. Do not reinterpret LMI's separate GenTL composite height/intensity/stamp data as scene RGB. |
+| 3: LMI Gocator | [GoPxL intensity output](https://em.lmi3d.com/manuals/gopxl/gopxl-1.0/G5/Content/WebInterface/Acquire/DataViewer/IntensityOutput.htm) documents ordinary per-point 8-bit data; [G2520 example](https://support.lmi3d.com/hc/en-us/articles/360033663351-Maximum-number-of-frames-that-can-be-stored-on-a-Gocator-sensor) distinguishes uniform height and nonuniform XYZ plus intensity. Accepted native GDP adapter [b940d49a](https://github.com/Minu-Park/Gocator/tree/b940d49a17fe4161698df6695ab0d5e10c9ed378) handles image, range/surface/profile data and vendor-native tuples; SDK GoGdpPixelFormat.h has 74 distinct numeric standard ID candidates. Model-family support and enum values do not prove actual data output. | Native typed GE Mono/RGB/Range, calibrated Float32 physical Z and independent intensity when produced. Preserve the actual SDK-reported original IntensityPixelFormat metadata when available; a producer-owner task, not a new synthetic PFNC alias. SDK includes both generic 4:1:1 orders and separate BT.601/709 colors, so the same qualified generic 411 interpretation can benefit this producer when actual layout/identity is established; the other colorimetries remain distinct. The ten exact SDK-enumerated generic/BT.601/709 4:4:4 and limited 4:2:2/4:1:1 IDs now have qualified RGB presentation on GFD Open, without aliasing their codes to generic YCbCr or claiming actual sensor output. Direct original Y/Cb/Cr readout is not supported for these newly derived RGB views. Do not reinterpret LMI's separate GenTL composite height/intensity/stamp data as scene RGB. |
 | 4: OneGen / other standard sources | Common exact PFNC and GEV formats reuse the above GE contracts; producer-specific residuals require explicit reported namespace and documented layout. | Retain unknown or unsupported originals; no blanket namespace conversion, automatic raw Confidence32f alias or guessed calibration. Existing typed producer resources remain valid and are not duplicated by the explicit raw-only file path. |
 
 The [4:1:1 design in #175](https://github.com/Minu-Park/GraphicsEngine/issues/175#issuecomment-8164567139)
 now has the explicit ordinary generic source interpretation: 0x020C005A and
 0x020C003C have distinct component orders, with the same full-scale shared chroma
 association. The existing generic 4:2:2 typed display-code consumer is reused;
-BT.601/709 are still distinct raw-only originals. Board-specific dart E
+BT.601/709 4:1:1 use the separate RGB presentation below. Board-specific dart E
 YCbCr420 semiplanar now has an exact ordered two-plane projection for GFD Open;
 co-sited chroma replicates into the second row of each group in a distinct
 YCbCr422 view while original Y and CbCr codes, padding and provenance remain.
+The exact LMI SDK-enumerated 8-bit generic/BT.601/709 4:4:4 and
+limited BT.601/709 4:2:2/4:1:1 IDs have a separate full-scale RGB24
+presentation based on their own color equations and complete sample groups.
+444 retains independent chroma per pixel; 422/411 associate the original
+co-sited group chroma with the appropriate two or four lumas. The original
+code bytes and coverage remain, but RGB hover is the derived color, not a
+direct Y/Cb/Cr inspection. Other bit depths and colorimetries remain separate.
 This is not a Live or Direct acceptance claim.
 Bayer4p also needs a truthful CFA measured-depth/presentation contract rather
 than scaling the original codes into an unsupported alias. The C0/C1 derived Cartesian view is restricted to explicit source-local
@@ -222,7 +235,7 @@ it is unsupported, generic data or deprecated.
 
 ### PFNC identities (276)
 
-| Standard ID | Name | Kind | Exact typed alias (type / order) | Derived raster (type / layout) | Value | Render | GFD | Open | Evidence | Priority |
+| Standard ID | Name | Kind | Exact typed alias (type / order) | Derived view (type / layout) | Value | Render | GFD | Open | Evidence | Priority |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `0x01010037` | `Mono1p` | I | Binary LSB | Binary C | V+H | 2D | T | A+ / D+ | B1, AO, MC | — |
 | `0x010100C5` | `Confidence1p` | Q | — | Binary L/C | V+H | 2D | T | D+ | CFP | — |
@@ -355,8 +368,8 @@ it is unsupported, generic data or deprecated.
 | `0x01400128` | `Coord3D_C64f` | C | — | — | — | — | ? | — | — | — |
 | `0x020C001E` | `YUV411_8_UYYVYY` | I | — | — | — | — | ? | — | — | L |
 | `0x020C003C` | `YCbCr411_8_CbYYCrYY` | I | — | YCbCr422_8 L | V+H | 2D | T | D+ | Y411 | L |
-| `0x020C003F` | `YCbCr601_411_8_CbYYCrYY` | I | — | — | — | — | R | R+ | Y411-limit | L |
-| `0x020C0042` | `YCbCr709_411_8_CbYYCrYY` | I | — | — | — | — | R | R+ | Y411-limit | L |
+| `0x020C003F` | `YCbCr601_411_8_CbYYCrYY` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB, Y411-limit | L |
+| `0x020C0042` | `YCbCr709_411_8_CbYYCrYY` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB, Y411-limit | L |
 | `0x020C005A` | `YCbCr411_8` | I | — | YCbCr422_8 L | V+H | 2D | T | D+ | Y411 | B/L |
 | `0x020C00F9` | `YCbCr2020_411_8_CbYYCrYY` | I | — | — | — | — | ? | — | — | — |
 | `0x020C0112` | `YCbCr420_8_YY_CbCr_Semiplanar` | I | — | YCbCr422_8 S | V+H | 2D | T | D+ | Y420 | B |
@@ -366,11 +379,11 @@ it is unsupported, generic data or deprecated.
 | `0x02100035` | `RGB565p` | I | — | — | — | — | ? | — | — | — |
 | `0x02100036` | `BGR565p` | I | — | — | — | — | ? | — | — | — |
 | `0x0210003B` | `YCbCr422_8` | I | YCbCr422_8 byte | — | V+H | 2D | T | A | Y | B/L |
-| `0x0210003E` | `YCbCr601_422_8` | I | — | — | — | — | ? | — | — | L |
-| `0x02100041` | `YCbCr709_422_8` | I | — | — | — | — | ? | — | — | L |
+| `0x0210003E` | `YCbCr601_422_8` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
+| `0x02100041` | `YCbCr709_422_8` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
 | `0x02100043` | `YCbCr422_8_CbYCrY` | I | YCbCr422_8_CbYCrY byte | — | V+H | 2D | T | A | Y | L |
-| `0x02100044` | `YCbCr601_422_8_CbYCrY` | I | — | — | — | — | ? | — | — | L |
-| `0x02100045` | `YCbCr709_422_8_CbYCrY` | I | — | — | — | — | ? | — | — | L |
+| `0x02100044` | `YCbCr601_422_8_CbYCrY` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
+| `0x02100045` | `YCbCr709_422_8_CbYCrY` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
 | `0x021000A5` | `BiColorRGBG8` | I | BiColorRGBG8 byte | — | V | 2D | T | A | A | B/F |
 | `0x021000A6` | `BiColorBGRG8` | I | BiColorBGRG8 byte | — | V | 2D | T | A | A | B/F |
 | `0x021000B4` | `Coord3D_AC8` | C | — | — | — | — | ? | — | — | — |
@@ -395,10 +408,10 @@ it is unsupported, generic data or deprecated.
 | `0x02180015` | `BGR8` | I | BGR24 byte | — | V | 2D | T | A | A | B/F/L |
 | `0x02180020` | `YUV8_UYV` | I | — | — | — | — | ? | — | — | L |
 | `0x02180021` | `RGB8_Planar` | I | — | RGB24 P | V+H | 2D | T | D+ | PL | — |
-| `0x0218003A` | `YCbCr8_CbYCr` | I | — | — | — | — | ? | — | — | L |
-| `0x0218003D` | `YCbCr601_8_CbYCr` | I | — | — | — | — | ? | — | — | L |
-| `0x02180040` | `YCbCr709_8_CbYCr` | I | — | — | — | — | ? | — | — | L |
-| `0x0218005B` | `YCbCr8` | I | — | — | — | — | ? | — | — | L |
+| `0x0218003A` | `YCbCr8_CbYCr` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
+| `0x0218003D` | `YCbCr601_8_CbYCr` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
+| `0x02180040` | `YCbCr709_8_CbYCr` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
+| `0x0218005B` | `YCbCr8` | I | — | RGB24 L (color only) | RGB | 2D | T | D+ | YRGB | L |
 | `0x02180088` | `YCbCr422_12p` | I | — | — | — | — | ? | — | — | — |
 | `0x02180090` | `YCbCr601_422_12p` | I | — | — | — | — | ? | — | — | — |
 | `0x02180098` | `YCbCr709_422_12p` | I | — | — | — | — | ? | — | — | — |
@@ -503,7 +516,7 @@ it is unsupported, generic data or deprecated.
 
 ### GigE Vision 2.0 identities (12)
 
-| Standard ID | Name | Kind | Exact typed alias (type / order) | Derived raster (type / layout) | Value | Render | GFD | Open | Evidence | Priority |
+| Standard ID | Name | Kind | Exact typed alias (type / order) | Derived view (type / layout) | Value | Render | GFD | Open | Evidence | Priority |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `0x010C0004` | `Mono10Packed` | I | Mono10 GEV-pair | — | V | 2D | T | A | A | B |
 | `0x010C0006` | `Mono12Packed` | I | Mono12 GEV-pair | — | V | 2D | T | A | A | B/L |
