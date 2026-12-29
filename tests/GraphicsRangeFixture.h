@@ -75,12 +75,18 @@ struct RangeSamples : RangeFrame
     return frame ? GraphicsRangeHandle(frame.value(), frame.value().ranges().front()) : GraphicsRangeHandle();
 }
 
-/** The memory of the part that a channel lies in. */
+/** The memory of the part that a channel lies in. Allocates nothing for declared channels. */
 [[nodiscard]] inline GraphicsSpan<std::uint8_t> samplesOf(const GraphicsFrame& frame, const GraphicsChannelRef& reference)
 {
     for (const auto& component : frame.sourceComponents())
-        if (component.descriptor.id == reference.componentId)
-            return component.payload.partBytes[graphicsChannelLayout(component.payload.layout).channels[reference.channel].position->part];
+    {
+        if (component.descriptor.id != reference.componentId) continue;
+        const auto& declared = component.payload.layout.channels;
+        const auto part = declared.empty()
+            ? graphicsChannelLayout(component.payload.layout).channels[reference.channel].position->part
+            : declared[reference.channel].position->part;
+        return component.payload.partBytes[part];
+    }
     return {};
 }
 
