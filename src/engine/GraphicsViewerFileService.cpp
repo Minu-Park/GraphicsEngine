@@ -168,6 +168,8 @@ GraphicsSceneFileLoadResult load(const QString& path, GraphicsFrameContext& cont
             "bgr-aligned-view", "bgr-aligned-image", "The original BGR aligned view could not be prepared."},
         {GraphicsCpu::canDeriveYcbcr411View, GraphicsCpu::deriveYcbcr411View,
             "ycbcr411-view", "ycbcr411-image", "The original YCbCr411 view could not be prepared."},
+        {GraphicsCpu::canDeriveYcbcrRgbPresentation, GraphicsCpu::deriveYcbcrRgbPresentation,
+            "ycbcr-rgb-view", "ycbcr-rgb-image", "The original YCbCr RGB presentation could not be prepared."},
     };
     const Projection* projection = nullptr;
     for (const auto& candidate : projections)
