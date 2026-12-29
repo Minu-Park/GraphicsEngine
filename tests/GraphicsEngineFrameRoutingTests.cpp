@@ -262,16 +262,32 @@ NativeWindowGateResult nativeWindowGate()
     return {NativeWindowGate::Ready, platform};
 }
 
+QList<ge::rhi::RhiViewerWidget*> rhiViews(const QWidget& viewer)
+{
+    QList<ge::rhi::RhiViewerWidget*> result;
+    for (QWidget* child : viewer.findChildren<QWidget*>())
+    {
+        if (child->inherits("ge::rhi::RhiViewerWidget"))
+            result.append(static_cast<ge::rhi::RhiViewerWidget*>(child));
+    }
+    return result;
+}
+
 ge::rhi::RhiViewerWidget* rhiView(QWidget* viewer)
 {
-    return viewer ? viewer->findChild<ge::rhi::RhiViewerWidget*>() : nullptr;
+    if (viewer == nullptr)
+        return nullptr;
+    const QList<ge::rhi::RhiViewerWidget*> views = rhiViews(*viewer);
+    return views.isEmpty() ? nullptr : views.front();
 }
 
 ge::rhi::RhiViewerWidget* rhiView(QWidget& viewer) { return rhiView(&viewer); }
 const ge::rhi::RhiViewerWidget* rhiView(const QWidget& viewer)
 {
-    return viewer.findChild<ge::rhi::RhiViewerWidget*>();
+    const QList<ge::rhi::RhiViewerWidget*> views = rhiViews(viewer);
+    return views.isEmpty() ? nullptr : views.front();
 }
+qsizetype rhiViewCount(const QWidget& viewer) { return rhiViews(viewer).size(); }
 
 /** Projects one world point with the widget's public camera and screen projection. */
 std::array<double, 2> projectedDisplayPoint(const ge::rhi::RhiViewerWidget& view,
@@ -9149,7 +9165,7 @@ void GraphicsEngineFrameRoutingTests::first3DTransitionsReusePreinitializedRende
     {
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
-        QCOMPARE(engine.findChildren<ge::rhi::RhiViewerWidget*>().size(), 1);
+        QCOMPARE(rhiViewCount(engine), qsizetype(1));
         QCOMPARE(rhiView(engine), child);
         if (QGuiApplication::platformName() != QStringLiteral("offscreen"))
         {
@@ -9456,7 +9472,8 @@ void GraphicsEngineFrameRoutingTests::scalarImageSurfaceAboveFormerLimitUsesShar
     QVERIFY(activeRoot(engine).ranges().empty());
     if (QGuiApplication::platformName() != "offscreen") {
         QVERIFY(widget->isVisible());
-        QSignalSpy rendered(widget, &ge::rhi::RhiViewerWidget::renderFinished);
+        QSignalSpy rendered(widget, SIGNAL(renderFinished()));
+        QVERIFY(rendered.isValid());
         bool completed = false;
         widget->whenRendered([&] { completed = true; });
         QTRY_VERIFY_WITH_TIMEOUT(completed, graphics_test::hangLimitMs);

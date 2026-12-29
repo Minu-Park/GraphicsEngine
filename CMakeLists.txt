@@ -824,9 +824,6 @@ if(WIN32)
     target_compile_definitions(GraphicsViewer PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     if(GRAPHICSENGINE_BUILD_SHARED)
         set_target_properties(GraphicsViewer PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
-        # The internal RHI widget's static Qt metadata is data; consumers need
-        # an import declaration even though the DLL exports the symbol.
-        target_compile_definitions(GraphicsViewer INTERFACE GRAPHICSENGINE_RHI_VIEWER_IMPORT)
     endif()
 endif()
 
