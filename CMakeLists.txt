@@ -75,6 +75,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/GraphicsFrame.h
     include/GraphicsEngine/frame/GraphicsAllocation.h
     include/GraphicsEngine/frame/GraphicsCaptureInfo.h
+    include/GraphicsEngine/frame/GraphicsChannelReader.h
     include/GraphicsEngine/frame/GraphicsData.h
     include/GraphicsEngine/frame/GraphicsFormatRegistry.h
     include/GraphicsEngine/frame/GraphicsFrameAssembler.h
@@ -85,12 +86,14 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsImage.h
     include/GraphicsEngine/frame/GraphicsImageSource.h
     include/GraphicsEngine/frame/GraphicsRangeLayout.h
+    include/GraphicsEngine/frame/GraphicsSampleChannels.h
     include/GraphicsEngine/frame/GraphicsSampleComponent.h
     include/GraphicsEngine/frame/GraphicsRasterCoverage.h
     include/GraphicsEngine/frame/GraphicsSampleLayout.h
     include/GraphicsEngine/frame/GraphicsSourceDescriptor.h
     include/GraphicsEngine/frame/GraphicsSourceView.h
     include/GraphicsEngine/frame/GraphicsSpan.h
+    include/GraphicsEngine/frame/GraphicsStandardChannels.h
     include/GraphicsEngine/frame/GraphicsWriteLayout.h
     include/GraphicsEngine/frame/GraphicsWriteRegion.h
     include/GraphicsEngine/frame/MeasurementField.h
