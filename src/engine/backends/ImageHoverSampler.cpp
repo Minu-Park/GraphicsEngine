@@ -131,9 +131,14 @@ namespace
     }
 }
 
-/** What the only number of a pixel is, for the content that the producer reports. */
-[[nodiscard]] QString contentName(const GraphicsContentKind content)
+/** What the only number of a pixel is: the content that the producer reports, or else the channel that holds it. */
+[[nodiscard]] QString contentName(const GraphicsImageReader& image, const GraphicsContentKind reported)
 {
+    const auto role = image.channel(0U).role;
+    const auto content = reported != GraphicsContentKind::Unspecified ? reported
+        : role == GraphicsChannelRole::Confidence ? GraphicsContentKind::Confidence
+        : role == GraphicsChannelRole::Intensity  ? GraphicsContentKind::Intensity
+                                                  : reported;
     switch (content)
     {
     case GraphicsContentKind::Confidence: return tr("Confidence");
@@ -149,7 +154,7 @@ namespace
 [[nodiscard]] QString channelsText(const GraphicsImageReader& image, const QPoint& pixel, const GraphicsContentKind content)
 {
     const QString position = tr("X%1 Y%2 | ").arg(pixel.x()).arg(pixel.y());
-    if (image.info.scalar) return position + contentName(content) + QLatin1Char(' ') + sampleText(image, 0U, pixel);
+    if (image.info.scalar) return position + contentName(image, content) + QLatin1Char(' ') + sampleText(image, 0U, pixel);
     QStringList parts;
     for (std::size_t i = 0; i < image.channelCount(); ++i)
         parts << (channelName(image, i, pixel) + QLatin1Char(' ') + sampleText(image, i, pixel)).trimmed();
@@ -275,7 +280,7 @@ QString nativeHoverText(const GraphicsImageReader& image, const Plan& plan, cons
     case Hover::Scalar:
     {
         const unsigned code = nativeMonoCode(image, pixel);
-        const QString text = tr("X%1 Y%2 | %3 %4").arg(pixel.x()).arg(pixel.y()).arg(contentName(content)).arg(code);
+        const QString text = tr("X%1 Y%2 | %3 %4").arg(pixel.x()).arg(pixel.y()).arg(contentName(image, content)).arg(code);
         // The code of a disparity error is a flag, not a measured number.
         if (plan.sampleFormat != QImage::Format_Grayscale16 || content == GraphicsContentKind::DisparityError) return text;
         return text + tr(" (%1)").arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
@@ -286,7 +291,7 @@ QString nativeHoverText(const GraphicsImageReader& image, const Plan& plan, cons
         const auto text = std::isfinite(value)
             ? QString::number(value, 'g', plan.floatingScalar ? 9 : 12)
             : QStringLiteral("--");
-        return tr("X%1 Y%2 | %3 %4").arg(pixel.x()).arg(pixel.y()).arg(contentName(content)).arg(text);
+        return tr("X%1 Y%2 | %3 %4").arg(pixel.x()).arg(pixel.y()).arg(contentName(image, content)).arg(text);
     }
     case Hover::BayerRaw:
     {

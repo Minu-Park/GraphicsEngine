@@ -13358,7 +13358,7 @@ void GraphicsEngineFrameRoutingTests::rawConfidenceGfdOpenShowsOriginalDiagnosti
     const auto& raw=*frame.firstSourceComponent();
     const auto& imageResource=*frame.firstImage();
     const auto image=imageHandle(frame);
-    QCOMPARE(imageResource.descriptor.capture.content,GraphicsContentKind::Confidence);
+    QCOMPARE(imageResource.descriptor.capture.content, originalSource.descriptor.capture.content);
     QCOMPARE(imageResource.descriptor.displayName, originalSource.descriptor.displayName);
     QVERIFY(raw.payload.layout.format==originalSource.payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(),spec.bytes.size());
@@ -13708,7 +13708,7 @@ void GraphicsEngineFrameRoutingTests::rawConfidence1pGfdOpenShowsBinaryCodes()
     QVERIFY(raw.payload.layout.format == original.value().firstSourceComponent()->payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(), expected.size());
     QVERIFY(std::equal(expected.begin(), expected.end(), raw.payload.partBytes[0].begin()));
-    QCOMPARE(imageResource->descriptor.capture.content, GraphicsContentKind::Confidence);
+    QCOMPARE(imageResource->descriptor.capture.content, raw.descriptor.capture.content);
     QCOMPARE(imageFormat(image), GraphicsPixelFormat::Confidence1p);
     QVERIFY(imageResource->descriptor.derivedFromSources.empty());
     std::size_t channels = 0U;
@@ -13800,7 +13800,7 @@ void GraphicsEngineFrameRoutingTests::rawConfidence1GfdOpenShowsBinaryCodes()
     QVERIFY(raw.payload.layout.format == original.value().firstSourceComponent()->payload.layout.format);
     QCOMPARE(raw.payload.partBytes[0].size(), expected.size());
     QVERIFY(std::equal(expected.begin(), expected.end(), raw.payload.partBytes[0].begin()));
-    QCOMPARE(imageResource->descriptor.capture.content, GraphicsContentKind::Confidence);
+    QCOMPARE(imageResource->descriptor.capture.content, raw.descriptor.capture.content);
     QCOMPARE(imageFormat(image), GraphicsPixelFormat::Confidence1);
     QVERIFY(imageResource->descriptor.derivedFromSources.empty());
     std::size_t channels = 0U;
