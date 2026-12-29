@@ -516,6 +516,33 @@ private:
     int m_row = 0;
 };
 
+// Calls `fill` with a function that returns the value of each vertex. These are
+// functions of their own because MSVC 14.44 fails on generic lambdas in each other.
+template<class Values, class Fill>
+bool fillSurfaceScalars(const GraphicsRangeReader& range, const std::vector<std::size_t>& validIndices,
+                        const Values& values, const Fill& fill)
+{
+    AscendingSamples samples(range.width());
+    return fill([&](std::size_t vertex) {
+        samples.moveTo(validIndices[vertex]);
+        return static_cast<float>(values(samples.column(), samples.row()));
+    });
+}
+
+template<class Values, class Fill>
+bool fillCloudScalars(const GraphicsRangeReader& range, const Values& values, const Fill& fill)
+{
+    bool complete = false;
+    range.visitPositions([&](const auto& positions) {
+        CloudSamples samples(range, positions);
+        complete = fill([&](std::size_t) {
+            return samples.next() ? static_cast<float>(values(samples.column(), samples.row()))
+                                  : std::numeric_limits<float>::quiet_NaN();
+        });
+    });
+    return complete;
+}
+
 // No value when cancelled. The payload must have values for `source`.
 std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarFieldSource source,
                                          const std::atomic<bool>* cancelled)
@@ -545,22 +572,10 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarField
         const GraphicsRangeReader range(*organized.range);
         const auto field = rangeChannel(organized, source) == ScalarFieldSource::Intensity
             ? RangeFrameChannel::Intensity : RangeFrameChannel::Confidence;
+        const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity);
         range.field(field).visitAs<float, std::uint16_t>([&](const auto& values) {
-            if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity)) {
-                AscendingSamples samples(range.width());
-                complete = fill([&](std::size_t vertex) {
-                    samples.moveTo((*topology)->validIndices[vertex]);
-                    return static_cast<float>(values(samples.column(), samples.row()));
-                });
-            } else {
-                range.visitPositions([&](const auto& positions) {
-                    CloudSamples samples(range, positions);
-                    complete = fill([&](std::size_t) {
-                        return samples.next() ? static_cast<float>(values(samples.column(), samples.row()))
-                                              : std::numeric_limits<float>::quiet_NaN();
-                    });
-                });
-            }
+            complete = topology ? fillSurfaceScalars(range, (*topology)->validIndices, values, fill)
+                                : fillCloudScalars(range, values, fill);
         });
     }
     if (!complete) return std::nullopt;

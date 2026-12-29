@@ -128,6 +128,15 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
     return topology;
 }
 
+/** Reads the samples at `columns` and `rows`; an invalid one is NaN. */
+inline void readSamples(const GraphicsFieldReader& field, const int* columns, const int* rows,
+                        const std::ptrdiff_t count, float* output)
+{
+    field.visitAs<float, std::uint16_t>([&](const auto& values) {
+        for (std::ptrdiff_t i = 0; i < count; ++i) output[i] = static_cast<float>(values(columns[i], rows[i]));
+    });
+}
+
 // Explicit materialization for consumers that need independent compact
 // geometry arrays. RHI packs positions and colors directly from the original
 // Range and does not need these arrays.
@@ -172,14 +181,12 @@ template<class Geometry = NativeRangeSurfaceGeometry>
                 xyz[1] = static_cast<float>(position.y);
                 xyz[2] = output.heights[block + i] = static_cast<float>(position.height);
             }
-            const auto measure = [&](RangeFrameChannel channel, std::vector<float>& field) {
-                source.field(channel).template visitAs<float, std::uint16_t>([&](const auto& values) {
-                    for (std::ptrdiff_t i = 0; i < count; ++i)
-                        field[block + i] = static_cast<float>(values(columns[i], rows[i]));
-                });
-            };
-            if (intensity) measure(RangeFrameChannel::Intensity, output.intensity);
-            if (confidence) measure(RangeFrameChannel::Confidence, output.confidence);
+            if (intensity)
+                readSamples(source.field(RangeFrameChannel::Intensity), columns.data(), rows.data(), count,
+                            output.intensity.data() + block);
+            if (confidence)
+                readSamples(source.field(RangeFrameChannel::Confidence), columns.data(), rows.data(), count,
+                            output.confidence.data() + block);
             if (rgb)
                 for (std::ptrdiff_t i = 0; i < count; ++i)
                     std::copy_n(frame.rgb.data() + indices[i] * 3, 3, output.rgb.data() + (block + i) * 3);
