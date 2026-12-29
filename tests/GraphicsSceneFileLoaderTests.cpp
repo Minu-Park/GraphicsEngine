@@ -6570,6 +6570,11 @@ void GraphicsSceneFileLoaderTests::standardShortCoordinateCodesGfdKeepExplicitRo
     };
     check(frame);
     if(QTest::currentTestFailed()) return;
+    QVERIFY(GraphicsCpu::canDeriveShortCoordinateCodeView(originalResource.payload));
+    const auto direct=GraphicsCpu::deriveShortCoordinateCodeView(context,published.value(),originalResource.descriptor.id,"c-code-direct");
+    QVERIFY(direct && !published.value().hasImage());
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(),originalResource.payload.partBytes[0].data());
+    check(direct.value());
     checkRelocatedSourceFrame(frame,context,2U,check);
     const auto typedPath=dir.filePath(QStringLiteral("coordinate-code-derived.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);

@@ -10,9 +10,9 @@ presentation and physical acquisition acceptance are different facts.
 
 ## Snapshot and counts
 
-Source baseline GE `b75030cd18ed7ba0b395b338de40b80a0c071380` (including
-the accepted generic YCbCr411, YCbCr420 and qualified Cartesian ABC32f
-projections), plus the exact native BGRX32 alias for PFNC BGR8a32.
+Source baseline GE `8c9129ce1f8d5cfbd354d22d5c4e50915d84de0d` (including
+the accepted generic YCbCr411, YCbCr420, qualified Cartesian ABC32f and
+BGRX32 projections), plus three explicitly reported coordinate code views.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -29,18 +29,18 @@ names and numbers, not a separately invented format schema.
 | Active imaging / coordinate / confidence | 272 |
 | Exact native raster alias only | 78 |
 | Exact raster alias and separate qualified derived layout | 17 |
-| Derived raster only | 15 |
+| Derived raster only | 18 |
 | Exact Range Z alias (not a raster or automatic raw Open) | 1 |
 | Derived calibrated Cartesian Range only | 2 |
-| Active identities with no independent standardized GE interpretation established | 159 |
+| Active identities with no independent standardized GE interpretation established | 156 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
-Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **32**
+Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **35**
 derived raster IDs, with 17 IDs in both sets because their byte-strided and
 continuous layouts can have different interpretations or an explicit
 separate three-channel derived view remains available. The distinct raster union is
-110; adding the single Range Z alias and two derived organized Range IDs
-makes **113 of 272 active IDs with at least one specific implemented
+113; adding the single Range Z alias and two derived organized Range IDs
+makes **116 of 272 active IDs with at least one specific implemented
 interpretation**. This is not complete PFNC
 support, all-layout conformance, performance or physical model certification.
 
@@ -168,6 +168,7 @@ must not be inferred to have run from this inventory.
 | CF | `standardConfidenceDiagnosticGfdRoundTrip` and `rawConfidenceGfdOpenShowsOriginalDiagnosticCodes`: Confidence8 and Confidence16, exact unsigned codes, explicit label, coverage and original + derived file/record. |
 | CFP | `standardConfidence1pKeepsBinaryCodes` and `rawConfidence1pGfdOpenShowsBinaryCodes`: packed line/continuous Confidence1p. |
 | CF1 | `standardConfidence1KeepsBinaryCodes`, `confidence1ScalarCodeClassification` and `rawConfidence1GfdOpenShowsBinaryCodes`: distinct complete unpacked Confidence1; ordinary defined codes. |
+| CS | `standardShortCoordinateCodesGfdKeepExplicitRole`: exact C8/C10p/C12p byte/LSB-first packed code views with explicitly reported Range or Disparity role, original/padding/coverage and exact measured depth, GFD/Record and hover. Ordinary unreported roles remain source-only; no physical coordinate inference. |
 | C16 | `standardC16DiagnosticGfdKeepsExplicitRole` and `rawC16GfdOpenShowsExplicitDiagnosticRole`: Range/Disparity code image, no physical inference, explicit role required. |
 | BX | `standardBgr8a32DerivedViewKeepsThreeOriginalCodes`: explicit BGR24 derived code raster, original alignment byte preserved. |
 | BX-native | `standardBgr8a32NativeAliasKeepsPadding`, `bgrx32PreservesOpaqueColorWithoutAlpha` and normal BGR8a32 row in `rawPackedAndSignedGfdOpenPreservesOriginalCodes`: exact native source alias, original one-span GFD/Record, opaque B/G/R readout with non-sample X retained, true-alpha controls. |
@@ -244,7 +245,7 @@ it is unsupported, generic data or deprecated.
 | `0x0108007C` | `SCF1WRWG8` | I | — | — | — | — | ? | — | — | — |
 | `0x010800AF` | `Coord3D_A8` | C | — | — | — | — | ? | — | — | — |
 | `0x010800B0` | `Coord3D_B8` | C | — | — | — | — | ? | — | — | — |
-| `0x010800B1` | `Coord3D_C8` | C | — | — | — | — | ? | — | — | — |
+| `0x010800B1` | `Coord3D_C8` | C | — | Mono16 L (role) | V+H | 2D | T | D+ | CS | — |
 | `0x010800C4` | `Confidence1` | Q | — | Binary L (0/1) | V+H | 2D | T | D+ | CF1 | — |
 | `0x010800C6` | `Confidence8` | Q | — | Mono16 L | V+H | 2D | T | D+ | CF | B |
 | `0x010800C9` | `R8` | I | — | — | — | — | P | — | PL-part | — |
@@ -266,7 +267,7 @@ it is unsupported, generic data or deprecated.
 | `0x010A00D2` | `B10_Deprecated` | X | — | — | — | — | ? | — | — | — |
 | `0x010A00D5` | `Coord3D_A10p` | C | — | — | — | — | ? | — | — | — |
 | `0x010A00D6` | `Coord3D_B10p` | C | — | — | — | — | ? | — | — | — |
-| `0x010A00D7` | `Coord3D_C10p` | C | — | — | — | — | ? | — | — | — |
+| `0x010A00D7` | `Coord3D_C10p` | C | — | Mono16 L (role) | V+H | 2D | T | D+ | CS | — |
 | `0x010C0047` | `Mono12p` | I | Mono12 LSB | Mono16 C | V+H | 2D | T | A / D+ | A, MH | B/F/L |
 | `0x010C0053` | `BayerBG12p` | I | BayerBG12 LSB | BayerBG12 low-word C | V+H | 2D | T | A / D+ | A, BC | B/F/L |
 | `0x010C0055` | `BayerGB12p` | I | BayerGB12 LSB | BayerGB12 low-word C | V+H | 2D | T | A / D+ | A, BC | B/F/L |
@@ -281,7 +282,7 @@ it is unsupported, generic data or deprecated.
 | `0x010C00D3` | `B12_Deprecated` | X | — | — | — | — | ? | — | — | — |
 | `0x010C00D8` | `Coord3D_A12p` | C | — | — | — | — | ? | — | — | — |
 | `0x010C00D9` | `Coord3D_B12p` | C | — | — | — | — | ? | — | — | — |
-| `0x010C00DA` | `Coord3D_C12p` | C | — | — | — | — | ? | — | — | — |
+| `0x010C00DA` | `Coord3D_C12p` | C | — | Mono16 L (role) | V+H | 2D | T | D+ | CS | — |
 | `0x010E0104` | `Mono14p` | I | Mono14 LSB | Mono16 C | V+H | 2D | T | A / D+ | A, MH | F |
 | `0x010E0105` | `BayerGR14p` | I | BayerGR14 LSB | BayerGR14 low-word C | V+H | 2D | T | A / D+ | A, BC | F |
 | `0x010E0106` | `BayerRG14p` | I | BayerRG14 LSB | BayerRG14 low-word C | V+H | 2D | T | A / D+ | A, BC | F |
