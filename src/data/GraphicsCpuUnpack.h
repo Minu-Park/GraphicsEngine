@@ -56,9 +56,10 @@ struct UnpackImageOptions
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveContinuousBayerView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveConfidenceView(const GraphicsSampleComponent&) noexcept;
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveC16DiagnosticView(const GraphicsSampleComponent&) noexcept;
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT bool canDeriveC32fDiagnosticView(const GraphicsSampleComponent&) noexcept;
 
 /** Only an explicitly reported semantic role, not the coordinate ID itself,
- * identifies this manufacturer's source as Range code vs Disparity code. */
+ * identifies a coordinate C source as Range code vs Disparity code. */
 [[nodiscard]] inline constexpr bool hasC16DiagnosticContent(GraphicsContentKind content) noexcept
 {
     return content == GraphicsContentKind::Range || content == GraphicsContentKind::Disparity;
@@ -136,6 +137,12 @@ struct UnpackImageOptions
  * Disparity source content produces a standalone unsigned code image, not
  * calibrated Range geometry. Unknown role stays original-source-only. */
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveC16DiagnosticView(
+    GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
+
+/** Complete explicitly native IEEE binary32 C32f with a reported
+ * Range/Disparity code role. Retain the exact values in an independent
+ * Mono32Float diagnostic; no calibrated Range or source alias is inferred. */
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsFrame> deriveC32fDiagnosticView(
     GraphicsFrameContext&, const GraphicsFrame&, std::string_view sourceId, std::string_view imageId);
 
 /** Explicitly project a qualified PFNC Mono8s original into the existing

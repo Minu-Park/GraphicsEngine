@@ -10,10 +10,9 @@ presentation and physical acquisition acceptance are different facts.
 
 ## Snapshot and counts
 
-Source baseline GE `8c9129ce1f8d5cfbd354d22d5c4e50915d84de0d` (including
-the accepted generic YCbCr411, YCbCr420, qualified Cartesian ABC32f and
-BGRX32 projections), plus the separate qualified 8-bit generic/BT.601/709
-YCbCr RGB presentations.
+Source baseline GE `002fa43e98d490ce0edde7ba40db04c32dfb5f9f`, including
+the accepted generic/BT.601/709 YCbCr RGB presentations, plus a separate
+standalone explicitly reported C32f diagnostic interpretation.
 The [official value list](https://www.emva.org/wp-content/uploads/GenICamPixelFormatValues.pdf)
 (2026-05-13) and [PFNC.h](https://www.emva.org/wp-content/uploads/PFNC.h)
 (generated 2026-08-31) match the pinned SHA-256 digests in the frame contract.
@@ -31,17 +30,18 @@ names and numbers, not a separately invented format schema.
 | Exact native raster alias only | 78 |
 | Exact raster alias and separate qualified derived layout | 17 |
 | Derived raster only | 25 |
-| Exact Range Z alias (not a raster or automatic raw Open) | 1 |
+| Exact Range Z alias and separate qualified raster diagnostic | 1 |
 | Derived calibrated Cartesian Range only | 2 |
 | Active identities with no independent standardized GE interpretation established | 149 |
 | Non-imaging generic data / deprecated identifiers | 10 / 6 |
 
-Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **42**
+Thus there are **95** raster alias IDs (85 PFNC + 10 GigE Vision) and **43**
 derived raster IDs, with 17 IDs in both sets because their byte-strided and
 continuous layouts can have different interpretations or an explicit
 separate three-channel derived view remains available. The distinct raster union is
-120; adding the single Range Z alias and two derived organized Range IDs
-makes **123 of 272 active IDs with at least one specific implemented
+121. The same C32f ID also has the exact Range Z alias, so add only the two
+other derived organized Range IDs (do not count C32f twice). This makes
+**123 of 272 active IDs with at least one specific implemented
 interpretation**, including ten generic/BT.601/709 RGB presentation-only IDs
 without an original-code readout. This is not complete PFNC
 support, all-layout conformance, performance or physical model certification.
@@ -179,6 +179,7 @@ must not be inferred to have run from this inventory.
 | BX-native | `standardBgr8a32NativeAliasKeepsPadding`, `bgrx32PreservesOpaqueColorWithoutAlpha` and normal BGR8a32 row in `rawPackedAndSignedGfdOpenPreservesOriginalCodes`: exact native source alias, original one-span GFD/Record, opaque B/G/R readout with non-sample X retained, true-alpha controls. |
 | PL | `standardRgbPlanarDerivedViewKeepsOriginalParts`, `viewerFileServiceProjectsOnlySingleRawPlanarSource`, `rawColorGfdOpenKeepsApplicableCoverage` and [planar fixture](../../tests/GraphicsStandardRgbPlanarSourceFixture.h): four independently specified planar RGB identities, exact components, ordered part bytes and same-grid coverage. |
 | PL-part | The same planar fixture declares individual 8/10/12/16-bit R/G/B plane identities and verifies the ordered plane layouts/bytes in the planar parent; no independent standalone plane interpreter is asserted. |
+| C32 | `standardC32fDiagnosticGfdKeepsExplicitRole` and `standardC32fAuthoredRangeStaysNativeAlias`: native IEEE32 exact original codes, explicitly reported Range/Disparity precision hover, preserved independent coverage, original and separate GFD/Record. Unreported role stays raw-only; existing calibrated Z alias remains native. |
 | Z | `gfdCanonicalSourcesAndTypedAliasesRoundTrip`, [source SDK producer fixture](../../tests/EmbeddedPluginSdk/consumer/producer.cpp): exact dense C32f Z typed alias, original pointer/values, Range calibration and independent mask retained. |
 
 The [registry contract test](../../tests/GraphicsFrameContractCompileTests.cpp)
@@ -353,7 +354,7 @@ it is unsupported, generic data or deprecated.
 | `0x01100125` | `B12` | I | — | — | — | — | P | — | PL-part | — |
 | `0x012000BD` | `Coord3D_A32f` | C | — | — | — | — | P | — | ABC-part | — |
 | `0x012000BE` | `Coord3D_B32f` | C | — | — | — | — | P | — | ABC-part | — |
-| `0x012000BF` | `Coord3D_C32f` | C | Range Z native | — | Z | Range* | T | — | Z | — |
+| `0x012000BF` | `Coord3D_C32f` | C | Range Z native | Mono32Float L (native, role) | Z, V+H | Range*, 2D | T | D+ | Z, C32 | — |
 | `0x012000C8` | `Confidence32f` | Q | — | — | — | — | ? | — | — | — |
 | `0x01200111` | `Mono32` | I | Mono32 native | — | V+H | 2D | T | A+ | W, AO | — |
 | `0x0120011A` | `Data32` | D | — | — | — | — | ? | — | — | — |

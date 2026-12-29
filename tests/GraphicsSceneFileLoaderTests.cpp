@@ -6551,6 +6551,11 @@ void GraphicsSceneFileLoaderTests::standardC32fDiagnosticGfdKeepsExplicitRole()
     };
     check(frame);
     if(QTest::currentTestFailed()) return;
+    QVERIFY(GraphicsCpu::canDeriveC32fDiagnosticView(originalResource.payload));
+    const auto direct=GraphicsCpu::deriveC32fDiagnosticView(context,published.value(),originalResource.descriptor.id,"c32f-direct");
+    QVERIFY(direct && !published.value().hasImage());
+    QCOMPARE(direct.value().firstSourceComponent()->payload.partBytes[0].data(),originalResource.payload.partBytes[0].data());
+    check(direct.value());
     checkRelocatedSourceFrame(frame,context,2U,check);
     const auto typedPath=dir.filePath(QStringLiteral("c32f-derived.gfd"));
     QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame,typedPath).success);

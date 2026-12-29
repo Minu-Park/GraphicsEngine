@@ -124,7 +124,7 @@ struct SingleSampleSourceRows
     GraphicsImagePixelFormat outputFormat = GraphicsImagePixelFormat::Unknown;
 };
 
-enum class CodeSemantic { Mono, Confidence, CoordinateC16 };
+enum class CodeSemantic { Mono, Confidence, CoordinateC16, CoordinateFloat };
 
 template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false,
     CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false, bool PackedConfidence = false,
@@ -190,10 +190,10 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
                 && part.bitOrder == GraphicsSampleBitOrder::LeastSignificantFirst ? 1 : 0;
         else if constexpr (Semantic != CodeSemantic::Mono)
         {
-            // Confidence and raw C16 are unsigned scalar code diagnostics,
-            // not calibrated coordinates, intensity or validity of this grid.
-            // Only the declared byte-strided formats and known little-endian
-            // word representation qualify as in the Basler blaze example.
+            // Standalone confidence and coordinate-code diagnostics do not
+            // establish calibrated geometry, intensity or grid validity.
+            // Integer formats retain their exact qualified word ordering;
+            // C32f requires explicitly native IEEE binary32 words.
             if (!part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
                 || (part.bitOrder != GraphicsSampleBitOrder::NotApplicable
                     && part.bitOrder != GraphicsSampleBitOrder::Unspecified)) return 0;
@@ -205,6 +205,19 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
                 if (format->name == "Confidence8") return 8;
                 if (format->name == "Confidence16" && part.byteOrder == GraphicsSampleByteOrder::LittleEndian) return 16;
             }
+            else if constexpr (Semantic == CodeSemantic::CoordinateFloat)
+            {
+                // C32f encoding alone supplies neither physical calibration
+                // nor an axis/Range association. Require actual native IEEE
+                // binary32 order for the standalone explicitly reported code.
+                const std::uint16_t one = 1U;
+                const auto native = *reinterpret_cast<const std::uint8_t*>(&one) == 1U
+                    ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+                if (format->kind == GraphicsRegisteredFormatKind::Coordinate
+                    && format->name == "Coord3D_C32f" && part.byteOrder == native
+                    && sizeof(float) == 4U && std::numeric_limits<float>::is_iec559)
+                    return 32;
+            }
             else if (format->kind == GraphicsRegisteredFormatKind::Coordinate
                 && format->name == "Coord3D_C16" && part.byteOrder == GraphicsSampleByteOrder::LittleEndian) return 16;
             return 0;
@@ -212,9 +225,11 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         else return format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
     }();
     const auto outputFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed
+        : Semantic == CodeSemantic::CoordinateFloat ? GraphicsImagePixelFormat::Mono32Float
         : (ContinuousBinary || PackedConfidence || UnpackedConfidence) ? GraphicsImagePixelFormat::Binary
         : bayer ? bayer->pixelFormat : GraphicsImagePixelFormat::Mono16;
-    constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
+    constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t)
+        : Semantic == CodeSemantic::CoordinateFloat ? sizeof(float) : 2U;
     const bool linePadded = part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
         && part.raster->rowStrideBits && *part.raster->rowStrideBits % 8U == 0U;
     const bool continuous = !Signed && part.raster && part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous
@@ -274,7 +289,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         return resource.descriptor.id == sourceId;
     });
     if (source == sources.end() || imageId.empty()) return GraphicsFrameError::InvalidInput;
-    if constexpr (Semantic == CodeSemantic::CoordinateC16)
+    if constexpr (Semantic == CodeSemantic::CoordinateC16 || Semantic == CodeSemantic::CoordinateFloat)
         if (!hasC16DiagnosticContent(source->descriptor.capture.content)) return GraphicsFrameError::InvalidInput;
     const auto alreadyNamed = [&](const auto& resources) {
         return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
@@ -291,7 +306,8 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
     if (!rows) return rows.error();
     const auto [width, height, stride, outputStride, bits, continuous, outputFormat] = rows.value();
     const auto& bytes = original.partBytes.front();
-    constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t) : 2U;
+    constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t)
+        : Semantic == CodeSemantic::CoordinateFloat ? sizeof(float) : 2U;
 
     try
     {
@@ -336,39 +352,51 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         }
         else
         {
-            // Use the existing lossless unpacked Mono16, Mono32Signed or native
-            // CFA word-code representation. The input is unchanged; one destination
+            // Use the existing lossless Mono16, Mono32Signed, Mono32Float or
+            // native CFA representation. The input is unchanged; one destination
             // holds the complete measured code, not its 8-bit display shade.
             auto reservation = builder.reserve<std::uint8_t>(outputStride * static_cast<std::size_t>(height));
             if (!reservation) return reservation.error();
             auto output = std::move(reservation).value();
             for (int y = 0; y < static_cast<int>(height); ++y)
             {
-                const auto* input = bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
                 auto* row = output.data() + static_cast<std::size_t>(y) * outputStride;
-                for (int x = 0; x < static_cast<int>(width); ++x)
+                if constexpr (Semantic == CodeSemantic::CoordinateFloat)
                 {
-                    auto* destination = row + static_cast<std::size_t>(x) * outputBytes;
-                    if constexpr (Signed)
+                    // Preserve the complete, explicitly native Float32
+                    // words through the existing bounded row-span accessor.
+                    // No scale/offset, normalization or validity is inferred.
+                    const auto originalRow = bytes.subspan(
+                        static_cast<std::size_t>(y) * static_cast<std::size_t>(stride), outputStride);
+                    std::copy(originalRow.begin(), originalRow.end(), row);
+                }
+                else
+                {
+                    const auto* input = bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+                    for (int x = 0; x < static_cast<int>(width); ++x)
                     {
-                        // PFNC 2.5 §5: s is two's complement, not an unsigned
-                        // Mono8 code. Preserve the signed value in the existing
-                        // host-endian scalar container without platform char casts.
-                        const auto code = static_cast<std::int32_t>(input[x]);
-                        const std::int32_t value = code < 128 ? code : code - 256;
-                        std::memcpy(destination, &value, sizeof(value));
+                        auto* destination = row + static_cast<std::size_t>(x) * outputBytes;
+                        if constexpr (Signed)
+                        {
+                            // PFNC 2.5 §5: s is two's complement, not an unsigned
+                            // Mono8 code. Preserve the signed value in the existing
+                            // host-endian scalar container without platform char casts.
+                            const auto code = static_cast<std::int32_t>(input[x]);
+                            const std::int32_t value = code < 128 ? code : code - 256;
+                            std::memcpy(destination, &value, sizeof(value));
+                        }
+                        else if (continuous)
+                        {
+                            // The same scalar reader, with image-wide logical sample
+                            // indices instead of inventing byte-strided row starts.
+                            const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
+                                + static_cast<std::size_t>(x);
+                            writeCode(destination, static_cast<std::uint16_t>(detail::readComponent(
+                                bytes.data(), index, bits, GraphicsImagePacking::Packed)));
+                        }
+                        else
+                            writeCode(destination, detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
                     }
-                    else if (continuous)
-                    {
-                        // The same scalar reader, with image-wide logical sample
-                        // indices instead of inventing byte-strided row starts.
-                        const auto index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
-                            + static_cast<std::size_t>(x);
-                        writeCode(destination, static_cast<std::uint16_t>(detail::readComponent(
-                            bytes.data(), index, bits, GraphicsImagePacking::Packed)));
-                    }
-                    else
-                        writeCode(destination, detail::readMonoCode(input, x, bits, GraphicsImagePacking::Packed));
                 }
             }
             image.pixels = builder.seal(std::move(output));
@@ -379,7 +407,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
             image.bitsPerPixel = static_cast<int>(outputBytes * 8U);
             if constexpr (ContinuousBayer)
                 image.packing = GraphicsImagePacking::LowBits;
-            else
+            else if constexpr (Semantic != CodeSemantic::CoordinateFloat)
                 image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
         }
         const auto displayName = [&]() -> std::string_view {
@@ -389,6 +417,9 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
             else if constexpr (Semantic == CodeSemantic::CoordinateC16)
                 return source->descriptor.capture.content == GraphicsContentKind::Range
                     ? "Range code (C16)" : "Disparity code (C16)";
+            else if constexpr (Semantic == CodeSemantic::CoordinateFloat)
+                return source->descriptor.capture.content == GraphicsContentKind::Range
+                    ? "Range code (C32f)" : "Disparity code (C32f)";
             else return source->descriptor.displayName;
         }();
         builder.addImage(imageId, std::move(image), displayName, source->descriptor.groupId);
@@ -456,6 +487,11 @@ bool canDeriveConfidenceView(const GraphicsSampleComponent& original) noexcept
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::Confidence>(original));
 }
 
+bool canDeriveC32fDiagnosticView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::CoordinateFloat>(original));
+}
+
 bool canDeriveC16DiagnosticView(const GraphicsSampleComponent& original) noexcept
 {
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::CoordinateC16>(original));
@@ -507,6 +543,12 @@ GraphicsResult<GraphicsFrame> deriveConfidenceView(GraphicsFrameContext& context
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::Confidence>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveC32fDiagnosticView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::CoordinateFloat>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveC16DiagnosticView(GraphicsFrameContext& context,
