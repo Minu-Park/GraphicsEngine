@@ -1191,6 +1191,9 @@ if(GRAPHICSENGINE_BUILD_TESTS)
                 GraphicsEngine::Viewer
                 GraphicsEngine::Cpu
                 GraphicsEngine::FrameRecord
+                # The test calls the private Cartesian ABC derivation directly;
+                # the shared Viewer does not export static-library symbols.
+                GraphicsEngine::RangeGeometry
                 Qt6::Test
                 TIFF::TIFF
                 VTK::CommonCore
