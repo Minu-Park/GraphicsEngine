@@ -210,12 +210,15 @@ void NativeTileScheduler::start(Job job)
             {
                 const QRect rect = job.request.sourceRect;
                 const auto coverage = ImageHoverSampler::rasterCoverageView(job.request.rasterCoverage);
+                const bool showsRange = job.request.plan.hover == ImageDisplayPlan::Hover::Range;
+                const auto range = showsRange && job.request.rangeSource
+                    ? GraphicsRangeReader(*job.request.rangeSource) : GraphicsRangeReader();
                 QStringList values;
                 values.reserve(rect.width() * rect.height());
                 for (int y = rect.top(); y <= rect.bottom(); ++y)
                     for (int x = rect.left(); x <= rect.right(); ++x)
-                        values.push_back(job.request.plan.hover == ImageDisplayPlan::Hover::Range
-                            ? ImageHoverSampler::rangePixelValueText(job.request.rangeSource.get(),
+                        values.push_back(showsRange
+                            ? ImageHoverSampler::rangePixelValueText(range,
                                 job.request.rangeChannel, job.request.lengthUnit, QPoint(x, y))
                             : ImageHoverSampler::nativePixelValueText(job.request.source, job.request.plan,
                                 QPoint(x, y), coverage));

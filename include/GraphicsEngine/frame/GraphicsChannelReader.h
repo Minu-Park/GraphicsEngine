@@ -237,9 +237,9 @@ public:
     [[nodiscard]] std::optional<double> value(const int column, const int row) const noexcept
     {
         if (column < 0 || row < 0 || column >= m_width || row >= m_height) return std::nullopt;
+        if (m_word != Word::None) return wordValue(column, row);
         std::uint64_t code = 0U;
-        if (m_words) code = wordCode(wordAt(row) + column * (m_columnStepBits / 8));
-        else if (!read(column, row, code)) return std::nullopt;
+        if (!read(column, row, code)) return std::nullopt;
         return graphics_channel_detail::number(code, m_channel.type, m_channel.bits);
     }
 
@@ -359,6 +359,20 @@ private:
         Split
     };
 
+    /** The kinds of ordinary numbers that value() reads directly. */
+    enum class Word : std::uint8_t
+    {
+        None,
+        Unsigned8,
+        Unsigned16,
+        Unsigned32,
+        Signed8,
+        Signed16,
+        Signed32,
+        Float32,
+        Float64
+    };
+
     [[nodiscard]] static bool isPowerOfTwo(const std::uint32_t value) noexcept { return (value & (value - 1U)) == 0U; }
     [[nodiscard]] static unsigned shiftOf(const std::uint32_t powerOfTwo) noexcept
     {
@@ -411,19 +425,24 @@ private:
         return static_cast<T>(value);
     }
 
-    /** The bits of a sample that is an ordinary number of this computer. */
-    [[nodiscard]] std::uint64_t wordCode(const std::uint8_t* const bytes) const noexcept
+    /** The value of a sample that is an ordinary number of this computer. */
+    [[nodiscard]] double wordValue(const int column, const int row) const noexcept
     {
-        const auto load = [bytes](auto word) -> std::uint64_t {
+        const auto* const bytes = m_firstWord + row * m_rowStepBytes + column * m_columnStepBytes;
+        const auto load = [bytes](auto word) noexcept {
             std::memcpy(&word, bytes, sizeof(word));
-            return word;
+            return static_cast<double>(word);
         };
-        switch (m_channel.bits)
+        switch (m_word)
         {
-        case 8U: return load(std::uint8_t{});
-        case 16U: return load(std::uint16_t{});
-        case 32U: return load(std::uint32_t{});
-        default: return load(std::uint64_t{});
+        case Word::Unsigned8: return load(std::uint8_t{});
+        case Word::Unsigned16: return load(std::uint16_t{});
+        case Word::Unsigned32: return load(std::uint32_t{});
+        case Word::Signed8: return load(std::int8_t{});
+        case Word::Signed16: return load(std::int16_t{});
+        case Word::Signed32: return load(std::int32_t{});
+        case Word::Float32: return load(float{});
+        default: return load(double{});
         }
     }
 
@@ -538,6 +557,7 @@ private:
         const std::size_t nativeSwap = little ? 0U : bits / 8U - 1U;
         m_words = even && (bits == 8U || bits == 16U || bits == 32U || bits == 64U) && m_swap == nativeSwap
             && m_firstBit % 8 == 0 && m_rowStepBits % 8 == 0 && m_columnStepBits % 8 == 0;
+        chooseWord();
         if (!little || m_swap != 0U || m_channel.type != GraphicsSampleType::Unsigned || bits > 32U) return;
         if (m_bytes.size() < 8U) return;
         if (even) m_loop = Loop::Bits;
@@ -548,6 +568,23 @@ private:
             if (m_rangesPerSample == 1U) m_loop = Loop::Groups;
             else if (groupsBeginInside && isSplit()) m_loop = Loop::Split;
         }
+    }
+
+    void chooseWord() noexcept
+    {
+        m_word = matches<std::uint8_t>() ? Word::Unsigned8
+            : matches<std::uint16_t>()   ? Word::Unsigned16
+            : matches<std::uint32_t>()   ? Word::Unsigned32
+            : matches<std::int8_t>()     ? Word::Signed8
+            : matches<std::int16_t>()    ? Word::Signed16
+            : matches<std::int32_t>()    ? Word::Signed32
+            : matches<float>()           ? Word::Float32
+            : matches<double>()          ? Word::Float64
+                                         : Word::None;
+        if (m_word == Word::None) return;
+        m_firstWord = wordAt(0);
+        m_rowStepBytes = static_cast<std::ptrdiff_t>(m_rowStepBits / 8);
+        m_columnStepBytes = static_cast<std::ptrdiff_t>(m_columnStepBits / 8);
     }
 
     /** Collects the bits of one sample. Returns false if one of them is beyond the readable bytes. */
@@ -597,6 +634,10 @@ private:
     int m_width = 0;
     int m_height = 0;
     Loop m_loop = Loop::Any;
+    Word m_word = Word::None;
+    const std::uint8_t* m_firstWord = nullptr;
+    std::ptrdiff_t m_rowStepBytes = 0;
+    std::ptrdiff_t m_columnStepBytes = 0;
     /** Each pixel has its own byte-aligned number in the byte order of this computer. */
     bool m_words = false;
     bool m_complete = false;

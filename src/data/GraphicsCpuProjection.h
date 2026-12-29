@@ -39,7 +39,7 @@ struct RectangleProjection
 
 // Physical coordinates are independent of the selected field's own validity.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<RectangleProjection> projectRectangle(
-    const RangeFrame& frame, RangeFrameChannel field, GraphicsLengthUnit outputUnit,
+    const GraphicsRangeReader& range, RangeFrameChannel field, GraphicsLengthUnit outputUnit,
     const RectangleRoi& roi);
 
 } // namespace GraphicsCpu

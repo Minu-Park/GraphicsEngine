@@ -66,7 +66,7 @@ RangeFrame diagonal(bool missingPhysical = false)
 void roundedCalibratedPath()
 {
     const auto frame = diagonal();
-    const auto forward = profileRangeLine(frame, RangeFrameChannel::Range, mm, {0, 0, 4, 2});
+    const auto forward = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Range, mm, {0, 0, 4, 2});
     assert(forward && forward->distanceUnit == mm && forward->endpoints);
     assert(forward->distance == std::vector<double>({0, 5, 5, 8, 12}));
     assert(forward->values.size() == 5 && forward->values[0] == 1 && std::isnan(forward->values[1])
@@ -75,7 +75,7 @@ void roundedCalibratedPath()
     assert(stats.total == 5 && stats.count == 3 && stats.minimum == 1 && stats.maximum == 4);
     assert(std::abs(stats.mean - 7. / 3.) < 1e-12 && std::abs(stats.stddev - std::sqrt(14.) / 3.) < 1e-12);
 
-    const auto reverse = profileRangeLine(frame, RangeFrameChannel::Range, mm, {4, 2, 0, 0});
+    const auto reverse = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Range, mm, {4, 2, 0, 0});
     assert(reverse && reverse->distance == std::vector<double>({0, 4, 7, 7, 12}));
     assert(reverse->values[0] == 4 && std::isnan(reverse->values[1])
         && reverse->values[2] == 2 && std::isnan(reverse->values[3]) && reverse->values[4] == 1);
@@ -85,17 +85,17 @@ void roundedCalibratedPath()
 void missingPhysicalAndIndependentMasks()
 {
     const auto frame = diagonal(true);
-    const auto range = profileRangeLine(frame, RangeFrameChannel::Range, mm, {0, 0, 4, 2});
+    const auto range = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Range, mm, {0, 0, 4, 2});
     assert(range && !range->distanceUnit && !range->endpoints && range->distance.size() == 5);
     const double d = std::sqrt(2.);
     const double expected[] = {0., d, d + 1., 2. * d + 1., 2. * d + 2.};
     for (std::size_t i = 0; i < range->distance.size(); ++i)
         assert(std::abs(range->distance[i] - expected[i]) < 1e-12);
     assert(range->values[4] == 4 && std::isnan(range->values[1]));
-    const auto intensity = profileRangeLine(frame, RangeFrameChannel::Intensity, mm, {0, 0, 4, 2});
+    const auto intensity = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Intensity, mm, {0, 0, 4, 2});
     assert(intensity && intensity->values[1] == 56 && std::isnan(intensity->values[2])
         && intensity->values[3] == 63 && intensity->statistics.count == 4);
-    const auto confidence = profileRangeLine(frame, RangeFrameChannel::Confidence, mm, {0, 0, 4, 2});
+    const auto confidence = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Confidence, mm, {0, 0, 4, 2});
     assert(confidence && confidence->values[1] == 94 && confidence->values[3] == 87
         && std::isnan(confidence->values[4]) && confidence->statistics.count == 4);
 }
@@ -115,7 +115,7 @@ void largeOffsetTinyPitchKeepsDistanceAndValues()
     frame.zOffset = 1000.0;
     frame.zScale = 1.0e-6;
     frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
-    const auto profile = profileRangeLine(frame, RangeFrameChannel::Range, mm, {0, 0, 1, 0});
+    const auto profile = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Range, mm, {0, 0, 1, 0});
     assert(profile && profile->distanceUnit == mm && profile->endpoints);
     assert(profile->distance.size() == 2);
     assert(std::abs(profile->distance[0]) < 1e-15);
@@ -134,12 +134,12 @@ void centerFallbackKeepsRequestedClampedEndpoints()
     frame.yValues = {};
     frame.xScale = 2000;
     frame.yScale = 3000;
-    const auto centered = profileRangeLine(frame, RangeFrameChannel::Intensity, mm, {});
+    const auto centered = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Intensity, mm, {});
     assert(centered && centered->line.y1 == 1 && centered->line.y2 == 1);
     assert(centered->values.front() == 55 && centered->values.back() == 59);
     assert(centered->endpoints && centered->endpoints->x1 == 0 && centered->endpoints->y1 == 3
         && centered->endpoints->x2 == 8 && centered->endpoints->y2 == 3);
-    const auto collapsed = profileRangeLine(frame, RangeFrameChannel::Intensity, mm, {6, 0, 7, 0});
+    const auto collapsed = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Intensity, mm, {6, 0, 7, 0});
     assert(collapsed && collapsed->line.x1 == 4 && collapsed->line.y1 == 0
         && collapsed->line.x2 == 4 && collapsed->line.y2 == 0);
     assert(collapsed->endpoints && collapsed->endpoints->x1 == 8 && collapsed->endpoints->y1 == 0
@@ -147,17 +147,17 @@ void centerFallbackKeepsRequestedClampedEndpoints()
     assert(collapsed->distance == centered->distance && collapsed->values.front() == 55
         && collapsed->values.back() == 59);
     frame.confidence = {};
-    const auto geometry = profileRangeLine(frame, RangeFrameChannel::Confidence, mm, {});
+    const auto geometry = profileRangeLine(GraphicsRangeReader(frame), RangeFrameChannel::Confidence, mm, {});
     assert(geometry && geometry->statistics.total == 5 && geometry->statistics.count == 0
         && std::isnan(geometry->values.front()));
-    assert(!profileRangeLine(RangeFrame{}, RangeFrameChannel::Range, mm, {}));
+    assert(!profileRangeLine(GraphicsRangeReader(RangeFrame{}), RangeFrameChannel::Range, mm, {}));
 
     auto offPathEndpoint = diagonal();
     std::array<float, 15> x{};
     x[4] = std::numeric_limits<float>::quiet_NaN();
     offPathEndpoint.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     offPathEndpoint.xValues = span(x);
-    const auto pathOnly = profileRangeLine(offPathEndpoint, RangeFrameChannel::Intensity, mm, {6, 0, 7, 0});
+    const auto pathOnly = profileRangeLine(GraphicsRangeReader(offPathEndpoint), RangeFrameChannel::Intensity, mm, {6, 0, 7, 0});
     assert(pathOnly && pathOnly->distanceUnit == mm && !pathOnly->endpoints
         && pathOnly->distance.size() == 5 && pathOnly->values.front() == 55);
 }

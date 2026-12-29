@@ -1,6 +1,5 @@
 #include "engine/backends/ImageHoverSampler.h"
 
-#include "data/detail/GraphicsRangeSampling.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
@@ -168,22 +167,13 @@ QString nativePixelValueText(const GraphicsImage& image, const Plan& plan, const
     }
 }
 
-QString rangePixelValueText(const RangeFrame* frame, const RangeFrameChannel channel,
+QString rangePixelValueText(const GraphicsRangeReader& range, const RangeFrameChannel channel,
                             const GraphicsLengthDisplayUnit unit, const QPoint& pixel)
 {
-    if (frame == nullptr
-        || pixel.x() < 0 || pixel.y() < 0
-        || pixel.x() >= frame->width || pixel.y() >= frame->height)
-        return QString::fromUtf8("—");
-    if (channel != RangeFrameChannel::Range)
-    {
-        const auto value = rangeChannelValueAt(frame, channel, pixel);
-        return value ? QString::number(*value, 'g', 4) : QString::fromUtf8("—");
-    }
-    const auto displayUnit = resolveGraphicsLengthUnit(unit, frame->lengthUnit);
-    const auto physical = GraphicsCpu::detail::rangeValueAt(
-        *frame, channel, pixel.x(), pixel.y(), displayUnit);
+    const auto displayUnit = resolveGraphicsLengthUnit(unit, range.lengthUnit());
+    const auto physical = range.value(channel, pixel.x(), pixel.y(), displayUnit);
     if (!physical) return QString::fromUtf8("—");
+    if (channel != RangeFrameChannel::Range) return QString::number(*physical, 'g', 4);
     const QString symbol = QString::fromUtf8(graphicsLengthUnitSymbol(displayUnit));
     return rangeReadoutNumber(*physical) + (symbol.isEmpty() ? QString() : QStringLiteral("\n") + symbol);
 }
@@ -358,12 +348,8 @@ QString rangeHoverText(const RangeFrame* frame,
                        const QPoint& pixel)
 {
     const QString channelName = rangeChannelName(frame, channel);
-    if (frame == nullptr
-        || !frame->isValid()
-        || pixel.x() < 0
-        || pixel.y() < 0
-        || pixel.x() >= frame->width
-        || pixel.y() >= frame->height)
+    const auto range = frame != nullptr ? GraphicsRangeReader(*frame) : GraphicsRangeReader();
+    if (pixel.x() < 0 || pixel.y() < 0 || pixel.x() >= range.width() || pixel.y() >= range.height())
     {
         return tr("X%1 Y%2 | %3 --")
             .arg(pixel.x())
@@ -373,28 +359,22 @@ QString rangeHoverText(const RangeFrame* frame,
 
     const GraphicsLengthUnit displayUnit = resolveGraphicsLengthUnit(
         lengthDisplayUnit,
-        frame->lengthUnit);
+        range.lengthUnit());
     QString coordinateText = tr("X%1 Y%2")
         .arg(pixel.x())
         .arg(pixel.y());
-    if (frame->hasPhysicalXY())
+    if (const auto position = range.physicalXY(pixel.x(), pixel.y(), displayUnit))
     {
-        const auto position = GraphicsCpu::detail::rangePhysicalXYAt(
-            *frame, pixel.x(), pixel.y(), displayUnit);
-        if (position)
-        {
-            coordinateText = tr("X%1%2 Y%3%2")
-                .arg(rangeReadoutNumber(position->x),
-                     lengthUnitSuffix(displayUnit),
-                     rangeReadoutNumber(position->y));
-        }
+        coordinateText = tr("X%1%2 Y%3%2")
+            .arg(rangeReadoutNumber((*position)[0]),
+                 lengthUnitSuffix(displayUnit),
+                 rangeReadoutNumber((*position)[1]));
     }
 
     // Read the shared calibrated or auxiliary measurement once in its native
     // unit. Preserve full Height hover's existing millimetre finite check,
     // then convert the same native value directly into the selected unit.
-    const auto value = GraphicsCpu::detail::rangeValueAt(
-        *frame, channel, pixel.x(), pixel.y(), frame->lengthUnit);
+    const auto value = range.value(channel, pixel.x(), pixel.y(), range.lengthUnit());
     if (!value)
     {
         return tr("%1 | %2 --").arg(coordinateText, channelName);
@@ -402,9 +382,9 @@ QString rangeHoverText(const RangeFrame* frame,
 
     if (channel == RangeFrameChannel::Range)
     {
-        if (!std::isfinite(convertGraphicsLength(*value, frame->lengthUnit, GraphicsLengthUnit::Millimeter)))
+        if (!std::isfinite(convertGraphicsLength(*value, range.lengthUnit(), GraphicsLengthUnit::Millimeter)))
             return tr("%1 | %2 --").arg(coordinateText, channelName);
-        const double displayValue = convertGraphicsLength(*value, frame->lengthUnit, displayUnit);
+        const double displayValue = convertGraphicsLength(*value, range.lengthUnit(), displayUnit);
         return tr("%1 | %2 %3%4")
             .arg(coordinateText,
                  channelName,
@@ -421,18 +401,8 @@ std::optional<double> rangeChannelValueAt(const RangeFrame* frame,
                                           const RangeFrameChannel channel,
                                           const QPoint& pixel)
 {
-    if (frame == nullptr
-        || !frame->isValid()
-        || pixel.x() < 0
-        || pixel.y() < 0
-        || pixel.x() >= frame->width
-        || pixel.y() >= frame->height)
-    {
-        return std::nullopt;
-    }
-
-    return GraphicsCpu::detail::rangeValueAt(
-        *frame, channel, pixel.x(), pixel.y(), GraphicsLengthUnit::Millimeter);
+    if (frame == nullptr) return std::nullopt;
+    return GraphicsRangeReader(*frame).value(channel, pixel.x(), pixel.y(), GraphicsLengthUnit::Millimeter);
 }
 
 QString rangeChannelName(const RangeFrame* frame, const RangeFrameChannel channel)

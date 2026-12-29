@@ -1,7 +1,12 @@
 #include "data/GraphicsCpuProjection.h"
 #include "data/detail/GraphicsNativeScalarSampling.h"
 #include "data/detail/GraphicsProjectionSampling.h"
-#include "data/detail/GraphicsRangeSampling.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <optional>
+#include <utility>
 
 namespace GraphicsCpu {
 
@@ -13,71 +18,56 @@ std::optional<RectangleProjection> projectRectangle(const GraphicsImage& image, 
 }
 
 namespace {
+using Vector = std::array<double, 2>;
+
 struct RangeProjectionAxes
 {
-    detail::RangePhysicalPoint center, horizontal, vertical;
+    Vector center, horizontal, vertical;
     int column, row;
 };
 
-[[nodiscard]] std::optional<RangeProjectionAxes> rangeProjectionAxes(
-    const RangeFrame& frame, const RectangleRoi& roi, GraphicsLengthUnit outputUnit) noexcept
+[[nodiscard]] std::optional<Vector> normalized(const Vector& vector, const double minimumLength) noexcept
 {
-    if (!frame.hasPhysicalXY()) return std::nullopt;
+    const double length = std::hypot(vector[0], vector[1]);
+    if (!std::isfinite(length) || length <= minimumLength) return std::nullopt;
+    return Vector{vector[0] / length, vector[1] / length};
+}
 
-    const auto [centerX, centerY] = detail::rectangleCenter(roi, frame.width, frame.height);
+[[nodiscard]] std::optional<RangeProjectionAxes> rangeProjectionAxes(
+    const GraphicsRangeReader& range, const RectangleRoi& roi, GraphicsLengthUnit outputUnit) noexcept
+{
+    const auto [centerX, centerY] = detail::rectangleCenter(roi, range.width(), range.height());
     const auto rounded = [](double value, int extent) {
         return static_cast<int>(std::clamp(std::round(value), 0.0, static_cast<double>(extent - 1)));
     };
-    const int cx = rounded(centerX, frame.width);
-    const int cy = rounded(centerY, frame.height);
-    const auto at = [&](int x, int y) {
-        if (x < 0 || x >= frame.width || y < 0 || y >= frame.height)
-            return std::optional<detail::RangePhysicalPoint>{};
-        return detail::rangePhysicalXYAt(frame, x, y, outputUnit);
-    };
-    const auto center = at(cx, cy);
+    const int cx = rounded(centerX, range.width());
+    const int cy = rounded(centerY, range.height());
+    const auto center = range.physicalXY(cx, cy, outputUnit);
     if (!center) return std::nullopt;
 
-    const auto displacement = [&](int dx, int dy) -> std::optional<detail::RangePhysicalPoint> {
-        if (const auto next = at(cx + dx, cy + dy))
-            return detail::RangePhysicalPoint{next->x - center->x, next->y - center->y};
-        if (const auto previous = at(cx - dx, cy - dy))
-            return detail::RangePhysicalPoint{center->x - previous->x, center->y - previous->y};
+    const auto displacement = [&](int dx, int dy) -> std::optional<Vector> {
+        if (const auto next = range.physicalXY(cx + dx, cy + dy, outputUnit))
+            return Vector{(*next)[0] - (*center)[0], (*next)[1] - (*center)[1]};
+        if (const auto previous = range.physicalXY(cx - dx, cy - dy, outputUnit))
+            return Vector{(*center)[0] - (*previous)[0], (*center)[1] - (*previous)[1]};
         return std::nullopt;
     };
-    const auto direction = [&](detail::RangePhysicalPoint pixel) {
-        if (frame.hasAffinePhysicalXY()) {
-            const auto delta = GraphicsRangeGeometry::detail::RangeCoordinateAccess::affineXYDelta(
-                frame, pixel.x, pixel.y, outputUnit);
-            const double length = std::hypot(delta[0], delta[1]);
-            if (std::isfinite(length) && length > 0.0)
-                return detail::RangePhysicalPoint{delta[0] / length, delta[1] / length};
-        }
-        if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical
-            && frame.xValues.empty() && frame.yValues.empty()) {
-            // A uniform calibration knows the continuous physical grid
-            // directions; rounding the ROI angle to an integer step changes
-            // the physical axis, even though the bins use the actual angle.
-            const detail::RangePhysicalPoint axis{frame.xScale * pixel.x, frame.yScale * pixel.y};
-            const double length = std::hypot(axis.x, axis.y);
-            if (std::isfinite(length) && length > 0.0)
-                return detail::RangePhysicalPoint{axis.x / length, axis.y / length};
-        }
-        const int dx = static_cast<int>(std::round(pixel.x));
-        const int dy = static_cast<int>(std::round(pixel.y));
+    const auto direction = [&](const Vector& pixel) {
+        // An even grid has a physical direction for every angle. Rounding the angle to a step between samples would
+        // change the axis, although the bins use the actual angle.
+        if (range.hasEvenXY())
+            if (const auto axis = normalized(range.stepXY(pixel[0], pixel[1], range.lengthUnit()), 0.0)) return *axis;
+        const int dx = static_cast<int>(std::round(pixel[0]));
+        const int dy = static_cast<int>(std::round(pixel[1]));
         auto directed = displacement(dx, dy);
         // At a corner neither full diagonal may exist. Compose the same
         // directed grid step from its independently supported components.
         if (!directed && dx != 0 && dy != 0) {
             const auto du = displacement(dx, 0);
             const auto dv = displacement(0, dy);
-            if (du && dv)
-                directed = detail::RangePhysicalPoint{du->x + dv->x, du->y + dv->y};
+            if (du && dv) directed = Vector{(*du)[0] + (*dv)[0], (*du)[1] + (*dv)[1]};
         }
-        const auto axis = directed.value_or(pixel);
-        const double length = std::hypot(axis.x, axis.y);
-        if (!std::isfinite(length) || length <= 1.0e-12) return pixel;
-        return detail::RangePhysicalPoint{axis.x / length, axis.y / length};
+        return normalized(directed.value_or(pixel), 1.0e-12).value_or(pixel);
     };
 
     constexpr double pi = 3.14159265358979323846;
@@ -88,34 +78,30 @@ struct RangeProjectionAxes
 }
 } // namespace
 
-std::optional<RectangleProjection> projectRectangle(const RangeFrame& frame,
+std::optional<RectangleProjection> projectRectangle(const GraphicsRangeReader& range,
     RangeFrameChannel field, GraphicsLengthUnit outputUnit, const RectangleRoi& roi)
 {
-    if (!frame.isValid()) return std::nullopt;
-    const auto axes = rangeProjectionAxes(frame, roi, outputUnit);
-    const bool affine = frame.hasAffinePhysicalXY();
-    return detail::projectRectangleSamples(roi, frame.width, frame.height,
-        [&](int x, int y) {
-            return detail::rangeValueAt(frame, field, x, y, outputUnit).value_or(detail::missingProjectionValue());
-        },
-        axes ? std::optional(outputUnit) : std::nullopt,
-        [&](int x, int y) -> std::pair<double, double> {
-            const auto& [center, horizontal, vertical, column, row] = *axes;
-            if (affine) {
-                // The bin reducer normalizes to a relative axis. Adding the
-                // absolute origin only to subtract it again loses precision.
-                const auto delta = GraphicsRangeGeometry::detail::RangeCoordinateAccess::affineXYDelta(
-                    frame, x - column, y - row, outputUnit);
-                return {delta[0] * horizontal.x + delta[1] * horizontal.y,
-                        delta[0] * vertical.x + delta[1] * vertical.y};
-            }
-            const auto sample = detail::rangePhysicalXYAt(frame, x, y, outputUnit);
-            if (!sample) return {detail::missingProjectionValue(), detail::missingProjectionValue()};
-            const double dx = sample->x - center.x;
-            const double dy = sample->y - center.y;
-            return {center.x + dx * horizontal.x + dy * horizontal.y,
-                    center.y + dx * vertical.x + dy * vertical.y};
-        });
+    if (!range) return std::nullopt;
+    const auto axes = rangeProjectionAxes(range, roi, outputUnit);
+    const bool even = range.hasEvenXY();
+    std::optional<RectangleProjection> result;
+    range.visit(field, outputUnit, [&](const auto& values) {
+        result = detail::projectRectangleSamples(roi, range.width(), range.height(), values,
+            axes ? std::optional(outputUnit) : std::nullopt,
+            [&](int x, int y) -> std::pair<double, double> {
+                // The bins normalize positions to a relative axis, so they get the distance from the center. Adding
+                // the absolute origin only to subtract it again would lose precision.
+                const auto& [center, horizontal, vertical, column, row] = *axes;
+                Vector delta{};
+                if (even) delta = range.stepXY(x - column, y - row, outputUnit);
+                else if (const auto position = range.physicalXY(x, y, outputUnit))
+                    delta = {(*position)[0] - center[0], (*position)[1] - center[1]};
+                else return {detail::missingProjectionValue(), detail::missingProjectionValue()};
+                return {delta[0] * horizontal[0] + delta[1] * horizontal[1],
+                        delta[0] * vertical[0] + delta[1] * vertical[1]};
+            });
+    });
+    return result;
 }
 
 } // namespace GraphicsCpu

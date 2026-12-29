@@ -11,6 +11,7 @@
 
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/backends/ImageDisplayPlan.h"
 
 #include <QPoint>
@@ -61,7 +62,7 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
                                           const QPoint& pixel,
                                           const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
 /** @brief Formats a valid range field in the selected unit, or an em dash for missing data. */
-[[nodiscard]] QString rangePixelValueText(const RangeFrame* frame, RangeFrameChannel channel,
+[[nodiscard]] QString rangePixelValueText(const GraphicsRangeReader& range, RangeFrameChannel channel,
                                          GraphicsLengthDisplayUnit unit, const QPoint& pixel);
 /**
  * @brief Formats the readout of one native image pixel.

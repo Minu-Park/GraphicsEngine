@@ -872,7 +872,7 @@ private slots:
         range.intensityValidMask = range.confidenceValidMask = range.validMask;
         const auto field = static_cast<RangeFrameChannel>(channel);
         const QString label = ImageHoverSampler::rangePixelValueText(
-            &range, field, GraphicsLengthDisplayUnit::Automatic, QPoint(1, 1));
+            GraphicsRangeReader(range), field, GraphicsLengthDisplayUnit::Automatic, QPoint(1, 1));
         if (!valid) QCOMPARE(label, QString::fromUtf8("—"));
         else if (field == RangeFrameChannel::Range)
             QCOMPARE(label, QStringLiteral("12345\nµm"));
@@ -1670,9 +1670,9 @@ private slots:
         range.zScale = 3;
         range.zOffset = 10;
         range.validMask = makeSpan<std::uint8_t>({1, 0, 1, 1});
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, RangeFrameChannel::Range,
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, QPoint(0, 0)), QString("16\nmm"));
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, RangeFrameChannel::Range,
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, QPoint(1, 0)), QString::fromUtf8("—"));
     }
 
@@ -1998,7 +1998,7 @@ private slots:
                                    GraphicsLengthDisplayUnit::Millimeter,
                                    GraphicsLengthDisplayUnit::Micrometer})
         {
-            QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, display, pixel),
+            QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), channel, display, pixel),
                      QStringLiteral("10"));
         }
         const QString unitlessHover = ImageHoverSampler::rangeHoverText(
@@ -2054,8 +2054,8 @@ private slots:
         QVERIFY(firstText.section(prefix, 1) != secondText.section(prefix, 1));
         // The compact zoom label retains its intentional shorter policy.
         const QString compact = confidence ? QStringLiteral("0.5") : QStringLiteral("20");
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(0, 0)), compact);
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(&range, channel, unit, QPoint(1, 0)), compact);
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), channel, unit, QPoint(0, 0)), compact);
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), channel, unit, QPoint(1, 0)), compact);
         QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 1)).endsWith(field + QStringLiteral(" --")));
         QVERIFY(!ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 1)));
         QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 1)).endsWith(field + QStringLiteral(" 0")));
@@ -2081,7 +2081,7 @@ private slots:
         range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
         const QPoint pixel(1, 0);
         QCOMPARE(ImageHoverSampler::rangePixelValueText(
-                     &range, RangeFrameChannel::Range,
+                     GraphicsRangeReader(range), RangeFrameChannel::Range,
                      GraphicsLengthDisplayUnit::Millimeter, pixel),
                  QStringLiteral("1000.000001\nmm"));
         const QString hover = ImageHoverSampler::rangeHoverText(
@@ -2193,13 +2193,13 @@ private slots:
                     const double expected = field.values[index] * (depth ? factor : 1.0);
                     const double canonical = field.values[index] * (depth && !unitless ? .001 : 1.0);
                     const QPoint pixel(x, y);
-                    const auto measured = GraphicsCpu::measureRectangle(range, field.channel, outputUnit,
+                    const auto measured = GraphicsCpu::measureRectangle(GraphicsRangeReader(range), field.channel, outputUnit,
                         {double(x), double(y), 1., 1., 0.});
                     QVERIFY(measured);
                     QCOMPARE(measured.value().total, std::uint64_t(1));
                     const auto numeric = ImageHoverSampler::rangeChannelValueAt(&range, field.channel, pixel);
                     const auto hover = ImageHoverSampler::rangeHoverText(&range, field.channel, display.preference, pixel);
-                    const auto label = ImageHoverSampler::rangePixelValueText(&range, field.channel, display.preference, pixel);
+                    const auto label = ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), field.channel, display.preference, pixel);
                     const QString prefix = coordinatesText + QStringLiteral(" | ") + QString::fromLatin1(field.name) + QLatin1Char(' ');
                     if (!field.valid[index]) {
                         QCOMPARE(measured.value().count, std::uint64_t(0));

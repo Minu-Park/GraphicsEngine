@@ -1585,7 +1585,7 @@ void GraphicsSceneFileLoaderTests::vtsKeepsPhysicalXYWhenDepthIsMissing()
                                  RangeFrameChannel::Confidence})
         {
             auto profile = GraphicsCpu::profileRangeLine(
-                *source, field, GraphicsLengthUnit::Millimeter, {0, 0, 2, 0});
+                GraphicsRangeReader(*source), field, GraphicsLengthUnit::Millimeter, {0, 0, 2, 0});
             QVERIFY(profile);
             QVERIFY(profile->distanceUnit == GraphicsLengthUnit::Millimeter);
             QCOMPARE(profile->distance, (std::vector<double>{0, 5, 8}));
@@ -1785,7 +1785,7 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     const auto transform = GraphicsScreenProjection::sourceGridTransform(range);
     QCOMPARE(transform.rotationDegrees, -90.0);
     QVERIFY(transform.reflected);
-    const auto profile = GraphicsCpu::profileRangeLine(range, RangeFrameChannel::Intensity,
+    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
         GraphicsLengthUnit::Unspecified, {0, 1, 2, 1});
     QVERIFY(profile && profile->endpoints);
     QCOMPARE(profile->distanceUnit, std::optional(GraphicsLengthUnit::Unspecified));
@@ -1795,7 +1795,7 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     QCOMPARE(profile->endpoints->y1, -6.25);
     QCOMPARE(profile->endpoints->x2, 15.5);
     QCOMPARE(profile->endpoints->y2, -5.75);
-    const auto projection = GraphicsCpu::projectRectangle(range, RangeFrameChannel::Intensity,
+    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
         GraphicsLengthUnit::Unspecified, {1, 0.5, 3, 2, 0});
     QVERIFY(projection && projection->coordinateUnit == GraphicsLengthUnit::Unspecified);
     QCOMPARE(projection->horizontal.bins.size(), std::size_t(3));
@@ -2123,12 +2123,12 @@ void GraphicsSceneFileLoaderTests::affineRangeMeasurementIsTranslationInvariant(
         QCOMPARE(first[1], originY);
         QCOMPARE(last[0], originX - 0.003);
         QCOMPARE(last[1], originY + 2.0 * pitch);
-        const auto profile = GraphicsCpu::profileRangeLine(range, RangeFrameChannel::Intensity,
+        const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
             GraphicsLengthUnit::Millimeter, {0, 1, 2, 1});
         QVERIFY(profile && profile->endpoints);
         QCOMPARE(profile->distance, (std::vector<double>{0.0, pitch, 2.0 * pitch}));
         QCOMPARE(profile->values, (std::vector<double>{26.0,28.0,30.0}));
-        const auto projection = GraphicsCpu::projectRectangle(range, RangeFrameChannel::Intensity,
+        const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
             GraphicsLengthUnit::Millimeter, {1, 0.5, 3, 2, 0});
         QVERIFY(projection && projection->coordinateUnit == GraphicsLengthUnit::Millimeter);
         QCOMPARE(projection->horizontal.bins.size(), std::size_t(3));

@@ -111,7 +111,7 @@ public:
             if (!valid || *valid == 0.0) return std::nullopt;
         }
         const double calibrated = *stored * m_scale + m_offset;
-        return std::isfinite(calibrated) ? std::optional<double>(calibrated) : std::nullopt;
+        return graphics_channel_detail::isFinite(calibrated) ? std::optional<double>(calibrated) : std::nullopt;
     }
 
     /**

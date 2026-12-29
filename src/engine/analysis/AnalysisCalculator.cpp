@@ -10,7 +10,7 @@
 #include "data/detail/GraphicsHistogramReduction.h"
 #include "data/detail/GraphicsLineSampling.h"
 #include "data/detail/GraphicsProjectionSampling.h"
-#include "data/detail/GraphicsRangeSampling.h"
+#include "data/GraphicsRangeReader.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 #include "engine/analysis/HistogramBinPlanner.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
@@ -146,15 +146,6 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     }
 
     return QStringLiteral("Range");
-}
-
-[[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame& frame,
-                                                        const RangeFrameChannel channel,
-                                                        const int x,
-                                                        const int y,
-                                                        const GraphicsLengthUnit outputUnit)
-{
-    return GraphicsCpu::detail::rangeValueAt(frame, channel, x, y, outputUnit);
 }
 
 /** @brief Returns whether the QImage storage contract is monochrome, independent of pixel content. */
@@ -1051,7 +1042,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     data.region = request.region;
 
     const auto& line = request.region.line;
-    const auto profile = GraphicsCpu::profileRangeLine(frame, channel, outputUnit,
+    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(frame), channel, outputUnit,
         {line.x1(), line.y1(), line.x2(), line.y2()});
     if (!profile)
     {
@@ -1240,11 +1231,12 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
         width = convertGraphicsLength(width, *request.histogramBinUnit, outputUnit);
     }
 
+    const GraphicsRangeReader range(frame);
     if (request.region.shape == AnalysisRegionShape::Rectangle
         && (channel == RangeFrameChannel::Range || channel == RangeFrameChannel::Intensity
             || channel == RangeFrameChannel::Confidence))
     {
-        const auto result = GraphicsCpu::histogramRectangle(frame, channel, outputUnit, rectangleRoi(request.region),
+        const auto result = GraphicsCpu::histogramRectangle(range, channel, outputUnit, rectangleRoi(request.region),
             request.histogramBinMode, request.bins, width);
         if (result) appendCpuHistogram(data, result.value(), QString::fromStdString(sourceField.displayName),
             QColor(40, 40, 40), sourceField, false);
@@ -1260,7 +1252,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
     appendSampledHistogram(data, planInput, data.xLabel, QColor(40, 40, 40),
         sourceField, [&](const auto& add) {
             visitAnalysisSamples(request.region, frame.width, frame.height, [&](const QPoint& point, int, int) {
-                add(rangeChannelValueAt(frame, channel, point.x(), point.y(), outputUnit).value_or(
+                add(range.value(channel, point.x(), point.y(), outputUnit).value_or(
                     std::numeric_limits<double>::quiet_NaN()));
             });
         });
@@ -1350,7 +1342,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     }
     data.region = request.region;
 
-    const auto projection = GraphicsCpu::projectRectangle(frame, channel, outputUnit, rectangleRoi(request.region));
+    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(frame), channel, outputUnit, rectangleRoi(request.region));
     if (!projection || projection->total == 0) return data;
 
     data.hasExactSourceSampleCounts = true;
@@ -1421,11 +1413,12 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     data.region = request.region;
 
     const MeasurementFieldDescriptor field = rangeFieldDescriptor(frame, channel, outputUnit);
+    const GraphicsRangeReader range(frame);
     const auto statistics = [&]
     {
         if (request.region.shape == AnalysisRegionShape::Rectangle)
         {
-            const auto measured = GraphicsCpu::measureRectangle(frame, channel, outputUnit, rectangleRoi(request.region));
+            const auto measured = GraphicsCpu::measureRectangle(range, channel, outputUnit, rectangleRoi(request.region));
             if (measured)
             {
                 return toAnalysisStatistics(measured.value(), QString::fromStdString(field.displayName), field);
@@ -1434,11 +1427,11 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
 
         StatisticsAccumulator accumulator;
         visitAnalysisSamples(request.region, frame.width, frame.height,
-                             [&frame, channel, outputUnit, &accumulator](const QPoint& point,
+                             [&range, channel, outputUnit, &accumulator](const QPoint& point,
                                                                           const int,
                                                                           const int)
         {
-            accumulator.add(rangeChannelValueAt(frame, channel, point.x(), point.y(), outputUnit));
+            accumulator.add(range.value(channel, point.x(), point.y(), outputUnit));
         });
         return accumulator.toStatistics(QString::fromStdString(field.displayName), field);
     }();

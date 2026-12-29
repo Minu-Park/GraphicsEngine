@@ -350,23 +350,23 @@ void measureCalibratedRangeFields()
     range.confidenceValidMask = storage.adopt(std::vector<std::uint8_t>{0, 0, 1, 0}).value();
     assert(range.isValid());
 
-    const auto calibrated = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Range, millimeters, {}).value();
+    const auto calibrated = GraphicsCpu::measureRectangle(GraphicsRangeReader(range), RangeFrameChannel::Range, millimeters, {}).value();
     assert(calibrated.total == 4 && calibrated.count == 2);
     assert(std::abs(calibrated.minimum - 0.15) < 1e-7 && std::abs(calibrated.maximum - 0.75) < 1e-7);
     assert(std::abs(calibrated.mean - 0.45) < 1e-7 && std::abs(calibrated.stddev - 0.3) < 1e-7);
-    const auto intensity = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Intensity, millimeters, {}).value();
-    const auto confidence = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Confidence, millimeters, {}).value();
+    const auto intensity = GraphicsCpu::measureRectangle(GraphicsRangeReader(range), RangeFrameChannel::Intensity, millimeters, {}).value();
+    const auto confidence = GraphicsCpu::measureRectangle(GraphicsRangeReader(range), RangeFrameChannel::Confidence, millimeters, {}).value();
     assert(intensity.total == 4 && intensity.count == 2 && intensity.mean == 25 && intensity.stddev == 5);
     assert(confidence.total == 4 && confidence.count == 1 && confidence.mean == 3);
-    const auto excluded = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Range, millimeters, {20, 20, 1, 1, 0}).value();
+    const auto excluded = GraphicsCpu::measureRectangle(GraphicsRangeReader(range), RangeFrameChannel::Range, millimeters, {20, 20, 1, 1, 0}).value();
     assert(excluded.total == 0 && excluded.count == 0);
     range.intensity = {};
-    const auto absent = GraphicsCpu::measureRectangle(range, RangeFrameChannel::Intensity, millimeters, {}).value();
+    const auto absent = GraphicsCpu::measureRectangle(GraphicsRangeReader(range), RangeFrameChannel::Intensity, millimeters, {}).value();
     assert(absent.total == 4 && absent.count == 0);
-    assert(GraphicsCpu::measureRectangle(range, static_cast<RangeFrameChannel>(7), millimeters, {}).error()
+    assert(GraphicsCpu::measureRectangle(GraphicsRangeReader(range), static_cast<RangeFrameChannel>(7), millimeters, {}).error()
         == GraphicsFrameError::InvalidInput);
     range.width = 3;
-    assert(GraphicsCpu::measureRectangle(range, RangeFrameChannel::Range, millimeters, {}).error()
+    assert(GraphicsCpu::measureRectangle(GraphicsRangeReader(range), RangeFrameChannel::Range, millimeters, {}).error()
         == GraphicsFrameError::InvalidInput);
 }
 
@@ -435,13 +435,13 @@ void measureLargeOffsetTinyRangeAndTightRectangle()
     frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
     const GraphicsCpu::RectangleRoi all{0.5, 0.0, 2.0, 1.0, 0.0};
     const auto millimeters = GraphicsCpu::measureRectangle(
-        frame, RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, all).value();
+        GraphicsRangeReader(frame), RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, all).value();
     assert(millimeters.count == 2);
     assert(std::abs(millimeters.minimum - 1000.0) < 1e-12);
     assert(std::abs(millimeters.maximum - 1000.000001) < 1e-12);
     assert(std::abs((millimeters.mean - 1000.0) - 0.0000005) < 1e-12);
     const auto nanometers = GraphicsCpu::measureRectangle(
-        frame, RangeFrameChannel::Range, GraphicsLengthUnit::Nanometer, all).value();
+        GraphicsRangeReader(frame), RangeFrameChannel::Range, GraphicsLengthUnit::Nanometer, all).value();
     assert(std::abs(nanometers.minimum - 1.0e9) < 1e-6);
     assert(std::abs(nanometers.maximum - (1.0e9 + 1.0)) < 1e-6);
 
