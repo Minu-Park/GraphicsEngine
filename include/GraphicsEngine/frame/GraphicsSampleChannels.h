@@ -1,0 +1,141 @@
+#pragma once
+
+/**
+ * @file GraphicsSampleChannels.h
+ * @brief What the numbers in a source component are, and where each of them is stored.
+ *
+ * A channel describes stored samples. It does not convert them: calibration belongs to the resource that refers to
+ * the channel, and GraphicsChannelReader reads the values.
+ */
+
+#include "GraphicsSampleLayout.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+/** What one channel measures. New roles are appended. */
+enum class GraphicsChannelRole : std::uint8_t
+{
+    Unknown,
+    Mono,
+    /** One sample per pixel behind a color filter; GraphicsMosaicPattern names the color of each pixel. */
+    Mosaic,
+    White,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+    Luma,
+    ChromaBlue,
+    ChromaRed,
+    CoordinateA,
+    CoordinateB,
+    CoordinateC,
+    Intensity,
+    Confidence,
+    Validity
+};
+
+/** How the bits of one sample form a number. */
+enum class GraphicsSampleType : std::uint8_t
+{
+    Unknown,
+    Unsigned,
+    /** Two's complement. */
+    Signed,
+    /** IEC 60559 binary16, binary32 or binary64. */
+    Float
+};
+
+/** Consecutive bits that hold a sample or a part of it. */
+struct GraphicsBitRange
+{
+    std::uint32_t firstBit = 0U;
+    std::uint8_t bits = 0U;
+};
+
+/**
+ * @brief Where the samples of one channel are.
+ *
+ * Bit positions count from the start of the part. The sample of column c and row r, both counted in samples of this
+ * channel, begins at
+ *
+ *     firstBit + r * rowStepBits + (c / groupColumns) * groupStepBits + bitRanges[(c % groupColumns) * n].firstBit
+ *
+ * where n is the number of ranges of one sample, `bitRanges.size() / groupColumns`.
+ *
+ * With LeastSignificantFirst, bit 0 is the least significant bit of a word of `wordBits`, and `byteOrder` orders the
+ * bytes inside each word. With MostSignificantFirst, bit 0 is the most significant bit of the first byte, and the
+ * first bit of a range is its most significant one.
+ */
+struct GraphicsSamplePosition
+{
+    /** Index of the part. Planes are separate parts. */
+    std::uint32_t part = 0U;
+    std::uint64_t firstBit = 0U;
+    /** Distance between two groups of columns. */
+    std::uint64_t groupStepBits = 0U;
+    /** Number of columns after which the arrangement repeats; 1 for ordinary formats. */
+    std::uint32_t groupColumns = 1U;
+    /** The ranges of each column of a group, one column after the other. Within a sample the low part comes first. */
+    std::vector<GraphicsBitRange> bitRanges;
+    /** Distance between two rows. Negative for an image stored from the bottom up; need not be a multiple of 8. */
+    std::int64_t rowStepBits = 0;
+    /** Size of the units whose bytes `byteOrder` orders: 8, 16, 32 or 64. */
+    std::uint8_t wordBits = 8U;
+    GraphicsSampleByteOrder byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    GraphicsSampleBitOrder bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+};
+
+/** One kind of number in a source component. */
+struct GraphicsChannel
+{
+    GraphicsChannelRole role = GraphicsChannelRole::Unknown;
+    GraphicsSampleType type = GraphicsSampleType::Unknown;
+    /** Significant bits of one sample, without padding. */
+    std::uint8_t bits = 0U;
+    /** Number of pixel columns and rows that share one sample, for example 2 and 2 for the chroma of 4:2:0. */
+    std::uint32_t columnsPerSample = 1U;
+    std::uint32_t rowsPerSample = 1U;
+    /** Missing when the samples cannot be located; GraphicsChannelLayout::problem says why. */
+    std::optional<GraphicsSamplePosition> position;
+};
+
+/** The colors of a filter in front of the sensor, repeated over the whole image. */
+struct GraphicsMosaicPattern
+{
+    std::uint32_t columns = 0U;
+    std::uint32_t rows = 0U;
+    /** `columns * rows` colors, row by row. */
+    std::vector<GraphicsChannelRole> colors;
+
+    /** The color of a pixel, or Unknown for an empty pattern. */
+    [[nodiscard]] GraphicsChannelRole at(const std::uint64_t column, const std::uint64_t row) const noexcept
+    {
+        if (columns == 0U || rows == 0U || colors.size() != std::size_t{columns} * rows)
+            return GraphicsChannelRole::Unknown;
+        return colors[static_cast<std::size_t>(row % rows * columns + column % columns)];
+    }
+};
+
+/** All channels of one source component. */
+struct GraphicsChannelLayout
+{
+    /** Size of the component in pixels. A linear array has one row. */
+    std::uint64_t width = 0U;
+    std::uint64_t height = 0U;
+    std::vector<GraphicsChannel> channels;
+    std::optional<GraphicsMosaicPattern> mosaic;
+    /** Why samples cannot be located, or null. The bytes and the channels known so far stay available. */
+    const char* problem = nullptr;
+
+    /** Index of the first channel with this role. */
+    [[nodiscard]] std::optional<std::size_t> find(const GraphicsChannelRole role) const noexcept
+    {
+        for (std::size_t i = 0U; i < channels.size(); ++i)
+            if (channels[i].role == role) return i;
+        return std::nullopt;
+    }
+};

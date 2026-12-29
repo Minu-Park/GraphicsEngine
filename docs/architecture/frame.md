@@ -462,6 +462,47 @@ identities.
   are additional resource descriptors; the existing allocation-free warm typed
   stream claim does not assert the same for all source descriptor combinations.
 
+### Channels and the reader
+
+`graphicsChannelLayout()` turns the layout of a source component into channels
+([`GraphicsSampleChannels.h`](../../include/GraphicsEngine/frame/GraphicsSampleChannels.h)).
+A channel says what the stored numbers are (role, unsigned, signed or floating
+point, number of bits, pixels that share a sample) and where each of them is.
+`GraphicsChannelReader` reads them, whatever the format is:
+
+```cpp
+const GraphicsSampleComponent& source = frame.sourceComponents()[0].payload;
+const GraphicsChannelLayout layout = graphicsChannelLayout(source.layout);
+if (const auto red = layout.find(GraphicsChannelRole::Red))
+{
+    const GraphicsChannelReader reader(source, layout, *red);
+    if (!reader) return reader.problem();            // for example an unreported byte order
+    std::optional<double> stored = reader.value(x, y);
+}
+```
+
+- Values are the numbers that the producer stored. Calibration is not applied.
+- `readRow()` converts a row and refuses a type that cannot hold every value,
+  unless the caller allows the loss. `view<T>()` gives the samples themselves if
+  the memory already holds aligned numbers of that type. `visit()` compiles a
+  loop for the kind of storage and is meant for whole images.
+- The channels of a standard format come from the table in
+  [`GraphicsStandardChannels.h`](../../include/GraphicsEngine/frame/GraphicsStandardChannels.h).
+  `RGB10V1Packed` and `RGB12V1Packed` have no entry, because the published
+  documents do not define their byte arrangement, and neither have the six
+  deprecated identities.
+- A missing fact, such as the distance between rows or the byte order of 16-bit
+  words, is a `problem` with a text. It is never guessed.
+- A sample beyond the received bytes is missing: `value()` returns nothing and a
+  loop gets NaN. No read leaves the readable bytes of a part.
+- A reader keeps the memory of its frame. Use it within one operation.
+
+The channels describe positions inside line-padded, image-continuous and planar
+storage, also with rows from the bottom up, other bit orders and samples split
+into several bit ranges. Tiled, interlaced and compressed samples have no
+position. Resources, frame records, files, display and analysis do not use
+channels yet.
+
 ### Registry reference snapshot
 
 The table records the standard names and numeric identities as facts, without copying
@@ -503,8 +544,8 @@ separates recognition, qualified interpretation and ordinary test evidence.
 
 `GRAPHICSENGINE_CONTRACT_HEADERS` in `CMakeLists.txt` is the complete list of
 installed headers, all under `include/`. It holds what a producer needs to build a frame:
-the frame, image, Range and mesh types, the builder, the `GraphicsFrameContextSource` that
-a host passes to it, and `GraphicsSourceDescriptor`. The inline code of
+the frame, image, Range and mesh types, the channels and their reader, the builder, the
+`GraphicsFrameContextSource` that a host passes to it, and `GraphicsSourceDescriptor`. The inline code of
 these types also needs the internal types of `graphics_frame_detail`, such as the context
 and the allocations, so their headers are installed too. A consumer includes `GraphicsEngine/GraphicsFrame.h`; the
 headers under `GraphicsEngine/frame/` are parts of it and not paths of their own. The
