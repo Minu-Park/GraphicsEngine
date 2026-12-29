@@ -86,8 +86,8 @@ GraphicsColorBytes colorBytes(const Colors& colors, std::size_t point)
     return {colors[point * 3U], colors[point * 3U + 1U], colors[point * 3U + 2U], true};
 }
 
-template<class PositionAt, class ColorAt>
-std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, bool hasRgb, ColorAt colorAt,
+template<bool HasRgb, class PositionAt, class ColorAt>
+std::optional<DrawPayload> packVerticesAs(std::size_t count, PositionAt positionAt, ColorAt colorAt,
     const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled)
 {
     if (!count || count > kMaximumDrawVertices)
@@ -98,7 +98,7 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
 
     DrawPayload out;
     out.vertices.resize(count);
-    out.hasRgb = hasRgb;
+    out.hasRgb = HasRgb;
     const Vec3 zero = vec3(origin);
     constexpr double infinity = std::numeric_limits<double>::infinity();
     std::array<double, 3> minimum{infinity, infinity, infinity}, maximum{-infinity, -infinity, -infinity};
@@ -121,8 +121,8 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
         for (std::size_t axis = 0; axis < 3; ++axis) {
             minimum[axis] = std::min(minimum[axis], double(vertex.position[axis]));
             maximum[axis] = std::max(maximum[axis], double(vertex.position[axis]));
-            }
-        if (out.hasRgb) {
+        }
+        if constexpr (HasRgb) {
             const GraphicsColorBytes color = colorAt(i);
             vertex.color[0] = color.red;
             vertex.color[1] = color.green;
@@ -133,6 +133,16 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
     out.boundsMinimum = minimum;
     out.boundsMaximum = maximum;
     return out;
+}
+
+// A loop of its own for vertices without colors: with the color code in it, compilers keep the
+// position of the next sample in memory, and packing takes twice as long.
+template<class PositionAt, class ColorAt>
+std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, bool hasRgb, ColorAt colorAt,
+    const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled)
+{
+    return hasRgb ? packVerticesAs<true>(count, positionAt, colorAt, origin, invalid, cancelled)
+                  : packVerticesAs<false>(count, positionAt, colorAt, origin, invalid, cancelled);
 }
 
 template<class PositionAt, class Colors>
