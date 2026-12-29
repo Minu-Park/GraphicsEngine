@@ -733,7 +733,7 @@ private:
             if (added.kind == kind && added.resource == resource) found = added.component;
         });
         if (found) return *found;
-        const std::size_t component = graphics_frame_detail::appendAddedSamples(m_assembler.content(), owner);
+        const std::size_t component = graphics_frame_detail::appendAddedSamples(m_assembler.content(), owner.id, owner.groupId);
         m_addedSamples.add({kind, resource, component});
         return component;
     }

@@ -5,6 +5,7 @@
 
 #include <GraphicsEngine/GraphicsFrame.h>
 
+#include "data/GraphicsRangeAssembly.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsSceneTypes.h"
@@ -330,7 +331,9 @@ int main()
     RangeFrame validRange;
     validRange.width = 2;
     validRange.height = 2;
-    validRange.zValues = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}).value();
+    const auto heights = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}).value();
+    GraphicsRangeSamples(builder, "range", "primary", 2, 2)
+        .add(heights, GraphicsChannelRole::CoordinateC, validRange.z.samples);
 
     builder.addImage("image", image, "Image", "primary")
         .addRange("range", validRange, "Range", "primary");
@@ -340,7 +343,7 @@ int main()
     assert(registered.isValid());
     const GraphicsFrame published = std::move(builder).publish().value();
     const auto accounting = GraphicsFrameAccounting::measure(published);
-    if (!accounting.valid || accounting.backingBytes < image.pixels.size() + validRange.zValues.sizeBytes()) return 1;
+    if (!accounting.valid || accounting.backingBytes < image.pixels.size() + heights.sizeBytes()) return 1;
 
     GraphicsFrameContent dangling = registered;
     dangling.images.front().descriptor.registeredResourceId = "missing";

@@ -6,6 +6,8 @@
 #include "GraphicsRangeFixture.h"
 #include "data/GraphicsRangeReader.h"
 
+#include <GraphicsEngine/frame/GraphicsFrameBuilder.h>
+
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -23,14 +25,14 @@ constexpr auto kMillimeter = GraphicsLengthUnit::Millimeter;
 RangeSamples smallRange()
 {
     RangeSamples samples(3, 2, {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, kNaN});
-    samples.range.lengthUnit = kMillimeter;
-    samples.zValid = {1U, 0U, 1U, 1U, 1U, 1U};
+    samples.lengthUnit = kMillimeter;
+    samples.validMask = {1U, 0U, 1U, 1U, 1U, 1U};
     return samples;
 }
 
 GraphicsRangeReader read(const RangeSamples& samples)
 {
-    return GraphicsRangeReader(samples.publish());
+    return GraphicsRangeReader(publishedRange(samples));
 }
 
 bool same(const GraphicsRangeXY& a, const GraphicsRangeXY& b) { return a.x == b.x && a.y == b.y; }
@@ -56,9 +58,8 @@ void sameForLoops(const GraphicsRangeReader& range)
 void positionsWithoutPhysicalCoordinatesAreColumnsAndRows()
 {
     auto samples = smallRange();
-    auto& frame = samples.range;
-    frame.lengthUnit = GraphicsLengthUnit::Micrometer;
-    frame.z.scale = 10.0;
+    samples.lengthUnit = GraphicsLengthUnit::Micrometer;
+    samples.z.scale = 10.0;
     const auto range = read(samples);
     assert(range && !range.hasPhysicalXY() && !range.hasEvenXY() && !range.physicalXY(0, 0, kMillimeter));
     // Only the height has a unit.
@@ -72,14 +73,13 @@ void positionsWithoutPhysicalCoordinatesAreColumnsAndRows()
 void evenGridsHaveSteps()
 {
     auto samples = smallRange();
-    auto& frame = samples.range;
-    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
-    frame.xOffset = 100.0;
-    frame.yOffset = 200.0;
-    frame.xScale = 2.0;
-    frame.yColumnStep = 1.0;
-    frame.xRowStep = -1.0;
-    frame.yScale = 3.0;
+    samples.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+    samples.xOffset = 100.0;
+    samples.yOffset = 200.0;
+    samples.xScale = 2.0;
+    samples.yColumnStep = 1.0;
+    samples.xRowStep = -1.0;
+    samples.yScale = 3.0;
     const auto range = read(samples);
     assert(range.hasPhysicalXY() && range.hasEvenXY());
     assert(range.position(1, 1).xyz() == (std::array<double, 3>{101.0, 204.0, 5.0}));
@@ -91,10 +91,9 @@ void evenGridsHaveSteps()
 void explicitCoordinatesCanBeMissing()
 {
     auto samples = smallRange();
-    auto& frame = samples.range;
-    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    samples.x = {10.0F, 11.0F, 12.0F, kNaN, 14.0F, 15.0F};
-    samples.y = {20.0F, 21.0F, 22.0F, 23.0F, 24.0F, 25.0F};
+    samples.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+    samples.xValues = {10.0F, 11.0F, 12.0F, kNaN, 14.0F, 15.0F};
+    samples.yValues = {20.0F, 21.0F, 22.0F, 23.0F, 24.0F, 25.0F};
     const auto range = read(samples);
     assert(range.hasPhysicalXY() && !range.hasEvenXY());
     assert(range.position(2, 0).xyz() == (std::array<double, 3>{12.0, 22.0, 3.0}));
@@ -108,8 +107,7 @@ void explicitCoordinatesCanBeMissing()
 void numbersThatCannotBeDrawnHaveNoPosition()
 {
     auto samples = smallRange();
-    auto& frame = samples.range;
-    frame.z.scale = 1.0e39;
+    samples.z.scale = 1.0e39;
     const auto range = read(samples);
     assert(*range.value(RangeFrameChannel::Range, 0, 0, kMillimeter) == 1.0e39);
     assert(!range.position(0, 0));
@@ -120,10 +118,10 @@ void auxiliaryFieldsAreIndependent()
 {
     auto samples = smallRange();
     assert(!read(samples).field(RangeFrameChannel::Intensity));
-    assert(!rangeFrameHasChannel(*samples.publish(), RangeFrameChannel::Intensity));
-    samples.intensity = {0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 65535.0F};
-    samples.intensityValid = {0U, 1U, 1U, 1U, 1U, 1U};
-    assert(rangeFrameHasChannel(*samples.publish(), RangeFrameChannel::Intensity));
+    assert(!rangeFrameHasChannel(*publishedRange(samples), RangeFrameChannel::Intensity));
+    samples.intensityValues = {0.0F, 1.0F, 2.0F, 3.0F, 4.0F, 65535.0F};
+    samples.intensityValidMask = {0U, 1U, 1U, 1U, 1U, 1U};
+    assert(rangeFrameHasChannel(*publishedRange(samples), RangeFrameChannel::Intensity));
     const auto range = read(samples);
     assert(range.value(RangeFrameChannel::Intensity, 2, 1, kMillimeter) == 65535.0);
     assert(!range.value(RangeFrameChannel::Intensity, 0, 0, kMillimeter));
@@ -197,7 +195,7 @@ void handlesKeepTheFrame()
 {
     GraphicsRangeHandle handle;
     assert(!handle && !handle.isValid() && !GraphicsRangeReader(handle));
-    handle = smallRange().publish();
+    handle = publishedRange(smallRange());
     assert(handle && handle.isValid() && handle.descriptor().id == "range");
     assert(GraphicsRangeReader(handle).value(RangeFrameChannel::Range, 2, 0, kMillimeter) == 3.0);
 
@@ -205,13 +203,13 @@ void handlesKeepTheFrame()
     assert(same == handle && &*same == &*handle);
     assert(!findGraphicsRange(handle.frame(), "other"));
     // The same samples in another frame are another resource.
-    assert(smallRange().publish() != handle);
+    assert(publishedRange(smallRange()) != handle);
 
     handle.reset();
     assert(!handle && same.isValid());
     auto broken = smallRange();
-    broken.range.width = 4;
-    assert(!broken.publish());
+    broken.width = 4;
+    assert(!publishedRange(broken));
 }
 } // namespace
 

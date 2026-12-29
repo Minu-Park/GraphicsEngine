@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <string_view>
 #include <type_traits>
 
 namespace graphics_frame_detail
@@ -26,11 +27,12 @@ struct AddedChannel
     GraphicsChannelRef* reference;
 };
 
-/** Appends the component for the samples of @p owner, still without parts, and returns its index. */
-[[nodiscard]] inline std::size_t appendAddedSamples(GraphicsFrameContent& content, const GraphicsResourceDescriptor& owner)
+/** Appends the component for the samples of the resource @p id, still without parts, and returns its index. */
+[[nodiscard]] inline std::size_t appendAddedSamples(GraphicsFrameContent& content, const std::string_view id,
+                                                    const std::string_view groupId)
 {
     const std::size_t index = content.sourceComponents.size();
-    content.addSourceLayout(owner.id, nullptr, {}, owner.groupId);
+    content.addSourceLayout(id, nullptr, {}, groupId);
     content.sourceComponents[index].descriptor.id.append(".samples");
     return index;
 }

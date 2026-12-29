@@ -1,68 +1,85 @@
 #pragma once
 
+#include "data/GraphicsRangeAssembly.h"
 #include "data/GraphicsResourceHandle.h"
+#include "engine/GraphicsFrameInternals.h"
 
-#include <GraphicsEngine/frame/GraphicsFrameBuilder.h>
-
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 #include <vector>
 
-/** A Range with samples in vectors, row by row. An empty vector is a field that the Range does not have. */
-struct RangeSamples
+/**
+ * A Range together with its samples, row by row. An empty vector is a field that the Range does not have.
+ *
+ * Size, unit, calibration and descriptors are those of the RangeFrame. The channels that its fields refer to are only
+ * set in the frame that addTo() or publishedRange() fills.
+ */
+struct RangeSamples : RangeFrame
 {
-    /** Size, unit, calibration and descriptors. publish() sets the channels that the fields refer to. */
-    RangeFrame range;
-    std::vector<float> z;
-    std::vector<float> x;
-    std::vector<float> y;
-    std::vector<float> intensity;
-    std::vector<float> confidence;
+    std::vector<float> zValues;
+    std::vector<float> xValues;
+    std::vector<float> yValues;
+    std::vector<float> intensityValues;
+    std::vector<float> confidenceValues;
     /** Three numbers for each sample. */
-    std::vector<std::uint8_t> color;
+    std::vector<std::uint8_t> rgb;
     /** Zero marks an invalid sample of the field. */
-    std::vector<std::uint8_t> zValid;
-    std::vector<std::uint8_t> intensityValid;
-    std::vector<std::uint8_t> confidenceValid;
+    std::vector<std::uint8_t> validMask;
+    std::vector<std::uint8_t> intensityValidMask;
+    std::vector<std::uint8_t> confidenceValidMask;
 
     RangeSamples() = default;
-    RangeSamples(const int width, const int height, std::vector<float> heights)
-        : z(std::move(heights))
+    RangeSamples(const int columns, const int rows, std::vector<float> heights)
+        : zValues(std::move(heights))
     {
-        range.width = width;
-        range.height = height;
+        width = columns;
+        height = rows;
     }
 
-    void addTo(GraphicsFrameBuilder& builder, const std::string_view id = "range") const
+    /** Adds the Range and copies its samples. A vector of another size makes the frame invalid. */
+    void addTo(GraphicsFrameAssembler& builder, const std::string_view id = "range",
+               const std::string_view displayName = {}, const std::string_view groupId = {}) const
     {
-        const auto target = builder.addRange(id, range.width, range.height);
-        *target = range;
-        const auto samples = static_cast<std::size_t>(range.width) * static_cast<std::size_t>(range.height);
-        const auto put = [&](const auto& values, const auto& add, const std::size_t each = 1U) {
+        using Channel = GraphicsRangeSamples::Channel;
+        using Role = GraphicsChannelRole;
+        RangeFrame range = *this;
+        GraphicsRangeSamples samples(builder, id, groupId, width, height);
+        const auto count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+        const auto add = [&](const auto& values, const std::initializer_list<Channel> channels) {
             if (values.empty()) return;
-            // The builder reads as many samples as the Range has.
-            if (values.size() == samples * each) add(values.data());
-            else (void)builder.reserve(0U);
+            auto copied = builder.copy(values.data(), values.size());
+            if (values.size() == count * channels.size() && copied) samples.add(copied.value(), channels);
+            else range.width = 0;
         };
-        put(z, [&](const float* const values) { target.addZ(values); });
-        const auto mode = target->xyCoordinateMode;
-        put(x, [&](const float* const values) { target.addX(values); });
-        put(y, [&](const float* const values) { target.addY(values); });
-        target->xyCoordinateMode = mode;
-        put(intensity, [&](const float* const values) { target.addIntensity(values); });
-        put(confidence, [&](const float* const values) { target.addConfidence(values); });
-        put(color, [&](const std::uint8_t* const values) { target.addColor(values); }, 3U);
-        put(zValid, [&](const std::uint8_t* const values) { target.addValidity(target->z, values); });
-        put(intensityValid, [&](const std::uint8_t* const values) { target.addValidity(target->intensity, values); });
-        put(confidenceValid, [&](const std::uint8_t* const values) { target.addValidity(target->confidence, values); });
-    }
-
-    /** The Range as the only one of a frame. Empty if a frame cannot hold it. */
-    [[nodiscard]] GraphicsRangeHandle publish() const
-    {
-        GraphicsFrameBuilder builder;
-        addTo(builder);
-        const auto frame = builder.publish();
-        return frame ? GraphicsRangeHandle(frame.value(), frame.value().ranges().front()) : GraphicsRangeHandle();
+        add(zValues, {{Role::CoordinateC, &range.z.samples}});
+        add(xValues, {{Role::CoordinateA, &range.x.samples}});
+        add(yValues, {{Role::CoordinateB, &range.y.samples}});
+        add(intensityValues, {{Role::Intensity, &range.intensity.samples}});
+        add(confidenceValues, {{Role::Confidence, &range.confidence.samples}});
+        add(rgb, {{Role::Red, &range.color.red}, {Role::Green, &range.color.green}, {Role::Blue, &range.color.blue}});
+        add(validMask, {{Role::Validity, &range.z.validity}});
+        add(intensityValidMask, {{Role::Validity, &range.intensity.validity}});
+        add(confidenceValidMask, {{Role::Validity, &range.confidence.validity}});
+        builder.addRange(id, std::move(range), displayName, groupId);
     }
 };
+
+/** The Range as the only one of a frame. Empty if a frame cannot hold it. */
+[[nodiscard]] inline GraphicsRangeHandle publishedRange(const RangeSamples& range)
+{
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+    range.addTo(builder);
+    const auto frame = builder.publish();
+    return frame ? GraphicsRangeHandle(frame.value(), frame.value().ranges().front()) : GraphicsRangeHandle();
+}
+
+/** The memory of the part that a channel lies in. */
+[[nodiscard]] inline GraphicsSpan<std::uint8_t> samplesOf(const GraphicsFrame& frame, const GraphicsChannelRef& reference)
+{
+    for (const auto& component : frame.sourceComponents())
+        if (component.descriptor.id == reference.componentId)
+            return component.payload.partBytes[component.payload.layout.channels[reference.channel].position->part];
+    return {};
+}

@@ -34,10 +34,7 @@ public:
         , m_width(width)
         , m_height(height)
     {
-        GraphicsResourceDescriptor owner;
-        owner.id = rangeId;
-        owner.groupId = groupId;
-        m_component = graphics_frame_detail::appendAddedSamples(builder.content(), owner);
+        m_component = graphics_frame_detail::appendAddedSamples(builder.content(), rangeId, groupId);
     }
 
     template <typename T>
