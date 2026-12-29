@@ -6,8 +6,10 @@
 #include "graphics/data/GraphicsFiniteRange.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -46,7 +48,7 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
             if (stopped()) continue;
             for (int x = 0; x < width; ++x) {
                 if ((x & 4095) == 0 && stopped()) break;
-                flags[static_cast<std::size_t>(y) * width + x] = GraphicsRangeReader::hasPosition(positions(x, y));
+                flags[static_cast<std::size_t>(y) * width + x] = static_cast<bool>(positions(x, y));
             }
         }
     });
@@ -135,7 +137,6 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     const std::atomic<bool>* cancelled = nullptr, Geometry output = {})
 {
     using Range = typename Geometry::Range;
-    constexpr auto unit = GraphicsLengthUnit::Millimeter;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
     auto topology = prepareRangeSurfaceTopology(frame, std::move(previous), cancelled);
     if (!topology || stopped()) return std::nullopt;
@@ -153,24 +154,37 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     output.rgb.resize(rgb ? points * 3 : 0);
     // Same row-major points and fields as the synchronous renderer, with fewer
     // team launches. No additional simultaneous derived OpenMP job is allowed.
-#pragma omp parallel for schedule(static) if(parallel)
-    for (std::ptrdiff_t block = 0; block < static_cast<std::ptrdiff_t>(points); block += 4096) {
-        if (stopped()) continue;
-        const auto end = std::min(block + 4096, static_cast<std::ptrdiff_t>(points));
-        for (auto point = block; point < end; ++point) {
-            const auto index = output.topology->validIndices[static_cast<std::size_t>(point)];
-            const int x = static_cast<int>(index % width), y = static_cast<int>(index / width);
-            const auto position = *source.position(x, y); // The topology has only samples with a position.
-            for (std::size_t axis = 0; axis < 3; ++axis) output.xyz[point * 3 + axis] = static_cast<float>(position[axis]);
-            output.heights[point] = static_cast<float>(position[2]);
-            const auto measured = [&](RangeFrameChannel channel) {
-                return static_cast<float>(source.value(channel, x, y, unit).value_or(std::numeric_limits<double>::quiet_NaN()));
+    source.visitPositions([&](const auto& positions) {
+        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
+        [[maybe_unused]] const bool parallelBlocks = parallel;
+#pragma omp parallel for schedule(static) if(parallelBlocks)
+        for (std::ptrdiff_t block = 0; block < static_cast<std::ptrdiff_t>(points); block += 4096) {
+            if (stopped()) continue;
+            const auto count = std::min<std::ptrdiff_t>(4096, static_cast<std::ptrdiff_t>(points) - block);
+            const auto* const indices = output.topology->validIndices.data() + block;
+            std::array<int, 4096> columns, rows;
+            for (std::ptrdiff_t i = 0; i < count; ++i) {
+                columns[i] = static_cast<int>(indices[i] % width);
+                rows[i] = static_cast<int>(indices[i] / width);
+                const auto position = positions(columns[i], rows[i]);
+                float* const xyz = output.xyz.data() + (block + i) * 3;
+                xyz[0] = static_cast<float>(position.x);
+                xyz[1] = static_cast<float>(position.y);
+                xyz[2] = output.heights[block + i] = static_cast<float>(position.height);
+            }
+            const auto measure = [&](RangeFrameChannel channel, std::vector<float>& field) {
+                source.field(channel).template visitAs<float, std::uint16_t>([&](const auto& values) {
+                    for (std::ptrdiff_t i = 0; i < count; ++i)
+                        field[block + i] = static_cast<float>(values(columns[i], rows[i]));
+                });
             };
-            if (intensity) output.intensity[point] = measured(RangeFrameChannel::Intensity);
-            if (confidence) output.confidence[point] = measured(RangeFrameChannel::Confidence);
-            if (rgb) std::copy_n(frame.rgb.data() + index * 3, 3, output.rgb.data() + point * 3);
+            if (intensity) measure(RangeFrameChannel::Intensity, output.intensity);
+            if (confidence) measure(RangeFrameChannel::Confidence, output.confidence);
+            if (rgb)
+                for (std::ptrdiff_t i = 0; i < count; ++i)
+                    std::copy_n(frame.rgb.data() + indices[i] * 3, 3, output.rgb.data() + (block + i) * 3);
         }
-    }
+    });
     if (stopped()) return std::nullopt;
     const auto rangeOf = [&](const std::vector<float>& values) -> std::optional<Range> {
         Range range;

@@ -366,9 +366,9 @@ QString rangeHoverText(const RangeFrame* frame,
     if (const auto position = range.physicalXY(pixel.x(), pixel.y(), displayUnit))
     {
         coordinateText = tr("X%1%2 Y%3%2")
-            .arg(rangeReadoutNumber((*position)[0]),
+            .arg(rangeReadoutNumber(position.x),
                  lengthUnitSuffix(displayUnit),
-                 rangeReadoutNumber((*position)[1]));
+                 rangeReadoutNumber(position.y));
     }
 
     // Read the shared calibrated or auxiliary measurement once in its native

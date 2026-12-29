@@ -2,7 +2,6 @@
 #include "data/detail/GraphicsLineSampling.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
 
-#include <array>
 #include <cmath>
 #include <vector>
 
@@ -18,18 +17,18 @@ struct PathSample { int x, y; };
     if (!range.hasPhysicalXY()) return false;
     const bool even = range.hasEvenXY();
     double distance = 0.0;
-    std::array<double, 2> previous{};
+    GraphicsRangeXY previous;
     for (std::size_t i = 0; i < path.size(); ++i) {
         const auto position = range.physicalXY(path[i].x, path[i].y, unit);
         if (!position) return false;
         if (i != 0) {
             const auto step = even
                 ? range.stepXY(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y, unit)
-                : std::array<double, 2>{(*position)[0] - previous[0], (*position)[1] - previous[1]};
-            distance += std::hypot(step[0], step[1]);
+                : GraphicsRangeXY{position.x - previous.x, position.y - previous.y};
+            distance += std::hypot(step.x, step.y);
         }
         output.push_back(distance);
-        previous = *position;
+        previous = position;
     }
     return true;
 }
@@ -65,7 +64,7 @@ std::optional<RangeLineProfile> profileRangeLine(const GraphicsRangeReader& rang
         result.distanceUnit = outputUnit;
         const auto start = range.physicalXY(result.line.x1, result.line.y1, outputUnit);
         const auto end = range.physicalXY(result.line.x2, result.line.y2, outputUnit);
-        if (start && end) result.endpoints = PhysicalLine{(*start)[0], (*start)[1], (*end)[0], (*end)[1]};
+        if (start && end) result.endpoints = PhysicalLine{start.x, start.y, end.x, end.y};
     } else {
         // A path with a missing coordinate uses pixels everywhere. Never mix physical and pixel distances.
         result.distance.clear();

@@ -58,6 +58,28 @@ bool isStopped(const std::atomic<bool>* cancelled)
     return cancelled && cancelled->load(std::memory_order_relaxed);
 }
 
+// The scene unit is the millimetre, so 1 nm is 1e-6. QVector3D::normalized()
+// and QMatrix4x4::lookAt() treat lengths up to 1e-5 as zero; lengths and
+// directions of the scene therefore use double, without an absolute threshold.
+struct Vec3
+{
+    double x, y, z;
+
+    Vec3 operator-(Vec3 rhs) const { return {x - rhs.x, y - rhs.y, z - rhs.z}; }
+    Vec3 cross(Vec3 rhs) const { return {y * rhs.z - z * rhs.y,
+                                       z * rhs.x - x * rhs.z, x * rhs.y - y * rhs.x}; }
+    double dot(Vec3 rhs) const { return x * rhs.x + y * rhs.y + z * rhs.z; }
+    // Zero only for a zero vector.
+    Vec3 unit() const
+    {
+        const double length = std::sqrt(dot(*this));
+        return length > 0.0 ? Vec3{x / length, y / length, z / length} : Vec3{0.0, 0.0, 0.0};
+    }
+};
+
+Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
+Vec3 vec3(const std::array<double, 3>& v) { return {v[0], v[1], v[2]}; }
+
 template<class PositionAt, class ColorAt>
 std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, bool hasRgb, ColorAt colorAt,
     const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled)
@@ -71,24 +93,26 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
     DrawPayload out;
     out.vertices.resize(count);
     out.hasRgb = hasRgb;
+    const Vec3 zero = vec3(origin);
     constexpr double infinity = std::numeric_limits<double>::infinity();
     std::array<double, 3> minimum{infinity, infinity, infinity}, maximum{-infinity, -infinity, -infinity};
     for (std::size_t i = 0; i < count; ++i) {
         if ((i & 65535U) == 0 && isStopped(cancelled)) return std::nullopt;
         auto& vertex = out.vertices[i];
-        const auto position = positionAt(i);
-        const std::array<double, 3> local{position[0] - origin[0], position[1] - origin[1], position[2] - origin[2]};
-        const bool valid = std::all_of(local.begin(), local.end(), [](double value) {
+        const Vec3 local = positionAt(i) - zero;
+        const auto fits = [](double value) {
             return std::abs(value) <= (std::numeric_limits<float>::max)(); // False for NaN.
-        });
-        if (!valid) {
+        };
+        if (!fits(local.x) || !fits(local.y) || !fits(local.z)) {
             if (invalid == InvalidPosition::Refuse) return std::nullopt;
             for (float& value : vertex.position) value = std::numeric_limits<float>::quiet_NaN();
             vertex.color[3] = 0;
             continue;
         }
+        vertex.position[0] = static_cast<float>(local.x);
+        vertex.position[1] = static_cast<float>(local.y);
+        vertex.position[2] = static_cast<float>(local.z);
         for (std::size_t axis = 0; axis < 3; ++axis) {
-            vertex.position[axis] = static_cast<float>(local[axis]);
             minimum[axis] = std::min(minimum[axis], double(vertex.position[axis]));
             maximum[axis] = std::max(maximum[axis], double(vertex.position[axis]));
             if (out.hasRgb) vertex.color[axis] = colorAt(i, axis);
@@ -120,7 +144,7 @@ std::optional<DrawPayload> packVertexSpan(const Coordinates& xyz, const Colors& 
         const auto mm = [&](auto axis) {
             return convertGraphicsLength(xyz[base + axis],coordinateUnit,GraphicsLengthUnit::Millimeter);
         };
-        return std::array<double,3>{mm(0),mm(1),mm(2)};
+        return Vec3{mm(0),mm(1),mm(2)};
     },colors,origin,InvalidPosition::Keep,cancelled);
 }
 
@@ -148,28 +172,6 @@ bool validOrigin(const std::array<double, 3>& origin)
 {
     return std::all_of(origin.begin(), origin.end(), [](double value) { return std::abs(value) <= 1.e15; });
 }
-
-// The scene unit is the millimetre, so 1 nm is 1e-6. QVector3D::normalized()
-// and QMatrix4x4::lookAt() treat lengths up to 1e-5 as zero; lengths and
-// directions of the scene therefore use double, without an absolute threshold.
-struct Vec3
-{
-    double x, y, z;
-
-    Vec3 operator-(Vec3 rhs) const { return {x - rhs.x, y - rhs.y, z - rhs.z}; }
-    Vec3 cross(Vec3 rhs) const { return {y * rhs.z - z * rhs.y,
-                                       z * rhs.x - x * rhs.z, x * rhs.y - y * rhs.x}; }
-    double dot(Vec3 rhs) const { return x * rhs.x + y * rhs.y + z * rhs.z; }
-    // Zero only for a zero vector.
-    Vec3 unit() const
-    {
-        const double length = std::sqrt(dot(*this));
-        return length > 0.0 ? Vec3{x / length, y / length, z / length} : Vec3{0.0, 0.0, 0.0};
-    }
-};
-
-Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
-Vec3 vec3(const std::array<double, 3>& v) { return {v[0], v[1], v[2]}; }
 
 // The view matrix of a valid camera whose positions are relative to the draw origin.
 QMatrix4x4 lookAt(Vec3 eye, Vec3 target, Vec3 viewUp)
@@ -466,15 +468,18 @@ class AscendingSamples
 public:
     explicit AscendingSamples(int width) : m_width(static_cast<std::size_t>(width)) {}
 
-    std::pair<int, int> operator()(std::size_t sample)
+    void moveTo(std::size_t sample)
     {
         while (sample - m_rowStart >= m_width) { m_rowStart += m_width; ++m_row; }
-        return {static_cast<int>(sample - m_rowStart), m_row};
+        m_column = static_cast<int>(sample - m_rowStart);
     }
+    int column() const { return m_column; }
+    int row() const { return m_row; }
 
 private:
     std::size_t m_width;
     std::size_t m_rowStart = 0;
+    int m_column = 0;
     int m_row = 0;
 };
 
@@ -487,13 +492,13 @@ public:
         : m_positions(positions), m_width(range.width()), m_height(range.height()) {}
 
     // The position of the next point. Its sample is at column() and row() then. No position after the last one.
-    std::array<double, 3> next()
+    GraphicsRangePosition next()
     {
         for (;;) {
             if (++m_column == m_width) { m_column = 0; ++m_row; }
-            if (m_row >= m_height) return {0, 0, std::numeric_limits<double>::quiet_NaN()};
+            if (m_row >= m_height) return {};
             const auto position = m_positions(m_column, m_row);
-            if (GraphicsRangeReader::hasPosition(position)) return position;
+            if (position) return position;
         }
     }
     int column() const { return m_column; }
@@ -504,7 +509,7 @@ public:
     }
 
 private:
-    const Positions& m_positions;
+    Positions m_positions;
     int m_width;
     int m_height;
     int m_column = -1;
@@ -540,25 +545,23 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarField
         const GraphicsRangeReader range(*organized.range);
         const auto field = rangeChannel(organized, source) == ScalarFieldSource::Intensity
             ? RangeFrameChannel::Intensity : RangeFrameChannel::Confidence;
-        const auto valueAt = [&](int column, int row) {
-            return static_cast<float>(range.value(field, column, row, range.lengthUnit())
-                                          .value_or(std::numeric_limits<double>::quiet_NaN()));
-        };
-        if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity)) {
-            AscendingSamples samples(range.width());
-            complete = fill([&](std::size_t vertex) {
-                const auto [column, row] = samples((*topology)->validIndices[vertex]);
-                return valueAt(column, row);
-            });
-        } else {
-            range.visitPositions([&](const auto& positions) {
-                CloudSamples samples(range, positions);
-                complete = fill([&](std::size_t) {
-                    return GraphicsRangeReader::hasPosition(samples.next())
-                        ? valueAt(samples.column(), samples.row()) : std::numeric_limits<float>::quiet_NaN();
+        range.field(field).visitAs<float, std::uint16_t>([&](const auto& values) {
+            if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity)) {
+                AscendingSamples samples(range.width());
+                complete = fill([&](std::size_t vertex) {
+                    samples.moveTo((*topology)->validIndices[vertex]);
+                    return static_cast<float>(values(samples.column(), samples.row()));
                 });
-            });
-        }
+            } else {
+                range.visitPositions([&](const auto& positions) {
+                    CloudSamples samples(range, positions);
+                    complete = fill([&](std::size_t) {
+                        return samples.next() ? static_cast<float>(values(samples.column(), samples.row()))
+                                              : std::numeric_limits<float>::quiet_NaN();
+                    });
+                });
+            }
+        });
     }
     if (!complete) return std::nullopt;
     if (minimum <= maximum) {
@@ -587,15 +590,25 @@ namespace
 {
 // Vertices of an even grid use the exact grid displacement from the origin
 // sample before narrowing to float, instead of subtracting absolute rounded XY.
-std::array<double, 3> organizedPackingPosition(const GraphicsRangeReader& range, const std::array<double, 3>& position,
-                                               int column, int row, std::size_t originSample)
+class OrganizedPacking
 {
-    if (!range.hasEvenXY()) return position;
-    const auto width = static_cast<std::size_t>(range.width());
-    const auto xy = range.stepXY(column - static_cast<int>(originSample % width),
-                                 row - static_cast<int>(originSample / width), GraphicsLengthUnit::Millimeter);
-    return {xy[0], xy[1], position[2]};
-}
+public:
+    OrganizedPacking(const GraphicsRangeReader& range, std::size_t originSample)
+        : m_range(range), m_column(static_cast<int>(originSample % static_cast<std::size_t>(range.width())))
+        , m_row(static_cast<int>(originSample / static_cast<std::size_t>(range.width()))) {}
+
+    Vec3 operator()(const GraphicsRangePosition& position, int column, int row) const
+    {
+        if (!m_range.hasEvenXY()) return {position.x, position.y, position.height};
+        const auto step = m_range.stepXY(column - m_column, row - m_row, GraphicsLengthUnit::Millimeter);
+        return {step.x, step.y, position.height};
+    }
+
+private:
+    const GraphicsRangeReader& m_range;
+    int m_column;
+    int m_row;
+};
 
 // What packed positions are relative to: the displacement of an even grid already is.
 std::array<double, 3> organizedPackingOrigin(const GraphicsRangeReader& range, const std::array<double, 3>& renderOrigin)
@@ -623,13 +636,14 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
     range.visitPositions([&](const auto& positions) {
         CloudSamples samples(range, positions);
         const auto first = samples.next();
-        if (!GraphicsRangeReader::hasPosition(first)) return;
-        source.renderOrigin = first;
+        if (!first) return;
+        source.renderOrigin = first.xyz();
         source.renderOriginSample = samples.sample();
         if (!validOrigin(source.renderOrigin)) return;
+        const OrganizedPacking pack(range, source.renderOriginSample);
         result = packVertices(count, [&](std::size_t point) {
             const auto position = point == 0 ? first : samples.next();
-            return organizedPackingPosition(range, position, samples.column(), samples.row(), source.renderOriginSample);
+            return pack(position, samples.column(), samples.row());
         }, hasRgb, [&](std::size_t point, std::size_t axis) {
             return compactColors ? (*compactColors)[point * 3U + axis]
                 : frame.rgb[samples.sample() * 3U + axis];
@@ -707,7 +721,7 @@ std::optional<DrawPayload> packOrganizedSurface(
     const GraphicsRangeReader reader(*range);
     const auto width = static_cast<std::size_t>(range->width);
     const auto origin = reader.position(static_cast<int>(first % width), static_cast<int>(first / width));
-    if (!origin || !validOrigin(*origin)) return std::nullopt;
+    if (!origin || !validOrigin(origin.xyz())) return std::nullopt;
     // The production path reads RGB from the same source sample as position.
     // Explicitly materialized geometry can still supply its compact colors.
     if (compactColors && !compactColors->empty() && compactColors->size() != count * 3U)
@@ -715,15 +729,16 @@ std::optional<DrawPayload> packOrganizedSurface(
     const bool hasRgb = compactColors ? !compactColors->empty()
         : !range->rgb.empty();
     std::optional<DrawPayload> out;
+    const OrganizedPacking pack(reader, first);
     reader.visitPositions([&](const auto& positions) {
         AscendingSamples samples(range->width);
         out = packVertices(count, [&](std::size_t point) {
-            const auto [column, row] = samples(topology->validIndices[point]);
-            return organizedPackingPosition(reader, positions(column, row), column, row, first);
+            samples.moveTo(topology->validIndices[point]);
+            return pack(positions(samples.column(), samples.row()), samples.column(), samples.row());
         }, hasRgb, [&](std::size_t point, std::size_t axis) {
             return compactColors ? (*compactColors)[point * 3U + axis]
                 : range->rgb[topology->validIndices[point] * 3U + axis];
-        }, organizedPackingOrigin(reader, *origin), InvalidPosition::Refuse, cancelled);
+        }, organizedPackingOrigin(reader, origin.xyz()), InvalidPosition::Refuse, cancelled);
     });
     if (!out) return std::nullopt;
     const bool haveTriangles = std::visit([&](const auto& cells) {
@@ -742,7 +757,7 @@ std::optional<DrawPayload> packOrganizedSurface(
     }, topology->cells);
     if (!haveTriangles) return std::nullopt;
 
-    out->source = OrganizedSource{std::move(range), std::move(topology), revision, *origin, {}, first};
+    out->source = OrganizedSource{std::move(range), std::move(topology), revision, origin.xyz(), {}, first};
     if (!accumulateSurfaceNormals(*out, cancelled)) return std::nullopt;
     return out;
 }
@@ -1374,9 +1389,9 @@ std::optional<QPointF> DrawCore::submittedMarkerPosition(const InspectionSample&
         // The organized draw packs exactly these original calibrated values
         // relative to the same origin. No inverse row scan or second ID map.
         const GraphicsRangeReader reader(*source.range);
-        local = relative(organizedPackingPosition(reader, range->position, range->anchor.column, range->anchor.row,
-                                                  source.renderOriginSample),
-                         organizedPackingOrigin(reader, source.renderOrigin));
+        const GraphicsRangePosition position{range->position[0], range->position[1], range->position[2]};
+        const auto packed = OrganizedPacking(reader, source.renderOriginSample)(position, range->anchor.column, range->anchor.row);
+        local = relative({packed.x, packed.y, packed.z}, organizedPackingOrigin(reader, source.renderOrigin));
     } else if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&hit)) {
         const auto& source = std::get<ScalarImageSource>(*draw.payload->source);
         local = {float(scalar->pixel.x), float(scalar->pixel.y),
@@ -1403,7 +1418,7 @@ std::optional<PickedRangeSample> readRangePick(const OrganizedSource& source, co
     const int row = static_cast<int>(sample / static_cast<std::size_t>(range.width));
     const auto position = reader.position(column, row);
     if (!position) return std::nullopt;
-    PickedRangeSample result{source.revision, sample, *position, !reader.hasPhysicalXY(), range.lengthUnit,
+    PickedRangeSample result{source.revision, sample, position.xyz(), !reader.hasPhysicalXY(), range.lengthUnit,
         *reader.field(RangeFrameChannel::Range).value(column, row), std::nullopt,
         reader.value(RangeFrameChannel::Intensity, column, row, range.lengthUnit),
         reader.value(RangeFrameChannel::Confidence, column, row, range.lengthUnit), std::nullopt,
@@ -1431,7 +1446,7 @@ RangePickUpdate DrawCore::followRangePick(const RangePickAnchor& anchor) const
     const auto* surface = std::get_if<OrganizedSource::SurfaceTopology>(&source->identity);
     const bool rendered = surface
         ? std::binary_search((*surface)->validIndices.begin(), (*surface)->validIndices.end(), sample)
-        : range.position(anchor.column, anchor.row).has_value();
+        : static_cast<bool>(range.position(anchor.column, anchor.row));
     return {true, rendered ? readRangePick(*source, range, sample) : std::nullopt};
 }
 

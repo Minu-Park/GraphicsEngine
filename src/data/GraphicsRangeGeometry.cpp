@@ -73,15 +73,19 @@ struct RangeAuxiliaryFields
         return reserveField(RangeFrameChannel::Confidence, frame.confidenceField, confidence, confidenceDesc);
     }
 
-    /** An invalid sample becomes NaN without removing the point. */
-    void write(const GraphicsRangeReader& range, const int column, const int row, const std::size_t point) const noexcept
+    /** Writes `count` points from the samples in `columns`. An invalid value becomes NaN without removing the point. */
+    void write(const GraphicsRangeReader& range, const int* const columns, const int row, const std::size_t point,
+               const std::size_t count) const
     {
-        const auto measured = [&](const RangeFrameChannel channel) {
-            return static_cast<float>(range.value(channel, column, row, range.lengthUnit())
-                                          .value_or(std::numeric_limits<double>::quiet_NaN()));
+        const auto writeField = [&](const RangeFrameChannel channel, const GraphicsWriteRegion<float>& region) {
+            if (!region.isOpen()) return;
+            range.field(channel).visitAs<float, std::uint16_t>([&](const auto& values) {
+                for (std::size_t i = 0; i < count; ++i)
+                    region[point + i] = static_cast<float>(values(columns[i], row));
+            });
         };
-        if (intensity.isOpen()) intensity[point] = measured(RangeFrameChannel::Intensity);
-        if (confidence.isOpen()) confidence[point] = measured(RangeFrameChannel::Confidence);
+        writeField(RangeFrameChannel::Intensity, intensity);
+        writeField(RangeFrameChannel::Confidence, confidence);
     }
 
     void seal(GraphicsFrameAssembler& builder, std::vector<ScalarField>& fields)
@@ -90,6 +94,50 @@ struct RangeAuxiliaryFields
             fields.push_back({"Intensity", builder.seal(std::move(intensity)), std::move(intensityDesc)});
         if (confidence.isOpen())
             fields.push_back({"Confidence", builder.seal(std::move(confidence)), std::move(confidenceDesc)});
+    }
+};
+
+/** The arrays of the points that a cloud or a mesh gets from a Range. A region that is not open is not written. */
+struct RangePointRegions
+{
+    GraphicsWriteRegion<float> xyz;
+    GraphicsWriteRegion<std::uint8_t> rgb;
+    GraphicsWriteRegion<float> heights;
+    RangeAuxiliaryFields auxiliary;
+
+    /** Writes the samples of one row that have a position; the first one becomes `point`. */
+    template <typename Positions>
+    void writeRow(const RangeFrame& frame, const GraphicsRangeReader& range, const Positions& positions, const int row,
+                  std::size_t point, GraphicsRangeGeometry::detail::ObservedCancellation& stop) const
+    {
+        constexpr int kBlock = 4096;
+        std::array<int, kBlock> columns;
+        for (int begin = 0; begin < frame.width && !stop.requested(); begin += kBlock)
+        {
+            const int end = begin + std::min(kBlock, frame.width - begin);
+            std::size_t count = 0U;
+            for (int column = begin; column < end; ++column)
+            {
+                const auto position = positions(column, row);
+                if (!position) continue;
+                float* const target = xyz.data() + (point + count) * 3U;
+                target[0] = static_cast<float>(position.x);
+                target[1] = static_cast<float>(position.y);
+                target[2] = static_cast<float>(position.height);
+                columns[count++] = column;
+            }
+            if (heights.isOpen())
+                for (std::size_t i = 0; i < count; ++i) heights[point + i] = xyz[(point + i) * 3U + 2U];
+            if (rgb.isOpen())
+            {
+                const auto* const source = frame.rgb.data() + static_cast<std::size_t>(row) * frame.width * 3U;
+                for (std::size_t i = 0; i < count; ++i)
+                    for (std::size_t part = 0; part < 3U; ++part)
+                        rgb[(point + i) * 3U + part] = source[static_cast<std::size_t>(columns[i]) * 3U + part];
+            }
+            auxiliary.write(range, columns.data(), row, point, count);
+            point += count;
+        }
     }
 };
 
@@ -259,7 +307,7 @@ std::optional<std::vector<std::size_t>> pointRowStarts(
             for (std::size_t x = 0; x < width; ++x)
             {
                 if ((x & 4095U) == 0U && stop.requested()) break;
-                if (GraphicsRangeReader::hasPosition(positions(static_cast<int>(x), static_cast<int>(ySigned)))) ++rowCount;
+                if (positions(static_cast<int>(x), static_cast<int>(ySigned))) ++rowCount;
             }
             rows[static_cast<std::size_t>(ySigned) + 1U] = rowCount;
         }
@@ -311,8 +359,8 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     {
         return xyzRes.error();
     }
-    GraphicsWriteRegion<float> xyzRegion = std::move(xyzRes).value();
-    GraphicsWriteRegion<std::uint8_t> rgbRegion;
+    RangePointRegions points;
+    points.xyz = std::move(xyzRes).value();
     if (hasRgb)
     {
         auto rgbRes = builder.reserve<std::uint8_t>(validPointCount * 3U);
@@ -320,12 +368,11 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         {
             return rgbRes.error();
         }
-        rgbRegion = std::move(rgbRes).value();
+        points.rgb = std::move(rgbRes).value();
     }
-    RangeAuxiliaryFields auxiliary;
     if (includeColors && includeScalarFields)
     {
-        const auto error = auxiliary.reserve(builder, frame, range, validPointCount);
+        const auto error = points.auxiliary.reserve(builder, frame, range, validPointCount);
         if (error != GraphicsFrameError::None) return error;
     }
 
@@ -337,22 +384,8 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
         for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
         {
             if (GE_POINT_CLOUD_WRITE_STOP(stop, ySigned)) continue;
-            const auto y = static_cast<std::size_t>(ySigned);
-            std::size_t out = (*rows)[y];
-            for (std::size_t x = 0; x < width; ++x)
-            {
-                if ((x & 4095U) == 0U && stop.requested()) break;
-                const int column = static_cast<int>(x), row = static_cast<int>(y);
-                const auto position = positions(column, row);
-                if (!GraphicsRangeReader::hasPosition(position)) continue;
-                for (std::size_t axis = 0; axis < 3U; ++axis)
-                {
-                    xyzRegion[out * 3U + axis] = static_cast<float>(position[axis]);
-                    if (hasRgb) rgbRegion[out * 3U + axis] = frame.rgb[(y * width + x) * 3U + axis];
-                }
-                auxiliary.write(range, column, row, out);
-                ++out;
-            }
+            points.writeRow(frame, range, positions, static_cast<int>(ySigned),
+                            (*rows)[static_cast<std::size_t>(ySigned)], stop);
         }
     });
 
@@ -367,9 +400,9 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     // unchanged; do not label their materialized values as millimetres.
     if (frame.lengthUnit == GraphicsLengthUnit::Unspecified)
         cloud.coordinateUnit = GraphicsLengthUnit::Unspecified;
-    cloud.xyz = builder.seal(std::move(xyzRegion));
-    if (hasRgb) cloud.rgb = builder.seal(std::move(rgbRegion));
-    auxiliary.seal(builder, cloud.scalarFields);
+    cloud.xyz = builder.seal(std::move(points.xyz));
+    if (hasRgb) cloud.rgb = builder.seal(std::move(points.rgb));
+    points.auxiliary.seal(builder, cloud.scalarFields);
     if (!cloud.isValid())
     {
         if (rowPointStarts) rowPointStarts->clear();
@@ -393,14 +426,18 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
     const std::size_t pointCount = width * height;
     const bool hasRgb = frame.rgb.size() == pointCount * 3U;
     std::vector<std::int64_t> pointIds(pointCount, -1);
+    std::vector<std::size_t> rowStarts(height);
     std::size_t validPointCount = 0U;
 
     range.visitPositions([&](const auto& positions) {
         std::size_t next = 0U;
         for (int y = 0; y < frame.height; ++y)
+        {
+            rowStarts[static_cast<std::size_t>(y)] = next;
             for (int x = 0; x < frame.width; ++x)
-                if (GraphicsRangeReader::hasPosition(positions(x, y)))
+                if (positions(x, y))
                     pointIds[static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)] = static_cast<std::int64_t>(next++);
+        }
         validPointCount = next;
     });
 
@@ -432,7 +469,8 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
 
     auto xyzRes = builder.reserve<float>(validPointCount * 3U);
     if (!xyzRes) return xyzRes.error();
-    GraphicsWriteRegion<float> xyzRegion = std::move(xyzRes).value();
+    RangePointRegions points;
+    points.xyz = std::move(xyzRes).value();
 
     auto triRes = builder.reserve<std::uint32_t>(triangleCount * 3U);
     if (!triRes) return triRes.error();
@@ -440,38 +478,21 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
 
     auto scalarRes = builder.reserve<float>(validPointCount);
     if (!scalarRes) return scalarRes.error();
-    GraphicsWriteRegion<float> scalarRegion = std::move(scalarRes).value();
+    points.heights = std::move(scalarRes).value();
 
-    GraphicsWriteRegion<std::uint8_t> rgbRegion;
     if (hasRgb)
     {
         auto rgbRes = builder.reserve<std::uint8_t>(validPointCount * 3U);
         if (!rgbRes) return rgbRes.error();
-        rgbRegion = std::move(rgbRes).value();
+        points.rgb = std::move(rgbRes).value();
     }
-    RangeAuxiliaryFields auxiliary;
-    const auto auxiliaryError = auxiliary.reserve(builder, frame, range, validPointCount);
+    const auto auxiliaryError = points.auxiliary.reserve(builder, frame, range, validPointCount);
     if (auxiliaryError != GraphicsFrameError::None) return auxiliaryError;
 
     range.visitPositions([&](const auto& positions) {
+        detail::ObservedCancellation never(nullptr);
         for (int y = 0; y < frame.height; ++y)
-        {
-            for (int x = 0; x < frame.width; ++x)
-            {
-                const std::size_t index = static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x);
-                if (pointIds[index] < 0) continue;
-
-                const auto point = static_cast<std::size_t>(pointIds[index]);
-                const auto position = positions(x, y);
-                for (std::size_t axis = 0; axis < 3U; ++axis)
-                {
-                    xyzRegion[point * 3U + axis] = static_cast<float>(position[axis]);
-                    if (hasRgb) rgbRegion[point * 3U + axis] = frame.rgb[index * 3U + axis];
-                }
-                scalarRegion[point] = static_cast<float>(position[2]);
-                auxiliary.write(range, x, y, point);
-            }
-        }
+            points.writeRow(frame, range, positions, y, rowStarts[static_cast<std::size_t>(y)], never);
     });
 
     std::size_t triWrite = 0U;
@@ -499,14 +520,14 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
     SurfaceMeshData mesh;
     if (frame.lengthUnit == GraphicsLengthUnit::Unspecified)
         mesh.coordinateUnit = GraphicsLengthUnit::Unspecified;
-    mesh.xyz = builder.seal(std::move(xyzRegion));
+    mesh.xyz = builder.seal(std::move(points.xyz));
     mesh.triangles = builder.seal(std::move(triRegion));
-    mesh.scalars = builder.seal(std::move(scalarRegion));
+    mesh.scalars = builder.seal(std::move(points.heights));
     if (hasRgb)
     {
-        mesh.rgb = builder.seal(std::move(rgbRegion));
+        mesh.rgb = builder.seal(std::move(points.rgb));
     }
-    auxiliary.seal(builder, mesh.scalarFields);
+    points.auxiliary.seal(builder, mesh.scalarFields);
     if (!mesh.isValid())
     {
         return GraphicsFrameError::InvalidInput;

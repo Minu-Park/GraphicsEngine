@@ -108,7 +108,7 @@ template <typename ReadValue, typename ReadCoordinates = NoProjectionCoordinates
         ++vertical.total;
         if (coordinateUnit) {
             const auto [px, py] = readCoordinates(x, y);
-            if (!std::isfinite(px) || !std::isfinite(py)) {
+            if (!graphics_channel_detail::isFinite(px) || !graphics_channel_detail::isFinite(py)) {
                 // A partially supported axis does not retain physical positions.
                 coordinateUnit.reset();
             } else {
@@ -121,7 +121,7 @@ template <typename ReadValue, typename ReadCoordinates = NoProjectionCoordinates
             }
         }
         const double value = readValue(x, y);
-        if (!std::isfinite(value)) return;
+        if (!graphics_channel_detail::isFinite(value)) return;
         ++result.count;
         horizontal.mean += value;
         vertical.mean += value;

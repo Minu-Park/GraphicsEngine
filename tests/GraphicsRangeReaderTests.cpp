@@ -42,6 +42,8 @@ struct Producer
     }
 };
 
+bool same(const GraphicsRangeXY& a, const GraphicsRangeXY& b) { return a.x == b.x && a.y == b.y; }
+
 /** Both ways to read positions agree for each sample. */
 void sameForLoops(const GraphicsRangeReader& range)
 {
@@ -53,8 +55,8 @@ void sameForLoops(const GraphicsRangeReader& range)
             {
                 const auto one = range.position(column, row);
                 const auto fromLoop = positions(column, row);
-                assert(one.has_value() == GraphicsRangeReader::hasPosition(fromLoop));
-                if (one) assert(*one == fromLoop);
+                assert(static_cast<bool>(one) == static_cast<bool>(fromLoop));
+                if (one) assert(one.xyz() == fromLoop.xyz());
             }
     });
     assert(calls == 1);
@@ -69,8 +71,8 @@ void positionsWithoutPhysicalCoordinatesAreColumnsAndRows()
     const GraphicsRangeReader range(frame);
     assert(range && !range.hasPhysicalXY() && !range.hasEvenXY() && !range.physicalXY(0, 0, kMillimeter));
     // Only the height has a unit.
-    assert(range.position(2, 0) == (std::array<double, 3>{2.0, 0.0, 30.0 * 0.001}));
-    assert(range.position(1, 1) == (std::array<double, 3>{1.0, 1.0, 50.0 * 0.001}));
+    assert(range.position(2, 0).xyz() == (std::array<double, 3>{2.0, 0.0, 30.0 * 0.001}));
+    assert(range.position(1, 1).xyz() == (std::array<double, 3>{1.0, 1.0, 50.0 * 0.001}));
     assert(!range.position(1, 0) && !range.position(2, 1));
     assert(!range.position(-1, 0) && !range.position(3, 0) && !range.position(0, 2));
     sameForLoops(range);
@@ -89,9 +91,9 @@ void evenGridsHaveSteps()
     frame.yScale = 3.0;
     const GraphicsRangeReader range(frame);
     assert(range.hasPhysicalXY() && range.hasEvenXY());
-    assert(range.position(1, 1) == (std::array<double, 3>{101.0, 204.0, 5.0}));
-    assert(range.physicalXY(1, 0, GraphicsLengthUnit::Micrometer) == (std::array<double, 2>{102000.0, 201000.0}));
-    assert(range.stepXY(2.0, -1.0, kMillimeter) == (std::array<double, 2>{5.0, -1.0}));
+    assert(range.position(1, 1).xyz() == (std::array<double, 3>{101.0, 204.0, 5.0}));
+    assert(same(range.physicalXY(1, 0, GraphicsLengthUnit::Micrometer), {102000.0, 201000.0}));
+    assert(same(range.stepXY(2.0, -1.0, kMillimeter), {5.0, -1.0}));
     sameForLoops(range);
 }
 
@@ -104,11 +106,11 @@ void explicitCoordinatesCanBeMissing()
     frame.yValues = producer.put<float>({20.0F, 21.0F, 22.0F, 23.0F, 24.0F, 25.0F});
     const GraphicsRangeReader range(frame);
     assert(range.hasPhysicalXY() && !range.hasEvenXY());
-    assert(range.position(2, 0) == (std::array<double, 3>{12.0, 22.0, 3.0}));
+    assert(range.position(2, 0).xyz() == (std::array<double, 3>{12.0, 22.0, 3.0}));
     // The height is valid, but not its place.
     assert(range.value(RangeFrameChannel::Range, 0, 1, kMillimeter) == 4.0 && !range.position(0, 1));
     // The place of a masked height is known.
-    assert(range.physicalXY(1, 0, kMillimeter) == (std::array<double, 2>{11.0, 21.0}));
+    assert(same(range.physicalXY(1, 0, kMillimeter), {11.0, 21.0}));
     sameForLoops(range);
 }
 

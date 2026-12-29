@@ -161,10 +161,10 @@ struct GridDirections
     if (!range) return std::nullopt;
     if (!range.hasPhysicalXY()) return GridDirections{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}};
     const auto unit = range.lengthUnit();
-    const auto direction = [](const std::array<double, 2>& step) -> Direction {
-        const double length = std::hypot(step[0], step[1]);
+    const auto direction = [](const GraphicsRangeXY& step) -> Direction {
+        const double length = std::hypot(step.x, step.y);
         if (!std::isfinite(length) || length == 0.0) return std::nullopt;
-        return std::array<double, 3>{step[0] / length, step[1] / length, 0.0};
+        return std::array<double, 3>{step.x / length, step.y / length, 0.0};
     };
     const auto cross = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
         return a[0] * b[1] - a[1] * b[0];
@@ -183,7 +183,7 @@ struct GridDirections
         const auto from = range.physicalXY(x0, y0, unit);
         const auto to = range.physicalXY(x1, y1, unit);
         if (!from || !to) return std::nullopt;
-        return direction({(*to)[0] - (*from)[0], (*to)[1] - (*from)[1]});
+        return direction({to.x - from.x, to.y - from.y});
     };
     if (lastColumn == 0)
     {

@@ -371,7 +371,7 @@ public:
         {
             const auto position = m_range->position(m_column, m_row);
             if (++m_column == m_range->width()) m_column = 0, ++m_row;
-            if (position) return *position;
+            if (position) return position.xyz();
         }
     }
 
@@ -1121,7 +1121,7 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
     {
         return failure(QStringLiteral("The RangeFrame grid geometry is invalid."));
     }
-    image->SetOrigin((*origin)[0], (*origin)[1], 0.0);
+    image->SetOrigin(origin.x, origin.y, 0.0);
     image->SetSpacing(spacingX, spacingY, 1.0);
     if (affine)
         image->SetDirectionMatrix(affine->direction.data());
@@ -1153,8 +1153,8 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
     forEachStoredHeight(frame, [&](const int x, const int y, const double height) {
         constexpr double nan = std::numeric_limits<double>::quiet_NaN();
         // A missing height does not invalidate known physical X/Y.
-        const auto xy = reader.physicalXY(x, y, GraphicsLengthUnit::Millimeter).value_or(std::array<double, 2>{nan, nan});
-        points->SetPoint(point++, xy[0], xy[1], std::isfinite(height) ? height : nan);
+        const auto xy = reader.physicalXY(x, y, GraphicsLengthUnit::Millimeter);
+        points->SetPoint(point++, xy.x, xy.y, std::isfinite(height) ? height : nan);
     });
     grid->SetPoints(points);
     addRangePointData(grid->GetPointData(), grid->GetFieldData(), frame);
