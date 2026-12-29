@@ -1665,7 +1665,7 @@ static_assert(numbered({GraphicsClock::None, GraphicsClock::Device, GraphicsCloc
 static_assert(numbered({GraphicsContentKind::Unspecified, GraphicsContentKind::Intensity,
     GraphicsContentKind::Infrared, GraphicsContentKind::Ultraviolet, GraphicsContentKind::Range,
     GraphicsContentKind::Reflectance, GraphicsContentKind::Confidence, GraphicsContentKind::Scatter,
-    GraphicsContentKind::Disparity, GraphicsContentKind::Multispectral}));
+    GraphicsContentKind::Disparity, GraphicsContentKind::Multispectral, GraphicsContentKind::DisparityError}));
 static_assert(numbered({GraphicsDistortionModel::None, GraphicsDistortionModel::BrownConrady}));
 static_assert(numbered({GraphicsAttributeType::Real, GraphicsAttributeType::Integer, GraphicsAttributeType::Boolean,
     GraphicsAttributeType::Text}));
