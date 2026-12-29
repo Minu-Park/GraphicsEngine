@@ -728,6 +728,18 @@ void testHandWrittenLayouts() {
     auto groupFx = makeHandSingle(8, 1, groupBytes, makeChannel(GraphicsChannelRole::Mono,
         GraphicsSampleType::Unsigned, 8, position(0U, 0U, 32U, 4U, {{0U, 8U}, {16U, 8U}, {8U, 8U}, {24U, 8U}}, 64)));
     checkChannel(groupFx.reader(), {{10, 20, 30, 40, 50, 60, 70, 80}});
+    // Groups of three columns in the order 0, 2, 1: not a power of two.
+    auto threeFx = makeHandSingle(9, 1, {10, 30, 20, 40, 60, 50, 70, 90, 80}, makeChannel(GraphicsChannelRole::Mono,
+        GraphicsSampleType::Unsigned, 8, position(0U, 0U, 24U, 3U, {{0U, 8U}, {16U, 8U}, {8U, 8U}}, 72)));
+    checkChannel(threeFx.reader(), {{10, 20, 30, 40, 50, 60, 70, 80, 90}});
+    // Two ranges in groups from the bottom up. The last row begins before the part, but its samples do not.
+    auto splitFx = makeHandSingle(1, 2, {0xA5, 0x3C, 0x7E, 0, 0, 0, 0, 0, 0}, makeChannel(GraphicsChannelRole::Mono,
+        GraphicsSampleType::Unsigned, 12, position(0U, 0U, 24U, 1U, {{12U, 4U}, {16U, 8U}}, -8)));
+    checkChannel(splitFx.reader(), {{0x7E3}, {0x3CA}});
+    // The same two ranges in every column, except that their sizes are exchanged in the second one.
+    auto unequalFx = makeHandSingle(2, 1, {0xA5, 0x3C, 0x7E, 0, 0, 0, 0, 0, 0}, makeChannel(GraphicsChannelRole::Mono,
+        GraphicsSampleType::Unsigned, 12, position(0U, 0U, 24U, 2U, {{0U, 4U}, {4U, 8U}, {12U, 8U}, {20U, 4U}}, 24)));
+    checkChannel(unequalFx.reader(), {{0xCA5, 0x7E3}});
 }
 void testPackingVariants() {
     g_context = "packing variants";
@@ -1083,6 +1095,13 @@ void testViews() {
         expectNoView<u8>(reader);
         expectNoView<std::uint16_t>(reader);
         expectNoView<u32>(reader);
+    }
+    {
+        auto fx = makeNamed("YCbCr422_8", 0x0210003BU, 4, 2);
+        const auto luma = fx.layout.find(GraphicsChannelRole::Luma), chroma = fx.layout.find(GraphicsChannelRole::ChromaBlue);
+        require(luma.has_value() && chroma.has_value(), "YCbCr422_8 roles are missing");
+        checkView<u8>(fx.reader(*luma), gridFromEncoded(fx.encoded, *luma, 4, 2), 2, 8);
+        expectNoView<u8>(fx.reader(*chroma));
     }
     for (const int firstBit : {8, 4}) {
         auto fx = makeHandSingle(4, 1, std::vector<u8>(9U, 0U), makeChannel(GraphicsChannelRole::Mono,
