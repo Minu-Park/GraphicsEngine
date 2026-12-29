@@ -64,8 +64,7 @@ std::vector<T> values(const GraphicsSpan<T>& span)
 /** The heights as they are stored. */
 std::vector<float> heightsOf(const GraphicsRangeHandle& range)
 {
-    const auto bytes = samplesOf(range.frame(), range->z.samples);
-    return values(GraphicsFrameAssembler::slice<float>(bytes, 0U, bytes.size() / sizeof(float)).value());
+    return storedSamples(range.frame(), range->z.samples);
 }
 
 void signedReferencePlaneDistanceUsesCalibratedMillimetres()

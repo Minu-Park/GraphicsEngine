@@ -83,3 +83,12 @@ struct RangeSamples : RangeFrame
             return component.payload.partBytes[component.payload.layout.channels[reference.channel].position->part];
     return {};
 }
+
+/** The stored numbers of a channel that has a part of its own without padding, as addTo() makes them. */
+template <typename T = float>
+[[nodiscard]] std::vector<T> storedSamples(const GraphicsFrame& frame, const GraphicsChannelRef& reference)
+{
+    const auto bytes = samplesOf(frame, reference);
+    const auto samples = GraphicsFrameAssembler::slice<T>(bytes, 0U, bytes.size() / sizeof(T)).value();
+    return {samples.begin(), samples.end()};
+}
