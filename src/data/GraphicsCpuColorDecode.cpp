@@ -1,6 +1,7 @@
 #include "data/GraphicsCpuColorDecode.h"
 
 #include "data/detail/ColorDecodeRows.h"
+#include "data/detail/Rgb10p32Rows.h"
 #include "data/detail/Ycbcr411Rows.h"
 #include "data/detail/YcbcrRgbRows.h"
 #include "data/detail/Ycbcr420Rows.h"
@@ -186,6 +187,17 @@ GraphicsResult<GraphicsFrame> deriveYcbcr420View(GraphicsFrameContext& context,
     return deriveSourceRows<graphics::detail::Ycbcr420Rows>(context, frame, sourceId, imageId);
 }
 
+bool canDeriveYcbcr422SemiplanarView(const GraphicsSampleComponent& original) noexcept
+{
+    return graphics::detail::Ycbcr422SemiplanarRows::describe(original).has_value();
+}
+
+GraphicsResult<GraphicsFrame> deriveYcbcr422SemiplanarView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSourceRows<graphics::detail::Ycbcr422SemiplanarRows>(context, frame, sourceId, imageId);
+}
+
 bool canDeriveBgrAlignedView(const GraphicsSampleComponent& original) noexcept
 {
     return graphics::detail::BgrAlignedRows::describe(original).has_value();
@@ -206,6 +218,17 @@ GraphicsResult<GraphicsFrame> deriveYcbcr411View(GraphicsFrameContext& context,
 {
     return deriveSourceRows<graphics::detail::Ycbcr411Rows>(context, frame, sourceId, imageId);
 }
+bool canDeriveRgb10p32View(const GraphicsSampleComponent& source) noexcept
+{
+    return graphics::detail::Rgb10p32Rows::describe(source).has_value();
+}
+
+GraphicsResult<GraphicsFrame> deriveRgb10p32View(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSourceRows<graphics::detail::Rgb10p32Rows>(context,frame,sourceId,imageId);
+}
+
 bool canDeriveYcbcrRgbPresentation(const GraphicsSampleComponent& source) noexcept
 {
     return graphics::detail::YcbcrRgbRows::describe(source).has_value();

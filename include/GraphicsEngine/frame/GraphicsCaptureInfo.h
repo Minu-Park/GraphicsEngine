@@ -70,7 +70,7 @@ struct GraphicsCaptureTime
     }
 };
 
-/** What the samples measure, named as the GenICam SFNC components. */
+/** What the samples describe. Standard measurement roles follow GenICam SFNC. */
 enum class GraphicsContentKind : std::uint8_t
 {
     // Frame records store these values: only append.
@@ -83,7 +83,9 @@ enum class GraphicsContentKind : std::uint8_t
     Confidence,
     Scatter,
     Disparity,
-    Multispectral
+    Multispectral,
+    /** Independently reported disparity-error diagnostic; its stored code alone implies no physical unit or validity. */
+    DisparityError
 };
 
 /** First column and row of this data in the full sensor image, in pixels of this data. */

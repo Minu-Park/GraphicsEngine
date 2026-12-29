@@ -234,6 +234,8 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
                     .arg(QString::number(code, 16).rightJustified(4, QLatin1Char('0')).toUpper());
             return tr("X%1 Y%2 | Intensity %3").arg(pixel.x()).arg(pixel.y()).arg(code);
         }
+        if (content == GraphicsContentKind::DisparityError)
+            return tr("X%1 Y%2 | Disparity error code %3").arg(pixel.x()).arg(pixel.y()).arg(code);
         if (content == GraphicsContentKind::Range || content == GraphicsContentKind::Disparity)
         {
             const auto label = content == GraphicsContentKind::Range ? tr("Range code") : tr("Disparity code");

@@ -124,7 +124,7 @@ struct SingleSampleSourceRows
     GraphicsImagePixelFormat outputFormat = GraphicsImagePixelFormat::Unknown;
 };
 
-enum class CodeSemantic { Mono, Confidence, CoordinateC16, CoordinateFloat };
+enum class CodeSemantic { Mono, Confidence, ConfidenceFloat, CoordinateC16, CoordinateShort, CoordinateFloat };
 
 template<bool Signed, bool ContinuousHighBit = false, bool ContinuousBayer = false,
     CodeSemantic Semantic = CodeSemantic::Mono, bool ContinuousBinary = false, bool PackedConfidence = false,
@@ -188,12 +188,26 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         else if constexpr (PackedConfidence)
             return format->kind == GraphicsRegisteredFormatKind::Confidence && format->name == "Confidence1p"
                 && part.bitOrder == GraphicsSampleBitOrder::LeastSignificantFirst ? 1 : 0;
+        else if constexpr (Semantic == CodeSemantic::CoordinateShort)
+        {
+            // The three exact C8/C10p/C12p standards describe codes, not
+            // physical calibration. Qualify their existing complete,
+            // explicitly byte-strided byte/LSB-packed scalar layouts.
+            if (format->kind != GraphicsRegisteredFormatKind::Coordinate
+                || !part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
+                || part.byteOrder != GraphicsSampleByteOrder::NotApplicable)
+                return 0;
+            if (format->name == "Coord3D_C8" && part.bitOrder == GraphicsSampleBitOrder::NotApplicable)
+                return 8;
+            if (part.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst) return 0;
+            return format->name == "Coord3D_C10p" ? 10 : format->name == "Coord3D_C12p" ? 12 : 0;
+        }
         else if constexpr (Semantic != CodeSemantic::Mono)
         {
-            // Standalone confidence and coordinate-code diagnostics do not
-            // establish calibrated geometry, intensity or grid validity.
-            // Integer formats retain their exact qualified word ordering;
-            // C32f requires explicitly native IEEE binary32 words.
+            // Standalone Confidence and raw C16 diagnostics are not
+            // calibrated coordinates, intensity or this grid's validity mask.
+            // The existing integer forms require their qualified little-endian
+            // words; floating Confidence requires native IEEE binary32 words.
             if (!part.raster || part.raster->boundary != GraphicsSampleRowBoundary::LinePadded
                 || (part.bitOrder != GraphicsSampleBitOrder::NotApplicable
                     && part.bitOrder != GraphicsSampleBitOrder::Unspecified)) return 0;
@@ -204,6 +218,19 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
                     return format->name == "Confidence1" ? 8 : 0; // one unpacked byte per sample
                 if (format->name == "Confidence8") return 8;
                 if (format->name == "Confidence16" && part.byteOrder == GraphicsSampleByteOrder::LittleEndian) return 16;
+            }
+            else if constexpr (Semantic == CodeSemantic::ConfidenceFloat)
+            {
+                // The exact Confidence32f identity describes a floating
+                // confidence value, not its normalization or Range relation.
+                // Like the native Mono32f contract, require native IEEE words.
+                const std::uint16_t one = 1U;
+                const auto native = *reinterpret_cast<const std::uint8_t*>(&one) == 1U
+                    ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+                if (format->kind == GraphicsRegisteredFormatKind::Confidence
+                    && format->name == "Confidence32f" && part.byteOrder == native
+                    && sizeof(float) == 4U && std::numeric_limits<float>::is_iec559)
+                    return 32;
             }
             else if constexpr (Semantic == CodeSemantic::CoordinateFloat)
             {
@@ -225,11 +252,11 @@ GraphicsResult<SingleSampleSourceRows> describeSingleSampleSourceRows(const Grap
         else return format->name == "Mono2p" ? 2 : format->name == "Mono4p" ? 4 : 0;
     }();
     const auto outputFormat = Signed ? GraphicsImagePixelFormat::Mono32Signed
-        : Semantic == CodeSemantic::CoordinateFloat ? GraphicsImagePixelFormat::Mono32Float
+        : (Semantic == CodeSemantic::ConfidenceFloat || Semantic == CodeSemantic::CoordinateFloat) ? GraphicsImagePixelFormat::Mono32Float
         : (ContinuousBinary || PackedConfidence || UnpackedConfidence) ? GraphicsImagePixelFormat::Binary
         : bayer ? bayer->pixelFormat : GraphicsImagePixelFormat::Mono16;
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t)
-        : Semantic == CodeSemantic::CoordinateFloat ? sizeof(float) : 2U;
+        : (Semantic == CodeSemantic::ConfidenceFloat || Semantic == CodeSemantic::CoordinateFloat) ? sizeof(float) : 2U;
     const bool linePadded = part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
         && part.raster->rowStrideBits && *part.raster->rowStrideBits % 8U == 0U;
     const bool continuous = !Signed && part.raster && part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous
@@ -289,8 +316,11 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         return resource.descriptor.id == sourceId;
     });
     if (source == sources.end() || imageId.empty()) return GraphicsFrameError::InvalidInput;
-    if constexpr (Semantic == CodeSemantic::CoordinateC16 || Semantic == CodeSemantic::CoordinateFloat)
+    if constexpr (Semantic == CodeSemantic::CoordinateC16 || Semantic == CodeSemantic::CoordinateShort
+        || Semantic == CodeSemantic::CoordinateFloat)
         if (!hasC16DiagnosticContent(source->descriptor.capture.content)) return GraphicsFrameError::InvalidInput;
+    if constexpr (Semantic == CodeSemantic::ConfidenceFloat)
+        if (!hasConfidence32fContent(source->descriptor.capture.content)) return GraphicsFrameError::InvalidInput;
     const auto alreadyNamed = [&](const auto& resources) {
         return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
             return resource.descriptor.id == imageId;
@@ -307,7 +337,7 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
     const auto [width, height, stride, outputStride, bits, continuous, outputFormat] = rows.value();
     const auto& bytes = original.partBytes.front();
     constexpr std::size_t outputBytes = Signed ? sizeof(std::int32_t)
-        : Semantic == CodeSemantic::CoordinateFloat ? sizeof(float) : 2U;
+        : (Semantic == CodeSemantic::ConfidenceFloat || Semantic == CodeSemantic::CoordinateFloat) ? sizeof(float) : 2U;
 
     try
     {
@@ -354,18 +384,19 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         {
             // Use the existing lossless Mono16, Mono32Signed, Mono32Float or
             // native CFA representation. The input is unchanged; one destination
-            // holds the complete measured code, not its 8-bit display shade.
+            // holds the complete measured value, not its 8-bit display shade.
             auto reservation = builder.reserve<std::uint8_t>(outputStride * static_cast<std::size_t>(height));
             if (!reservation) return reservation.error();
             auto output = std::move(reservation).value();
             for (int y = 0; y < static_cast<int>(height); ++y)
             {
                 auto* row = output.data() + static_cast<std::size_t>(y) * outputStride;
-                if constexpr (Semantic == CodeSemantic::CoordinateFloat)
+                if constexpr (Semantic == CodeSemantic::ConfidenceFloat || Semantic == CodeSemantic::CoordinateFloat)
                 {
-                    // Preserve the complete, explicitly native Float32
-                    // words through the existing bounded row-span accessor.
-                    // No scale/offset, normalization or validity is inferred.
+                    // The known complete native Float32 row is already the
+                    // required value representation. Copy only measured
+                    // words through the bounded source-span API, not row
+                    // padding; never normalize or change the original.
                     const auto originalRow = bytes.subspan(
                         static_cast<std::size_t>(y) * static_cast<std::size_t>(stride), outputStride);
                     std::copy(originalRow.begin(), originalRow.end(), row);
@@ -407,16 +438,24 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
             image.bitsPerPixel = static_cast<int>(outputBytes * 8U);
             if constexpr (ContinuousBayer)
                 image.packing = GraphicsImagePacking::LowBits;
-            else if constexpr (Semantic != CodeSemantic::CoordinateFloat)
+            else if constexpr (Semantic != CodeSemantic::ConfidenceFloat && Semantic != CodeSemantic::CoordinateFloat)
                 image.declaredMonoSourceBits = static_cast<std::uint8_t>(bits);
         }
         const auto displayName = [&]() -> std::string_view {
             if constexpr (UnpackedConfidence) return "Confidence1";
             else if constexpr (PackedConfidence) return "Confidence1p";
             else if constexpr (Semantic == CodeSemantic::Confidence) return bits == 8 ? "Confidence8" : "Confidence16";
+            else if constexpr (Semantic == CodeSemantic::ConfidenceFloat) return "Confidence32f";
             else if constexpr (Semantic == CodeSemantic::CoordinateC16)
                 return source->descriptor.capture.content == GraphicsContentKind::Range
                     ? "Range code (C16)" : "Disparity code (C16)";
+            else if constexpr (Semantic == CodeSemantic::CoordinateShort)
+            {
+                const auto depth = rows.value().bits;
+                const bool range = source->descriptor.capture.content == GraphicsContentKind::Range;
+                return range ? (depth == 8 ? "Range code (C8)" : depth == 10 ? "Range code (C10p)" : "Range code (C12p)")
+                    : (depth == 8 ? "Disparity code (C8)" : depth == 10 ? "Disparity code (C10p)" : "Disparity code (C12p)");
+            }
             else if constexpr (Semantic == CodeSemantic::CoordinateFloat)
                 return source->descriptor.capture.content == GraphicsContentKind::Range
                     ? "Range code (C32f)" : "Disparity code (C32f)";
@@ -425,7 +464,8 @@ GraphicsResult<GraphicsFrame> deriveSingleSampleSourceRows(GraphicsFrameContext&
         builder.addImage(imageId, std::move(image), displayName, source->descriptor.groupId);
         auto& descriptor = builder.content().images.back().descriptor;
         descriptor.capture = source->descriptor.capture;
-        if constexpr (Semantic == CodeSemantic::Confidence || PackedConfidence) descriptor.capture.content = GraphicsContentKind::Confidence;
+        if constexpr (Semantic == CodeSemantic::Confidence || Semantic == CodeSemantic::ConfidenceFloat || PackedConfidence)
+            descriptor.capture.content = GraphicsContentKind::Confidence;
         descriptor.derivedFromSources.push_back({source->descriptor.id, std::nullopt});
         if constexpr (ContinuousHighBit || ContinuousBayer || ContinuousBinary || PackedConfidence || Semantic != CodeSemantic::Mono)
         {
@@ -487,6 +527,16 @@ bool canDeriveConfidenceView(const GraphicsSampleComponent& original) noexcept
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::Confidence>(original));
 }
 
+bool canDeriveConfidence32fView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::ConfidenceFloat>(original));
+}
+
+bool canDeriveShortCoordinateCodeView(const GraphicsSampleComponent& original) noexcept
+{
+    return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::CoordinateShort>(original));
+}
+
 bool canDeriveC32fDiagnosticView(const GraphicsSampleComponent& original) noexcept
 {
     return static_cast<bool>(describeSingleSampleSourceRows<false, false, false, CodeSemantic::CoordinateFloat>(original));
@@ -543,6 +593,18 @@ GraphicsResult<GraphicsFrame> deriveConfidenceView(GraphicsFrameContext& context
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::Confidence>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveConfidence32fView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::ConfidenceFloat>(context, frame, sourceId, imageId);
+}
+
+GraphicsResult<GraphicsFrame> deriveShortCoordinateCodeView(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSingleSampleSourceRows<false, false, false, CodeSemantic::CoordinateShort>(context, frame, sourceId, imageId);
 }
 
 GraphicsResult<GraphicsFrame> deriveC32fDiagnosticView(GraphicsFrameContext& context,
