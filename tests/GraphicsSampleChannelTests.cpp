@@ -852,6 +852,36 @@ void testMissingOrContradictoryFacts() {
         invalid("encoded part", layout, std::vector<u8>(16U, 0xA5U));
     }
     {
+        // An odd width ends inside a group: five samples of Mono12Packed need 60 bits, not the 48 of two groups.
+        auto packed = singleRaster(0x010C0006U, 5, 2, 48U, GraphicsSampleByteOrder::NotApplicable, GraphicsSampleBitOrder::LeastSignificantFirst);
+        packed.format = GraphicsFormatIdentity{GraphicsFormatAuthority::GigEVision, 0x010C0006U, std::nullopt, {}};
+        std::vector<u8> bytes(16U, 0U);
+        for (const usize row : {usize{0U}, usize{8U}}) bytes[row + 6U] = 0xAB, bytes[row + 7U] = 0x0C;
+        invalid("rows shorter than the last group", packed, bytes);
+        packed.parts[0].raster->rowStrideBits = 56U;
+        invalid("rows that end inside the last sample", packed, bytes);
+        packed.parts[0].raster->rowStrideBits = 64U;
+        g_context = "odd width with complete rows";
+        const GraphicsFrame frame = publishComponent(packed, {bytes});
+        const auto layout = graphicsChannelLayout(singleComponent(frame).layout);
+        require(layout.problem == nullptr, "complete rows of an odd width were refused");
+        checkChannel(openReader(singleComponent(frame), layout), {{0, 0, 0, 0, 0xABC}, {0, 0, 0, 0, 0xABC}});
+    }
+    {
+        g_context = "odd width of shared chroma";
+        const std::vector<u8> bytes(24U, 7U);
+        const auto problemAt = [&](const u64 strideBits) {
+            const GraphicsFrame frame = publishComponent(singleRaster(0x0210003BU, 5, 2, strideBits,
+                GraphicsSampleByteOrder::NotApplicable, GraphicsSampleBitOrder::LeastSignificantFirst), {bytes});
+            const auto layout = graphicsChannelLayout(singleComponent(frame).layout);
+            const auto red = layout.find(GraphicsChannelRole::ChromaRed);
+            require(red.has_value() && layout.channels[*red].position.has_value() == (layout.problem == nullptr),
+                "the last chroma sample and the problem disagree");
+            return layout.problem != nullptr;
+        };
+        require(problemAt(80U) && !problemAt(96U), "the last chroma sample does not decide the shortest row");
+    }
+    {
         g_context = "single row without row distance";
         const GraphicsFrame frame = publishComponent(singleRaster(0x01080001U, 4, 1, std::nullopt,
             GraphicsSampleByteOrder::NotApplicable, GraphicsSampleBitOrder::LeastSignificantFirst), {{10, 20, 30, 40}});

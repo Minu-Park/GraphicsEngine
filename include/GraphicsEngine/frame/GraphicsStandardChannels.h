@@ -12,6 +12,7 @@
 #include "GraphicsSampleChannels.h"
 #include "GraphicsSourceView.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -455,6 +456,19 @@ inline void addPlane(const Format& format, const std::string_view samples, const
     }
 }
 
+/** Bits from the beginning of a row to the end of its last sample. An odd width can end inside a group. */
+[[nodiscard]] inline std::uint64_t usedRowBits(const std::uint64_t width, const GraphicsChannel& channel,
+                                               const GraphicsSamplePosition& position) noexcept
+{
+    if (width == 0U) return 0U;
+    const std::uint64_t last = (width - 1U) / channel.columnsPerSample;
+    const auto columns = static_cast<std::size_t>(last % position.groupColumns) + 1U;
+    std::uint64_t end = 0U;
+    for (std::size_t i = 0U; i < columns * (position.bitRanges.size() / position.groupColumns); ++i)
+        end = (std::max)(end, std::uint64_t{position.bitRanges[i].firstBit} + position.bitRanges[i].bits);
+    return last / position.groupColumns * position.groupStepBits + end;
+}
+
 /** Completes the position of a channel with the facts of its part, or returns why that is not possible. */
 [[nodiscard]] inline const char* locate(const Format& format, const GraphicsSamplePartLayout& part,
                                         const GraphicsChannelLayout& layout, const GraphicsChannel& channel,
@@ -483,7 +497,8 @@ inline void addPlane(const Format& format, const std::string_view samples, const
     const std::uint64_t groups = layout.width / groupPixels;
     constexpr auto kLimit = static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)());
     if (position.groupStepBits != 0U && groups > kLimit / position.groupStepBits) return "the rows are too long";
-    const std::uint64_t rowBits = groups * position.groupStepBits;
+    const std::uint64_t rowBits =
+        (std::max)(groups * position.groupStepBits, usedRowBits(layout.width, channel, position));
     if (part.raster && part.raster->rowStrideBits)
     {
         if (*part.raster->rowStrideBits > kLimit) return "the distance between rows is too large";
