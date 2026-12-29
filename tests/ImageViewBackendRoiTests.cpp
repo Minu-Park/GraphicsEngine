@@ -20,6 +20,8 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QPointer>
+#include <QFont>
+#include <QFontMetrics>
 #include <QGraphicsLineItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
@@ -2255,12 +2257,34 @@ private slots:
         auto* overlay = viewer.findChild<QWidget*>(QStringLiteral("EngineViewportOverlay"));
         auto* label = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         QVERIFY(view && overlay && label);
+        QWidget* const host = overlay->parentWidget();
+        QVERIFY(host != nullptr);
         QTRY_VERIFY(view->isVisible());
         QTRY_VERIFY(viewer.presentationStats().painted > 0U);
+        QTRY_VERIFY(host->isVisible() && host->width() > 0);
         const auto pointA = QPointF(0.5, 0.5);
         const auto pointB = QPointF(1.5, 0.5);
         const QString valueA = QStringLiteral("X1000 mm Y2000 mm | Range 1000 mm");
         const QString valueB = QStringLiteral("X1000.000001 mm Y2000 mm | Range 1000.000001 mm");
+        // The Viewer enforces a minimum size, so the realized host can be wider
+        // than the requested 240 px. Adapt the label font to the realized host
+        // so the readout must elide regardless of the installed font.
+        const int hostWidth = host->width();
+        QFont font = label->font();
+        int pixelSize = 1;
+        for (; pixelSize <= hostWidth + 1; ++pixelSize)
+        {
+            font.setPixelSize(pixelSize);
+            if (QFontMetrics(font).horizontalAdvance(valueB) > hostWidth)
+                break;
+        }
+        QVERIFY2(pixelSize <= hostWidth + 1, "No pixel font size overflows the realized host");
+        font.setPixelSize(pixelSize);
+        label->setFont(font);
+        const int fullReadoutWidth = label->fontMetrics().horizontalAdvance(valueB);
+        QVERIFY2(fullReadoutWidth > hostWidth,
+                 qPrintable(QStringLiteral("Full readout width %1 must exceed host width %2")
+                                .arg(fullReadoutWidth).arg(hostWidth)));
         const auto accessible = [&]() {
             const auto* interface = QAccessible::queryAccessibleInterface(overlay);
             return interface ? interface->text(QAccessible::Name) : QString();
@@ -2271,10 +2295,27 @@ private slots:
         QTRY_COMPARE(overlay->toolTip(), valueB);
         QCOMPARE(overlay->accessibleName(), valueB);
         QCOMPARE(accessible(), valueB);
-        QVERIFY(label->text() != valueB);
-        QVERIFY(label->text().contains(QChar(0x2026)));
+        const QString narrowText = label->text();
+        QVERIFY(narrowText != valueB);
+        QVERIFY(label->fontMetrics().horizontalAdvance(narrowText) <= hostWidth);
+        int prefix = 0;
+        while (prefix < narrowText.size() && prefix < valueB.size()
+               && narrowText.at(prefix) == valueB.at(prefix))
+            ++prefix;
+        int suffix = 0;
+        while (suffix < narrowText.size() - prefix && suffix < valueB.size() - prefix
+               && narrowText.at(narrowText.size() - 1 - suffix)
+                      == valueB.at(valueB.size() - 1 - suffix))
+            ++suffix;
+        QVERIFY2(prefix >= 4 && suffix >= 3,
+                 qPrintable(QStringLiteral("Expected both readout ends, got \"%1\"").arg(narrowText)));
+        QVERIFY2(prefix + suffix + 4 <= valueB.size(),
+                 qPrintable(QStringLiteral("Expected meaningful middle shortening, got \"%1\"")
+                                .arg(narrowText)));
         qInfo() << "Narrow readout: DPR" << viewer.devicePixelRatioF()
-                << "viewport" << view->viewport()->size();
+                << "viewport" << view->viewport()->size()
+                << "host" << host->size()
+                << "fullWidth" << fullReadoutWidth;
         QVERIFY(overlay->testAttribute(Qt::WA_TransparentForMouseEvents));
 
         sendMouseMove(view->viewport(), view->mapFromScene(pointA));
