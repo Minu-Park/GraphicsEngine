@@ -15,9 +15,9 @@ std::optional<ImageLineProfile> profileImageLine(const GraphicsImage& image, Pix
     result.values.reserve(path.sampled.count);
     detail::PixelPathDistance distance;
     detail::StatisticsAccumulator stats;
-    detail::visitLine(path.sampled, [&](int i, detail::PixelPoint point) {
-        result.distance.push_back(distance.append(i, point));
-        const double value = detail::nativeScalarValueAt(image, point.x, point.y);
+    detail::visitLine(path.sampled, [&](int i, int x, int y) {
+        result.distance.push_back(distance.append(i, x, y));
+        const double value = detail::nativeScalarValueAt(image, x, y);
         stats.add(value);
         result.values.push_back(value);
     });

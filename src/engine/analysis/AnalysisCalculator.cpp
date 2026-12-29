@@ -108,8 +108,8 @@ void visitRectangleSamples(const AnalysisRegion& region, const int width, const 
     QVector<QPoint> samples;
     const auto sampled = GraphicsCpu::detail::sampledLine(pixelLine(sourceLine), width, height);
     samples.reserve(sampled.count);
-    GraphicsCpu::detail::visitLine(sampled, [&samples](int, GraphicsCpu::detail::PixelPoint point) {
-        samples.push_back(QPoint(point.x, point.y));
+    GraphicsCpu::detail::visitLine(sampled, [&samples](int, int x, int y) {
+        samples.push_back(QPoint(x, y));
     });
     return samples;
 }
@@ -576,7 +576,7 @@ struct NativeImageFormatInfo
     distances.reserve(samples.size());
     GraphicsCpu::detail::PixelPathDistance distance;
     for (qsizetype i = 0; i < samples.size(); ++i)
-        distances.push_back(distance.append(static_cast<int>(i), {samples[i].x(), samples[i].y()}));
+        distances.push_back(distance.append(static_cast<int>(i), samples[i].x(), samples[i].y()));
     return distances;
 }
 

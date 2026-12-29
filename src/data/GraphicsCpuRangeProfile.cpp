@@ -22,17 +22,17 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
     const bool calibrated = frame.hasPhysicalXY();
     bool physical = calibrated;
     std::optional<detail::RangePhysicalPoint> previousPhysical;
-    detail::PixelPoint previousPixel;
+    int previousX = 0, previousY = 0;
     const bool affine = frame.hasAffinePhysicalXY();
     detail::PixelPathDistance pixelDistance;
     double distance = 0.0;
-    detail::visitLine(path.sampled, [&](int i, detail::PixelPoint point) {
+    detail::visitLine(path.sampled, [&](int i, int x, int y) {
         if (physical) {
-            const auto xy = detail::rangePhysicalXYAt(frame, point.x, point.y, outputUnit);
+            const auto xy = detail::rangePhysicalXYAt(frame, x, y, outputUnit);
             if (xy && previousPhysical) {
                 if (affine) {
                     const auto delta = GraphicsRangeGeometry::detail::RangeCoordinateAccess::affineXYDelta(
-                        frame, point.x - previousPixel.x, point.y - previousPixel.y, outputUnit);
+                        frame, x - previousX, y - previousY, outputUnit);
                     distance += std::hypot(delta[0], delta[1]);
                 } else {
                     distance += std::hypot(xy->x - previousPhysical->x, xy->y - previousPhysical->y);
@@ -40,12 +40,13 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
             }
             physical = xy.has_value();
             previousPhysical = xy;
-            previousPixel = point;
+            previousX = x;
+            previousY = y;
         } else if (!calibrated) {
-            distance = pixelDistance.append(i, point);
+            distance = pixelDistance.append(i, x, y);
         }
         result.distance.push_back(distance);
-        const auto value = detail::rangeValueAt(frame, channel, point.x, point.y, outputUnit);
+        const auto value = detail::rangeValueAt(frame, channel, x, y, outputUnit);
         stats.add(value);
         result.values.push_back(value.value_or(std::numeric_limits<double>::quiet_NaN()));
     });
@@ -57,8 +58,8 @@ std::optional<RangeLineProfile> profileRangeLine(const RangeFrame& frame, RangeF
     } else if (calibrated) {
         // Refill only the output axis after a broken calibrated path. Never
         // mix physical and pixel distances or revisit the scalar observations.
-        detail::visitLine(path.sampled, [&](int i, detail::PixelPoint point) {
-            result.distance[static_cast<std::size_t>(i)] = pixelDistance.append(i, point);
+        detail::visitLine(path.sampled, [&](int i, int x, int y) {
+            result.distance[static_cast<std::size_t>(i)] = pixelDistance.append(i, x, y);
         });
     }
     result.statistics.total = stats.total;

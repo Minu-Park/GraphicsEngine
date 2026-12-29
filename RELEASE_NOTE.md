@@ -352,6 +352,8 @@
 - Add `GraphicsRangeFrameWriter.h` to `GraphicsEngine::Contracts`: a header-only 3D writer that acquires one destination block for a `RangeFrame`'s z/x/y, masks, intensity, confidence, raw and RGB channels, exposes aligned typed spans so the converter stores every sample once, and returns a frame whose sample buffers borrow that block. Without storage it allocates ordinary memory; refused storage drops the frame. Raw 16-bit imports normalise a big-endian device source. The block layout mirrors the encoded range array order so a worker slot publishes the frame in place without copying its arrays again.
 - Rename the `readGraphicsFrame()` image storage resolver to `StorageResolver` and let it replace encoded sample-array spans as well as image spans. A resolved array must be aligned to `alignof(T)`; a misaligned result fails the read, like an unaligned encoded span. A null result still leaves the encoded span in use.
 
+- Line profiles of height images are calculated faster on Windows. The values are unchanged.
+
 ## v1.10.0 (2026-11-14)
 
 - Add `GraphicsImageWriter.h` to `GraphicsEngine::Contracts`: a header-only writer that copies a device image buffer into a `GraphicsImage` with a plain copy, row-wise 16/32-bit byte-order swap, 16-bit mono shift, or 16-to-8-bit clamp. It writes caller-provided storage or ordinary memory exactly once; refused storage drops the frame.
