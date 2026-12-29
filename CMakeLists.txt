@@ -77,6 +77,8 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsCaptureInfo.h
     include/GraphicsEngine/frame/GraphicsChannelReader.h
     include/GraphicsEngine/frame/GraphicsData.h
+    include/GraphicsEngine/frame/GraphicsField.h
+    include/GraphicsEngine/frame/GraphicsFieldReader.h
     include/GraphicsEngine/frame/GraphicsFormatRegistry.h
     include/GraphicsEngine/frame/GraphicsFrameAssembler.h
     include/GraphicsEngine/frame/GraphicsFrameBuilder.h
@@ -274,6 +276,15 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(GraphicsEngineSampleChannelTests PRIVATE GraphicsEngine::Contracts)
     set_target_properties(GraphicsEngineSampleChannelTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     add_test(NAME GraphicsEngineSampleChannelTests COMMAND GraphicsEngineSampleChannelTests)
+    add_executable(GraphicsEngineFieldTests tests/GraphicsFieldTests.cpp)
+    target_link_libraries(GraphicsEngineFieldTests PRIVATE GraphicsEngine::Contracts)
+    set_target_properties(GraphicsEngineFieldTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    add_test(NAME GraphicsEngineFieldTests COMMAND GraphicsEngineFieldTests)
+    add_executable(GraphicsEngineRangeReaderTests tests/GraphicsRangeReaderTests.cpp)
+    target_include_directories(GraphicsEngineRangeReaderTests PRIVATE src)
+    target_link_libraries(GraphicsEngineRangeReaderTests PRIVATE GraphicsEngine::Contracts)
+    set_target_properties(GraphicsEngineRangeReaderTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    add_test(NAME GraphicsEngineRangeReaderTests COMMAND GraphicsEngineRangeReaderTests)
     foreach(mode 17 20)
         add_library(GraphicsEngineFrameLanguageMode${mode} OBJECT tests/GraphicsFrameLanguageModeTests.cpp)
         target_link_libraries(GraphicsEngineFrameLanguageMode${mode} PRIVATE GraphicsEngine::Contracts)

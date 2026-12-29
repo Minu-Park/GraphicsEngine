@@ -62,7 +62,10 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Derived source reference | 1 source component resource ID, 2 ordered part index (optional number; absent means entire component) |
 | Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
 | Source part samples | 1 samples (bytes) |
-| Source layout | 1 schema (1), 2 reported format identity (optional), 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list), 7 documented standard physical format (optional) |
+| Source layout | 1 schema (1), 2 reported format identity (optional), 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list), 7 documented standard physical format (optional), 8 declared channel (list), 9 declared mosaic pattern (optional) |
+| Channel | 1 role, 2 sample type, 3 bits, 4 columns per sample, 5 rows per sample, 6 sample position (optional) |
+| Sample position | 1 part index, 2 first bit, 3 group step in bits, 4 columns of a group, 5 row step in bits (signed), 6 word bits, 7 byte order, 8 bit order, 9 bit range (list): 1 first bit, 2 bits |
+| Mosaic pattern | 1 columns, 2 rows, 3 color (list): 1 channel role |
 | Format identity | 1 authority, 2 code (u64), 3 namespace code (optional u64), 4 vendor authority |
 | Extent | 1 width, 2 height (optional u64) |
 | Component address | optional u64 records: 1 container, 2 group, 3 source, 4 region, 5 component, 6 component type, 7 purpose |

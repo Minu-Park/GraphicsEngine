@@ -2,7 +2,6 @@
 
 #include "data/detail/GraphicsHistogramReduction.h"
 #include "data/detail/GraphicsNativeScalarSampling.h"
-#include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 
 #include <cmath>
@@ -54,10 +53,10 @@ GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsImage& image,
     });
 }
 
-GraphicsResult<HistogramAnalysis> histogramRectangle(const RangeFrame& frame, RangeFrameChannel field,
+GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsRangeReader& range, RangeFrameChannel field,
     GraphicsLengthUnit outputUnit, const RectangleRoi& roi, HistogramBinMode mode, int bins, double binWidth)
 {
-    if (!frame.isValid() || (field != RangeFrameChannel::Range
+    if (!range || (field != RangeFrameChannel::Range
         && field != RangeFrameChannel::Intensity && field != RangeFrameChannel::Confidence))
         return GraphicsFrameError::InvalidInput;
     HistogramBinPlanInput request;
@@ -66,12 +65,14 @@ GraphicsResult<HistogramAnalysis> histogramRectangle(const RangeFrame& frame, Ra
     request.mode = mode;
     request.requestedBins = bins;
     request.requestedWidth = binWidth;
-    return accumulateHistogram(request, [&](auto&& add) {
-        detail::visitRectangleSamples(roi, frame.width, frame.height, [&](int x, int y, int, int) {
-            add(detail::rangeValueAt(frame, field, x, y, outputUnit).value_or(
-                std::numeric_limits<double>::quiet_NaN()));
+    GraphicsResult<HistogramAnalysis> result = GraphicsFrameError::InvalidInput;
+    range.visit(field, outputUnit, [&](const auto& values) {
+        result = accumulateHistogram(request, [&](auto&& add) {
+            detail::visitRectangleSamples(roi, range.width(), range.height(),
+                                          [&](int x, int y, int, int) { add(values(x, y)); });
         });
     });
+    return result;
 }
 
 GraphicsResult<ImageAnalysis> analyze(const GraphicsImage& image, HistogramBinMode mode, int bins, double binWidth)

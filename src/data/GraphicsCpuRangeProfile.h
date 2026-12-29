@@ -28,6 +28,6 @@ struct RangeLineProfile
 // Invalid source layout returns no result. The source is borrowed for the
 // call and never copied or retained.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<RangeLineProfile> profileRangeLine(
-    const RangeFrame& frame, RangeFrameChannel channel, GraphicsLengthUnit outputUnit, PixelLine requested);
+    const GraphicsRangeReader& range, RangeFrameChannel channel, GraphicsLengthUnit outputUnit, PixelLine requested);
 
 } // namespace GraphicsCpu

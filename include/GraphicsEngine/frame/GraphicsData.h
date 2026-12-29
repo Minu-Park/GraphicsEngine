@@ -83,8 +83,6 @@ enum class RangeFrameXYCoordinateMode
     AffinePhysical
 };
 
-namespace GraphicsRangeGeometry::detail { struct RangeCoordinateAccess; }
-
 struct RangeFrame
 {
     int width = 0;
@@ -481,10 +479,6 @@ struct RangeFrame
     }
 
 private:
-    // The renderer can subtract a local origin before narrowing to Float32.
-    // Existing public physical-coordinate accessors retain their float contract.
-    friend struct GraphicsRangeGeometry::detail::RangeCoordinateAccess;
-
     [[nodiscard]] double precisePhysicalZAt(
         const std::size_t index, const GraphicsLengthUnit outputUnit) const noexcept
     {
@@ -575,9 +569,9 @@ enum class RangeFrameChannel
     case RangeFrameChannel::Range:
         return frame.isValid();
     case RangeFrameChannel::Intensity:
-        return frame.isValid() && !frame.intensity.empty();
+        return frame.isValid() && (!frame.intensity.empty() || !frame.intensityRaw.empty());
     case RangeFrameChannel::Confidence:
-        return frame.isValid() && !frame.confidence.empty();
+        return frame.isValid() && (!frame.confidence.empty() || !frame.confidenceRaw.empty());
     }
     return false;
 }

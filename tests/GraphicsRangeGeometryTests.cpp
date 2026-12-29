@@ -242,17 +242,18 @@ void preservesSignedCalibrationAndMaskedRowOrder()
     // even when an entire row contributes no points.
     namespace Identity = GraphicsRangeGeometry::detail;
     assert(Identity::hasPointRowStarts(grid, rows, cloud.xyz.size() / 3U));
+    const GraphicsRangeReader reader(grid);
     constexpr std::size_t originalSamples[] = {0, 1, 4, 5};
     for (std::size_t point = 0; point < 4; ++point)
     {
         const auto sample = originalSamples[point];
-        assert(Identity::sourceSampleForPoint(grid, rows, point) == sample);
-        assert(Identity::pointForSourceSample(grid, rows, sample) == point);
+        assert(Identity::sourceSampleForPoint(reader, rows, point) == sample);
+        assert(Identity::pointForSourceSample(reader, rows, sample) == point);
     }
-    assert(!Identity::sourceSampleForPoint(grid, rows, 4));
-    assert(!Identity::pointForSourceSample(grid, rows, 2));
-    assert(!Identity::pointForSourceSample(grid, rows, 3));
-    assert(!Identity::pointForSourceSample(grid, rows, 6));
+    assert(!Identity::sourceSampleForPoint(reader, rows, 4));
+    assert(!Identity::pointForSourceSample(reader, rows, 2));
+    assert(!Identity::pointForSourceSample(reader, rows, 3));
+    assert(!Identity::pointForSourceSample(reader, rows, 6));
 
     // Prefix data from the wrong geometry must not enter point lookup.
     assert(!Identity::hasPointRowStarts(grid, rows, 5));

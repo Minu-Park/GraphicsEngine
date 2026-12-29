@@ -401,6 +401,72 @@ void affineRangeRoundTrip()
 
 Bytes smallRecord() { return record(16U, {text(1U, "i"), number(16U, 1), number(17U, 1), number(18U, 1), number(19U, 1), place(25U, 0, 0, 1)}); }
 
+/** Channels that a producer declares cross a record with every fact that a reader needs. */
+void declaredChannelsRoundTrip()
+{
+    const Storage storage;
+    GraphicsSampleComponent source;
+    source.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor, 5U, std::nullopt, "Example vendor"};
+    source.layout.extent = GraphicsSampleExtent{2U, 2U};
+    source.layout.parts.emplace_back();
+    GraphicsChannel mosaic;
+    mosaic.role = GraphicsChannelRole::Mosaic;
+    mosaic.type = GraphicsSampleType::Signed;
+    mosaic.bits = 12U;
+    GraphicsSamplePosition position;
+    position.firstBit = 32U;
+    position.groupStepBits = 32U;
+    position.groupColumns = 2U;
+    position.rowStepBits = -32;
+    position.wordBits = 16U;
+    position.byteOrder = GraphicsSampleByteOrder::BigEndian;
+    position.bitRanges = {{4U, 12U}, {20U, 12U}};
+    mosaic.position = position;
+    GraphicsChannel unknown;
+    unknown.role = GraphicsChannelRole::Confidence;
+    source.layout.channels = {mosaic, unknown};
+    source.layout.mosaic = GraphicsMosaicPattern{2U, 1U, {GraphicsChannelRole::White, GraphicsChannelRole::Red}};
+    source.partBytes.push_back(storage.put<std::uint8_t>(0U, 0U, {0xFFU, 0xF0U, 0x80U, 0x00U, 0x00U, 0x10U, 0x7FU, 0xF0U}));
+
+    // The layout record after its first fields, written independently.
+    const Bytes layout = join({
+        number(1U, 1), record(2U, {text(1U, "Vendor"), number(2U, 5), text(4U, "Example vendor")}),
+        record(4U, {number(1U, 2), record(2U, {number(1U, 2)})}), record(6U, {number(3U, 3)}),
+        record(8U, {number(1U, 2), number(2U, 2), number(3U, 12), number(4U, 1), number(5U, 1),
+                    record(6U, {number(2U, 32), number(3U, 32), number(4U, 2), number(5U, -32), number(6U, 16),
+                                number(7U, 2), number(8U, 1), record(9U, {number(1U, 4), number(2U, 12)}),
+                                record(9U, {number(1U, 20), number(2U, 12)})})}),
+        record(8U, {number(1U, 15), number(4U, 1), number(5U, 1)}),
+        record(9U, {number(1U, 2), number(2U, 1), record(3U, {number(1U, 3)}), record(3U, {number(1U, 4)})})});
+    Bytes encoded;
+    assert(writeGraphicsSampleLayoutRecord(source.layout, encoded) && encoded == layout);
+
+    GraphicsFrameAssembler builder;
+    builder.content().sourceComponents.push_back({named("vendor"), source, std::nullopt});
+    const auto published = builder.publish();
+    assert(published);
+    const auto restored = read(write(published.value(), storage), storage);
+    assert(restored);
+    for (const GraphicsFrame* const frame : {&published.value(), &restored.value()})
+    {
+        const auto reader = frame->read(GraphicsChannelRef{"vendor", 0U});
+        assert(reader && reader.value(0, 0) == 1.0 && reader.value(1, 0) == 2047.0);
+        assert(reader.value(0, 1) == -1.0 && reader.value(1, 1) == -2048.0);
+        assert(!frame->read(GraphicsChannelRef{"vendor", 1U}));
+        const auto& kept = frame->sourceComponents()[0].payload.layout;
+        assert(kept.channels.size() == 2U && kept.channels[1].role == GraphicsChannelRole::Confidence);
+        assert(kept.mosaic && kept.mosaic->at(1U, 0U) == GraphicsChannelRole::Red);
+    }
+
+    // A record with a channel that cannot be read is refused, and so is one that is not a layout.
+    auto broken = source.layout;
+    broken.channels[0].position->part = 1U;
+    assert(!writeGraphicsSampleLayoutRecord(broken, encoded));
+    Bytes damaged = join({number(1U, 1), record(6U, {}),
+                          record(8U, {number(2U, 1), number(3U, 8), number(4U, 1), number(5U, 1), record(6U, {})})});
+    assert(!readGraphicsSampleLayoutRecord(damaged.data(), damaged.size()));
+}
+
 /** Original source records describe the bytes, including reported zeros and padding, without interpreting them. */
 void sourceLayoutsAndPhysicalPartsRoundTrip()
 {
@@ -1711,6 +1777,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--source-layout")
     {
         sourceLayoutsAndPhysicalPartsRoundTrip();
+        declaredChannelsRoundTrip();
         reportedAndStandardLayoutIdentitiesRoundTrip();
         encodedSourceJpegAliasesRoundTrip();
         aliasRecordsRequestOnlyPhysicalParts();
@@ -1734,6 +1801,7 @@ int main(int argc, char** argv)
     rasterCoverageRoundTrip();
     affineRangeRoundTrip();
     sourceLayoutsAndPhysicalPartsRoundTrip();
+    declaredChannelsRoundTrip();
     reportedAndStandardLayoutIdentitiesRoundTrip();
     encodedSourceJpegAliasesRoundTrip();
     aliasRecordsRequestOnlyPhysicalParts();

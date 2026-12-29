@@ -6,11 +6,15 @@
  */
 
 #include "GraphicsCaptureInfo.h"
+#include "GraphicsChannelReader.h"
 #include "GraphicsData.h"
+#include "GraphicsField.h"
+#include "GraphicsFieldReader.h"
 #include "GraphicsImage.h"
 #include "GraphicsRasterCoverage.h"
 #include "GraphicsSampleComponent.h"
 #include "GraphicsSourceView.h"
+#include "GraphicsStandardChannels.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -552,6 +556,8 @@ private:
         // Only the rules of a surface read samples.
         if constexpr (std::is_same_v<Payload, SurfaceMeshData>)
             if (!readSamples) return structureProblem(payload);
+        if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
+            if (const char* const problem = channelDeclarationProblem(payload.layout)) return problem;
         return payloadProblem(payload);
     }
 
@@ -860,6 +866,23 @@ public:
     [[nodiscard]] GraphicsResourceView<GraphicsSampleComponentResource> sourceComponents() const noexcept
     {
         return m_content ? m_content->sourceComponents.view() : GraphicsResourceView<GraphicsSampleComponentResource>();
+    }
+
+    /** Opens a channel of a source component. The reader tells why, if that is not possible. */
+    [[nodiscard]] GraphicsChannelReader read(const GraphicsChannelRef& reference) const
+    {
+        for (const auto& source : sourceComponents())
+            if (source.descriptor.id == reference.componentId)
+                return {source.payload, graphicsChannelLayout(source.payload.layout), reference.channel};
+        return GraphicsChannelReader("the frame has no such source component");
+    }
+
+    /** Opens the samples of a field, its calibration and its validity. */
+    [[nodiscard]] GraphicsFieldReader read(const GraphicsField& field) const
+    {
+        std::optional<GraphicsChannelReader> validity;
+        if (field.validity) validity = read(*field.validity);
+        return {read(field.samples), field, std::move(validity)};
     }
 
     /**

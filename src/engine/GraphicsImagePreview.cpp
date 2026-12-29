@@ -1,4 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -45,6 +46,24 @@ GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& source, const
     return result;
 }
 
+namespace {
+/** Number of valid heights; counting ends at `enough`. */
+std::size_t validHeights(const RangeFrame& frame, std::size_t enough = (std::numeric_limits<std::size_t>::max)()) {
+    const GraphicsRangeReader range(frame);
+    std::size_t result = 0U;
+    range.visit(RangeFrameChannel::Range, range.lengthUnit(), [&](const auto& heights) {
+        std::size_t count = 0U;
+        for (int y = 0; y < range.height() && count < enough; ++y)
+            for (int x = 0; x < range.width() && count < enough; ++x) {
+                const double height = heights(x, y);
+                count += height == height ? 1U : 0U;
+            }
+        result = count;
+    });
+    return result;
+}
+}
+
 GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& source, const QRect& rect, int maximumDimension) {
     GraphicsImagePreview result;
     result.sourceRect = rect;
@@ -67,9 +86,7 @@ GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& source, const QR
     for (int channel = 0; channel < 3; ++channel) result.invalidColor[channel] = qRound(kInvalidDataColor[channel] * 255.0);
     // The converter maps physical Z in millimeters unless the unit is unspecified (unitless).
     result.zUnit = source.lengthUnit == GraphicsLengthUnit::Unspecified ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Millimeter;
-    bool anyValid = false;
-    for (std::size_t index = 0; index < source.zValues.size() && !anyValid; ++index) anyValid = source.rangeSampleIsValid(index);
-    if (anyValid) {
+    if (validHeights(source, 1U) != 0U) {
         const auto resolved = converter.resolvedOptions();
         const auto& displayed = resolved.rainbowRanges.at(rainbowRangeKeyFor(resolved.scalarSource));
         result.zMin = displayed.minimum;
@@ -148,7 +165,7 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
     const RangeFrame& projected = range.value();
     projection.width = projected.width;
     projection.height = projected.height;
-    for (std::size_t index = 0; index < projected.zValues.size(); ++index) projection.validCells += projected.rangeSampleIsValid(index) ? 1U : 0U;
+    projection.validCells = validHeights(projected);
     result.preview = makeGraphicsRangePreview(projected, QRect(0, 0, projected.width, projected.height), options.maximumDimension);
     if (result.preview.image.isNull()) result.failure = GraphicsGeometryPreviewError::Conversion;
     return result;

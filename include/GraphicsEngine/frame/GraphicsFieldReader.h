@@ -1,0 +1,179 @@
+#pragma once
+
+/**
+ * @file GraphicsFieldReader.h
+ * @brief Reads the calibrated values of a field.
+ */
+
+#include "GraphicsChannelReader.h"
+#include "GraphicsField.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+namespace graphics_channel_detail
+{
+/** Like std::isfinite(), which is a function call for each sample with some compilers. */
+[[nodiscard]] inline bool isFinite(const double value) noexcept { return value - value == 0.0; }
+
+/** Calibrated samples; an invalid one is NaN. */
+template <typename Samples>
+struct CalibratedSamples
+{
+    Samples samples;
+    double scale;
+    double offset;
+    /** NaN, which equals nothing, if no value is invalid. */
+    double invalid;
+
+    [[nodiscard]] double operator()(const int column, const int row) const noexcept
+    {
+        const double stored = samples(column, row);
+        const double value = stored * scale + offset;
+        return stored == invalid || !isFinite(value) ? std::numeric_limits<double>::quiet_NaN() : value;
+    }
+};
+
+/** Calibrated samples with a byte for each of them that is zero for an invalid one. */
+template <typename Samples>
+struct MaskedSamples
+{
+    CalibratedSamples<Samples> values;
+    GraphicsChannelView<std::uint8_t> mask;
+
+    [[nodiscard]] double operator()(const int column, const int row) const noexcept
+    {
+        return mask(column, row) == 0U ? std::numeric_limits<double>::quiet_NaN() : values(column, row);
+    }
+};
+} // namespace graphics_channel_detail
+
+/**
+ * @brief The values of one field, in the unit of the resource that holds it.
+ *
+ * GraphicsFrame::read() opens it. Like a GraphicsChannelReader it keeps the memory of the frame, so use it within one
+ * operation and do not store it.
+ */
+class GraphicsFieldReader final
+{
+public:
+    GraphicsFieldReader() noexcept = default;
+
+    /** `field` supplies the calibration. `validity` is the reader of `field.validity`, if the field has one. */
+    GraphicsFieldReader(GraphicsChannelReader samples, const GraphicsField& field,
+                        std::optional<GraphicsChannelReader> validity = std::nullopt)
+        : m_samples(std::move(samples))
+        , m_validity(std::move(validity))
+        , m_scale(field.scale)
+        , m_offset(field.offset)
+        , m_invalid(field.invalidValue.value_or(std::numeric_limits<double>::quiet_NaN()))
+        , m_problem(m_samples.problem())
+    {
+        if (m_problem != nullptr) return;
+        if (!std::isfinite(m_scale) || !std::isfinite(m_offset)) m_problem = "the scale and the offset must be finite";
+        else if (field.validity.has_value() != m_validity.has_value()) m_problem = "the validity channel was not opened";
+        else if (!m_validity) return;
+        else if (!*m_validity) m_problem = m_validity->problem();
+        else if (m_validity->width() != m_samples.width() || m_validity->height() != m_samples.height())
+            m_problem = "the validity channel has another size than the samples";
+        else m_mask = m_validity->view<std::uint8_t>().value_or(GraphicsChannelView<std::uint8_t>{});
+    }
+
+    /** Whether the field can be read. */
+    [[nodiscard]] explicit operator bool() const noexcept { return m_problem == nullptr; }
+    /** Why the field cannot be read, or null. */
+    [[nodiscard]] const char* problem() const noexcept { return m_problem; }
+
+    [[nodiscard]] int width() const noexcept { return m_problem == nullptr ? m_samples.width() : 0; }
+    [[nodiscard]] int height() const noexcept { return m_problem == nullptr ? m_samples.height() : 0; }
+
+    /** The channel itself, for its type and for stored values whether they are valid or not. */
+    [[nodiscard]] const GraphicsChannelReader& samples() const noexcept { return m_samples; }
+
+    /** The value as the producer stored it. Nothing for a missing sample; an invalid one keeps its value. */
+    [[nodiscard]] std::optional<double> value(const int column, const int row) const noexcept
+    {
+        return m_problem == nullptr ? m_samples.value(column, row) : std::nullopt;
+    }
+
+    /** The calibrated value. Nothing for an invalid or missing sample. */
+    [[nodiscard]] std::optional<double> physical(const int column, const int row) const noexcept
+    {
+        const auto stored = value(column, row);
+        if (!stored || *stored == m_invalid) return std::nullopt;
+        if (m_mask.data != nullptr)
+        {
+            if (m_mask(column, row) == 0U) return std::nullopt;
+        }
+        else if (m_validity)
+        {
+            const auto valid = m_validity->value(column, row);
+            if (!valid || *valid == 0.0) return std::nullopt;
+        }
+        const double calibrated = *stored * m_scale + m_offset;
+        return graphics_channel_detail::isFinite(calibrated) ? std::optional<double>(calibrated) : std::nullopt;
+    }
+
+    /**
+     * @brief Calls `body` once with a function `values(column, row)` that returns the calibrated value as a double.
+     *
+     * An invalid or missing sample is NaN. The rules of GraphicsChannelReader::visit() apply.
+     */
+    template <typename Body>
+    void visit(Body&& body) const
+    {
+        if (m_problem != nullptr) return;
+        if (m_validity && m_mask.data == nullptr)
+        {
+            // Validity that is not one byte for each sample is rare, so it has no loop of its own.
+            body([this](const int column, const int row) noexcept {
+                return physical(column, row).value_or(std::numeric_limits<double>::quiet_NaN());
+            });
+            return;
+        }
+        m_samples.visit([&](const auto& samples) { calibrate(samples, body); });
+    }
+
+    /**
+     * Like visit(), for a large `body`: it is compiled only for samples that the memory holds as numbers of the types T,
+     * and once for every other kind of storage, whose samples are read one by one.
+     */
+    template <typename... T, typename Body>
+    void visitAs(Body&& body) const
+    {
+        if (m_problem != nullptr) return;
+        const auto tryType = [&](auto zero) {
+            const auto samples = m_samples.view<decltype(zero)>();
+            if (samples) calibrate(*samples, body);
+            return samples.has_value();
+        };
+        if ((!m_validity || m_mask.data != nullptr) && (tryType(T{}) || ...)) return;
+        body([this](const int column, const int row) noexcept {
+            return physical(column, row).value_or(std::numeric_limits<double>::quiet_NaN());
+        });
+    }
+
+private:
+    template <typename Samples, typename Body>
+    void calibrate(const Samples& samples, Body& body) const
+    {
+        using namespace graphics_channel_detail;
+        const CalibratedSamples<Samples> values{samples, m_scale, m_offset, m_invalid};
+        if (m_mask.data != nullptr) body(MaskedSamples<Samples>{values, m_mask});
+        else body(values);
+    }
+
+    GraphicsChannelReader m_samples;
+    std::optional<GraphicsChannelReader> m_validity;
+    /** The validity directly, if it is one byte for each sample. */
+    GraphicsChannelView<std::uint8_t> m_mask;
+    double m_scale = 1.0;
+    double m_offset = 0.0;
+    double m_invalid = std::numeric_limits<double>::quiet_NaN();
+    const char* m_problem = "no field was opened";
+};

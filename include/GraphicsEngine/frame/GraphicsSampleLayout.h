@@ -8,6 +8,8 @@
  * They do not create a frame, allocate memory, or assert that a format can be decoded.
  */
 
+#include "GraphicsSampleChannels.h"
+
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -71,22 +73,6 @@ enum class GraphicsSampleStorageKind : std::uint8_t
     Array,
     Encoded,
     Opaque
-};
-
-enum class GraphicsSampleByteOrder : std::uint8_t
-{
-    Unspecified,
-    LittleEndian,
-    BigEndian,
-    NotApplicable
-};
-
-enum class GraphicsSampleBitOrder : std::uint8_t
-{
-    Unspecified,
-    LeastSignificantFirst,
-    MostSignificantFirst,
-    NotApplicable
 };
 
 /**
@@ -209,4 +195,10 @@ struct GraphicsSampleComponentLayout
      * A canonical PFNC or GigE Vision identity, not a second reported fact or converted payload.
      */
     std::optional<GraphicsFormatIdentity> standardLayoutFormat;
+    /** How to read a format that GraphicsEngine does not know. Leave this empty for a standard format, whose channels
+     * GraphicsEngine derives itself. The size of the component is `extent`.
+     */
+    std::vector<GraphicsChannel> channels;
+    /** The filter of a declared channel with the role Mosaic. */
+    std::optional<GraphicsMosaicPattern> mosaic;
 };

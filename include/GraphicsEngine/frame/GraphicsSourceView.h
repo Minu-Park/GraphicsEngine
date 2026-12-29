@@ -216,6 +216,14 @@ struct SourceLayoutResolution
     return component.format ? component.format : plane.format;
 }
 
+/** The registered format of all samples of a component that has at least one part, or null. */
+[[nodiscard]] inline const GraphicsRegisteredFormat* registeredSourceFormat(
+    const GraphicsSampleComponentLayout& layout) noexcept
+{
+    return layout.parts.size() == 1U ? sourceRasterFormat(layout, layout.parts.front())
+                                     : resolveSourceLayout(layout.format, layout.standardLayoutFormat).format;
+}
+
 /**
  * Official GenTL 1.6 §6.4.4.5 PAYLOAD_TYPE_JPEG (5) and PART_DATATYPE_JPEG (10).
  * Neither is a PFNC pixel-format identifier. The declared encoding, never

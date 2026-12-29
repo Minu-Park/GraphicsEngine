@@ -2,12 +2,14 @@
 
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "data/detail/GraphicsRangeSurfaceStorage.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsRangeReader.h"
 #include "graphics/data/GraphicsFiniteRange.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -28,27 +30,28 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
     using PointId = typename Topology::PointId;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
     if (stopped() || !frame.canDeriveSurface()) return {};
+    const GraphicsRangeReader range(frame);
     const int width = frame.width, height = frame.height;
     const auto samples = static_cast<std::size_t>(width) * height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
-    const bool explicitCoordinates = !frame.xValues.empty() || !frame.yValues.empty();
+    const bool explicitCoordinates = range.hasPhysicalXY() && !range.hasEvenXY();
     auto topology = std::make_shared<Topology>();
     topology->width = width; topology->height = height;
     topology->explicitCoordinates = explicitCoordinates;
     topology->renderable.resize(samples);
     auto* flags = topology->renderable.data();
-#pragma omp parallel for schedule(static) if(parallel)
-    for (int y = 0; y < height; ++y) {
-        if (stopped()) continue;
-        for (int x = 0; x < width; ++x) {
-            if ((x & 4095) == 0 && stopped()) break;
-            const auto index = static_cast<std::size_t>(y) * width + x;
-            flags[index] = (frame.validMask.empty() || frame.validMask[index] != 0)
-                && std::isfinite(frame.heightMapXAt(index, x))
-                && std::isfinite(frame.heightMapYAt(index, y))
-                && std::isfinite(frame.physicalZAt(index));
+    range.visitPositions([&](const auto& positions) {
+        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
+        [[maybe_unused]] const bool parallelRows = parallel;
+#pragma omp parallel for schedule(static) if(parallelRows)
+        for (int y = 0; y < height; ++y) {
+            if (stopped()) continue;
+            for (int x = 0; x < width; ++x) {
+                if ((x & 4095) == 0 && stopped()) break;
+                flags[static_cast<std::size_t>(y) * width + x] = static_cast<bool>(positions(x, y));
+            }
         }
-    }
+    });
     if (stopped()) return {};
     if (previous && previous->width == width && previous->height == height
         && previous->explicitCoordinates == explicitCoordinates
@@ -125,6 +128,15 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
     return topology;
 }
 
+/** Reads the samples at `columns` and `rows`; an invalid one is NaN. */
+inline void readSamples(const GraphicsFieldReader& field, const int* columns, const int* rows,
+                        const std::ptrdiff_t count, float* output)
+{
+    field.visitAs<float, std::uint16_t>([&](const auto& values) {
+        for (std::ptrdiff_t i = 0; i < count; ++i) output[i] = static_cast<float>(values(columns[i], rows[i]));
+    });
+}
+
 // Explicit materialization for consumers that need independent compact
 // geometry arrays. RHI packs positions and colors directly from the original
 // Range and does not need these arrays.
@@ -137,34 +149,49 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
     auto topology = prepareRangeSurfaceTopology(frame, std::move(previous), cancelled);
     if (!topology || stopped()) return std::nullopt;
+    const GraphicsRangeReader source(frame);
     const int width = frame.width;
     const auto samples = static_cast<std::size_t>(width) * frame.height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
     output.topology = std::move(topology);
     const auto points = output.topology->validIndices.size();
     output.xyz.resize(points * 3); output.heights.resize(points);
-    const bool intensity = frame.intensity.size() == samples, confidence = frame.confidence.size() == samples;
+    const bool intensity = bool(source.field(RangeFrameChannel::Intensity));
+    const bool confidence = bool(source.field(RangeFrameChannel::Confidence));
     const bool rgb = frame.rgb.size() == samples * 3;
     output.intensity.resize(intensity ? points : 0); output.confidence.resize(confidence ? points : 0);
     output.rgb.resize(rgb ? points * 3 : 0);
     // Same row-major points and fields as the synchronous renderer, with fewer
     // team launches. No additional simultaneous derived OpenMP job is allowed.
-#pragma omp parallel for schedule(static) if(parallel)
-    for (std::ptrdiff_t block = 0; block < static_cast<std::ptrdiff_t>(points); block += 4096) {
-        if (stopped()) continue;
-        const auto end = std::min(block + 4096, static_cast<std::ptrdiff_t>(points));
-        for (auto point = block; point < end; ++point) {
-            const auto index = output.topology->validIndices[static_cast<std::size_t>(point)];
-            const int x = static_cast<int>(index % width), y = static_cast<int>(index / width);
-            const float z = static_cast<float>(frame.physicalZAt(index));
-            output.xyz[point * 3] = static_cast<float>(frame.heightMapXAt(index, x));
-            output.xyz[point * 3 + 1] = static_cast<float>(frame.heightMapYAt(index, y));
-            output.xyz[point * 3 + 2] = z; output.heights[point] = z;
-            if (intensity) output.intensity[point] = frame.intensitySampleIsValid(index) ? frame.intensity[index] : std::numeric_limits<float>::quiet_NaN();
-            if (confidence) output.confidence[point] = frame.confidenceSampleIsValid(index) ? frame.confidence[index] : std::numeric_limits<float>::quiet_NaN();
-            if (rgb) std::copy_n(frame.rgb.data() + index * 3, 3, output.rgb.data() + point * 3);
+    source.visitPositions([&](const auto& positions) {
+        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
+        [[maybe_unused]] const bool parallelBlocks = parallel;
+#pragma omp parallel for schedule(static) if(parallelBlocks)
+        for (std::ptrdiff_t block = 0; block < static_cast<std::ptrdiff_t>(points); block += 4096) {
+            if (stopped()) continue;
+            const auto count = std::min<std::ptrdiff_t>(4096, static_cast<std::ptrdiff_t>(points) - block);
+            const auto* const indices = output.topology->validIndices.data() + block;
+            std::array<int, 4096> columns, rows;
+            for (std::ptrdiff_t i = 0; i < count; ++i) {
+                columns[i] = static_cast<int>(indices[i] % width);
+                rows[i] = static_cast<int>(indices[i] / width);
+                const auto position = positions(columns[i], rows[i]);
+                float* const xyz = output.xyz.data() + (block + i) * 3;
+                xyz[0] = static_cast<float>(position.x);
+                xyz[1] = static_cast<float>(position.y);
+                xyz[2] = output.heights[block + i] = static_cast<float>(position.height);
+            }
+            if (intensity)
+                readSamples(source.field(RangeFrameChannel::Intensity), columns.data(), rows.data(), count,
+                            output.intensity.data() + block);
+            if (confidence)
+                readSamples(source.field(RangeFrameChannel::Confidence), columns.data(), rows.data(), count,
+                            output.confidence.data() + block);
+            if (rgb)
+                for (std::ptrdiff_t i = 0; i < count; ++i)
+                    std::copy_n(frame.rgb.data() + indices[i] * 3, 3, output.rgb.data() + (block + i) * 3);
         }
-    }
+    });
     if (stopped()) return std::nullopt;
     const auto rangeOf = [&](const std::vector<float>& values) -> std::optional<Range> {
         Range range;

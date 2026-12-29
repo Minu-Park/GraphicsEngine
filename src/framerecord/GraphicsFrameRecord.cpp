@@ -340,6 +340,43 @@ void describePartLayout(Io& io, Part& part)
     io.optional(11U, part.standardLayoutFormat, [&io](auto& format) { describeFormatIdentity(io, format); });
 }
 
+template <typename Io, typename Position>
+void describeSamplePosition(Io& io, Position& position)
+{
+    io.value(1U, position.part);
+    io.value(2U, position.firstBit);
+    io.value(3U, position.groupStepBits);
+    io.value(4U, position.groupColumns);
+    io.value(5U, position.rowStepBits);
+    io.value(6U, position.wordBits);
+    io.value(7U, position.byteOrder);
+    io.value(8U, position.bitOrder);
+    io.list(9U, position.bitRanges, graphics_frame_detail::kMaximumBitRanges, [&io](auto& range) {
+        io.value(1U, range.firstBit);
+        io.value(2U, range.bits);
+    });
+}
+
+template <typename Io, typename Channel>
+void describeChannel(Io& io, Channel& channel)
+{
+    io.value(1U, channel.role);
+    io.value(2U, channel.type);
+    io.value(3U, channel.bits);
+    io.value(4U, channel.columnsPerSample);
+    io.value(5U, channel.rowsPerSample);
+    io.optional(6U, channel.position, [&io](auto& position) { describeSamplePosition(io, position); });
+}
+
+template <typename Io, typename Mosaic>
+void describeMosaic(Io& io, Mosaic& mosaic)
+{
+    io.value(1U, mosaic.columns);
+    io.value(2U, mosaic.rows);
+    io.list(3U, mosaic.colors, graphics_frame_detail::kMaximumMosaicColors,
+            [&io](auto& color) { io.value(1U, color); });
+}
+
 template <typename Io, typename Layout>
 [[nodiscard]] bool describeSourceLayout(Io& io, Layout& layout)
 {
@@ -353,6 +390,9 @@ template <typename Io, typename Layout>
     io.list(6U, layout.parts, GraphicsSampleComponent::kMaximumParts,
             [&io](auto& part) { describePartLayout(io, part); });
     io.optional(7U, layout.standardLayoutFormat, [&io](auto& format) { describeFormatIdentity(io, format); });
+    io.list(8U, layout.channels, graphics_frame_detail::kMaximumChannels,
+            [&io](auto& channel) { describeChannel(io, channel); });
+    io.optional(9U, layout.mosaic, [&io](auto& mosaic) { describeMosaic(io, mosaic); });
     return version == 1U && !graphics_frame_detail::sourceLayoutProblem(layout);
 }
 

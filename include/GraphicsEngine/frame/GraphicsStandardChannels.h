@@ -524,10 +524,23 @@ inline void addPlane(const Format& format, const std::string_view samples, const
 }
 } // namespace graphics_channel_table
 
+namespace graphics_frame_detail
+{
+/** Why a producer cannot declare the channels of this component itself, or null. */
+[[nodiscard]] inline const char* channelDeclarationProblem(const GraphicsSampleComponentLayout& component) noexcept
+{
+    if (component.channels.empty() || component.parts.empty()) return nullptr;
+    const auto* registered = registeredSourceFormat(component);
+    return registered != nullptr && graphics_channel_table::find(*registered) != nullptr
+        ? "a standard format has its own channels" : nullptr;
+}
+} // namespace graphics_frame_detail
+
 /**
  * @brief The channels of a source component, from the format and the layout that its producer reported.
  *
- * Nothing is guessed. If a fact is missing, `problem` names it, and the affected channels have no position.
+ * GraphicsEngine derives the channels of a standard format. Those of another format are the ones that the producer
+ * declared. Nothing is guessed. If a fact is missing, `problem` names it, and the affected channels have no position.
  */
 [[nodiscard]] inline GraphicsChannelLayout graphicsChannelLayout(const GraphicsSampleComponentLayout& component)
 {
@@ -556,18 +569,25 @@ inline void addPlane(const Format& format, const std::string_view samples, const
             fail("the sizes of the component and its part differ");
     }
 
-    const auto* registered = component.parts.size() == 1U
-        ? graphics_frame_detail::sourceRasterFormat(component, firstPart)
-        : graphics_frame_detail::resolveSourceLayout(component.format, component.standardLayoutFormat).format;
-    if (registered == nullptr)
+    const auto* registered = graphics_frame_detail::registeredSourceFormat(component);
+    const Format* format = registered != nullptr ? find(*registered) : nullptr;
+    if (format == nullptr && !component.channels.empty())
     {
-        fail("the format is not a known standard format");
+        result.channels = component.channels;
+        result.mosaic = component.mosaic;
+        // Without the size of the component no sample can be located.
+        const bool located = result.problem == nullptr;
+        for (auto& channel : result.channels)
+        {
+            if (!located) channel.position.reset();
+            else if (!channel.position) fail("the position of the samples is not described");
+        }
         return result;
     }
-    const Format* format = find(*registered);
     if (format == nullptr)
     {
-        fail("the arrangement of this format is not described");
+        fail(registered == nullptr ? "the format is not a known standard format"
+                                   : "the arrangement of this format is not described");
         return result;
     }
     if (!format->mosaic.empty()) result.mosaic = mosaicPattern(format->mosaic);

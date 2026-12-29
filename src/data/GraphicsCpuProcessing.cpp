@@ -1,7 +1,6 @@
 #include "data/GraphicsCpuProcessing.h"
 #include "data/detail/GraphicsAnalysisPixelReader.h"
 #include "data/detail/GraphicsNativeScalarSampling.h"
-#include "data/detail/GraphicsRangeSampling.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 
 #include "engine/GraphicsFrameInternals.h"
@@ -91,15 +90,18 @@ GraphicsResult<SampleStatistics> measureRectangle(const GraphicsImage& image, co
     return finiteStatistics(accumulator);
 }
 
-GraphicsResult<SampleStatistics> measureRectangle(const RangeFrame& frame, RangeFrameChannel field,
+GraphicsResult<SampleStatistics> measureRectangle(const GraphicsRangeReader& range, RangeFrameChannel field,
     GraphicsLengthUnit outputUnit, const RectangleRoi& roi) noexcept
 {
-    if (!frame.isValid() || (field != RangeFrameChannel::Range && field != RangeFrameChannel::Intensity
+    if (!range || (field != RangeFrameChannel::Range && field != RangeFrameChannel::Intensity
         && field != RangeFrameChannel::Confidence))
         return GraphicsFrameError::InvalidInput;
     detail::StatisticsAccumulator accumulator;
-    detail::visitRectangleSamples(roi, frame.width, frame.height, [&](int x, int y, int, int) {
-        accumulator.add(detail::rangeValueAt(frame, field, x, y, outputUnit));
+    range.visit(field, outputUnit, [&](const auto& values) {
+        detail::StatisticsAccumulator local;
+        detail::visitRectangleSamples(roi, range.width(), range.height(),
+                                      [&](int x, int y, int, int) { local.add(values(x, y)); });
+        accumulator = local;
     });
     return finiteStatistics(accumulator);
 }

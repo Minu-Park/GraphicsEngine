@@ -236,9 +236,10 @@ public:
     /** The stored value. Nothing for a pixel outside the component or a sample beyond the received bytes. */
     [[nodiscard]] std::optional<double> value(const int column, const int row) const noexcept
     {
+        if (column < 0 || row < 0 || column >= m_width || row >= m_height) return std::nullopt;
+        if (m_word != Word::None) return wordValue(column, row);
         std::uint64_t code = 0U;
-        if (column < 0 || row < 0 || column >= m_width || row >= m_height || !read(column, row, code))
-            return std::nullopt;
+        if (!read(column, row, code)) return std::nullopt;
         return graphics_channel_detail::number(code, m_channel.type, m_channel.bits);
     }
 
@@ -338,6 +339,13 @@ public:
     }
 
 private:
+    friend class GraphicsFrame;
+
+    explicit GraphicsChannelReader(const char* const problem) noexcept
+        : m_problem(problem)
+    {
+    }
+
     static constexpr std::uint64_t kMaximumSize = static_cast<std::uint64_t>((std::numeric_limits<int>::max)());
     /** Leaves room to add a few positions without an overflow. */
     static constexpr std::int64_t kMaximumBit = (std::numeric_limits<std::int64_t>::max)() / 8;
@@ -349,6 +357,20 @@ private:
         Bits,
         Groups,
         Split
+    };
+
+    /** The kinds of ordinary numbers that value() reads directly. */
+    enum class Word : std::uint8_t
+    {
+        None,
+        Unsigned8,
+        Unsigned16,
+        Unsigned32,
+        Signed8,
+        Signed16,
+        Signed32,
+        Float32,
+        Float64
     };
 
     [[nodiscard]] static bool isPowerOfTwo(const std::uint32_t value) noexcept { return (value & (value - 1U)) == 0U; }
@@ -403,6 +425,27 @@ private:
         return static_cast<T>(value);
     }
 
+    /** The value of a sample that is an ordinary number of this computer. */
+    [[nodiscard]] double wordValue(const int column, const int row) const noexcept
+    {
+        const auto* const bytes = m_firstWord + row * m_rowStepBytes + column * m_columnStepBytes;
+        const auto load = [bytes](auto word) noexcept {
+            std::memcpy(&word, bytes, sizeof(word));
+            return static_cast<double>(word);
+        };
+        switch (m_word)
+        {
+        case Word::Unsigned8: return load(std::uint8_t{});
+        case Word::Unsigned16: return load(std::uint16_t{});
+        case Word::Unsigned32: return load(std::uint32_t{});
+        case Word::Signed8: return load(std::int8_t{});
+        case Word::Signed16: return load(std::int16_t{});
+        case Word::Signed32: return load(std::int32_t{});
+        case Word::Float32: return load(float{});
+        default: return load(double{});
+        }
+    }
+
     [[nodiscard]] const std::uint8_t* wordAt(const int row) const noexcept
     {
         return m_bytes.data() + static_cast<std::ptrdiff_t>(m_firstBit / 8 + row * (m_rowStepBits / 8));
@@ -412,7 +455,6 @@ private:
                                    const std::size_t index)
     {
         using ByteOrder = GraphicsSampleByteOrder;
-        using Type = GraphicsSampleType;
         if (index >= layout.channels.size())
             return layout.problem != nullptr ? layout.problem : "the component has no such channel";
         m_channel = layout.channels[index];
@@ -425,37 +467,10 @@ private:
         m_bytes = component.partBytes[position.part];
         if (m_bytes.size() > static_cast<std::size_t>(kMaximumBit / 8)) return "the part is too large";
 
-        const unsigned bits = m_channel.bits;
-        if (m_channel.type == Type::Float ? bits != 16U && bits != 32U && bits != 64U
-            : m_channel.type == Type::Unsigned || m_channel.type == Type::Signed ? bits == 0U || bits > 53U
-                                                                                : true)
-            return m_channel.type == Type::Unknown ? "the type of the samples is not described"
-                                                   : "samples of this size are not supported";
-        if (m_channel.columnsPerSample == 0U || m_channel.rowsPerSample == 0U || position.groupColumns == 0U
-            || m_channel.columnsPerSample > kMaximumSize || m_channel.rowsPerSample > kMaximumSize
-            || position.groupColumns > kMaximumSize || position.bitRanges.empty()
-            || position.bitRanges.size() % position.groupColumns != 0U)
-            return "the arrangement of the samples is not valid";
+        if (const char* const problem = graphics_frame_detail::channelProblem(m_channel, position)) return problem;
         m_rangesPerSample = position.bitRanges.size() / position.groupColumns;
-        for (std::size_t first = 0U; first < position.bitRanges.size(); first += m_rangesPerSample)
-        {
-            unsigned sum = 0U;
-            for (std::size_t i = 0U; i < m_rangesPerSample; ++i)
-            {
-                const unsigned part = position.bitRanges[first + i].bits;
-                if (part == 0U || part > 64U || (sum += part) > bits) return "the bit ranges do not form a sample";
-            }
-            if (sum != bits) return "the bit ranges do not form a sample";
-        }
-
         const bool most = position.bitOrder == GraphicsSampleBitOrder::MostSignificantFirst;
-        if (!most && position.bitOrder != GraphicsSampleBitOrder::LeastSignificantFirst)
-            return "the bit order is not described";
         const unsigned word = position.wordBits;
-        if ((word != 8U && word != 16U && word != 32U && word != 64U) || (most && word != 8U))
-            return "words of this size are not supported";
-        if (word != 8U && position.byteOrder != ByteOrder::LittleEndian && position.byteOrder != ByteOrder::BigEndian)
-            return "the byte order is not described";
         m_swap = word != 8U && position.byteOrder == ByteOrder::BigEndian ? word / 8U - 1U : 0U;
 
         m_width = static_cast<int>(layout.width);
@@ -542,6 +557,7 @@ private:
         const std::size_t nativeSwap = little ? 0U : bits / 8U - 1U;
         m_words = even && (bits == 8U || bits == 16U || bits == 32U || bits == 64U) && m_swap == nativeSwap
             && m_firstBit % 8 == 0 && m_rowStepBits % 8 == 0 && m_columnStepBits % 8 == 0;
+        chooseWord();
         if (!little || m_swap != 0U || m_channel.type != GraphicsSampleType::Unsigned || bits > 32U) return;
         if (m_bytes.size() < 8U) return;
         if (even) m_loop = Loop::Bits;
@@ -552,6 +568,23 @@ private:
             if (m_rangesPerSample == 1U) m_loop = Loop::Groups;
             else if (groupsBeginInside && isSplit()) m_loop = Loop::Split;
         }
+    }
+
+    void chooseWord() noexcept
+    {
+        m_word = matches<std::uint8_t>() ? Word::Unsigned8
+            : matches<std::uint16_t>()   ? Word::Unsigned16
+            : matches<std::uint32_t>()   ? Word::Unsigned32
+            : matches<std::int8_t>()     ? Word::Signed8
+            : matches<std::int16_t>()    ? Word::Signed16
+            : matches<std::int32_t>()    ? Word::Signed32
+            : matches<float>()           ? Word::Float32
+            : matches<double>()          ? Word::Float64
+                                         : Word::None;
+        if (m_word == Word::None) return;
+        m_firstWord = wordAt(0);
+        m_rowStepBytes = static_cast<std::ptrdiff_t>(m_rowStepBits / 8);
+        m_columnStepBytes = static_cast<std::ptrdiff_t>(m_columnStepBits / 8);
     }
 
     /** Collects the bits of one sample. Returns false if one of them is beyond the readable bytes. */
@@ -601,6 +634,10 @@ private:
     int m_width = 0;
     int m_height = 0;
     Loop m_loop = Loop::Any;
+    Word m_word = Word::None;
+    const std::uint8_t* m_firstWord = nullptr;
+    std::ptrdiff_t m_rowStepBytes = 0;
+    std::ptrdiff_t m_columnStepBytes = 0;
     /** Each pixel has its own byte-aligned number in the byte order of this computer. */
     bool m_words = false;
     bool m_complete = false;

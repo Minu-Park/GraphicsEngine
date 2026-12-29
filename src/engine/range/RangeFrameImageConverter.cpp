@@ -1,5 +1,5 @@
 #include "RangeFrameImageConverter.h"
-#include "data/detail/GraphicsRangeCoordinateAccess.h"
+#include "data/GraphicsRangeReader.h"
 
 #include <QSize>
 #include <omp.h>
@@ -27,106 +27,29 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return static_cast<std::size_t>(height) >= requiredRows;
 }
 
-[[nodiscard]] const GraphicsSpan<float>* channelValues(const RangeFrame& frame,
-                                                      const RangeFrameChannel channel) noexcept
+/** The field that is shown for a selected channel. */
+[[nodiscard]] RangeFrameChannel shownChannel(const RangeFrameChannel channel, const ScalarFieldSource source) noexcept
 {
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        return std::addressof(frame.zValues);
-    case RangeFrameChannel::Intensity:
-        return frame.intensity.empty() ? nullptr : std::addressof(frame.intensity);
-    case RangeFrameChannel::Confidence:
-        return frame.confidence.empty() ? nullptr : std::addressof(frame.confidence);
-    }
-
-    return nullptr;
-}
-
-[[nodiscard]] const GraphicsSpan<std::uint16_t>* rawChannelValues(
-    const RangeFrame& frame,
-    const RangeFrameChannel channel) noexcept
-{
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        return frame.rangeRaw.empty() ? nullptr : std::addressof(frame.rangeRaw);
-    case RangeFrameChannel::Intensity:
-        return frame.intensityRaw.empty() ? nullptr : std::addressof(frame.intensityRaw);
-    case RangeFrameChannel::Confidence:
-        return frame.confidenceRaw.empty() ? nullptr : std::addressof(frame.confidenceRaw);
-    }
-
-    return nullptr;
-}
-
-[[nodiscard]] const GraphicsSpan<float>* scalarValuesForOptions(
-    const RangeFrame& frame,
-    const RangeFrameChannel channel,
-    const RangeImageDisplayOptions& options) noexcept
-{
-    switch (options.scalarSource)
+    switch (source)
     {
     case ScalarFieldSource::Height:
-        return std::addressof(frame.zValues);
+        return RangeFrameChannel::Range;
     case ScalarFieldSource::Intensity:
-        return frame.intensity.empty() ? nullptr : std::addressof(frame.intensity);
+        return RangeFrameChannel::Intensity;
     case ScalarFieldSource::Confidence:
-        return frame.confidence.empty() ? nullptr : std::addressof(frame.confidence);
+        return RangeFrameChannel::Confidence;
     case ScalarFieldSource::Scalar:
-        return channelValues(frame, channel);
+        break;
     }
-
-    return nullptr;
+    return channel;
 }
 
-[[nodiscard]] const GraphicsSpan<std::uint16_t>* rawValuesForOptions(
-    const RangeFrame& frame,
-    const RangeFrameChannel channel,
-    const RangeImageDisplayOptions& options) noexcept
+[[nodiscard]] RainbowRangeKey rainbowRangeKeyFor(const RangeFrameChannel channel) noexcept
 {
-    switch (options.scalarSource)
-    {
-    case ScalarFieldSource::Height:
-        return frame.rangeRaw.empty() ? nullptr : std::addressof(frame.rangeRaw);
-    case ScalarFieldSource::Intensity:
-        return frame.intensityRaw.empty() ? nullptr : std::addressof(frame.intensityRaw);
-    case ScalarFieldSource::Confidence:
-        return frame.confidenceRaw.empty() ? nullptr : std::addressof(frame.confidenceRaw);
-    case ScalarFieldSource::Scalar:
-        return rawChannelValues(frame, channel);
-    }
-
-    return nullptr;
-}
-
-[[nodiscard]] RainbowRangeKey rainbowRangeKeyFor(
-    const RangeFrameChannel channel,
-    const RangeImageDisplayOptions& options) noexcept
-{
-    switch (options.scalarSource)
-    {
-    case ScalarFieldSource::Height:
-        return RainbowRangeKey::Height;
-    case ScalarFieldSource::Intensity:
-        return RainbowRangeKey::Intensity;
-    case ScalarFieldSource::Confidence:
-        return RainbowRangeKey::Confidence;
-    case ScalarFieldSource::Scalar:
-        switch (channel)
-        {
-        case RangeFrameChannel::Range:
-            // Range2D's range/depth channel shares the canonical Z domain
-            // used by Surface3D and PointCloud3D Height coloring.
-            return RainbowRangeKey::Height;
-        case RangeFrameChannel::Intensity:
-            return RainbowRangeKey::Intensity;
-        case RangeFrameChannel::Confidence:
-            return RainbowRangeKey::Confidence;
-        }
-    }
-
-    return RainbowRangeKey::Scalar;
+    // Range shares the canonical Z domain used by Surface3D and PointCloud3D Height coloring.
+    return channel == RangeFrameChannel::Intensity ? RainbowRangeKey::Intensity
+        : channel == RangeFrameChannel::Confidence ? RainbowRangeKey::Confidence
+                                                   : RainbowRangeKey::Height;
 }
 
 [[nodiscard]] bool hasRgb(const RangeFrame& frame, const std::size_t pixelCount) noexcept
@@ -134,36 +57,13 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
     return frame.rgb.size() == pixelCount * 3U;
 }
 
-/** Reads the mapped scalar without materializing a source-sized float plane. */
-struct ScalarSamples
-{
-    const RangeFrame* frame = nullptr;
-    const GraphicsSpan<float>* values = nullptr;
-    const GraphicsSpan<std::uint16_t>* raw = nullptr;
-    bool height = false;
-
-    double at(const std::size_t index) const noexcept
-    {
-        if (height)
-        {
-            const double calibrated = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
-                *frame, index, GraphicsLengthUnit::Millimeter);
-            // Preserve the existing Float32 display-domain finite predicate,
-            // but not its rounding of ordinary calibrated heights.
-            const float displayValue = static_cast<float>(calibrated);
-            return std::isfinite(displayValue) ? calibrated : static_cast<double>(displayValue);
-        }
-        return values != nullptr ? static_cast<double>((*values)[index]) : static_cast<double>((*raw)[index]);
-    }
-};
-
 /**
- * Finite min/max over valid samples of a width x height grid. Contiguous row partitions are scanned
+ * Min/max over the valid samples of a width x height grid; an invalid one is NaN. Contiguous row partitions are scanned
  * in parallel into per-worker partials and combined serially, which avoids
  * OpenMP min/max reductions (not available in MSVC's OpenMP 2.0).
  */
-[[nodiscard]] bool hasFiniteRange(const ScalarSamples& values,
-                                  const GraphicsSpan<std::uint8_t>* validMask,
+template <typename Values>
+[[nodiscard]] bool hasFiniteRange(const Values& values,
                                   const int width,
                                   const int height,
                                   std::vector<double>& rowMin,
@@ -180,7 +80,6 @@ struct ScalarSamples
         return false;
     }
 
-    const bool hasValidMask = validMask != nullptr && !validMask->empty();
     // One contiguous partition per existing runtime worker bounds scratch by
     // thread count rather than source height, including very tall narrow grids.
     const int partitions = shouldParallelizeRows(width, height)
@@ -199,14 +98,11 @@ struct ScalarSamples
         for (int y = firstRow; y < lastRow; ++y)
         {
             if (cancelled && cancelled->load(std::memory_order_relaxed)) break;
-            const std::size_t rowOffset = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
             for (int x = 0; x < width; ++x)
             {
                 if ((x & 4095) == 0 && cancelled && cancelled->load(std::memory_order_relaxed)) break;
-                const std::size_t index = rowOffset + static_cast<std::size_t>(x);
-                if (hasValidMask && (index >= validMask->size() || (*validMask)[index] == 0U)) continue;
-                const double value = values.at(index);
-                if (!std::isfinite(value)) continue;
+                const double value = values(x, y);
+                if (value != value) continue;
                 minimum = std::min(minimum, value);
                 maximum = std::max(maximum, value);
                 found = true;
@@ -264,54 +160,9 @@ using RgbBytes = std::array<uchar, 3>;
     return table;
 }
 
-[[nodiscard]] const GraphicsSpan<std::uint8_t>* validityMaskFor(
-    const RangeFrame& frame,
-    const RangeFrameChannel channel,
-    const ScalarFieldSource scalarSource,
-    const ResolvedColorSource resolved) noexcept
-{
-    if (resolved == ResolvedColorSource::Rgb || resolved == ResolvedColorSource::Unavailable)
-    {
-        return nullptr;
-    }
-
-    if (resolved == ResolvedColorSource::Height
-        || scalarSource == ScalarFieldSource::Height)
-    {
-        return frame.validMask.empty() ? nullptr : std::addressof(frame.validMask);
-    }
-
-    const RangeFrameChannel selectedChannel = scalarSource == ScalarFieldSource::Scalar
-        ? channel
-        : (scalarSource == ScalarFieldSource::Intensity
-               ? RangeFrameChannel::Intensity
-               : RangeFrameChannel::Confidence);
-    switch (selectedChannel)
-    {
-    case RangeFrameChannel::Range:
-        return frame.validMask.empty() ? nullptr : std::addressof(frame.validMask);
-    case RangeFrameChannel::Intensity:
-        return frame.intensityValidMask.empty() ? nullptr : std::addressof(frame.intensityValidMask);
-    case RangeFrameChannel::Confidence:
-        return frame.confidenceValidMask.empty() ? nullptr : std::addressof(frame.confidenceValidMask);
-    }
-
-    return nullptr;
-}
-
 [[nodiscard]] double safeRangeMax(const double minValue, const double maxValue) noexcept
 {
     return maxValue > minValue ? maxValue : minValue + 1.0;
-}
-
-[[nodiscard]] bool isInvalidSample(const std::size_t index,
-                                   const double value,
-                                   const GraphicsSpan<std::uint8_t>* validMask) noexcept
-{
-    return (validMask != nullptr
-            && !validMask->empty()
-            && (index >= validMask->size() || (*validMask)[index] == 0U))
-        || !std::isfinite(value);
 }
 
 }
@@ -323,38 +174,21 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                                          const std::uint64_t sourceRevision,
                                          const std::atomic<bool>* cancelled)
 {
-    if ((cancelled && cancelled->load(std::memory_order_relaxed)) || !frame.isValid())
-    {
-        return {};
-    }
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
+    const GraphicsRangeReader range(frame);
+    if (!range) return {};
 
     const std::size_t pixelCount = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
-    const GraphicsSpan<float>* selectedValues = scalarValuesForOptions(frame, channel, displayOpts);
-    const auto* rawValues = rawValuesForOptions(frame, channel, displayOpts);
-    const bool selectedFloat = selectedValues != nullptr && selectedValues->size() == pixelCount;
-    const bool selectedRaw = rawValues != nullptr && rawValues->size() == pixelCount
-        && displayOpts.scalarSource != ScalarFieldSource::Height;
-    const bool selectedHasValues = selectedFloat || selectedRaw;
-    const bool heightHasValues = frame.zValues.size() == pixelCount;
+    const RangeFrameChannel selected = shownChannel(channel, displayOpts.scalarSource);
     const bool rgbAvailable = hasRgb(frame, pixelCount);
     const ResolvedColorSource resolved = resolveColorSource(displayOpts,
                                                             rgbAvailable,
-                                                            selectedHasValues,
-                                                            heightHasValues);
-    const bool mappedHeight = resolved == ResolvedColorSource::Height
-        || (resolved == ResolvedColorSource::Scalar && displayOpts.scalarSource == ScalarFieldSource::Scalar
-            && channel == RangeFrameChannel::Range);
+                                                            bool(range.field(selected)),
+                                                            true);
     // The quantity that is shown, which is Height for a frame without the selected one.
-    const RainbowRangeKey rangeKey = mappedHeight ? RainbowRangeKey::Height : rainbowRangeKeyFor(channel, displayOpts);
-    const ScalarSamples mappedValues{&frame, selectedFloat ? selectedValues : nullptr,
-                                     selectedRaw ? rawValues : nullptr, mappedHeight};
-    const bool mappedValuesAvailable = mappedHeight ? heightHasValues : selectedHasValues;
-    const GraphicsSpan<std::uint8_t>* mappedValidityMask = validityMaskFor(
-        frame,
-        channel,
-        displayOpts.scalarSource,
-        resolved);
+    const RangeFrameChannel mapped = resolved == ResolvedColorSource::Height ? RangeFrameChannel::Range : selected;
+    const RainbowRangeKey rangeKey = rainbowRangeKeyFor(mapped);
     const QRect sourceRect = requestedRect.isNull()
         ? QRect(0, 0, frame.width, frame.height)
         : requestedRect.intersected(QRect(0, 0, frame.width, frame.height));
@@ -378,7 +212,7 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     const RgbBytes invalidColor = colorToBytes(kInvalidDataColor);
 
     if (resolved == ResolvedColorSource::Unavailable
-        || (resolved != ResolvedColorSource::Rgb && !mappedValuesAvailable))
+        || (resolved != ResolvedColorSource::Rgb && !range.field(mapped)))
     {
 #pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
         for (int y = 0; y < outputSize.height(); ++y)
@@ -420,9 +254,9 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
         ? m_pinnedRanges.find(rangeKey) : m_pinnedRanges.end();
     if (displayOpts.scalarRangeMode == ScalarRangeMode::Fixed)
     {
-        const auto& range = displayOpts.rainbowRanges.at(rangeKey);
-        displayMin = range.minimum;
-        displayMax = range.maximum;
+        const auto& fixed = displayOpts.rainbowRanges.at(rangeKey);
+        displayMin = fixed.minimum;
+        displayMax = fixed.maximum;
     }
     else if (pinned != m_pinnedRanges.end())
     {
@@ -437,8 +271,11 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     }
     else
     {
-        const bool observed = hasFiniteRange(mappedValues, mappedValidityMask, frame.width, frame.height,
-                                             m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax, cancelled);
+        bool observed = false;
+        range.visit(mapped, GraphicsLengthUnit::Millimeter, [&](const auto& values) {
+            observed = hasFiniteRange(values, frame.width, frame.height,
+                                      m_rowMin, m_rowMax, m_rowFound, displayMin, displayMax, cancelled);
+        });
         if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
         if (!observed)
         {
@@ -467,29 +304,31 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
     const std::vector<RgbBytes>& lut = rainbowLut();
     const double lutScale = static_cast<double>(kRainbowLutSize - 1) / rangeSpan;
     const double lutMax = static_cast<double>(kRainbowLutSize - 1);
-#pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
-    for (int y = 0; y < outputSize.height(); ++y)
-    {
-        uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
-        const std::size_t rowOffset = static_cast<std::size_t>(sourceY(y))
-            * static_cast<std::size_t>(frame.width);
-        for (int x = 0; x < outputSize.width(); ++x)
+    range.visit(mapped, GraphicsLengthUnit::Millimeter, [&](const auto& values) {
+        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
+        [[maybe_unused]] const bool parallel = shouldParallelizeRows(outputSize.width(), outputSize.height());
+#pragma omp parallel for if(parallel)
+        for (int y = 0; y < outputSize.height(); ++y)
         {
-            const std::size_t index = rowOffset + static_cast<std::size_t>(sourceX(x));
-            const double value = mappedValues.at(index);
-            RgbBytes color = invalidColor;
-            if (!isInvalidSample(index, value, mappedValidityMask))
+            uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
+            const int row = sourceY(y);
+            for (int x = 0; x < outputSize.width(); ++x)
             {
-                // `!(p > 0)` also maps a NaN from 0 * inf (degenerate span) to the first entry.
-                const double scaled = (value - displayMin) * lutScale;
-                const double position = !(scaled > 0.0) ? 0.0 : std::min(scaled, lutMax);
-                color = lut[static_cast<std::size_t>(position + 0.5)];
+                const double value = values(sourceX(x), row);
+                RgbBytes color = invalidColor;
+                if (value == value)
+                {
+                    // `!(p > 0)` also maps a NaN from 0 * inf (degenerate span) to the first entry.
+                    const double scaled = (value - displayMin) * lutScale;
+                    const double position = !(scaled > 0.0) ? 0.0 : std::min(scaled, lutMax);
+                    color = lut[static_cast<std::size_t>(position + 0.5)];
+                }
+                line[static_cast<qsizetype>(x) * 3] = color[0];
+                line[static_cast<qsizetype>(x) * 3 + 1] = color[1];
+                line[static_cast<qsizetype>(x) * 3 + 2] = color[2];
             }
-            line[static_cast<qsizetype>(x) * 3] = color[0];
-            line[static_cast<qsizetype>(x) * 3 + 1] = color[1];
-            line[static_cast<qsizetype>(x) * 3 + 2] = color[2];
         }
-    }
+    });
     return buffer;
 }
 

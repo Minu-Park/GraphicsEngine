@@ -26,11 +26,11 @@
  *          again.
  */
 
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsRangeReader.h"
 
 #include <array>
 #include <cmath>
-#include <cstddef>
+#include <optional>
 
 namespace GraphicsScreenProjection
 {
@@ -132,7 +132,8 @@ struct CameraBasis
 
     // Rotate the column axis onto screen +X, then reflect only if rows ended up
     // pointing up instead of down.
-    const double rotation = -std::atan2(columnY, columnX) * 180.0 / 3.14159265358979323846;
+    // From +0, so that a reversed axis is always half a turn and never minus half a turn.
+    const double rotation = std::atan2(0.0 - columnY, columnX) * 180.0 / 3.14159265358979323846;
     const double angle = rotation * 3.14159265358979323846 / 180.0;
     const double cosine = std::cos(angle);
     const double sine = std::sin(angle);
@@ -141,101 +142,89 @@ struct CameraBasis
     return {rotation, rotatedRowY > 0.0};
 }
 
+/** World directions in which the columns and the rows of a grid increase; zero for an axis without an extent. */
+struct GridDirections
+{
+    std::array<double, 3> column{};
+    std::array<double, 3> row{};
+};
+
+/**
+ * @brief Returns the directions of a grid in X and Y, or nothing if they are not usable.
+ * @details Without physical coordinates the column and the row are the world X and Y. An explicit grid uses the edges
+ *          of the grid, so that a distorted one is presented by its overall orientation; another corner is tried when a
+ *          position is unusable. The missing direction of a single row or column is perpendicular to the other one.
+ */
+[[nodiscard]] inline std::optional<GridDirections> gridDirections(const GraphicsRangeReader& range) noexcept
+{
+    using Direction = std::optional<std::array<double, 3>>;
+    if (!range) return std::nullopt;
+    if (!range.hasPhysicalXY()) return GridDirections{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}};
+    const auto unit = range.lengthUnit();
+    const auto direction = [](const GraphicsRangeXY& step) -> Direction {
+        const double length = std::hypot(step.x, step.y);
+        if (!std::isfinite(length) || length == 0.0) return std::nullopt;
+        return std::array<double, 3>{step.x / length, step.y / length, 0.0};
+    };
+    const auto cross = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+        return a[0] * b[1] - a[1] * b[0];
+    };
+    if (range.hasEvenXY())
+    {
+        const auto column = direction(range.stepXY(1.0, 0.0, unit));
+        const auto row = direction(range.stepXY(0.0, 1.0, unit));
+        if (!column || !row || cross(*column, *row) == 0.0) return std::nullopt;
+        return GridDirections{*column, *row};
+    }
+
+    const int lastColumn = range.width() - 1;
+    const int lastRow = range.height() - 1;
+    const auto edge = [&](const int x0, const int y0, const int x1, const int y1) -> Direction {
+        const auto from = range.physicalXY(x0, y0, unit);
+        const auto to = range.physicalXY(x1, y1, unit);
+        if (!from || !to) return std::nullopt;
+        return direction({to.x - from.x, to.y - from.y});
+    };
+    if (lastColumn == 0)
+    {
+        const auto row = edge(0, 0, 0, lastRow);
+        if (!row) return std::nullopt;
+        return GridDirections{{(*row)[1], -(*row)[0], 0.0}, *row};
+    }
+    for (const int y : {0, lastRow})
+    {
+        const auto column = edge(0, y, lastColumn, y);
+        if (!column) continue;
+        if (lastRow == 0) return GridDirections{*column, {-(*column)[1], (*column)[0], 0.0}};
+        for (const int x : {0, lastColumn})
+        {
+            const auto row = edge(x, 0, x, lastRow);
+            if (row && cross(*column, *row) != 0.0) return GridDirections{*column, *row};
+        }
+    }
+    return std::nullopt;
+}
+
 /**
  * @brief Returns the screen rotation and reflection that place a grid like its 2D view.
  * @details Columns increase to the right and rows increase downward, matching
- *          Range2D and image presentation. A uniform grid uses the sign of its
- *          pitches; an explicit grid uses the physical edge directions, so a
- *          rotated or sheared grid keeps its geometric distortion and only its
- *          screen orientation is corrected. Degenerate grids are left untouched.
+ *          Range2D and image presentation. Only the orientation on the screen is
+ *          corrected; a rotated or sheared grid keeps its geometric distortion.
+ *          A grid without usable directions is left untouched.
  */
-[[nodiscard]] inline Transform sourceGridTransform(const RangeFrame& range) noexcept
+[[nodiscard]] inline Transform gridTransformThroughCamera(const GraphicsRangeReader& range,
+                                                          const CameraBasis& basis) noexcept
 {
-    // Pixel rows run downward while the 3D row index runs upward.
-    if (range.usesPixelGridXY())
-    {
-        return {0.0, true};
-    }
+    const auto grid = gridDirections(range);
+    return grid ? gridTransformThroughCamera(grid->column, grid->row, basis) : Transform{};
+}
 
-    if (range.hasAffinePhysicalXY())
-    {
-        const double cross = range.xScale * range.yScale - range.xRowStep * range.yColumnStep;
-        return {-std::atan2(range.yColumnStep, range.xScale) * 180.0 / 3.14159265358979323846,
-                cross > 0.0};
-    }
-
-    if (range.xValues.empty() || range.yValues.empty())
-    {
-        if (!std::isfinite(range.xScale) || !std::isfinite(range.yScale)
-            || range.xScale == 0.0 || range.yScale == 0.0)
-        {
-            return {};
-        }
-        const bool xReversed = range.xScale < 0.0;
-        return {xReversed ? 180.0 : 0.0, xReversed == (range.yScale < 0.0)};
-    }
-
-    const auto width = static_cast<std::size_t>(range.width);
-    const auto height = static_cast<std::size_t>(range.height);
-    if (width == 0 || height == 0 || range.xValues.size() != range.yValues.size()
-        || range.xValues.size() < width * height)
-    {
-        return {};
-    }
-
-    // A single row or column still has one usable edge direction. Rotation is
-    // then defined even though the other axis has no extent, and a reflection
-    // about that empty axis cannot change the picture.
-    const std::size_t lastRow = width * (height - 1);
-    const auto columnDirection = [&](const std::size_t row, double& x, double& y)
-    {
-        if (width < 2) return false;
-        x = double(range.xValues[row + width - 1]) - range.xValues[row];
-        y = double(range.yValues[row + width - 1]) - range.yValues[row];
-        return std::isfinite(x) && std::isfinite(y) && (x != 0.0 || y != 0.0);
-    };
-    const auto rowDirection = [&](const std::size_t column, double& x, double& y)
-    {
-        if (height < 2) return false;
-        x = double(range.xValues[lastRow + column]) - range.xValues[column];
-        y = double(range.yValues[lastRow + column]) - range.yValues[column];
-        return std::isfinite(x) && std::isfinite(y) && (x != 0.0 || y != 0.0);
-    };
-    const auto degrees = [](const double x, const double y)
-    {
-        return std::atan2(y, x) * 180.0 / 3.14159265358979323846;
-    };
-
-    // Compare the physical directions of columns and rows along the grid edges.
-    // A different corner is tried when a boundary position is unusable.
-    for (const std::size_t row : {std::size_t{0}, lastRow})
-    {
-        double columnX = 0.0, columnY = 0.0;
-        if (!columnDirection(row, columnX, columnY)) continue;
-        for (const std::size_t column : {std::size_t{0}, width - 1})
-        {
-            double rowX = 0.0, rowY = 0.0;
-            if (!rowDirection(column, rowX, rowY)) continue;
-            const double cross = columnX * rowY - columnY * rowX;
-            if (cross == 0.0 || !std::isfinite(cross)) continue;
-            // A screen rotation of -atan2(column) brings the column direction to
-            // +X. The row direction then lands on +Y exactly when the cross
-            // product is positive; otherwise the image must also be reflected.
-            return {-degrees(columnX, columnY), cross > 0.0};
-        }
-        // One-row grid: orientation is fully determined by the column edge.
-        if (height == 1) return {-degrees(columnX, columnY), false};
-    }
-
-    // One-column grid: rows must land on the screen-down axis.
-    for (const std::size_t column : {std::size_t{0}, width - 1})
-    {
-        if (width != 1) break;
-        double rowX = 0.0, rowY = 0.0;
-        if (!rowDirection(column, rowX, rowY)) continue;
-        return {90.0 - degrees(rowX, rowY), true};
-    }
-    return {};
+/** @brief The transform for a camera that looks along the height with X to the right. */
+[[nodiscard]] inline Transform sourceGridTransform(const RangeFrame& range)
+{
+    CameraBasis basis;
+    basis.valid = true;
+    return gridTransformThroughCamera(GraphicsRangeReader(range), basis);
 }
 
 /**

@@ -1,0 +1,356 @@
+// Keep runtime contract assertions active in optimized test builds.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+#include <GraphicsEngine/GraphicsFrame.h>
+
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <list>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace
+{
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double kInfinity = std::numeric_limits<double>::infinity();
+
+template <typename T>
+GraphicsChannel wordChannel(const GraphicsChannelRole role, const int columns, const std::uint32_t part = 0U)
+{
+    constexpr auto kBits = static_cast<std::uint8_t>(sizeof(T) * 8U);
+    const std::uint16_t one = 1U;
+    const bool little = *reinterpret_cast<const std::uint8_t*>(&one) == 1U;
+    GraphicsChannel channel;
+    channel.role = role;
+    channel.type = std::is_floating_point_v<T> ? GraphicsSampleType::Float
+        : std::is_signed_v<T>                  ? GraphicsSampleType::Signed
+                                               : GraphicsSampleType::Unsigned;
+    channel.bits = kBits;
+    GraphicsSamplePosition position;
+    position.part = part;
+    position.groupStepBits = kBits;
+    position.bitRanges = {{0U, kBits}};
+    position.rowStepBits = std::int64_t{columns} * kBits;
+    position.wordBits = kBits;
+    position.byteOrder = little ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    channel.position = position;
+    return channel;
+}
+
+/** The layout of a format that only the vendor knows. */
+GraphicsSampleComponentLayout vendorLayout(const int width, const int height)
+{
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor, 7U, std::nullopt, "Example vendor"};
+    layout.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(width), static_cast<std::uint64_t>(height)};
+    layout.parts.emplace_back();
+    return layout;
+}
+
+/** Builds a frame and keeps the source bytes, which the builder reads until it publishes. */
+struct Producer
+{
+    GraphicsFrameBuilder builder;
+    std::list<std::vector<std::uint8_t>> kept;
+
+    void add(const char* const id, const GraphicsSampleComponentLayout& layout, std::vector<std::uint8_t> bytes)
+    {
+        kept.push_back(std::move(bytes));
+        (void)builder.addSourceComponent(id, layout, {{kept.back().data(), kept.back().size()}});
+    }
+
+    template <typename T>
+    void add(const char* const id, const GraphicsSampleComponentLayout& layout, const std::vector<T>& samples)
+    {
+        const auto* const first = reinterpret_cast<const std::uint8_t*>(samples.data());
+        add(id, layout, std::vector<std::uint8_t>(first, first + samples.size() * sizeof(T)));
+    }
+
+    template <typename T>
+    void add(const char* const id, const int width, const int height, const std::vector<T>& samples,
+             const GraphicsChannelRole role = GraphicsChannelRole::CoordinateC)
+    {
+        auto layout = vendorLayout(width, height);
+        layout.channels.push_back(wordChannel<T>(role, width));
+        add(id, layout, samples);
+    }
+
+    GraphicsFrame publish()
+    {
+        auto result = builder.publish();
+        assert(result);
+        return std::move(result).value();
+    }
+};
+
+bool same(const double left, const double right) { return left == right || (std::isnan(left) && std::isnan(right)); }
+
+/** Compares every way to read the calibrated values of a field; NaN means an invalid sample. */
+void checkPhysical(const GraphicsFieldReader& reader, const std::vector<double>& expected)
+{
+    assert(reader && reader.problem() == nullptr);
+    assert(expected.size() == static_cast<std::size_t>(reader.width()) * static_cast<std::size_t>(reader.height()));
+    int calls = 0;
+    const auto check = [&](const auto& values) {
+        ++calls;
+        for (int y = 0; y < reader.height(); ++y)
+            for (int x = 0; x < reader.width(); ++x)
+            {
+                const double wanted = expected[static_cast<std::size_t>(y * reader.width() + x)];
+                assert(same(values(x, y), wanted));
+                assert(same(reader.physical(x, y).value_or(kNaN), wanted));
+            }
+    };
+    reader.visit(check);
+    reader.visitAs<float, std::uint16_t>(check);
+    assert(calls == 2);
+    assert(!reader.physical(-1, 0) && !reader.physical(0, -1));
+    assert(!reader.physical(reader.width(), 0) && !reader.physical(0, reader.height()));
+}
+
+void checkUnreadable(const GraphicsFieldReader& reader, const std::string_view reason)
+{
+    assert(!reader && reader.problem() != nullptr && reason == reader.problem());
+    assert(reader.width() == 0 && reader.height() == 0 && !reader.value(0, 0) && !reader.physical(0, 0));
+    reader.visit([](const auto&) { assert(false); });
+    reader.visitAs<float>([](const auto&) { assert(false); });
+}
+
+void calibrationIsAppliedWhenReading()
+{
+    Producer producer;
+    producer.add<std::int16_t>("range", 3, 2, {-32768, -1, 0, 1, 2, 32767});
+    const GraphicsFrame frame = producer.publish();
+
+    GraphicsField field;
+    field.samples = {"range", 0U};
+    checkPhysical(frame.read(field), {-32768.0, -1.0, 0.0, 1.0, 2.0, 32767.0});
+
+    field.scale = 0.001;
+    field.offset = 100.0;
+    field.invalidValue = -32768.0;
+    const auto reader = frame.read(field);
+    checkPhysical(reader, {kNaN, -1.0 * 0.001 + 100.0, 100.0, 1.0 * 0.001 + 100.0, 2.0 * 0.001 + 100.0,
+                           32767.0 * 0.001 + 100.0});
+    // The stored value is the one of the producer, also for an invalid sample.
+    assert(reader.value(0, 0) == -32768.0 && reader.value(2, 1) == 32767.0);
+    assert(reader.samples().channel().type == GraphicsSampleType::Signed && reader.samples().channel().bits == 16U);
+    assert(reader.samples().view<std::int16_t>().has_value());
+}
+
+void largeNumbersStayDistinct()
+{
+    Producer producer;
+    producer.add<double>("float64", 2, 1, {16777216.0, 16777217.0});
+    producer.add<std::int32_t>("int32", 2, 1, {16777216, 16777217});
+    const GraphicsFrame frame = producer.publish();
+    for (const char* const id : {"float64", "int32"})
+    {
+        GraphicsField field;
+        field.samples = {id, 0U};
+        checkPhysical(frame.read(field), {16777216.0, 16777217.0});
+    }
+}
+
+void valuesThatAreNotFiniteAreInvalid()
+{
+    Producer producer;
+    producer.add<float>("z", 4, 1, {1.5F, std::numeric_limits<float>::quiet_NaN(),
+                                           std::numeric_limits<float>::infinity(), -2.0F});
+    producer.add<double>("wide", 2, 1, {1.0e300, 1.0});
+    const GraphicsFrame frame = producer.publish();
+    GraphicsField field;
+    field.samples = {"z", 0U};
+    const auto reader = frame.read(field);
+    checkPhysical(reader, {1.5, kNaN, kNaN, -2.0});
+    assert(reader.value(2, 0) == kInfinity);
+
+    // A calibration that leaves the range of a double does not produce an infinite coordinate.
+    field.samples = {"wide", 0U};
+    field.scale = 1.0e300;
+    checkPhysical(frame.read(field), {kNaN, 1.0e300});
+}
+
+void validityChannelDecides()
+{
+    Producer producer;
+    producer.add<std::uint16_t>("z", 3, 2, {10, 20, 30, 40, 50, 60});
+    producer.add<std::uint8_t>("bytes", 3, 2, {1, 0, 255, 0, 2, 1}, GraphicsChannelRole::Validity);
+    producer.add<std::uint16_t>("words", 3, 2, {1, 0, 256, 0, 2, 1}, GraphicsChannelRole::Validity);
+
+    // One bit for each sample: 1, 0, 1 and 0, 1, 1, each row in a byte of its own.
+    auto packed = vendorLayout(3, 2);
+    auto channel = wordChannel<std::uint8_t>(GraphicsChannelRole::Validity, 1);
+    channel.bits = 1U;
+    channel.position->bitRanges = {{0U, 1U}};
+    channel.position->groupStepBits = 1U;
+    packed.channels.push_back(channel);
+    producer.add("bits", packed, std::vector<std::uint8_t>{0x05U, 0x06U});
+
+    auto truncated = vendorLayout(3, 2);
+    truncated.channels.push_back(wordChannel<std::uint8_t>(GraphicsChannelRole::Validity, 3));
+    producer.add("truncated", truncated, std::vector<std::uint8_t>{1U, 1U, 1U, 1U});
+    producer.add<std::uint8_t>("small", 2, 2, {1, 1, 1, 1}, GraphicsChannelRole::Validity);
+    const GraphicsFrame frame = producer.publish();
+
+    GraphicsField field;
+    field.samples = {"z", 0U};
+    field.scale = 2.0;
+    field.invalidValue = 60.0;
+    for (const char* const id : {"bytes", "words", "bits"})
+    {
+        field.validity = GraphicsChannelRef{id, 0U};
+        checkPhysical(frame.read(field), {20.0, kNaN, 60.0, kNaN, 100.0, kNaN});
+    }
+    // Validity that was not received does not make a sample valid.
+    field.validity = GraphicsChannelRef{"truncated", 0U};
+    checkPhysical(frame.read(field), {20.0, 40.0, 60.0, 80.0, kNaN, kNaN});
+
+    field.validity = GraphicsChannelRef{"small", 0U};
+    checkUnreadable(frame.read(field), "the validity channel has another size than the samples");
+    field.validity = GraphicsChannelRef{"missing", 0U};
+    checkUnreadable(frame.read(field), "the frame has no such source component");
+}
+
+void unreadableFieldsTellWhy()
+{
+    checkUnreadable(GraphicsFieldReader{}, "no field was opened");
+    checkUnreadable(GraphicsFrame{}.read(GraphicsField{}), "the frame has no such source component");
+
+    Producer producer;
+    producer.add<std::uint16_t>("z", 1, 1, {1});
+    auto unknown = vendorLayout(1, 1);
+    GraphicsChannel channel;
+    channel.role = GraphicsChannelRole::CoordinateC;
+    unknown.channels.push_back(channel);
+    producer.add("unknown", unknown, std::vector<std::uint8_t>{0U});
+    const GraphicsFrame frame = producer.publish();
+
+    GraphicsField field;
+    field.samples = {"z", 1U};
+    checkUnreadable(frame.read(field), "the component has no such channel");
+    field.samples = {"unknown", 0U};
+    checkUnreadable(frame.read(field), "the position of the samples is not described");
+    assert(frame.sourceComponents()[1].payload.layout.channels[0].role == GraphicsChannelRole::CoordinateC);
+    field.samples = {"z", 0U};
+    for (const double value : {kNaN, kInfinity})
+    {
+        field.scale = value;
+        checkUnreadable(frame.read(field), "the scale and the offset must be finite");
+        field.scale = 1.0;
+        field.offset = value;
+        checkUnreadable(frame.read(field), "the scale and the offset must be finite");
+        field.offset = 0.0;
+    }
+}
+
+void channelsOfOneComponentAreIndependent()
+{
+    // X, Y and Z of three points, one after the other, with a scale for each axis.
+    const std::vector<std::int32_t> xyz{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    auto layout = vendorLayout(3, 1);
+    for (std::uint32_t axis = 0U; axis < 3U; ++axis)
+    {
+        auto channel = wordChannel<std::int32_t>(GraphicsChannelRole::CoordinateA, 9);
+        channel.role = static_cast<GraphicsChannelRole>(static_cast<unsigned>(channel.role) + axis);
+        channel.position->firstBit = axis * 32U;
+        channel.position->groupStepBits = 96U;
+        layout.channels.push_back(channel);
+    }
+    Producer producer;
+    producer.add("points", layout, xyz);
+    const GraphicsFrame frame = producer.publish();
+    for (std::uint32_t axis = 0U; axis < 3U; ++axis)
+    {
+        GraphicsField field;
+        field.samples = {"points", axis};
+        field.scale = 0.5 * (axis + 1U);
+        field.offset = axis;
+        const auto expected = [&](const std::uint32_t point) {
+            return (point * 3U + axis + 1U) * field.scale + field.offset;
+        };
+        checkPhysical(frame.read(field), {expected(0U), expected(1U), expected(2U)});
+    }
+}
+
+void refusedDeclarations()
+{
+    using Layout = GraphicsSampleComponentLayout;
+    const auto refuse = [](const std::string& reason, const std::function<void(Layout&)>& change) {
+        auto layout = vendorLayout(2, 1);
+        layout.channels.push_back(wordChannel<std::uint8_t>(GraphicsChannelRole::Mosaic, 2));
+        const std::uint8_t bytes[2] = {1U, 2U};
+        {
+            GraphicsFrameBuilder builder;
+            (void)builder.addSourceComponent("source", layout, {{bytes, 2U}});
+            assert(builder.publish());
+        }
+        change(layout);
+        GraphicsFrameBuilder builder;
+        (void)builder.addSourceComponent("source", layout, {{bytes, 2U}});
+        const auto result = builder.publish();
+        assert(!result && result.error() == GraphicsFrameError::InvalidInput);
+        assert(std::string(result.reason()).find(reason) != std::string::npos);
+    };
+    refuse("a standard format has its own channels", [](Layout& layout) {
+        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    });
+    refuse("a standard format has its own channels", [](Layout& layout) {
+        layout.standardLayoutFormat = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    });
+    refuse("a channel refers to a part that does not exist", [](Layout& layout) { layout.channels[0].position->part = 1U; });
+    refuse("compressed samples have no position",
+           [](Layout& layout) { layout.parts[0].kind = GraphicsSampleStorageKind::Encoded; });
+    refuse("the type of the samples is not described",
+           [](Layout& layout) { layout.channels[0].type = GraphicsSampleType::Unknown; });
+    refuse("samples of this size are not supported", [](Layout& layout) { layout.channels[0].bits = 0U; });
+    refuse("the arrangement of the samples is not valid", [](Layout& layout) { layout.channels[0].columnsPerSample = 0U; });
+    refuse("the bit ranges do not form a sample", [](Layout& layout) { layout.channels[0].bits = 7U; });
+    refuse("the byte order is not described", [](Layout& layout) {
+        layout.channels[0].position->wordBits = 16U;
+        layout.channels[0].position->byteOrder = GraphicsSampleByteOrder::Unspecified;
+    });
+    refuse("the mosaic pattern does not have columns * rows colors", [](Layout& layout) {
+        layout.mosaic = GraphicsMosaicPattern{2U, 2U, {GraphicsChannelRole::Red}};
+    });
+    refuse("a mosaic pattern needs a declared channel", [](Layout& layout) {
+        layout.channels.clear();
+        layout.mosaic = GraphicsMosaicPattern{1U, 1U, {GraphicsChannelRole::Red}};
+    });
+}
+
+void declaredMosaicIsKept()
+{
+    auto layout = vendorLayout(2, 1);
+    layout.channels.push_back(wordChannel<std::uint8_t>(GraphicsChannelRole::Mosaic, 2));
+    layout.mosaic = GraphicsMosaicPattern{2U, 1U, {GraphicsChannelRole::White, GraphicsChannelRole::Blue}};
+    Producer producer;
+    producer.add("source", layout, std::vector<std::uint8_t>{1U, 2U});
+    const GraphicsFrame frame = producer.publish();
+    const auto channels = graphicsChannelLayout(frame.sourceComponents()[0].payload.layout);
+    assert(channels.problem == nullptr && channels.width == 2U && channels.height == 1U && channels.mosaic);
+    assert(channels.mosaic->at(0U, 5U) == GraphicsChannelRole::White);
+    assert(channels.mosaic->at(3U, 0U) == GraphicsChannelRole::Blue);
+}
+} // namespace
+
+int main()
+{
+    calibrationIsAppliedWhenReading();
+    largeNumbersStayDistinct();
+    valuesThatAreNotFiniteAreInvalid();
+    validityChannelDecides();
+    unreadableFieldsTellWhy();
+    channelsOfOneComponentAreIndependent();
+    refusedDeclarations();
+    declaredMosaicIsKept();
+}

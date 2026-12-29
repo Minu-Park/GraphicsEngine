@@ -2080,11 +2080,11 @@ private slots:
         QTest::newRow("uniform degenerate y") << 1 << 1.0 << 0.0 << false << 2 << 2 << 0.0 << false;
         // Explicit grids: columns toward +Y and rows toward -X rotate into place.
         QTest::newRow("explicit rotated") << 2 << 1.0 << 1.0 << true << 2 << 2 << -90.0 << true;
-        // An explicit mode with no per-sample coordinates falls back to the scale rule.
-        QTest::newRow("explicit without coordinates") << 2 << 1.0 << 2.0 << false << 2 << 2 << 0.0 << true;
+        // No frame can hold an explicit grid without coordinates, so it has no directions.
+        QTest::newRow("explicit without coordinates") << 2 << 1.0 << 2.0 << false << 2 << 2 << 0.0 << false;
         // A single row or column has one usable edge; the earlier code dropped the
         // projection entirely here, which `loadVts` can reach from a file.
-        QTest::newRow("single row explicit") << 2 << 1.0 << 1.0 << true << 3 << 1 << 0.0 << false;
+        QTest::newRow("single row explicit") << 2 << 1.0 << 1.0 << true << 3 << 1 << 0.0 << true;
         QTest::newRow("single column explicit") << 2 << 1.0 << 1.0 << true << 1 << 3 << 90.0 << true;
     }
 
@@ -2109,7 +2109,7 @@ private slots:
         frame.yScale = yScale;
         if (explicitGrid && width == 3 && height == 1)
         {
-            // One row: columns run along +X, so no rotation or reflection.
+            // One row: columns run along +X, and rows would increase along +Y like in a grid with more rows.
             frame.xValues = copySpan(builder, {0.0F, 1.0F, 2.0F});
             frame.yValues = copySpan(builder, {0.0F, 0.0F, 0.0F});
         }
