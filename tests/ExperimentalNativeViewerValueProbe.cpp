@@ -1,5 +1,7 @@
 #include "QtTestHangLimit.h"
 #include "data/GraphicsResourceHandle.h"
+#include "data/GraphicsRangeReader.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsFileDialog.h"
 #include "graphics/rhi/RhiViewerWidget.h"
@@ -49,6 +51,18 @@ namespace
 {
 // The test log uses the local 8-bit encoding; a byte array prints a micro sign as ASCII escapes.
 QByteArray logged(const QString& text) { return text.toUtf8(); }
+
+std::string nextRangeSourceId(GraphicsFrameAssembler& builder)
+{
+    return "graphics.test.range." + std::to_string(builder.content().sourceComponents.size());
+}
+
+double loadedRangeValue(const GraphicsFrame& frame, const RangeFrame& range, const int column, const int row)
+{
+    const GraphicsRangeHandle handle(frame, frame.ranges().front());
+    (void)range;
+    return GraphicsRangeReader(handle).value(RangeFrameChannel::Range, column, row, handle->lengthUnit).value_or(0.0);
+}
 
 QObject* viewer3DBackend(const GraphicsViewer& viewer)
 {
@@ -151,9 +165,10 @@ GraphicsFrame explicitRangeFrame(std::vector<float> xs, std::vector<float> ys, s
     auto y = builder.adopt(std::move(ys));
     auto z = builder.adopt(std::move(zs));
     if (!x || !y || !z) return {};
-    range.xValues = std::move(x).value();
-    range.yValues = std::move(y).value();
-    range.zValues = std::move(z).value();
+    GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, range.height);
+    samples.add(x.value(), GraphicsChannelRole::CoordinateA, range.x.samples);
+    samples.add(y.value(), GraphicsChannelRole::CoordinateB, range.y.samples);
+    samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
     builder.addRange("primary", std::move(range));
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};
@@ -180,26 +195,26 @@ GraphicsFrame scalarFrame(std::uint32_t first)
 
 GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
 {
+    (void)raw;
     GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = range.height = 3;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     range.lengthUnit = GraphicsLengthUnit::Micrometer;
-    range.zScale = 2.0;
-    range.zOffset = -1000.0;
+    range.z.scale = 2.0;
+    range.z.offset = -1000.0;
     auto x = builder.adopt(std::vector<float>{-1000,0,1000,-1000,0,1000,-1000,0,1000});
     auto y = builder.adopt(std::vector<float>{-1000,-1000,-1000,0,0,0,1000,1000,1000});
     auto z = builder.adopt(std::vector<float>(9, depth));
-    auto codes = builder.adopt(std::vector<std::uint16_t>{raw,102,103,104,105,106,107,108,109});
     auto signal = builder.adopt(std::vector<float>{intensity,2,3,4,5,6,7,8,9});
     auto mask = builder.adopt(std::vector<std::uint8_t>{1,1,1,1,1,0,1,0,0});
-    if (!x || !y || !z || !codes || !signal || !mask) return {};
-    range.xValues = std::move(x).value();
-    range.yValues = std::move(y).value();
-    range.zValues = std::move(z).value();
-    range.rangeRaw = std::move(codes).value();
-    range.intensity = std::move(signal).value();
-    range.validMask = std::move(mask).value();
+    if (!x || !y || !z || !signal || !mask) return {};
+    GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 3, 3);
+    samples.add(x.value(), GraphicsChannelRole::CoordinateA, range.x.samples);
+    samples.add(y.value(), GraphicsChannelRole::CoordinateB, range.y.samples);
+    samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
+    samples.add(signal.value(), GraphicsChannelRole::Intensity, range.intensity.samples);
+    samples.add(mask.value(), GraphicsChannelRole::Validity, range.z.validity);
     builder.addRange("primary", std::move(range));
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};
@@ -222,10 +237,11 @@ GraphicsFrame cornerlessRangeFrame(std::size_t corner)
         auto z = builder.adopt(std::vector<float>(9, 0.f));
         auto mask = builder.adopt(std::move(valid));
         if (!x || !y || !z || !mask) return false;
-        range.xValues = std::move(x).value();
-        range.yValues = std::move(y).value();
-        range.zValues = std::move(z).value();
-        range.validMask = std::move(mask).value();
+        GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 3, 3);
+        samples.add(x.value(), GraphicsChannelRole::CoordinateA, range.x.samples);
+        samples.add(y.value(), GraphicsChannelRole::CoordinateB, range.y.samples);
+        samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
+        samples.add(mask.value(), GraphicsChannelRole::Validity, range.z.validity);
         builder.addRange(id, std::move(range));
         return true;
     };
@@ -274,7 +290,8 @@ GraphicsFrame overlappingGeometry(bool mesh, bool second, MeshFixture fixture = 
             grid.xScale = grid.yScale = 1000;
             auto depth = builder.adopt(std::vector<float>(4, -1000.f));
             if (!depth) return {};
-            grid.zValues = std::move(depth).value();
+            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
+            samples.add(depth.value(), GraphicsChannelRole::CoordinateC, grid.z.samples);
             builder.content().surfaces.back().descriptor.groupId = "file-grid";
             builder.content().surfaces.back().descriptor.sourceGridResourceId = "grid";
             InitialView3D hint;
@@ -1391,7 +1408,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded,4,graphics_test::hangLimitMs);
         restored = viewer.activeSourceSnapshot();
         QVERIFY(restored && restored->root && restored->root->ranges().size() == 1);
-        QCOMPARE(restored->root->ranges().front().payload.rangeRaw[3],std::uint16_t{515});
+        QCOMPARE(loadedRangeValue(*restored->root, restored->root->ranges().front().payload, 1, 1), 515.0);
 
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         savePath = gfdPath;
@@ -1418,8 +1435,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded,5,graphics_test::hangLimitMs);
         restored = viewer.activeSourceSnapshot();
         QVERIFY(restored && restored->root && restored->root->ranges().size() == 1);
-        QCOMPARE(restored->root->ranges().front().payload.rangeRaw[3],std::uint16_t{515});
-        QCOMPARE(restored->root->ranges().front().payload.zValues[3],515.f);
+        QCOMPARE(loadedRangeValue(*restored->root, restored->root->ranges().front().payload, 1, 1), 515.0);
 
 #ifdef GRAPHICSENGINE_TEST_VTK_FILE_ADDON
         QVERIFY(GraphicsSceneFileLoader::supportsFile(imagePath)); // explicit depth PNG
@@ -1589,8 +1605,8 @@ private slots:
         };
         QVERIFY(drawPixel(hit) != picture.pixel(1,1));
         QCOMPARE(drawPixel(hole),picture.pixel(1,1));
-        const QString valueA = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -300.000 \u00B5m  Raw 101  Intensity 11");
-        const QString valueB = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -100.000 \u00B5m  Raw 202  Intensity 29");
+        const QString valueA = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -300.000 \u00B5m  Intensity 11");
+        const QString valueB = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -100.000 \u00B5m  Intensity 29");
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueA,graphics_test::hangLimitMs);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hole);
@@ -1757,7 +1773,8 @@ private slots:
             grid.xScale = grid.yScale = 2000.;
             auto depth = builder.adopt(std::vector<float>(4,0.f));
             QVERIFY(depth);
-            grid.zValues = std::move(depth).value();
+            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
+            samples.add(depth.value(), GraphicsChannelRole::CoordinateC, grid.z.samples);
             auto& source = builder.content().surfaces.back();
             source.descriptor.groupId = "file-grid";
             source.descriptor.sourceGridResourceId = "grid";
@@ -1895,8 +1912,8 @@ private slots:
             QVERIFY2((painted != picture.pixel(1,1)) == visible,
                 qPrintable(QStringLiteral("Expected actual framebuffer visibility=%1 for Range sample %2").arg(visible).arg(raw)));
             QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
-            const QString expected = visible ? QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z %1 \u00B5m  Raw %2  Intensity 11")
-                                                    .arg(QString::fromLatin1(expectedZ)).arg(raw) : QString{};
+            const QString expected = visible ? QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z %1 \u00B5m  Intensity 11")
+                                                    .arg(QString::fromLatin1(expectedZ)) : QString{};
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expected,graphics_test::hangLimitMs);
         }
     }
@@ -1918,31 +1935,34 @@ private slots:
             RangeFrame range;
             range.width = range.height = 2;
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
             range.xOffset = 1000000.007;
             range.yOffset = -999999.994;
-            range.zOffset = 1000000.011;
+            range.z.offset = 1000000.011;
             range.xScale = range.yScale = .020;
-            range.zScale = .009;
+            range.z.scale = .009;
+            (void)raw;
             GraphicsFrameAssembler builder;
             auto z = builder.adopt(std::vector<float>(4,depth));
-            auto codes = builder.adopt(std::vector<std::uint16_t>{raw,22,33,44});
-            if (!z || !codes) return GraphicsFrame{};
-            range.zValues = std::move(z).value();
-            range.rangeRaw = std::move(codes).value();
+            if (!z) return GraphicsFrame{};
+            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 2, 2);
+            samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
             if (firstColor) {
                 auto rgb = builder.adopt(std::vector<std::uint8_t>{
                     (*firstColor)[0],(*firstColor)[1],(*firstColor)[2],50,62,170,
                     70,210,30,100,41,210});
                 if (!rgb) return GraphicsFrame{};
-                range.rgb = std::move(rgb).value();
+                samples.add(rgb.value(), {{GraphicsChannelRole::Red, &range.color.red},
+                                          {GraphicsChannelRole::Green, &range.color.green},
+                                          {GraphicsChannelRole::Blue, &range.color.blue}});
             }
             if (confidence) {
-                auto samples = builder.adopt(std::vector<float>{*confidence, .25f, .75f, 1.f});
+                auto values = builder.adopt(std::vector<float>{*confidence, .25f, .75f, 1.f});
                 auto valid = builder.adopt(std::vector<std::uint8_t>{
                     static_cast<std::uint8_t>(confidenceValid),1,1,1});
-                if (!samples || !valid) return GraphicsFrame{};
-                range.confidence = std::move(samples).value();
-                range.confidenceValidMask = std::move(valid).value();
+                if (!values || !valid) return GraphicsFrame{};
+                samples.add(values.value(), GraphicsChannelRole::Confidence, range.confidence.samples);
+                samples.add(valid.value(), GraphicsChannelRole::Validity, range.confidence.validity);
             }
             builder.addRange("primary",std::move(range));
             auto frame = std::move(builder).publish();
@@ -1990,8 +2010,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),graphics_test::hangLimitMs);
 
         const QString prefix = QStringLiteral("Sample 0  X 1000000.007  Y -999999.994 (mm)  Z ");
-        const QString textA = prefix + QStringLiteral("1000000.020 mm  Raw 101  Confidence 0.5  RGB [201, 30, 10]");
-        const QString textB = prefix + QStringLiteral("1000000.029 mm  Raw 202  Confidence 0.50000006  RGB [35, 56, 187]");
+        const QString textA = prefix + QStringLiteral("1000000.020 mm  Confidence 0.5  RGB [201, 30, 10]");
+        const QString textB = prefix + QStringLiteral("1000000.029 mm  Confidence 0.50000006  RGB [35, 56, 187]");
         const auto pictureA = native->grabFramebuffer();
         QCOMPARE(pictureA.size(),pixels);
         if (pointCloud) QCOMPARE(pictureA.pixelColor(px,py).rgb(), QColor(201,30,10).rgb());
@@ -2024,15 +2044,15 @@ private slots:
         const auto revisionB = native->property("submittedInspectionRevision").toULongLong();
         QCOMPARE(viewer.setFrame(makeFrame(3,303,std::nullopt,.75f,false)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionB,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.038 mm  Raw 303"),graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.038 mm"),graphics_test::hangLimitMs);
         const auto revisionC = native->property("submittedInspectionRevision").toULongLong();
         QCOMPARE(viewer.setFrame(makeFrame(4,404,std::nullopt,0.f)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionC,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.047 mm  Raw 404  Confidence 0"),graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.047 mm  Confidence 0"),graphics_test::hangLimitMs);
         const auto revisionD = native->property("submittedInspectionRevision").toULongLong();
         QCOMPARE(viewer.setFrame(makeFrame(5,505,std::nullopt,std::nullopt)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionD,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.056 mm  Raw 505"),graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.056 mm"),graphics_test::hangLimitMs);
     }
 
     void orbitRefitsClipDepthForAFlatRange_data()
@@ -2506,11 +2526,12 @@ private slots:
         range.width = range.height = 5;
         range.lengthUnit = GraphicsLengthUnit::Nanometer;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-        range.xScale = range.yScale = range.zScale = pitch;
+        range.xScale = range.yScale = range.z.scale = pitch;
         range.xOffset = range.yOffset = -2. * pitch;
         auto z = builder.adopt(std::vector<float>(25, 3.f));
         QVERIFY(z);
-        range.zValues = std::move(z).value();
+        GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 5, 5);
+        samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
         builder.addRange("primary", std::move(range));
         builder.content().ranges.back().initialView = InitialView3D{{0,0,-1},{0,1,0},1.0,parallel};
         auto frame = std::move(builder).publish();
@@ -2998,20 +3019,18 @@ private slots:
                 range.yOffset=-scale;
                 range.xScale=range.yScale=scale;
             }
-            range.zScale=.002*scale;
-            range.zOffset=-scale;
+            range.z.scale=.002*scale;
+            range.z.offset=-scale;
+            (void)raw;
             const auto index=static_cast<std::size_t>(width+1); // Original column 1, row 1.
-            std::vector<std::uint16_t> codes(static_cast<std::size_t>(width*3),9);
-            std::vector<std::uint8_t> valid(codes.size(),1);
-            codes[index]=raw;
+            std::vector<std::uint8_t> valid(static_cast<std::size_t>(width*3),1);
             valid[index]=masked ? 0 : 1;
-            auto z=builder.adopt(std::vector<float>(codes.size(),depth));
-            auto samples=builder.adopt(std::move(codes));
+            auto z=builder.adopt(std::vector<float>(valid.size(),depth));
             auto mask=builder.adopt(std::move(valid));
-            if (!z || !samples || !mask) return GraphicsFrame{};
-            range.zValues=std::move(z).value();
-            range.rangeRaw=std::move(samples).value();
-            range.validMask=std::move(mask).value();
+            if (!z || !mask) return GraphicsFrame{};
+            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, width, 3);
+            samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
+            samples.add(mask.value(), GraphicsChannelRole::Validity, range.z.validity);
             builder.addRange(id,std::move(range));
             auto frame=std::move(builder).publish();
             return frame ? std::move(frame).value() : GraphicsFrame{};
@@ -3072,9 +3091,9 @@ private slots:
             QCoreApplication::sendEvent(native,&click);
         };
         pick();
-        const QString originalA=QStringLiteral("Sample 4  X 1000.000  Y 0.000 (mm)  Z -0.300 mm  Raw 101");
+        const QString originalA=QStringLiteral("Sample 4  X 1000.000  Y 0.000 (mm)  Z -0.300 mm");
         const QString expectedA=originalA+QStringLiteral("  Plane deviation -0.1 mm");
-        const QString expectedB=QStringLiteral("Sample 5  X 1000.000  Y 0.000 (mm)  Z -0.100 mm  Raw 202  Plane deviation +0.06 mm");
+        const QString expectedB=QStringLiteral("Sample 5  X 1000.000  Y 0.000 (mm)  Z -0.100 mm  Plane deviation +0.06 mm");
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),originalA,graphics_test::hangLimitMs);
         const auto marker = [&] { return markerCenter(native->grab().toImage(),native->size()); };
         QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),position).length()<4.,graphics_test::hangLimitMs);
@@ -3086,9 +3105,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedA,graphics_test::hangLimitMs);
         for (const auto& [shown,text] : {
                  std::pair{GraphicsLengthDisplayUnit::Automatic,
-                     QStringLiteral("Sample 4  X 1000000.000  Y 0.000 (\u00B5m)  Z -300.000 \u00B5m  Raw 101  Plane deviation -100 \u00B5m")},
+                     QStringLiteral("Sample 4  X 1000000.000  Y 0.000 (\u00B5m)  Z -300.000 \u00B5m  Plane deviation -100 \u00B5m")},
                  std::pair{GraphicsLengthDisplayUnit::Nanometer,
-                     QStringLiteral("Sample 4  X 1000000000.000  Y 0.000 (nm)  Z -300000.000 nm  Raw 101  Plane deviation -100000 nm")},
+                     QStringLiteral("Sample 4  X 1000000000.000  Y 0.000 (nm)  Z -300000.000 nm  Plane deviation -100000 nm")},
                  std::pair{GraphicsLengthDisplayUnit::Millimeter,expectedA}}) {
             showIn(shown);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text,graphics_test::hangLimitMs);
@@ -3116,7 +3135,7 @@ private slots:
 
         for (const auto& frame : std::array{
             std::tuple{500.f,std::uint16_t{303},true,"Picked sample has no valid point"},
-            std::tuple{550.f,std::uint16_t{404},false,"Sample 5  X 1000.000  Y 0.000 (mm)  Z 0.100 mm  Raw 404  Plane deviation +0.22 mm"}}) {
+            std::tuple{550.f,std::uint16_t{404},false,"Sample 5  X 1000.000  Y 0.000 (mm)  Z 0.100 mm  Plane deviation +0.22 mm"}}) {
             const auto [z,raw,masked,expected] = frame;
             const auto before=native->property("submittedInspectionRevision").toULongLong();
             QCOMPARE(viewer.setFrame(frameFor(4,z,raw,masked)).status,GraphicsSubmitStatus::Accepted);
@@ -3130,7 +3149,7 @@ private slots:
                      GraphicsSubmitStatus::Accepted);
             QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,graphics_test::hangLimitMs);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
-                QStringLiteral("Sample 5  X 1000.000  Y 0.000  Z 0.100  Raw 414"),graphics_test::hangLimitMs);
+                QStringLiteral("Sample 5  X 1000.000  Y 0.000  Z 0.100"),graphics_test::hangLimitMs);
             QVERIFY(!viewer.setRangeInspectionReferencePlane(plane));
         }
         // A new Range page is not the captured source row/column, even if its
@@ -3143,7 +3162,7 @@ private slots:
         QVERIFY(!marker());
 
         pick();
-        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Raw 505")),graphics_test::hangLimitMs);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Z 0.200 mm")),graphics_test::hangLimitMs);
         QTRY_VERIFY_WITH_TIMEOUT(marker(),graphics_test::hangLimitMs);
 
         QVERIFY(!readout->text().contains(QStringLiteral("Plane deviation")));
@@ -3160,7 +3179,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),graphics_test::hangLimitMs);
             pick();
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
-                QStringLiteral("Sample 5  X 1.000  Y 1.000 (px)  Z 0.100 mm  Raw 515"),graphics_test::hangLimitMs);
+                QStringLiteral("Sample 5  X 1.000  Y 1.000 (px)  Z 0.100 mm"),graphics_test::hangLimitMs);
             QVERIFY(!viewer.setRangeInspectionReferencePlane(plane));
         }
         viewer.clearData();
@@ -3222,8 +3241,9 @@ private slots:
             auto z=builder.adopt(std::move(depth));
             auto valid=builder.adopt(std::move(mask));
             if (!z || !valid) return GraphicsFrame{};
-            range.zValues=std::move(z).value();
-            range.validMask=std::move(valid).value();
+            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, 5, 5);
+            samples.add(z.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
+            samples.add(valid.value(), GraphicsChannelRole::Validity, range.z.validity);
             builder.addRange("primary",std::move(range));
             auto frame=std::move(builder).publish();
             return frame ? std::move(frame).value() : GraphicsFrame{};
@@ -3475,8 +3495,9 @@ private slots:
             auto heights = builder.adopt(std::move(z));
             auto values = builder.adopt(std::move(intensity));
             if (!heights || !values) return false;
-            range.zValues = std::move(heights).value();
-            range.intensity = std::move(values).value();
+            GraphicsRangeSamples samples(builder, nextRangeSourceId(builder), {}, side, side);
+            samples.add(heights.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
+            samples.add(values.value(), GraphicsChannelRole::Intensity, range.intensity.samples);
             builder.addRange("primary",std::move(range));
             auto frame = std::move(builder).publish();
             return frame && viewer.setFrame(std::move(frame).value()).status == GraphicsSubmitStatus::Accepted;

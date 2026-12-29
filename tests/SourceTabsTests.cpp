@@ -1,3 +1,4 @@
+#include "GraphicsRangeFixture.h"
 #include "engine/source/SourceTabs.h"
 #include "engine/source/TabLayout.h"
 
@@ -49,11 +50,11 @@ std::shared_ptr<const GraphicsFrame> makeRoot(const std::vector<Resource>& resou
         }
         case kRange:
         {
-            RangeFrame range;
-            range.width = 1;
-            range.height = 1;
-            range.zValues = builder.adopt(std::vector<float>{1.F}).value();
-            builder.addRange(resource.id, std::move(range), {}, resource.group);
+            RangeSamples range;
+            range.width = range.height = 1;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.zValues = {1.F};
+            range.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         case kCloud:

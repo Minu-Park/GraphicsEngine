@@ -1,5 +1,6 @@
 #include "QtTestHangLimit.h"
 #include "GraphicsRangeFixture.h"
+#include "data/GraphicsRangeReader.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardColorCoverageSourceFixture.h"
 #include "GraphicsStandardLowBitMonoSourceFixture.h"
@@ -552,6 +553,48 @@ std::vector<T> toVector(const GraphicsSpan<T>& span)
     return {span.begin(), span.end()};
 }
 
+std::string nextRangeSourceId(GraphicsFrameAssembler& builder)
+{
+    return "graphics.test.range." + std::to_string(builder.content().sourceComponents.size());
+}
+
+const float* rangeZData(const GraphicsFrame& frame, const RangeFrame& range)
+{
+    return reinterpret_cast<const float*>(samplesOf(frame, range.z.samples).data());
+}
+
+const float* rangeZData(const GraphicsRangeHandle& handle)
+{
+    return rangeZData(handle.frame(), *handle);
+}
+
+std::vector<float> rangeZValues(const GraphicsRangeHandle& handle)
+{
+    std::vector<float> values;
+    const GraphicsRangeReader reader(handle);
+    if (!reader) return values;
+    values.reserve(static_cast<std::size_t>(reader.width()) * static_cast<std::size_t>(reader.height()));
+    for (int row = 0; row < reader.height(); ++row)
+        for (int column = 0; column < reader.width(); ++column)
+            values.push_back(static_cast<float>(
+                reader.value(RangeFrameChannel::Range, column, row, reader.lengthUnit())
+                    .value_or(std::numeric_limits<float>::quiet_NaN())));
+    return values;
+}
+
+void replaceRangeZ(GraphicsFrameAssembler& builder, const GraphicsChannelRef& reference,
+                   const GraphicsSpan<float>& values)
+{
+    for (auto& source : builder.content().sourceComponents)
+        if (source.descriptor.id == reference.componentId)
+        {
+            const auto& position = source.payload.layout.channels.at(reference.channel).position;
+            source.payload.partBytes.at(position->part) = GraphicsFrameAssembler::asBytes(values);
+            return;
+        }
+    assert(false);
+}
+
 template <typename Fn>
 GraphicsFrame buildFrame(Fn&& fn)
 {
@@ -591,14 +634,22 @@ RangeFrame makeRange(GraphicsFrameAssembler& builder)
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.width = 2;
     frame.height = 2;
-    frame.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    const auto z = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
+    GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+        .add(z, GraphicsChannelRole::CoordinateC, frame.z.samples);
     return frame;
 }
 
-RangeFrame makeRange()
+RangeSamples makeRange()
 {
-    GraphicsFrameAssembler builder;
-    return makeRange(builder);
+    RangeSamples frame;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    frame.width = 2;
+    frame.height = 2;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+    return frame;
 }
 
 /** Native BayerRG8 fixture with a nonuniform CFA pattern and builder-backed allocation. */
@@ -637,6 +688,7 @@ RangeFrame makeRangeGrid(GraphicsFrameAssembler& builder, const int width, const
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.1;
     frame.yScale = 0.1;
@@ -646,20 +698,32 @@ RangeFrame makeRangeGrid(GraphicsFrameAssembler& builder, const int width, const
     {
         region.data()[index] = zBase + static_cast<float>(index % 97U) * 0.01F;
     }
-    frame.zValues = builder.seal(std::move(region));
+    const auto z = builder.seal(std::move(region));
+    GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, width, height)
+        .add(z, GraphicsChannelRole::CoordinateC, frame.z.samples);
     return frame;
 }
 
-RangeFrame makeRangeGrid(const int width, const int height, const float zBase)
+RangeSamples makeRangeGrid(const int width, const int height, const float zBase)
 {
-    GraphicsFrameAssembler builder;
-    return makeRangeGrid(builder, width, height, zBase);
+    RangeSamples frame;
+    frame.width = width;
+    frame.height = height;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    frame.xScale = 0.1;
+    frame.yScale = 0.1;
+    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    frame.zValues.resize(count);
+    for (std::size_t index = 0; index < count; ++index)
+        frame.zValues[index] = zBase + static_cast<float>(index % 97U) * 0.01F;
+    return frame;
 }
 
-GraphicsFrame rangeFrameWith(RangeFrame range)
+GraphicsFrame rangeFrameWith(const RangeSamples& range)
 {
     return buildFrame([&](GraphicsFrameAssembler& builder) {
-        builder.addRange("range", std::move(range), "Range");
+        range.addTo(builder, "range", "Range");
     });
 }
 
@@ -2056,7 +2120,7 @@ private slots:
             engine.loadFile(path);
             QTRY_COMPARE(activeRoot(engine).ranges().size(), std::size_t(1));
             QVERIFY(activeRoot(engine).images().empty());
-            QCOMPARE(toVector(activeRoot(engine).ranges().front().payload.zValues), (std::vector<float>{7, 1024}));
+            QCOMPARE(rangeZValues(GraphicsRangeHandle(activeRoot(engine), activeRoot(engine).ranges().front())), (std::vector<float>{7, 1024}));
         }
         const auto retained = activeRootShared(engine);
         engine.loadFile(directory.filePath(QStringLiteral("unsupported.ppm")));
@@ -2105,35 +2169,30 @@ private slots:
         QFETCH(double, expectedRotation);
         QFETCH(bool, expectedReflected);
 
-        GraphicsFrameAssembler builder;
-        RangeFrame frame;
+        RangeSamples frame;
         frame.width = width;
         frame.height = height;
-        frame.zValues = fillSpan(builder, static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 1.0F);
+        frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+        frame.zValues.assign(static_cast<std::size_t>(width) * static_cast<std::size_t>(height), 1.0F);
         frame.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(mode);
         frame.xScale = xScale;
         frame.yScale = yScale;
         if (explicitGrid && width == 3 && height == 1)
         {
             // One row: columns run along +X, and rows would increase along +Y like in a grid with more rows.
-            frame.xValues = copySpan(builder, {0.0F, 1.0F, 2.0F});
-            frame.yValues = copySpan(builder, {0.0F, 0.0F, 0.0F});
+            frame.xValues = {0.0F, 1.0F, 2.0F};
+            frame.yValues = {0.0F, 0.0F, 0.0F};
         }
         else if (explicitGrid && width == 1 && height == 3)
         {
             // One column: rows run along +X, so rows must be rotated onto screen-down.
-            frame.xValues = copySpan(builder, {0.0F, 1.0F, 2.0F});
-            frame.yValues = copySpan(builder, {0.0F, 0.0F, 0.0F});
+            frame.xValues = {0.0F, 1.0F, 2.0F};
+            frame.yValues = {0.0F, 0.0F, 0.0F};
         }
         else if (explicitGrid)
         {
-            frame.xValues = copySpan(builder, {0.0F, 0.0F, -1.0F, -1.0F});
-            frame.yValues = copySpan(builder, {0.0F, 1.0F, 0.0F, 1.0F});
-        }
-        else
-        {
-            frame.xValues = {};
-            frame.yValues = {};
+            frame.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+            frame.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
         }
         const auto transform = GraphicsScreenProjection::sourceGridTransform(publishedRange(frame));
         QVERIFY(std::abs(transform.rotationDegrees - expectedRotation) < 1.0e-9);
@@ -2142,21 +2201,21 @@ private slots:
 
     void sourceGridTransformTriesOppositeEdges()
     {
-        GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.width = 2;
         range.height = 2;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-        range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
-        range.xValues = copySpan(builder, {0.0F, 1.0F, 0.0F, 1.0F});
-        range.yValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F});
+        range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        range.xValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        range.yValues = {0.0F, 0.0F, 0.0F, 1.0F};
         auto projection = GraphicsScreenProjection::sourceGridTransform(publishedRange(range));
         QCOMPARE(projection.rotationDegrees, 0.0);
         QVERIFY(projection.reflected);
 
         // The top column edge is degenerate; the bottom edge is usable.
-        range.xValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F});
-        range.yValues = copySpan(builder, {0.0F, 0.0F, 1.0F, 1.0F});
+        range.xValues = {0.0F, 0.0F, 0.0F, 1.0F};
+        range.yValues = {0.0F, 0.0F, 1.0F, 1.0F};
         projection = GraphicsScreenProjection::sourceGridTransform(publishedRange(range));
         QCOMPARE(projection.rotationDegrees, 0.0);
         QVERIFY(projection.reflected);
@@ -2170,13 +2229,14 @@ private slots:
         const QString png = directory.filePath(QStringLiteral("image.png"));
         QStringList paths{gfd, png};
 
-        GraphicsFrameAssembler rangeBuilder;
-        RangeFrame range;
+        RangeSamples range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
-        range.zValues = copySpan(rangeBuilder, {1.0F, 2.0F, 3.0F, 4.0F});
-        rangeBuilder.addRange("range", range);
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        GraphicsFrameAssembler rangeBuilder;
+        range.addTo(rangeBuilder, "range");
         const GraphicsFrame frame = std::move(rangeBuilder).publish().value();
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
         QImage image(2, 2, QImage::Format_Grayscale8);
@@ -2192,9 +2252,9 @@ private slots:
         // In world coordinates, columns go toward +Y and rows toward -X.
         GraphicsFrameAssembler rotatedBuilder;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-        range.xValues = copySpan(rotatedBuilder, {0.0F, 0.0F, -1.0F, -1.0F});
-        range.yValues = copySpan(rotatedBuilder, {0.0F, 1.0F, 0.0F, 1.0F});
-        rotatedBuilder.addRange("range", range);
+        range.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+        range.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        range.addTo(rotatedBuilder, "range");
         const GraphicsFrame rotated = std::move(rotatedBuilder).publish().value();
         QVERIFY(GraphicsSceneFileIO::saveVts(rotated, vts).success);
 
@@ -2353,21 +2413,22 @@ private slots:
         const QString rotatedGfd = directory.filePath(QStringLiteral("rotated.gfd"));
         QStringList paths{gfd, rotatedGfd};
 
-        GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
-        range.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
-        builder.addRange("range", range);
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        GraphicsFrameAssembler builder;
+        range.addTo(builder, "range");
         const GraphicsFrame frame = std::move(builder).publish().value();
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(frame, gfd).success);
 
         GraphicsFrameAssembler rotatedBuilder;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-        range.xValues = copySpan(rotatedBuilder, {0.0F, 0.0F, -1.0F, -1.0F});
-        range.yValues = copySpan(rotatedBuilder, {0.0F, 1.0F, 0.0F, 1.0F});
-        rotatedBuilder.addRange("range", range);
+        range.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+        range.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        range.addTo(rotatedBuilder, "range");
         const GraphicsFrame rotated = std::move(rotatedBuilder).publish().value();
         QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(rotated, rotatedGfd).success);
 
@@ -2430,23 +2491,21 @@ private slots:
         const double angle = degrees * 3.14159265358979323846 / 180.0;
         std::vector<std::array<double, 2>> corners;
         GraphicsFrame frame = buildFrame([&](auto& builder) {
-            RangeFrame range;
+            RangeSamples range;
             range.width = 5;
             range.height = 2;
             range.lengthUnit = GraphicsLengthUnit::Millimeter;
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-            std::vector<float> xs, ys;
             for (int row = 0; row < range.height; ++row)
                 for (int column = 0; column < range.width; ++column) {
                     const double x = 10.0 * column, y = -8.0 * row;
-                    xs.push_back(float(x * std::cos(angle) - y * std::sin(angle)));
-                    ys.push_back(float(x * std::sin(angle) + y * std::cos(angle)));
-                    if (column % 4 == 0) corners.push_back({xs.back(), ys.back()});
+                    range.xValues.push_back(float(x * std::cos(angle) - y * std::sin(angle)));
+                    range.yValues.push_back(float(x * std::sin(angle) + y * std::cos(angle)));
+                    if (column % 4 == 0)
+                        corners.push_back({range.xValues.back(), range.yValues.back()});
                 }
-            range.xValues = adoptSpan(builder, std::move(xs));
-            range.yValues = adoptSpan(builder, std::move(ys));
-            range.zValues = adoptSpan(builder, std::vector<float>(10, 1.0F));
-            builder.addRange("range", range);
+            range.zValues.assign(10, 1.0F);
+            range.addTo(builder, "range");
             InitialView3D hint;
             hint.lookDirection = {0.0, 0.0, -1.0};
             hint.parallelProjection = !perspective;
@@ -2519,12 +2578,13 @@ private slots:
         QFETCH(QString, suffix);
         const QString path = directory.filePath(QStringLiteral("range.") + suffix);
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2;
         range.height = 2;
-        range.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
-        builder.addRange("range", range);
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        range.addTo(builder, "range");
         const GraphicsFrame frame = std::move(builder).publish().value();
 #ifdef GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS
         if (suffix == QStringLiteral("vti"))
@@ -2550,7 +2610,7 @@ private slots:
 
         // Replace the scene with a live frame: same grid shape, no file provenance.
         const GraphicsFrame live = buildFrame([&](GraphicsFrameAssembler& liveBuilder) {
-            liveBuilder.addRange("range", range);
+            range.addTo(liveBuilder, "range");
             InitialView3D liveHint;
             liveHint.lookDirection = {0.0, 0.0, 1.0};
             liveHint.viewUp = {0.0, -1.0, 0.0};
@@ -2587,25 +2647,27 @@ private slots:
      */
     void pairedGridPrefersTheRestoredSourceOverAProjectedRange()
     {
-        RangeFrame restored;
+        RangeSamples restored;
         GraphicsFrameAssembler builder;
         restored.width = 2;
         restored.height = 2;
-        restored.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
+        restored.lengthUnit = GraphicsLengthUnit::Millimeter;
+        restored.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
         // Columns run along +Y, so this grid needs a -90 degree rotation.
         restored.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-        restored.xValues = copySpan(builder, {0.0F, 0.0F, -1.0F, -1.0F});
-        restored.yValues = copySpan(builder, {0.0F, 1.0F, 0.0F, 1.0F});
-        builder.addRange("range", restored, "Range", GraphicsFileIO::kImportedGeometryGroup);
+        restored.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+        restored.yValues = {0.0F, 1.0F, 0.0F, 1.0F};
+        restored.addTo(builder, "range", "Range", GraphicsFileIO::kImportedGeometryGroup);
 
         // A projected range in the same group with an axis-aligned grid, which would
         // produce a different orientation if it were chosen instead.
-        RangeFrame projected;
+        RangeSamples projected;
         projected.width = 2;
         projected.height = 2;
-        projected.zValues = copySpan(builder, {1.0F, 2.0F, 3.0F, 4.0F});
-        builder.addRange("projected", projected, "Projected Range",
-                         GraphicsFileIO::kImportedGeometryGroup);
+        projected.lengthUnit = GraphicsLengthUnit::Millimeter;
+        projected.zValues = {1.0F, 2.0F, 3.0F, 4.0F};
+        projected.addTo(builder, "projected", "Projected Range",
+                        GraphicsFileIO::kImportedGeometryGroup);
 
         SurfaceMeshData mesh;
         mesh.xyz = copySpan(builder, {0.0F, 0.0F, 1.0F, 1.0F, 0.0F, 2.0F, 0.0F, 1.0F, 3.0F, 1.0F, 1.0F, 4.0F});
@@ -2739,6 +2801,8 @@ private slots:
         builder.content().pointClouds.front().descriptor.sourceGridResourceId = "first";
         builder.content().fileOrigin.loaded = true;
         GraphicsFrame frame = std::move(builder).publish().value();
+        const GraphicsRangeHandle firstHandle(frame, frame.ranges()[0]);
+        const GraphicsRangeHandle secondHandle(frame, frame.ranges()[1]);
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(640, 480); engine.show();
         QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
@@ -2753,8 +2817,8 @@ private slots:
         QTRY_VERIFY(view->stagedInspectionRevision() != surfaceStaged);
         QTRY_VERIFY(!view->hasTriangles());
         const auto cloudProjection = view->screenProjection();
-        const auto expectedSurface = GraphicsScreenProjection::sourceGridTransform(publishedRange(second));
-        const auto expectedCloud = GraphicsScreenProjection::sourceGridTransform(publishedRange(first));
+        const auto expectedSurface = GraphicsScreenProjection::sourceGridTransform(secondHandle);
+        const auto expectedCloud = GraphicsScreenProjection::sourceGridTransform(firstHandle);
         QCOMPARE(surfaceProjection.reflected, expectedSurface.reflected);
         QVERIFY(std::abs(std::remainder(surfaceProjection.rotationDegrees - expectedSurface.rotationDegrees, 360.0)) < 1e-9);
         QCOMPARE(cloudProjection.reflected, expectedCloud.reflected);
@@ -2838,14 +2902,15 @@ private slots:
         const QString gfd = directory.filePath(QStringLiteral("hinted.gfd"));
 
         GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
-            RangeFrame range;
+            RangeSamples range;
             range.width = 2;
             range.height = 2;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
             range.xScale = 1.0;
             range.yScale = 1.0;
-            range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
+            range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
             if (pixelGrid) range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-            builder.addRange("range", range, "Range");
+            range.addTo(builder, "range", "Range");
             if (hasHint)
             {
                 InitialView3D hint;
@@ -2901,10 +2966,13 @@ private slots:
             RangeFrame range;
             range.width = 2;
             range.height = 2;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.xScale = 1.0;
             range.yScale = 1.0;
-            range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
+            const auto z = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
+            GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+                .add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
             SurfaceMeshData mesh;
             mesh.xyz = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F});
             mesh.triangles = copySpan(builder, {0U, 1U, 3U, 0U, 3U, 2U});
@@ -2983,11 +3051,12 @@ private slots:
         hint.lookDirection = {0, 0, 1};
         hint.viewUp = {0, -1, 0};
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = 2; range.height = 2;
-        range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
-        builder.addRange("range", range, "Range");
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
+        range.addTo(builder, "range", "Range");
         builder.content().ranges.back().initialView = hint;
         builder.content().fileOrigin.loaded = true;
         GraphicsFrame frame = std::move(builder).publish().value();
@@ -3023,7 +3092,7 @@ private slots:
         view->rotateCamera(15.0, 10.0);
         engine.clearData();
         engine.setFrame(buildFrame([&](GraphicsFrameAssembler& unhintedBuilder) {
-            unhintedBuilder.addRange("range", range, "Range");
+            range.addTo(unhintedBuilder, "range", "Range");
             unhintedBuilder.content().fileOrigin.loaded = true;
         }));
         engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
@@ -3046,9 +3115,9 @@ private slots:
         InitialView3D hint;
         hint.lookDirection = {0.0, 0.0, 1.0};
         hint.viewUp = {0.0, -1.0, 0.0};
-        const auto verify = [&](const RangeFrame& range, double rotation, bool reflected) {
+        const auto verify = [&](const RangeSamples& range, double rotation, bool reflected) {
             GraphicsFrame frame = buildFrame([&](GraphicsFrameAssembler& builder) {
-                builder.addRange("range", range, "Range");
+                range.addTo(builder, "range", "Range");
                 builder.content().ranges.back().initialView = hint;
                 builder.content().fileOrigin.loaded = true;
             });
@@ -3059,21 +3128,21 @@ private slots:
             QVERIFY(std::abs(projection.rotationDegrees - rotation) < 1.0e-9);
             QCOMPARE(projection.reflected, reflected);
         };
-        GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
         range.width = 2;
         range.height = 2;
-        range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.zValues = {0.0F, 0.0F, 0.0F, 0.0F};
         // The first row is degenerate; the opposite edge still defines +Y columns.
-        range.xValues = copySpan(builder, {0.0F, 0.0F, -1.0F, -1.0F});
-        range.yValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F});
+        range.xValues = {0.0F, 0.0F, -1.0F, -1.0F};
+        range.yValues = {0.0F, 0.0F, 0.0F, 1.0F};
         verify(range, 90.0, false);
         range.width = 1;
         range.height = 3;
-        range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F});
-        range.xValues = copySpan(builder, {0.0F, 1.0F, 2.0F});
-        range.yValues = copySpan(builder, {0.0F, 0.0F, 0.0F});
+        range.zValues = {0.0F, 0.0F, 0.0F};
+        range.xValues = {0.0F, 1.0F, 2.0F};
+        range.yValues = {0.0F, 0.0F, 0.0F};
         verify(range, -90.0, false);
     }
 
@@ -3252,7 +3321,7 @@ private slots:
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
         QCOMPARE(modes.size(), 1);
         QVERIFY(activeRoot(engine).hasRangeFrame());
-        QCOMPARE(activeRoot(engine).firstRange()->payload.zValues[3], 4.0F);
+        QCOMPARE(rangeZData(activeRoot(engine), activeRoot(engine).firstRange()->payload)[3], 4.0F);
 
         engine.setDisplayMode(GraphicsDisplayMode::Range2D);
         modes.clear();
@@ -4566,16 +4635,16 @@ void GraphicsEngineFrameRoutingTests::sharedCurrentFrameSurvivesReplacementAndDe
         retained = activeRootShared(engine);
         QCOMPARE(retained.get(), &activeRoot(engine));
         QCOMPARE(activeRootShared(engine).get(), retained.get());
-        const auto* z = retained->ranges().front().payload.zValues.data();
+        const auto* z = rangeZData(*retained, retained->ranges().front().payload);
         engine.setFrame(frameForMask(1));
         QVERIFY(activeRootShared(engine).get() != retained.get());
-        QCOMPARE(retained->ranges().front().payload.zValues.data(), z);
+        QCOMPARE(rangeZData(*retained, retained->ranges().front().payload), z);
         engine.clearData();
         QVERIFY(!activeRootShared(engine)->isValid());
         QVERIFY(retained->isValid());
     }
     QCOMPARE(retained->metadata().frameId, std::string("retained"));
-    QCOMPARE(retained->ranges().front().payload.zValues.front(), 1.0F);
+    QCOMPARE(rangeZData(*retained, retained->ranges().front().payload)[0], 1.0F);
     QVERIFY(retained->images().front().payload.isValid());
 }
 
@@ -4718,7 +4787,8 @@ void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSour
     }
     const GraphicsFrame updatedSecond = buildFrame([&](GraphicsFrameAssembler& builder) {
         builder.revise(second);
-        builder.content().ranges.front().payload.zValues = copySpan(builder, {42.0F, 2.0F, 3.0F, 4.0F});
+        replaceRangeZ(builder, builder.content().ranges.front().payload.z.samples,
+                      copySpan(builder, {42.0F, 2.0F, 3.0F, 4.0F}));
     });
     QVERIFY(setFrameForSource(engine, "b", "Second", updatedSecond));
     {
@@ -4726,15 +4796,15 @@ void GraphicsEngineFrameRoutingTests::sourceSnapshotsPreserveInactiveDataAndSour
         QVERIFY(observed.owner_before(replaced) || replaced.owner_before(observed));
         QCOMPARE(replaced->images().front().payload.pixels.allocation(),
                  mixed->images().front().payload.pixels.allocation());
-        QCOMPARE(replaced->ranges().front().payload.zValues.front(), 42.0F);
+        QCOMPARE(rangeZData(*replaced, replaced->ranges().front().payload)[0], 42.0F);
     }
     const GraphicsFrame* borrowed = rootOfSource(engine, "b").get();
     QVERIFY(setFrameForSource(engine, "b", "Second", *borrowed));
-    QCOMPARE(rootOfSource(engine, "b")->ranges().front().payload.zValues.front(), 42.0F);
-    QCOMPARE(mixed->ranges().front().payload.zValues.front(), 1.0F);
+    QCOMPARE(rangeZData(*rootOfSource(engine, "b"), rootOfSource(engine, "b")->ranges().front().payload)[0], 42.0F);
+    QCOMPARE(rangeZData(*mixed, mixed->ranges().front().payload)[0], 1.0F);
     engine.clearData();
     QVERIFY(!rootOfSource(engine, "b"));
-    QCOMPARE(mixed->ranges().front().payload.zValues.front(), 1.0F);
+    QCOMPARE(rangeZData(*mixed, mixed->ranges().front().payload)[0], 1.0F);
     QVERIFY(engine.setSources({{0U, "a", "New registration"}}));
     QVERIFY(!rootOfSource(engine, "a"));
     QVERIFY(!rootOfSource(engine, "unknown"));
@@ -7375,7 +7445,7 @@ void GraphicsEngineFrameRoutingTests::preservesResourceLocalViewsInSaveSnapshot(
     engine.setFrame(frame);
     const GraphicsSaveSnapshot saved = engine.saveSnapshotForSave();
     QVERIFY(saved.frame);
-    QCOMPARE(payloadOf(saved.selected.range), &saved.frame->ranges().front().payload);
+    QCOMPARE(payloadOf(saved.selectedRange()), &saved.frame->ranges().front().payload);
     QCOMPARE(saved.selected.surface.get(), &saved.frame->surfaces().front().payload);
     QVERIFY(!saved.hasFrameOverrides());
     QVERIFY(saved.selected.rangeView.has_value());
@@ -8222,7 +8292,7 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvali
     engine.resize(320, 240);
     engine.show();
     QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
-    const auto submit = [&engine](RangeFrame range) {
+    const auto submit = [&engine](RangeSamples range) {
         engine.setFrame(rangeFrameWith(std::move(range)));
         return payloadOf(engine.currentFrameView().rangeFrame);
     };
@@ -9020,7 +9090,7 @@ void GraphicsEngineFrameRoutingTests::publicLiveBindingsRejectSourceRoiAndFieldI
     fieldEngine.showAnalysisFromRequest(request); QTRY_COMPARE(fieldEngine.liveAnalysisBindings().size(), 1);
     const auto fieldBinding = QUuid(fieldEngine.liveAnalysisBindings().first().toObject().value("bindingId").toString());
     QVERIFY(fieldEngine.setLiveAnalysisBinding(fieldBinding, true));
-    RangeFrame replacement = makeRange(); replacement.rangeField.id = "replacement-range";
+    RangeSamples replacement = makeRange(); replacement.rangeField.id = "replacement-range";
     fieldEngine.setFrame(rangeFrameWith(std::move(replacement)));
     QVERIFY(!fieldEngine.setLiveAnalysisBinding(fieldBinding, true));
 }
@@ -9059,7 +9129,7 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     FrameInput invalidInput;
     invalidInput.payload = buildFrame([](GraphicsFrameAssembler& builder) {
         RangeFrame invalid = makeRange(builder);
-        invalid.zValues = fillSpan(builder, 4, std::numeric_limits<float>::quiet_NaN());
+        replaceRangeZ(builder, invalid.z.samples, fillSpan(builder, 4, std::numeric_limits<float>::quiet_NaN()));
         builder.addRange("range", std::move(invalid), "Range");
     });
     engine.show();
@@ -9075,7 +9145,7 @@ void GraphicsEngineFrameRoutingTests::liveHistogramRetainsBindingAcrossAllInvali
     FrameInput validInput;
     validInput.payload = buildFrame([](GraphicsFrameAssembler& builder) {
         RangeFrame valid = makeRange(builder);
-        valid.zValues = copySpan(builder, {8.0F, 9.0F, 10.0F, 11.0F});
+        replaceRangeZ(builder, valid.z.samples, copySpan(builder, {8.0F, 9.0F, 10.0F, 11.0F}));
         builder.addRange("range", std::move(valid), "Range");
     });
     QVERIFY(submitFrame(engine, std::move(validInput), Lane::Configured));
@@ -9363,7 +9433,10 @@ void GraphicsEngineFrameRoutingTests::appearanceSettingsPreserveRangeFirstFrame(
     const GraphicsFrame next = buildFrame([](GraphicsFrameAssembler& builder) {
         RangeFrame shifted;
         shifted.width = 2; shifted.height = 2;
-        shifted.zValues = copySpan(builder, {101.0F, 102.0F, 103.0F, 104.0F});
+        shifted.lengthUnit = GraphicsLengthUnit::Millimeter;
+        const auto z = copySpan(builder, {101.0F, 102.0F, 103.0F, 104.0F});
+        GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+            .add(z, GraphicsChannelRole::CoordinateC, shifted.z.samples);
         builder.addRange("range", std::move(shifted));
     });
     engine.setFrame(next);
@@ -9720,7 +9793,7 @@ void GraphicsEngineFrameRoutingTests::viewerUsesExplicitContextForFileLoadsDeriv
         QTRY_VERIFY(projected.isFinished());
         QCOMPARE(projected.result().error, GraphicsRangeProjectionError::None);
         QVERIFY(activeRoot(viewer).hasRangeFrame());
-        QCOMPARE(activeRoot(viewer).ranges().front().payload.zValues.allocation()->domainId(), domainId);
+        QCOMPARE(samplesOf(activeRoot(viewer), activeRoot(viewer).ranges().front().payload.z.samples).allocation()->domainId(), domainId);
     }
 
     // Derived PointCloud3D build from RangeFrame reserves and publishes in producer.context().
@@ -9804,8 +9877,8 @@ void GraphicsEngineFrameRoutingTests::viewerSaveSnapshotRetainsManagedFrameAcros
         GraphicsFrameAssembler builder(producer.context());
         builder.addRange("range", makeRange(builder), "Range");
         const GraphicsFrame frame = std::move(builder).publish().value();
-        expectedZAlloc = frame.ranges().front().payload.zValues.allocation().get();
-        expectedZData = frame.ranges().front().payload.zValues.data();
+        expectedZAlloc = samplesOf(frame, frame.ranges().front().payload.z.samples).allocation().get();
+        expectedZData = rangeZData(frame, frame.ranges().front().payload);
 
         viewer.setFrame(frame);
         snapshot = viewer.saveSnapshotForSave();
@@ -9814,18 +9887,20 @@ void GraphicsEngineFrameRoutingTests::viewerSaveSnapshotRetainsManagedFrameAcros
     }
 
     // Both GraphicsViewer and GraphicsEngine are destroyed; snapshot still retains exact immutable storage.
-    QCOMPARE(snapshot.frame->ranges().front().payload.zValues.allocation().get(), expectedZAlloc);
-    QCOMPARE(snapshot.frame->ranges().front().payload.zValues.data(), expectedZData);
+    QCOMPARE(samplesOf(*snapshot.frame, snapshot.frame->ranges().front().payload.z.samples).allocation().get(),
+             expectedZAlloc);
+    QCOMPARE(rangeZData(*snapshot.frame, snapshot.frame->ranges().front().payload), expectedZData);
     const GraphicsFrame materialized = snapshot.materializeFrame();
-    QCOMPARE(materialized.ranges().front().payload.zValues.allocation().get(), expectedZAlloc);
-    QCOMPARE(materialized.ranges().front().payload.zValues.data(), expectedZData);
+    QCOMPARE(samplesOf(materialized, materialized.ranges().front().payload.z.samples).allocation().get(),
+             expectedZAlloc);
+    QCOMPARE(rangeZData(materialized, materialized.ranges().front().payload), expectedZData);
 
     const QString gfdPath = directory.filePath(QStringLiteral("snapshot.gfd"));
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(materialized, gfdPath);
     QVERIFY2(saved.success, qPrintable(saved.error));
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(gfdPath, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QCOMPARE(loaded.frame.ranges().front().payload.zValues.size(), std::size_t(4));
+    QCOMPARE(samplesOf(loaded.frame, loaded.frame.ranges().front().payload.z.samples).size(), std::size_t(16));
 }
 
 namespace
@@ -9929,13 +10004,16 @@ GraphicsFrame f1MultiResourceFrame(const std::string& imageId, const QColor& col
         RangeFrame range;
         range.width = 2;
         range.height = 2;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.xScale = 0.1;
         range.yScale = 0.1;
         auto region = builder.reserve<float>(4).value();
         for (std::size_t index = 0; index < 4; ++index)
             region.data()[index] = zBase + static_cast<float>(index);
-        range.zValues = builder.seal(std::move(region));
+        const auto z = builder.seal(std::move(region));
+        GraphicsRangeSamples(builder, nextRangeSourceId(builder), {}, 2, 2)
+            .add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
         builder.addRange(rangeId, std::move(range), "Range");
     });
 }
@@ -10009,7 +10087,7 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     const std::shared_ptr<const GraphicsFrame> rootB = rootOfSource(engine, "source-b");
     QVERIFY(rootB != nullptr);
     QCOMPARE(f1FirstPixel(rootB->images().front().payload), QColor(Qt::blue));
-    QCOMPARE(rootB->ranges().front().payload.zValues.data()[0], 200.0F);
+    QCOMPARE(rangeZData(*rootB, rootB->ranges().front().payload)[0], 200.0F);
 
     const QString imagePageB = pageOf(engine, "source-b", "image.b");
     const QString rangePageB = pageOf(engine, "source-b", "range.b");
@@ -10047,7 +10125,7 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     const auto saveSourceB = rangeBackendB->saveImageSource();
     QVERIFY(saveSourceB.rangeFrame);
     QVERIFY(payloadOf(saveSourceB.rangeFrame) == &rootB->ranges().front().payload);
-    QCOMPARE(saveSourceB.rangeFrame->zValues.data()[0], 200.0F);
+    QCOMPARE(rangeZData(saveSourceB.rangeFrame)[0], 200.0F);
     QVERIFY(engine.currentFrameView().rangeFrame);
     QVERIFY(payloadOf(engine.currentFrameView().rangeFrame) == &rootB->ranges().front().payload);
     // Visible page filter in Range2D still shows range pages only.
@@ -10209,7 +10287,7 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     const auto saveSourceB = rangeBackendB->saveImageSource();
     QVERIFY(saveSourceB.rangeFrame);
     QVERIFY(payloadOf(saveSourceB.rangeFrame) == &rootB->ranges().front().payload);
-    QCOMPARE(saveSourceB.rangeFrame->zValues.data()[0], 119.0F);
+    QCOMPARE(rangeZData(saveSourceB.rangeFrame)[0], 119.0F);
 
     // A topology-changing commit (source B drops its Range tab) re-syncs the
     // attached-tab strip through the commit path: the counter advances and
@@ -10354,17 +10432,19 @@ RangeFrame f2aRange(GraphicsFrameAssembler& builder, const float base, const boo
     RangeFrame range;
     range.width = 4;
     range.height = 4;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 0.1;
     range.yScale = 0.1;
+    GraphicsRangeSamples rangeSamples(builder, nextRangeSourceId(builder), {}, 4, 4);
     auto z = builder.reserve<float>(16).value();
     for (std::size_t i = 0; i < 16; ++i) z.data()[i] = base + static_cast<float>(i);
-    range.zValues = builder.seal(std::move(z));
+    rangeSamples.add(builder.seal(std::move(z)), GraphicsChannelRole::CoordinateC, range.z.samples);
     if (intensity)
     {
         auto samples = builder.reserve<float>(16).value();
         for (std::size_t i = 0; i < 16; ++i) samples.data()[i] = base * 2.0F + static_cast<float>(i);
-        range.intensity = builder.seal(std::move(samples));
+        rangeSamples.add(builder.seal(std::move(samples)), GraphicsChannelRole::Intensity, range.intensity.samples);
     }
     return range;
 }
@@ -11406,15 +11486,17 @@ RangeFrame f2cRange(GraphicsFrameAssembler& builder, const int size, const float
     RangeFrame range;
     range.width = size;
     range.height = size;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 0.1;
     range.yScale = 0.1;
+    GraphicsRangeSamples rangeSamples(builder, nextRangeSourceId(builder), {}, size, size);
     auto z = builder.reserve<float>(static_cast<std::size_t>(size * size)).value();
     for (std::size_t i = 0; i < z.size(); ++i) z.data()[i] = base + static_cast<float>(i % 16);
-    range.zValues = builder.seal(std::move(z));
+    rangeSamples.add(builder.seal(std::move(z)), GraphicsChannelRole::CoordinateC, range.z.samples);
     auto samples = builder.reserve<float>(static_cast<std::size_t>(size * size)).value();
     for (std::size_t i = 0; i < samples.size(); ++i) samples.data()[i] = base * 2.0F + static_cast<float>(i % 16);
-    range.intensity = builder.seal(std::move(samples));
+    rangeSamples.add(builder.seal(std::move(samples)), GraphicsChannelRole::Intensity, range.intensity.samples);
     return range;
 }
 
@@ -13981,7 +14063,7 @@ void GraphicsEngineFrameRoutingTests::singleResourceSavePinsSelectionAtClick()
     // The snapshot taken at the click is unchanged and still holds the committed root it named.
     QCOMPARE(click.selected.rangeId, std::string("r2"));
     QVERIFY(click.scene.sources.front().root == rootAtClick);
-    QVERIFY(click.selected.range);
+    QVERIFY(click.selectedRange().isValid());
     QCOMPARE(click.materializeSelection().ranges().size(), std::size_t(1));
     QCOMPARE(click.materializeSelection().ranges().front().descriptor.id, std::string("r2"));
 }
@@ -16178,7 +16260,7 @@ void GraphicsEngineFrameRoutingTests::f3CrossHostVisibilityIndependenceAndMultiH
             for (const auto& range : root->ranges())
                 if (range.descriptor.id == "range.a")
                 {
-                    value = range.payload.zValues.front();
+                    value = rangeZData(*root, range.payload)[0];
                     return true;
                 }
             return false;
@@ -16384,7 +16466,7 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         QVERIFY(saveSource.rangeFrame);
         QVERIFY(payloadOf(saveSource.rangeFrame)
                 == &engine.m_sourceState.sourceSlots.front().root->ranges().front().payload);
-        QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 42.0F);
+        QCOMPARE(rangeZData(saveSource.rangeFrame)[0], 42.0F);
         const auto viewport = detached.viewState().viewport2D;
         QVERIFY(viewport.has_value());
         QVERIFY(!viewport->fit);
@@ -16435,7 +16517,7 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         QVERIFY(saveSource.rangeFrame);
         QVERIFY(payloadOf(saveSource.rangeFrame)
                 == &engine.m_sourceState.sourceSlots.front().root->ranges().front().payload);
-        QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 77.0F);
+        QCOMPARE(rangeZData(saveSource.rangeFrame)[0], 77.0F);
     }
 
     // Anchor withdrawal while Attach Back is in transit: attach refuses and
@@ -16585,10 +16667,10 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     QVERIFY(detachedEntry != nullptr);
     QCOMPARE(detachedEntry->committedRevision, engine.m_sourceState.sourceSlots.front().revision);
     QTRY_VERIFY(bool(detached.m_imageBackend->saveImageSource().rangeFrame)
-                && detached.m_imageBackend->saveImageSource().rangeFrame->zValues.data()[0] == 55.0F);
+                && rangeZData(detached.m_imageBackend->saveImageSource().rangeFrame)[0] == 55.0F);
     const auto saveSource = detached.m_imageBackend->saveImageSource();
     QVERIFY(saveSource.rangeFrame);
-    QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 55.0F);
+    QCOMPARE(rangeZData(saveSource.rangeFrame)[0], 55.0F);
 
     // Revalidation after cancellation callbacks during attachDataTab:
     // (a) A cancellation handler that calls engine.clearData() invalidates the
@@ -16726,7 +16808,7 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
                 == origin.m_sourceState.sourceSlots.front().root.get());
         const auto refreshed = dest.m_imageBackend->saveImageSource();
         QVERIFY(refreshed.rangeFrame);
-        QCOMPARE(refreshed.rangeFrame->zValues.data()[0], 88.0F);
+        QCOMPARE(rangeZData(refreshed.rangeFrame)[0], 88.0F);
     }
 }
 
@@ -16824,7 +16906,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QCOMPARE(engine.attachedTabCount(), 1);
         const auto refreshed = detached.m_imageBackend->saveImageSource();
         QVERIFY(refreshed.rangeFrame);
-        QCOMPARE(refreshed.rangeFrame->zValues.data()[0], 42.0F);
+        QCOMPARE(rangeZData(refreshed.rangeFrame)[0], 42.0F);
         const auto detachedRoot = detached.activeSourceSnapshot();
         QVERIFY(detachedRoot.has_value());
         QCOMPARE(detachedRoot->root.get(), engine.m_sourceState.sourceSlots.front().root.get());

@@ -138,18 +138,17 @@ GraphicsImage mono32(const std::vector<std::uint32_t>& codes)
 
 GraphicsRangeHandle rangeFrame(const std::vector<float>& z)
 {
-    GraphicsFrameAssembler builder;
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = static_cast<int>(z.size());
     frame.height = 1;
-    frame.zValues = builder.copy(z.data(), z.size()).value();
-    std::vector<float> intensity(z.size());
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+    frame.zValues = z;
+    frame.intensityValues.resize(z.size());
     for (std::size_t index = 0; index < z.size(); ++index)
     {
-        intensity[index] = static_cast<float>((index * 7U) % 13U);
+        frame.intensityValues[index] = static_cast<float>((index * 7U) % 13U);
     }
-    frame.intensity = builder.adopt(std::move(intensity)).value();
-    frame.intensityValidMask = builder.adopt(std::vector<std::uint8_t>(z.size(), 1U)).value();
+    frame.intensityValidMask.assign(z.size(), 1U);
     return publishedRange(frame);
 }
 

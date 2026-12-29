@@ -478,17 +478,18 @@ std::uint64_t hashDrawPayload(const ge::rhi::DrawPayload& payload)
  * are NaN; Intensity carries a 2% field mask. Confidence is included only for
  * frames of at most 4 MP to bound the 12 MP working set.
  */
-RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t nanSeed, const double phase)
+RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int width, const int height,
+                          const std::uint64_t nanSeed, const double phase)
 {
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     const bool withConfidence = count <= 4'000'000U;
-    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto zRes = builder.reserve<float>(count);
     auto iRes = builder.reserve<float>(count);
     auto mRes = builder.reserve<std::uint8_t>(count);
@@ -521,14 +522,25 @@ RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t
             }
         }
     }
-    frame.zValues = builder.seal(std::move(zWrite));
-    frame.intensity = builder.seal(std::move(iWrite));
-    frame.intensityValidMask = builder.seal(std::move(mWrite));
+    GraphicsRangeSamples samples(builder, "range", {}, width, height);
+    samples.add(builder.seal(std::move(zWrite)), GraphicsChannelRole::CoordinateC, frame.z.samples);
+    samples.add(builder.seal(std::move(iWrite)), GraphicsChannelRole::Intensity, frame.intensity.samples);
+    samples.add(builder.seal(std::move(mWrite)), GraphicsChannelRole::Validity, frame.intensity.validity);
     if (cWrite)
     {
-        frame.confidence = builder.seal(std::move(*cWrite));
+        samples.add(builder.seal(std::move(*cWrite)), GraphicsChannelRole::Confidence,
+                    frame.confidence.samples);
     }
     return frame;
+}
+
+GraphicsFrame makeRangeFrameFixture(const int width, const int height, const std::uint64_t nanSeed,
+                                    const double phase)
+{
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+    builder.addRange("range", makeRangeFrame(builder, width, height, nanSeed, phase), "Range");
+    auto published = std::move(builder).publish();
+    return published ? std::move(published).value() : GraphicsFrame{};
 }
 
 GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, const int height, const std::uint64_t seed)
@@ -805,12 +817,12 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
     }
     const bool heavy = static_cast<qint64>(width) * height > 4'000'000;
     // A and B share the invalid pattern (stable topology); C changes it.
-    const RangeFrame frameA = makeRangeFrame(width, height, 11U, 0.0);
-    const RangeFrame frameB = makeRangeFrame(width, height, 11U, 0.7);
-    const RangeFrame frameC = makeRangeFrame(width, height, 23U, 0.3);
-    const GraphicsRangeHandle handleA = publishedRange(frameA);
-    const GraphicsRangeHandle handleB = publishedRange(frameB);
-    const GraphicsRangeHandle handleC = publishedRange(frameC);
+    const GraphicsFrame frameA = makeRangeFrameFixture(width, height, 11U, 0.0);
+    const GraphicsFrame frameB = makeRangeFrameFixture(width, height, 11U, 0.7);
+    const GraphicsFrame frameC = makeRangeFrameFixture(width, height, 23U, 0.3);
+    const GraphicsRangeHandle handleA(frameA, frameA.ranges().front());
+    const GraphicsRangeHandle handleB(frameB, frameB.ranges().front());
+    const GraphicsRangeHandle handleC(frameC, frameC.ranges().front());
 
     {
         RangeFrameImageConverter converter;
@@ -859,9 +871,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
-        seedBuilder.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seedBuilder).publish().value());
+        engine.setFrame(frameA);
         engine.setDisplayMode(mode);
         pumpEvents(50);
         GraphicsFrame next;
@@ -869,7 +879,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
                     [&](const int i)
                     {
                         GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
-                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        nextBuilder.revise(i % 2 == 0 ? frameA : frameB);
                         next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
@@ -895,10 +905,10 @@ void runPointCloudWorkload(Runner& runner)
     {
         return;
     }
-    const RangeFrame frameA = makeRangeFrame(4000, 3000, 11U, 0.0);
-    const RangeFrame frameB = makeRangeFrame(4000, 3000, 11U, 0.7);
-    const GraphicsRangeHandle handleA = publishedRange(frameA);
-    const GraphicsRangeHandle handleB = publishedRange(frameB);
+    const GraphicsFrame frameA = makeRangeFrameFixture(4000, 3000, 11U, 0.0);
+    const GraphicsFrame frameB = makeRangeFrameFixture(4000, 3000, 11U, 0.7);
+    const GraphicsRangeHandle handleA(frameA, frameA.ranges().front());
+    const GraphicsRangeHandle handleB(frameB, frameB.ranges().front());
     PointCloudData built;
     runner.run({workload, names[0], true, {},
                 [&](const int i) {
@@ -951,9 +961,7 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
-        seedBuilder.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seedBuilder).publish().value());
+        engine.setFrame(frameA);
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
@@ -971,7 +979,7 @@ void runPointCloudWorkload(Runner& runner)
                             return;
                         }
                         GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
-                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        nextBuilder.revise(i % 2 == 0 ? frameA : frameB);
                         next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
@@ -985,9 +993,7 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
-        seedBuilder.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seedBuilder).publish().value());
+        engine.setFrame(frameA);
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
@@ -996,7 +1002,7 @@ void runPointCloudWorkload(Runner& runner)
                     [&](const int i)
                     {
                         GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
-                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        nextBuilder.revise(i % 2 == 0 ? frameA : frameB);
                         next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int i)
@@ -1442,15 +1448,16 @@ void runSaveWorkload(Runner& runner)
         const bool rangeSource = saveCase.source == SaveSource::Range2D;
         std::size_t sourceBytes = 0;
         GraphicsImage source;
-        RangeFrame range;
+        GraphicsFrame rangeFrame;
         if (rangeSource)
         {
-            range = makeRangeFrame(saveCase.width, saveCase.height,
-                                   31U + static_cast<std::uint64_t>(sequence), 0.0);
-            sourceBytes = range.zValues.size() * sizeof(float)
-                + range.intensity.size() * sizeof(float)
-                + range.intensityValidMask.size() * sizeof(std::uint8_t)
-                + range.confidence.size() * sizeof(float);
+            rangeFrame = makeRangeFrameFixture(saveCase.width, saveCase.height,
+                                               31U + static_cast<std::uint64_t>(sequence), 0.0);
+            const auto& range = rangeFrame.ranges().front().payload;
+            sourceBytes = samplesOf(rangeFrame, range.z.samples).size()
+                + samplesOf(rangeFrame, range.intensity.samples).size()
+                + samplesOf(rangeFrame, range.intensity.validity).size()
+                + (range.confidence ? samplesOf(rangeFrame, range.confidence.samples).size() : 0U);
         }
         else
         {
@@ -1468,16 +1475,16 @@ void runSaveWorkload(Runner& runner)
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
         GraphicsViewer engine(GraphicsFrameContext::local());
         {
-            GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
             if (rangeSource)
             {
-                frameBuilder.addRange("range", std::move(range), "Range");
+                engine.setFrame(std::move(rangeFrame));
             }
             else
             {
+                GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
                 frameBuilder.addImage("image", source);
+                engine.setFrame(std::move(frameBuilder).publish().value());
             }
-            engine.setFrame(std::move(frameBuilder).publish().value());
             engine.setDisplayMode(rangeSource
                 ? GraphicsDisplayMode::Range2D : GraphicsDisplayMode::Image2D);
             engine.setDisplayOptions(options);
@@ -1796,8 +1803,8 @@ void runConcurrentWorkload(Runner& runner)
     {
         return;
     }
-    const RangeFrame range = makeRangeFrame(4000, 3000, 11U, 0.0);
-    const GraphicsRangeHandle handle = publishedRange(range);
+    const GraphicsFrame range = makeRangeFrameFixture(4000, 3000, 11U, 0.0);
+    const GraphicsRangeHandle handle(range, range.ranges().front());
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> cloudBuilds{0};
     std::atomic<std::uint64_t> rangeConversions{0};
@@ -1853,7 +1860,7 @@ void runSourceCacheWorkload(Runner& runner)
         if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
         GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
         frameBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, 1920, 1080, 7U), "Image");
-        if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(1920, 1080, 11U, 0.0), "Range");
+        if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(frameBuilder, 1920, 1080, 11U, 0.0), "Range");
         const GraphicsFrame frame = std::move(frameBuilder).publish().value();
         for (int source = 0; source < 3; ++source)
         {
@@ -1873,7 +1880,10 @@ void runSourceCacheWorkload(Runner& runner)
                         if (!activeSnapshot) return std::uint64_t{0};
                         const auto& current = *activeSnapshot->root;
                         return kind == 0 ? fnv1a(current.images().front().payload.data(), current.images().front().payload.pixels.size())
-                            : fnv1a(current.ranges().front().payload.zValues.data(), current.ranges().front().payload.zValues.size() * sizeof(float));
+                            : [&] {
+                                const auto bytes = samplesOf(current, current.ranges().front().payload.z.samples);
+                                return fnv1a(bytes.data(), bytes.size());
+                            }();
                     },
                     QStringLiteral("GUI-thread source-cache replacement; three registered 2 MP sources; excludes deferred paint and input allocation.")});
         pumpEvents(50);
@@ -1890,7 +1900,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
 
     GraphicsFrameAssembler fixtureBuilder(GraphicsFrameContext::local());
     fixtureBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, width, height, 17U), "Image");
-    fixtureBuilder.addRange("range", makeRangeFrame(width, height, 11U, 0.0), "Range");
+    fixtureBuilder.addRange("range", makeRangeFrame(fixtureBuilder, width, height, 11U, 0.0), "Range");
     auto fixturePublished = std::move(fixtureBuilder).publish();
     if (!fixturePublished)
     {
@@ -1982,7 +1992,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
         geometry[surface ? 1 : 3] = widget->hasTriangles() ? 1U : 0U;
     }
     GraphicsFrameAssembler replacementBuilder(GraphicsFrameContext::local());
-    replacementBuilder.addRange("range", makeRangeFrame(32, 24, 13U, 0.4), "Range");
+    replacementBuilder.addRange("range", makeRangeFrame(replacementBuilder, 32, 24, 13U, 0.4), "Range");
     engine.setFrame(std::move(replacementBuilder).publish().value());
     if (!checkpoint(QStringLiteral("replacement"), 32U * 24U * (sizeof(float) * 3U + 1U), true)) return;
     auto* replacementWidget = engine.findChild<ge::rhi::RhiViewerWidget*>();

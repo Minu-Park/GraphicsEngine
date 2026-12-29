@@ -333,23 +333,21 @@ void measureNativeScalarRectangles()
 void measureCalibratedRangeFields()
 {
     constexpr auto millimeters = GraphicsLengthUnit::Millimeter;
-    GraphicsFrameAssembler storage;
-    RangeFrame range;
+    RangeSamples range;
     range.width = 2;
     range.height = 2;
     range.lengthUnit = GraphicsLengthUnit::Micrometer;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 250.0;
     range.yScale = 500.0;
-    range.zScale = 2.0;
-    range.zOffset = -50.0;
-    range.zValues = storage.adopt(std::vector<float>{100.0f, std::numeric_limits<float>::quiet_NaN(), 300.0f, 400.0f}).value();
-    range.validMask = storage.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
-    range.intensity = storage.adopt(std::vector<float>{10, 20, 30, 40}).value();
-    range.intensityValidMask = storage.adopt(std::vector<std::uint8_t>{0, 1, 1, 0}).value();
-    range.confidence = storage.adopt(std::vector<float>{1, 2, 3, 4}).value();
-    range.confidenceValidMask = storage.adopt(std::vector<std::uint8_t>{0, 0, 1, 0}).value();
-    assert(range.isValid());
+    range.z.scale = 2.0;
+    range.z.offset = -50.0;
+    range.zValues = {100.0f, std::numeric_limits<float>::quiet_NaN(), 300.0f, 400.0f};
+    range.validMask = {1, 1, 0, 1};
+    range.intensityValues = {10, 20, 30, 40};
+    range.intensityValidMask = {0, 1, 1, 0};
+    range.confidenceValues = {1, 2, 3, 4};
+    range.confidenceValidMask = {0, 0, 1, 0};
     const auto handle = publishedRange(range);
 
     const auto calibrated = GraphicsCpu::measureRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, millimeters, {}).value();
@@ -362,14 +360,15 @@ void measureCalibratedRangeFields()
     assert(confidence.total == 4 && confidence.count == 1 && confidence.mean == 3);
     const auto excluded = GraphicsCpu::measureRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, millimeters, {20, 20, 1, 1, 0}).value();
     assert(excluded.total == 0 && excluded.count == 0);
-    RangeFrame withoutIntensity = range;
-    withoutIntensity.intensity = {};
+    RangeSamples withoutIntensity = range;
+    withoutIntensity.intensityValues = {};
+    withoutIntensity.intensityValidMask = {};
     const auto absent = GraphicsCpu::measureRectangle(GraphicsRangeReader(publishedRange(withoutIntensity)),
         RangeFrameChannel::Intensity, millimeters, {}).value();
     assert(absent.total == 4 && absent.count == 0);
     assert(GraphicsCpu::measureRectangle(GraphicsRangeReader(handle), static_cast<RangeFrameChannel>(7), millimeters, {}).error()
         == GraphicsFrameError::InvalidInput);
-    RangeFrame wrongSize = range;
+    RangeSamples wrongSize = range;
     wrongSize.width = 3;
     assert(GraphicsCpu::measureRectangle(GraphicsRangeReader(publishedRange(wrongSize)), RangeFrameChannel::Range, millimeters, {}).error()
         == GraphicsFrameError::InvalidInput);
@@ -427,17 +426,16 @@ void failCompositionWithoutAllocatingOrMutatingInputs()
 
 void measureLargeOffsetTinyRangeAndTightRectangle()
 {
-    GraphicsFrameAssembler builder;
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 2;
     frame.height = 1;
     frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 1.0;
     frame.yScale = 1.0;
-    frame.zOffset = 1000.0;
-    frame.zScale = 1.0e-6;
-    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    frame.z.offset = 1000.0;
+    frame.z.scale = 1.0e-6;
+    frame.zValues = {0.0F, 1.0F};
     const auto handle = publishedRange(frame);
     const GraphicsCpu::RectangleRoi all{0.5, 0.0, 2.0, 1.0, 0.0};
     const auto millimeters = GraphicsCpu::measureRectangle(

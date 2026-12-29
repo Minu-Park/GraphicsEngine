@@ -1,4 +1,5 @@
 #include "GraphicsRangeFixture.h"
+#include "data/GraphicsRangeReader.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
@@ -422,15 +423,14 @@ std::size_t uploadPieces(const ge::rhi::DrawPayload& payload)
 
 // Kinds: 0 uniform pitch, 1 explicit XY, 2 pixel grid, 3 gaps, 4 RGB,
 // 5 explicit XY with gaps and RGB (organized cloud).
-GraphicsFrame workerPayloadRangeFrame(int kind)
+RangeSamples workerRangeSamples(int kind)
 {
-    GraphicsFrameAssembler builder;
-    RangeFrame range;
+    RangeSamples range;
     range.width = 6;
     range.height = 5;
     range.lengthUnit = GraphicsLengthUnit::Millimeter;
-    range.zScale = 2.0;
-    range.zOffset = -100.0;
+    range.z.scale = 2.0;
+    range.z.offset = -100.0;
     if (kind != 2) {
         range.xyCoordinateMode = kind == 1 || kind == 5 ? RangeFrameXYCoordinateMode::ExplicitXY
                                                        : RangeFrameXYCoordinateMode::UniformPhysical;
@@ -440,43 +440,36 @@ GraphicsFrame workerPayloadRangeFrame(int kind)
         range.yOffset = -20.0;
     }
     const std::size_t count = 30;
-    std::vector<float> z(count);
-    for (std::size_t i = 0; i < count; ++i) z[i] = static_cast<float>(i) * 0.25F;
-    auto values = builder.adopt(std::move(z));
-    if (!values) return {};
-    range.zValues = std::move(values).value();
+    range.zValues.resize(count);
+    for (std::size_t i = 0; i < count; ++i) range.zValues[i] = static_cast<float>(i) * 0.25F;
     if (kind == 1 || kind == 5) {
-        std::vector<float> x(count), y(count);
+        range.xValues.resize(count);
+        range.yValues.resize(count);
         for (std::size_t i = 0; i < count; ++i) {
-            x[i] = 100.0F + static_cast<float>(i % 6) * 1.5F + static_cast<float>(i / 6) * 0.25F;
-            y[i] = -50.0F + static_cast<float>(i / 6) * 2.5F - static_cast<float>(i % 6) * 0.5F;
+            range.xValues[i] = 100.0F + static_cast<float>(i % 6) * 1.5F + static_cast<float>(i / 6) * 0.25F;
+            range.yValues[i] = -50.0F + static_cast<float>(i / 6) * 2.5F - static_cast<float>(i % 6) * 0.5F;
         }
-        auto xs = builder.adopt(std::move(x));
-        auto ys = builder.adopt(std::move(y));
-        if (!xs || !ys) return {};
-        range.xValues = std::move(xs).value();
-        range.yValues = std::move(ys).value();
     }
     if (kind == 3 || kind == 5) {
-        std::vector<std::uint8_t> mask(count, 1);
+        range.validMask.assign(count, 1);
         for (std::size_t i = 0; i < count; ++i)
-            if (i % 7 == 3) mask[i] = 0;
-        auto valid = builder.adopt(std::move(mask));
-        if (!valid) return {};
-        range.validMask = std::move(valid).value();
+            if (i % 7 == 3) range.validMask[i] = 0;
     }
     if (kind == 4 || kind == 5) {
-        std::vector<std::uint8_t> rgb(count * 3);
+        range.rgb.resize(count * 3);
         for (std::size_t i = 0; i < count; ++i) {
-            rgb[i * 3] = static_cast<std::uint8_t>(i * 7 % 251);
-            rgb[i * 3 + 1] = static_cast<std::uint8_t>(i * 11 % 241);
-            rgb[i * 3 + 2] = static_cast<std::uint8_t>(255 - i * 3 % 256);
+            range.rgb[i * 3] = static_cast<std::uint8_t>(i * 7 % 251);
+            range.rgb[i * 3 + 1] = static_cast<std::uint8_t>(i * 11 % 241);
+            range.rgb[i * 3 + 2] = static_cast<std::uint8_t>(255 - i * 3 % 256);
         }
-        auto colors = builder.adopt(std::move(rgb));
-        if (!colors) return {};
-        range.rgb = std::move(colors).value();
     }
-    builder.addRange("primary", std::move(range));
+    return range;
+}
+
+GraphicsFrame workerPayloadRangeFrame(int kind)
+{
+    GraphicsFrameAssembler builder;
+    workerRangeSamples(kind).addTo(builder, "primary");
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};
 }
@@ -556,7 +549,7 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
             rgb.insert(rgb.end(), {std::uint8_t(200), std::uint8_t(100), std::uint8_t(50)});
         }
     if (kind < 2) {
-        RangeFrame range;
+        RangeSamples range;
         range.width = 3;
         range.height = 2;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -564,12 +557,12 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
         range.xScale = 5.0;
         range.yScale = 10.0;
         range.xOffset = range.yOffset = -5.0;
-        range.zValues = own<float>(builder, std::move(z));
+        range.zValues = std::move(z);
         if (withFields) {
-            range.intensity = own<float>(builder, std::move(intensity));
-            range.confidence = own<float>(builder, std::move(confidence));
+            range.intensityValues = std::move(intensity);
+            range.confidenceValues = std::move(confidence);
         }
-        if (withRgb) range.rgb = own<std::uint8_t>(builder, std::move(rgb));
+        if (withRgb) range.rgb = std::move(rgb);
         const GraphicsRangeHandle rangeHandle = publishedRange(std::move(range));
         if (kind == 0) {
             const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(rangeHandle);
@@ -1096,18 +1089,17 @@ private slots:
         QString why;
         QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
         QCOMPARE(fixture.rhi->backend(), QRhi::Null);
-        GraphicsFrameAssembler builder;
-        RangeFrame frame;
+        RangeSamples frame;
         frame.width = 3; frame.height = 2;
         frame.lengthUnit = GraphicsLengthUnit::Millimeter;
         frame.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
         frame.xOffset = 1.500000125; frame.yOffset = -0.25;
         frame.xScale = 0.; frame.yScale = 0.;
         frame.xRowStep = -1.5; frame.yColumnStep = 0.25;
-        frame.zValues = own<float>(builder, {0,0,0,0,0,0});
-        frame.intensity = own<float>(builder, {20,22,24,26,28,30});
-        QVERIFY(frame.isValid());
+        frame.zValues = {0,0,0,0,0,0};
+        frame.intensityValues = {20,22,24,26,28,30};
         const GraphicsRangeHandle frameHandle = publishedRange(frame);
+        QVERIFY(frameHandle.isValid());
 
         const auto checkPacked = [&](const ge::rhi::DrawPayload& payload) {
             QCOMPARE(payload.vertices.size(), std::size_t(6));
@@ -1160,8 +1152,8 @@ private slots:
             QVERIFY(std::abs(marker->y() - pixel.y()) < 1.e-3);
         };
         check(41, 28.F);
-        RangeFrame secondFrame = frame;
-        secondFrame.intensity = own<float>(builder, {120,122,124,126,128,130});
+        RangeSamples secondFrame = frame;
+        secondFrame.intensityValues = {120,122,124,126,128,130};
         auto second = payloadFor(publishedRange(secondFrame), 42);
         QVERIFY(second);
         core.setPayload(std::move(*second));
@@ -1190,25 +1182,24 @@ private slots:
         // contract: one missing height, independent auxiliary observations,
         // independent stored sensor codes, and a known or undeclared unit.
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.width = range.height = 2;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
         range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
         range.xOffset = 100; range.yOffset = -20;
         range.xScale = range.yScale = 0;
         range.xRowStep = -5; range.yColumnStep = 3;
-        range.zScale = 2.5; range.zOffset = -5.;
-        range.zValues = own<float>(builder, {10, 20, 30, 40});
-        range.rangeRaw = own<std::uint16_t>(builder, {100, 200, 300, 400});
-        range.validMask = own<std::uint8_t>(builder, {1, 0, 1, 1});
-        range.intensity = own<float>(builder, {12.5F, 0.F, 20.25F, 33.F});
-        range.intensityValidMask = own<std::uint8_t>(builder, {1, 1, 0, 1});
+        range.z.scale = 2.5; range.z.offset = -5.;
+        range.zValues = {10, 20, 30, 40};
+        range.validMask = {1, 0, 1, 1};
+        range.intensityValues = {12.5F, 0.F, 20.25F, 33.F};
+        range.intensityValidMask = {1, 1, 0, 1};
         range.intensityField.displayName = "Reflectance";
-        range.confidence = own<float>(builder, {0.25F, 0.5F, 0.75F, 1.F});
-        range.confidenceValidMask = own<std::uint8_t>(builder, {0, 1, 1, 1});
+        range.confidenceValues = {0.25F, 0.5F, 0.75F, 1.F};
+        range.confidenceValidMask = {0, 1, 1, 1};
         range.confidenceField.displayName = "Quality";
-        range.rgb = own<std::uint8_t>(builder, {1, 11, 21, 2, 12, 22, 3, 13, 23, 4, 14, 24});
-        builder.addRange("affine", range);
+        range.rgb = {1, 11, 21, 2, 12, 22, 3, 13, 23, 4, 14, 24};
+        range.addTo(builder, "affine");
         const auto published = std::move(builder).publish();
         QVERIFY(published);
         auto frame = std::make_shared<const GraphicsFrame>(published.value());
@@ -1245,21 +1236,27 @@ private slots:
             QCOMPARE(restored.xOffset, 100.); QCOMPARE(restored.yOffset, -20.);
             QCOMPARE(restored.xScale, 0.); QCOMPARE(restored.yScale, 0.);
             QCOMPARE(restored.xRowStep, -5.); QCOMPARE(restored.yColumnStep, 3.);
-            QCOMPARE(restored.zScale, 2.5); QCOMPARE(restored.zOffset, -5.);
+            QCOMPARE(restored.z.scale, 2.5); QCOMPARE(restored.z.offset, -5.);
             QCOMPARE(restored.intensityField.displayName, std::string("Reflectance"));
             QCOMPARE(restored.confidenceField.displayName, std::string("Quality"));
-            const auto same = [](const auto& actual, const auto& original) {
-                QCOMPARE(actual.size(), original.size());
-                QVERIFY(std::equal(actual.begin(), actual.end(), original.begin()));
-            };
-            same(restored.zValues, source->zValues);
-            same(restored.rangeRaw, source->rangeRaw);
-            same(restored.validMask, source->validMask);
-            same(restored.intensity, source->intensity);
-            same(restored.intensityValidMask, source->intensityValidMask);
-            same(restored.confidence, source->confidence);
-            same(restored.confidenceValidMask, source->confidenceValidMask);
-            same(restored.rgb, source->rgb);
+            const GraphicsRangeHandle restoredHandle(loaded.frame, *resource);
+            const GraphicsRangeReader sourceReader(source), restoredReader(restoredHandle);
+            for (int y = 0; y < 2; ++y)
+                for (int x = 0; x < 2; ++x)
+                    for (const auto channel : {RangeFrameChannel::Range, RangeFrameChannel::Intensity,
+                                               RangeFrameChannel::Confidence})
+                        QCOMPARE(restoredReader.field(channel).physical(x, y),
+                                 sourceReader.field(channel).physical(x, y));
+            for (int y = 0; y < 2; ++y)
+                for (int x = 0; x < 2; ++x)
+                {
+                    const auto expected = sourceReader.color().at(x, y);
+                    const auto actual = restoredReader.color().at(x, y);
+                    QCOMPARE(actual.valid, expected.valid);
+                    QCOMPARE(actual.red, expected.red);
+                    QCOMPARE(actual.green, expected.green);
+                    QCOMPARE(actual.blue, expected.blue);
+                }
         }
 
         using namespace graphics::presentation;
@@ -1307,7 +1304,7 @@ private slots:
             for (std::size_t axis = 0; axis < 3; ++axis)
                 QVERIFY(near(pick.position[axis], positions[sample][axis] * factor));
             QCOMPARE(pick.depthSample, float(10 * (sample + 1)));
-            QCOMPARE(pick.rawSensorDepth, std::optional<std::uint16_t>(100 * (sample + 1)));
+            QVERIFY(pick.depthIsCalibrated);
             QCOMPARE(pick.intensity, intensities[sample]);
             QCOMPARE(pick.confidence, confidences[sample]);
             const auto n = std::uint8_t(sample + 1);
@@ -1368,16 +1365,16 @@ private slots:
         GraphicsFrameAssembler builder;
         constexpr double pitch = 0.0010000001057;
         const auto check = [&](double originX, double originY) {
-            RangeFrame frame;
+            RangeSamples frame;
             frame.width = 3; frame.height = 2;
             frame.lengthUnit = GraphicsLengthUnit::Millimeter;
             frame.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
             frame.xOffset = originX; frame.yOffset = originY;
             frame.xScale = 0.; frame.yScale = 0.;
             frame.xRowStep = -0.003; frame.yColumnStep = pitch;
-            frame.zValues = own<float>(builder, {0,0,0,0,0,0});
-            QVERIFY(frame.isValid());
+            frame.zValues = {0,0,0,0,0,0};
             const GraphicsRangeHandle handle = publishedRange(frame);
+            QVERIFY(handle.isValid());
             const auto cloud = ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{
                 handle, ge::rhi::OrganizedSource::RowStarts{0,3,6}, 41, {}, QStringLiteral("affine")});
             const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
@@ -1401,9 +1398,10 @@ private slots:
             {
                 // For this normal small pitch, rounding the translated
                 // absolute difference to Float32 yields the adjacent float.
-                const auto first = frame.precisePhysicalXYAt(0U);
-                const auto next = frame.precisePhysicalXYAt(1U);
-                QVERIFY(static_cast<float>(next[1] - first[1]) != static_cast<float>(pitch));
+                const GraphicsRangeReader reader(handle);
+                const auto first = reader.physicalXY(0, 0, GraphicsLengthUnit::Millimeter);
+                const auto next = reader.physicalXY(1, 0, GraphicsLengthUnit::Millimeter);
+                QVERIFY(static_cast<float>(next.y - first.y) != static_cast<float>(pitch));
             }
         };
         check(0.0, 0.0);
@@ -1419,8 +1417,7 @@ private slots:
         // Hand-derived calibration: sample (column,row) is at
         // (-3 + 2*column, -2 + 2*row, 10 + 0.5*z). Sample 1 is (-1,-2,12)
         // and projects to (83.3,133.3) with parallelScale 6 on 200 pixels.
-        GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.width = 4;
         range.height = 3;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -1429,28 +1426,24 @@ private slots:
         range.yScale = 2.0;
         range.xOffset = -3.0;
         range.yOffset = -2.0;
-        range.zScale = 0.5;
-        range.zOffset = 10.0;
-        range.zValues = own<float>(builder, std::vector<float>(12, 4.f));
-        range.validMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(12, 1));
-        std::vector<float> intensity;
-        std::vector<std::uint16_t> raw;
-        std::vector<std::uint8_t> rgb;
+        range.z.scale = 0.5;
+        range.z.offset = 10.0;
+        range.zValues.assign(12, 4.f);
+        range.validMask.assign(12, 1);
+        range.intensityValues.resize(12);
+        range.rgb.reserve(36);
         for (int sample = 0; sample < 12; ++sample) {
-            intensity.push_back(10.f + float(sample));
-            raw.push_back(static_cast<std::uint16_t>(101 + sample));
+            range.intensityValues[static_cast<std::size_t>(sample)] = 10.f + float(sample);
             const std::array<std::uint8_t, 3> color =
                 sample == 1 ? std::array<std::uint8_t, 3>{10, 250, 10}
                             : std::array<std::uint8_t, 3>{180, 180, 180};
-            rgb.insert(rgb.end(), color.begin(), color.end());
+            range.rgb.insert(range.rgb.end(), color.begin(), color.end());
         }
-        range.intensity = own<float>(builder, std::move(intensity));
-        range.confidence = own<float>(builder, std::vector<float>(12, .5f));
-        range.confidenceValidMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(12, 1));
-        range.rangeRaw = own<std::uint16_t>(builder, std::move(raw));
-        range.rgb = own<std::uint8_t>(builder, std::move(rgb));
-        QVERIFY(range.isValid());
-        const GraphicsRangeHandle sharedRange = publishedRange(std::move(range));
+        range.confidenceValues.assign(12, .5f);
+        range.confidenceValidMask.assign(12, 1);
+        const RangeSamples original = range;
+        const GraphicsRangeHandle sharedRange = publishedRange(range);
+        QVERIFY(sharedRange.isValid());
         const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(sharedRange);
         QVERIFY(prepared.has_value());
         auto payload = ge::rhi::makeDrawPayload(*prepared, sharedRange, 43);
@@ -1479,7 +1472,7 @@ private slots:
                 && std::abs(sample->position[1] + 2.0) < 1e-9
                 && std::abs(sample->position[2] - 12.0) < 1e-9);
         QVERIFY(std::abs(sample->depthSample - 4.f) < 1e-6);
-        QVERIFY(sample->rawSensorDepth.has_value() && *sample->rawSensorDepth == 102);
+        QVERIFY(sample->depthIsCalibrated);
         QVERIFY(sample->intensity.has_value() && std::abs(*sample->intensity - 11.f) < 1e-6);
         QVERIFY(sample->confidence && *sample->confidence == .5f);
         QVERIFY(sample->rgb.has_value()
@@ -1503,14 +1496,13 @@ private slots:
             QCOMPARE(followed.sample->position, sample->position);
         };
         const auto nextPayload = [&](std::uint64_t revision, std::optional<float> confidence, bool valid) {
-            RangeFrame next = *sharedRange;
-            next.confidence = {};
+            RangeSamples next = original;
+            next.confidenceValues = {};
             next.confidenceValidMask = {};
             if (confidence) {
-                next.confidence = own<float>(builder, std::vector<float>(12, *confidence));
-                auto mask = std::vector<std::uint8_t>(12, 1);
-                mask[1] = static_cast<std::uint8_t>(valid);
-                next.confidenceValidMask = own<std::uint8_t>(builder, std::move(mask));
+                next.confidenceValues.assign(12, *confidence);
+                next.confidenceValidMask.assign(12, 1);
+                next.confidenceValidMask[1] = static_cast<std::uint8_t>(valid);
             }
             const GraphicsRangeHandle nextHandle = publishedRange(std::move(next));
             auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(nextHandle);
@@ -2265,9 +2257,7 @@ private slots:
     {
         QFETCH(int, kind);
         using namespace graphics::presentation;
-        const auto fixture = workerPayloadRangeFrame(kind < 6 ? kind : 4);
-        QVERIFY(fixture.isValid());
-        RangeFrame frame = fixture.ranges().front().payload;
+        RangeSamples frame = workerRangeSamples(kind < 6 ? kind : 4);
         GraphicsFrameAssembler builder;
         if (kind >= 6) {
             frame.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
@@ -2279,19 +2269,17 @@ private slots:
         }
 
         const auto count = frame.zValues.size();
-        std::vector<float> intensity(count), confidence(count);
-        std::vector<std::uint8_t> intensityMask(count, 1U), confidenceMask(count, 1U);
+        frame.intensityValues.resize(count);
+        frame.confidenceValues.resize(count);
+        frame.intensityValidMask.assign(count, 1U);
+        frame.confidenceValidMask.assign(count, 1U);
         for (std::size_t i = 0; i < count; ++i) {
-            intensity[i] = float(i) * 0.75F;
-            confidence[i] = float(i) * 0.125F;
+            frame.intensityValues[i] = float(i) * 0.75F;
+            frame.confidenceValues[i] = float(i) * 0.125F;
         }
-        intensityMask[2] = 0;
-        confidenceMask[4] = 0;
-        frame.intensity = own<float>(builder, std::move(intensity));
-        frame.confidence = own<float>(builder, std::move(confidence));
-        frame.intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
-        frame.confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
-        builder.addRange("primary", frame);
+        frame.intensityValidMask[2] = 0;
+        frame.confidenceValidMask[4] = 0;
+        frame.addTo(builder, "primary");
         const auto published = std::move(builder).publish();
         QVERIFY(published);
         const GraphicsRangeHandle source(published.value(), published.value().ranges().front());
@@ -2305,23 +2293,27 @@ private slots:
         QCOMPARE(materialized->heights.size(), valid);
         QCOMPARE(materialized->intensity.size(), valid);
         QCOMPARE(materialized->confidence.size(), valid);
-        QCOMPARE(materialized->rgb.size(), source->rgb.empty() ? 0U : valid * 3U);
+        QCOMPARE(materialized->rgb.size(), frame.rgb.empty() ? 0U : valid * 3U);
+        const GraphicsRangeReader sourceReader(source);
         for (std::size_t point = 0; point < valid; ++point) {
             const auto sample = materialized->topology->validIndices[point];
-            const int x = int(sample % source->width), y = int(sample / source->width);
-            QCOMPARE(materialized->xyz[point * 3U], source->heightMapXAt(sample, x));
-            QCOMPARE(materialized->xyz[point * 3U + 1U], source->heightMapYAt(sample, y));
-            QCOMPARE(materialized->xyz[point * 3U + 2U], source->physicalZAt(sample));
-            QCOMPARE(materialized->heights[point], source->physicalZAt(sample));
-            if (source->intensitySampleIsValid(sample))
-                QCOMPARE(materialized->intensity[point], source->intensity[sample]);
+            const int x = int(sample % frame.width), y = int(sample / frame.width);
+            const auto position = sourceReader.position(x, y);
+            QCOMPARE(materialized->xyz[point * 3U], static_cast<float>(position.x));
+            QCOMPARE(materialized->xyz[point * 3U + 1U], static_cast<float>(position.y));
+            QCOMPARE(materialized->xyz[point * 3U + 2U], static_cast<float>(position.height));
+            QCOMPARE(materialized->heights[point], static_cast<float>(position.height));
+            const auto intensity = sourceReader.field(RangeFrameChannel::Intensity).physical(x, y);
+            if (intensity)
+                QCOMPARE(materialized->intensity[point], static_cast<float>(*intensity));
             else QVERIFY(std::isnan(materialized->intensity[point]));
-            if (source->confidenceSampleIsValid(sample))
-                QCOMPARE(materialized->confidence[point], source->confidence[sample]);
+            const auto confidence = sourceReader.field(RangeFrameChannel::Confidence).physical(x, y);
+            if (confidence)
+                QCOMPARE(materialized->confidence[point], static_cast<float>(*confidence));
             else QVERIFY(std::isnan(materialized->confidence[point]));
-            if (!source->rgb.empty())
+            if (!frame.rgb.empty())
                 for (std::size_t channel = 0; channel < 3U; ++channel)
-                    QCOMPARE(materialized->rgb[point * 3U + channel], source->rgb[sample * 3U + channel]);
+                    QCOMPARE(materialized->rgb[point * 3U + channel], frame.rgb[sample * 3U + channel]);
         }
 
         auto topology = std::make_shared<GraphicsViewerRangeTopology>(
@@ -2386,34 +2378,33 @@ private slots:
         using namespace graphics::presentation;
         constexpr int width = 320, height = 240;
         constexpr std::size_t samples = width * height;
-        auto range = std::make_shared<RangeFrame>();
-        range->width = width;
-        range->height = height;
-        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-        range->xScale = range->yScale = 0.025;
-        range->xOffset = 100000.0;
-        range->yOffset = -200000.0;
-        std::vector<float> z(samples), intensity(samples), confidence(samples);
-        std::vector<std::uint8_t> rgb(samples * 3U), mask(samples, 1U);
+        RangeSamples range;
+        range.width = width;
+        range.height = height;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = range.yScale = 0.025;
+        range.xOffset = 100000.0;
+        range.yOffset = -200000.0;
+        range.zValues.resize(samples);
+        range.intensityValues.resize(samples);
+        range.confidenceValues.resize(samples);
+        range.rgb.resize(samples * 3U);
+        range.validMask.assign(samples, 1U);
         std::size_t valid = 0;
         for (std::size_t i = 0; i < samples; ++i)
         {
-            z[i] = float(i % 100U) * 0.125F;
-            intensity[i] = float(i % 251U);
-            confidence[i] = float(i % 101U) * 0.01F;
-            rgb[i * 3U] = std::uint8_t(i % 251U);
-            rgb[i * 3U + 1U] = std::uint8_t(i % 127U);
-            rgb[i * 3U + 2U] = 111U;
-            mask[i] = i % 13U != 5U;
-            valid += mask[i];
+            range.zValues[i] = float(i % 100U) * 0.125F;
+            range.intensityValues[i] = float(i % 251U);
+            range.confidenceValues[i] = float(i % 101U) * 0.01F;
+            range.rgb[i * 3U] = std::uint8_t(i % 251U);
+            range.rgb[i * 3U + 1U] = std::uint8_t(i % 127U);
+            range.rgb[i * 3U + 2U] = 111U;
+            range.validMask[i] = i % 13U != 5U;
+            valid += range.validMask[i];
         }
         GraphicsFrameAssembler sourceBuilder;
-        range->zValues = own<float>(sourceBuilder, std::move(z));
-        range->intensity = own<float>(sourceBuilder, std::move(intensity));
-        range->confidence = own<float>(sourceBuilder, std::move(confidence));
-        range->rgb = own<std::uint8_t>(sourceBuilder, std::move(rgb));
-        range->validMask = own<std::uint8_t>(sourceBuilder, std::move(mask));
-        sourceBuilder.addRange("range", *range);
+        range.addTo(sourceBuilder, "range");
         auto frame = std::move(sourceBuilder).publish();
         QVERIFY(frame);
         DerivedBuildRequest request;
@@ -2592,16 +2583,18 @@ private slots:
         // not be scheduled before a 3M-sample pack ends), so a bounded
         // number of attempts runs and at least one must stop midway.
         GraphicsFrameAssembler builder;
-        RangeFrame large;
+        RangeSamples large;
         large.width = 2000;
         large.height = 1500;
+        large.lengthUnit = GraphicsLengthUnit::Millimeter;
         large.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         large.xScale = large.yScale = 0.1;
         auto region = builder.reserve<float>(2000U * 1500U).value();
         for (std::size_t i = 0; i < 2000U * 1500U; ++i)
             region.data()[i] = static_cast<float>(i % 97U) * 0.01F;
-        large.zValues = builder.seal(std::move(region));
-        builder.addRange("primary", std::move(large));
+        GraphicsRangeSamples(builder, "primary", {}, large.width, large.height)
+            .add(builder.seal(std::move(region)), GraphicsChannelRole::CoordinateC, large.z.samples);
+        builder.addRange("primary", large);
         auto published = std::move(builder).publish();
         QVERIFY(published);
         const GraphicsRangeHandle range(published.value(), published.value().ranges().front());
@@ -2762,18 +2755,17 @@ private slots:
         struct Shot { QImage image; std::vector<std::array<float, 3>> normals; ge::rhi::PickedRangeSample pick; };
         const auto shoot = [&](double pitchMm, GraphicsLengthUnit unit, double zoom) -> std::optional<Shot> {
             const double pitch = convertGraphicsLength(pitchMm, GraphicsLengthUnit::Millimeter, unit);
-            GraphicsFrameAssembler builder;
-            RangeFrame range;
+            RangeSamples range;
             range.width = range.height = side;
             range.lengthUnit = unit;
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-            range.xScale = range.yScale = range.zScale = pitch;
+            range.xScale = range.yScale = range.z.scale = pitch;
             range.xOffset = range.yOffset = -4. * pitch;
             std::vector<float> heights;
             for (int row = 0; row < side; ++row)
                 for (int column = 0; column < side; ++column) heights.push_back(float(4 - std::abs(column - 4)));
-            range.zValues = own<float>(builder, std::move(heights));
-            range.rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>(side * side * 3, 200));
+            range.zValues = std::move(heights);
+            range.rgb.assign(side * side * 3, 200);
             const GraphicsRangeHandle handle = publishedRange(std::move(range));
             const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
             if (!prepared) return std::nullopt;
@@ -2933,12 +2925,13 @@ private slots:
                 cloud->scalarFields.push_back({"Intensity", own<float>(builder, {4, 5, 6, 7}), {}});
                 request.direct.value = std::shared_ptr<const PointCloudData>(std::move(cloud));
             } else {
-                RangeFrame range;
+                RangeSamples range;
                 range.width = range.height = 2;
+                range.lengthUnit = GraphicsLengthUnit::Millimeter;
                 range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-                range.zValues = own<float>(builder, {0, 0, 0, 0});
-                range.intensity = own<float>(builder, {4, 5, 6, 7});
-                request.source = publishedRange(std::move(range));
+                range.zValues = {0, 0, 0, 0};
+                range.intensityValues = {4, 5, 6, 7};
+                request.source = publishedRange(range);
                 request.topology = std::make_shared<GraphicsViewerRangeTopology>();
             }
             auto built = buildDerivedGeometry(request, &stop);
@@ -3657,27 +3650,24 @@ private slots:
     {
         QFETCH(bool, surface);
         QFETCH(bool, confidence);
-        GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.width = range.height = 3;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.xScale = range.yScale = 1.0;
         range.xOffset = range.yOffset = -1.0;
-        range.zValues = own<float>(builder, std::vector<float>(9, 1.0f));
-        range.validMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(9, 1U));
-        std::vector<float> intensity(9, 10.0f), confidenceValues(9, 0.5f);
-        intensity[4] = 1000.0f;
-        confidenceValues[2] = 99.0f;
-        std::vector<std::uint8_t> intensityMask(9, 1U), confidenceMask(9, 1U);
-        intensityMask[4] = 0U;
-        confidenceMask[2] = 0U;
-        range.intensity = own<float>(builder, std::move(intensity));
-        range.confidence = own<float>(builder, std::move(confidenceValues));
-        range.intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
-        range.confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
-        QVERIFY(range.isValid());
+        range.zValues.assign(9, 1.0f);
+        range.validMask.assign(9, 1U);
+        range.intensityValues.assign(9, 10.0f);
+        range.confidenceValues.assign(9, 0.5f);
+        range.intensityValues[4] = 1000.0f;
+        range.confidenceValues[2] = 99.0f;
+        range.intensityValidMask.assign(9, 1U);
+        range.confidenceValidMask.assign(9, 1U);
+        range.intensityValidMask[4] = 0U;
+        range.confidenceValidMask[2] = 0U;
         const GraphicsRangeHandle handle = publishedRange(range);
+        QVERIFY(handle.isValid());
 
         ColorMappingSettings settings;
         settings.colorMode = ColorMode::Rainbow;
@@ -3711,8 +3701,8 @@ private slots:
         QVERIFY(std::all_of(payload->vertices.begin(), payload->vertices.end(),
                             [](const ge::rhi::Vertex& vertex) { return vertex.color[3] != 0; }));
         // The masked sample keeps its valid geometry and the source remains untouched.
-        QCOMPARE(range.intensity[4], 1000.0f);
-        QCOMPARE(range.confidence[2], 99.0f);
+        QCOMPARE(range.intensityValues[4], 1000.0f);
+        QCOMPARE(range.confidenceValues[2], 99.0f);
     }
 
     void scalarImageExactValuesThroughDrawAndPick_data()
@@ -3929,8 +3919,7 @@ private slots:
         QFETCH(bool, withMask);
         QFETCH(bool, explicitXY);
         const std::size_t count = std::size_t(width) * std::size_t(height);
-        GraphicsFrameAssembler builder;
-        RangeFrame frame;
+        RangeSamples frame;
         frame.width = width;
         frame.height = height;
         frame.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -3940,8 +3929,8 @@ private slots:
         frame.yScale = 0.75;
         frame.xOffset = -20.0;
         frame.yOffset = 12.0;
-        frame.zScale = 2.0;
-        frame.zOffset = -500.0;
+        frame.z.scale = 2.0;
+        frame.z.offset = -500.0;
         std::vector<float> zValues(count);
         for (std::size_t index = 0; index < count; ++index)
             zValues[index] = float(index % 97U) * 0.25f;
@@ -3952,7 +3941,7 @@ private slots:
                     zValues[index] = std::numeric_limits<float>::quiet_NaN();
                 if ((index * 2246822519U) % 19U == 0U) mask[index] = 0U;
             }
-            frame.validMask = own<std::uint8_t>(builder, std::move(mask));
+            frame.validMask = std::move(mask);
         } else {
             for (std::size_t index = 0; index < count; ++index)
                 if ((index * 2654435761U) % 13U == 0U)
@@ -3968,10 +3957,10 @@ private slots:
                 if ((index * 3266489917U) % 23U == 0U) y[index] = std::numeric_limits<float>::quiet_NaN();
             }
             frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-            frame.xValues = own<float>(builder, std::move(x));
-            frame.yValues = own<float>(builder, std::move(y));
+            frame.xValues = std::move(x);
+            frame.yValues = std::move(y);
         }
-        frame.zValues = own<float>(builder, std::move(zValues));
+        frame.zValues = std::move(zValues);
         std::vector<float> intensity(count), confidence(count);
         std::vector<std::uint8_t> intensityMask(count, 1U), confidenceMask(count, 1U);
         for (std::size_t index = 0; index < count; ++index) {
@@ -3980,14 +3969,16 @@ private slots:
             if ((index * 668265263U) % 31U == 0U) intensityMask[index] = 0U;
             if ((index * 374761393U) % 37U == 0U) confidenceMask[index] = 0U;
         }
-        frame.intensity = own<float>(builder, std::move(intensity));
-        frame.confidence = own<float>(builder, std::move(confidence));
-        frame.intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
-        frame.confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
-        QVERIFY(frame.isValid());
+        frame.intensityValues = std::move(intensity);
+        frame.confidenceValues = std::move(confidence);
+        frame.intensityValidMask = std::move(intensityMask);
+        frame.confidenceValidMask = std::move(confidenceMask);
+        const auto handle = publishedRange(frame);
+        QVERIFY(handle.isValid());
 
         using Surface = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry;
-        const auto oracle = [&](const RangeFrame& source, Surface& output) {
+        const auto oracle = [](const RangeSamples& source, const GraphicsRangeHandle& sourceHandle, Surface& output) {
+            const GraphicsRangeReader reader(sourceHandle);
             const auto samples = std::size_t(source.width) * std::size_t(source.height);
             std::vector<std::int64_t> ids(samples, -1);
             std::vector<std::size_t> validIndices;
@@ -3995,20 +3986,19 @@ private slots:
             for (int y = 0; y < source.height; ++y)
                 for (int x = 0; x < source.width; ++x) {
                     const auto index = std::size_t(y) * source.width + x;
-                    if ((!source.validMask.empty() && source.validMask[index] == 0U)
-                        || !std::isfinite(source.heightMapXAt(index, x))
-                        || !std::isfinite(source.heightMapYAt(index, y))
-                        || !std::isfinite(source.physicalZAt(index)))
-                        continue;
+                    const auto position = reader.position(x, y);
+                    if (!position) continue;
                     ids[index] = static_cast<std::int64_t>(validIndices.size());
                     validIndices.push_back(index);
-                    xyz.insert(xyz.end(), {source.heightMapXAt(index, x), source.heightMapYAt(index, y),
-                                           source.physicalZAt(index)});
-                    heights.push_back(source.physicalZAt(index));
-                    intensities.push_back(source.intensitySampleIsValid(index)
-                        ? source.intensity[index] : std::numeric_limits<float>::quiet_NaN());
-                    confidences.push_back(source.confidenceSampleIsValid(index)
-                        ? source.confidence[index] : std::numeric_limits<float>::quiet_NaN());
+                    const float height = static_cast<float>(position.height);
+                    xyz.insert(xyz.end(), {static_cast<float>(position.x), static_cast<float>(position.y), height});
+                    heights.push_back(height);
+                    const auto intensityValue = reader.field(RangeFrameChannel::Intensity).physical(x, y);
+                    intensities.push_back(intensityValue ? static_cast<float>(*intensityValue)
+                                                         : std::numeric_limits<float>::quiet_NaN());
+                    const auto confidenceValue = reader.field(RangeFrameChannel::Confidence).physical(x, y);
+                    confidences.push_back(confidenceValue ? static_cast<float>(*confidenceValue)
+                                                           : std::numeric_limits<float>::quiet_NaN());
                 }
             std::vector<std::int32_t> connectivity;
             for (int y = 0; y + 1 < source.height; ++y)
@@ -4062,20 +4052,21 @@ private slots:
             QCOMPARE(output.confidenceRange.maximum, expectedConfidence[1]);
         };
 
-        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(publishedRange(frame));
+        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
         QVERIFY(prepared && prepared->topology);
-        oracle(frame, *prepared);
+        oracle(frame, handle, *prepared);
 
         // Changing finite heights reuses the topology while coordinates match the oracle.
         std::vector<float> changedZ(frame.zValues.begin(), frame.zValues.end());
         for (float& value : changedZ) {
             if (std::isfinite(value)) value += 3.5f;
         }
-        frame.zValues = own<float>(builder, std::move(changedZ));
+        frame.zValues = std::move(changedZ);
+        const auto changedHandle = publishedRange(frame);
         const auto previousTopology = prepared->topology;
-        auto updated = GraphicsRangeGeometry::detail::prepareRangeSurface(publishedRange(frame), previousTopology);
+        auto updated = GraphicsRangeGeometry::detail::prepareRangeSurface(changedHandle, previousTopology);
         QVERIFY(updated && updated->topology == previousTopology);
-        oracle(frame, *updated);
+        oracle(frame, changedHandle, *updated);
     }
 
     void lengthReadoutShowsOneNanometreInEveryUnit()

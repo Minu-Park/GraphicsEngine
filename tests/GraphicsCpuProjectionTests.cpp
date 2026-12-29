@@ -97,18 +97,18 @@ void separatesBinStatisticsAndInvalidSamples()
 
 void calibratedAxesRetainIndependentFieldMasks()
 {
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = frame.height = 3;
     frame.lengthUnit = um;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    frame.xValues = store<float>({100, 103, 106, 92, 95, 98, 84, 87, 90});
-    frame.yValues = store<float>({50, 54, 58, 56, 60, 64, 62, 66, 70});
-    frame.zValues = store<float>({1, 2, 3, 4, 5, 6, 7, 8, 9});
-    frame.validMask = store<std::uint8_t>({0, 1, 1, 1, 1, 1, 1, 1, 1});
-    frame.intensity = store<float>({101, 102, 103, 104, 105, 106, 107, 108, 109});
-    frame.intensityValidMask = store<std::uint8_t>({1, 1, 1, 0, 1, 1, 1, 1, 1});
-    frame.confidence = store<float>({301, 302, 303, 304, 305, 306, 307, 308, 309});
-    frame.confidenceValidMask = store<std::uint8_t>({0, 0, 0, 0, 0, 0, 0, 0, 0});
+    frame.xValues = {100, 103, 106, 92, 95, 98, 84, 87, 90};
+    frame.yValues = {50, 54, 58, 56, 60, 64, 62, 66, 70};
+    frame.zValues = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    frame.validMask = {0, 1, 1, 1, 1, 1, 1, 1, 1};
+    frame.intensityValues = {101, 102, 103, 104, 105, 106, 107, 108, 109};
+    frame.intensityValidMask = {1, 1, 1, 0, 1, 1, 1, 1, 1};
+    frame.confidenceValues = {301, 302, 303, 304, 305, 306, 307, 308, 309};
+    frame.confidenceValidMask = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     const auto handle = publishedRange(frame);
     const GraphicsCpu::RectangleRoi rotated{1, 1, 3, 3, 90};
     const auto physical = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, um, rotated);
@@ -130,8 +130,8 @@ void calibratedAxesRetainIndependentFieldMasks()
     assert(std::isnan(confidence->vertical.bins[1].mean));
 
     const auto nan = std::numeric_limits<float>::quiet_NaN();
-    RangeFrame nanFrame = frame;
-    nanFrame.xValues = store<float>({100, 103, 106, 92, 95, 98, 84, 87, nan});
+    RangeSamples nanFrame = frame;
+    nanFrame.xValues = {100, 103, 106, 92, 95, 98, 84, 87, nan};
     const auto fallback = projectRectangle(GraphicsRangeReader(publishedRange(nanFrame)), RangeFrameChannel::Range, um, rotated);
     assert(fallback && !fallback->coordinateUnit && fallback->count == physical->count);
     for (unsigned i = 0; i < 3; ++i) {
@@ -144,13 +144,13 @@ void calibratedAxesRetainIndependentFieldMasks()
 
 void calibratedBoundaryPreservesPhysicalDirections()
 {
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = frame.height = 3;
     frame.lengthUnit = um;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    frame.xValues = store<float>({100, 103, 106, 92, 95, 98, 84, 87, 90});
-    frame.yValues = store<float>({50, 54, 58, 56, 60, 64, 62, 66, 70});
-    frame.zValues = store<float>({1, 2, 3, 4, 5, 6, 7, 8, 9});
+    frame.xValues = {100, 103, 106, 92, 95, 98, 84, 87, 90};
+    frame.yValues = {50, 54, 58, 56, 60, 64, 62, 66, 70};
+    frame.zValues = {1, 2, 3, 4, 5, 6, 7, 8, 9};
     const auto handle = publishedRange(frame);
     const auto result = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, um, {2, 2, 5, 5, 0});
     assert(result && result->coordinateUnit == um && result->count == 9);
@@ -193,14 +193,14 @@ void calibratedBoundaryPreservesPhysicalDirections()
 
 void handlesUnevenSpacingAndPhysicallyUnsupportedBins()
 {
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 3;
     frame.height = 1;
     frame.lengthUnit = um;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    frame.xValues = store<float>({0, 2, 7});
-    frame.yValues = store<float>({100, 100, 100});
-    frame.zValues = store<float>({1, 2, 3});
+    frame.xValues = {0, 2, 7};
+    frame.yValues = {100, 100, 100};
+    frame.zValues = {1, 2, 3};
     const auto handle = publishedRange(frame);
     const auto result = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, um, {1, 0, 5, 1, 0});
     assert(result && result->coordinateUnit == um && result->total == 3);
@@ -213,12 +213,12 @@ void handlesUnevenSpacingAndPhysicallyUnsupportedBins()
 
 void calibratedUniformProjectionUsesTheActualRoiAngle()
 {
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = frame.height = 3;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xScale = frame.yScale = 1.0;
-    frame.zValues = store<float>({1, 2, 3, 4, 5, 6, 7, 8, 9});
+    frame.zValues = {1, 2, 3, 4, 5, 6, 7, 8, 9};
 
     // At 20 degrees, a 3 x 1 rectangle has exactly the three middle-row
     // samples, one per local X bin. Its 1 x 3 counterpart has exactly the
@@ -268,8 +268,7 @@ void calibratedUniformProjectionUsesTheActualRoiAngle()
 
 void calibratedProjectionKeepsNanometrePitchAtOffset()
 {
-    GraphicsFrameAssembler builder;
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 2;
     frame.height = 1;
     frame.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -278,9 +277,9 @@ void calibratedProjectionKeepsNanometrePitchAtOffset()
     frame.xScale = 1.0e-6;
     frame.yOffset = 2000.0;
     frame.yScale = 1.0e-6;
-    frame.zOffset = 1000.0;
-    frame.zScale = 1.0e-6;
-    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    frame.z.offset = 1000.0;
+    frame.z.scale = 1.0e-6;
+    frame.zValues = {0.0F, 1.0F};
     const auto handle = publishedRange(frame);
     const auto result = projectRectangle(
         GraphicsRangeReader(handle), RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {0.5, 0.0, 2.0, 1.0, 0.0});

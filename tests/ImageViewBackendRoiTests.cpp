@@ -231,10 +231,14 @@ void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexc
 namespace
 {
 template <typename T>
-GraphicsSpan<T> makeSpan(std::vector<T> values)
+std::vector<T> makeSpan(std::vector<T> values)
 {
-    GraphicsFrameAssembler builder;
-    return builder.adopt(std::move(values)).value();
+    return values;
+}
+
+const float* rangeZData(const GraphicsRangeHandle& handle)
+{
+    return reinterpret_cast<const float*>(samplesOf(handle.frame(), handle->z.samples).data());
 }
 
 template <typename Writer>
@@ -787,7 +791,8 @@ private slots:
         QFETCH(double, aspect);
         QFETCH(double, zoom);
         QFETCH(int, rangeMode);
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 4; range.height = 3;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -859,16 +864,17 @@ private slots:
         QFETCH(double, aspect);
         QFETCH(int, channel);
         QFETCH(bool, valid);
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 3;
         range.lengthUnit = GraphicsLengthUnit::Micrometer;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.yScale = aspect;
-        range.zScale = 2;
-        range.zOffset = 345;
+        range.z.scale = 2;
+        range.z.offset = 345;
         range.zValues = makeSpan<float>(std::vector<float>(9, 6000)); // The displayed physical value is 12345 micrometers.
-        range.intensity = makeSpan<float>(std::vector<float>(9, 12345));
-        range.confidence = makeSpan<float>(std::vector<float>(9, 12345));
+        range.intensityValues = makeSpan<float>(std::vector<float>(9, 12345));
+        range.confidenceValues = makeSpan<float>(std::vector<float>(9, 12345));
         range.validMask = makeSpan<std::uint8_t>(std::vector<std::uint8_t>(9, valid ? 1 : 0));
         range.intensityValidMask = range.confidenceValidMask = range.validMask;
         const auto field = static_cast<RangeFrameChannel>(channel);
@@ -1665,11 +1671,12 @@ private slots:
         const auto rgb = makeSolidRgba32(2, 2, 17, 123, 231);
         const auto rgbPlan = ImageDisplayPlan::resolve(rgb, {});
         QCOMPARE(ImageHoverSampler::nativePixelValueText(rgb, rgbPlan, QPoint(0, 0)), QString("R 17\nG 123\nB 231"));
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
         range.zValues = makeSpan<float>({2, 0, 4, 5});
-        range.zScale = 3;
-        range.zOffset = 10;
+        range.z.scale = 3;
+        range.z.offset = 10;
         range.validMask = makeSpan<std::uint8_t>({1, 0, 1, 1});
         QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(publishedRange(range)), RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, QPoint(0, 0)), QString("16\nmm"));
@@ -1987,11 +1994,12 @@ private slots:
 
     void unitlessRangeLabelsShowBareNumbers()
     {
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
         range.zValues = makeSpan<float>({3, 0, 4, 5});
-        range.zScale = 2;
-        range.zOffset = 4;
+        range.z.scale = 2;
+        range.z.offset = 4;
         range.lengthUnit = GraphicsLengthUnit::Unspecified;
         const QPoint pixel(0, 0);
         const auto channel = RangeFrameChannel::Range;
@@ -2023,17 +2031,18 @@ private slots:
     {
         QFETCH(bool, confidence);
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
-        range.zValues = builder.adopt(std::vector<float>{2.f, 3.f, 4.f, 5.f}).value();
-        range.validMask = builder.adopt(std::vector<std::uint8_t>{1, 0, 1, 1}).value();
+        range.zValues = std::vector<float>{2.f, 3.f, 4.f, 5.f};
+        range.validMask = std::vector<std::uint8_t>{1, 0, 1, 1};
         const float first = confidence ? 0.5f : 20.f;
         const float second = std::nextafter(first, confidence ? 1.f : 21.f);
-        auto& values = confidence ? range.confidence : range.intensity;
+        auto& values = confidence ? range.confidenceValues : range.intensityValues;
         auto& mask = confidence ? range.confidenceValidMask : range.intensityValidMask;
-        values = builder.adopt(std::vector<float>{first, second, 0.75f, 0.f}).value();
-        mask = builder.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
-        QVERIFY(range.isValid());
+        values = std::vector<float>{first, second, 0.75f, 0.f};
+        mask = std::vector<std::uint8_t>{1, 1, 0, 1};
+        QVERIFY(publishedRange(range).isValid());
         const auto channel = confidence ? RangeFrameChannel::Confidence : RangeFrameChannel::Intensity;
         const QString field = confidence ? QStringLiteral("Confidence") : QStringLiteral("Intensity");
         const QString prefix = QStringLiteral(" | %1 ").arg(field);
@@ -2043,7 +2052,7 @@ private slots:
         QVERIFY(firstValue && secondValue);
         QVERIFY(*firstValue == double(first));
         QVERIFY(*secondValue == double(second));
-        QVERIFY(!range.rangeSampleIsValid(1)); // a missing Z does not invalidate either auxiliary field
+        QVERIFY(range.validMask[1] == 0U); // a missing Z does not invalidate either auxiliary field
         const auto firstText = ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(0, 0));
         const auto secondText = ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(1, 0));
         bool firstOk = false, secondOk = false;
@@ -2067,7 +2076,8 @@ private slots:
     void rangeHoverAndPixelLabelsKeepNanometrePitchAtOffset()
     {
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 2;
         range.height = 1;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -2076,9 +2086,9 @@ private slots:
         range.xScale = 1.0e-6;
         range.yOffset = 2000.0;
         range.yScale = 1.0e-6;
-        range.zOffset = 1000.0;
-        range.zScale = 1.0e-6;
-        range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+        range.z.offset = 1000.0;
+        range.z.scale = 1.0e-6;
+        range.zValues = std::vector<float>{0.0F, 1.0F};
         const QPoint pixel(1, 0);
         QCOMPARE(ImageHoverSampler::rangePixelValueText(
                      GraphicsRangeReader(publishedRange(range)), RangeFrameChannel::Range,
@@ -2111,7 +2121,8 @@ private slots:
     {
         QFETCH(int, coordinates);
         QFETCH(bool, unitless);
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
         range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinates);
         range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
@@ -2136,19 +2147,18 @@ private slots:
             worldX = {100, 100, 95, 95}; worldY = {-20, -17, -20, -17};
             break;
         }
-        range.zScale = 2.5;
-        range.zOffset = -5.0;
+        range.z.scale = 2.5;
+        range.z.offset = -5.0;
         range.zValues = makeSpan<float>({10, 20, 30, 40});
-        range.rangeRaw = makeSpan<std::uint16_t>({100, 200, 300, 400});
         range.validMask = makeSpan<std::uint8_t>({1, 0, 1, 1});
-        range.intensity = makeSpan<float>({12.5F, 0.F, 20.25F, 33.F});
+        range.intensityValues = makeSpan<float>({12.5F, 0.F, 20.25F, 33.F});
         range.intensityValidMask = makeSpan<std::uint8_t>({1, 1, 0, 1});
-        range.confidence = makeSpan<float>({0.25F, 0.5F, 0.75F, 1.F});
+        range.confidenceValues = makeSpan<float>({0.25F, 0.5F, 0.75F, 1.F});
         range.confidenceValidMask = makeSpan<std::uint8_t>({0, 1, 1, 1});
         range.rangeField.displayName = "Height";
         range.intensityField.displayName = "Reflectance";
         range.confidenceField.displayName = "Quality";
-        QVERIFY(range.isValid());
+        QVERIFY(publishedRange(range).isValid());
 
         // Independently known calibrated and native measurements, distinct
         // masks and raw sensor codes from the same ordinary GF source.
@@ -2226,16 +2236,17 @@ private slots:
     void viewerReadoutKeepsFullValuesWhenNarrow()
     {
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.xOffset = 1000.0;
         range.yOffset = 2000.0;
-        range.zOffset = 1000.0;
-        range.xScale = range.yScale = range.zScale = 1.0e-6;
-        range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F, 2.0F, 3.0F}).value();
-        builder.addRange("range", range, "Range");
+        range.z.offset = 1000.0;
+        range.xScale = range.yScale = range.z.scale = 1.0e-6;
+        range.zValues = std::vector<float>{0.0F, 1.0F, 2.0F, 3.0F};
+        range.addTo(builder, "range", "Range");
         const auto frame = std::move(builder).publish();
         QVERIFY(frame);
 
@@ -2426,10 +2437,11 @@ private slots:
                 QVERIFY(backend.grab().save(directory + "/" + names[index] + ".png"));
             }
         }
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 8; range.height = 6;
         range.zValues = makeSpan<float>(std::vector<float>(48, 2.5F));
-        range.zScale = 3; range.zOffset = -4;
+        range.z.scale = 3; range.z.offset = -4;
         std::vector<std::uint8_t> validMask(48, 1); validMask[19] = 0;
         range.validMask = makeSpan(std::move(validMask));
         backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Range);
@@ -2770,7 +2782,8 @@ private slots:
             options.colorMode = ColorMode::Rainbow;
             options.scalarRangeMode = ScalarRangeMode::FirstFrame;
             backend.setRangeDisplayOptions(options);
-            RangeFrame frame;
+            RangeSamples frame;
+            frame.lengthUnit = GraphicsLengthUnit::Millimeter;
             frame.width = 2; frame.height = 1;
             frame.zValues = makeSpan(emptyFirst
                 ? std::vector<float>(2, std::numeric_limits<float>::quiet_NaN())
@@ -2803,10 +2816,11 @@ private slots:
         options.colorMode = ColorMode::Rainbow;
         options.scalarRangeMode = ScalarRangeMode::FirstFrame;
         backend.setRangeDisplayOptions(options);
-        RangeFrame frame;
+        RangeSamples frame;
+        frame.lengthUnit = GraphicsLengthUnit::Millimeter;
         frame.width = 2; frame.height = 1;
         frame.zValues = makeSpan<float>({0, 100});
-        frame.intensity = makeSpan<float>({80, 20});
+        frame.intensityValues = makeSpan<float>({80, 20});
         RangeFrameImageConverter reference;
         const auto expected = reference.convert(publishedRange(frame), RangeFrameChannel::Intensity, options);
         bool firstTileMatches = false;
@@ -2820,7 +2834,7 @@ private slots:
         QTRY_VERIFY(presented);
         QVERIFY(firstTileMatches);
         QCOMPARE(backend.renderedSourceImage(), expected);
-        frame.intensity = makeSpan<float>({200, 400});
+        frame.intensityValues = makeSpan<float>({200, 400});
         backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Intensity);
         backend.resetRangeDisplayState();
         backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Intensity);
@@ -2837,11 +2851,13 @@ private slots:
         backend.resize(320, 240);
         backend.show();
         QCoreApplication::processEvents();
-        RangeFrame frame;
+        RangeSamples frame;
+        frame.lengthUnit = GraphicsLengthUnit::Millimeter;
         frame.width = 2048; frame.height = 1024;
         frame.zValues = makeSpan<float>(std::vector<float>(2048U * 1024U, 5.0F));
-        const GraphicsAllocationLifeRef observed = frame.zValues.allocation()->life();
-        GraphicsRangeHandle root = publishedRange(std::move(frame));
+        GraphicsRangeHandle root = publishedRange(frame);
+        const GraphicsAllocationLifeRef observed =
+            samplesOf(root.frame(), root->z.samples).allocation()->life();
         backend.setRangeFrame(std::move(root), RangeFrameChannel::Range);
         bool presented = false;
         backend.whenPresented([&] { presented = true; });
@@ -2931,7 +2947,8 @@ private slots:
     {
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        RangeFrame initial;
+        RangeSamples initial;
+        initial.lengthUnit = GraphicsLengthUnit::Millimeter;
         initial.width = 800;
         initial.height = 600;
         initial.zValues = makeSpan<float>(std::vector<float>(800U * 600U, 10.0F));
@@ -2947,7 +2964,8 @@ private slots:
             backend.setImage(newest);
         });
 
-        RangeFrame replacement;
+        RangeSamples replacement;
+        replacement.lengthUnit = GraphicsLengthUnit::Millimeter;
         replacement.width = 640;
         replacement.height = 480;
         replacement.zValues = makeSpan<float>(std::vector<float>(640U * 480U, 20.0F));
@@ -3146,12 +3164,15 @@ private slots:
         ImageViewBackend backend;
         backend.resize(160, 120);
         backend.show();
-        RangeFrame source;
+        RangeSamples source;
+        source.lengthUnit = GraphicsLengthUnit::Millimeter;
         source.width = 2;
         source.height = 1;
         source.zValues = makeSpan<float>({1.0F, 2.0F});
-        const GraphicsAllocationLifeRef observed = source.zValues.allocation()->life();
-        backend.setRangeFrame(publishedRange(std::move(source)), RangeFrameChannel::Range);
+        GraphicsRangeHandle handle = publishedRange(source);
+        const GraphicsAllocationLifeRef observed =
+            samplesOf(handle.frame(), handle->z.samples).allocation()->life();
+        backend.setRangeFrame(std::move(handle), RangeFrameChannel::Range);
         QVERIFY(observed.alive());
 
         backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
@@ -3172,7 +3193,8 @@ private slots:
         backend.resize(320, 240);
         backend.show();
         backend.setSourceLayout(GraphicsSourceLayout::Tabs);
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 8;
         range.height = 8;
         range.zValues = makeSpan<float>(std::vector<float>(64U, 1.0F));
@@ -4245,7 +4267,8 @@ private slots:
     void affineRangeViewUsesPhysicalAspectAndOriginalHover()
     {
         QFETCH(bool, unitless);
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 3; range.height = 2;
         range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
@@ -4262,11 +4285,11 @@ private slots:
             range.xRowStep = -1200.0; range.yColumnStep = 200.0;
         }
         range.zValues = makeSpan<float>({10,11,12,13,14,15});
-        range.intensity = makeSpan<float>({20,22,24,26,28,30});
+        range.intensityValues = makeSpan<float>({20,22,24,26,28,30});
         range.validMask = makeSpan<std::uint8_t>({1,1,1,1,0,1});
         range.intensityValidMask = makeSpan<std::uint8_t>({1,1,1,0,1,1});
-        QVERIFY(range.isValid());
-        QVERIFY(!range.rangeSampleIsValid(4U) && range.intensitySampleIsValid(4U));
+        QVERIFY(publishedRange(range).isValid());
+        QVERIFY(range.validMask[4] == 0U && range.intensityValidMask[4] != 0U);
 
         ImageViewBackend backend;
         backend.resize(640, 480);
@@ -4276,7 +4299,7 @@ private slots:
         QVERIFY(view);
         QSignalSpy hover(&backend, &ImageViewBackend::hoverInfoChanged);
 
-        const auto verifyAccepted = [&](const RangeFrame& source, double aspect, const QString& expected) {
+        const auto verifyAccepted = [&](const RangeSamples& source, double aspect, const QString& expected) {
             backend.setRangeFrame(publishedRange(source), RangeFrameChannel::Intensity);
             backend.widget()->setZoomFactor(24.0);
             // The actual displayed tile must have the new source before
@@ -4322,13 +4345,14 @@ private slots:
 
     void rangeTileHoverWaitsForAcceptedChannel()
     {
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 4;
         range.zValues = makeSpan<float>(std::vector<float>(16, 2.f));
-        range.confidence = makeSpan<float>(std::vector<float>(16, 0.5f));
+        range.confidenceValues = makeSpan<float>(std::vector<float>(16, 0.5f));
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
-        QVERIFY(range.isValid());
+        QVERIFY(publishedRange(range).isValid());
         ImageViewBackend backend;
         prepareManualZoomView(backend);
         backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Range);
@@ -4999,11 +5023,12 @@ private slots:
     void analysisRequestCapturesRangeField()
     {
         ImageViewBackend backend;
-        RangeFrame frame;
+        RangeSamples frame;
+        frame.lengthUnit = GraphicsLengthUnit::Millimeter;
         frame.width = 2;
         frame.height = 1;
         frame.zValues = makeSpan<float>({1.0F, 2.0F});
-        frame.confidence = makeSpan<float>({0.25F, 0.75F});
+        frame.confidenceValues = makeSpan<float>({0.25F, 0.75F});
         backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Confidence);
 
         std::optional<AnalysisRequest> captured;
@@ -5500,7 +5525,7 @@ private slots:
         sources.setSources({{"a", "A"}, {"b", "B"}});
         sources.setSourceLayout(GraphicsSourceLayout::Grid);
         const auto replace = [&](const QString& id, float value) {
-            RangeFrame frame; frame.width = frame.height = 8;
+            RangeSamples frame; frame.lengthUnit = GraphicsLengthUnit::Millimeter; frame.width = frame.height = 8;
             frame.zValues = makeSpan<float>(std::vector<float>(64, value));
             sources.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range, id, id);
         };
@@ -5529,7 +5554,7 @@ private slots:
         sources.whenPresented([completed] { *completed = true; });
         replace("a", 3); // Transfer the Grid waiter to each deferred source.
         releaseA.release();
-        QTRY_COMPARE(a->m_rangeHoverFrame->zValues.front(), 3.0F);
+        QTRY_COMPARE(rangeZData(a->m_rangeHoverFrame)[0], 3.0F);
         QTRY_VERIFY(!a->conversionBusy());
         QVERIFY(!*completed); // b has not presented its requested replacement.
 
@@ -5595,7 +5620,7 @@ private slots:
         };
         const auto replace = [&](int value) {
             if (range) {
-                RangeFrame frame; frame.width = frame.height = 8;
+                RangeSamples frame; frame.lengthUnit = GraphicsLengthUnit::Millimeter; frame.width = frame.height = 8;
                 frame.zValues = makeSpan<float>(std::vector<float>(64, float(value)));
                 sources.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
             } else {
@@ -5687,7 +5712,7 @@ private slots:
         QVERIFY(rasterPixels.size() >= 3);
         QVERIFY(std::is_sorted(displayed.begin(), displayed.end()));
         const auto latest = sources.analysisSourceNativeImage();
-        if (range) QCOMPARE(backend->m_rangeHoverFrame->zValues.front(), 31.0F);
+        if (range) QCOMPARE(rangeZData(backend->m_rangeHoverFrame)[0], 31.0F);
         if (!range) {
             QVERIFY(latest);
             QCOMPARE(graphicsImageScalarAt(*backend->analysisSourceNativeImage(), 0, 0), 31.0);
@@ -5728,7 +5753,7 @@ private slots:
         };
         const auto replace = [&](int width, int value) {
             if (range) {
-                RangeFrame frame; frame.width = width; frame.height = 8;
+                RangeSamples frame; frame.lengthUnit = GraphicsLengthUnit::Millimeter; frame.width = width; frame.height = 8;
                 frame.zValues = makeSpan<float>(std::vector<float>(width * 8, float(value)));
                 backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
             } else backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, width, 8));
@@ -5804,7 +5829,8 @@ private slots:
         request.source = makeBayerImage(8, 8);
         request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         if (range) {
-            RangeFrame frame;
+            RangeSamples frame;
+            frame.lengthUnit = GraphicsLengthUnit::Millimeter;
             frame.width = 8; frame.height = 8;
             frame.zValues = makeSpan<float>(std::vector<float>(64, 10));
             request.rangeSource = publishedRange(std::move(frame));
@@ -5893,7 +5919,8 @@ private slots:
         QCOMPARE(imageSource.sourceImage, image);
         QCOMPARE(imageSource.render(), backend.renderedSourceImage());
 
-        RangeFrame range;
+        RangeSamples range;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
         range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
         backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Range);
@@ -6029,6 +6056,7 @@ private slots:
             RangeFrame range;
             range.width = 64;
             range.height = 64;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
             range.xScale = 0.1;
             range.yScale = 0.1;
@@ -6039,8 +6067,12 @@ private slots:
                 z.data()[index] = base + static_cast<float>(index % 97U);
                 samples.data()[index] = base * 2.0F + static_cast<float>(index % 89U);
             }
-            range.zValues = builder.seal(std::move(z));
-            range.intensity = builder.seal(std::move(samples));
+            GraphicsRangeSamples rangeSamples(
+                builder, "graphics.test.range." + std::to_string(builder.content().sourceComponents.size()),
+                {}, 64, 64);
+            rangeSamples.add(builder.seal(std::move(z)), GraphicsChannelRole::CoordinateC, range.z.samples);
+            rangeSamples.add(builder.seal(std::move(samples)), GraphicsChannelRole::Intensity,
+                             range.intensity.samples);
             return range;
         };
         GraphicsFrameAssembler builder;
@@ -6212,7 +6244,8 @@ private slots:
         };
 
         // Page page.1.1: Range with a shared backing frame; page.1.2: Image sibling.
-        auto rangeShared = std::make_shared<RangeFrame>();
+        auto rangeShared = std::make_shared<RangeSamples>();
+        rangeShared->lengthUnit = GraphicsLengthUnit::Millimeter;
         rangeShared->width = 64;
         rangeShared->height = 64;
         rangeShared->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
@@ -6227,7 +6260,7 @@ private slots:
                 samples[index] = 20.0F + static_cast<float>(index % 89U);
             }
             rangeShared->zValues = makeSpan<float>(std::move(z));
-            rangeShared->intensity = makeSpan<float>(std::move(samples));
+            rangeShared->intensityValues = makeSpan<float>(std::move(samples));
         }
         const GraphicsRangeHandle originalRange = publishedRange(*rangeShared);
         hostA.setRangeFrame(originalRange, RangeFrameChannel::Range, QStringLiteral("page.1.1"), QStringLiteral("Range A"));

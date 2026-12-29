@@ -1,4 +1,6 @@
 #include "engine/GraphicsViewer.h"
+#include "GraphicsRangeFixture.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/MeasurementSnapshot.h"
@@ -61,12 +63,12 @@ std::shared_ptr<const GraphicsFrame> coverageImageRoot(bool reported)
 std::shared_ptr<const GraphicsFrame> rangeRoot()
 {
     GraphicsFrameAssembler builder;
-    RangeFrame range;
+    RangeSamples range;
     range.width = 4;
     range.height = 2;
-    range.zValues = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F}).value();
-    range.validMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 1, 1, 1, 1, 0, 1}).value();
-    builder.addRange("range", std::move(range), "Range");
+    range.zValues = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F};
+    range.validMask = {1, 1, 1, 1, 1, 1, 0, 1};
+    range.addTo(builder, "range", "Range");
     return std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
 }
 
@@ -378,21 +380,21 @@ private slots:
     void rangeLineProfileKeepsProducerFieldName()
     {
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.width = 3;
         range.height = 2;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.xScale = range.yScale = 1.0;
-        range.zValues = builder.adopt(std::vector<float>{1, 2, 3, 4, 5, 6}).value();
-        range.validMask = builder.adopt(std::vector<std::uint8_t>{1, 0, 1, 1, 1, 1}).value();
-        range.intensity = builder.adopt(std::vector<float>{20, 30, 40, 50, 60, 70}).value();
-        range.intensityValidMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 1, 1, 0, 1}).value();
+        range.zValues = {1, 2, 3, 4, 5, 6};
+        range.validMask = {1, 0, 1, 1, 1, 1};
+        range.intensityValues = {20, 30, 40, 50, 60, 70};
+        range.intensityValidMask = {1, 1, 1, 1, 0, 1};
         range.intensityField.id = "reflectance";
         range.intensityField.displayName = "Reflectance";
         range.intensityField.unitSymbol = "%";
         range.intensityField.bitsPerSample = 32;
-        builder.addRange("range", std::move(range), "Range");
+        range.addTo(builder, "range", "Range");
         const auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
         const auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
             root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Intensity);
@@ -447,7 +449,7 @@ private slots:
     void largeOffsetTinyRangeAnalysisKeepsPitch()
     {
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.width = 2;
         range.height = 1;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -456,10 +458,10 @@ private slots:
         range.xScale = 1.0e-6;
         range.yOffset = 2000.0;
         range.yScale = 1.0e-6;
-        range.zOffset = 1000.0;
-        range.zScale = 1.0e-6;
-        range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
-        builder.addRange("range", std::move(range), "Range");
+        range.z.offset = 1000.0;
+        range.z.scale = 1.0e-6;
+        range.zValues = {0.0F, 1.0F};
+        range.addTo(builder, "range", "Range");
         const auto root = std::make_shared<const GraphicsFrame>(
             std::move(builder).publish().value());
         const MeasurementSnapshot snapshot = *MeasurementSnapshot::fromGraphicsFrame(

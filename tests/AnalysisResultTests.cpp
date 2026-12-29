@@ -1,6 +1,7 @@
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisResultStore.h"
 #include "GraphicsRangeFixture.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QImage>
@@ -150,10 +151,10 @@ private slots:
 
     void rangeSnapshotOwnsSourcePayload()
     {
-        RangeFrame frame;
+        RangeSamples frame;
         frame.width = 2;
         frame.height = 1;
-        frame.zValues = makeSpan<float>({1.0F, 2.0F});
+        frame.zValues = {1.0F, 2.0F};
         frame.frameId = "frame-17";
         frame.sensorType = "LMI";
 
@@ -170,29 +171,32 @@ private slots:
         QCOMPARE(snapshot.producerFrameId, QStringLiteral("frame-17"));
         QCOMPARE(snapshot.rangeChannel, std::optional<RangeFrameChannel>(RangeFrameChannel::Range));
         QVERIFY(snapshot.rangeFrame);
-        QCOMPARE(snapshot.rangeFrame->zValues[0], 1.0F);
+        QCOMPARE(GraphicsRangeReader(snapshot.rangeFrame).field(RangeFrameChannel::Range).value(0, 0), 1.0);
 
-        frame.zValues = makeSpan<float>({99.0F, 2.0F});
-        QCOMPARE(snapshot.rangeFrame->zValues[0], 1.0F);
+        frame.zValues = {99.0F, 2.0F};
+        QCOMPARE(GraphicsRangeReader(snapshot.rangeFrame).field(RangeFrameChannel::Range).value(0, 0), 1.0);
     }
 
     void immutableRangeSnapshotSharesStorageAndOwnsItsLifetime()
     {
-        RangeFrame range;
+        RangeSamples range;
         range.width = 2; range.height = 1;
-        range.zValues = makeSpan<float>({1.0F, 2.0F});
+        range.zValues = {1.0F, 2.0F};
         GraphicsFrameAssembler builder;
-        builder.addRange("range", std::move(range), "Range");
+        range.addTo(builder, "range", "Range");
         auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
-        const float* const samples = root->ranges().front().payload.zValues.data();
-        const GraphicsAllocationLifeRef sourceLife = root->ranges().front().payload.zValues.allocation()->life();
+        const GraphicsChannelRef channel = root->ranges().front().payload.z.samples;
+        auto samples = samplesOf(*root, channel);
+        const std::uint8_t* const data = samples.data();
+        const GraphicsAllocationLifeRef sourceLife = samples.allocation()->life();
+        samples = {};
         auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
             root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Range);
         QVERIFY(snapshot && snapshot->isValid());
-        QCOMPARE(snapshot->rangeFrame->zValues.data(), samples);
+        QCOMPARE(samplesOf(snapshot->rangeFrame.frame(), snapshot->rangeFrame->z.samples).data(), data);
         root.reset();
         QVERIFY(sourceLife.alive());
-        QCOMPARE(snapshot->rangeFrame->zValues[1], 2.0F);
+        QCOMPARE(GraphicsRangeReader(snapshot->rangeFrame).field(RangeFrameChannel::Range).value(1, 0), 2.0);
         snapshot.reset();
         QVERIFY(!sourceLife.alive());
     }
@@ -319,10 +323,10 @@ private slots:
         data.hasExactSourceSampleCounts = true;
         data.sourceSampleTotal = 6;
         data.sourceSampleValid = 0;
-        RangeFrame frame;
+        RangeSamples frame;
         frame.width = 3;
         frame.height = 2;
-        frame.zValues = makeSpan<float>(std::vector<float>(6, 0.0F));
+        frame.zValues.assign(6, 0.0F);
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromRangeFrame(
             QStringLiteral("range"),
             6,
@@ -376,11 +380,11 @@ private slots:
                                     32},
                                    1});
 
-        RangeFrame frame;
+        RangeSamples frame;
         frame.width = 1;
         frame.height = 1;
-        frame.zValues = makeSpan<float>({1.0F});
-        frame.confidence = makeSpan<float>({0.5F});
+        frame.zValues = {1.0F};
+        frame.confidenceValues = {0.5F};
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromRangeFrame(
             QStringLiteral("range"),
             12,

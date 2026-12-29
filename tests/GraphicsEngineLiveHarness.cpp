@@ -123,6 +123,7 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
     RangeFrame frame;
     frame.width = kLargeRangeWidth;
     frame.height = kLargeRangeHeight;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
@@ -146,8 +147,12 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
             intensityData[index] = static_cast<float>((x / 16 + y / 16) % 256);
         }
     }
-    frame.zValues = builder.seal(std::move(zRegion));
-    frame.intensity = builder.seal(std::move(intensityRegion));
+    GraphicsRangeSamples samples(
+        builder, "live.range." + std::to_string(builder.content().sourceComponents.size()), {},
+        kLargeRangeWidth, kLargeRangeHeight);
+    samples.add(builder.seal(std::move(zRegion)), GraphicsChannelRole::CoordinateC, frame.z.samples);
+    samples.add(builder.seal(std::move(intensityRegion)), GraphicsChannelRole::Intensity,
+                frame.intensity.samples);
     return frame;
 }
 
@@ -161,6 +166,7 @@ RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int sourceIndex
     RangeFrame frame;
     frame.width = kRangeWidth;
     frame.height = kRangeHeight;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     const std::size_t count = static_cast<std::size_t>(kRangeWidth) * kRangeHeight;
     auto zRegion = builder.reserve<float>(count).value();
     auto intensityRegion = builder.reserve<float>(count).value();
@@ -194,11 +200,18 @@ RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int sourceIndex
             }
         }
     }
-    frame.zValues = builder.seal(std::move(zRegion));
-    frame.intensity = builder.seal(std::move(intensityRegion));
-    frame.confidence = builder.seal(std::move(confidenceRegion));
-    frame.intensityValidMask = builder.seal(std::move(intensityMaskRegion));
-    frame.confidenceValidMask = builder.seal(std::move(confidenceMaskRegion));
+    GraphicsRangeSamples samples(
+        builder, "live.range." + std::to_string(builder.content().sourceComponents.size()), {},
+        kRangeWidth, kRangeHeight);
+    samples.add(builder.seal(std::move(zRegion)), GraphicsChannelRole::CoordinateC, frame.z.samples);
+    samples.add(builder.seal(std::move(intensityRegion)), GraphicsChannelRole::Intensity,
+                frame.intensity.samples);
+    samples.add(builder.seal(std::move(confidenceRegion)), GraphicsChannelRole::Confidence,
+                frame.confidence.samples);
+    samples.add(builder.seal(std::move(intensityMaskRegion)), GraphicsChannelRole::Validity,
+                frame.intensity.validity);
+    samples.add(builder.seal(std::move(confidenceMaskRegion)), GraphicsChannelRole::Validity,
+                frame.confidence.validity);
     return frame;
 }
 

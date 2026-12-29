@@ -5,6 +5,7 @@
 #include "engine/presentation/LivePresentationCycle.h"
 #include "engine/presentation/PresentationScheduler.h"
 #include "graphics/PresentationCompletion.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QCoreApplication>
@@ -3463,11 +3464,12 @@ void PresentationSchedulerTests::vectorAddressReuseCountsNewStorage()
                                    const int width, const int height)
     {
         GraphicsFrameAssembler builder;
-        RangeFrame range;
+        RangeSamples range;
         range.width = width;
         range.height = height;
-        range.zValues = builder.adopt(std::vector<float>(static_cast<std::size_t>(width) * height, 1.0F)).value();
-        builder.addRange("range", std::move(range), "Range");
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.zValues.assign(static_cast<std::size_t>(width) * height, 1.0F);
+        range.addTo(builder, "range", "Range");
         builder.content().metadata.frameIndex = index;
         TestFrame frame;
         frame.payload = std::move(builder).publish().value();
@@ -3544,11 +3546,11 @@ void PresentationSchedulerTests::analysisRetainReleaseBalances()
     SchedulerHarness harness;
     auto& scheduler = harness.scheduler;
     GraphicsFrameAssembler builder;
-    RangeFrame range;
-    range.width = 1024;
-    range.height = 1024;
-    range.zValues = builder.adopt(std::vector<float>(1024U * 1024U, 1.0F)).value();
-    builder.addRange("range", std::move(range), "Range");
+    RangeSamples range;
+    range.width = range.height = 1024;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.zValues.assign(1024U * 1024U, 1.0F);
+    range.addTo(builder, "range", "Range");
     const GraphicsFrame frame = std::move(builder).publish().value();
 
     const auto before = scheduler.stats().retainedBytes;
@@ -3655,11 +3657,11 @@ void PresentationSchedulerTests::inFlightVectorAnalysisNotDoubleCounted()
     QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 2, 64)));
 
     GraphicsFrameAssembler builder;
-    RangeFrame range;
-    range.width = 1024;
-    range.height = 1024;
-    range.zValues = builder.adopt(std::vector<float>(1024U * 1024U, 1.0F)).value();
-    builder.addRange("range", std::move(range), "Range");
+    RangeSamples range;
+    range.width = range.height = 1024;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.zValues.assign(1024U * 1024U, 1.0F);
+    range.addTo(builder, "range", "Range");
     builder.content().metadata.frameIndex = 1U;
     TestFrame frame;
     frame.payload = std::move(builder).publish().value();

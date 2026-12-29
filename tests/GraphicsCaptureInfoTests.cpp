@@ -4,6 +4,7 @@
 #endif
 
 #include "GraphicsCaptureFixture.h"
+#include "data/GraphicsRangeAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
@@ -129,8 +130,9 @@ struct Scene final
         return GraphicsFrameAssembler::slice<T>(block, 0U, count).value();
     }
 
-    void addTo(GraphicsFrameContent& content) const
+    void addTo(GraphicsFrameAssembler& builder) const
     {
+        auto& content = builder.content();
         GraphicsImage image;
         image.pixels = span<std::uint8_t>(4U);
         image.width = image.height = image.stride = 2;
@@ -139,7 +141,8 @@ struct Scene final
         RangeFrame range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = range.height = 2;
-        range.zValues = span<float>(4U);
+        GraphicsRangeSamples(builder, "range", {}, 2, 2)
+            .add(span<float>(4U), GraphicsChannelRole::CoordinateC, range.z.samples);
         content.addRange("range", range);
         PointCloudData cloud;
         cloud.xyz = span<float>(3U);
@@ -161,7 +164,7 @@ void publishRefusesInvalidCapture()
     const Scene scene;
     const auto reason = [&scene](const auto& change) {
         GraphicsFrameAssembler builder;
-        scene.addTo(builder.content());
+        scene.addTo(builder);
         change(builder.content());
         const std::string text = builder.content().validationFailureReason();
         assert(static_cast<bool>(std::move(builder).publish()) == text.empty());
@@ -203,7 +206,7 @@ void steadyStreamAllocatesNothing()
     GraphicsFrameContext context = GraphicsFrameContext::local().withContentPool(pool);
     const auto produce = [&] {
         GraphicsFrameAssembler builder(context);
-        scene.addTo(builder.content());
+        scene.addTo(builder);
         const auto frame = std::move(builder).publish();
         assert(frame);
     };

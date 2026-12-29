@@ -7,6 +7,7 @@
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -348,30 +349,21 @@ void runManagedSteadyFrameZeroAllocTests()
 
     std::uint64_t frameIndex = 0;
     const auto buildFrame = [&] {
-        GraphicsFrameAssembler builder(producer.context());
-        auto pixels = builder.reserve<std::uint8_t>(1024U, 64U).value();
-        auto heights = builder.reserve<float>(64U).value();
-        std::fill(pixels.begin(), pixels.end(), static_cast<std::uint8_t>(frameIndex));
-        std::fill(heights.begin(), heights.end(), 1.5F);
-
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(pixels));
-        image.width = 32;
-        image.height = 32;
-        image.stride = 32;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(kImageId, std::move(image), "Managed image display name", kGroupId);
-
-        RangeFrame range;
-        range.width = 8;
-        range.height = 8;
-        range.zValues = builder.seal(std::move(heights));
-        builder.addRange(kRangeId, std::move(range), "Managed range display name", kGroupId);
-        builder.content().ranges.back().payload.intensityField = intensityField;
+        GraphicsFrameBuilder builder(producer.context());
+        const auto image = builder.addImage(kImageId, 32, 32, GraphicsImagePixelFormat::Mono8,
+                                            "Managed image display name", kGroupId);
+        const auto range = builder.addRange(kRangeId, 8, 8, "Managed range display name", kGroupId);
+        range->intensityField = intensityField;
+        const auto z = range.addZ<float>();
 
         metadata.frameIndex = ++frameIndex;
         builder.metadata() = metadata;
-        GraphicsFrame frame = std::move(builder).publish().value();
+        std::uint8_t* const bytes = image.data();
+        float* const heights = z.data();
+        assert(bytes != nullptr && heights != nullptr);
+        std::fill_n(bytes, 1024U, static_cast<std::uint8_t>(frameIndex));
+        std::fill_n(heights, 64U, 1.5F);
+        GraphicsFrame frame = builder.publish().value();
         assert(frame.isValid() && frame.metadata().frameIndex == frameIndex);
         assert(frame.ranges()[0].payload.intensityField.id == intensityField.id);
         assert(frame.images()[0].descriptor.groupId == kGroupId);
@@ -731,7 +723,9 @@ GraphicsFrame buildImportInput(GraphicsFrameContext& context)
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    range.zValues = GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value();
+    GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+    rangeSamples.add(GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value(),
+                     GraphicsChannelRole::CoordinateC, range.z.samples);
     GraphicsImage image;
     image.pixels = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
     image.width = 4;
@@ -789,7 +783,9 @@ void runImportAllocTests()
             RangeFrame range;
             range.width = 4;
             range.height = 4;
-            range.zValues = builder.adopt(std::move(samples)).value();
+            GraphicsRangeSamples rangeSamples(builder, "adopted", {}, 4, 4);
+            rangeSamples.add(builder.adopt(std::move(samples)).value(), GraphicsChannelRole::CoordinateC,
+                             range.z.samples);
             builder.addRange("adopted", std::move(range));
             GraphicsImage ownerImage;
             ownerImage.pixels = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();

@@ -115,17 +115,16 @@ void observedWideAndFloatHistograms()
 
 void calibratedDepthAndIndependentAuxiliaryMasks()
 {
-    GraphicsFrameAssembler builder;
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 4;
     frame.height = 1;
     frame.lengthUnit = GraphicsLengthUnit::Micrometer;
-    frame.zScale = 2;
-    frame.zOffset = -50;
-    frame.zValues = builder.adopt(std::vector<float>{150, std::numeric_limits<float>::quiet_NaN(), 350, 400}).value();
-    frame.validMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
-    frame.intensity = builder.adopt(std::vector<float>{10, 20, 80, 40}).value();
-    frame.intensityValidMask = builder.adopt(std::vector<std::uint8_t>{0, 1, 1, 0}).value();
+    frame.z.scale = 2;
+    frame.z.offset = -50;
+    frame.zValues = {150, std::numeric_limits<float>::quiet_NaN(), 350, 400};
+    frame.validMask = {1, 1, 0, 1};
+    frame.intensityValues = {10, 20, 80, 40};
+    frame.intensityValidMask = {0, 1, 1, 0};
     const auto handle = publishedRange(frame);
     constexpr auto millimeters = GraphicsLengthUnit::Millimeter;
     const auto depth = GraphicsCpu::histogramRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, millimeters, {},
@@ -145,17 +144,16 @@ void calibratedDepthAndIndependentAuxiliaryMasks()
 
 void rangeHistogramKeepsNanometrePitchAtOffset()
 {
-    GraphicsFrameAssembler builder;
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 2;
     frame.height = 1;
     frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 1.0;
     frame.yScale = 1.0;
-    frame.zOffset = 1000.0;
-    frame.zScale = 1.0e-6;
-    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    frame.z.offset = 1000.0;
+    frame.z.scale = 1.0e-6;
+    frame.zValues = {0.0F, 1.0F};
     const auto handle = publishedRange(frame);
     const auto histogram = GraphicsCpu::histogramRectangle(
         GraphicsRangeReader(handle), RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {},

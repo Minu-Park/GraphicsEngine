@@ -4,6 +4,7 @@
 #endif
 
 #include "TestHangLimit.h"
+#include "GraphicsRangeFixture.h"
 #include "backend/GraphicsEngine.h"
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
@@ -68,16 +69,19 @@ GraphicsImage makeMonoImage(GraphicsFrameAssembler& builder, const int width, co
     return image;
 }
 
-RangeFrame makeRange(GraphicsFrameAssembler& builder, const int width, const int height, const float zValue)
+void addRangeWithZ(GraphicsFrameAssembler& builder, const std::string_view id, const int width, const int height,
+                   const float zValue)
 {
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     auto region = builder.reserve<float>(count).value();
     std::fill(region.begin(), region.end(), zValue);
+    const GraphicsSpan<float> z = builder.seal(std::move(region));
     RangeFrame range;
     range.width = width;
     range.height = height;
-    range.zValues = builder.seal(std::move(region));
-    return range;
+    GraphicsRangeSamples samples(builder, id, {}, width, height);
+    samples.add(z, GraphicsChannelRole::CoordinateC, range.z.samples);
+    builder.addRange(id, std::move(range));
 }
 
 void headlessConstruction()
@@ -1102,8 +1106,9 @@ void managedConstructionWithNoFallback()
         RangeFrame rng;
         rng.width = 4;
         rng.height = 4;
-        rng.zValues = borrowed.value();
-        builder.addImage("img", img).addRange("rng", rng);
+        GraphicsRangeSamples rangeSamples(builder, "rng", {}, 4, 4);
+        rangeSamples.add(borrowed.value(), GraphicsChannelRole::CoordinateC, rng.z.samples);
+        builder.addImage("img", img).addRange("rng", std::move(rng));
         auto frame = std::move(builder).publish();
         assert(frame && frame.value().isValid());
     }
@@ -1276,11 +1281,12 @@ void disjointAndOverlappingSpansCountedOnce()
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    range.zValues = s1;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    range.xValues = s2;
-    range.yValues = s3;
-    builder.addRange("rng", range);
+    GraphicsRangeSamples samples(builder, "rng", {}, 4, 4);
+    samples.add(s1, GraphicsChannelRole::CoordinateC, range.z.samples);
+    samples.add(s2, GraphicsChannelRole::CoordinateA, range.x.samples);
+    samples.add(s3, GraphicsChannelRole::CoordinateB, range.y.samples);
+    builder.addRange("rng", std::move(range));
     const GraphicsFrame frame = std::move(builder).publish().value();
 
     const GraphicsEngineStats stats = engine.stats();
@@ -1329,11 +1335,12 @@ void multipleAllocationsInOneFrame()
 
         RangeFrame range;
         range.width = 4; range.height = 3;
-        range.zValues = borrowedSpan;
-        range.intensity = borrowedSlice;
-        range.rangeRaw = adoptedSpan.subspan(0U, 12U);
+        GraphicsRangeSamples rangeSamples(builder, "r1", {}, 4, 3);
+        rangeSamples.add(borrowedSpan, GraphicsChannelRole::CoordinateC, range.z.samples);
+        rangeSamples.add(borrowedSlice, GraphicsChannelRole::Intensity, range.intensity.samples);
+        rangeSamples.add(adoptedSpan.subspan(0U, 12U), GraphicsChannelRole::Confidence, range.confidence.samples);
 
-        builder.addImage("i1", img).addImage("i2", img2).addRange("r1", range);
+        builder.addImage("i1", img).addImage("i2", img2).addRange("r1", std::move(range));
 
         const auto prePublish = engine.stats();
         assert(prePublish.writableBytes == 64U + 32U);
@@ -1498,7 +1505,7 @@ void sharedFramesAcrossTwoViewers()
     {
         GraphicsFrameAssembler bB(producerB.context());
         bB.revise(frameA);
-        bB.addRange("rng", makeRange(bB, 4, 4, 1.5F)); // +64 bytes on producerB
+        addRangeWithZ(bB, "rng", 4, 4, 1.5F); // +64 bytes on producerB
         revisedByB = std::move(bB).publish().value();
     }
 
@@ -1542,8 +1549,10 @@ void abortedBuilderReturnsBlocks()
         assert(!ownerWatch.expired());
 
         RangeFrame rng;
-        rng.width = 4; rng.height = 2; rng.zValues = borrowed;
-        builder.addRange("r", rng);
+        rng.width = 4; rng.height = 2;
+        GraphicsRangeSamples rangeSamples(builder, "r", {}, 4, 2);
+        rangeSamples.add(borrowed, GraphicsChannelRole::CoordinateC, rng.z.samples);
+        builder.addRange("r", std::move(rng));
 
         const auto mid = engine.stats();
         assert(mid.writableBytes == 192U);
@@ -1590,9 +1599,12 @@ void shutdownWithRetainedFrameAndLateRelease()
         builder.addImage("img", makeMonoImage(builder, 8, 8, 55U));
         RangeFrame rng;
         rng.width = 4; rng.height = 4;
-        rng.zValues = builder.borrow<float>(borrowedBacking, 0U, owner->samples.size()).value();
-        rng.validMask = builder.adopt(std::vector<std::uint8_t>(16U, 1U)).value();
-        builder.addRange("rng", rng);
+        GraphicsRangeSamples rangeSamples(builder, "rng", {}, 4, 4);
+        rangeSamples.add(builder.borrow<float>(borrowedBacking, 0U, owner->samples.size()).value(),
+                         GraphicsChannelRole::CoordinateC, rng.z.samples);
+        rangeSamples.add(builder.adopt(std::vector<std::uint8_t>(16U, 1U)).value(),
+                         GraphicsChannelRole::Validity, rng.z.validity);
+        builder.addRange("rng", std::move(rng));
         retained = std::move(builder).publish().value();
         owner.reset();
         borrowedBacking = {};
@@ -1623,9 +1635,15 @@ void shutdownWithRetainedFrameAndLateRelease()
     assert(retained.isValid());
     assert(retained.images()[0].payload.pixels[0] == 55U);
     assert(retained.images()[0].payload.pixels[63] == 55U);
-    assert(retained.ranges()[0].payload.zValues[0] == 6.25F);
-    assert(retained.ranges()[0].payload.zValues[15] == 6.25F);
-    assert(retained.ranges()[0].payload.validMask[0] == 1U);
+    {
+        const GraphicsSpan<std::uint8_t> retainedZ =
+            samplesOf(retained, retained.ranges()[0].payload.z.samples);
+        const GraphicsSpan<std::uint8_t> retainedMask =
+            samplesOf(retained, retained.ranges()[0].payload.z.validity);
+        assert(reinterpret_cast<const float*>(retainedZ.data())[0] == 6.25F);
+        assert(reinterpret_cast<const float*>(retainedZ.data())[15] == 6.25F);
+        assert(retainedMask.data()[0] == 1U);
+    }
 
     // Late release after engine destruction frees everything cleanly without backend access.
     retained = {};
@@ -1693,8 +1711,11 @@ void concurrentProducersAndShutdownQuiescence()
                         if (adopted)
                         {
                             RangeFrame r;
-                            r.width = 4; r.height = 4; r.zValues = std::move(adopted).value();
-                            builder.addRange("r", r);
+                            r.width = 4; r.height = 4;
+                            GraphicsRangeSamples rangeSamples(builder, "r", {}, 4, 4);
+                            rangeSamples.add(std::move(adopted).value(), GraphicsChannelRole::CoordinateC,
+                                             r.z.samples);
+                            builder.addRange("r", std::move(r));
                         }
                         else
                         {
@@ -1938,9 +1959,10 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
             RangeFrame r1;
             r1.width = 4;
             r1.height = 4;
-            r1.zValues = z1;
-            r1.validMask = mask1;
-            b1.addRange("r1", r1);
+            GraphicsRangeSamples rangeSamples(b1, "r1", {}, 4, 4);
+            rangeSamples.add(z1, GraphicsChannelRole::CoordinateC, r1.z.samples);
+            rangeSamples.add(mask1, GraphicsChannelRole::Validity, r1.z.validity);
+            b1.addRange("r1", std::move(r1));
             frame1 = std::move(b1).publish().value();
             assert(engine.stats().borrowedBytes == 192U);
         }
@@ -1948,7 +1970,8 @@ void externalBackingTokenOncePerBlockAccountingAndRefusals()
         {
             GraphicsFrameAssembler b2(producer.context());
             auto imgSpan = b2.borrow<std::uint8_t>(backing, 64U, 64U).value();
-            assert(imgSpan.allocation() == frame1.ranges()[0].payload.zValues.allocation());
+            assert(imgSpan.allocation()
+                   == samplesOf(frame1, frame1.ranges()[0].payload.z.samples).allocation());
             assert(engine.stats().borrowedBytes == 192U);
             assert(engine.stats().managedBytes == 192U);
 
@@ -2019,8 +2042,8 @@ void managedPublishDomainCheck()
     GraphicsFrame localFrame;
     {
         GraphicsFrameAssembler localBuilder;
-        localBuilder.addImage("local-img", makeMonoImage(localBuilder, 4, 4, 12U))
-                    .addRange("local-rng", makeRange(localBuilder, 2, 2, 1.25F));
+        localBuilder.addImage("local-img", makeMonoImage(localBuilder, 4, 4, 12U));
+        addRangeWithZ(localBuilder, "local-rng", 2, 2, 1.25F);
         localFrame = std::move(localBuilder).publish().value();
     }
 
@@ -2088,8 +2111,10 @@ void managedPublishDomainCheck()
         RangeFrame rng;
         rng.width = 2;
         rng.height = 2;
-        rng.zValues = sameEngineRevise.borrow<float>(extBacking, 0U, 4U).value();
-        sameEngineRevise.addRange("a2-rng", rng);
+        GraphicsRangeSamples rangeSamples(sameEngineRevise, "a2-rng", {}, 2, 2);
+        rangeSamples.add(sameEngineRevise.borrow<float>(extBacking, 0U, 4U).value(),
+                         GraphicsChannelRole::CoordinateC, rng.z.samples);
+        sameEngineRevise.addRange("a2-rng", std::move(rng));
         auto ok = std::move(sameEngineRevise).publish();
         assert(ok && ok.value().isValid());
         assert(ok.value().images()[0].payload.pixels.allocation()
@@ -2180,10 +2205,12 @@ void sharedAllocationLifecycleAndReadOnlyViews()
             RangeFrame rng;
             rng.width = 8;
             rng.height = 8;
-            rng.zValues = GraphicsFrameAssembler::slice<float>(importedBytes.value(), 0U, 64U).value();
-            readerBuilder.addRange("ro-rng", rng);
+            GraphicsRangeSamples rangeSamples(readerBuilder, "ro-rng", {}, 8, 8);
+            rangeSamples.add(GraphicsFrameAssembler::slice<float>(importedBytes.value(), 0U, 64U).value(),
+                             GraphicsChannelRole::CoordinateC, rng.z.samples);
+            readerBuilder.addRange("ro-rng", std::move(rng));
             roFrame = std::move(readerBuilder).publish().value();
-            assert(roFrame.ranges()[0].payload.zValues.allocation() == roView);
+            assert(samplesOf(roFrame, roFrame.ranges()[0].payload.z.samples).allocation() == roView);
         }
 
         // Exported read-only descriptor validates bounds, access, and expected generation.
@@ -2555,8 +2582,11 @@ GraphicsFrame buildAliasedFrame(GraphicsFrameContext& context, const std::uint8_
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    range.zValues = GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value();
-    range.validMask = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
+    GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+    rangeSamples.add(GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value(),
+                     GraphicsChannelRole::CoordinateC, range.z.samples);
+    rangeSamples.add(GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value(),
+                     GraphicsChannelRole::Validity, range.z.validity);
     GraphicsImage image;
     image.pixels = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
     image.width = 4;
@@ -2615,7 +2645,8 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
     const GraphicsFrame heapFrame = buildAliasedFrame(GraphicsFrameContext::local(), 3U);
     const GraphicsAllocation* const heapAllocation = heapFrame.images()[0].payload.pixels.allocation().get();
     assert(heapAllocation->origin() == GraphicsAllocationOrigin::LocalHeap && heapAllocation->domainId() == 0U);
-    assert(heapFrame.ranges()[0].payload.zValues.allocation() == heapFrame.images()[0].payload.pixels.allocation());
+    assert(samplesOf(heapFrame, heapFrame.ranges()[0].payload.z.samples).allocation()
+           == heapFrame.images()[0].payload.pixels.allocation());
 
     GraphicsImportReport report;
     auto imported = producer.importFrame(heapFrame, {}, &report);
@@ -2626,7 +2657,8 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
     assert(report.materializedBackings == 0U && report.copyBytes == 0U);
     assert(heapImported.images().data() == heapFrame.images().data());
     assert(heapImported.images()[0].payload.pixels.data() == heapFrame.images()[0].payload.pixels.data());
-    assert(heapImported.ranges()[0].payload.zValues.allocation() == heapImported.images()[0].payload.pixels.allocation());
+    assert(samplesOf(heapImported, heapImported.ranges()[0].payload.z.samples).allocation()
+           == heapImported.images()[0].payload.pixels.allocation());
     assert(allBackingsInDomain(heapImported, domain));
     {
         const GraphicsEngineStats stats = engine.stats();
@@ -2665,8 +2697,11 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
         RangeFrame range;
         range.width = 4;
         range.height = 4;
-        range.zValues = builder.adopt(std::move(samples)).value();
-        range.validMask = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
+        GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+        rangeSamples.add(builder.adopt(std::move(samples)).value(), GraphicsChannelRole::CoordinateC,
+                         range.z.samples);
+        rangeSamples.add(builder.borrow<std::uint8_t>(backing, 0U, 16U).value(),
+                         GraphicsChannelRole::Validity, range.z.validity);
         builder.addRange("range", std::move(range));
         GraphicsImage tokenImage;
         tokenImage.pixels = builder.borrow<std::uint8_t>(backing, 64U, 16U).value();
@@ -2694,8 +2729,10 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
     assert(!report.sameFrame && report.reboundBackings == 2U && report.reboundBytes == adoptedBytes + 192U);
     assert(report.materializedBackings == 1U && report.copyBytes == 16U);
     assert(report.materializedFor(GraphicsMaterializeReason::UnattributedBorrow) == 1U);
-    assert(mixedFrame.ranges()[0].payload.zValues.data() == samplesData);
-    assert(mixedFrame.ranges()[0].payload.validMask.allocation() == mixedFrame.images()[0].payload.pixels.allocation());
+    assert(reinterpret_cast<const float*>(samplesOf(mixedFrame, mixedFrame.ranges()[0].payload.z.samples).data())
+           == samplesData);
+    assert(samplesOf(mixedFrame, mixedFrame.ranges()[0].payload.z.validity).allocation()
+           == mixedFrame.images()[0].payload.pixels.allocation());
     assert(mixedFrame.images()[1].payload.pixels.allocation() != mixed.images()[1].payload.pixels.allocation());
     assert(mixedFrame.images()[1].payload.pixels[0] == 6U && mixedFrame.images()[1].payload.pixels[15] == 6U);
     assert(allBackingsInDomain(mixedFrame, domain));
@@ -2746,16 +2783,26 @@ void importFrameMaterializesForOwnershipAndShareability()
         assert(report.materializedFor(GraphicsMaterializeReason::ForeignDomain) == 1U);
         assert(report.materializedFor(GraphicsMaterializeReason::NotShareable) == 0U);
         assert(allBackingsInDomain(frameB, producerB.context().domainId()));
-        assert(frameB.ranges()[0].payload.zValues.allocation() != frameA.ranges()[0].payload.zValues.allocation());
-        assert(frameB.ranges()[0].payload.zValues.allocation() == frameB.images()[0].payload.pixels.allocation());
-        assert(frameB.ranges()[0].payload.validMask.data() == frameB.images()[0].payload.pixels.data());
-        const auto* zA = reinterpret_cast<const std::byte*>(frameA.ranges()[0].payload.zValues.data());
-        const auto* maskA = reinterpret_cast<const std::byte*>(frameA.ranges()[0].payload.validMask.data());
-        const auto* zB = reinterpret_cast<const std::byte*>(frameB.ranges()[0].payload.zValues.data());
-        const auto* maskB = reinterpret_cast<const std::byte*>(frameB.ranges()[0].payload.validMask.data());
-        assert(maskB - zB == maskA - zA && maskB - zB == 128);
-        assert(std::memcmp(zA, zB, 64U) == 0 && std::memcmp(maskA, maskB, 16U) == 0);
-        assert(frameB.ranges()[0].payload.zValues.allocation()->capacity() == 144U);
+        const GraphicsSpan<std::uint8_t> zBytesB =
+            samplesOf(frameB, frameB.ranges()[0].payload.z.samples);
+        const GraphicsSpan<std::uint8_t> maskBytesB =
+            samplesOf(frameB, frameB.ranges()[0].payload.z.validity);
+        assert(zBytesB.allocation() == frameB.images()[0].payload.pixels.allocation());
+        assert(maskBytesB.data() == frameB.images()[0].payload.pixels.data());
+        {
+            const GraphicsSpan<std::uint8_t> zBytesA =
+                samplesOf(frameA, frameA.ranges()[0].payload.z.samples);
+            const GraphicsSpan<std::uint8_t> maskBytesA =
+                samplesOf(frameA, frameA.ranges()[0].payload.z.validity);
+            assert(zBytesB.allocation() != zBytesA.allocation());
+            const auto* zA = reinterpret_cast<const std::byte*>(zBytesA.data());
+            const auto* maskA = reinterpret_cast<const std::byte*>(maskBytesA.data());
+            const auto* zB = reinterpret_cast<const std::byte*>(zBytesB.data());
+            const auto* maskB = reinterpret_cast<const std::byte*>(maskBytesB.data());
+            assert(maskB - zB == maskA - zA && maskB - zB == 128);
+            assert(std::memcmp(zA, zB, 64U) == 0 && std::memcmp(maskA, maskB, 16U) == 0);
+        }
+        assert(zBytesB.allocation()->capacity() == 144U);
         assert(engineA.stats().managedBytes == 256U);
         const GraphicsEngineStats statsB = engineB.stats();
         assert(statsB.publishedBytes == 144U && statsB.managedBytes == 144U);
@@ -2765,8 +2812,9 @@ void importFrameMaterializesForOwnershipAndShareability()
         // The copy is independent of A: releasing A's frame does not touch B.
         frameA = {};
         assert(engineA.stats().publishedBytes == 0U && engineA.stats().managedBytes == engineA.stats().idleBytes);
-        assert(frameB.ranges()[0].payload.zValues[0] == 1.5F && frameB.ranges()[0].payload.zValues[15] == 16.5F);
-        assert(frameB.ranges()[0].payload.validMask[0] == static_cast<std::uint8_t>(9U + 128U));
+        const float* const zValuesB = reinterpret_cast<const float*>(zBytesB.data());
+        assert(zValuesB[0] == 1.5F && zValuesB[15] == 16.5F);
+        assert(maskBytesB.data()[0] == static_cast<std::uint8_t>(9U + 128U));
         assert(engineB.stats().managedBytes == 144U);
 
         // An external backing admitted by A is foreign to B as well, and is copied by its referenced extent.
@@ -2814,8 +2862,11 @@ void importFrameMaterializesForOwnershipAndShareability()
             RangeFrame range;
             range.width = 4;
             range.height = 4;
-            range.zValues = builder.adopt(std::move(samples)).value();
-            range.validMask = builder.borrow<std::uint8_t>(ownerBacking, 0U, 16U).value();
+            GraphicsRangeSamples rangeSamples(builder, "range", {}, 4, 4);
+            rangeSamples.add(builder.adopt(std::move(samples)).value(), GraphicsChannelRole::CoordinateC,
+                             range.z.samples);
+            rangeSamples.add(builder.borrow<std::uint8_t>(ownerBacking, 0U, 16U).value(),
+                             GraphicsChannelRole::Validity, range.z.validity);
             builder.addRange("range", std::move(range));
             frame = std::move(builder).publish().value();
         }
@@ -2831,9 +2882,17 @@ void importFrameMaterializesForOwnershipAndShareability()
         assert(report.reboundBackings == 1U && report.reboundBytes == adoptedBytes);
         assert(report.materializedBackings == 1U && report.copyBytes == 16U);
         assert(report.materializedFor(GraphicsMaterializeReason::DetachRequested) == 1U);
-        assert(detached.ranges()[0].payload.zValues.data() == samplesData);
-        assert(detached.ranges()[0].payload.validMask.allocation() != frame.ranges()[0].payload.validMask.allocation());
-        assert(detached.ranges()[0].payload.validMask[0] == 21U);
+        const GraphicsSpan<std::uint8_t> detachedZ =
+            samplesOf(detached, detached.ranges()[0].payload.z.samples);
+        const GraphicsSpan<std::uint8_t> detachedMask =
+            samplesOf(detached, detached.ranges()[0].payload.z.validity);
+        {
+            const GraphicsSpan<std::uint8_t> originalMask =
+                samplesOf(frame, frame.ranges()[0].payload.z.validity);
+            assert(detachedMask.allocation() != originalMask.allocation());
+        }
+        assert(reinterpret_cast<const float*>(detachedZ.data()) == samplesData);
+        assert(detachedMask.data()[0] == 21U);
         assert(allBackingsInDomain(detached, producer.context().domainId()));
         const GraphicsEngineStats stats = engine.stats();
         assert(stats.adoptedBytes == adoptedBytes && stats.borrowedBytes == 0U && stats.publishedBytes == 16U);
@@ -2841,7 +2900,7 @@ void importFrameMaterializesForOwnershipAndShareability()
         assert(!ownerWatch.expired());
         frame = {};
         assert(ownerWatch.expired());
-        assert(detached.ranges()[0].payload.validMask[15] == 21U);
+        assert(samplesOf(detached, detached.ranges()[0].payload.z.validity).data()[15] == 21U);
     }
 
     // 3a. UnattributedBorrow: two span-only borrows of one owner cannot be attributed to the owner's block, so each
@@ -3294,16 +3353,20 @@ void addedResourcesFillEngineMemory()
     const std::array<std::uint8_t, 4> pixels{1U, 2U, 3U, 4U};
     builder.addImage("image", {pixels.data(), 2, 2, GraphicsImagePixelFormat::Mono8});
     const auto range = builder.addRange("range", 4, 4);
-    assert(range);
-    std::fill_n(range.z(), 16U, 2.0F);
+    const auto z = range.addZ<float>();
+    assert(z.data() != nullptr);
+    std::fill_n(z.data(), 16U, 2.0F);
     auto frame = builder.publish();
     assert(frame && frame.value().firstImage()->payload.pixels[3] == 4U);
-    const auto& allocation = frame.value().firstRange()->payload.zValues.allocation();
+    const auto& allocation =
+        samplesOf(frame.value(), frame.value().firstRange()->payload.z.samples).allocation();
     assert(allocation->origin() == GraphicsAllocationOrigin::Managed);
     assert(frame.value().firstImage()->payload.pixels.allocation().get() == allocation.get());
 
     GraphicsFrameBuilder large(producer.context());
-    assert(!large.addRange("range", 64, 64));
+    const auto largeRange = large.addRange("range", 64, 64);
+    const auto largeZ = largeRange.addZ<float>();
+    assert(!largeRange && largeZ.data() == nullptr);
     assert(large.publish().error() == GraphicsFrameError::Capacity);
 }
 

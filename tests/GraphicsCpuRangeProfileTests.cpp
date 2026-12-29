@@ -29,7 +29,7 @@ GraphicsSpan<T> span(const std::array<T, 15>& data)
     return builder.seal(std::move(reservation).value());
 }
 
-RangeFrame diagonal(bool missingPhysical = false)
+RangeSamples diagonal(bool missingPhysical = false)
 {
     // The rounded path (0,0) -> (4,2) visits indices 0,6,7,13,14.
     const auto nan = std::numeric_limits<float>::quiet_NaN();
@@ -46,21 +46,21 @@ RangeFrame diagonal(bool missingPhysical = false)
         intensity[i] = 50 + static_cast<float>(i);
         confidence[i] = 100 - static_cast<float>(i);
     }
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 5;
     frame.height = 3;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     frame.lengthUnit = GraphicsLengthUnit::Micrometer;
-    frame.zScale = 250;
-    frame.zOffset = 500;
-    frame.zValues = span(z);
-    frame.xValues = span(x);
-    frame.yValues = span(y);
-    frame.intensity = span(intensity);
-    frame.confidence = span(confidence);
-    frame.validMask = span(zMask);
-    frame.intensityValidMask = span(intensityMask);
-    frame.confidenceValidMask = span(confidenceMask);
+    frame.z.scale = 250;
+    frame.z.offset = 500;
+    frame.zValues.assign(z.begin(), z.end());
+    frame.xValues.assign(x.begin(), x.end());
+    frame.yValues.assign(y.begin(), y.end());
+    frame.intensityValues.assign(intensity.begin(), intensity.end());
+    frame.confidenceValues.assign(confidence.begin(), confidence.end());
+    frame.validMask.assign(zMask.begin(), zMask.end());
+    frame.intensityValidMask.assign(intensityMask.begin(), intensityMask.end());
+    frame.confidenceValidMask.assign(confidenceMask.begin(), confidenceMask.end());
     return frame;
 }
 
@@ -103,8 +103,7 @@ void missingPhysicalAndIndependentMasks()
 
 void largeOffsetTinyPitchKeepsDistanceAndValues()
 {
-    GraphicsFrameAssembler builder;
-    RangeFrame frame;
+    RangeSamples frame;
     frame.width = 2;
     frame.height = 1;
     frame.lengthUnit = mm;
@@ -113,9 +112,9 @@ void largeOffsetTinyPitchKeepsDistanceAndValues()
     frame.xScale = 1.0e-6;
     frame.yOffset = 2000.0;
     frame.yScale = 1.0e-6;
-    frame.zOffset = 1000.0;
-    frame.zScale = 1.0e-6;
-    frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    frame.z.offset = 1000.0;
+    frame.z.scale = 1.0e-6;
+    frame.zValues = {0.0F, 1.0F};
     const auto handle = publishedRange(frame);
     const auto profile = profileRangeLine(GraphicsRangeReader(handle), RangeFrameChannel::Range, mm, {0, 0, 1, 0});
     assert(profile && profile->distanceUnit == mm && profile->endpoints);
@@ -149,17 +148,18 @@ void centerFallbackKeepsRequestedClampedEndpoints()
         && collapsed->endpoints->x2 == 8 && collapsed->endpoints->y2 == 0);
     assert(collapsed->distance == centered->distance && collapsed->values.front() == 55
         && collapsed->values.back() == 59);
-    frame.confidence = {};
+    frame.confidenceValues = {};
+    frame.confidenceValidMask = {};
     const auto geometry = profileRangeLine(GraphicsRangeReader(publishedRange(frame)), RangeFrameChannel::Confidence, mm, {});
     assert(geometry && geometry->statistics.total == 5 && geometry->statistics.count == 0
         && std::isnan(geometry->values.front()));
     assert(!profileRangeLine(GraphicsRangeReader(GraphicsRangeHandle{}), RangeFrameChannel::Range, mm, {}));
 
     auto offPathEndpoint = diagonal();
-    std::array<float, 15> x{};
+    std::vector<float> x(15, 0.0F);
     x[4] = std::numeric_limits<float>::quiet_NaN();
     offPathEndpoint.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
-    offPathEndpoint.xValues = span(x);
+    offPathEndpoint.xValues = std::move(x);
     const auto pathOnly = profileRangeLine(GraphicsRangeReader(publishedRange(offPathEndpoint)), RangeFrameChannel::Intensity, mm, {6, 0, 7, 0});
     assert(pathOnly && pathOnly->distanceUnit == mm && !pathOnly->endpoints
         && pathOnly->distance.size() == 5 && pathOnly->values.front() == 55);

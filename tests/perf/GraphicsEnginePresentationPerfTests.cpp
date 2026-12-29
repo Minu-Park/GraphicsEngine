@@ -82,10 +82,11 @@ std::uint64_t hashDrawPayload(const ge::rhi::DrawPayload& payload)
 }
 
 /** @brief Deterministic 5-percent-invalid range fixture with calibrated XY. */
-RangeFrame rangeFixture(const int width, const int height, const int revision, const bool topology)
+GraphicsFrame rangeFixture(const int width, const int height, const int revision, const bool topology)
 {
     RangeFrame frame;
     frame.width = width; frame.height = height;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = frame.yScale = 0.02;
     const std::size_t count = static_cast<std::size_t>(width) * height;
@@ -99,8 +100,12 @@ RangeFrame rangeFixture(const int width, const int height, const int revision, c
         zValues[i] = (i + seed) % 20U == 0U ? std::numeric_limits<float>::quiet_NaN()
             : float(10.0 + std::sin(double(i % width) * 0.01) + revision * 0.01);
     }
-    frame.zValues = builder.seal(std::move(zRegion).value());
-    return frame;
+    const auto z = builder.seal(std::move(zRegion).value());
+    GraphicsRangeSamples samples(builder, "range", {}, width, height);
+    samples.add(z, GraphicsChannelRole::CoordinateC, frame.z.samples);
+    builder.addRange("range", std::move(frame));
+    auto published = std::move(builder).publish();
+    return published ? std::move(published).value() : GraphicsFrame{};
 }
 
 /** @brief Percentiles of repeated same-stage wall samples, without inventing absent GPU values. */
@@ -127,10 +132,10 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     const bool directCloud = name.contains("direct-pointcloud");
     const bool directMesh = name.contains("direct-mesh");
     const bool topology = name.contains("changing");
-    const auto sourceA = rangeFixture(width, height, 0, topology);
-    const auto sourceB = rangeFixture(width, height, 1, topology);
-    const GraphicsRangeHandle handleA = publishedRange(sourceA);
-    const GraphicsRangeHandle handleB = publishedRange(sourceB);
+    const GraphicsFrame sourceA = rangeFixture(width, height, 0, topology);
+    const GraphicsFrame sourceB = rangeFixture(width, height, 1, topology);
+    const GraphicsRangeHandle handleA(sourceA, sourceA.ranges().front());
+    const GraphicsRangeHandle handleB(sourceB, sourceB.ranges().front());
     if (name == "W2.range-pointcloud")
     {
         QJsonArray buildRuns, applyRuns;
@@ -207,7 +212,7 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
         if (directCloud) builder.addPointCloud("cloud", revision % 2 ? cloudB : cloudA);
         else if (directMesh) builder.addSurface("mesh", *(revision % 2 ? meshB : meshA));
-        else builder.addRange("range", revision % 2 ? sourceB : sourceA);
+        else builder.revise(revision % 2 ? sourceB : sourceA);
         auto published = std::move(builder).publish();
         return published ? std::move(published).value() : GraphicsFrame{};
     };
