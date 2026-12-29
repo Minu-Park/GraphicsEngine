@@ -2,6 +2,7 @@
 
 #include "data/detail/ColorDecodeRows.h"
 #include "data/detail/Ycbcr411Rows.h"
+#include "data/detail/YcbcrRgbRows.h"
 #include "data/detail/Ycbcr420Rows.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -204,5 +205,15 @@ GraphicsResult<GraphicsFrame> deriveYcbcr411View(GraphicsFrameContext& context,
     const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
 {
     return deriveSourceRows<graphics::detail::Ycbcr411Rows>(context, frame, sourceId, imageId);
+}
+bool canDeriveYcbcrRgbPresentation(const GraphicsSampleComponent& source) noexcept
+{
+    return graphics::detail::YcbcrRgbRows::describe(source).has_value();
+}
+
+GraphicsResult<GraphicsFrame> deriveYcbcrRgbPresentation(GraphicsFrameContext& context,
+    const GraphicsFrame& frame, std::string_view sourceId, std::string_view imageId)
+{
+    return deriveSourceRows<graphics::detail::YcbcrRgbRows>(context,frame,sourceId,imageId);
 }
 } // namespace GraphicsCpu
