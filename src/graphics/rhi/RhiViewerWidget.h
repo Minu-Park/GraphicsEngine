@@ -12,6 +12,14 @@
 #include <QRhiWidget>
 #include <deque>
 
+// Internal renderer class: shared Windows consumers need an import declaration
+// for its static Qt metadata, which automatic function exports do not cover.
+#if defined(_WIN32) && defined(GRAPHICSENGINE_RHI_VIEWER_IMPORT)
+#  define GE_RHI_VIEWER_DLLIMPORT __declspec(dllimport)
+#else
+#  define GE_RHI_VIEWER_DLLIMPORT
+#endif
+
 struct GraphicsDiagnosticBuffers;
 class QAction;
 class QContextMenuEvent;
@@ -27,7 +35,7 @@ namespace ge::rhi
 {
 // The existing Viewer's experimental 3D widget, selected at build time.
 // It only owns drawing, camera and render receipts, never source admission.
-class RhiViewerWidget final : public QRhiWidget
+class GE_RHI_VIEWER_DLLIMPORT RhiViewerWidget final : public QRhiWidget
 {
     Q_OBJECT
     Q_PROPERTY(qulonglong stagedInspectionRevision READ stagedInspectionRevision)
@@ -215,3 +223,5 @@ private:
     std::deque<std::function<void()>> m_waiters;
 };
 }
+
+#undef GE_RHI_VIEWER_DLLIMPORT

@@ -50,10 +50,12 @@ No SDK buffer may survive its vendor callback unless the decoder creates an expl
 ## Dependency Boundary
 
 The renderer target generates `GraphicsEngineExport.h` and exposes its binary
-include directory through `GraphicsEngine::Viewer`. QObject-derived
+include directory through `GraphicsEngine::Viewer`. Public QObject-derived
 renderer/controller classes use `GRAPHICSENGINE_EXPORT`, including their static
 Qt metadata. Shared Windows consumers require the generated import declarations;
-automatic function exports alone do not cover metadata access. Static builds
+automatic function exports alone do not cover metadata access. Internal renderer
+classes stay outside that export surface; shared Windows consumers receive an
+internal-only import declaration for their Qt static metadata. Static builds
 generate an empty export macro. Contract-only consumers neither generate nor
 include this renderer header.
 
