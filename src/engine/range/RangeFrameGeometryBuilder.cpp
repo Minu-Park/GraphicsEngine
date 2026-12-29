@@ -4,7 +4,7 @@
 
 GraphicsResult<PointCloudData> RangeFrameGeometryBuilder::buildPointCloud(
     GraphicsFrameAssembler& builder,
-    const RangeFrame& frame,
+    const GraphicsRangeHandle& frame,
     const bool includeColors,
     std::vector<std::size_t>* const rowPointStarts,
     const std::atomic<bool>* const cancelled,
@@ -15,7 +15,7 @@ GraphicsResult<PointCloudData> RangeFrameGeometryBuilder::buildPointCloud(
 }
 
 GraphicsResult<SurfaceMeshData> RangeFrameGeometryBuilder::buildSurfaceMesh(
-    GraphicsFrameAssembler& builder, const RangeFrame& frame)
+    GraphicsFrameAssembler& builder, const GraphicsRangeHandle& frame)
 {
     return GraphicsRangeGeometry::buildSurfaceMesh(builder, frame);
 }

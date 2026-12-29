@@ -6,6 +6,7 @@
  */
 
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsResourceHandle.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/backends/ImageDisplayPlan.h"
 #include "engine/backends/ImageHoverSampler.h"
@@ -57,7 +58,7 @@ public:
          */
         ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage;
         /** Organized source alternative; source measurements remain immutable. */
-        std::shared_ptr<const RangeFrame> rangeSource;
+        GraphicsRangeHandle rangeSource;
         RangeFrameChannel rangeChannel = RangeFrameChannel::Range;
         RangeImageDisplayOptions rangeOptions;
         std::uint64_t rangeEpoch = 0;

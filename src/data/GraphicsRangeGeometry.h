@@ -1,5 +1,6 @@
 #pragma once
 
+#include "data/GraphicsResourceHandle.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
@@ -53,7 +54,7 @@ struct ProjectionOptions
  */
 [[nodiscard]] GraphicsResult<PointCloudData> buildPointCloud(
     GraphicsFrameAssembler& builder,
-    const RangeFrame& frame,
+    const GraphicsRangeHandle& frame,
     bool includeColors = true,
     std::vector<std::size_t>* rowPointStarts = nullptr,
     const std::atomic<bool>* cancelled = nullptr,
@@ -66,7 +67,7 @@ struct ProjectionOptions
  *  display surfaces with pixel-only X/Y do not produce physical meshes here.
  */
 [[nodiscard]] GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
-    GraphicsFrameAssembler& builder, const RangeFrame& frame);
+    GraphicsFrameAssembler& builder, const GraphicsRangeHandle& frame);
 
 /** Restores a complete uniform XY grid with one finite height per location.
  *  Exact duplicate positions with the same height are accepted. Writes rows in

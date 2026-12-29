@@ -1023,11 +1023,12 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildLineProfile(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildLineProfile(const GraphicsRangeHandle& frameHandle,
                                          const RangeFrameChannel channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
@@ -1042,7 +1043,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     data.region = request.region;
 
     const auto& line = request.region.line;
-    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(frame), channel, outputUnit,
+    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(frameHandle), channel, outputUnit,
         {line.x1(), line.y1(), line.x2(), line.y2()});
     if (!profile)
     {
@@ -1201,11 +1202,12 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildHistogram(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildHistogram(const GraphicsRangeHandle& frameHandle,
                                           const RangeFrameChannel channel,
                                           const AnalysisRequest& request,
                                           const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Histogram");
@@ -1231,7 +1233,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
         width = convertGraphicsLength(width, *request.histogramBinUnit, outputUnit);
     }
 
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(frameHandle);
     if (request.region.shape == AnalysisRegionShape::Rectangle
         && (channel == RangeFrameChannel::Range || channel == RangeFrameChannel::Intensity
             || channel == RangeFrameChannel::Confidence))
@@ -1324,11 +1326,12 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildProjectionProfile(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildProjectionProfile(const GraphicsRangeHandle& frameHandle,
                                                        const RangeFrameChannel channel,
                                                        const AnalysisRequest& request,
                                                        const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Projection");
@@ -1342,7 +1345,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     }
     data.region = request.region;
 
-    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(frame), channel, outputUnit, rectangleRoi(request.region));
+    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(frameHandle), channel, outputUnit, rectangleRoi(request.region));
     if (!projection || projection->total == 0) return data;
 
     data.hasExactSourceSampleCounts = true;
@@ -1402,18 +1405,19 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildMeasure(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildMeasure(const GraphicsRangeHandle& frameHandle,
                                          const RangeFrameChannel channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Measure");
     data.region = request.region;
 
     const MeasurementFieldDescriptor field = rangeFieldDescriptor(frame, channel, outputUnit);
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(frameHandle);
     const auto statistics = [&]
     {
         if (request.region.shape == AnalysisRegionShape::Rectangle)
@@ -1536,7 +1540,7 @@ AnalysisDataset AnalysisCalculator::fromSnapshotImage(
     return data;
 }
 
-AnalysisDataset AnalysisCalculator::fromRangeFrame(const RangeFrame& frame,
+AnalysisDataset AnalysisCalculator::fromRangeFrame(const GraphicsRangeHandle& frame,
                                            const RangeFrameChannel channel,
                                            const AnalysisRequest& request,
                                            const GraphicsLengthDisplayUnit displayUnit)
@@ -1547,14 +1551,14 @@ AnalysisDataset AnalysisCalculator::fromRangeFrame(const RangeFrame& frame,
         data.mode = request.mode;
         return data;
     }
-    if (!frame.isValid())
+    if (!frame || !frame->isValid())
     {
         AnalysisDataset data;
         data.mode = request.mode;
         return data;
     }
 
-    const GraphicsLengthUnit outputUnit = resolveGraphicsLengthUnit(displayUnit, frame.lengthUnit);
+    const GraphicsLengthUnit outputUnit = resolveGraphicsLengthUnit(displayUnit, frame->lengthUnit);
     return dispatchAnalysis(request,
         [&] { return buildLineProfile(frame, channel, request, outputUnit); },
         [&] { return buildHistogram(frame, channel, request, outputUnit); },

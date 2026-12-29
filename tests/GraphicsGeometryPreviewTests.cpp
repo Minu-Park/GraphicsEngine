@@ -1,4 +1,5 @@
 #include "engine/GraphicsImagePreview.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QtTest/QtTest>
@@ -178,7 +179,7 @@ private slots:
         range.lengthUnit = GraphicsLengthUnit::Micrometer;
         range.zValues = makeSpan<float>({1.0F, 2.0F, 3.0F, 5.0F, 0, 0, 0, 0});
         range.validMask = makeSpan<std::uint8_t>({1, 1, 1, 1, 0, 0, 0, 0});
-        const auto result = makeGraphicsRangePreview(range, QRect(0, 0, 4, 2));
+        const auto result = makeGraphicsRangePreview(publishedRange(range), QRect(0, 0, 4, 2));
         QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
         QVERIFY(result.zMin && result.zMax);
         QVERIFY(std::abs(*result.zMin - 0.001) < 1e-6);
@@ -187,7 +188,7 @@ private slots:
         QCOMPARE(result.image.pixelColor(0, 1), QColor(0, 0, 0));
 
         range.validMask = makeSpan<std::uint8_t>({0, 0, 0, 0, 0, 0, 0, 0});
-        const auto empty = makeGraphicsRangePreview(range, QRect(0, 0, 4, 2));
+        const auto empty = makeGraphicsRangePreview(publishedRange(range), QRect(0, 0, 4, 2));
         QVERIFY2(empty.error.isEmpty(), qPrintable(empty.error));
         QVERIFY(!empty.zMin && !empty.zMax);
     }

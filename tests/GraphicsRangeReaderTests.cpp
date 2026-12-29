@@ -69,7 +69,7 @@ void positionsWithoutPhysicalCoordinatesAreColumnsAndRows()
     auto frame = producer.range();
     frame.lengthUnit = GraphicsLengthUnit::Micrometer;
     frame.zScale = 10.0;
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(publishedRange(frame));
     assert(range && !range.hasPhysicalXY() && !range.hasEvenXY() && !range.physicalXY(0, 0, kMillimeter));
     // Only the height has a unit.
     assert(range.position(2, 0).xyz() == (std::array<double, 3>{2.0, 0.0, 30.0 * 0.001}));
@@ -90,7 +90,7 @@ void evenGridsHaveSteps()
     frame.yColumnStep = 1.0;
     frame.xRowStep = -1.0;
     frame.yScale = 3.0;
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(publishedRange(frame));
     assert(range.hasPhysicalXY() && range.hasEvenXY());
     assert(range.position(1, 1).xyz() == (std::array<double, 3>{101.0, 204.0, 5.0}));
     assert(same(range.physicalXY(1, 0, GraphicsLengthUnit::Micrometer), {102000.0, 201000.0}));
@@ -105,7 +105,7 @@ void explicitCoordinatesCanBeMissing()
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     frame.xValues = producer.put<float>({10.0F, 11.0F, 12.0F, kNaN, 14.0F, 15.0F});
     frame.yValues = producer.put<float>({20.0F, 21.0F, 22.0F, 23.0F, 24.0F, 25.0F});
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(publishedRange(frame));
     assert(range.hasPhysicalXY() && !range.hasEvenXY());
     assert(range.position(2, 0).xyz() == (std::array<double, 3>{12.0, 22.0, 3.0}));
     // The height is valid, but not its place.
@@ -120,7 +120,7 @@ void numbersThatCannotBeDrawnHaveNoPosition()
     Producer producer;
     auto frame = producer.range();
     frame.zScale = 1.0e39;
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(publishedRange(frame));
     assert(*range.value(RangeFrameChannel::Range, 0, 0, kMillimeter) == 1.0e39);
     assert(!range.position(0, 0));
     sameForLoops(range);
@@ -130,26 +130,28 @@ void auxiliaryFieldsCanBeCodes()
 {
     Producer producer;
     auto frame = producer.range();
-    assert(!GraphicsRangeReader(frame).field(RangeFrameChannel::Intensity));
+    assert(!GraphicsRangeReader(publishedRange(frame)).field(RangeFrameChannel::Intensity));
     assert(!rangeFrameHasChannel(frame, RangeFrameChannel::Intensity));
     frame.intensityRaw = producer.put<std::uint16_t>({0U, 1U, 2U, 3U, 4U, 65535U});
     frame.intensityValidMask = producer.put<std::uint8_t>({0U, 1U, 1U, 1U, 1U, 1U});
     assert(rangeFrameHasChannel(frame, RangeFrameChannel::Intensity));
-    const GraphicsRangeReader codes(frame);
+    const GraphicsRangeReader codes(publishedRange(frame));
     assert(codes.value(RangeFrameChannel::Intensity, 2, 1, kMillimeter) == 65535.0);
     assert(!codes.value(RangeFrameChannel::Intensity, 0, 0, kMillimeter));
     // The mask of the height does not decide about another field.
     assert(codes.value(RangeFrameChannel::Intensity, 1, 0, kMillimeter) == 1.0);
     // Numbers of the producer take precedence over its codes.
     frame.intensity = producer.put<float>({0.5F, 1.5F, 2.5F, 3.5F, 4.5F, 5.5F});
-    assert(GraphicsRangeReader(frame).value(RangeFrameChannel::Intensity, 1, 0, kMillimeter) == 1.5);
+    const auto withNumbers = publishedRange(frame);
+    assert(GraphicsRangeReader(withNumbers).value(RangeFrameChannel::Intensity, 1, 0, kMillimeter) == 1.5);
 }
 
 void missingFieldsAndInvalidRanges()
 {
     Producer producer;
     auto frame = producer.range();
-    const GraphicsRangeReader range(frame);
+    const auto handle = publishedRange(frame);
+    const GraphicsRangeReader range(handle);
     int calls = 0;
     range.visit(RangeFrameChannel::Confidence, kMillimeter, [&](const auto& values) {
         ++calls;
@@ -158,7 +160,7 @@ void missingFieldsAndInvalidRanges()
     assert(calls == 1);
 
     frame.width = 4;
-    const GraphicsRangeReader invalid(frame);
+    const GraphicsRangeReader invalid(publishedRange(frame));
     assert(!invalid && invalid.problem() != nullptr && !invalid.position(0, 0));
     invalid.visit(RangeFrameChannel::Range, kMillimeter, [](const auto&) { assert(false); });
     invalid.visitPositions([](const auto&) { assert(false); });

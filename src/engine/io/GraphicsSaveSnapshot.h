@@ -6,6 +6,7 @@
  */
 
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsResourceHandle.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/GraphicsViewerTypes.h"
 #include "engine/range/RangeFrameImageConverter.h"
@@ -36,7 +37,7 @@ struct GraphicsSaveImageSource
     GraphicsSaveImageKind kind = GraphicsSaveImageKind::None;
     std::optional<GraphicsImage> nativeImage;
     QImage sourceImage;
-    std::shared_ptr<const RangeFrame> rangeFrame;
+    GraphicsRangeHandle rangeFrame;
     RangeFrameChannel rangeChannel = RangeFrameChannel::Range;
     RangeImageDisplayOptions rangeOptions;
     ImageColorView colorView;
@@ -54,7 +55,7 @@ struct GraphicsSaveImageSource
 struct GraphicsSaveSelection
 {
     std::string rangeId;
-    std::shared_ptr<const RangeFrame> range;
+    GraphicsRangeHandle range;
     std::optional<InitialView3D> rangeView;
     std::string pointCloudId;
     std::shared_ptr<const PointCloudData> pointCloud;

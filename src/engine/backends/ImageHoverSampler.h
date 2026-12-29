@@ -81,12 +81,12 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
 
 /**
  * @brief Formats the readout of one RangeFrame sample.
- * @param frame Displayed frame, or null.
+ * @param frame Displayed range handle; empty for none.
  * @param channel Displayed channel.
  * @param lengthDisplayUnit Unit preference for physical coordinates and range values.
  * @param pixel Grid sample under the pointer.
  */
-[[nodiscard]] QString rangeHoverText(const RangeFrame* frame,
+[[nodiscard]] QString rangeHoverText(const GraphicsRangeHandle& frame,
                                      RangeFrameChannel channel,
                                      GraphicsLengthDisplayUnit lengthDisplayUnit,
                                      const QPoint& pixel);
@@ -95,10 +95,10 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * @brief Returns the valid value of @p channel at @p pixel.
  * @return No value outside the frame or for a masked or non-finite sample.
  */
-[[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame* frame,
+[[nodiscard]] std::optional<double> rangeChannelValueAt(const GraphicsRangeHandle& frame,
                                                         RangeFrameChannel channel,
                                                         const QPoint& pixel);
 
 /** @brief Returns the producer's field name for @p channel, or the channel's default name. */
-[[nodiscard]] QString rangeChannelName(const RangeFrame* frame, RangeFrameChannel channel);
+[[nodiscard]] QString rangeChannelName(const GraphicsRangeHandle& frame, RangeFrameChannel channel);
 }

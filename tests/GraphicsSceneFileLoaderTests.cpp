@@ -1,4 +1,5 @@
 #include "QtTestHangLimit.h"
+#include "GraphicsRangeFixture.h"
 #include "GraphicsCaptureFixture.h"
 #include "GraphicsFixedSourceFixture.h"
 #include "GraphicsJpegSourceFixture.h"
@@ -1579,7 +1580,9 @@ void GraphicsSceneFileLoaderTests::vtsKeepsPhysicalXYWhenDepthIsMissing()
     QCOMPARE(restored.yValues[1], 4000.0F);
     QCOMPARE(toVector(restored.xValues), toVector(range.xValues));
     QCOMPARE(toVector(restored.yValues), toVector(range.yValues));
-    for (const auto* source : {static_cast<const RangeFrame*>(&range), &restored})
+    const GraphicsRangeHandle rangeHandle = publishedRange(range);
+    const GraphicsRangeHandle restoredHandle(loaded.frame, *loaded.frame.firstRange());
+    for (const auto* source : {&rangeHandle, &restoredHandle})
     {
         for (const auto field : {RangeFrameChannel::Range, RangeFrameChannel::Intensity,
                                  RangeFrameChannel::Confidence})
@@ -1782,10 +1785,11 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
         QCOMPARE(xy[0], coordinates[0]);
         QCOMPARE(xy[1], coordinates[1]);
     }
-    const auto transform = GraphicsScreenProjection::sourceGridTransform(range);
+    const GraphicsRangeHandle rangeHandle(*root, *root->firstRange());
+    const auto transform = GraphicsScreenProjection::sourceGridTransform(rangeHandle);
     QCOMPARE(transform.rotationDegrees, -90.0);
     QVERIFY(transform.reflected);
-    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
+    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(rangeHandle), RangeFrameChannel::Intensity,
         GraphicsLengthUnit::Unspecified, {0, 1, 2, 1});
     QVERIFY(profile && profile->endpoints);
     QCOMPARE(profile->distanceUnit, std::optional(GraphicsLengthUnit::Unspecified));
@@ -1795,7 +1799,7 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     QCOMPARE(profile->endpoints->y1, -6.25);
     QCOMPARE(profile->endpoints->x2, 15.5);
     QCOMPARE(profile->endpoints->y2, -5.75);
-    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
+    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(rangeHandle), RangeFrameChannel::Intensity,
         GraphicsLengthUnit::Unspecified, {1, 0.5, 3, 2, 0});
     QVERIFY(projection && projection->coordinateUnit == GraphicsLengthUnit::Unspecified);
     QCOMPARE(projection->horizontal.bins.size(), std::size_t(3));
@@ -1955,8 +1959,8 @@ void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti()
     GraphicsSaveFormatPlan::Request request;
     request.snapshot.frame = std::make_shared<const GraphicsFrame>(published.value());
     request.snapshot.selected.rangeId = "affine";
-    request.snapshot.selected.range = std::shared_ptr<const RangeFrame>(
-        request.snapshot.frame, &request.snapshot.frame->firstRange()->payload);
+    request.snapshot.selected.range = GraphicsRangeHandle(*request.snapshot.frame,
+        *request.snapshot.frame->firstRange());
     request.plan = GraphicsSaveFormatPlan::prepare(GraphicsDisplayMode::Range2D,
         GraphicsSaveFormatPlan::Action::FrameOrImage2D, request.snapshot);
     const auto checkOffer = [&] {
@@ -2014,9 +2018,10 @@ void GraphicsSceneFileLoaderTests::rangeGeometryPreservesLengthUnit()
         QVERIFY(frame);
         const auto expectedUnit = unit == GraphicsLengthUnit::Unspecified
             ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Millimeter;
+        const GraphicsRangeHandle rangeHandle(frame.value(), frame.value().ranges().front());
         GraphicsFrameAssembler cloudBuilder, meshBuilder;
-        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, range);
-        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(meshBuilder, range);
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, rangeHandle);
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(meshBuilder, rangeHandle);
         QVERIFY(cloud && mesh);
         const auto checkUnit = [&](GraphicsLengthUnit actual) {
             QCOMPARE(actual, expectedUnit);
@@ -2117,18 +2122,19 @@ void GraphicsSceneFileLoaderTests::affineRangeMeasurementIsTranslationInvariant(
     range.intensity = makeSpan<float>({20,22,24,26,28,30});
     const auto check = [&](double originX, double originY) {
         range.xOffset = originX; range.yOffset = originY;
+        const GraphicsRangeHandle rangeHandle = publishedRange(range);
         const auto first = range.precisePhysicalXYAt(0U);
         const auto last = range.precisePhysicalXYAt(5U);
         QCOMPARE(first[0], originX);
         QCOMPARE(first[1], originY);
         QCOMPARE(last[0], originX - 0.003);
         QCOMPARE(last[1], originY + 2.0 * pitch);
-        const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
+        const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(rangeHandle), RangeFrameChannel::Intensity,
             GraphicsLengthUnit::Millimeter, {0, 1, 2, 1});
         QVERIFY(profile && profile->endpoints);
         QCOMPARE(profile->distance, (std::vector<double>{0.0, pitch, 2.0 * pitch}));
         QCOMPARE(profile->values, (std::vector<double>{26.0,28.0,30.0}));
-        const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(range), RangeFrameChannel::Intensity,
+        const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(rangeHandle), RangeFrameChannel::Intensity,
             GraphicsLengthUnit::Millimeter, {1, 0.5, 3, 2, 0});
         QVERIFY(projection && projection->coordinateUnit == GraphicsLengthUnit::Millimeter);
         QCOMPARE(projection->horizontal.bins.size(), std::size_t(3));
@@ -4184,7 +4190,7 @@ void GraphicsSceneFileLoaderTests::gfdCanonicalSourcesAndTypedAliasesRoundTrip()
              static_cast<const void*>(leaf.firstSourceComponent()->payload.partBytes[0].data()));
     RangeFrame changed = frame.firstRange()->payload;
     changed.zValues = makeSpan<float>({11, 12, 13, 14, 15, 16});
-    snapshot.selected.range = std::make_shared<const RangeFrame>(changed);
+    snapshot.selected.range = publishedRange(changed);
     const auto derived = snapshot.materializeFrame();
     QVERIFY(derived.isValid() && derived.sourceComponents().size() == 3U);
     QVERIFY(derived.firstRange()->descriptor.sampleAliases.empty());
@@ -8061,6 +8067,7 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
         if (!expectRange) return;
         const auto& view = *frame.firstRange();
         const auto& range = view.payload;
+        const GraphicsRangeHandle rangeHandle(frame, view);
         for (const auto& bytes : raw.payload.partBytes)
             for (const auto* coordinates : {&range.xValues,&range.yValues,&range.zValues})
                 QVERIFY(static_cast<const void*>(coordinates->data()) != static_cast<const void*>(bytes.data()));
@@ -8088,11 +8095,11 @@ void GraphicsSceneFileLoaderTests::standardCartesianAbcGfdKeepsCalibratedCoordin
             QCOMPARE(xy[1],double(values[1][i]));
             QCOMPARE(range.physicalZAt(i,GraphicsLengthUnit::Millimeter),values[2][i]);
         }
-        QCOMPARE(ImageHoverSampler::rangeHoverText(&range,RangeFrameChannel::Range,
+        QCOMPARE(ImageHoverSampler::rangeHoverText(rangeHandle,RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter,QPoint(0,0)),QStringLiteral("X-1.25 mm Y2 mm | Range 0 mm"));
         GraphicsFrameAssembler cloudBuilder, meshBuilder;
-        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder,range);
-        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(meshBuilder,range);
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder,rangeHandle);
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(meshBuilder,rangeHandle);
         QVERIFY(cloud && mesh);
         QCOMPARE(cloud.value().coordinateUnit,GraphicsLengthUnit::Millimeter);
         QCOMPARE(mesh.value().coordinateUnit,GraphicsLengthUnit::Millimeter);
@@ -9284,6 +9291,7 @@ void GraphicsSceneFileLoaderTests::rangeSurfaceExportsKeepAuxiliaryMeasurements(
     builder.addRange("range", range, "Range");
     const auto published = std::move(builder).publish();
     QVERIFY(published);
+    const GraphicsRangeHandle rangeHandle(published.value(), published.value().ranges().front());
 
     const auto checkDescriptor = [](const MeasurementFieldDescriptor& actual,
                                     const MeasurementFieldDescriptor& expected,
@@ -9343,11 +9351,11 @@ void GraphicsSceneFileLoaderTests::rangeSurfaceExportsKeepAuxiliaryMeasurements(
     if (route == QStringLiteral("materialized"))
     {
         GraphicsFrameAssembler output;
-        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(output, range);
+        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(output, rangeHandle);
         QVERIFY(cloud);
         checkGeometry(cloud.value());
         checkFields(cloud.value().scalarFields, true);
-        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(output, range);
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(output, rangeHandle);
         QVERIFY(mesh);
         checkSurface(mesh.value(), true);
         return;
@@ -9431,10 +9439,11 @@ void GraphicsSceneFileLoaderTests::plyRangeExportRetainsPointFallback()
     range.intensity = makeSpan<float>({1.25F, 2.5F, 3.75F, 5.0F});
     range.confidence = makeSpan<float>({0.1F, 0.2F, 0.3F, 0.4F});
     if (sparse) range.validMask = makeSpan<std::uint8_t>({1U, 0U, 0U, 0U});
+    const GraphicsRangeHandle rangeHandle = publishedRange(range);
     GraphicsFrameAssembler rangeGeomBuilder(GraphicsFrameContext::local());
-    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, range);
+    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, rangeHandle);
     QCOMPARE(mesh.hasValue(), !sparse);
-    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, range).value();
+    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, rangeHandle).value();
     QVERIFY(points.isValid());
     GraphicsFrameAssembler frameBuilder;
     frameBuilder.addRange("range", range, "Range");
@@ -9484,10 +9493,11 @@ void GraphicsSceneFileLoaderTests::vtpRangeExportFallsBackToPoints()
     range.confidence = makeSpan<float>({0.1F, 0.2F, 0.3F, 0.4F});
     range.intensityValidMask = makeSpan<std::uint8_t>({1U, 1U, 1U, 0U});
     if (sparse) range.validMask = makeSpan<std::uint8_t>({1U, 0U, 0U, 1U});
+    const GraphicsRangeHandle rangeHandle = publishedRange(range);
     GraphicsFrameAssembler rangeGeomBuilder(GraphicsFrameContext::local());
-    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, range);
+    const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(rangeGeomBuilder, rangeHandle);
     QCOMPARE(mesh.hasValue(), !sparse);
-    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, range).value();
+    const PointCloudData points = RangeFrameGeometryBuilder::buildPointCloud(rangeGeomBuilder, rangeHandle).value();
     QVERIFY(points.isValid());
     GraphicsFrameAssembler frameBuilder;
     frameBuilder.addRange("range", range, "Range");
@@ -11247,12 +11257,13 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
         rangeBuilder.addRange("range", range, "Range");
         const GraphicsFrame sourceFrame = std::move(rangeBuilder).publish().value();
         const RangeFrame& srcRange = sourceFrame.ranges().front().payload;
+        const GraphicsRangeHandle srcRangeHandle(sourceFrame, sourceFrame.ranges().front());
 
         {
             GraphicsFrameAssembler outBuilder(managed);
-            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(outBuilder, srcRange);
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(outBuilder, srcRangeHandle);
             QVERIFY(cloud.hasValue());
-            auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(outBuilder, srcRange);
+            auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(outBuilder, srcRangeHandle);
             QVERIFY(mesh.hasValue());
             QCOMPARE(mesh.value().scalarFields.size(), std::size_t(1));
             QCOMPARE(mesh.value().scalarFields.front().name, std::string("Intensity"));
@@ -11270,8 +11281,8 @@ void GraphicsSceneFileLoaderTests::derivedBuildersReserveDirectlyInManagedContex
         counting->admitExternalCalls = 0;
         {
             GraphicsFrameAssembler countBuilder(countingCtx);
-            QVERIFY(RangeFrameGeometryBuilder::buildPointCloud(countBuilder, srcRange).hasValue());
-            QVERIFY(RangeFrameGeometryBuilder::buildSurfaceMesh(countBuilder, srcRange).hasValue());
+            QVERIFY(RangeFrameGeometryBuilder::buildPointCloud(countBuilder, srcRangeHandle).hasValue());
+            QVERIFY(RangeFrameGeometryBuilder::buildSurfaceMesh(countBuilder, srcRangeHandle).hasValue());
             QCOMPARE(counting->admitExternalCalls, std::size_t(0));
             // Exactly one direct destination reservation per output array:
             // cloud xyz/rgb/intensity; mesh xyz/tri/height/rgb/intensity.
@@ -11342,6 +11353,7 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
     range.width = 2;
     range.height = 2;
     range.zValues = localBuilder.copy<float>(zData.data(), zData.size()).value();
+    const GraphicsRangeHandle rangeHandle = publishedRange(range);
 
     const std::array<float, 12> gridXyz{0.0F, 0.0F, 1.0F,
                                         1.0F, 0.0F, 2.0F,
@@ -11363,12 +11375,12 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
         GraphicsFrameAssembler builder(tightCtx);
 
         std::vector<std::size_t> starts{99U};
-        const auto pcRes = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &starts);
+        const auto pcRes = RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle, true, &starts);
         QVERIFY(!pcRes.hasValue());
         QCOMPARE(pcRes.error(), GraphicsFrameError::Capacity);
         QVERIFY(starts.empty());
 
-        const auto smRes = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range);
+        const auto smRes = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, rangeHandle);
         QVERIFY(!smRes.hasValue());
         QCOMPARE(smRes.error(), GraphicsFrameError::Capacity);
 
@@ -11393,8 +11405,8 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
     {
         GraphicsFrameContext disconnected(nullptr);
         GraphicsFrameAssembler builder(disconnected);
-        QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, range).error(), GraphicsFrameError::Disconnected);
-        QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range).error(), GraphicsFrameError::Disconnected);
+        QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle).error(), GraphicsFrameError::Disconnected);
+        QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, rangeHandle).error(), GraphicsFrameError::Disconnected);
         QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, cloud).error(), GraphicsFrameError::Disconnected);
         QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, mesh).error(), GraphicsFrameError::Disconnected);
         GeometryRangeBuilder::ProjectionOptions opts;
@@ -11413,8 +11425,8 @@ void GraphicsSceneFileLoaderTests::derivedBuildersRefuseBudgetDisconnectAndAlloc
         failing->failWith = GraphicsFrameError::Allocation;
         GraphicsFrameContext failingCtx(failing);
         GraphicsFrameAssembler builder(failingCtx);
-        QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, range).error(), GraphicsFrameError::Allocation);
-        QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range).error(), GraphicsFrameError::Allocation);
+        QCOMPARE(RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle).error(), GraphicsFrameError::Allocation);
+        QCOMPARE(RangeFrameGeometryBuilder::buildSurfaceMesh(builder, rangeHandle).error(), GraphicsFrameError::Allocation);
         QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, cloud).error(), GraphicsFrameError::Allocation);
         QCOMPARE(GeometryRangeBuilder::restoreGrid(builder, mesh).error(), GraphicsFrameError::Allocation);
         GeometryRangeBuilder::ProjectionOptions opts;

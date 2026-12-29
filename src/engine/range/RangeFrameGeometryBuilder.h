@@ -5,6 +5,7 @@
  * @brief Derives physical point-cloud and surface-mesh caches from RangeFrame.
  */
 
+#include "data/GraphicsResourceHandle.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cstddef>
@@ -34,7 +35,7 @@ public:
      */
     [[nodiscard]] static GraphicsResult<PointCloudData> buildPointCloud(
         GraphicsFrameAssembler& builder,
-        const RangeFrame& frame,
+        const GraphicsRangeHandle& frame,
         bool includeColors = true,
         std::vector<std::size_t>* rowPointStarts = nullptr,
         const std::atomic<bool>* cancelled = nullptr,
@@ -44,5 +45,5 @@ public:
      */
     [[nodiscard]] static GraphicsResult<SurfaceMeshData> buildSurfaceMesh(
         GraphicsFrameAssembler& builder,
-        const RangeFrame& frame);
+        const GraphicsRangeHandle& frame);
 };

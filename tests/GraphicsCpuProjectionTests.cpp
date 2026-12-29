@@ -4,6 +4,7 @@
 
 #include "data/GraphicsCpuProjection.h"
 #include "data/detail/GraphicsProjectionSampling.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -108,8 +109,9 @@ void calibratedAxesRetainIndependentFieldMasks()
     frame.intensityValidMask = store<std::uint8_t>({1, 1, 1, 0, 1, 1, 1, 1, 1});
     frame.confidence = store<float>({301, 302, 303, 304, 305, 306, 307, 308, 309});
     frame.confidenceValidMask = store<std::uint8_t>({0, 0, 0, 0, 0, 0, 0, 0, 0});
+    const auto handle = publishedRange(frame);
     const GraphicsCpu::RectangleRoi rotated{1, 1, 3, 3, 90};
-    const auto physical = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Range, um, rotated);
+    const auto physical = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, um, rotated);
     assert(physical && physical->coordinateUnit == um && physical->total == 9 && physical->count == 8);
     const auto& x = physical->horizontal.bins;
     const auto& y = physical->vertical.bins;
@@ -119,17 +121,18 @@ void calibratedAxesRetainIndependentFieldMasks()
     assert(x[0].mean == 2.5 && x[2].mean == 8 && x[0].count == 2 && x[0].total == 3);
     assert(y[0].mean == 6 && y[1].mean == 5 && y[2].mean == 5.5);
 
-    const auto intensity = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Intensity, um, rotated);
+    const auto intensity = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Intensity, um, rotated);
     assert(intensity && intensity->coordinateUnit == um && intensity->count == 8);
     assert(intensity->horizontal.bins[0].mean == 102 && intensity->horizontal.bins[1].mean == 105.5);
-    const auto confidence = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Confidence, um, rotated);
+    const auto confidence = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Confidence, um, rotated);
     assert(confidence && confidence->coordinateUnit == um && confidence->total == 9 && confidence->count == 0);
     assert(confidence->vertical.statistics.total == 3 && confidence->vertical.statistics.count == 0);
     assert(std::isnan(confidence->vertical.bins[1].mean));
 
     const auto nan = std::numeric_limits<float>::quiet_NaN();
-    frame.xValues = store<float>({100, 103, 106, 92, 95, 98, 84, 87, nan});
-    const auto fallback = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Range, um, rotated);
+    RangeFrame nanFrame = frame;
+    nanFrame.xValues = store<float>({100, 103, 106, 92, 95, 98, 84, 87, nan});
+    const auto fallback = projectRectangle(GraphicsRangeReader(publishedRange(nanFrame)), RangeFrameChannel::Range, um, rotated);
     assert(fallback && !fallback->coordinateUnit && fallback->count == physical->count);
     for (unsigned i = 0; i < 3; ++i) {
         assert(fallback->horizontal.bins[i].position == i + 0.5);
@@ -148,7 +151,8 @@ void calibratedBoundaryPreservesPhysicalDirections()
     frame.xValues = store<float>({100, 103, 106, 92, 95, 98, 84, 87, 90});
     frame.yValues = store<float>({50, 54, 58, 56, 60, 64, 62, 66, 70});
     frame.zValues = store<float>({1, 2, 3, 4, 5, 6, 7, 8, 9});
-    const auto result = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Range, um, {2, 2, 5, 5, 0});
+    const auto handle = publishedRange(frame);
+    const auto result = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, um, {2, 2, 5, 5, 0});
     assert(result && result->coordinateUnit == um && result->count == 9);
     const auto& x = result->horizontal.bins;
     const auto& y = result->vertical.bins;
@@ -166,7 +170,7 @@ void calibratedBoundaryPreservesPhysicalDirections()
                           GraphicsCpu::RectangleRoi{2, 1, 5, 5, 45},
                           GraphicsCpu::RectangleRoi{2, 0, 5, 5, 45},
                           GraphicsCpu::RectangleRoi{1, 1, 5, 5, 45}}) {
-        const auto actual = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Range, um, roi);
+        const auto actual = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, um, roi);
         const bool rotated = roi.angleDegrees != 0;
         const auto expected = GraphicsCpu::detail::projectRectangleSamples(roi, 3, 3,
             [](int, int) { return 1.0; }, um, [rotated](int x, int y) {
@@ -197,7 +201,8 @@ void handlesUnevenSpacingAndPhysicallyUnsupportedBins()
     frame.xValues = store<float>({0, 2, 7});
     frame.yValues = store<float>({100, 100, 100});
     frame.zValues = store<float>({1, 2, 3});
-    const auto result = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Range, um, {1, 0, 5, 1, 0});
+    const auto handle = publishedRange(frame);
+    const auto result = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, um, {1, 0, 5, 1, 0});
     assert(result && result->coordinateUnit == um && result->total == 3);
     const auto& x = result->horizontal.bins;
     assert(x.size() == 5 && std::isnan(x.front().position) && std::isnan(x.back().position));
@@ -225,7 +230,8 @@ void calibratedUniformProjectionUsesTheActualRoiAngle()
     const auto check = [&](double rotation, bool horizontal, double expectedSpacing) {
         const GraphicsCpu::RectangleRoi roi{1, 1, horizontal ? 3.0 : 1.0,
             horizontal ? 1.0 : 3.0, rotation};
-        const auto result = projectRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Range,
+        const auto handle = publishedRange(frame);
+        const auto result = projectRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range,
                                              GraphicsLengthUnit::Millimeter, roi);
         assert(result && result->coordinateUnit == GraphicsLengthUnit::Millimeter
             && result->total == 3 && result->count == 3);
@@ -275,8 +281,9 @@ void calibratedProjectionKeepsNanometrePitchAtOffset()
     frame.zOffset = 1000.0;
     frame.zScale = 1.0e-6;
     frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    const auto handle = publishedRange(frame);
     const auto result = projectRectangle(
-        GraphicsRangeReader(frame), RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {0.5, 0.0, 2.0, 1.0, 0.0});
+        GraphicsRangeReader(handle), RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {0.5, 0.0, 2.0, 1.0, 0.0});
     assert(result && result->coordinateUnit == GraphicsLengthUnit::Millimeter);
     assert(result->total == 2 && result->count == 2);
     assert(result->horizontal.bins.size() == 2);

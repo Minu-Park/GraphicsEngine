@@ -212,7 +212,7 @@ void ImageViewBackend::setImage(const QImage& image, const QString& sourcePixelT
     const PresentationMutation mutation(*this);
     cancelPresentationWork(NativeTileScheduler::DropReason::Superseded);
     m_sourcePixelText = sourcePixelText;
-    m_rangeHoverFrame = nullptr;
+    m_rangeHoverFrame.reset();
     clearHoverProvider();
     m_nativeSourceImage.reset();
     m_nativeRasterCoverage.reset();
@@ -241,7 +241,7 @@ void ImageViewBackend::setImage(
     }
 
     m_sourcePixelText = sourcePixelText;
-    m_rangeHoverFrame = nullptr;
+    m_rangeHoverFrame.reset();
     const QSize previousDisplayLogicalSize = m_displayLogicalSize;
     const bool nativeTilesWereActive = m_nativeTilesActive;
     if (!m_nativeSourceImage || m_nativeSourceImage->pixelFormat != image.pixelFormat
@@ -589,21 +589,14 @@ void ImageViewBackend::requestNativeTile(
     }
 }
 
-void ImageViewBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
-{
-    setRangeFrame(
-        frame.isValid() ? std::make_shared<const RangeFrame>(frame) : nullptr,
-        channel);
-}
-
 void ImageViewBackend::setRangeFrame(
-    std::shared_ptr<const RangeFrame> sharedFrame,
+    GraphicsRangeHandle sharedFrame,
     const RangeFrameChannel channel)
 {
     const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;
     static const RangeFrame kEmptyFrame;
-    const RangeFrame& frame = sharedFrame != nullptr ? *sharedFrame : kEmptyFrame;
+    const RangeFrame& frame = sharedFrame ? *sharedFrame : kEmptyFrame;
     const bool wasRange = bool(m_rangeHoverFrame);
     const QSize previousSize = m_displayLogicalSize;
     m_nativeSourceImage.reset();
@@ -712,7 +705,7 @@ void ImageViewBackend::setColorView(const ImageColorView view)
         m_viewTransform.setNativeSourceImage(*m_nativeSourceImage, interactivePresentationPlan(m_sourcePlan), m_nativeConversionBuffer,
                                              m_viewTransform.sourceImage().size(), 0, m_scalarWindow);
 
-    if (m_rangeHoverFrame != nullptr)
+    if (m_rangeHoverFrame)
     {
         m_widget->setHoverSourceImage(m_viewTransform.sourceImage());
         installDisplayedWidgetImage(m_viewTransform.displayImage(), QSize());
@@ -729,9 +722,9 @@ void ImageViewBackend::setRangeDisplayOptions(const RangeImageDisplayOptions& op
     ++m_rangeConversionEpoch;
     m_resolvedRangeOptions.reset();
     m_tileScheduler.invalidate(NativeTileScheduler::DropReason::StaleDiscarded);
-    if (m_rangeHoverFrame != nullptr)
+    if (m_rangeHoverFrame)
     {
-        std::shared_ptr<const RangeFrame> frame = m_rangeHoverFrame;
+        GraphicsRangeHandle frame = m_rangeHoverFrame;
         setRangeFrame(std::move(frame), m_rangeHoverChannel);
     }
 }
@@ -765,7 +758,7 @@ void ImageViewBackend::clearData()
     cancelPresentationWork(NativeTileScheduler::DropReason::Cancelled);
     m_tileScheduler.forgetDisplayed();
     m_sourcePixelText.clear();
-    m_rangeHoverFrame = nullptr;
+    m_rangeHoverFrame.reset();
     resetRangeDisplayState();
     m_viewTransform.clear();
     m_sourcePlan = {};
@@ -928,7 +921,7 @@ QString ImageViewBackend::imageFormatSummary(const QImage& image) const
         return m_sourcePixelText;
     }
 
-    if (m_rangeHoverFrame != nullptr && m_rangeHoverFrame->isValid())
+    if (m_rangeHoverFrame && m_rangeHoverFrame->isValid())
     {
         return tr("Range2D %1").arg(rangeChannelName());
     }
@@ -992,12 +985,12 @@ QString ImageViewBackend::rangeHoverText(const QPoint& pixel) const
     if (!canReadDisplayedSourceAt(pixel))
         return tr("X%1 Y%2 | Unavailable").arg(pixel.x()).arg(pixel.y());
     return ImageHoverSampler::rangeHoverText(
-        m_rangeHoverFrame.get(), m_rangeHoverChannel, m_lengthDisplayUnit, pixel);
+        m_rangeHoverFrame, m_rangeHoverChannel, m_lengthDisplayUnit, pixel);
 }
 
 QString ImageViewBackend::rangeChannelName() const
 {
-    return ImageHoverSampler::rangeChannelName(m_rangeHoverFrame.get(), m_rangeHoverChannel);
+    return ImageHoverSampler::rangeChannelName(m_rangeHoverFrame, m_rangeHoverChannel);
 }
 
 bool ImageViewBackend::hasDisplayableImage() const
@@ -1061,7 +1054,7 @@ std::optional<GraphicsImage> ImageViewBackend::analysisSourceNativeImage() const
 
 std::optional<RangeFrameChannel> ImageViewBackend::analysisRangeChannel() const noexcept
 {
-    if (m_rangeHoverFrame == nullptr)
+    if (!m_rangeHoverFrame)
     {
         return std::nullopt;
     }
@@ -1194,7 +1187,7 @@ QImage ImageViewBackend::fullResolutionSourceImage() const
         RangeFrameImageConverter converter;
         const auto& options = m_rangeDisplayOptions.scalarRangeMode == ScalarRangeMode::FirstFrame
             && m_resolvedRangeOptions ? *m_resolvedRangeOptions : m_rangeDisplayOptions;
-        return converter.convert(*m_rangeHoverFrame, m_rangeHoverChannel, options);
+        return converter.convert(m_rangeHoverFrame, m_rangeHoverChannel, options);
     }
     return !m_viewTransform.sourceImage().isNull()
         ? m_viewTransform.sourceImage()
@@ -1203,7 +1196,7 @@ QImage ImageViewBackend::fullResolutionSourceImage() const
 
 void ImageViewBackend::refreshImageView()
 {
-    m_rangeHoverFrame = nullptr;
+    m_rangeHoverFrame.reset();
     if (m_nativeSourceImage)
     {
         installNativeHoverProvider();

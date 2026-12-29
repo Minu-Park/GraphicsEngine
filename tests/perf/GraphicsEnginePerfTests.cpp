@@ -25,6 +25,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -807,13 +808,16 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
     const RangeFrame frameA = makeRangeFrame(width, height, 11U, 0.0);
     const RangeFrame frameB = makeRangeFrame(width, height, 11U, 0.7);
     const RangeFrame frameC = makeRangeFrame(width, height, 23U, 0.3);
+    const GraphicsRangeHandle handleA = publishedRange(frameA);
+    const GraphicsRangeHandle handleB = publishedRange(frameB);
+    const GraphicsRangeHandle handleC = publishedRange(frameC);
 
     {
         RangeFrameImageConverter converter;
         QImage displayed; // Retained like the displayed image, so buffer reuse is realistic.
         runner.run({workload, names[0], heavy, {},
-                    [&](const int i) { displayed = converter.convert(i % 2 == 0 ? frameA : frameB, RangeFrameChannel::Range); },
-                    [&]() { return hashImage(converter.convert(frameA, RangeFrameChannel::Range)); },
+                    [&](const int i) { displayed = converter.convert(i % 2 == 0 ? handleA : handleB, RangeFrameChannel::Range); },
+                    [&]() { return hashImage(converter.convert(handleA, RangeFrameChannel::Range)); },
                     QStringLiteral("RangeFrameImageConverter::convert, Range channel, result retained between iterations")});
     }
     {
@@ -822,11 +826,11 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         runner.run({workload, names[1], heavy, {},
                     [&](const int i) {
                         auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(
-                            i % 2 == 0 ? frameA : frameB, topology);
+                            i % 2 == 0 ? handleA : handleB, topology);
                         if (prepared) topology = std::move(prepared->topology);
                     },
                     [&]() {
-                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frameA);
+                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handleA);
                         return prepared ? hashNativeSurface(*prepared) : 0U;
                     },
                     QStringLiteral("prepareRangeSurface, same invalid pattern; topology retained")});
@@ -837,11 +841,11 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         runner.run({workload, names[2], heavy, {},
                     [&](const int i) {
                         auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(
-                            i % 2 == 0 ? frameA : frameC, topology);
+                            i % 2 == 0 ? handleA : handleC, topology);
                         if (prepared) topology = std::move(prepared->topology);
                     },
                     [&]() {
-                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frameC);
+                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handleC);
                         return prepared ? hashNativeSurface(*prepared) : 0U;
                     },
                     QStringLiteral("prepareRangeSurface, alternating invalid pattern; topology rebuilt")});
@@ -893,17 +897,19 @@ void runPointCloudWorkload(Runner& runner)
     }
     const RangeFrame frameA = makeRangeFrame(4000, 3000, 11U, 0.0);
     const RangeFrame frameB = makeRangeFrame(4000, 3000, 11U, 0.7);
+    const GraphicsRangeHandle handleA = publishedRange(frameA);
+    const GraphicsRangeHandle handleB = publishedRange(frameB);
     PointCloudData built;
     runner.run({workload, names[0], true, {},
                 [&](const int i) {
                     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                     built = RangeFrameGeometryBuilder::buildPointCloud(
-                        builder, i % 2 == 0 ? frameA : frameB).value();
+                        builder, i % 2 == 0 ? handleA : handleB).value();
                 },
                 [&]()
                 {
                     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-                    const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, frameA).value();
+                    const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, handleA).value();
                     return fnv1a(cloud.xyz.data(), cloud.xyz.size() * sizeof(float));
                 },
                 QStringLiteral("RangeFrameGeometryBuilder::buildPointCloud")});
@@ -911,15 +917,15 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
         std::vector<std::size_t> rowsA;
         const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(
-            builderA, frameA, true, &rowsA).value();
+            builderA, handleA, true, &rowsA).value();
         GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
         std::vector<std::size_t> rowsB;
         const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(
-            builderB, frameB, true, &rowsB).value();
-        const auto sourceA = std::make_shared<const RangeFrame>(frameA);
-        const auto sourceB = std::make_shared<const RangeFrame>(frameB);
+            builderB, handleB, true, &rowsB).value();
+        const GraphicsRangeHandle sourceA = handleA;
+        const GraphicsRangeHandle sourceB = handleB;
         PointCloudData next;
-        std::shared_ptr<const RangeFrame> nextSource;
+        GraphicsRangeHandle nextSource;
         std::vector<std::size_t> nextRows;
         std::optional<ge::rhi::DrawPayload> lastPayload;
         runner.run({workload, names[1], true,
@@ -1791,6 +1797,7 @@ void runConcurrentWorkload(Runner& runner)
         return;
     }
     const RangeFrame range = makeRangeFrame(4000, 3000, 11U, 0.0);
+    const GraphicsRangeHandle handle = publishedRange(range);
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> cloudBuilds{0};
     std::atomic<std::uint64_t> rangeConversions{0};
@@ -1799,7 +1806,7 @@ void runConcurrentWorkload(Runner& runner)
         while (!stop.load())
         {
             GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-            const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range).value();
+            const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, handle).value();
             (void)cloud;
             cloudBuilds.fetch_add(1);
         }
@@ -1809,7 +1816,7 @@ void runConcurrentWorkload(Runner& runner)
         RangeFrameImageConverter converter;
         while (!stop.load())
         {
-            const QImage image = converter.convert(range, RangeFrameChannel::Range);
+            const QImage image = converter.convert(handle, RangeFrameChannel::Range);
             (void)image;
             rangeConversions.fetch_add(1);
         }

@@ -1,6 +1,7 @@
 #pragma once
 #include "GraphicsEngineExport.h"
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsResourceHandle.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include <QImage>
 #include <QRect>
@@ -38,7 +39,7 @@ struct GraphicsImagePreview {
  * empty-frame display fallback is never reported as data. Low Z is blue, high Z is red. Uses the same crop bound as image previews. Explicit downscaling
  * samples the nearest source cell, including its original validity.
  */
-[[nodiscard]] GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& range,
+[[nodiscard]] GraphicsImagePreview makeGraphicsRangePreview(const GraphicsRangeHandle& range,
     const QRect& sourceRect, int maximumDimension = 0);
 
 /** @brief Options for an orthographic height-map preview of retained geometry. */

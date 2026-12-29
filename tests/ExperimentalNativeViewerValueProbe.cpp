@@ -1,4 +1,5 @@
 #include "QtTestHangLimit.h"
+#include "data/GraphicsResourceHandle.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsFileDialog.h"
 #include "graphics/rhi/RhiViewerWidget.h"
@@ -634,12 +635,13 @@ private slots:
         std::uint64_t revision = 0;
         const auto present = [&](const GraphicsFrame& frame) {
             const auto range = frame.ranges().front().payload;
+            const GraphicsRangeHandle rangeHandle(frame, frame.ranges().front());
             if (pointCloud) {
                 GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                 std::vector<std::size_t> rows;
-                auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows);
+                auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle, true, &rows);
                 QVERIFY(cloud);
-                widget.setPointCloud(std::move(cloud).value(), std::make_shared<const RangeFrame>(range),
+                widget.setPointCloud(std::move(cloud).value(), rangeHandle,
                                      std::move(rows), ++revision);
             } else {
                 widget.setRangeFrame(RangeFrame(range), ++revision);
@@ -869,10 +871,10 @@ private slots:
             const auto surfaceCamera = widget.cameraState();
             QVERIFY(surfaceCamera);
             const auto sample = projectedDisplayPoint(widget, 1.0, 1.0, 3.0);
-            const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
+            const GraphicsRangeHandle range(frame, frame.ranges().front());
             GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             std::vector<std::size_t> rows;
-            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows);
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows);
             QVERIFY(cloud);
             widget.setPointCloud(std::move(cloud).value(), range, std::move(rows), 2);
             QCOMPARE(widget.screenProjection().reflected, reflected);

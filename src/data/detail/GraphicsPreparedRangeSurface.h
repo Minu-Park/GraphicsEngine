@@ -24,13 +24,14 @@ using NativeRangeSurfaceGeometry = RangeSurfaceGeometryStorage<
 // duplicate compact measurement or coordinate arrays.
 template<class Topology = NativeRangeSurfaceGeometry::Topology>
 [[nodiscard]] std::shared_ptr<Topology> prepareRangeSurfaceTopology(
-    const RangeFrame& frame, std::shared_ptr<Topology> previous = {},
+    const GraphicsRangeHandle& frameHandle, std::shared_ptr<Topology> previous = {},
     const std::atomic<bool>* cancelled = nullptr)
 {
     using PointId = typename Topology::PointId;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
-    if (stopped() || !frame.canDeriveSurface()) return {};
-    const GraphicsRangeReader range(frame);
+    if (stopped() || !frameHandle || !frameHandle->canDeriveSurface()) return {};
+    const RangeFrame& frame = *frameHandle;
+    const GraphicsRangeReader range(frameHandle);
     const int width = frame.width, height = frame.height;
     const auto samples = static_cast<std::size_t>(width) * height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
@@ -142,14 +143,15 @@ inline void readSamples(const GraphicsFieldReader& field, const int* columns, co
 // Range and does not need these arrays.
 template<class Geometry = NativeRangeSurfaceGeometry>
 [[nodiscard]] std::optional<Geometry> prepareRangeSurface(
-    const RangeFrame& frame, std::shared_ptr<typename Geometry::Topology> previous = {},
+    const GraphicsRangeHandle& frameHandle, std::shared_ptr<typename Geometry::Topology> previous = {},
     const std::atomic<bool>* cancelled = nullptr, Geometry output = {})
 {
     using Range = typename Geometry::Range;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
-    auto topology = prepareRangeSurfaceTopology(frame, std::move(previous), cancelled);
+    auto topology = prepareRangeSurfaceTopology(frameHandle, std::move(previous), cancelled);
     if (!topology || stopped()) return std::nullopt;
-    const GraphicsRangeReader source(frame);
+    const RangeFrame& frame = *frameHandle;
+    const GraphicsRangeReader source(frameHandle);
     const int width = frame.width;
     const auto samples = static_cast<std::size_t>(width) * frame.height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;

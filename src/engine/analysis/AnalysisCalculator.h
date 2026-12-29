@@ -12,6 +12,7 @@
  * metadata through the analysis result.
  */
 
+#include "data/GraphicsResourceHandle.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/analysis/AnalysisTypes.h"
 #include <GraphicsEngine/GraphicsFrame.h>
@@ -62,7 +63,7 @@ public:
      * @param displayUnit Unit used for displayed physical values.
      * @return Plot or statistics data carrying the requested region identity.
      */
-    [[nodiscard]] static AnalysisDataset fromRangeFrame(const RangeFrame& frame,
+    [[nodiscard]] static AnalysisDataset fromRangeFrame(const GraphicsRangeHandle& frame,
                                                      RangeFrameChannel channel,
                                                      const AnalysisRequest& request,
                                                      GraphicsLengthDisplayUnit displayUnit =

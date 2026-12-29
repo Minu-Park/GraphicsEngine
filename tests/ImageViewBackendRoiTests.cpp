@@ -1,4 +1,5 @@
 #include "QtTestHangLimit.h"
+#include "GraphicsRangeFixture.h"
 #include "GraphicsStandardYcbcr422SourceFixture.h"
 #include "GraphicsStandardMono1pSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
@@ -801,7 +802,7 @@ private slots:
         backend.resize(720, 520);
         backend.show();
         backend.setRangeDisplayOptions(options);
-        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Range);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
         backend.widget()->setPixelValueProvider([](const QPoint&) { return QString(); });
@@ -872,7 +873,7 @@ private slots:
         range.intensityValidMask = range.confidenceValidMask = range.validMask;
         const auto field = static_cast<RangeFrameChannel>(channel);
         const QString label = ImageHoverSampler::rangePixelValueText(
-            GraphicsRangeReader(range), field, GraphicsLengthDisplayUnit::Automatic, QPoint(1, 1));
+            GraphicsRangeReader(publishedRange(range)), field, GraphicsLengthDisplayUnit::Automatic, QPoint(1, 1));
         if (!valid) QCOMPARE(label, QString::fromUtf8("—"));
         else if (field == RangeFrameChannel::Range)
             QCOMPARE(label, QStringLiteral("12345\nµm"));
@@ -881,7 +882,7 @@ private slots:
         ImageViewBackend backend;
         backend.resize(480, 320);
         backend.show();
-        backend.setRangeFrame(range, field);
+        backend.setRangeFrame(publishedRange(range), field);
         backend.widget()->setZoomFactor(1024);
         auto* view = backend.widget()->findChild<QGraphicsView*>();
         QVERIFY(view);
@@ -1670,9 +1671,9 @@ private slots:
         range.zScale = 3;
         range.zOffset = 10;
         range.validMask = makeSpan<std::uint8_t>({1, 0, 1, 1});
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), RangeFrameChannel::Range,
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(publishedRange(range)), RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, QPoint(0, 0)), QString("16\nmm"));
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), RangeFrameChannel::Range,
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(publishedRange(range)), RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, QPoint(1, 0)), QString::fromUtf8("—"));
     }
 
@@ -1998,17 +1999,16 @@ private slots:
                                    GraphicsLengthDisplayUnit::Millimeter,
                                    GraphicsLengthDisplayUnit::Micrometer})
         {
-            QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), channel, display, pixel),
+            QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(publishedRange(range)), channel, display, pixel),
                      QStringLiteral("10"));
         }
-        const QString unitlessHover = ImageHoverSampler::rangeHoverText(
-            &range, channel, GraphicsLengthDisplayUnit::Micrometer, pixel);
+        const QString unitlessHover = ImageHoverSampler::rangeHoverText(publishedRange(range), channel, GraphicsLengthDisplayUnit::Micrometer, pixel);
         QVERIFY(unitlessHover.endsWith(QStringLiteral("Range 10")));
         QVERIFY(!unitlessHover.contains(QStringLiteral("mm")));
         QVERIFY(!unitlessHover.contains(QString::fromUtf8("µm")));
 
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
-        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel,
+        QVERIFY(ImageHoverSampler::rangeHoverText(publishedRange(range), channel,
             GraphicsLengthDisplayUnit::Micrometer, pixel).endsWith(QString::fromUtf8("Range 10000 µm")));
     }
 
@@ -2038,14 +2038,14 @@ private slots:
         const QString field = confidence ? QStringLiteral("Confidence") : QStringLiteral("Intensity");
         const QString prefix = QStringLiteral(" | %1 ").arg(field);
         const auto unit = GraphicsLengthDisplayUnit::Millimeter;
-        const auto firstValue = ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 0));
-        const auto secondValue = ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(1, 0));
+        const auto firstValue = ImageHoverSampler::rangeChannelValueAt(publishedRange(range), channel, QPoint(0, 0));
+        const auto secondValue = ImageHoverSampler::rangeChannelValueAt(publishedRange(range), channel, QPoint(1, 0));
         QVERIFY(firstValue && secondValue);
         QVERIFY(*firstValue == double(first));
         QVERIFY(*secondValue == double(second));
         QVERIFY(!range.rangeSampleIsValid(1)); // a missing Z does not invalidate either auxiliary field
-        const auto firstText = ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 0));
-        const auto secondText = ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 0));
+        const auto firstText = ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(0, 0));
+        const auto secondText = ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(1, 0));
         bool firstOk = false, secondOk = false;
         const float firstCode = firstText.section(prefix, 1).toFloat(&firstOk);
         const float secondCode = secondText.section(prefix, 1).toFloat(&secondOk);
@@ -2054,14 +2054,14 @@ private slots:
         QVERIFY(firstText.section(prefix, 1) != secondText.section(prefix, 1));
         // The compact zoom label retains its intentional shorter policy.
         const QString compact = confidence ? QStringLiteral("0.5") : QStringLiteral("20");
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), channel, unit, QPoint(0, 0)), compact);
-        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), channel, unit, QPoint(1, 0)), compact);
-        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(0, 1)).endsWith(field + QStringLiteral(" --")));
-        QVERIFY(!ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 1)));
-        QVERIFY(ImageHoverSampler::rangeHoverText(&range, channel, unit, QPoint(1, 1)).endsWith(field + QStringLiteral(" 0")));
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(publishedRange(range)), channel, unit, QPoint(0, 0)), compact);
+        QCOMPARE(ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(publishedRange(range)), channel, unit, QPoint(1, 0)), compact);
+        QVERIFY(ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(0, 1)).endsWith(field + QStringLiteral(" --")));
+        QVERIFY(!ImageHoverSampler::rangeChannelValueAt(publishedRange(range), channel, QPoint(0, 1)));
+        QVERIFY(ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(1, 1)).endsWith(field + QStringLiteral(" 0")));
         values = {};
         mask = {};
-        QVERIFY(!ImageHoverSampler::rangeChannelValueAt(&range, channel, QPoint(0, 0)));
+        QVERIFY(!ImageHoverSampler::rangeChannelValueAt(publishedRange(range), channel, QPoint(0, 0)));
     }
 
     void rangeHoverAndPixelLabelsKeepNanometrePitchAtOffset()
@@ -2081,11 +2081,10 @@ private slots:
         range.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
         const QPoint pixel(1, 0);
         QCOMPARE(ImageHoverSampler::rangePixelValueText(
-                     GraphicsRangeReader(range), RangeFrameChannel::Range,
+                     GraphicsRangeReader(publishedRange(range)), RangeFrameChannel::Range,
                      GraphicsLengthDisplayUnit::Millimeter, pixel),
                  QStringLiteral("1000.000001\nmm"));
-        const QString hover = ImageHoverSampler::rangeHoverText(
-            &range, RangeFrameChannel::Range,
+        const QString hover = ImageHoverSampler::rangeHoverText(publishedRange(range), RangeFrameChannel::Range,
             GraphicsLengthDisplayUnit::Millimeter, pixel);
         QVERIFY2(hover.contains(QStringLiteral("X1000.000001 mm")), qPrintable(hover));
         QVERIFY2(hover.contains(QStringLiteral("Y2000 mm")), qPrintable(hover));
@@ -2193,13 +2192,13 @@ private slots:
                     const double expected = field.values[index] * (depth ? factor : 1.0);
                     const double canonical = field.values[index] * (depth && !unitless ? .001 : 1.0);
                     const QPoint pixel(x, y);
-                    const auto measured = GraphicsCpu::measureRectangle(GraphicsRangeReader(range), field.channel, outputUnit,
+                    const auto measured = GraphicsCpu::measureRectangle(GraphicsRangeReader(publishedRange(range)), field.channel, outputUnit,
                         {double(x), double(y), 1., 1., 0.});
                     QVERIFY(measured);
                     QCOMPARE(measured.value().total, std::uint64_t(1));
-                    const auto numeric = ImageHoverSampler::rangeChannelValueAt(&range, field.channel, pixel);
-                    const auto hover = ImageHoverSampler::rangeHoverText(&range, field.channel, display.preference, pixel);
-                    const auto label = ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(range), field.channel, display.preference, pixel);
+                    const auto numeric = ImageHoverSampler::rangeChannelValueAt(publishedRange(range), field.channel, pixel);
+                    const auto hover = ImageHoverSampler::rangeHoverText(publishedRange(range), field.channel, display.preference, pixel);
+                    const auto label = ImageHoverSampler::rangePixelValueText(GraphicsRangeReader(publishedRange(range)), field.channel, display.preference, pixel);
                     const QString prefix = coordinatesText + QStringLiteral(" | ") + QString::fromLatin1(field.name) + QLatin1Char(' ');
                     if (!field.valid[index]) {
                         QCOMPARE(measured.value().count, std::uint64_t(0));
@@ -2433,7 +2432,7 @@ private slots:
         range.zScale = 3; range.zOffset = -4;
         std::vector<std::uint8_t> validMask(48, 1); validMask[19] = 0;
         range.validMask = makeSpan(std::move(validMask));
-        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Range);
         backend.widget()->setZoomFactor(64);
         QTest::qWait(50);
         if (!directory.isEmpty()) QVERIFY(backend.grab().save(directory + "/range.png"));
@@ -2777,14 +2776,14 @@ private slots:
                 ? std::vector<float>(2, std::numeric_limits<float>::quiet_NaN())
                 : std::vector<float>{0, 100});
             RangeFrameImageConverter reference;
-            (void)reference.convert(frame, RangeFrameChannel::Range, options);
-            backend.setRangeFrame(frame, RangeFrameChannel::Range);
+            (void)reference.convert(publishedRange(frame), RangeFrameChannel::Range, options);
+            backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
             bool presented = false;
             backend.whenPresented([&] { presented = true; });
             QTRY_VERIFY(presented);
             frame.zValues = makeSpan<float>({20, 80});
-            const auto expected = reference.convert(frame, RangeFrameChannel::Range, options);
-            backend.setRangeFrame(frame, RangeFrameChannel::Range);
+            const auto expected = reference.convert(publishedRange(frame), RangeFrameChannel::Range, options);
+            backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
             // Export before this tile is ready must use the observed source range,
             // not the previous raster or the empty startup fallback.
             QCOMPARE(backend.renderedSourceImage(), expected);
@@ -2809,27 +2808,27 @@ private slots:
         frame.zValues = makeSpan<float>({0, 100});
         frame.intensity = makeSpan<float>({80, 20});
         RangeFrameImageConverter reference;
-        const auto expected = reference.convert(frame, RangeFrameChannel::Intensity, options);
+        const auto expected = reference.convert(publishedRange(frame), RangeFrameChannel::Intensity, options);
         bool firstTileMatches = false;
         connect(&backend, &ImageViewBackend::nativeTileDisplayedChanged, &backend, [&](bool shown) {
             if (shown) firstTileMatches = backend.widget()->image() == expected;
         });
-        backend.setRangeFrame(frame, RangeFrameChannel::Range);
-        backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
+        backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Intensity);
         bool presented = false;
         backend.whenPresented([&] { presented = true; });
         QTRY_VERIFY(presented);
         QVERIFY(firstTileMatches);
         QCOMPARE(backend.renderedSourceImage(), expected);
         frame.intensity = makeSpan<float>({200, 400});
-        backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
+        backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Intensity);
         backend.resetRangeDisplayState();
-        backend.setRangeFrame(frame, RangeFrameChannel::Intensity);
+        backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Intensity);
         presented = false;
         backend.whenPresented([&] { presented = true; });
         QTRY_VERIFY(presented);
         reference.resetPinnedRange();
-        QCOMPARE(backend.renderedSourceImage(), reference.convert(frame, RangeFrameChannel::Intensity, options));
+        QCOMPARE(backend.renderedSourceImage(), reference.convert(publishedRange(frame), RangeFrameChannel::Intensity, options));
     }
 
     void rangePresentationWaitsForViewportConversion()
@@ -2841,8 +2840,8 @@ private slots:
         RangeFrame frame;
         frame.width = 2048; frame.height = 1024;
         frame.zValues = makeSpan<float>(std::vector<float>(2048U * 1024U, 5.0F));
-        auto root = std::make_shared<const RangeFrame>(std::move(frame));
-        const std::weak_ptr<const RangeFrame> weak = root;
+        const GraphicsAllocationLifeRef observed = frame.zValues.allocation()->life();
+        GraphicsRangeHandle root = publishedRange(std::move(frame));
         backend.setRangeFrame(std::move(root), RangeFrameChannel::Range);
         bool presented = false;
         backend.whenPresented([&] { presented = true; });
@@ -2861,7 +2860,7 @@ private slots:
         QVERIFY(backend.widget()->image().width() <= rect.width());
         QVERIFY(backend.widget()->image().height() <= rect.height());
         backend.clearData();
-        QTRY_VERIFY(weak.expired());
+        QTRY_VERIFY(!observed.alive());
     }
 
     void clearDataRunsWaitersAfterResetSoReinstallSurvives()
@@ -2936,7 +2935,7 @@ private slots:
         initial.width = 800;
         initial.height = 600;
         initial.zValues = makeSpan<float>(std::vector<float>(800U * 600U, 10.0F));
-        backend.setRangeFrame(initial, RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(initial), RangeFrameChannel::Range);
         QVERIFY(backend.conversionBusy());
 
         int completions = 0;
@@ -2952,7 +2951,7 @@ private slots:
         replacement.width = 640;
         replacement.height = 480;
         replacement.zValues = makeSpan<float>(std::vector<float>(640U * 480U, 20.0F));
-        backend.setRangeFrame(replacement, RangeFrameChannel::Intensity);
+        backend.setRangeFrame(publishedRange(replacement), RangeFrameChannel::Intensity);
 
         QCOMPARE(completions, 1);
         QVERIFY(backend.analysisSourceNativeImage().has_value());
@@ -3151,10 +3150,9 @@ private slots:
         source.width = 2;
         source.height = 1;
         source.zValues = makeSpan<float>({1.0F, 2.0F});
-        auto frame = std::make_shared<const RangeFrame>(source);
-        const std::weak_ptr<const RangeFrame> observed = frame;
-        backend.setRangeFrame(std::move(frame), RangeFrameChannel::Range);
-        QVERIFY(!observed.expired());
+        const GraphicsAllocationLifeRef observed = source.zValues.allocation()->life();
+        backend.setRangeFrame(publishedRange(std::move(source)), RangeFrameChannel::Range);
+        QVERIFY(observed.alive());
 
         backend.setRangeDisplayOptions(RangeImageDisplayOptions{});
         QTRY_VERIFY(!backend.widget()->image().isNull());
@@ -3162,7 +3160,7 @@ private slots:
                  std::optional<RangeFrameChannel>(RangeFrameChannel::Range));
 
         backend.clearData();
-        QVERIFY(observed.expired());
+        QVERIFY(!observed.alive());
     }
 
     // GE-47: adding sources reallocates the multi-source entry vector and
@@ -3178,14 +3176,15 @@ private slots:
         range.width = 8;
         range.height = 8;
         range.zValues = makeSpan<float>(std::vector<float>(64U, 1.0F));
-        backend.setRangeFrame(range, RangeFrameChannel::Range,
+        const GraphicsRangeHandle rangeHandle = publishedRange(std::move(range));
+        backend.setRangeFrame(rangeHandle, RangeFrameChannel::Range,
                               QStringLiteral("a"), QStringLiteral("A"));
         QTRY_VERIFY(backend.hasDisplayableImage());
         QTest::qWait(50);
 
         for (int index = 0; index < 32; ++index)
         {
-            backend.setRangeFrame(range, RangeFrameChannel::Range,
+            backend.setRangeFrame(rangeHandle, RangeFrameChannel::Range,
                                   QStringLiteral("s%1").arg(index),
                                   QStringLiteral("S%1").arg(index));
         }
@@ -4278,7 +4277,7 @@ private slots:
         QSignalSpy hover(&backend, &ImageViewBackend::hoverInfoChanged);
 
         const auto verifyAccepted = [&](const RangeFrame& source, double aspect, const QString& expected) {
-            backend.setRangeFrame(source, RangeFrameChannel::Intensity);
+            backend.setRangeFrame(publishedRange(source), RangeFrameChannel::Intensity);
             backend.widget()->setZoomFactor(24.0);
             // The actual displayed tile must have the new source before
             // inspecting its mapping or numeric readout.
@@ -4332,7 +4331,7 @@ private slots:
         QVERIFY(range.isValid());
         ImageViewBackend backend;
         prepareManualZoomView(backend);
-        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Range);
         QTRY_VERIFY(backend.nativeTileDisplayed() && !backend.conversionBusy());
         const QPoint pixel(2, 1);
         QCOMPARE(backend.rangeHoverText(pixel), QStringLiteral("X2 Y1 | Range 2 mm"));
@@ -4343,7 +4342,7 @@ private slots:
         scheduler.m_pool.start([&] { entered.release(); release.acquire(); });
         const auto unblock = qScopeGuard([&] { release.release(); scheduler.m_pool.waitForDone(); });
         QVERIFY(entered.tryAcquire(1, graphics_test::hangLimitMs));
-        backend.setRangeFrame(range, RangeFrameChannel::Confidence);
+        backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Confidence);
         QVERIFY(backend.conversionBusy());
         QCOMPARE(backend.widget()->image(), oldRaster);
         const auto hoverWhileRangeIsDisplayed = backend.rangeHoverText(pixel);
@@ -5005,7 +5004,7 @@ private slots:
         frame.height = 1;
         frame.zValues = makeSpan<float>({1.0F, 2.0F});
         frame.confidence = makeSpan<float>({0.25F, 0.75F});
-        backend.setRangeFrame(frame, RangeFrameChannel::Confidence);
+        backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Confidence);
 
         std::optional<AnalysisRequest> captured;
         connect(&backend,
@@ -5503,7 +5502,7 @@ private slots:
         const auto replace = [&](const QString& id, float value) {
             RangeFrame frame; frame.width = frame.height = 8;
             frame.zValues = makeSpan<float>(std::vector<float>(64, value));
-            sources.setRangeFrame(frame, RangeFrameChannel::Range, id, id);
+            sources.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range, id, id);
         };
         replace("a", 1); replace("b", 1);
         bool initial = false;
@@ -5598,7 +5597,7 @@ private slots:
             if (range) {
                 RangeFrame frame; frame.width = frame.height = 8;
                 frame.zValues = makeSpan<float>(std::vector<float>(64, float(value)));
-                sources.setRangeFrame(frame, RangeFrameChannel::Range);
+                sources.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
             } else {
                 const std::uint32_t sample = value;
                 auto image = buildNativeImage(
@@ -5731,7 +5730,7 @@ private slots:
             if (range) {
                 RangeFrame frame; frame.width = width; frame.height = 8;
                 frame.zValues = makeSpan<float>(std::vector<float>(width * 8, float(value)));
-                backend.setRangeFrame(frame, RangeFrameChannel::Range);
+                backend.setRangeFrame(publishedRange(frame), RangeFrameChannel::Range);
             } else backend.setImage(makeNativeImage(GraphicsImagePixelFormat::Mono32, width, 8));
         };
         backend.widget()->setFitMode(false);
@@ -5805,10 +5804,10 @@ private slots:
         request.source = makeBayerImage(8, 8);
         request.plan = ImageDisplayPlan::resolve(request.source, request.colorView);
         if (range) {
-            auto frame = std::make_shared<RangeFrame>();
-            frame->width = 8; frame->height = 8;
-            frame->zValues = makeSpan<float>(std::vector<float>(64, 10));
-            request.rangeSource = frame;
+            RangeFrame frame;
+            frame.width = 8; frame.height = 8;
+            frame.zValues = makeSpan<float>(std::vector<float>(64, 10));
+            request.rangeSource = publishedRange(std::move(frame));
             request.plan = ImageDisplayPlan::resolveRange(request.colorView);
             request.rangeOptions.scalarRangeMode = ScalarRangeMode::FirstFrame;
         }
@@ -5897,7 +5896,7 @@ private slots:
         RangeFrame range;
         range.width = range.height = 2;
         range.zValues = makeSpan<float>({1.F, 2.F, 3.F, 4.F});
-        backend.setRangeFrame(range, RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(range), RangeFrameChannel::Range);
         const auto rangeSource = backend.saveImageSource();
         QCOMPARE(rangeSource.kind, GraphicsSaveImageKind::RangeFrameSource);
         QVERIFY(rangeSource.sourceImage.isNull());
@@ -6230,8 +6229,8 @@ private slots:
             rangeShared->zValues = makeSpan<float>(std::move(z));
             rangeShared->intensity = makeSpan<float>(std::move(samples));
         }
-        const RangeFrame* const originalRangeFrame = rangeShared.get();
-        hostA.setRangeFrame(rangeShared, RangeFrameChannel::Range, QStringLiteral("page.1.1"), QStringLiteral("Range A"));
+        const GraphicsRangeHandle originalRange = publishedRange(*rangeShared);
+        hostA.setRangeFrame(originalRange, RangeFrameChannel::Range, QStringLiteral("page.1.1"), QStringLiteral("Range A"));
         hostA.setImage(makeSolidRgba32(64, 64, 200, 40, 80), QStringLiteral("page.1.2"), QStringLiteral("Image B"));
         waitPresented(hostA);
         QCOMPARE(hostA.activeSource(), QStringLiteral("page.1.1"));
@@ -6288,7 +6287,7 @@ private slots:
             QCOMPARE(backendA->m_rangeHoverChannel, RangeFrameChannel::Intensity);
             QVERIFY(backendA->m_resolvedRangeOptions.has_value());
             QVERIFY(*backendA->m_resolvedRangeOptions == pinned);
-            QCOMPARE(backendA->m_rangeHoverFrame.get(), originalRangeFrame);
+            QCOMPARE(backendA->m_rangeHoverFrame, originalRange);
             const auto widgetRegions = backendA->widget()->analysisRegions();
             QCOMPARE(widgetRegions.size(), 1);
             QCOMPARE(widgetRegions.front().id, roiRecordId);
@@ -6303,7 +6302,7 @@ private slots:
         QCOMPARE(detached->id, QStringLiteral("page.1.1"));
         QVERIFY(detached->page != nullptr);
         QCOMPARE(detached->backend, backendA);
-        QCOMPARE(detached->latestRangeFrame.get(), originalRangeFrame);
+        QCOMPARE(detached->latestRangeFrame, originalRange);
         QCOMPARE(detached->latestRangeChannel, RangeFrameChannel::Intensity);
         QVERIFY(!hostA.hasSourcePage(QStringLiteral("page.1.1")));
         QVERIFY(hostA.hasSourcePage(QStringLiteral("page.1.2")));
@@ -6328,7 +6327,7 @@ private slots:
         // Transfer back to hostA and assert identical preservation again.
         auto detachedBack = hostB.takeSourcePage(QStringLiteral("page.1.1"));
         QVERIFY(detachedBack.has_value());
-        QCOMPARE(detachedBack->latestRangeFrame.get(), originalRangeFrame);
+        QCOMPARE(detachedBack->latestRangeFrame, originalRange);
         QVERIFY(!hostB.hasSourcePage(QStringLiteral("page.1.1")));
         QVERIFY(hostA.attachSourcePage(std::move(*detachedBack)));
         QVERIFY(hostA.hasSourcePage(QStringLiteral("page.1.1")));

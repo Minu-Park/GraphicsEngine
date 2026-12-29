@@ -41,19 +41,8 @@ MeasurementSnapshot MeasurementSnapshot::fromGraphicsImage(
 }
 
 MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
-    const QString& sourceId,
-    const std::uint64_t generation,
-    const RangeFrame& frame,
-    const QString& sourceFormat,
-    const std::optional<RangeFrameChannel> rangeChannel)
-{
-    return fromRangeFrame(sourceId, generation, std::make_shared<const RangeFrame>(frame),
-                          sourceFormat, rangeChannel);
-}
-
-MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
     const QString& sourceId, const std::uint64_t generation,
-    std::shared_ptr<const RangeFrame> frame, const QString& sourceFormat,
+    GraphicsRangeHandle frame, const QString& sourceFormat,
     const std::optional<RangeFrameChannel> rangeChannel)
 {
     MeasurementSnapshot snapshot = snapshotMetadata(MeasurementSnapshotKind::RangeFrame, sourceId, generation, sourceFormat);
@@ -82,7 +71,7 @@ std::optional<MeasurementSnapshot> MeasurementSnapshot::fromGraphicsFrame(
     } else {
         for (const auto& item : frame->ranges()) if (QString::fromStdString(item.descriptor.id) == resourceId && item.isValid()
             && rangeFrameHasChannel(item.payload, channel.value_or(RangeFrameChannel::Range))) {
-            result = fromRangeFrame(sourceId, 0, std::shared_ptr<const RangeFrame>(frame, &item.payload),
+            result = fromRangeFrame(sourceId, 0, GraphicsRangeHandle(*frame, item),
                 QString::fromStdString(item.payload.sensorType), channel.value_or(RangeFrameChannel::Range));
             break;
         }

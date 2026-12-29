@@ -342,13 +342,13 @@ QString nativeHoverText(const GraphicsImage& image, const Plan& plan, const QPoi
     }
 }
 
-QString rangeHoverText(const RangeFrame* frame,
+QString rangeHoverText(const GraphicsRangeHandle& frame,
                        const RangeFrameChannel channel,
                        const GraphicsLengthDisplayUnit lengthDisplayUnit,
                        const QPoint& pixel)
 {
     const QString channelName = rangeChannelName(frame, channel);
-    const auto range = frame != nullptr ? GraphicsRangeReader(*frame) : GraphicsRangeReader();
+    const auto range = GraphicsRangeReader(frame);
     if (pixel.x() < 0 || pixel.y() < 0 || pixel.x() >= range.width() || pixel.y() >= range.height())
     {
         return tr("X%1 Y%2 | %3 --")
@@ -397,17 +397,17 @@ QString rangeHoverText(const RangeFrame* frame,
              QString::number(*value, 'g', std::numeric_limits<float>::max_digits10));
 }
 
-std::optional<double> rangeChannelValueAt(const RangeFrame* frame,
+std::optional<double> rangeChannelValueAt(const GraphicsRangeHandle& frame,
                                           const RangeFrameChannel channel,
                                           const QPoint& pixel)
 {
-    if (frame == nullptr) return std::nullopt;
-    return GraphicsRangeReader(*frame).value(channel, pixel.x(), pixel.y(), GraphicsLengthUnit::Millimeter);
+    if (!frame) return std::nullopt;
+    return GraphicsRangeReader(frame).value(channel, pixel.x(), pixel.y(), GraphicsLengthUnit::Millimeter);
 }
 
-QString rangeChannelName(const RangeFrame* frame, const RangeFrameChannel channel)
+QString rangeChannelName(const GraphicsRangeHandle& frame, const RangeFrameChannel channel)
 {
-    if (frame != nullptr)
+    if (frame)
     {
         const MeasurementFieldDescriptor* descriptor = nullptr;
         switch (channel)

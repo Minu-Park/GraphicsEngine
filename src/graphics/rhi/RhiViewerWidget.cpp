@@ -1,6 +1,7 @@
 #include "RhiViewerWidget.h"
 
 #include "engine/GraphicsDiagnosticBuffers.h"
+#include "engine/GraphicsFrameInternals.h"
 #include "graphics/LengthReadout.h"
 #include "graphics/PresentationCompletion.h"
 
@@ -187,7 +188,7 @@ void RhiViewerWidget::setScalarImage(const GraphicsImage& image, const std::uint
 }
 
 bool RhiViewerWidget::setPreparedRange(OrganizedSource::SurfaceTopology topology,
-                                     std::shared_ptr<const RangeFrame> source,
+                                     GraphicsRangeHandle source,
                                      const std::uint64_t revision)
 {
     auto payload = makeDrawPayload(std::move(topology), std::move(source), ++m_internalRevision);
@@ -218,8 +219,12 @@ bool RhiViewerWidget::installPreparedDrawPayload(std::optional<DrawPayload> payl
 
 void RhiViewerWidget::setRangeFrame(RangeFrame&& frame, const std::uint64_t revision)
 {
-    auto source = std::make_shared<const RangeFrame>(std::move(frame));
-    auto topology = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(*source);
+    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
+    assembler.addRange("range", std::move(frame));
+    auto published = std::move(assembler).publish();
+    GraphicsRangeHandle source;
+    if (published) source = GraphicsRangeHandle(published.value(), published.value().ranges().front());
+    auto topology = source ? GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(source) : nullptr;
     if (topology) setPreparedRange(std::move(topology), std::move(source), revision);
     else present(std::nullopt, revision);
 }
@@ -235,7 +240,7 @@ void RhiViewerWidget::setInitialViewHint(std::optional<InitialView3D> hint)
     m_hint = std::move(hint);
 }
 
-void RhiViewerWidget::setPointCloud(PointCloudData&& points, std::shared_ptr<const RangeFrame> source,
+void RhiViewerWidget::setPointCloud(PointCloudData&& points, GraphicsRangeHandle source,
                                    std::vector<std::size_t> rows, const std::uint64_t revision)
 {
     present(makeDrawPayload(points, {std::move(source),std::move(rows),

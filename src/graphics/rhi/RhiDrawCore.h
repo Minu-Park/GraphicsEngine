@@ -50,7 +50,7 @@ using NativeRangeSurface = GraphicsRangeGeometry::detail::NativeRangeSurfaceGeom
 
 struct OrganizedSource
 {
-    std::shared_ptr<const RangeFrame> range;
+    GraphicsRangeHandle range;
     using RowStarts = std::vector<std::size_t>;
     using SurfaceTopology = std::shared_ptr<const NativeRangeSurface::Topology>;
     std::variant<RowStarts, SurfaceTopology> identity;
@@ -177,11 +177,11 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData&, std::uint64_t revision = 0,
     const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface&,
-    std::shared_ptr<const RangeFrame>, std::uint64_t revision,
+    GraphicsRangeHandle, std::uint64_t revision,
     const std::atomic<bool>* cancelled = nullptr);
 /** Packs organized surface positions and RGB directly from the Range and its topology. */
 [[nodiscard]] std::optional<DrawPayload> makeDrawPayload(OrganizedSource::SurfaceTopology,
-    std::shared_ptr<const RangeFrame>, std::uint64_t revision,
+    GraphicsRangeHandle, std::uint64_t revision,
     const std::atomic<bool>* cancelled = nullptr);
 [[nodiscard]] std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage, std::uint64_t revision,
     const std::atomic<bool>* cancelled = nullptr);

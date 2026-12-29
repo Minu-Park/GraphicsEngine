@@ -6,6 +6,7 @@
  */
 
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsResourceHandle.h"
 #include "engine/analysis/AnalysisTypes.h"
 
 #include <QDateTime>
@@ -41,7 +42,7 @@ struct MeasurementSnapshot
     std::optional<RangeFrameChannel> rangeChannel;
     std::optional<QImage> image;
     std::optional<GraphicsImage> nativeImage;
-    std::shared_ptr<const RangeFrame> rangeFrame;
+    GraphicsRangeHandle rangeFrame;
 
     /** Exact selected image's explicit coverage, owned as metadata only. */
     struct OwnedRasterCoverage
@@ -86,26 +87,10 @@ struct MeasurementSnapshot
         const GraphicsImage& image,
         const QString& sourceFormat = QString());
 
-    /**
-     * @brief Captures a RangeFrame source by deep value copy.
-     * @param sourceId Canonical source identity.
-     * @param generation Monotonic accepted-payload generation.
-     * @param frame RangeFrame to retain for calculation.
-     * @param sourceFormat Optional producer/source description.
-     * @param rangeChannel RangeFrame field selected for this snapshot.
-     * @return An owned range snapshot.
-     */
-    [[nodiscard]] static MeasurementSnapshot fromRangeFrame(
-        const QString& sourceId,
-        std::uint64_t generation,
-        const RangeFrame& frame,
-        const QString& sourceFormat = QString(),
-        std::optional<RangeFrameChannel> rangeChannel = std::nullopt);
-
-    /** @brief Retains an immutable range source without copying its sample arrays. */
+    /** @brief Retains an immutable range resource together with its frame, without copying sample arrays. */
     [[nodiscard]] static MeasurementSnapshot fromRangeFrame(
         const QString& sourceId, std::uint64_t generation,
-        std::shared_ptr<const RangeFrame> frame, const QString& sourceFormat = QString(),
+        GraphicsRangeHandle frame, const QString& sourceFormat = QString(),
         std::optional<RangeFrameChannel> rangeChannel = std::nullopt);
 
     /** @brief Retains exactly one named immutable resource; no implicit resource fallback or range copy. */

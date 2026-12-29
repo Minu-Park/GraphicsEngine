@@ -6,6 +6,7 @@
 #ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
 #include "data/GraphicsMeshProjection.h"
 #endif
+#include "GraphicsRangeFixture.h"
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "engine/GraphicsFrameInternals.h"
 
@@ -178,6 +179,7 @@ int main()
             frame.validMask = std::move(mask).value();
         }
 
+        const auto handle = publishedRange(frame);
         const auto allocator = std::make_shared<TrackingAllocator>();
         GraphicsFrameContext context(allocator);
         GraphicsFrameAssembler output(context);
@@ -185,7 +187,7 @@ int main()
         pulses.store(0, std::memory_order_relaxed);
         pulseEnabled = true;
         const auto cancelled = GraphicsRangeGeometry::buildPointCloud(
-            output, frame, false, &rows, &stopSource);
+            output, handle, false, &rows, &stopSource);
         pulseEnabled = false;
         assert(pulses.load(std::memory_order_relaxed) == 1);
         assert(!stopSource.load(std::memory_order_relaxed));
@@ -194,7 +196,7 @@ int main()
         assert(allocator->last && !allocator->last.alive());
 
         // A new call with the reset flag is not poisoned and can publish.
-        auto retry = GraphicsRangeGeometry::buildPointCloud(output, frame, false, &rows, &stopSource);
+        auto retry = GraphicsRangeGeometry::buildPointCloud(output, handle, false, &rows, &stopSource);
         const auto expected = dense ? std::vector<std::size_t>{0, 2, 4, 6, 8}
                                     : std::vector<std::size_t>{0, 1, 3, 5, 7};
         assert(retry && rows == expected && output.openWriteRegions() == 0);

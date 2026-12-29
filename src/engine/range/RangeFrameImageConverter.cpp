@@ -167,7 +167,7 @@ using RgbBytes = std::array<uchar, 3>;
 
 }
 
-QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
+QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
                                          const RangeFrameChannel channel,
                                          const RangeImageDisplayOptions& displayOpts,
                                          const QRect& requestedRect, const QSize& requestedSize,
@@ -175,8 +175,9 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                                          const std::atomic<bool>* cancelled)
 {
     if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(frameHandle);
     if (!range) return {};
+    const RangeFrame& frame = *frameHandle;
 
     const std::size_t pixelCount = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);

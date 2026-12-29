@@ -63,25 +63,6 @@ class GraphicsRangeReader final
 public:
     GraphicsRangeReader() noexcept = default;
 
-    explicit GraphicsRangeReader(const RangeFrame& range)
-        : m_problem(graphics_frame_detail::payloadProblem(range))
-    {
-        if (m_problem != nullptr) return;
-        m_width = range.width;
-        m_height = range.height;
-        m_unit = range.lengthUnit;
-        m_physicalXY = range.hasPhysicalXY();
-        m_z = open(range.zValues, range.validMask, range.zScale, range.zOffset);
-        m_x = open(range.xValues, {});
-        m_y = open(range.yValues, {});
-        m_grid = {range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY,
-                  range.xOffset, range.yOffset, range.xScale, range.yColumnStep, range.xRowStep, range.yScale,
-                  m_x.samples().view<float>().value_or(GraphicsChannelView<float>{}),
-                  m_y.samples().view<float>().value_or(GraphicsChannelView<float>{})};
-        m_intensity = openAuxiliary(range.intensity, range.intensityRaw, range.intensityValidMask);
-        m_confidence = openAuxiliary(range.confidence, range.confidenceRaw, range.confidenceValidMask);
-    }
-
     explicit GraphicsRangeReader(const GraphicsRangeHandle& range)
         : GraphicsRangeReader(range ? GraphicsRangeReader(*range) : GraphicsRangeReader())
     {
@@ -186,6 +167,25 @@ public:
     }
 
 private:
+    explicit GraphicsRangeReader(const RangeFrame& range)
+        : m_problem(graphics_frame_detail::payloadProblem(range))
+    {
+        if (m_problem != nullptr) return;
+        m_width = range.width;
+        m_height = range.height;
+        m_unit = range.lengthUnit;
+        m_physicalXY = range.hasPhysicalXY();
+        m_z = open(range.zValues, range.validMask, range.zScale, range.zOffset);
+        m_x = open(range.xValues, {});
+        m_y = open(range.yValues, {});
+        m_grid = {range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY,
+                  range.xOffset, range.yOffset, range.xScale, range.yColumnStep, range.xRowStep, range.yScale,
+                  m_x.samples().view<float>().value_or(GraphicsChannelView<float>{}),
+                  m_y.samples().view<float>().value_or(GraphicsChannelView<float>{})};
+        m_intensity = openAuxiliary(range.intensity, range.intensityRaw, range.intensityValidMask);
+        m_confidence = openAuxiliary(range.confidence, range.confidenceRaw, range.confidenceValidMask);
+    }
+
     /** Where the samples are in X and Y, in the unit of the Range. */
     struct Grid
     {

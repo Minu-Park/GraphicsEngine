@@ -84,7 +84,7 @@ public:
         ImageHoverSampler::RasterCoverageSnapshotPtr latestRasterCoverage;
         GraphicsContentKind latestImageContent = GraphicsContentKind::Unspecified;
         std::optional<ImageColorView> colorView;
-        std::shared_ptr<const RangeFrame> latestRangeFrame;
+        GraphicsRangeHandle latestRangeFrame;
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
         QString latestSourcePixelText;
         bool presentationDirty = false;
@@ -289,18 +289,9 @@ public:
     /** Removes missing sources, restores the preferred source, and schedules one presentation pass. */
     void endSourceUpdate();
 
-    void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
+    void setRangeFrame(GraphicsRangeHandle frame, RangeFrameChannel channel);
     /** Adds or replaces one named range resource for the multi-resource preview. */
-    void setRangeFrame(const RangeFrame& frame,
-                       RangeFrameChannel channel,
-                       const QString& sourceId,
-                       const QString& sourceTitle);
-    /**
-     * @brief Adds or replaces one named range resource without copying it.
-     * @param frame Shared immutable frame retained by the source view; null or
-     *        invalid clears that source's range payload.
-     */
-    void setRangeFrame(std::shared_ptr<const RangeFrame> frame,
+    void setRangeFrame(GraphicsRangeHandle frame,
                        RangeFrameChannel channel,
                        const QString& sourceId,
                        const QString& sourceTitle);
@@ -426,7 +417,7 @@ private:
         std::optional<ImageColorView> colorView;
         // Shared with the source backend so a QVector reallocation or entry
         // reset cannot invalidate the frame used for hover and redisplay.
-        std::shared_ptr<const RangeFrame> latestRangeFrame;
+        GraphicsRangeHandle latestRangeFrame;
         RangeFrameChannel latestRangeChannel = RangeFrameChannel::Range;
         QString latestSourcePixelText;
         bool presentationDirty = false;

@@ -1,4 +1,5 @@
 #include "QtTestHangLimit.h"
+#include "GraphicsRangeFixture.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardColorCoverageSourceFixture.h"
 #include "GraphicsStandardLowBitMonoSourceFixture.h"
@@ -113,6 +114,11 @@ namespace
 constexpr quint16 kFileVersionMajor = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MAJOR);
 constexpr quint16 kFileVersionMinor = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_MINOR);
 constexpr quint16 kFileVersionPatch = static_cast<quint16>(GRAPHICSENGINE_FILE_VERSION_PATCH);
+
+const RangeFrame* payloadOf(const GraphicsRangeHandle& handle) noexcept
+{
+    return handle ? &*handle : nullptr;
+}
 
 /** Park an analysis worker until the GUI test observes the boundary under test. */
 class AnalysisPoolGate
@@ -2129,7 +2135,7 @@ private slots:
             frame.xValues = {};
             frame.yValues = {};
         }
-        const auto transform = GraphicsScreenProjection::sourceGridTransform(frame);
+        const auto transform = GraphicsScreenProjection::sourceGridTransform(publishedRange(frame));
         QVERIFY(std::abs(transform.rotationDegrees - expectedRotation) < 1.0e-9);
         QCOMPARE(transform.reflected, expectedReflected);
     }
@@ -2144,14 +2150,14 @@ private slots:
         range.zValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 0.0F});
         range.xValues = copySpan(builder, {0.0F, 1.0F, 0.0F, 1.0F});
         range.yValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F});
-        auto projection = GraphicsScreenProjection::sourceGridTransform(range);
+        auto projection = GraphicsScreenProjection::sourceGridTransform(publishedRange(range));
         QCOMPARE(projection.rotationDegrees, 0.0);
         QVERIFY(projection.reflected);
 
         // The top column edge is degenerate; the bottom edge is usable.
         range.xValues = copySpan(builder, {0.0F, 0.0F, 0.0F, 1.0F});
         range.yValues = copySpan(builder, {0.0F, 0.0F, 1.0F, 1.0F});
-        projection = GraphicsScreenProjection::sourceGridTransform(range);
+        projection = GraphicsScreenProjection::sourceGridTransform(publishedRange(range));
         QCOMPARE(projection.rotationDegrees, 0.0);
         QVERIFY(projection.reflected);
     }
@@ -2255,7 +2261,7 @@ private slots:
             if (!activeRoot(engine).ranges().empty())
             {
                 expectedProjection = GraphicsScreenProjection::sourceGridTransform(
-                    activeRoot(engine).ranges().front().payload);
+                    GraphicsRangeHandle(activeRoot(engine), activeRoot(engine).ranges().front()));
             }
             else
             {
@@ -2390,7 +2396,7 @@ private slots:
             QTRY_VERIFY(view->cameraState().has_value());
 
             const auto expected = GraphicsScreenProjection::sourceGridTransform(
-                activeRoot(engine).ranges().front().payload);
+                GraphicsRangeHandle(activeRoot(engine), activeRoot(engine).ranges().front()));
             QVERIFY2(view->screenProjection().reflected == expected.reflected
                      && std::abs(view->screenProjection().rotationDegrees - expected.rotationDegrees) < 1.0e-9,
                      qPrintable(QStringLiteral("%1: point cloud opened with rotation=%2 reflected=%3, expected %4/%5")
@@ -2621,7 +2627,7 @@ private slots:
         QTRY_VERIFY(view->cameraState().has_value());
 
         // Derived from the restored grid, not from the projected one.
-        const auto expected = GraphicsScreenProjection::sourceGridTransform(restored);
+        const auto expected = GraphicsScreenProjection::sourceGridTransform(publishedRange(restored));
         QVERIFY2(view->screenProjection().reflected == expected.reflected
                  && std::abs(view->screenProjection().rotationDegrees - expected.rotationDegrees) < 1.0e-9,
                  qPrintable(QStringLiteral("got %1/%2, expected %3/%4")
@@ -2642,8 +2648,8 @@ private slots:
     void toolbarRotationUsesDisplayedDirections()
     {
         View3DBackend backend;
-        const auto source = std::make_shared<const RangeFrame>(makeRange());
-        auto prepared = GraphicsViewerPreparedRange::build(*source, {}, nullptr);
+        const GraphicsRangeHandle source = publishedRange(makeRange());
+        auto prepared = GraphicsViewerPreparedRange::build(source, {}, nullptr);
         QVERIFY(prepared);
         const auto extent = prepared->extent();
         auto holder = packPreparedRangeDrawPayload(prepared->value, source, {}, nullptr);
@@ -2747,8 +2753,8 @@ private slots:
         QTRY_VERIFY(view->stagedInspectionRevision() != surfaceStaged);
         QTRY_VERIFY(!view->hasTriangles());
         const auto cloudProjection = view->screenProjection();
-        const auto expectedSurface = GraphicsScreenProjection::sourceGridTransform(second);
-        const auto expectedCloud = GraphicsScreenProjection::sourceGridTransform(first);
+        const auto expectedSurface = GraphicsScreenProjection::sourceGridTransform(publishedRange(second));
+        const auto expectedCloud = GraphicsScreenProjection::sourceGridTransform(publishedRange(first));
         QCOMPARE(surfaceProjection.reflected, expectedSurface.reflected);
         QVERIFY(std::abs(std::remainder(surfaceProjection.rotationDegrees - expectedSurface.rotationDegrees, 360.0)) < 1e-9);
         QCOMPARE(cloudProjection.reflected, expectedCloud.reflected);
@@ -3593,7 +3599,7 @@ void GraphicsEngineFrameRoutingTests::failedPreparedPayloadCallbackMayDestroyOrC
             result.drawPayload = holder;
             if (kind == Kind::Surface)
             {
-                auto prepared = GraphicsViewerPreparedRange::build(*source, {}, nullptr);
+                auto prepared = GraphicsViewerPreparedRange::build(source, {}, nullptr);
                 QVERIFY(prepared);
                 result.surface = std::make_shared<GraphicsViewerPreparedRange>(std::move(*prepared));
             }
@@ -6810,7 +6816,7 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDropsQueuedDerivedBuilds()
     QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::PointCloud3D, true));
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
     const auto shownSource = engine.currentFrameView().rangeFrame;
-    QCOMPARE(engine.m_displayedDerivedSource, shownSource);
+    QVERIFY(engine.m_displayedDerivedSource == shownSource);
 
     // Hold the single derived worker so range A stays running and range B stays queued.
     QSemaphore entered, release;
@@ -6840,12 +6846,12 @@ void GraphicsEngineFrameRoutingTests::hiddenViewerDropsQueuedDerivedBuilds()
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
     QCoreApplication::processEvents();
     QVERIFY(!engine.m_derivedBuildPipeline->inFlight());
-    QCOMPARE(engine.m_displayedDerivedSource, shownSource);
+    QVERIFY(engine.m_displayedDerivedSource == shownSource);
 
     host.reveal();
     QTRY_VERIFY(engine.isVisible());
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-    QTRY_COMPARE(engine.m_displayedDerivedSource, newest);
+    QTRY_VERIFY(engine.m_displayedDerivedSource == newest);
 }
 
 // #783: a Live ticket hidden during its analysis still commits once; automatic Live analysis then
@@ -7320,13 +7326,13 @@ void GraphicsEngineFrameRoutingTests::excludesResourcesFromOtherGroups()
     GraphicsViewer engine(GraphicsFrameContext::local());
     engine.setFrame(frame);
     QVERIFY(engine.currentFrameView().nativeImage.has_value());
-    QVERIFY(engine.currentFrameView().rangeFrame == nullptr);
+    QVERIFY(!engine.currentFrameView().rangeFrame);
 
     QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
     QVERIFY(!engine.currentFrameView().nativeImage.has_value());
-    QVERIFY(engine.currentFrameView().rangeFrame != nullptr);
+    QVERIFY(engine.currentFrameView().rangeFrame);
     // GE-37: the scene mirror aliases the frame's resource instead of copying it.
-    QCOMPARE(engine.currentFrameView().rangeFrame.get(), &activeRoot(engine).ranges().front().payload);
+    QCOMPARE(payloadOf(engine.currentFrameView().rangeFrame), &activeRoot(engine).ranges().front().payload);
 }
 
 // GE-37: active resources are shared with the current frame, and a view keeps
@@ -7345,11 +7351,11 @@ void GraphicsEngineFrameRoutingTests::activeResourcesAliasCurrentFrame()
     QVERIFY(selectResourceById(engine, QStringLiteral("surface")));
     QCOMPARE(engine.m_activeView.surfaceMeshData.get(), &activeRoot(engine).surfaces().front().payload);
     QVERIFY(selectResourceById(engine, QStringLiteral("range")));
-    const std::shared_ptr<const RangeFrame> retained = engine.currentFrameView().rangeFrame;
-    QCOMPARE(retained.get(), &activeRoot(engine).ranges().front().payload);
+    const GraphicsRangeHandle retained = engine.currentFrameView().rangeFrame;
+    QCOMPARE(payloadOf(retained), &activeRoot(engine).ranges().front().payload);
 
     engine.setFrame(rangeFrameWith(makeRange()));
-    QVERIFY(retained.get() != engine.currentFrameView().rangeFrame.get());
+    QVERIFY(payloadOf(retained) != payloadOf(engine.currentFrameView().rangeFrame));
     QCOMPARE(retained->width, 2); // still readable: shared ownership of the old frame
 }
 
@@ -7369,7 +7375,7 @@ void GraphicsEngineFrameRoutingTests::preservesResourceLocalViewsInSaveSnapshot(
     engine.setFrame(frame);
     const GraphicsSaveSnapshot saved = engine.saveSnapshotForSave();
     QVERIFY(saved.frame);
-    QCOMPARE(saved.selected.range.get(), &saved.frame->ranges().front().payload);
+    QCOMPARE(payloadOf(saved.selected.range), &saved.frame->ranges().front().payload);
     QCOMPARE(saved.selected.surface.get(), &saved.frame->surfaces().front().payload);
     QVERIFY(!saved.hasFrameOverrides());
     QVERIFY(saved.selected.rangeView.has_value());
@@ -8063,10 +8069,10 @@ void GraphicsEngineFrameRoutingTests::derivedModesShareOneWorkerAndLatestPending
     QVERIFY(engine.m_derivedBuildPipeline->hasPending());
     engine.setFrame(rangeFrameWith(makeRangeGrid(16, 16, 20)));
     QCOMPARE(engine.m_derivedBuildPipeline->poolForTest().maxThreadCount(), 1);
-    QCOMPARE(engine.m_derivedBuildPipeline->pendingSourceForTest(), engine.currentFrameView().rangeFrame);
+    QVERIFY(engine.m_derivedBuildPipeline->pendingSourceForTest() == engine.currentFrameView().rangeFrame);
     release.release();
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-    QCOMPARE(engine.m_displayedDerivedSource, engine.currentFrameView().rangeFrame);
+    QVERIFY(engine.m_displayedDerivedSource == engine.currentFrameView().rangeFrame);
     QVERIFY(engine.m_cachedSurfaceTopology == nullptr);
     QCOMPARE(engine.statusSummaryText(), QStringLiteral("256 pts"));
 }
@@ -8090,16 +8096,16 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
     QVERIFY(engine.m_derivedBuildPipeline->inFlight());
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
     const RangeFrame* const first = &activeRoot(engine).ranges().front().payload;
-    QCOMPARE(engine.m_displayedDerivedSource.get(), first);
+    QCOMPARE(payloadOf(engine.m_displayedDerivedSource), first);
 
     // Large frames keep the next build running while a newer frame arrives.
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 10.0F)));
-    QCOMPARE(engine.m_displayedDerivedSource.get(), first);
+    QCOMPARE(payloadOf(engine.m_displayedDerivedSource), first);
     QVERIFY(engine.m_derivedBuildPipeline->isRunning());
     engine.setFrame(rangeFrameWith(makeRangeGrid(2000, 1500, 20.0F)));
     const RangeFrame* const latest = &activeRoot(engine).ranges().front().payload;
     QVERIFY(engine.m_derivedBuildPipeline->hasPending());
-    QCOMPARE(engine.m_displayedDerivedSource.get(), first);
+    QCOMPARE(payloadOf(engine.m_displayedDerivedSource), first);
 
     QElapsedTimer timeout;
     timeout.start();
@@ -8108,7 +8114,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildsOffGuiThread()
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
     }
     QVERIFY(!engine.m_derivedBuildPipeline->inFlight());
-    QCOMPARE(engine.m_displayedDerivedSource.get(), latest);
+    QCOMPARE(payloadOf(engine.m_displayedDerivedSource), latest);
     QCOMPARE(engine.statusSummaryText(), surface ? QStringLiteral("2000x1500") : QStringLiteral("3000000 pts"));
 }
 
@@ -8131,10 +8137,10 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsShownWhileNewerWai
     engine.resize(320, 240);
     engine.show();
     QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
-    const auto displayed = [&engine] { return engine.m_displayedDerivedSource.get(); };
+    const auto displayed = [&engine] { return payloadOf(engine.m_displayedDerivedSource); };
     const auto submit = [&engine](const int width) {
         engine.setFrame(rangeFrameWith(makeRangeGrid(width, 16, 0.0F)));
-        return engine.currentFrameView().rangeFrame.get();
+        return payloadOf(engine.currentFrameView().rangeFrame);
     };
     submit(8);
     AnalysisPoolGate initial(engine.m_derivedBuildPipeline->poolForTest());
@@ -8218,12 +8224,12 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvali
     QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
     const auto submit = [&engine](RangeFrame range) {
         engine.setFrame(rangeFrameWith(std::move(range)));
-        return engine.currentFrameView().rangeFrame.get();
+        return payloadOf(engine.currentFrameView().rangeFrame);
     };
     submit(makeRangeGrid(8, 16, 0.0F));
     QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-    const RangeFrame* const before = engine.m_displayedDerivedSource.get();
+    const RangeFrame* const before = payloadOf(engine.m_displayedDerivedSource);
     QVERIFY(before != nullptr);
 
     AnalysisPoolGate beforeFirst(engine.m_derivedBuildPipeline->poolForTest());
@@ -8257,7 +8263,7 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvali
     if (engine.displayMode() != GraphicsDisplayMode::Surface3D)
         QVERIFY(engine.setDisplayModeInternal(GraphicsDisplayMode::Surface3D, true));
     QVERIFY(engine.m_derivedBuildPipeline->hasPending());
-    const RangeFrame* const kept = engine.m_displayedDerivedSource.get();
+    const RangeFrame* const kept = payloadOf(engine.m_displayedDerivedSource);
     QVERIFY(kept == nullptr || kept == before);
 
     if (!built)
@@ -8266,11 +8272,11 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvali
         QVERIFY(beforeNewest.waitForEntry());
     }
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->hasPending());
-    QVERIFY(engine.m_displayedDerivedSource.get() != outdated);
-    QCOMPARE(engine.m_displayedDerivedSource.get(), kept);
+    QVERIFY(payloadOf(engine.m_displayedDerivedSource) != outdated);
+    QCOMPARE(payloadOf(engine.m_displayedDerivedSource), kept);
     beforeNewest.release();
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-    QCOMPARE(engine.m_displayedDerivedSource.get(), newest);
+    QCOMPARE(payloadOf(engine.m_displayedDerivedSource), newest);
 }
 
 void GraphicsEngineFrameRoutingTests::directGeometryIsPackedByTheWorkerForRhi_data()
@@ -8501,7 +8507,7 @@ void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange()
     AnalysisPoolGate gate(engine.m_derivedBuildPipeline->poolForTest());
     QVERIFY(gate.waitForEntry());
     engine.setFrame(rangeFrameWith(makeRangeGrid(20, 16, 0.0F)));
-    const RangeFrame* const newest = engine.currentFrameView().rangeFrame.get();
+    const RangeFrame* const newest = payloadOf(engine.currentFrameView().rangeFrame);
     if (change == QLatin1String("unit"))
     {
         auto options = engine.displayOptions();
@@ -8516,7 +8522,7 @@ void GraphicsEngineFrameRoutingTests::derivedBuildSurvivesPresentationChange()
     QVERIFY(engine.m_derivedBuildPipeline->inFlight());
     gate.release();
     QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-    QCOMPARE(engine.m_displayedDerivedSource.get(), newest);
+    QCOMPARE(payloadOf(engine.m_displayedDerivedSource), newest);
 }
 
 void GraphicsEngineFrameRoutingTests::refusedCameraAdjustmentChangesNothing_data()
@@ -8651,7 +8657,7 @@ void GraphicsEngineFrameRoutingTests::derivedRangeBuildSurvivesClearAndDestructi
         engine.clearData();
         QVERIFY(stopped->load());
         QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
-        QVERIFY(engine.m_displayedDerivedSource == nullptr);
+        QVERIFY(!engine.m_displayedDerivedSource);
         QCOMPARE(engine.m_longTaskDepth, 0);
     }
     std::shared_ptr<std::atomic<bool>> stopped;
@@ -10039,11 +10045,11 @@ void GraphicsEngineFrameRoutingTests::f1InactiveSourceCommitForwardsAllResources
     auto* rangeBackendB = sourceBackendFor(*engine.m_imageBackend, rangePageB);
     QVERIFY(rangeBackendB != nullptr);
     const auto saveSourceB = rangeBackendB->saveImageSource();
-    QVERIFY(saveSourceB.rangeFrame != nullptr);
-    QVERIFY(saveSourceB.rangeFrame.get() == &rootB->ranges().front().payload);
+    QVERIFY(saveSourceB.rangeFrame);
+    QVERIFY(payloadOf(saveSourceB.rangeFrame) == &rootB->ranges().front().payload);
     QCOMPARE(saveSourceB.rangeFrame->zValues.data()[0], 200.0F);
-    QVERIFY(engine.currentFrameView().rangeFrame != nullptr);
-    QVERIFY(engine.currentFrameView().rangeFrame.get() == &rootB->ranges().front().payload);
+    QVERIFY(engine.currentFrameView().rangeFrame);
+    QVERIFY(payloadOf(engine.currentFrameView().rangeFrame) == &rootB->ranges().front().payload);
     // Visible page filter in Range2D still shows range pages only.
     bool sawRangePageB = false;
     for (const Graphics2DPageState& page : engine.viewState().pages)
@@ -10201,8 +10207,8 @@ void GraphicsEngineFrameRoutingTests::f1WarmedSameShapeCommitReusesPagesWithoutW
     auto* rangeBackendB = sourceBackendFor(*engine.m_imageBackend, pageIdsB.back());
     QVERIFY(rangeBackendB != nullptr);
     const auto saveSourceB = rangeBackendB->saveImageSource();
-    QVERIFY(saveSourceB.rangeFrame != nullptr);
-    QVERIFY(saveSourceB.rangeFrame.get() == &rootB->ranges().front().payload);
+    QVERIFY(saveSourceB.rangeFrame);
+    QVERIFY(payloadOf(saveSourceB.rangeFrame) == &rootB->ranges().front().payload);
     QCOMPARE(saveSourceB.rangeFrame->zValues.data()[0], 119.0F);
 
     // A topology-changing commit (source B drops its Range tab) re-syncs the
@@ -11270,7 +11276,7 @@ void GraphicsEngineFrameRoutingTests::f2bGridLayoutPreferenceVsEffectivePresenta
         if (candidate->property("graphicsSourceId").toString() == tabB) bPageBackend = candidate;
     }
     QVERIFY(c1PageBackend != nullptr && bPageBackend != nullptr && c1PageBackend != bPageBackend);
-    QVERIFY(c1PageBackend->saveImageSource().rangeFrame != nullptr);
+    QVERIFY(c1PageBackend->saveImageSource().rangeFrame);
     QVERIFY(engine.roiRecords(tabC1).has_value());
     QVERIFY(!engine.roiRecords(tabB).has_value());
 
@@ -11519,7 +11525,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerTabGenerationIsolationAndStaleDerive
         QCOMPARE(engine.m_activeView.activeTabId, tabB);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
         QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("image.b"));
-        QVERIFY(engine.m_displayedDerivedSource == nullptr);
+        QVERIFY(!engine.m_displayedDerivedSource);
         QCOMPARE(entryOf("image.b")->tabGeneration, generationBBefore);
     }
 
@@ -11540,7 +11546,7 @@ void GraphicsEngineFrameRoutingTests::f2cPerTabGenerationIsolationAndStaleDerive
         release.release();
         QTRY_VERIFY(!engine.derivedBuildInFlightForTest());
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
-        QVERIFY(engine.m_displayedDerivedSource == nullptr);
+        QVERIFY(!engine.m_displayedDerivedSource);
     }
 }
 
@@ -13975,7 +13981,7 @@ void GraphicsEngineFrameRoutingTests::singleResourceSavePinsSelectionAtClick()
     // The snapshot taken at the click is unchanged and still holds the committed root it named.
     QCOMPARE(click.selected.rangeId, std::string("r2"));
     QVERIFY(click.scene.sources.front().root == rootAtClick);
-    QVERIFY(click.selected.range != nullptr);
+    QVERIFY(click.selected.range);
     QCOMPARE(click.materializeSelection().ranges().size(), std::size_t(1));
     QCOMPARE(click.materializeSelection().ranges().front().descriptor.id, std::string("r2"));
 }
@@ -14096,7 +14102,7 @@ void GraphicsEngineFrameRoutingTests::sourceUpdateWithdrawalSettlesPendingPageWo
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 10.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
     QVERIFY(bBackend);
@@ -14104,7 +14110,7 @@ void GraphicsEngineFrameRoutingTests::sourceUpdateWithdrawalSettlesPendingPageWo
 
     options.limitToMonitorRefresh = true;
     backend.setDisplayOptions(options);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 20.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
 
     // One completion waits for the whole Grid pass, the other waits on the page's own backend.
@@ -14193,13 +14199,13 @@ void GraphicsEngineFrameRoutingTests::defaultPageRetirementPathsSettlePendingCon
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 5.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 5.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     QCOMPARE(backend.activeSource(), QStringLiteral("b"));
 
     const auto presentDefault = [&](const float value)
     {
-        backend.setRangeFrame(makeRangeGrid(8, 8, value), RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, value)), RangeFrameChannel::Range);
         QTRY_VERIFY2(defaultBackend->hasDisplayableImage(),
                      "the retained default precondition payload was not displayed");
         QTRY_VERIFY(!defaultBackend->conversionBusy());
@@ -14214,7 +14220,7 @@ void GraphicsEngineFrameRoutingTests::defaultPageRetirementPathsSettlePendingCon
     {
         options.limitToMonitorRefresh = true;
         backend.setDisplayOptions(options);
-        backend.setRangeFrame(makeRangeGrid(8, 8, value), RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, value)), RangeFrameChannel::Range);
         // The older frame stays displayed while the newer contribution is still pending.
         QVERIFY2(defaultBackend->hasDisplayableImage(),
                  "the retained default lost its displayed frame before retirement");
@@ -14238,7 +14244,7 @@ void GraphicsEngineFrameRoutingTests::defaultPageRetirementPathsSettlePendingCon
     // Keep "b" selected: preferring the reset default lets phase A reapply the fallback page and
     // clear the stale backend before settlement, hiding whether phase B1a still owns that clear.
     backend.beginSourceUpdate(QStringLiteral("b"));
-    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 30.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     backend.endSourceUpdate();
     QCOMPARE(sourceCancelledOutcome(counters, "__default__"), std::uint64_t(1));
@@ -14295,9 +14301,9 @@ void GraphicsEngineFrameRoutingTests::removalCompletionReentrancy()
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 10.0F)), RangeFrameChannel::Range,
                           QStringLiteral("a"), QStringLiteral("A"));
-    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 20.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
     QVERIFY(bBackend);
@@ -14310,7 +14316,7 @@ void GraphicsEngineFrameRoutingTests::removalCompletionReentrancy()
         if (action == QStringLiteral("setImage"))
         {
             // The same page ID is re-registered while the old page is being retired.
-            backend.setRangeFrame(makeRangeGrid(8, 8, 77.0F), RangeFrameChannel::Range,
+            backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 77.0F)), RangeFrameChannel::Range,
                                   QStringLiteral("b"), QStringLiteral("B"));
         }
         else if (action == QStringLiteral("removeOther"))
@@ -14382,12 +14388,12 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range);
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 10.0F)), RangeFrameChannel::Range);
     if (!removingDefault)
     {
-        backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+        backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 20.0F)), RangeFrameChannel::Range,
                               QStringLiteral("a"), QStringLiteral("A"));
-        backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+        backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 30.0F)), RangeFrameChannel::Range,
                               QStringLiteral("b"), QStringLiteral("B"));
         backend.setActiveSource(QStringLiteral("a"));
     }
@@ -14427,10 +14433,10 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
         // Queue an MSIB completion for the retained default page and run a presentation pass so
         // it moves into the entry's deferred queue. Retirement drains that queue in phase B2,
         // after the retained default clear, so the reinstall uses the scheduled path.
-        backend.setRangeFrame(makeRangeGrid(2000, 1500, 90.0F), RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(makeRangeGrid(2000, 1500, 90.0F)), RangeFrameChannel::Range);
         QVERIFY(defaultBackend->conversionBusy());
         backend.whenPresented(reinstall);
-        backend.setRangeFrame(makeRangeGrid(2000, 1500, 91.0F), RangeFrameChannel::Range);
+        backend.setRangeFrame(publishedRange(makeRangeGrid(2000, 1500, 91.0F)), RangeFrameChannel::Range);
         QVERIFY(defaultBackend->conversionBusy());
     }
     else
@@ -14443,7 +14449,7 @@ void GraphicsEngineFrameRoutingTests::defaultReinstallDuringRetirementSurvivesSe
     if (path == QStringLiteral("sourceUpdate"))
     {
         backend.beginSourceUpdate(QStringLiteral("a"));
-        backend.setRangeFrame(makeRangeGrid(8, 8, 40.0F), RangeFrameChannel::Range,
+        backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 40.0F)), RangeFrameChannel::Range,
                               QStringLiteral("a"), QStringLiteral("A"));
         backend.endSourceUpdate();
     }
@@ -14486,7 +14492,7 @@ void GraphicsEngineFrameRoutingTests::defaultBackendWaiterReinstallSurvivesRetir
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
-    backend.setRangeFrame(makeRangeGrid(2000, 1500, 90.0F), RangeFrameChannel::Range);
+    backend.setRangeFrame(publishedRange(makeRangeGrid(2000, 1500, 90.0F)), RangeFrameChannel::Range);
     QPointer<ImageViewBackend> defaultBackend =
         sourceBackendFor(backend, QStringLiteral("__default__"));
     QVERIFY(defaultBackend);
@@ -14527,9 +14533,9 @@ void GraphicsEngineFrameRoutingTests::staleQueuedActivationDoesNotSelectReplacem
     backend.resize(320, 240);
     backend.setSources({{QStringLiteral("a"), QStringLiteral("A")},
                         {QStringLiteral("b"), QStringLiteral("B")}});
-    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 10.0F)), RangeFrameChannel::Range,
                           QStringLiteral("a"), QStringLiteral("A"));
-    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 20.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     backend.setActiveSource(QStringLiteral("a"));
     QCOMPARE(backend.activeSource(), QStringLiteral("a"));
@@ -14542,7 +14548,7 @@ void GraphicsEngineFrameRoutingTests::staleQueuedActivationDoesNotSelectReplacem
                       Qt::NoModifier);
     QCoreApplication::sendEvent(oldPage, &press);
     backend.removeSource(QStringLiteral("b"));
-    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 30.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     QVERIFY(sourcePageFor(backend, QStringLiteral("b")) != nullptr);
 
@@ -14563,9 +14569,9 @@ void GraphicsEngineFrameRoutingTests::staleQueuedConversionIdleDoesNotScheduleRe
     GraphicsDisplayOptions options;
     options.limitToMonitorRefresh = false;
     backend.setDisplayOptions(options);
-    backend.setRangeFrame(makeRangeGrid(8, 8, 10.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 10.0F)), RangeFrameChannel::Range,
                           QStringLiteral("a"), QStringLiteral("A"));
-    backend.setRangeFrame(makeRangeGrid(8, 8, 20.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 20.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     QPointer<ImageViewBackend> bBackend = sourceBackendFor(backend, QStringLiteral("b"));
     QVERIFY(bBackend);
@@ -14582,7 +14588,7 @@ void GraphicsEngineFrameRoutingTests::staleQueuedConversionIdleDoesNotScheduleRe
         GraphicsDisplayOptions paced;
         paced.limitToMonitorRefresh = true;
         backend.setDisplayOptions(paced);
-        backend.setRangeFrame(makeRangeGrid(8, 8, 77.0F), RangeFrameChannel::Range,
+        backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 77.0F)), RangeFrameChannel::Range,
                               QStringLiteral("b"), QStringLiteral("B"));
         if (auto* timer = backend.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly))
         {
@@ -14605,7 +14611,7 @@ void GraphicsEngineFrameRoutingTests::staleQueuedConversionIdleDoesNotScheduleRe
         Qt::DirectConnection);
 
     // Finish a conversion so conversionIdle is queued while the old page still exists.
-    backend.setRangeFrame(makeRangeGrid(8, 8, 30.0F), RangeFrameChannel::Range,
+    backend.setRangeFrame(publishedRange(makeRangeGrid(8, 8, 30.0F)), RangeFrameChannel::Range,
                           QStringLiteral("b"), QStringLiteral("B"));
     QTRY_VERIFY(actionDone);
     QVERIFY(posted);
@@ -15458,8 +15464,8 @@ void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransf
         const auto detachedRoot = detached.activeSourceSnapshot();
         QVERIFY(detachedRoot.has_value() && detachedRoot->root.get() == rootBefore.get());
         const auto saveSource = detached.m_imageBackend->saveImageSource();
-        QVERIFY(saveSource.rangeFrame != nullptr
-                && saveSource.rangeFrame.get() == &rootBefore->ranges().front().payload);
+        QVERIFY(saveSource.rangeFrame
+                && payloadOf(saveSource.rangeFrame) == &rootBefore->ranges().front().payload);
         QTRY_VERIFY(detached.presentationStats().painted > 0U);
 
         // Edit the 2D view on the Detached GV, then Attach Back even though the
@@ -15712,7 +15718,7 @@ void GraphicsEngineFrameRoutingTests::f3StalePreTransferFencingAnalysisIsolation
 
         release.release();
         QTRY_VERIFY(!engine.derivedBuildInFlightForTest());
-        QVERIFY(engine.m_displayedDerivedSource == nullptr);
+        QVERIFY(!engine.m_displayedDerivedSource);
         QCOMPARE(engine.m_activeView.activeTabId, tabB);
         QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
 
@@ -16375,8 +16381,8 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         QVERIFY(detachedEntry != nullptr);
         QCOMPARE(detachedEntry->committedRevision, engine.m_sourceState.sourceSlots.front().revision);
         const auto saveSource = detached.m_imageBackend->saveImageSource();
-        QVERIFY(saveSource.rangeFrame != nullptr);
-        QVERIFY(saveSource.rangeFrame.get()
+        QVERIFY(saveSource.rangeFrame);
+        QVERIFY(payloadOf(saveSource.rangeFrame)
                 == &engine.m_sourceState.sourceSlots.front().root->ranges().front().payload);
         QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 42.0F);
         const auto viewport = detached.viewState().viewport2D;
@@ -16426,8 +16432,8 @@ void GraphicsEngineFrameRoutingTests::f3InTransitReservationAndLatestRevisionRef
         QCOMPARE(detached.attachedTabCount(), 0);
         QCOMPARE(f3TabIdOf(engine, "range.a"), tabA);
         const auto saveSource = engine.m_imageBackend->saveImageSource();
-        QVERIFY(saveSource.rangeFrame != nullptr);
-        QVERIFY(saveSource.rangeFrame.get()
+        QVERIFY(saveSource.rangeFrame);
+        QVERIFY(payloadOf(saveSource.rangeFrame)
                 == &engine.m_sourceState.sourceSlots.front().root->ranges().front().payload);
         QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 77.0F);
     }
@@ -16578,10 +16584,10 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
     const auto* detachedEntry = f3EntryOf(detached, tabA);
     QVERIFY(detachedEntry != nullptr);
     QCOMPARE(detachedEntry->committedRevision, engine.m_sourceState.sourceSlots.front().revision);
-    QTRY_VERIFY(detached.m_imageBackend->saveImageSource().rangeFrame != nullptr
+    QTRY_VERIFY(bool(detached.m_imageBackend->saveImageSource().rangeFrame)
                 && detached.m_imageBackend->saveImageSource().rangeFrame->zValues.data()[0] == 55.0F);
     const auto saveSource = detached.m_imageBackend->saveImageSource();
-    QVERIFY(saveSource.rangeFrame != nullptr);
+    QVERIFY(saveSource.rangeFrame);
     QCOMPARE(saveSource.rangeFrame->zValues.data()[0], 55.0F);
 
     // Revalidation after cancellation callbacks during attachDataTab:
@@ -16719,7 +16725,7 @@ void GraphicsEngineFrameRoutingTests::f3DetachedHostRejectsProducerIngress()
         QVERIFY(dest.m_sourceState.sourceSlots.front().root.get()
                 == origin.m_sourceState.sourceSlots.front().root.get());
         const auto refreshed = dest.m_imageBackend->saveImageSource();
-        QVERIFY(refreshed.rangeFrame != nullptr);
+        QVERIFY(refreshed.rangeFrame);
         QCOMPARE(refreshed.rangeFrame->zValues.data()[0], 88.0F);
     }
 }
@@ -16817,7 +16823,7 @@ void GraphicsEngineFrameRoutingTests::f3TakeAndAttachReentrancyDiscipline()
         QCOMPARE(detached.attachedTabCount(), 1);
         QCOMPARE(engine.attachedTabCount(), 1);
         const auto refreshed = detached.m_imageBackend->saveImageSource();
-        QVERIFY(refreshed.rangeFrame != nullptr);
+        QVERIFY(refreshed.rangeFrame);
         QCOMPARE(refreshed.rangeFrame->zValues.data()[0], 42.0F);
         const auto detachedRoot = detached.activeSourceSnapshot();
         QVERIFY(detachedRoot.has_value());

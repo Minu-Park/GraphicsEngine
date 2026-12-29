@@ -569,7 +569,7 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarField
         complete = fill([&](std::size_t vertex) { return values[vertex]; });
     } else {
         const auto& organized = std::get<OrganizedSource>(*payload.source);
-        const GraphicsRangeReader range(*organized.range);
+        const GraphicsRangeReader range(organized.range);
         const auto field = rangeChannel(organized, source) == ScalarFieldSource::Intensity
             ? RangeFrameChannel::Intensity : RangeFrameChannel::Confidence;
         const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity);
@@ -642,7 +642,7 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
     if (!hasPointRowStarts(*source.range, *rows, count))
         return std::nullopt;
     const auto& frame = *source.range;
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(source.range);
     if (!range.hasPhysicalXY()) return std::nullopt;
     // Original row-order samples supply both the position and RGB. Compact
     // coordinates and scalar arrays are unnecessary for the renderer.
@@ -710,7 +710,7 @@ std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uin
 namespace
 {
 std::optional<DrawPayload> packOrganizedSurface(
-    OrganizedSource::SurfaceTopology topology, std::shared_ptr<const RangeFrame> range,
+    OrganizedSource::SurfaceTopology topology, GraphicsRangeHandle range,
     std::uint64_t revision, const std::vector<std::uint8_t>* compactColors,
     const std::atomic<bool>* cancelled)
 {
@@ -733,7 +733,7 @@ std::optional<DrawPayload> packOrganizedSurface(
             return std::nullopt;
     }
     const auto first = topology->validIndices.front();
-    const GraphicsRangeReader reader(*range);
+    const GraphicsRangeReader reader(range);
     const auto width = static_cast<std::size_t>(range->width);
     const auto origin = reader.position(static_cast<int>(first % width), static_cast<int>(first / width));
     if (!origin || !validOrigin(origin.xyz())) return std::nullopt;
@@ -779,7 +779,7 @@ std::optional<DrawPayload> packOrganizedSurface(
 }
 
 std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
-    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+    GraphicsRangeHandle range, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
     if (!prepared.topology || prepared.topology->validIndices.size() != prepared.xyz.size() / 3U)
@@ -788,7 +788,7 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
 }
 
 std::optional<DrawPayload> makeDrawPayload(OrganizedSource::SurfaceTopology topology,
-    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+    GraphicsRangeHandle range, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
     return packOrganizedSurface(std::move(topology), std::move(range), revision, nullptr, cancelled);
@@ -1403,7 +1403,7 @@ std::optional<QPointF> DrawCore::submittedMarkerPosition(const InspectionSample&
         const auto& source = std::get<OrganizedSource>(*draw.payload->source);
         // The organized draw packs exactly these original calibrated values
         // relative to the same origin. No inverse row scan or second ID map.
-        const GraphicsRangeReader reader(*source.range);
+        const GraphicsRangeReader reader(source.range);
         const GraphicsRangePosition position{range->position[0], range->position[1], range->position[2]};
         const auto packed = OrganizedPacking(reader, source.renderOriginSample)(position, range->anchor.column, range->anchor.row);
         local = relative({packed.x, packed.y, packed.z}, organizedPackingOrigin(reader, source.renderOrigin));
@@ -1452,7 +1452,7 @@ RangePickUpdate DrawCore::followRangePick(const RangePickAnchor& anchor) const
     if (!m_submitted || anchor.resource.isEmpty()) return {};
     const auto* source = std::get_if<OrganizedSource>(&*m_submitted->payload->source);
     if (!source || source->inspectionResource != anchor.resource) return {};
-    const GraphicsRangeReader range(*source->range);
+    const GraphicsRangeReader range(source->range);
     if (anchor.column < 0 || anchor.row < 0 || anchor.column >= range.width() || anchor.row >= range.height())
         return {true, std::nullopt};
     const auto sample = static_cast<std::size_t>(anchor.row) * range.width() + anchor.column;
@@ -1540,7 +1540,7 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
         return result;
     }
     const auto& source = std::get<OrganizedSource>(*payload.source);
-    const GraphicsRangeReader range(*source.range);
+    const GraphicsRangeReader range(source.range);
     std::optional<std::size_t> sample;
     if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&source.identity)) {
         const auto vertex = pickSurface();

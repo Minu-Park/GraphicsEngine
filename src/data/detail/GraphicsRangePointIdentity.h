@@ -14,7 +14,7 @@ namespace GraphicsRangeGeometry::detail
 // Shared counting pass for a materialized cloud and the renderer-only draw.
 // The prefix identifies valid samples without allocating per-point positions.
 [[nodiscard]] std::optional<std::vector<std::size_t>> buildPointRowStarts(
-    const RangeFrame& frame, const std::atomic<bool>* cancelled = nullptr);
+    const GraphicsRangeHandle& frame, const std::atomic<bool>* cancelled = nullptr);
 
 // A compact derived cloud's row prefix is specific to the retained source
 // frame and its geometry. Validate its shape before accepting that pair.

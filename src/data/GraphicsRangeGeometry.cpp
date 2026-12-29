@@ -325,7 +325,7 @@ std::optional<std::vector<std::size_t>> pointRowStarts(
 }
 
 std::optional<std::vector<std::size_t>> GraphicsRangeGeometry::detail::buildPointRowStarts(
-    const RangeFrame& frame, const std::atomic<bool>* cancelled)
+    const GraphicsRangeHandle& frame, const std::atomic<bool>* cancelled)
 {
     ObservedCancellation stop(cancelled);
     return pointRowStarts(GraphicsRangeReader(frame), stop);
@@ -333,7 +333,7 @@ std::optional<std::vector<std::size_t>> GraphicsRangeGeometry::detail::buildPoin
 
 GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     GraphicsFrameAssembler& builder,
-    const RangeFrame& frame,
+    const GraphicsRangeHandle& frameHandle,
     const bool includeColors,
     std::vector<std::size_t>* const rowPointStarts,
     const std::atomic<bool>* const cancelled,
@@ -343,8 +343,10 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
     {
         rowPointStarts->clear();
     }
+    if (!frameHandle) return GraphicsFrameError::InvalidInput;
+    const RangeFrame& frame = *frameHandle;
     GraphicsRangeGeometry::detail::ObservedCancellation stop(cancelled);
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(frameHandle);
     const auto rows = pointRowStarts(range, stop);
     if (!rows || stop.requested()) return GraphicsFrameError::InvalidInput;
     const std::size_t validPointCount = rows->back();
@@ -413,9 +415,11 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
 
 GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
     GraphicsFrameAssembler& builder,
-    const RangeFrame& frame)
+    const GraphicsRangeHandle& frameHandle)
 {
-    const GraphicsRangeReader range(frame);
+    if (!frameHandle) return GraphicsFrameError::InvalidInput;
+    const RangeFrame& frame = *frameHandle;
+    const GraphicsRangeReader range(frameHandle);
     if (!range.hasPhysicalXY())
     {
         return GraphicsFrameError::InvalidInput;

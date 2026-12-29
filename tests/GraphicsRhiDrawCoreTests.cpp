@@ -1,3 +1,4 @@
+#include "GraphicsRangeFixture.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "GraphicsStandardWideMonoSourceFixture.h"
@@ -502,7 +503,7 @@ bool drawPayloadsEquivalent(const ge::rhi::DrawPayload& a, const ge::rhi::DrawPa
         const auto origin = [](const auto& source) { return source.renderOrigin; };
         return std::visit(origin, *a.source) == std::visit(origin, *b.source) || fail("render origin");
     }
-    if (sourceA->range.get() != sourceB->range.get()) return fail("source range identity");
+    if (sourceA->range != sourceB->range) return fail("source range identity");
     if (sourceA->renderOrigin != sourceB->renderOrigin) return fail("render origin");
     if (std::holds_alternative<ge::rhi::OrganizedSource::RowStarts>(sourceA->identity)
         != std::holds_alternative<ge::rhi::OrganizedSource::RowStarts>(sourceB->identity))
@@ -555,33 +556,34 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
             rgb.insert(rgb.end(), {std::uint8_t(200), std::uint8_t(100), std::uint8_t(50)});
         }
     if (kind < 2) {
-        auto range = std::make_shared<RangeFrame>();
-        range->width = 3;
-        range->height = 2;
-        range->lengthUnit = GraphicsLengthUnit::Millimeter;
-        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-        range->xScale = 5.0;
-        range->yScale = 10.0;
-        range->xOffset = range->yOffset = -5.0;
-        range->zValues = own<float>(builder, std::move(z));
+        RangeFrame range;
+        range.width = 3;
+        range.height = 2;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = 5.0;
+        range.yScale = 10.0;
+        range.xOffset = range.yOffset = -5.0;
+        range.zValues = own<float>(builder, std::move(z));
         if (withFields) {
-            range->intensity = own<float>(builder, std::move(intensity));
-            range->confidence = own<float>(builder, std::move(confidence));
+            range.intensity = own<float>(builder, std::move(intensity));
+            range.confidence = own<float>(builder, std::move(confidence));
         }
-        if (withRgb) range->rgb = own<std::uint8_t>(builder, std::move(rgb));
+        if (withRgb) range.rgb = own<std::uint8_t>(builder, std::move(rgb));
+        const GraphicsRangeHandle rangeHandle = publishedRange(std::move(range));
         if (kind == 0) {
-            const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
-            return geometry ? ge::rhi::makeDrawPayload(*geometry, range, revision) : std::nullopt;
+            const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(rangeHandle);
+            return geometry ? ge::rhi::makeDrawPayload(*geometry, rangeHandle, revision) : std::nullopt;
         }
         std::vector<std::size_t> rows;
-        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
+        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle, true, &rows, nullptr);
         if (!cloud) return std::nullopt;
         // Publishing makes the spans readable.
         builder.addPointCloud("cloud", std::move(cloud).value(), "Cloud");
         auto frame = std::move(builder).publish();
         if (!frame) return std::nullopt;
         return ge::rhi::makeDrawPayload(frame.value().pointClouds().front().payload,
-            ge::rhi::OrganizedSource{range, std::move(rows), revision, {}, {}});
+            ge::rhi::OrganizedSource{rangeHandle, std::move(rows), revision, {}, {}});
     }
     std::vector<ScalarField> fields;
     if (withFields) {
@@ -1095,16 +1097,17 @@ private slots:
         QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
         QCOMPARE(fixture.rhi->backend(), QRhi::Null);
         GraphicsFrameAssembler builder;
-        auto frame = std::make_shared<RangeFrame>();
-        frame->width = 3; frame->height = 2;
-        frame->lengthUnit = GraphicsLengthUnit::Millimeter;
-        frame->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
-        frame->xOffset = 1.500000125; frame->yOffset = -0.25;
-        frame->xScale = 0.; frame->yScale = 0.;
-        frame->xRowStep = -1.5; frame->yColumnStep = 0.25;
-        frame->zValues = own<float>(builder, {0,0,0,0,0,0});
-        frame->intensity = own<float>(builder, {20,22,24,26,28,30});
-        QVERIFY(frame->isValid());
+        RangeFrame frame;
+        frame.width = 3; frame.height = 2;
+        frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+        frame.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+        frame.xOffset = 1.500000125; frame.yOffset = -0.25;
+        frame.xScale = 0.; frame.yScale = 0.;
+        frame.xRowStep = -1.5; frame.yColumnStep = 0.25;
+        frame.zValues = own<float>(builder, {0,0,0,0,0,0});
+        frame.intensity = own<float>(builder, {20,22,24,26,28,30});
+        QVERIFY(frame.isValid());
+        const GraphicsRangeHandle frameHandle = publishedRange(frame);
 
         const auto checkPacked = [&](const ge::rhi::DrawPayload& payload) {
             QCOMPARE(payload.vertices.size(), std::size_t(6));
@@ -1117,19 +1120,19 @@ private slots:
             QCOMPARE(source.renderOrigin[1], -0.25);
             QCOMPARE(source.renderOriginSample, std::size_t(0));
         };
-        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
+        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frameHandle);
         QVERIFY(prepared);
-        const auto surface = ge::rhi::makeDrawPayload(*prepared, frame, 40);
+        const auto surface = ge::rhi::makeDrawPayload(*prepared, frameHandle, 40);
         QVERIFY(surface);
         checkPacked(*surface);
 
-        const auto payloadFor = [](std::shared_ptr<const RangeFrame> source, std::uint64_t revision) {
+        const auto payloadFor = [](GraphicsRangeHandle source, std::uint64_t revision) {
             auto payload = ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{
                 std::move(source), ge::rhi::OrganizedSource::RowStarts{0,3,6}, revision,
                 {}, QStringLiteral("affine")});
             return payload;
         };
-        auto first = payloadFor(frame, 41);
+        auto first = payloadFor(frameHandle, 41);
         QVERIFY(first);
         checkPacked(*first);
         ge::rhi::DrawCore core;
@@ -1157,9 +1160,9 @@ private slots:
             QVERIFY(std::abs(marker->y() - pixel.y()) < 1.e-3);
         };
         check(41, 28.F);
-        auto secondFrame = std::make_shared<RangeFrame>(*frame);
-        secondFrame->intensity = own<float>(builder, {120,122,124,126,128,130});
-        auto second = payloadFor(secondFrame, 42);
+        RangeFrame secondFrame = frame;
+        secondFrame.intensity = own<float>(builder, {120,122,124,126,128,130});
+        auto second = payloadFor(publishedRange(secondFrame), 42);
         QVERIFY(second);
         core.setPayload(std::move(*second));
         check(41, 28.F);
@@ -1209,7 +1212,7 @@ private slots:
         const auto published = std::move(builder).publish();
         QVERIFY(published);
         auto frame = std::make_shared<const GraphicsFrame>(published.value());
-        const auto source = std::shared_ptr<const RangeFrame>(frame, &frame->firstRange()->payload);
+        const GraphicsRangeHandle source(*frame, *frame->firstRange());
 
         // Independent positions and values in the source's declared domain.
         // Only physical lengths with a known unit become canonical mm.
@@ -1269,7 +1272,7 @@ private slots:
         QCOMPARE(payload.vertices.size(), std::size_t(3));
         QCOMPARE(payload.indices.size(), surface ? std::size_t(3) : std::size_t(0));
         auto& organized = std::get<ge::rhi::OrganizedSource>(*payload.source);
-        QCOMPARE(organized.range.get(), source.get());
+        QCOMPARE(organized.range, source);
         organized.inspectionResource = QStringLiteral("affine");
         organized.revision = 73;
 
@@ -1339,8 +1342,8 @@ private slots:
                 // CPU numeric hover and the actual Measure entry both consume
                 // the same immutable source. A missing Z is not a missing
                 // auxiliary observation in 2D.
-                const auto hover = ImageHoverSampler::rangeChannelValueAt(source.get(), channel, pixel);
-                const auto measured = AnalysisCalculator::fromRangeFrame(*source, channel, measure,
+                const auto hover = ImageHoverSampler::rangeChannelValueAt(source, channel, pixel);
+                const auto measured = AnalysisCalculator::fromRangeFrame(source, channel, measure,
                                                                          GraphicsLengthDisplayUnit::Millimeter);
                 QCOMPARE(hover.has_value(), value.has_value());
                 QCOMPARE(measured.statistics.size(), 1);
@@ -1365,22 +1368,23 @@ private slots:
         GraphicsFrameAssembler builder;
         constexpr double pitch = 0.0010000001057;
         const auto check = [&](double originX, double originY) {
-            auto frame = std::make_shared<RangeFrame>();
-            frame->width = 3; frame->height = 2;
-            frame->lengthUnit = GraphicsLengthUnit::Millimeter;
-            frame->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
-            frame->xOffset = originX; frame->yOffset = originY;
-            frame->xScale = 0.; frame->yScale = 0.;
-            frame->xRowStep = -0.003; frame->yColumnStep = pitch;
-            frame->zValues = own<float>(builder, {0,0,0,0,0,0});
-            QVERIFY(frame->isValid());
+            RangeFrame frame;
+            frame.width = 3; frame.height = 2;
+            frame.lengthUnit = GraphicsLengthUnit::Millimeter;
+            frame.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
+            frame.xOffset = originX; frame.yOffset = originY;
+            frame.xScale = 0.; frame.yScale = 0.;
+            frame.xRowStep = -0.003; frame.yColumnStep = pitch;
+            frame.zValues = own<float>(builder, {0,0,0,0,0,0});
+            QVERIFY(frame.isValid());
+            const GraphicsRangeHandle handle = publishedRange(frame);
             const auto cloud = ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{
-                frame, ge::rhi::OrganizedSource::RowStarts{0,3,6}, 41, {}, QStringLiteral("affine")});
-            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*frame);
+                handle, ge::rhi::OrganizedSource::RowStarts{0,3,6}, 41, {}, QStringLiteral("affine")});
+            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
             QVERIFY(cloud && prepared);
-            const auto surface = ge::rhi::makeDrawPayload(*prepared, frame, 41);
+            const auto surface = ge::rhi::makeDrawPayload(*prepared, handle, 41);
             const auto direct = ge::rhi::makeDrawPayload(
-                GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(*frame), frame, 41);
+                GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(handle), handle, 41);
             QVERIFY(surface && direct);
             QString why;
             QVERIFY2(drawPayloadsEquivalent(*surface, *direct, &why), qPrintable(why));
@@ -1397,8 +1401,8 @@ private slots:
             {
                 // For this normal small pitch, rounding the translated
                 // absolute difference to Float32 yields the adjacent float.
-                const auto first = frame->precisePhysicalXYAt(0U);
-                const auto next = frame->precisePhysicalXYAt(1U);
+                const auto first = frame.precisePhysicalXYAt(0U);
+                const auto next = frame.precisePhysicalXYAt(1U);
                 QVERIFY(static_cast<float>(next[1] - first[1]) != static_cast<float>(pitch));
             }
         };
@@ -1416,19 +1420,19 @@ private slots:
         // (-3 + 2*column, -2 + 2*row, 10 + 0.5*z). Sample 1 is (-1,-2,12)
         // and projects to (83.3,133.3) with parallelScale 6 on 200 pixels.
         GraphicsFrameAssembler builder;
-        auto range = std::make_shared<RangeFrame>();
-        range->width = 4;
-        range->height = 3;
-        range->lengthUnit = GraphicsLengthUnit::Millimeter;
-        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-        range->xScale = 2.0;
-        range->yScale = 2.0;
-        range->xOffset = -3.0;
-        range->yOffset = -2.0;
-        range->zScale = 0.5;
-        range->zOffset = 10.0;
-        range->zValues = own<float>(builder, std::vector<float>(12, 4.f));
-        range->validMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(12, 1));
+        RangeFrame range;
+        range.width = 4;
+        range.height = 3;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = 2.0;
+        range.yScale = 2.0;
+        range.xOffset = -3.0;
+        range.yOffset = -2.0;
+        range.zScale = 0.5;
+        range.zOffset = 10.0;
+        range.zValues = own<float>(builder, std::vector<float>(12, 4.f));
+        range.validMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(12, 1));
         std::vector<float> intensity;
         std::vector<std::uint16_t> raw;
         std::vector<std::uint8_t> rgb;
@@ -1440,14 +1444,14 @@ private slots:
                             : std::array<std::uint8_t, 3>{180, 180, 180};
             rgb.insert(rgb.end(), color.begin(), color.end());
         }
-        range->intensity = own<float>(builder, std::move(intensity));
-        range->confidence = own<float>(builder, std::vector<float>(12, .5f));
-        range->confidenceValidMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(12, 1));
-        range->rangeRaw = own<std::uint16_t>(builder, std::move(raw));
-        range->rgb = own<std::uint8_t>(builder, std::move(rgb));
-        QVERIFY(range->isValid());
-        auto sharedRange = std::shared_ptr<const RangeFrame>(std::move(range));
-        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*sharedRange);
+        range.intensity = own<float>(builder, std::move(intensity));
+        range.confidence = own<float>(builder, std::vector<float>(12, .5f));
+        range.confidenceValidMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(12, 1));
+        range.rangeRaw = own<std::uint16_t>(builder, std::move(raw));
+        range.rgb = own<std::uint8_t>(builder, std::move(rgb));
+        QVERIFY(range.isValid());
+        const GraphicsRangeHandle sharedRange = publishedRange(std::move(range));
+        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(sharedRange);
         QVERIFY(prepared.has_value());
         auto payload = ge::rhi::makeDrawPayload(*prepared, sharedRange, 43);
         QVERIFY(payload.has_value());
@@ -1499,18 +1503,19 @@ private slots:
             QCOMPARE(followed.sample->position, sample->position);
         };
         const auto nextPayload = [&](std::uint64_t revision, std::optional<float> confidence, bool valid) {
-            auto next = std::make_shared<RangeFrame>(*sharedRange);
-            next->confidence = {};
-            next->confidenceValidMask = {};
+            RangeFrame next = *sharedRange;
+            next.confidence = {};
+            next.confidenceValidMask = {};
             if (confidence) {
-                next->confidence = own<float>(builder, std::vector<float>(12, *confidence));
+                next.confidence = own<float>(builder, std::vector<float>(12, *confidence));
                 auto mask = std::vector<std::uint8_t>(12, 1);
                 mask[1] = static_cast<std::uint8_t>(valid);
-                next->confidenceValidMask = own<std::uint8_t>(builder, std::move(mask));
+                next.confidenceValidMask = own<std::uint8_t>(builder, std::move(mask));
             }
-            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*next);
+            const GraphicsRangeHandle nextHandle = publishedRange(std::move(next));
+            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(nextHandle);
             if (!geometry) return std::optional<ge::rhi::DrawPayload>{};
-            auto updated = ge::rhi::makeDrawPayload(*geometry, std::move(next), revision);
+            auto updated = ge::rhi::makeDrawPayload(*geometry, nextHandle, revision);
             if (updated) std::get<ge::rhi::OrganizedSource>(*updated->source).inspectionResource = anchor.resource;
             return updated;
         };
@@ -2190,15 +2195,15 @@ private slots:
         QFETCH(bool, surface);
         const GraphicsFrame frame = workerPayloadRangeFrame(kind);
         QVERIFY(frame.isValid() && frame.ranges().size() == 1);
-        const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
+        const GraphicsRangeHandle range(frame, frame.ranges().front());
         std::atomic<bool> cancelled{false};
         if (surface) {
-            auto syncGeometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            auto syncGeometry = GraphicsRangeGeometry::detail::prepareRangeSurface(range);
             QVERIFY(syncGeometry);
             const auto expected = ge::rhi::makeDrawPayload(*syncGeometry, range, 77);
             QVERIFY(expected);
 
-            auto workerGeometry = GraphicsViewerPreparedRange::build(*range, {}, &cancelled);
+            auto workerGeometry = GraphicsViewerPreparedRange::build(range, {}, &cancelled);
             QVERIFY(workerGeometry);
             const auto holder = packPreparedRangeDrawPayload(workerGeometry->value, range, {}, &cancelled);
             QVERIFY(holder && holder->payload);
@@ -2214,7 +2219,7 @@ private slots:
             const auto buildCloud = [&]() {
                 GraphicsFrameAssembler builder;
                 std::vector<std::size_t> rows;
-                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
+                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows, nullptr);
                 if (!built) return std::pair<PointCloudData, std::vector<std::size_t>>{};
                 builder.addPointCloud("derived", std::move(built).value(), "Derived Point Cloud");
                 auto published = std::move(builder).publish();
@@ -2289,11 +2294,11 @@ private slots:
         builder.addRange("primary", frame);
         const auto published = std::move(builder).publish();
         QVERIFY(published);
-        auto source = std::make_shared<const RangeFrame>(published.value().ranges().front().payload);
+        const GraphicsRangeHandle source(published.value(), published.value().ranges().front());
 
         // The legacy materialized helper is still useful as an independent
         // reference for render vertices, scalar fields and topology.
-        const auto materialized = GraphicsRangeGeometry::detail::prepareRangeSurface(*source);
+        const auto materialized = GraphicsRangeGeometry::detail::prepareRangeSurface(source);
         QVERIFY(materialized);
         const auto valid = materialized->topology->validIndices.size();
         QCOMPARE(materialized->xyz.size(), valid * 3U);
@@ -2321,7 +2326,7 @@ private slots:
 
         auto topology = std::make_shared<GraphicsViewerRangeTopology>(
             GraphicsViewerRangeTopology{materialized->topology});
-        const auto prepared = GraphicsViewerPreparedRange::build(*source, topology, nullptr);
+        const auto prepared = GraphicsViewerPreparedRange::build(source, topology, nullptr);
         QVERIFY(prepared && !prepared->isEmpty());
         QCOMPARE(prepared->topology().value.get(), topology->value.get());
 
@@ -2345,7 +2350,7 @@ private slots:
             QCOMPARE(payload.scalars->maximum, expected->scalars->maximum);
             QCOMPARE(payload.hasRgb, expected->hasRgb);
             const auto& original = std::get<ge::rhi::OrganizedSource>(*payload.source);
-            QCOMPARE(original.range.get(), source.get());
+            QCOMPARE(original.range, source);
             QCOMPARE(original.revision, kGraphicsViewerDeferredDrawRevision);
             QCOMPARE(original.renderOriginSample,
                      materialized->topology->validIndices.front());
@@ -2413,7 +2418,7 @@ private slots:
         QVERIFY(frame);
         DerivedBuildRequest request;
         request.kind = DerivedBuildKind::PointCloud;
-        request.source = std::make_shared<const RangeFrame>(frame.value().ranges().front().payload);
+        request.source = GraphicsRangeHandle(frame.value(), frame.value().ranges().front());
         request.colors.colorMode = ColorMode::Rainbow;
         request.colors.scalarSource = ScalarFieldSource::Intensity;
         std::atomic<bool> stop{false};
@@ -2426,7 +2431,7 @@ private slots:
             const auto oldStart = Clock::now();
             GraphicsFrameAssembler builder(context);
             std::vector<std::size_t> rows;
-            auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *request.source, true, &rows);
+            auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, request.source, true, &rows);
             QVERIFY(built);
             builder.addPointCloud("derived", std::move(built).value());
             auto published = std::move(builder).publish();
@@ -2450,7 +2455,7 @@ private slots:
             QCOMPARE(actual.scalars->values, expected->scalars->values);
             QCOMPARE(actual.scalars->minimum, expected->scalars->minimum);
             QCOMPARE(actual.scalars->maximum, expected->scalars->maximum);
-            QCOMPARE(std::get<ge::rhi::OrganizedSource>(*actual.source).range.get(), request.source.get());
+            QCOMPARE(std::get<ge::rhi::OrganizedSource>(*actual.source).range, request.source);
         }
         std::sort(oldTimes.begin(), oldTimes.end());
         std::sort(newTimes.begin(), newTimes.end());
@@ -2551,8 +2556,8 @@ private slots:
         {
             const GraphicsFrame frame = workerPayloadRangeFrame(0);
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
-            const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
-            const auto geometry = GraphicsViewerPreparedRange::build(*range, {}, nullptr);
+            const GraphicsRangeHandle range(frame, frame.ranges().front());
+            const auto geometry = GraphicsViewerPreparedRange::build(range, {}, nullptr);
             QVERIFY(geometry);
             const auto holder = packPreparedRangeDrawPayload(geometry->value, range, {}, &cancelled);
             QVERIFY(holder && !holder->payload);
@@ -2562,7 +2567,7 @@ private slots:
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
             graphics::presentation::DerivedBuildRequest request;
             request.kind = graphics::presentation::DerivedBuildKind::PointCloud;
-            request.source = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
+            request.source = GraphicsRangeHandle(frame, frame.ranges().front());
             const auto result = graphics::presentation::buildDerivedGeometry(request, &cancelled);
             QVERIFY(!result.drawPayload || !result.drawPayload->payload);
         }
@@ -2599,7 +2604,7 @@ private slots:
         builder.addRange("primary", std::move(large));
         auto published = std::move(builder).publish();
         QVERIFY(published);
-        const auto range = std::make_shared<const RangeFrame>(published.value().ranges().front().payload);
+        const GraphicsRangeHandle range(published.value(), published.value().ranges().front());
 
         const auto elapsedMs = [](std::chrono::steady_clock::time_point start) {
             return std::chrono::duration<double, std::milli>(
@@ -2609,7 +2614,7 @@ private slots:
         {
             std::vector<double> samples;
             for (int i = 0; i < 5; ++i) {
-                auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+                auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(range);
                 QVERIFY(geometry);
                 std::atomic<bool> alreadyCancelled{true};
                 const auto start = std::chrono::steady_clock::now();
@@ -2625,7 +2630,7 @@ private slots:
         int midwayStops = 0;
         constexpr int attempts = 16;
         for (int attempt = 0; attempt < attempts; ++attempt) {
-            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(range);
             if (!geometry) break;
             std::atomic<bool> cancelled{false};
             std::atomic<bool> packingStarted{false};
@@ -2694,15 +2699,15 @@ private slots:
         } else {
             const GraphicsFrame frame = workerPayloadRangeFrame(kind == 3 ? 0 : 5);
             QVERIFY(frame.isValid() && frame.ranges().size() == 1);
-            const auto range = std::make_shared<const RangeFrame>(frame.ranges().front().payload);
+            const GraphicsRangeHandle range(frame, frame.ranges().front());
             if (kind == 3) {
-                auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+                auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(range);
                 QVERIFY(geometry);
                 payload = ge::rhi::makeDrawPayload(*geometry, range, 8);
             } else {
                 GraphicsFrameAssembler builder;
                 std::vector<std::size_t> rows;
-                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, *range, true, &rows, nullptr);
+                auto built = RangeFrameGeometryBuilder::buildPointCloud(builder, range, true, &rows, nullptr);
                 QVERIFY(built);
                 builder.addPointCloud("derived", std::move(built).value(), "Derived Point Cloud");
                 auto publishedFrame = std::move(builder).publish();
@@ -2758,20 +2763,21 @@ private slots:
         const auto shoot = [&](double pitchMm, GraphicsLengthUnit unit, double zoom) -> std::optional<Shot> {
             const double pitch = convertGraphicsLength(pitchMm, GraphicsLengthUnit::Millimeter, unit);
             GraphicsFrameAssembler builder;
-            auto range = std::make_shared<RangeFrame>();
-            range->width = range->height = side;
-            range->lengthUnit = unit;
-            range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-            range->xScale = range->yScale = range->zScale = pitch;
-            range->xOffset = range->yOffset = -4. * pitch;
+            RangeFrame range;
+            range.width = range.height = side;
+            range.lengthUnit = unit;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range.xScale = range.yScale = range.zScale = pitch;
+            range.xOffset = range.yOffset = -4. * pitch;
             std::vector<float> heights;
             for (int row = 0; row < side; ++row)
                 for (int column = 0; column < side; ++column) heights.push_back(float(4 - std::abs(column - 4)));
-            range->zValues = own<float>(builder, std::move(heights));
-            range->rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>(side * side * 3, 200));
-            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            range.zValues = own<float>(builder, std::move(heights));
+            range.rgb = own<std::uint8_t>(builder, std::vector<std::uint8_t>(side * side * 3, 200));
+            const GraphicsRangeHandle handle = publishedRange(std::move(range));
+            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
             if (!prepared) return std::nullopt;
-            auto payload = ge::rhi::makeDrawPayload(*prepared, range, 51);
+            auto payload = ge::rhi::makeDrawPayload(*prepared, handle, 51);
             if (!payload) return std::nullopt;
             Shot shot;
             for (const auto& vertex : payload->vertices)
@@ -2927,12 +2933,12 @@ private slots:
                 cloud->scalarFields.push_back({"Intensity", own<float>(builder, {4, 5, 6, 7}), {}});
                 request.direct.value = std::shared_ptr<const PointCloudData>(std::move(cloud));
             } else {
-                auto range = std::make_shared<RangeFrame>();
-                range->width = range->height = 2;
-                range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-                range->zValues = own<float>(builder, {0, 0, 0, 0});
-                range->intensity = own<float>(builder, {4, 5, 6, 7});
-                request.source = std::move(range);
+                RangeFrame range;
+                range.width = range.height = 2;
+                range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+                range.zValues = own<float>(builder, {0, 0, 0, 0});
+                range.intensity = own<float>(builder, {4, 5, 6, 7});
+                request.source = publishedRange(std::move(range));
                 request.topology = std::make_shared<GraphicsViewerRangeTopology>();
             }
             auto built = buildDerivedGeometry(request, &stop);
@@ -3652,25 +3658,26 @@ private slots:
         QFETCH(bool, surface);
         QFETCH(bool, confidence);
         GraphicsFrameAssembler builder;
-        auto range = std::make_shared<RangeFrame>();
-        range->width = range->height = 3;
-        range->lengthUnit = GraphicsLengthUnit::Millimeter;
-        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-        range->xScale = range->yScale = 1.0;
-        range->xOffset = range->yOffset = -1.0;
-        range->zValues = own<float>(builder, std::vector<float>(9, 1.0f));
-        range->validMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(9, 1U));
+        RangeFrame range;
+        range.width = range.height = 3;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = range.yScale = 1.0;
+        range.xOffset = range.yOffset = -1.0;
+        range.zValues = own<float>(builder, std::vector<float>(9, 1.0f));
+        range.validMask = own<std::uint8_t>(builder, std::vector<std::uint8_t>(9, 1U));
         std::vector<float> intensity(9, 10.0f), confidenceValues(9, 0.5f);
         intensity[4] = 1000.0f;
         confidenceValues[2] = 99.0f;
         std::vector<std::uint8_t> intensityMask(9, 1U), confidenceMask(9, 1U);
         intensityMask[4] = 0U;
         confidenceMask[2] = 0U;
-        range->intensity = own<float>(builder, std::move(intensity));
-        range->confidence = own<float>(builder, std::move(confidenceValues));
-        range->intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
-        range->confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
-        QVERIFY(range->isValid());
+        range.intensity = own<float>(builder, std::move(intensity));
+        range.confidence = own<float>(builder, std::move(confidenceValues));
+        range.intensityValidMask = own<std::uint8_t>(builder, std::move(intensityMask));
+        range.confidenceValidMask = own<std::uint8_t>(builder, std::move(confidenceMask));
+        QVERIFY(range.isValid());
+        const GraphicsRangeHandle handle = publishedRange(range);
 
         ColorMappingSettings settings;
         settings.colorMode = ColorMode::Rainbow;
@@ -3678,19 +3685,19 @@ private slots:
         settings.scalarSource = confidence ? ScalarFieldSource::Confidence : ScalarFieldSource::Intensity;
         std::optional<ge::rhi::DrawPayload> payload;
         if (surface) {
-            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*range);
+            const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
             QVERIFY(prepared);
-            payload = ge::rhi::makeDrawPayload(*prepared, range, 102);
+            payload = ge::rhi::makeDrawPayload(*prepared, handle, 102);
         } else {
             GraphicsFrameAssembler cloudBuilder;
             std::vector<std::size_t> rows;
-            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, *range, true, &rows, nullptr);
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(cloudBuilder, handle, true, &rows, nullptr);
             QVERIFY(cloud);
             cloudBuilder.addPointCloud("derived", std::move(cloud).value(), "Derived Point Cloud");
             auto frame = std::move(cloudBuilder).publish();
             QVERIFY(frame);
             payload = ge::rhi::makeDrawPayload(frame.value().pointClouds().front().payload,
-                ge::rhi::OrganizedSource{range, std::move(rows), 102, {}, {}});
+                ge::rhi::OrganizedSource{handle, std::move(rows), 102, {}, {}});
         }
         QVERIFY(payload);
         QCOMPARE(payload->vertices.size(), std::size_t{9});
@@ -3704,8 +3711,8 @@ private slots:
         QVERIFY(std::all_of(payload->vertices.begin(), payload->vertices.end(),
                             [](const ge::rhi::Vertex& vertex) { return vertex.color[3] != 0; }));
         // The masked sample keeps its valid geometry and the source remains untouched.
-        QCOMPARE(range->intensity[4], 1000.0f);
-        QCOMPARE(range->confidence[2], 99.0f);
+        QCOMPARE(range.intensity[4], 1000.0f);
+        QCOMPARE(range.confidence[2], 99.0f);
     }
 
     void scalarImageExactValuesThroughDrawAndPick_data()
@@ -4055,7 +4062,7 @@ private slots:
             QCOMPARE(output.confidenceRange.maximum, expectedConfidence[1]);
         };
 
-        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frame);
+        auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(publishedRange(frame));
         QVERIFY(prepared && prepared->topology);
         oracle(frame, *prepared);
 
@@ -4066,7 +4073,7 @@ private slots:
         }
         frame.zValues = own<float>(builder, std::move(changedZ));
         const auto previousTopology = prepared->topology;
-        auto updated = GraphicsRangeGeometry::detail::prepareRangeSurface(frame, previousTopology);
+        auto updated = GraphicsRangeGeometry::detail::prepareRangeSurface(publishedRange(frame), previousTopology);
         QVERIFY(updated && updated->topology == previousTopology);
         oracle(frame, *updated);
     }

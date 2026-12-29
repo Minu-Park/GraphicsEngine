@@ -166,13 +166,34 @@ template <typename Payload, typename Add, typename Extract>
     return extract(published.value());
 }
 
-void detach(std::shared_ptr<const RangeFrame>& range, LocalSpanCopies& copies)
+void detach(GraphicsRangeHandle& range, LocalSpanCopies& copies)
 {
     if (!range) return;
-    auto detached = detachPayload(
-        *range, copies, [](GraphicsFrameAssembler& a, const RangeFrame& r) { a.addRange("range", r); },
-        [](const GraphicsFrame& f) { return f.ranges().front().payload; });
-    if (detached) range = std::make_shared<const RangeFrame>(std::move(*detached));
+    const GraphicsRangeResource* original = nullptr;
+    for (const auto& resource : range.frame().ranges())
+        if (&resource.payload == &*range)
+        {
+            original = &resource;
+            break;
+        }
+    const GraphicsResourceDescriptor& descriptor = original ? original->descriptor : range.descriptor();
+    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
+    assembler.addRange(descriptor.id, *range, descriptor.displayName, descriptor.groupId);
+    auto& added = assembler.content().ranges.back();
+    added.descriptor = descriptor;
+    if (original) added.initialView = original->initialView;
+    for (const auto& source : range.frame().sourceComponents())
+    {
+        const bool referenced = std::any_of(descriptor.sampleAliases.begin(), descriptor.sampleAliases.end(),
+            [&](const auto& alias) { return alias.sourceComponentId == source.descriptor.id; })
+            || std::any_of(descriptor.derivedFromSources.begin(), descriptor.derivedFromSources.end(),
+            [&](const auto& reference) { return reference.sourceComponentId == source.descriptor.id; });
+        if (referenced) assembler.content().sourceComponents.push_back(source);
+    }
+    if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return;
+    auto published = std::move(assembler).publish();
+    if (!published) return;
+    range = GraphicsRangeHandle(published.value(), published.value().ranges().front());
 }
 
 void detach(std::shared_ptr<const PointCloudData>& cloud, LocalSpanCopies& copies)

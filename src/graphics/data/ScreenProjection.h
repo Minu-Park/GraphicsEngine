@@ -220,7 +220,7 @@ struct GridDirections
 }
 
 /** @brief The transform for a camera that looks along the height with X to the right. */
-[[nodiscard]] inline Transform sourceGridTransform(const RangeFrame& range)
+[[nodiscard]] inline Transform sourceGridTransform(const GraphicsRangeHandle& range)
 {
     CameraBasis basis;
     basis.valid = true;

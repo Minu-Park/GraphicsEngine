@@ -30,6 +30,7 @@
  * settles exactly once and at most one build runs.
  */
 
+#include "data/GraphicsResourceHandle.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -113,7 +114,7 @@ struct DerivedBuildFence
 /** One derived geometry request; shared source and topology are immutable. */
 struct DerivedBuildRequest
 {
-    std::shared_ptr<const RangeFrame> source;
+    GraphicsRangeHandle source;
     /** Set instead of `source` for the Direct kinds. */
     DirectGeometry direct;
     std::shared_ptr<GraphicsViewerRangeTopology> topology;
@@ -147,7 +148,7 @@ struct DerivedBuildResult
     /** Worker-packed RHI payload. */
     std::shared_ptr<GraphicsViewerPreparedDrawPayload> drawPayload;
     std::vector<std::size_t> rowPointStarts;
-    std::shared_ptr<const RangeFrame> source;
+    GraphicsRangeHandle source;
     DirectGeometry direct;
     DerivedBuildKind kind = DerivedBuildKind::PointCloud;
     std::uint64_t generation = 0;
@@ -290,10 +291,10 @@ public:
     [[nodiscard]] QThreadPool& poolForTest() noexcept { return m_pool; }
     /** Test-only: stop flag of the running build, or null when none runs. */
     [[nodiscard]] std::shared_ptr<std::atomic<bool>> cancellationForTest() const { return m_stop; }
-    /** Test-only: source of the pending request, or null when none waits. */
-    [[nodiscard]] std::shared_ptr<const RangeFrame> pendingSourceForTest() const
+    /** Test-only: source of the pending request, or empty when none waits. */
+    [[nodiscard]] GraphicsRangeHandle pendingSourceForTest() const
     {
-        return m_pending ? m_pending->source : nullptr;
+        return m_pending ? m_pending->source : GraphicsRangeHandle();
     }
 #endif
 

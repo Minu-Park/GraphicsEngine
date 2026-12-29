@@ -24,7 +24,7 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
     result.kind = request.kind;
     if (request.kind == DerivedBuildKind::Surface)
     {
-        auto surface = GraphicsViewerPreparedRange::build(*request.source, request.topology, cancelled);
+        auto surface = GraphicsViewerPreparedRange::build(request.source, request.topology, cancelled);
         if (surface)
         {
             auto prepared = std::make_shared<GraphicsViewerPreparedRange>(std::move(*surface));
@@ -49,7 +49,7 @@ DerivedBuildResult buildDerivedGeometry(const DerivedBuildRequest& request, cons
     {
         try
         {
-            auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(*request.source, cancelled);
+            auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(request.source, cancelled);
             if (rows)
             {
                 result.rowPointStarts = std::move(*rows);

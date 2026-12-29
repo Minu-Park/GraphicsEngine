@@ -346,7 +346,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
               {
                   if (active)
                   {
-                      if (!m_derivedBuildTaskActive && m_displayedDerivedSource == nullptr
+                      if (!m_derivedBuildTaskActive && !m_displayedDerivedSource
                           && !m_directGeometryDisplayed)
                       {
                           using Kind = graphics::presentation::DerivedBuildKind;
@@ -4313,7 +4313,7 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
             [&resourceId](const GraphicsRangeResource& r) { return r.descriptor.id == resourceId; });
         if (resource != root.ranges().end())
         {
-            m_imageBackend->setRangeFrame(std::shared_ptr<const RangeFrame>(rootPtr, &resource->payload),
+            m_imageBackend->setRangeFrame(GraphicsRangeHandle(*rootPtr, *resource),
                                           channel, pageId, title);
         }
         return;
@@ -4349,7 +4349,7 @@ void GraphicsViewer::forwardPayloadToSinglePage(const SourceSlot& slot, const Pa
             [&rangeId](const GraphicsRangeResource& r) { return std::string_view(r.descriptor.id) == rangeId; });
         if (resource != root.ranges().end())
         {
-            const std::shared_ptr<const RangeFrame> rangeFrame(rootPtr, &resource->payload);
+            const GraphicsRangeHandle rangeFrame(*rootPtr, *resource);
             m_imageBackend->setGridOnlyPage(pageId, title);
             if (!self)
             {
@@ -6099,7 +6099,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
         const QString pageId = page->pageId;
         const QString title = page->title;
         const RangeFrameChannel channel = page->activeChannel;
-        const std::shared_ptr<const RangeFrame> rangeFrame(rootPtr, &resource.payload);
+        const GraphicsRangeHandle rangeFrame(*rootPtr, resource);
         m_imageBackend->setRangeFrame(rangeFrame, channel, pageId, title);
         if (!self)
         {
@@ -6173,7 +6173,7 @@ void GraphicsViewer::forwardSourcePagePayloads(const SourceSlot& slot)
             [&rangeId](const GraphicsRangeResource& candidate) { return std::string_view(candidate.descriptor.id) == rangeId; });
         if (resource != root.ranges().end())
         {
-            const std::shared_ptr<const RangeFrame> rangeFrame(rootPtr, &resource->payload);
+            const GraphicsRangeHandle rangeFrame(*rootPtr, *resource);
             m_imageBackend->setGridOnlyPage(pageId, title);
             if (!self)
             {
@@ -7083,7 +7083,7 @@ GraphicsFrameView GraphicsViewer::currentFrameView() const
         { view.nativeImage = image.payload; break; }
     for (const auto& range : m_activeView.root->ranges())
         if (QStringView(m_activeView.activeRangeResourceId).compare(QUtf8StringView(range.descriptor.id.data(), range.descriptor.id.size())) == 0)
-        { view.rangeFrame = std::shared_ptr<const RangeFrame>(m_activeView.root, &range.payload); break; }
+        { view.rangeFrame = GraphicsRangeHandle(*m_activeView.root, range); break; }
     return view;
 }
 void GraphicsViewer::activateFrameResource(const QString& resourceId)
@@ -8886,13 +8886,13 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
 
     // The projection belongs to the source grid, not to a display mode: the
     // derived Surface3D and derived PointCloud3D are two views of one grid.
-    const auto* range = currentFrameView().rangeFrame.get();
+    GraphicsRangeHandle range = currentFrameView().rangeFrame;
 
     // Direct geometry follows only its explicitly identified original XY grid.
     if (m_displayMode == GraphicsDisplayMode::Surface3D && hasSurfaceMeshPayload())
     {
         range = sourceGridForResource(m_activeView.root->surfaces(), m_activeView.activeSurfaceResourceId);
-        if (range == nullptr)
+        if (!range)
         {
             return {};
         }
@@ -8900,12 +8900,12 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
     else if (m_displayMode == GraphicsDisplayMode::PointCloud3D && m_activeView.pointCloudData)
     {
         range = sourceGridForResource(m_activeView.root->pointClouds(), m_activeView.activePointCloudResourceId);
-        if (range == nullptr) return {};
+        if (!range) return {};
     }
 
     // A direct image surface has no grid of its own; its rows are image rows,
     // which increase downward on screen.
-    if (range == nullptr)
+    if (!range)
     {
         if (!currentFrameView().canDeriveImageSurface()) return {};
         const auto basis = GraphicsScreenProjection::cameraBasis(hint->lookDirection, hint->viewUp);
@@ -8919,10 +8919,10 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
         GraphicsScreenProjection::cameraBasis(hint->lookDirection, hint->viewUp);
     if (!basis.valid)
     {
-        return GraphicsScreenProjection::sourceGridTransform(*range);
+        return GraphicsScreenProjection::sourceGridTransform(range);
     }
 
-    return GraphicsScreenProjection::gridTransformThroughCamera(GraphicsRangeReader(*range), basis);
+    return GraphicsScreenProjection::gridTransformThroughCamera(GraphicsRangeReader(range), basis);
 }
 
 void GraphicsViewer::updateScreenProjection()
@@ -8942,16 +8942,17 @@ const std::optional<InitialView3D>& GraphicsViewer::pointCloudHintForActiveResou
 }
 
 template<class Resource>
-const RangeFrame* GraphicsViewer::sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const
+GraphicsRangeHandle GraphicsViewer::sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const
 {
     const auto id = activeId.toStdString();
     const auto geometry = std::find_if(resources.begin(), resources.end(),
         [&id](const auto& resource) { return resource.descriptor.id == id; });
-    if (geometry == resources.end() || geometry->descriptor.sourceGridResourceId.empty()) return nullptr;
+    if (geometry == resources.end() || geometry->descriptor.sourceGridResourceId.empty()) return {};
     const auto& gridId = geometry->descriptor.sourceGridResourceId;
     const auto grid = std::find_if(m_activeView.root->ranges().begin(), m_activeView.root->ranges().end(),
         [&gridId](const auto& resource) { return resource.descriptor.id == gridId; });
-    return grid != m_activeView.root->ranges().end() ? &grid->payload : nullptr;
+    return grid != m_activeView.root->ranges().end() ? GraphicsRangeHandle(*m_activeView.root, *grid)
+                                                      : GraphicsRangeHandle();
 }
 
 QString GraphicsViewer::activeRangePageId() const
@@ -9505,7 +9506,7 @@ QString GraphicsViewer::statusSummaryText() const
         return tr("%1 pts").arg(m_activeView.pointCloudPointCount);
     }
     if (m_displayMode == GraphicsDisplayMode::Surface3D
-        && currentFrameView().rangeFrame != nullptr
+        && currentFrameView().rangeFrame
         && currentFrameView().rangeFrame->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
     {
         return tr("%1x%2 (pixel grid)")
@@ -9800,7 +9801,7 @@ AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
                               << ", generation=" << snapshot.generation;
         }
         return AnalysisCalculator::fromRangeFrame(
-            frame,
+            snapshot.rangeFrame,
             *snapshot.rangeChannel,
             request,
             lengthUnit);
@@ -9908,7 +9909,7 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
                 snapshot = MeasurementSnapshot::fromRangeFrame(
                     canonicalSource,
                     generation,
-                    std::shared_ptr<const RangeFrame>(frame, &resource.payload),
+                    GraphicsRangeHandle(*frame, resource),
                     resource.payload.sensorType.empty()
                         ? QStringLiteral("RangeFrame")
                         : QString::fromStdString(resource.payload.sensorType),

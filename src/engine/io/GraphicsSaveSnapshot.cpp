@@ -34,18 +34,30 @@ const GraphicsResource<T>* findResource(
 }
 
 template <typename T>
+const T* selectedPayload(const std::shared_ptr<const T>& payload) noexcept
+{
+    return payload.get();
+}
+
+inline const RangeFrame* selectedPayload(const GraphicsRangeHandle& payload) noexcept
+{
+    return payload ? &*payload : nullptr;
+}
+
+template <typename T, typename Selected>
 bool needsOverride(const GraphicsResourceView<GraphicsResource<T>> resources,
                    const std::string& id,
-                   const std::shared_ptr<const T>& payload,
+                   const Selected& payload,
                    const std::optional<InitialView3D>& view)
 {
-    if (!payload || !payload->isValid())
+    const T* const selected = selectedPayload(payload);
+    if (!selected || !selected->isValid())
     {
         return false;
     }
     const GraphicsResource<T>* base = findResource(resources, id);
     return base != nullptr
-        && (payload.get() != &base->payload || base->initialView != view);
+        && (selected != &base->payload || base->initialView != view);
 }
 
 /** A replaced measurement plane is derived data, not an alias of an unchanged original sample array. */
@@ -72,13 +84,14 @@ void setSelectedPayload(GraphicsResource<T>& resource, const T& payload)
     resource.payload = payload;
 }
 
-template <typename T>
+template <typename T, typename Selected>
 void applyOverride(GraphicsResourceList<T>& resources,
                    const std::string& id,
-                   const std::shared_ptr<const T>& payload,
+                   const Selected& payload,
                    const std::optional<InitialView3D>& view)
 {
-    if (!payload || !payload->isValid())
+    const T* const selected = selectedPayload(payload);
+    if (!selected || !selected->isValid())
     {
         return;
     }
@@ -90,14 +103,14 @@ void applyOverride(GraphicsResourceList<T>& resources,
     {
         return;
     }
-    setSelectedPayload(*it, *payload);
+    setSelectedPayload(*it, *selected);
     it->initialView = view;
 }
 
-template <typename T>
+template <typename T, typename Selected>
 void appendSelection(const GraphicsResourceView<GraphicsResource<T>> source,
                      const std::string& id,
-                     const std::shared_ptr<const T>& payload,
+                     const Selected& payload,
                      const std::optional<InitialView3D>& view,
                      GraphicsResourceList<T>& destination)
 {
@@ -111,9 +124,10 @@ void appendSelection(const GraphicsResourceView<GraphicsResource<T>> source,
         return;
     }
     GraphicsResource<T> resource = *base;
-    if (payload && payload->isValid())
+    const T* const selected = selectedPayload(payload);
+    if (selected && selected->isValid())
     {
-        setSelectedPayload(resource, *payload);
+        setSelectedPayload(resource, *selected);
         resource.initialView = view;
     }
     destination.push_back(std::move(resource));
@@ -127,7 +141,7 @@ bool GraphicsSaveImageSource::isValid() const noexcept
     case GraphicsSaveImageKind::NativeImage:
         return nativeImage.has_value() && nativeImage->isValid();
     case GraphicsSaveImageKind::RangeFrameSource:
-        return rangeFrame != nullptr && rangeFrame->isValid();
+        return rangeFrame && rangeFrame->isValid();
     case GraphicsSaveImageKind::QImageSource:
         return !sourceImage.isNull();
     case GraphicsSaveImageKind::None:
@@ -219,7 +233,7 @@ QImage GraphicsSaveImageSource::render() const
     if (kind == GraphicsSaveImageKind::RangeFrameSource)
     {
         RangeFrameImageConverter converter;
-        source = converter.convert(*rangeFrame, rangeChannel, rangeOptions);
+        source = converter.convert(rangeFrame, rangeChannel, rangeOptions);
     }
     else
     {

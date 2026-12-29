@@ -10,6 +10,7 @@
  * Range2D hover, analysis request forwarding, and zoom/status integration.
  */
 
+#include "data/GraphicsResourceHandle.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "graphics/PresentationPaintCounters.h"
 #include "engine/GraphicsDiagnostics.h"
@@ -80,19 +81,13 @@ public:
     /** Finish the running job, then select the waiting source before more viewport work. */
     void prioritizePendingSource();
     /**
-     * @brief Displays a copy of a RangeFrame field.
-     * @param frame Frame copied into backend-owned storage.
+     * @brief Displays a RangeFrame field together with its frame.
+     * @param frame Range resource retained until the next payload or clear; empty clears the view.
      * @param channel Displayed RangeFrame field.
-     */
-    void setRangeFrame(const RangeFrame& frame, RangeFrameChannel channel);
-    /**
-     * @brief Displays a shared immutable RangeFrame field without copying it.
-     * @param frame Frame retained until the next payload or clear; null clears the view.
-     * @param channel Displayed RangeFrame field.
-     * @note Hover, redisplay, and analysis read this retained frame, so the
+     * @note Hover, redisplay, and analysis read this retained range, so the
      *       caller may release or replace its own reference at any time.
      */
-    void setRangeFrame(std::shared_ptr<const RangeFrame> frame, RangeFrameChannel channel);
+    void setRangeFrame(GraphicsRangeHandle frame, RangeFrameChannel channel);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);
@@ -254,7 +249,7 @@ private:
     QSize m_displayLogicalSize;
     std::optional<RangeImageDisplayOptions> m_resolvedRangeOptions;
     std::uint64_t m_rangeConversionEpoch = 0;
-    std::shared_ptr<const RangeFrame> m_rangeHoverFrame;
+    GraphicsRangeHandle m_rangeHoverFrame;
     RangeFrameChannel m_rangeHoverChannel = RangeFrameChannel::Range;
     RangeImageDisplayOptions m_rangeDisplayOptions;
     QString m_sourcePixelText;

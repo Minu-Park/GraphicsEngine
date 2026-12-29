@@ -72,7 +72,7 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // topology on the worker thread. The topology stays for picking and caching.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedRangeDrawPayload(
     const GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry& native,
-    std::shared_ptr<const RangeFrame> source, const ColorMappingSettings& colors,
+    GraphicsRangeHandle source, const ColorMappingSettings& colors,
     const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
@@ -89,7 +89,7 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // Packs the organized PointCloud directly from the Range and its row prefix.
 // The point count is captured first so a failed packing still reports it.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedPointCloudDraw(
-    std::shared_ptr<const RangeFrame> source,
+    GraphicsRangeHandle source,
     std::vector<std::size_t>&& rowPointStarts, const ColorMappingSettings& colors,
     const std::atomic<bool>* cancelled)
 {

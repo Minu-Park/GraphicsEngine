@@ -1,5 +1,6 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "backend/GraphicsEngine.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImagePreview.h"
 #include "engine/io/GraphicsImageFileWriter.h"
@@ -53,8 +54,7 @@ GraphicsSaveSnapshot frameSnapshot(const GraphicsFrame& frame, const std::string
         if (it != snapshot.frame->ranges().cend())
         {
             snapshot.selected.rangeId = rangeId;
-            snapshot.selected.range = std::shared_ptr<const RangeFrame>(
-                snapshot.frame, &it->payload);
+            snapshot.selected.range = GraphicsRangeHandle(*snapshot.frame, *it);
             snapshot.selected.rangeView = it->initialView;
         }
     }
@@ -362,7 +362,7 @@ void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
     GraphicsSaveSnapshot selected;
     selected.frame = shared;
     selected.selected.rangeId = "second";
-    selected.selected.range = std::shared_ptr<const RangeFrame>(shared, &shared->ranges().back().payload);
+    selected.selected.range = GraphicsRangeHandle(*shared, shared->ranges().back());
     selected.selected.rangeView = shared->ranges().back().initialView;
     QVERIFY(!selected.hasFrameOverrides());
     const GraphicsFrame sharedFrame = selected.materializeFrame();
@@ -373,7 +373,7 @@ void GraphicsSaveFormatPlanTests::saveSnapshotMaterializesOnlyActiveOverrides()
     derived.zValues = makeSpan<float>({9.F, 10.F, 11.F, 12.F});
     InitialView3D view;
     view.distanceScale = 2.0;
-    selected.selected.range = std::make_shared<const RangeFrame>(derived);
+    selected.selected.range = publishedRange(derived);
     selected.selected.rangeView = view;
     QVERIFY(selected.hasFrameOverrides());
     const GraphicsFrame materialized = selected.materializeFrame();
@@ -583,8 +583,7 @@ void GraphicsSaveFormatPlanTests::saveSnapshotRetainsManagedFrameWithoutCopiesAc
 
         snapshot.frame = std::make_shared<const GraphicsFrame>(published);
         snapshot.selected.rangeId = "range";
-        snapshot.selected.range = std::shared_ptr<const RangeFrame>(
-            snapshot.frame, &snapshot.frame->ranges().front().payload);
+        snapshot.selected.range = GraphicsRangeHandle(*snapshot.frame, snapshot.frame->ranges().front());
         snapshot.selected.rangeView = snapshot.frame->ranges().front().initialView;
         snapshot.selected.surfaceId = "surface";
         snapshot.selected.surface = std::shared_ptr<const SurfaceMeshData>(

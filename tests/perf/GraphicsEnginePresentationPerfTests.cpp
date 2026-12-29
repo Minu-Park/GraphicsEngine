@@ -2,6 +2,7 @@
  * @brief Private RHI presentation comparison; never a product render policy.
  */
 #include "engine/GraphicsViewer.h"
+#include "GraphicsRangeFixture.h"
 #include "PerfPresentation.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -128,28 +129,30 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     const bool topology = name.contains("changing");
     const auto sourceA = rangeFixture(width, height, 0, topology);
     const auto sourceB = rangeFixture(width, height, 1, topology);
+    const GraphicsRangeHandle handleA = publishedRange(sourceA);
+    const GraphicsRangeHandle handleB = publishedRange(sourceB);
     if (name == "W2.range-pointcloud")
     {
         QJsonArray buildRuns, applyRuns;
-        const auto sharedA = std::make_shared<const RangeFrame>(sourceA);
-        const auto sharedB = std::make_shared<const RangeFrame>(sourceB);
+        const GraphicsRangeHandle sharedA = handleA;
+        const GraphicsRangeHandle sharedB = handleB;
         std::vector<std::size_t> rowsA, rowsB;
         {
             GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
-                builder, sourceA, true, &rowsA);
+                builder, handleA, true, &rowsA);
             if (!cloud) { error = "Standalone point-cloud fixture build failed"; return false; }
         }
         {
             GraphicsFrameAssembler builder(GraphicsFrameContext::local());
             const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
-                builder, sourceB, true, &rowsB);
+                builder, handleB, true, &rowsB);
             if (!cloud) { error = "Standalone point-cloud fixture build failed"; return false; }
         }
         std::uint64_t hash = 0;
         {
             GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, sourceA, true, &rowsA);
+            auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, handleA, true, &rowsA);
             if (!cloud) { error = "Standalone point-cloud hash fixture failed"; return false; }
             const auto payload = ge::rhi::makeDrawPayload(cloud.value(),
                 ge::rhi::OrganizedSource{sharedA, rowsA, 1, {}, {}});
@@ -165,7 +168,7 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
                 timer.start();
                 GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                 auto built = RangeFrameGeometryBuilder::buildPointCloud(
-                    builder, i % 2 ? sourceB : sourceA, true, i % 2 ? &rowsB : &rowsA).value();
+                    builder, i % 2 ? handleB : handleA, true, i % 2 ? &rowsB : &rowsA).value();
                 const double buildMs = timer.nsecsElapsed() / 1'000'000.0;
                 timer.restart();
                 auto payload = ge::rhi::makeDrawPayload(built,
@@ -189,15 +192,15 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     {
         GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
         GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
-        cloudA = RangeFrameGeometryBuilder::buildPointCloud(builderA, sourceA).value();
-        cloudB = RangeFrameGeometryBuilder::buildPointCloud(builderB, sourceB).value();
+        cloudA = RangeFrameGeometryBuilder::buildPointCloud(builderA, handleA).value();
+        cloudB = RangeFrameGeometryBuilder::buildPointCloud(builderB, handleB).value();
     }
     if (directMesh)
     {
         GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
         GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
-        meshA = RangeFrameGeometryBuilder::buildSurfaceMesh(builderA, sourceA).value();
-        meshB = RangeFrameGeometryBuilder::buildSurfaceMesh(builderB, sourceB).value();
+        meshA = RangeFrameGeometryBuilder::buildSurfaceMesh(builderA, handleA).value();
+        meshB = RangeFrameGeometryBuilder::buildSurfaceMesh(builderB, handleB).value();
     }
     const auto frameFor = [&](const int revision)
     {
@@ -224,8 +227,8 @@ bool workload(QJsonArray& records, QJsonObject& graphics, const QString& name, c
     }
     else
     {
-        auto shared = std::make_shared<const RangeFrame>(sourceB);
-        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(*shared);
+        const GraphicsRangeHandle shared = handleB;
+        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(shared);
         if (!prepared) { error = "Surface fixture preparation failed"; return false; }
         const auto payload = ge::rhi::makeDrawPayload(*prepared, shared, 1);
         if (!payload) { error = "Surface payload packing failed"; return false; }

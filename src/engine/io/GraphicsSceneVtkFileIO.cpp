@@ -252,9 +252,10 @@ void addScalarFields(vtkPointData* pointData, const std::vector<ScalarField>& fi
 
 /** Calls `add` with each calibrated height in millimetres. A masked sample keeps its height: the file has the mask too. */
 template <typename Add>
-void forEachStoredHeight(const RangeFrame& frame, Add&& add)
+void forEachStoredHeight(const GraphicsRangeHandle& rangeHandle, Add&& add)
 {
-    const GraphicsRangeReader range(frame);
+    const RangeFrame& frame = *rangeHandle;
+    const GraphicsRangeReader range(rangeHandle);
     range.field(RangeFrameChannel::Range).samples().visit([&](const auto& stored) {
         for (int y = 0; y < frame.height; ++y)
             for (int x = 0; x < frame.width; ++x)
@@ -265,13 +266,14 @@ void forEachStoredHeight(const RangeFrame& frame, Add&& add)
 
 void addRangePointData(vtkPointData* pointData,
                        vtkFieldData* fieldData,
-                       const RangeFrame& frame)
+                       const GraphicsRangeHandle& rangeHandle)
 {
+    const RangeFrame& frame = *rangeHandle;
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
     std::vector<double> worldZ;
     worldZ.reserve(count);
-    forEachStoredHeight(frame, [&](int, int, const double height) { worldZ.push_back(height); });
+    forEachStoredHeight(rangeHandle, [&](int, int, const double height) { worldZ.push_back(height); });
     addFloatArray(pointData, "Range", frame.zValues);
     addDoubleArray(pointData, "Z", worldZ);
     addByteArray(pointData, "ValidMask", frame.validMask);
@@ -338,7 +340,7 @@ template <typename Geometry>
 struct ExportGeometry
 {
     Geometry data;
-    const RangeFrame* range = nullptr;
+    GraphicsRangeHandle range;
     // Set when exporting a supplied mesh as points, whose primary scalar is
     // separate from its named fields. No sample storage is copied here.
     const SurfaceMeshData* surfaceAsPoints = nullptr;
@@ -353,9 +355,10 @@ struct ExportGeometry
 class ExportPositions
 {
 public:
-    ExportPositions(const GraphicsSpan<float>& xyz, const RangeFrame* range) : m_xyz(xyz)
+    ExportPositions(const GraphicsSpan<float>& xyz, const GraphicsRangeHandle& range)
+        : m_xyz(xyz), m_source(range)
     {
-        if (range != nullptr) m_range.emplace(*range);
+        if (m_source) m_range.emplace(m_source);
     }
 
     [[nodiscard]] std::size_t count() const { return m_xyz.size() / 3U; }
@@ -377,6 +380,7 @@ public:
 
 private:
     const GraphicsSpan<float>& m_xyz;
+    GraphicsRangeHandle m_source;
     std::optional<GraphicsRangeReader> m_range;
     std::size_t m_next = 0U;
     int m_column = 0;
@@ -397,12 +401,13 @@ std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
+        const GraphicsRangeHandle rangeHandle(frame, *resource);
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, resource->payload);
+        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle);
         if (cloud && cloud.value().isValid())
         {
             noteGraphicsSaveScratchPointCloud(cloud.value());
-            return ExportGeometry<PointCloudData>{std::move(cloud).value(), &resource->payload};
+            return ExportGeometry<PointCloudData>{std::move(cloud).value(), rangeHandle};
         }
     }
     if (const auto* resource = frame.firstSurface(); resource != nullptr)
@@ -414,7 +419,7 @@ std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
         cloud.scalarFields = resource->payload.scalarFields;
         if (cloud.isValid())
         {
-            return ExportGeometry<PointCloudData>{std::move(cloud), nullptr, &resource->payload};
+            return ExportGeometry<PointCloudData>{std::move(cloud), {}, &resource->payload};
         }
     }
     return std::nullopt;
@@ -434,12 +439,13 @@ std::optional<ExportGeometry<SurfaceMeshData>> surfaceForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
+        const GraphicsRangeHandle rangeHandle(frame, *resource);
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, resource->payload);
+        auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, rangeHandle);
         if (mesh)
         {
             noteGraphicsSaveScratchSurface(mesh.value());
-            return ExportGeometry<SurfaceMeshData>{std::move(mesh).value(), &resource->payload};
+            return ExportGeometry<SurfaceMeshData>{std::move(mesh).value(), rangeHandle};
         }
     }
     return std::nullopt;
@@ -1106,11 +1112,12 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTI export."));
     }
-    const RangeFrame& frame = range->payload;
+    const GraphicsRangeHandle rangeHandle(sourceFrame, *range);
+    const RangeFrame& frame = *rangeHandle;
 
     auto image = vtkSmartPointer<vtkImageData>::New();
     image->SetDimensions(frame.width, frame.height, 1);
-    const auto origin = GraphicsRangeReader(frame).physicalXY(0, 0, GraphicsLengthUnit::Millimeter);
+    const auto origin = GraphicsRangeReader(rangeHandle).physicalXY(0, 0, GraphicsLengthUnit::Millimeter);
     const auto affine = vtiAffineGrid(frame);
     const double spacingX = affine ? affine->spacingX : convertGraphicsLength(
         frame.xScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
@@ -1125,7 +1132,7 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
     image->SetSpacing(spacingX, spacingY, 1.0);
     if (affine)
         image->SetDirectionMatrix(affine->direction.data());
-    addRangePointData(image->GetPointData(), image->GetFieldData(), frame);
+    addRangePointData(image->GetPointData(), image->GetFieldData(), rangeHandle);
 
     auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
     return writeVtkData(writer.GetPointer(), image.GetPointer(), filePath,
@@ -1140,7 +1147,8 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTS export."));
     }
-    const RangeFrame& frame = range->payload;
+    const GraphicsRangeHandle rangeHandle(sourceFrame, *range);
+    const RangeFrame& frame = *rangeHandle;
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
     auto grid = vtkSmartPointer<vtkStructuredGrid>::New();
@@ -1148,16 +1156,16 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
     auto points = vtkSmartPointer<vtkPoints>::New();
     points->SetDataTypeToDouble();
     points->SetNumberOfPoints(static_cast<vtkIdType>(count));
-    const GraphicsRangeReader reader(frame);
+    const GraphicsRangeReader reader(rangeHandle);
     vtkIdType point = 0;
-    forEachStoredHeight(frame, [&](const int x, const int y, const double height) {
+    forEachStoredHeight(rangeHandle, [&](const int x, const int y, const double height) {
         constexpr double nan = std::numeric_limits<double>::quiet_NaN();
         // A missing height does not invalidate known physical X/Y.
         const auto xy = reader.physicalXY(x, y, GraphicsLengthUnit::Millimeter);
         points->SetPoint(point++, xy.x, xy.y, std::isfinite(height) ? height : nan);
     });
     grid->SetPoints(points);
-    addRangePointData(grid->GetPointData(), grid->GetFieldData(), frame);
+    addRangePointData(grid->GetPointData(), grid->GetFieldData(), rangeHandle);
 
     auto writer = vtkSmartPointer<vtkXMLStructuredGridWriter>::New();
     return writeVtkData(writer.GetPointer(), grid.GetPointer(), filePath,

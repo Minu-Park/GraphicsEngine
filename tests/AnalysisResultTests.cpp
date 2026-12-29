@@ -1,5 +1,6 @@
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisResultStore.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QImage>
@@ -159,7 +160,7 @@ private slots:
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromRangeFrame(
             QStringLiteral("heliotis"),
             9,
-            frame,
+            publishedRange(frame),
             QStringLiteral("RangeFrame"),
             RangeFrameChannel::Range);
 
@@ -184,16 +185,16 @@ private slots:
         builder.addRange("range", std::move(range), "Range");
         auto root = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
         const float* const samples = root->ranges().front().payload.zValues.data();
-        std::weak_ptr<const GraphicsFrame> weakRoot = root;
+        const GraphicsAllocationLifeRef sourceLife = root->ranges().front().payload.zValues.allocation()->life();
         auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
             root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Range);
         QVERIFY(snapshot && snapshot->isValid());
         QCOMPARE(snapshot->rangeFrame->zValues.data(), samples);
         root.reset();
-        QVERIFY(!weakRoot.expired());
+        QVERIFY(sourceLife.alive());
         QCOMPARE(snapshot->rangeFrame->zValues[1], 2.0F);
         snapshot.reset();
-        QVERIFY(weakRoot.expired());
+        QVERIFY(!sourceLife.alive());
     }
 
     void zeroValuedSeriesIsNotMistakenForEmpty()
@@ -325,7 +326,7 @@ private slots:
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromRangeFrame(
             QStringLiteral("range"),
             6,
-            frame,
+            publishedRange(frame),
             QStringLiteral("RangeFrame"),
             RangeFrameChannel::Range);
         const AnalysisResult result = AnalysisResultFactory::fromDataset(
@@ -383,7 +384,7 @@ private slots:
         const MeasurementSnapshot snapshot = MeasurementSnapshot::fromRangeFrame(
             QStringLiteral("range"),
             12,
-            frame,
+            publishedRange(frame),
             QStringLiteral("RangeFrame"),
             RangeFrameChannel::Confidence);
 

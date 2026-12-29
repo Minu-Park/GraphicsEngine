@@ -3,6 +3,7 @@
 #endif
 
 #include "data/GraphicsCpuHistogram.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
@@ -125,18 +126,19 @@ void calibratedDepthAndIndependentAuxiliaryMasks()
     frame.validMask = builder.adopt(std::vector<std::uint8_t>{1, 1, 0, 1}).value();
     frame.intensity = builder.adopt(std::vector<float>{10, 20, 80, 40}).value();
     frame.intensityValidMask = builder.adopt(std::vector<std::uint8_t>{0, 1, 1, 0}).value();
+    const auto handle = publishedRange(frame);
     constexpr auto millimeters = GraphicsLengthUnit::Millimeter;
-    const auto depth = GraphicsCpu::histogramRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Range, millimeters, {},
+    const auto depth = GraphicsCpu::histogramRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, millimeters, {},
                                                         HistogramBinMode::Width, 256, 0.25).value();
     assert(depth.statistics.total == 4 && depth.statistics.count == 2 && depth.statistics.mean == 0.5);
     assert(depth.plan.observedDomain && depth.plan.edge(0) == 0.25 && depth.plan.edge(2) == 0.75);
     assert(depth.binCounts == std::vector<std::uint64_t>({1, 1}));
-    const auto aux = GraphicsCpu::histogramRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Intensity, millimeters, {},
+    const auto aux = GraphicsCpu::histogramRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Intensity, millimeters, {},
                                                        HistogramBinMode::FixedCount, 1).value();
     assert(aux.statistics.total == 4 && aux.statistics.count == 2 && aux.statistics.mean == 50);
     assert(aux.plan.bins == 2 && aux.plan.edge(0) == 20 && aux.plan.edge(2) == 80);
     assert(aux.binCounts == std::vector<std::uint64_t>({1, 1}));
-    const auto absent = GraphicsCpu::histogramRectangle(GraphicsRangeReader(frame), RangeFrameChannel::Confidence, millimeters, {}).value();
+    const auto absent = GraphicsCpu::histogramRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Confidence, millimeters, {}).value();
     assert(absent.statistics.total == 4 && absent.statistics.count == 0 && absent.binCounts.empty());
     assert(!absent.plan.valid);
 }
@@ -154,8 +156,9 @@ void rangeHistogramKeepsNanometrePitchAtOffset()
     frame.zOffset = 1000.0;
     frame.zScale = 1.0e-6;
     frame.zValues = builder.adopt(std::vector<float>{0.0F, 1.0F}).value();
+    const auto handle = publishedRange(frame);
     const auto histogram = GraphicsCpu::histogramRectangle(
-        GraphicsRangeReader(frame), RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {},
+        GraphicsRangeReader(handle), RangeFrameChannel::Range, GraphicsLengthUnit::Millimeter, {},
         HistogramBinMode::FixedCount, 2).value();
     assert(histogram.statistics.total == 2 && histogram.statistics.count == 2);
     assert(histogram.plan.valid && histogram.plan.observedDomain);

@@ -79,8 +79,7 @@ GraphicsSaveFormatPlan::Request selectionRequest(const GraphicsFrame& frame,
     GraphicsSaveSnapshot snapshot;
     snapshot.frame = owned;
     snapshot.selected.rangeId = "range";
-    snapshot.selected.range = std::shared_ptr<const RangeFrame>(
-        owned, &owned->ranges().front().payload);
+    snapshot.selected.range = GraphicsRangeHandle(*owned, owned->ranges().front());
     snapshot.selected.rangeView = owned->ranges().front().initialView;
 
     GraphicsSaveFormatPlan::Request request;

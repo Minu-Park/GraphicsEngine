@@ -1338,7 +1338,7 @@ private:
     [[nodiscard]] const std::optional<InitialView3D>& pointCloudHintForActiveResource() const noexcept;
     /** @brief Returns the explicitly linked original grid of direct geometry. */
     template<class Resource>
-    [[nodiscard]] const RangeFrame* sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const;
+    [[nodiscard]] GraphicsRangeHandle sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const;
     /** @brief Returns the image page key, distinct from source-local resource identity. */
     [[nodiscard]] QString activeImagePageId() const;
     /** Page ID of the active range resource, or empty when none is installed. */
@@ -1600,7 +1600,7 @@ private:
     std::unique_ptr<graphics::presentation::DerivedBuildPipeline> m_derivedBuildPipeline;
     std::shared_ptr<GraphicsViewerRangeTopology> m_cachedSurfaceTopology;
     /** Source grid of the derived geometry currently in the 3D view, or null. */
-    std::shared_ptr<const RangeFrame> m_displayedDerivedSource;
+    GraphicsRangeHandle m_displayedDerivedSource;
     bool m_derivedBuildTaskActive = false;
     /** A view reset or tab camera restore made while a build was in flight; it also applies to the result. */
     struct DerivedViewReset

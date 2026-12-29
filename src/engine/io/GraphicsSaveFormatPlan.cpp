@@ -151,7 +151,7 @@ Prepared prepare(const GraphicsDisplayMode mode,
 
     prepared.offer.hasGraphicsFrame = snapshot.hasFrame() || snapshot.hasScene();
 #if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
-    const bool hasRange = snapshot.selected.range != nullptr
+    const bool hasRange = snapshot.selected.range
         && snapshot.selected.range->isValid();
     const bool hasRangeExport = hasRange
         && snapshot.selected.range->canDerivePointCloud();

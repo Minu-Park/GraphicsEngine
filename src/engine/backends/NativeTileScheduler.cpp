@@ -182,7 +182,7 @@ void NativeTileScheduler::start(Job job)
                     rangeState->converter.resetPinnedRange();
                     rangeState->epoch = job.request.rangeEpoch;
                 }
-                result.image = rangeState->converter.convert(*job.request.rangeSource,
+                result.image = rangeState->converter.convert(job.request.rangeSource,
                     job.request.rangeChannel, job.request.rangeOptions, job.request.sourceRect,
                     job.request.presentationSize, job.request.sourceSerial, cancellation.get());
                 result.rangeOptions = rangeState->converter.resolvedOptions();
@@ -212,7 +212,7 @@ void NativeTileScheduler::start(Job job)
                 const auto coverage = ImageHoverSampler::rasterCoverageView(job.request.rasterCoverage);
                 const bool showsRange = job.request.plan.hover == ImageDisplayPlan::Hover::Range;
                 const auto range = showsRange && job.request.rangeSource
-                    ? GraphicsRangeReader(*job.request.rangeSource) : GraphicsRangeReader();
+                    ? GraphicsRangeReader(job.request.rangeSource) : GraphicsRangeReader();
                 QStringList values;
                 values.reserve(rect.width() * rect.height());
                 for (int y = rect.top(); y <= rect.bottom(); ++y)

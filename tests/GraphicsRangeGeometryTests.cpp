@@ -9,6 +9,7 @@
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #endif
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
@@ -115,14 +116,15 @@ void calibratedGeometryAndLifetime()
     {
         GraphicsFrameAssembler source;
         const auto grid = sparseGrid(source);
+        const auto gridHandle = publishedRange(grid);
         sourceLife = grid.zValues.allocation()->life();
         assert(sourceLife && sourceLife.alive());
 
         GraphicsFrameAssembler output;
         std::vector<std::size_t> rows;
-        auto points = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows);
+        auto points = GraphicsRangeGeometry::buildPointCloud(output, gridHandle, true, &rows);
         assert(points && (rows == std::vector<std::size_t>{0, 2, 5, 7}));
-        auto surface = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+        auto surface = GraphicsRangeGeometry::buildSurfaceMesh(output, gridHandle);
         assert(surface && output.openWriteRegions() == 0);
         output.addPointCloud("cloud", std::move(points).value());
         output.addSurface("mesh", std::move(surface).value());
@@ -170,7 +172,7 @@ void cellPerimeterTriangulatesEveryValidityMask()
         grid.validMask = samples<std::uint8_t>(source, {std::uint8_t(bool(mask & 1U)),
             std::uint8_t(bool(mask & 2U)), std::uint8_t(bool(mask & 4U)), std::uint8_t(bool(mask & 8U))});
         GraphicsFrameAssembler output;
-        const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+        const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, publishedRange(grid));
         switch (mask) {
         case 0b1011:
             assert(mesh && (values(mesh.value().triangles) == std::vector<std::uint32_t>{0, 1, 2}));
@@ -198,7 +200,7 @@ void centerHoleKeepsCompactSurfaceTriangles()
     grid.zValues = samples<float>(source, {2, 3, 5, 7, 11, 13, 17, 19, 23});
     grid.validMask = samples<std::uint8_t>(source, {1, 1, 1, 1, 0, 1, 1, 1, 1});
     GraphicsFrameAssembler output;
-    const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, grid);
+    const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(output, publishedRange(grid));
     assert(mesh && mesh.value().isValid() && mesh.value().xyz.size() == 8 * 3);
     assert((values(mesh.value().scalars) == std::vector<float>{2, 3, 5, 7, 13, 17, 19, 23}));
     assert((values(mesh.value().triangles) == std::vector<std::uint32_t>{1, 2, 4, 3, 6, 5}));
@@ -224,9 +226,10 @@ void preservesSignedCalibrationAndMaskedRowOrder()
     grid.rgb = samples<std::uint8_t>(source, {11, 12, 13, 21, 22, 23, 31, 32, 33,
         41, 42, 43, 51, 52, 53, 61, 62, 63});
 
+    const auto gridHandle = publishedRange(grid);
     GraphicsFrameAssembler output;
     std::vector<std::size_t> rows;
-    auto points = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows);
+    auto points = GraphicsRangeGeometry::buildPointCloud(output, gridHandle, true, &rows);
     assert(points && (rows == std::vector<std::size_t>{0, 2, 2, 4}));
     output.addPointCloud("signed-z", std::move(points).value());
     const auto published = std::move(output).publish();
@@ -242,7 +245,7 @@ void preservesSignedCalibrationAndMaskedRowOrder()
     // even when an entire row contributes no points.
     namespace Identity = GraphicsRangeGeometry::detail;
     assert(Identity::hasPointRowStarts(grid, rows, cloud.xyz.size() / 3U));
-    const GraphicsRangeReader reader(grid);
+    const GraphicsRangeReader reader(gridHandle);
     constexpr std::size_t originalSamples[] = {0, 1, 4, 5};
     for (std::size_t point = 0; point < 4; ++point)
     {
@@ -301,7 +304,7 @@ void preparesNativeSurfaceWithOriginalSamplesAndUnits()
     frame.confidence = samples<float>(source, {10, 999, 30, 40, 50, 60});
     frame.rgb = samples<std::uint8_t>(source, {1,2,3, 4,5,6, 7,8,9, 10,11,12, 13,14,15, 16,17,18});
 
-    const auto pixels = prepareRangeSurface(frame);
+    const auto pixels = prepareRangeSurface(publishedRange(frame));
     assert(pixels && pixels->topology->width == 3 && pixels->topology->height == 2);
     assert((pixels->xyz == std::vector<float>{0,0,0, 2,0,1, 0,1,2, 1,1,3, 2,1,4}));
     assert((pixels->topology->validIndices == std::vector<std::size_t>{0,2,3,4,5}));
@@ -321,7 +324,7 @@ void preparesNativeSurfaceWithOriginalSamplesAndUnits()
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
     frame.xValues = samples<float>(source, {-1000, 1000, 2000, -4000, 5000, 6000});
     frame.yValues = samples<float>(source, {-2000, 0, 0, 3000, 4000, 5000});
-    const auto physical = prepareRangeSurface(frame, pixels->topology);
+    const auto physical = prepareRangeSurface(publishedRange(frame), pixels->topology);
     assert(physical && physical->topology != pixels->topology && physical->topology->explicitCoordinates);
     assert((physical->xyz == std::vector<float>{-1,-2,0, 2,0,1, -4,3,2, 5,4,3, 6,5,4}));
     const auto sample = physical->topology->validIndices[2];
@@ -331,11 +334,11 @@ void preparesNativeSurfaceWithOriginalSamplesAndUnits()
     // Reuse does not substitute stale measurement values. When a hole closes,
     // this source sample changes point ID, but not its row-major identity.
     frame.zValues = samples<float>(source, {500, 9999, 1000, 3500, 2000, 2500});
-    const auto updated = prepareRangeSurface(frame, physical->topology);
+    const auto updated = prepareRangeSurface(publishedRange(frame), physical->topology);
     assert(updated && updated->topology == physical->topology);
     assert(updated->heights[2] == 6 && physical->heights[2] == 2);
     frame.validMask = samples<std::uint8_t>(source, {1, 1, 1, 1, 1, 1});
-    const auto filled = prepareRangeSurface(frame, updated->topology);
+    const auto filled = prepareRangeSurface(publishedRange(frame), updated->topology);
     assert(filled && filled->topology != updated->topology);
     assert(filled->topology->validIndices[3] == sample && filled->topology->pointIds[sample] == 3);
 }
@@ -360,6 +363,7 @@ void rejectsAndReleasesUnpublishedStorage()
 {
     GraphicsFrameAssembler source;
     const auto grid = sparseGrid(source);
+    const auto gridHandle = publishedRange(grid);
     for (const bool cancel : {false, true}) {
         auto allocator = std::make_shared<TrackingAllocator>();
         std::atomic<bool> stop{false};
@@ -368,7 +372,7 @@ void rejectsAndReleasesUnpublishedStorage()
         GraphicsFrameContext context(allocator);
         GraphicsFrameAssembler output(context);
         std::vector<std::size_t> rows{99};
-        const auto result = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows, &stop);
+        const auto result = GraphicsRangeGeometry::buildPointCloud(output, gridHandle, true, &rows, &stop);
         assert(!result && result.error() == (cancel ? GraphicsFrameError::InvalidInput : GraphicsFrameError::Capacity));
         assert(allocator->calls == (cancel ? 4U : 2U));
         assert(allocator->first && !allocator->first.alive());
@@ -381,14 +385,14 @@ void rejectsAndReleasesUnpublishedStorage()
         GraphicsFrameAssembler output(context);
         const std::atomic<bool> stop{true};
         std::vector<std::size_t> rows{99};
-        const auto result = GraphicsRangeGeometry::buildPointCloud(output, grid, true, &rows, &stop);
+        const auto result = GraphicsRangeGeometry::buildPointCloud(output, gridHandle, true, &rows, &stop);
         assert(!result && result.error() == GraphicsFrameError::InvalidInput);
         assert(allocator->calls == 0 && rows.empty() && output.openWriteRegions() == 0);
     }
 
     GraphicsFrameContext disconnected(nullptr);
     GraphicsFrameAssembler output(disconnected);
-    assert(GraphicsRangeGeometry::buildSurfaceMesh(output, grid).error() == GraphicsFrameError::Disconnected);
+    assert(GraphicsRangeGeometry::buildSurfaceMesh(output, gridHandle).error() == GraphicsFrameError::Disconnected);
 }
 
 PointCloudData shuffledGridCloud(GraphicsFrameAssembler& source)

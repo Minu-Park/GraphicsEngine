@@ -45,7 +45,7 @@ struct GraphicsViewerPreparedRange
     }
 
     static std::optional<GraphicsViewerPreparedRange> build(
-        const RangeFrame& frame, const std::shared_ptr<GraphicsViewerRangeTopology>& topology,
+        const GraphicsRangeHandle& frame, const std::shared_ptr<GraphicsViewerRangeTopology>& topology,
         const std::atomic<bool>* cancelled)
     {
         auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(

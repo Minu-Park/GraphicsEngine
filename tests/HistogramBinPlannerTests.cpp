@@ -1,5 +1,6 @@
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/analysis/HistogramBinPlanner.h"
+#include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <QImage>
@@ -135,7 +136,7 @@ GraphicsImage mono32(const std::vector<std::uint32_t>& codes)
     return image;
 }
 
-RangeFrame rangeFrame(const std::vector<float>& z)
+GraphicsRangeHandle rangeFrame(const std::vector<float>& z)
 {
     GraphicsFrameAssembler builder;
     RangeFrame frame;
@@ -149,7 +150,7 @@ RangeFrame rangeFrame(const std::vector<float>& z)
     }
     frame.intensity = builder.adopt(std::move(intensity)).value();
     frame.intensityValidMask = builder.adopt(std::vector<std::uint8_t>(z.size(), 1U)).value();
-    return frame;
+    return publishedRange(frame);
 }
 
 std::vector<float> zRamp()
@@ -231,13 +232,13 @@ private slots:
             actual[name] = digest(AnalysisCalculator::fromGraphicsImage(
                 source, histogramRequest(mode, bins, width, QRect(0, 0, source.width, source.height))));
         };
-        const auto range = [&actual](const std::string& name, const RangeFrame& frame,
+        const auto range = [&actual](const std::string& name, const GraphicsRangeHandle& frame,
                                      const RangeFrameChannel channel, const Mode mode,
                                      const int bins, const double width,
                                      const std::optional<GraphicsLengthUnit> widthUnit = std::nullopt)
         {
             AnalysisRequest request = histogramRequest(
-                mode, bins, width, QRect(0, 0, frame.width, frame.height));
+                mode, bins, width, QRect(0, 0, frame->width, frame->height));
             request.histogramBinUnit = widthUnit;
             actual[name] = digest(AnalysisCalculator::fromRangeFrame(frame, channel, request));
         };
@@ -278,7 +279,7 @@ private slots:
         native("mono32.wide.width1e6", mono32({0U, 4000000000U, 17U}), Mode::Width, 256, 1.0e6);
         native("mono32.constant.auto", mono32({9U, 9U}), Mode::Automatic, 256, 0.0);
 
-        const RangeFrame ramp = rangeFrame(zRamp());
+        const auto ramp = rangeFrame(zRamp());
         range("range.auto", ramp, RangeFrameChannel::Range, Mode::Automatic, 256, 0.0);
         range("range.exact", ramp, RangeFrameChannel::Range, Mode::Exact, 32, 0.0);
         range("range.count1", ramp, RangeFrameChannel::Range, Mode::FixedCount, 1, 0.0);
@@ -291,12 +292,12 @@ private slots:
               GraphicsLengthUnit::Micrometer);
         range("range.intensity.auto", ramp, RangeFrameChannel::Intensity, Mode::Automatic, 256, 0.0);
         range("range.intensity.width2", ramp, RangeFrameChannel::Intensity, Mode::Width, 256, 2.0);
-        const RangeFrame constant = rangeFrame({2.5F, 2.5F, 2.5F});
+        const auto constant = rangeFrame({2.5F, 2.5F, 2.5F});
         range("range.constant.count4", constant, RangeFrameChannel::Range, Mode::FixedCount, 4, 0.0);
         range("range.constant.width0.25", constant, RangeFrameChannel::Range, Mode::Width, 256, 0.25);
-        const RangeFrame zero = rangeFrame({0.0F, 0.0F});
+        const auto zero = rangeFrame({0.0F, 0.0F});
         range("range.zero.count4", zero, RangeFrameChannel::Range, Mode::FixedCount, 4, 0.0);
-        const RangeFrame nearConstant = rangeFrame({1.0F, std::nextafter(1.0F, 2.0F)});
+        const auto nearConstant = rangeFrame({1.0F, std::nextafter(1.0F, 2.0F)});
         range("range.nearConstant.count4", nearConstant, RangeFrameChannel::Range, Mode::FixedCount, 4, 0.0);
 
         const std::map<std::string, std::uint64_t> recorded = {
