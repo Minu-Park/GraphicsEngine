@@ -2,14 +2,13 @@
 
 /**
  * @file GraphicsData.h
- * @brief Defines sensor-independent RangeFrame and PointCloudData buffer models.
+ * @brief Defines the sensor-independent measurements: ranges, point clouds and surfaces.
  *
  * This is the engine input data layer used to avoid exposing SDK, VTK, or PCL
  * types in the public rendering API.
  */
 
 #include "GraphicsField.h"
-#include "GraphicsSpan.h"
 #include "MeasurementField.h"
 
 #include <array>
@@ -18,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 /**
@@ -226,53 +226,53 @@ enum class RangeFrameChannel
     return frame.isValid() && rangeFrameField(frame, channel);
 }
 
-/**
- * @brief Shared point-cloud input structure for renderers and the host engine.
- *
- * @details
- * The contiguous buffers keep the public API independent of external libraries.
- */
+/** One more value for each point, for example an intensity. */
 struct ScalarField
 {
     std::string name;
-    GraphicsSpan<float> values;
+    GraphicsField values;
     /** Optional semantic metadata for the scalar field. */
     MeasurementFieldDescriptor descriptor;
-
-    [[nodiscard]] bool isValidFor(const std::size_t pointCount) const noexcept
-    {
-        return !values.empty() && values.size() == pointCount;
-    }
-};
-
-struct PointCloudData
-{
-    /** Unit of the XYZ coordinates. */
-    GraphicsLengthUnit coordinateUnit = GraphicsLengthUnit::Millimeter;
-    GraphicsSpan<float> xyz;
-    GraphicsSpan<std::uint8_t> rgb;
-    std::vector<ScalarField> scalarFields;
-
-    [[nodiscard]] bool isValid() const noexcept;
 };
 
 /**
- * @brief Shared 3D surface/mesh structure without SDK-specific types.
+ * @brief What a point cloud and a surface have in common: points, and what was measured at them.
  *
- * @details
- * xyz contains point count * 3 floats; every three triangle indices form one
- * triangle. Scalars and RGB are optional and must match the point count.
+ * It holds no samples. Its fields refer to channels of source components in the same frame. A channel of the points
+ * has one row with a sample for each point. GraphicsFrame::read() opens them.
  */
-struct SurfaceMeshData
+struct GraphicsPointSet
 {
-    /** Unit of the XYZ coordinates. */
-    GraphicsLengthUnit coordinateUnit = GraphicsLengthUnit::Millimeter;
-    GraphicsSpan<float> xyz;
-    GraphicsSpan<std::uint32_t> triangles;
-    GraphicsSpan<float> scalars;
-    GraphicsSpan<std::uint8_t> rgb;
-    std::vector<ScalarField> scalarFields;
+    std::size_t pointCount = 0U;
 
+    /** Unit of the calibrated `x`, `y` and `z`. */
+    GraphicsLengthUnit lengthUnit = GraphicsLengthUnit::Unspecified;
+
+    /** The coordinates. A point is only shown if all three are valid. */
+    GraphicsField x;
+    GraphicsField y;
+    GraphicsField z;
+
+    GraphicsColorField color;
+    /** Other measurements. A view that does not ask for one by name shows the first. */
+    std::vector<ScalarField> scalarFields;
+};
+
+/** @brief Measured points without an order. */
+struct PointCloudData : GraphicsPointSet
+{
+    /** Whether the description is complete and consistent. Only the frame can check the channels that it names. */
+    [[nodiscard]] bool isValid() const noexcept;
+};
+
+/** @brief A surface of triangles between points. */
+struct SurfaceMeshData : GraphicsPointSet
+{
+    std::size_t triangleCount = 0U;
+    /** Integers in rows of three: the indices of the points of one triangle. */
+    GraphicsChannelRef triangles;
+
+    /** Whether the description is complete and consistent. Only the frame can check the channels that it names. */
     [[nodiscard]] bool isValid() const noexcept;
 };
 
@@ -355,30 +355,21 @@ namespace graphics_frame_detail
     return nullptr;
 }
 
-/** Calls @p visit(reference) for every channel that a Range names. */
-template <typename Range, typename Visitor>
-void forEachChannelRef(Range& range, Visitor&& visit)
+/** Rules shared by point clouds and surfaces. */
+[[nodiscard]] inline const char* pointProblem(const GraphicsPointSet& points) noexcept
 {
-    for (auto* const field : {&range.z, &range.x, &range.y, &range.intensity, &range.confidence})
+    if (points.pointCount == 0U) return "there are no points";
+    if (points.pointCount > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return "there are too many points";
+    if (!points.x || !points.y || !points.z) return "X, Y and Z need samples";
+    for (const GraphicsField* const field : {&points.x, &points.y, &points.z})
+        if (const char* const problem = fieldProblem(*field)) return problem;
+    if (points.color && !(points.color.red && points.color.green && points.color.blue))
+        return "a color needs red, green and blue";
+    if (!isKnown(points.lengthUnit)) return "the length unit is unknown";
+    for (const ScalarField& field : points.scalarFields)
     {
-        if (field->samples) visit(field->samples);
-        if (field->validity) visit(field->validity);
-    }
-    for (auto* const reference : {&range.color.red, &range.color.green, &range.color.blue})
-        if (*reference) visit(*reference);
-}
-
-/** Rules shared by point clouds and surfaces: coordinates, colors and scalar fields of the points. */
-template <typename Geometry>
-[[nodiscard]] const char* pointProblem(const Geometry& geometry) noexcept
-{
-    if (geometry.xyz.empty() || geometry.xyz.size() % 3U != 0U) return "XYZ needs three values for each point";
-    if (!geometry.rgb.empty() && geometry.rgb.size() != geometry.xyz.size())
-        return "RGB needs three values for each point";
-    if (!isKnown(geometry.coordinateUnit)) return "the coordinate unit is unknown";
-    for (const ScalarField& field : geometry.scalarFields)
-    {
-        if (!field.isValidFor(geometry.xyz.size() / 3U)) return "a scalar field needs one value for each point";
+        if (!field.values) return "a scalar field has no samples";
+        if (const char* const problem = fieldProblem(field.values)) return problem;
         if (!isKnown(field.descriptor)) return "a scalar field has an unknown domain or sample kind";
     }
     return nullptr;
@@ -386,24 +377,31 @@ template <typename Geometry>
 
 [[nodiscard]] inline const char* payloadProblem(const PointCloudData& cloud) noexcept { return pointProblem(cloud); }
 
-/** The rules of a surface that need no sample. */
-[[nodiscard]] inline const char* structureProblem(const SurfaceMeshData& surface) noexcept
+[[nodiscard]] inline const char* payloadProblem(const SurfaceMeshData& surface) noexcept
 {
     if (const char* const problem = pointProblem(surface)) return problem;
-    const std::size_t points = surface.xyz.size() / 3U;
-    if (!surface.scalars.empty() && surface.scalars.size() != points) return "scalars need one value for each point";
-    if (surface.triangles.empty() || surface.triangles.size() % 3U != 0U)
-        return "triangles need three point indices each";
+    if (surface.triangleCount == 0U || !surface.triangles) return "there are no triangles";
+    if (surface.triangleCount > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return "there are too many triangles";
     return nullptr;
 }
 
-[[nodiscard]] inline const char* payloadProblem(const SurfaceMeshData& surface) noexcept
+/** Calls @p visit(reference) for every channel that a Range, a point cloud or a surface names. */
+template <typename Payload, typename Visitor>
+void forEachChannelRef(Payload& payload, Visitor&& visit)
 {
-    if (const char* const problem = structureProblem(surface)) return problem;
-    const std::size_t points = surface.xyz.size() / 3U;
-    for (const std::uint32_t index : surface.triangles)
-        if (index >= points) return "a triangle refers to a point that does not exist";
-    return nullptr;
+    const auto visitField = [&visit](auto& field) {
+        if (field.samples) visit(field.samples);
+        if (field.validity) visit(field.validity);
+    };
+    for (auto* const field : {&payload.z, &payload.x, &payload.y}) visitField(*field);
+    if constexpr (std::is_same_v<std::remove_const_t<Payload>, RangeFrame>)
+        for (auto* const field : {&payload.intensity, &payload.confidence}) visitField(*field);
+    else
+        for (auto& field : payload.scalarFields) visitField(field.values);
+    for (auto* const reference : {&payload.color.red, &payload.color.green, &payload.color.blue})
+        if (*reference) visit(*reference);
+    if constexpr (std::is_same_v<std::remove_const_t<Payload>, SurfaceMeshData>)
+        if (payload.triangles) visit(payload.triangles);
 }
 
 [[nodiscard]] inline bool isUsable(const InitialView3D& view) noexcept

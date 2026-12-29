@@ -36,30 +36,6 @@
 #include <utility>
 #include <vector>
 
-/** @brief Channels a point cloud has besides its coordinates. */
-enum class GraphicsPointCloudChannel : std::uint8_t
-{
-    None = 0U,
-    /** Three bytes per point. */
-    Rgb = 1U << 0U
-};
-
-/** @brief Channels a surface has besides its coordinates and triangles; combine them with `|`. */
-enum class GraphicsSurfaceChannel : std::uint8_t
-{
-    None = 0U,
-    /** Three bytes per point. */
-    Rgb = 1U << 0U,
-    /** One value per point. */
-    Scalars = 1U << 1U
-};
-
-[[nodiscard]] constexpr GraphicsSurfaceChannel operator|(
-    const GraphicsSurfaceChannel left, const GraphicsSurfaceChannel right) noexcept
-{
-    return static_cast<GraphicsSurfaceChannel>(static_cast<std::uint8_t>(left) | static_cast<std::uint8_t>(right));
-}
-
 class GraphicsFrameBuilder final
 {
     using Assembler = graphics_frame_detail::GraphicsFrameAssembler;
@@ -301,46 +277,138 @@ public:
         using Resource::Resource;
     };
 
-    class PointCloud final : public Resource<PointCloudData>
+    /**
+     * What a point cloud and a surface have in common. Their fields refer to samples like those of a Range: set them to
+     * channels of a source component, or add new or existing samples here, with one entry for each point.
+     */
+    template <typename Payload>
+    class PointResource : public Resource<Payload>
     {
     public:
-        [[nodiscard]] float* xyz() const { return samples(&PointCloudData::xyz); }
-        [[nodiscard]] std::uint8_t* rgb() const { return samples(&PointCloudData::rgb); }
-
-        /** Declares a named Float32 value per point. Add all fields before obtaining samples. */
-        [[nodiscard]] bool addScalarField(const std::string_view name, MeasurementFieldDescriptor description = {}) const
+        /** X, Y and Z of each point, one after the other. */
+        template <typename T>
+        Samples<T> addXyz() const { return addXyzPart<T>(nullptr); }
+        template <typename T>
+        void addXyz(const T* const samples) const
         {
-            return frameBuilder().declarePointScalarField(resourceIndex(), name, std::move(description));
+            if (hasSamples(samples)) (void)addXyzPart<T>(samples);
         }
 
-        /** The original writable values of a declared field, or null if absent or unavailable. */
-        [[nodiscard]] float* scalarValues(const std::string_view name) const
+        /** Red, green and blue of each point, one after the other. */
+        template <typename T>
+        Samples<T> addColor() const { return addColorPart<T>(nullptr); }
+        template <typename T>
+        void addColor(const T* const samples) const
         {
-            if (!frameBuilder().commit()) return nullptr;
-            const auto& fields = entry().payload.scalarFields;
-            const auto field = std::find_if(fields.begin(), fields.end(),
-                [name](const ScalarField& value) { return value.name == name; });
-            return field == fields.end() ? nullptr : writableSamples(field->values);
+            if (hasSamples(samples)) (void)addColorPart<T>(samples);
         }
-        [[nodiscard]] std::optional<InitialView3D>& initialView() const noexcept { return entry().initialView; }
+
+        /** Another value for each point. Each name can be used once. `scalarFields.back()` is its description then. */
+        template <typename T>
+        Samples<T> addScalarField(const std::string_view name, MeasurementFieldDescriptor description = {}) const
+        {
+            return addScalarPart<T>(name, std::move(description), nullptr);
+        }
+        template <typename T>
+        void addScalarField(const std::string_view name, const T* const samples,
+                            MeasurementFieldDescriptor description = {}) const
+        {
+            if (hasSamples(samples)) (void)addScalarPart<T>(name, std::move(description), samples);
+        }
+
+        /** Like Range::addValidity(), for example `addValidity(cloud->z)`. */
+        Samples<std::uint8_t> addValidity(GraphicsField& field) const
+        {
+            return addParts<std::uint8_t>({{GraphicsChannelRole::Validity, &field.validity}}, nullptr);
+        }
+        void addValidity(GraphicsField& field, const std::uint8_t* const samples) const
+        {
+            if (hasSamples(samples))
+                (void)addParts<std::uint8_t>({{GraphicsChannelRole::Validity, &field.validity}}, samples);
+        }
+
+        /** Direction and distance of the first 3D view. */
+        [[nodiscard]] std::optional<InitialView3D>& initialView() const noexcept { return this->entry().initialView; }
+
+    protected:
+        using Resource<Payload>::Resource;
+
+        [[nodiscard]] bool hasSamples(const void* const samples) const
+        {
+            if (samples == nullptr) fail("there are no samples to add");
+            return samples != nullptr;
+        }
+        void fail(const char* const problem) const
+        {
+            this->frameBuilder().failResource(kindName(kKind), this->descriptor().id, problem);
+        }
+
+        static constexpr Component kKind =
+            std::is_same_v<Payload, PointCloudData> ? Component::PointCloud : Component::Surface;
 
     private:
-        friend class GraphicsFrameBuilder;
-        using Resource::Resource;
+        template <typename T>
+        [[nodiscard]] Samples<T> addXyzPart(const T* const existing) const
+        {
+            auto& points = this->entry().payload;
+            return addParts<T>({{GraphicsChannelRole::CoordinateA, &points.x.samples},
+                                {GraphicsChannelRole::CoordinateB, &points.y.samples},
+                                {GraphicsChannelRole::CoordinateC, &points.z.samples}}, existing);
+        }
+        template <typename T>
+        [[nodiscard]] Samples<T> addColorPart(const T* const existing) const
+        {
+            auto& color = this->entry().payload.color;
+            return addParts<T>({{GraphicsChannelRole::Red, &color.red}, {GraphicsChannelRole::Green, &color.green},
+                                {GraphicsChannelRole::Blue, &color.blue}}, existing);
+        }
+        template <typename T>
+        [[nodiscard]] Samples<T> addScalarPart(const std::string_view name, MeasurementFieldDescriptor&& description,
+                                               const T* const existing) const
+        {
+            auto& fields = this->entry().payload.scalarFields;
+            if (name.empty()) fail("a scalar field needs a non-empty name");
+            for (const ScalarField& field : fields)
+                if (field.name == name) fail("a scalar field name is already used");
+            fields.push_back({std::string(name), {}, std::move(description)});
+            return addParts<T>({{GraphicsChannelRole::Unknown, &fields.back().values.samples}}, existing);
+        }
+        template <typename T>
+        [[nodiscard]] Samples<T> addParts(const std::initializer_list<AddedChannel> channels, const T* const existing) const
+        {
+            return this->frameBuilder().template addSamples<T>(
+                kKind, this->resourceIndex(), this->descriptor(), static_cast<int>(this->entry().payload.pointCount), 1,
+                channels, existing);
+        }
     };
 
-    class Surface final : public Resource<SurfaceMeshData>
+    class PointCloud final : public PointResource<PointCloudData>
+    {
+        friend class GraphicsFrameBuilder;
+        using PointResource::PointResource;
+    };
+
+    class Surface final : public PointResource<SurfaceMeshData>
     {
     public:
-        [[nodiscard]] float* xyz() const { return samples(&SurfaceMeshData::xyz); }
-        [[nodiscard]] std::uint32_t* triangles() const { return samples(&SurfaceMeshData::triangles); }
-        [[nodiscard]] float* scalars() const { return samples(&SurfaceMeshData::scalars); }
-        [[nodiscard]] std::uint8_t* rgb() const { return samples(&SurfaceMeshData::rgb); }
-        [[nodiscard]] std::optional<InitialView3D>& initialView() const noexcept { return entry().initialView; }
+        /** The three points of each triangle, one triangle after the other. The first point has the index 0. */
+        Samples<std::uint32_t> addTriangles() const { return addTrianglePart(nullptr); }
+        void addTriangles(const std::uint32_t* const samples) const
+        {
+            if (hasSamples(samples)) (void)addTrianglePart(samples);
+        }
 
     private:
         friend class GraphicsFrameBuilder;
-        using Resource::Resource;
+        using PointResource::PointResource;
+
+        [[nodiscard]] Samples<std::uint32_t> addTrianglePart(const std::uint32_t* const existing) const
+        {
+            auto& surface = entry().payload;
+            return frameBuilder().template addSamples<std::uint32_t>(
+                kKind, resourceIndex(), descriptor(), 3, static_cast<int>(surface.triangleCount),
+                {{GraphicsChannelRole::Index, &surface.triangles}}, existing, graphics_frame_detail::kAddedTriangles);
+        }
     };
 
     explicit GraphicsFrameBuilder(FrameContext& context = FrameContext::local()) noexcept
@@ -511,44 +579,35 @@ public:
         return Image(*this, index);
     }
 
-    /** Adds a point cloud with three coordinates for each point and @p channels. */
+    /** Adds a point cloud. Give it coordinates with addXyz(), or let its fields refer to channels of a source component. */
     PointCloud addPointCloud(const std::string_view id, const std::size_t pointCount,
-                             const GraphicsPointCloudChannel channels = GraphicsPointCloudChannel::None,
                              const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        const std::size_t index = append(id, PointCloudData{}, displayName, groupId);
-        Pending pending;
-        pending.kind = Component::PointCloud;
-        pending.points = pointCount;
-        pending.rgb = channels == GraphicsPointCloudChannel::Rgb;
-        declareGeometry(pending, id, index);
+        PointCloudData cloud;
+        cloud.pointCount = pointCount;
+        const std::size_t index = append(id, std::move(cloud), displayName, groupId);
+        checkCount(Component::PointCloud, id, pointCount, "there are no points");
         return PointCloud(*this, index);
     }
 
-    /** Adds a surface with three point indices for each triangle and @p channels. */
+    /** Adds a surface. It needs coordinates like a point cloud, and triangles with addTriangles() or from a source component. */
     Surface addSurface(const std::string_view id, const std::size_t pointCount, const std::size_t triangleCount,
-                       const GraphicsSurfaceChannel channels = GraphicsSurfaceChannel::None,
                        const std::string_view displayName = {}, const std::string_view groupId = {})
     {
-        const auto has = [channels](const GraphicsSurfaceChannel channel) {
-            return (static_cast<std::uint8_t>(channels) & static_cast<std::uint8_t>(channel)) != 0U;
-        };
-        const std::size_t index = append(id, SurfaceMeshData{}, displayName, groupId);
-        Pending pending;
-        pending.kind = Component::Surface;
-        pending.points = pointCount;
-        pending.triangles = triangleCount;
-        pending.rgb = has(GraphicsSurfaceChannel::Rgb);
-        pending.scalars = has(GraphicsSurfaceChannel::Scalars);
-        declareGeometry(pending, id, index);
+        SurfaceMeshData surface;
+        surface.pointCount = pointCount;
+        surface.triangleCount = triangleCount;
+        const std::size_t index = append(id, std::move(surface), displayName, groupId);
+        checkCount(Component::Surface, id, pointCount, "there are no points");
+        checkCount(Component::Surface, id, triangleCount, "there are no triangles");
         return Surface(*this, index);
     }
 
     /**
      * Obtains @p bytes of frame memory before their layout is known, for a device that
      * writes into its destination first. An image source that points into the latest such
-     * memory and needs no conversion is used in place, with its stride. Aligned samples of a
-     * Range in this memory also stay in place. Returns null after an error.
+     * memory and needs no conversion is used in place, with its stride. Aligned samples that
+     * are added to another resource from this memory also stay in place. Returns null after an error.
      */
     [[nodiscard]] std::uint8_t* reserve(const std::size_t bytes)
     {
@@ -586,18 +645,13 @@ private:
     /** A resource whose memory is not obtained yet. */
     struct Pending
     {
+        /** Image or SourceComponent. All other resources refer to samples of source components. */
         Component kind = Component::None;
-        bool rgb = false;
-        bool scalars = false;
         /** Position in the resource list of its kind. */
         std::size_t index = 0;
-        /** A separate value channel of this point cloud, rather than its XYZ/RGB block. */
-        std::optional<std::size_t> pointFieldIndex;
         std::size_t bytes = 0;
         std::size_t alignment = 1;
         std::size_t offset = 0;
-        std::size_t points = 0;
-        std::size_t triangles = 0;
         GraphicsImageSource image;
         /** Read-only source whose samples are copied when placed, rather than filled by the producer. */
         const void* inputSamples = nullptr;
@@ -639,6 +693,8 @@ private:
     {
         Component kind = Component::None;
         std::size_t resource = 0U;
+        /** One of the names in GraphicsAddedSamples.h. */
+        std::string_view suffix;
         std::size_t component = 0U;
     };
 
@@ -726,15 +782,16 @@ private:
 
     /** Index of the source component with the samples that are added to a resource. Creates it for the first ones. */
     [[nodiscard]] std::size_t addedSamplesOf(const Component kind, const std::size_t resource,
-                                             const GraphicsResourceDescriptor& owner)
+                                             const GraphicsResourceDescriptor& owner, const std::string_view suffix)
     {
         std::optional<std::size_t> found;
         m_addedSamples.forEach([&](const AddedSamples& added) {
-            if (added.kind == kind && added.resource == resource) found = added.component;
+            if (added.kind == kind && added.resource == resource && added.suffix == suffix) found = added.component;
         });
         if (found) return *found;
-        const std::size_t component = graphics_frame_detail::appendAddedSamples(m_assembler.content(), owner.id, owner.groupId);
-        m_addedSamples.add({kind, resource, component});
+        const std::size_t component =
+            graphics_frame_detail::appendAddedSamples(m_assembler.content(), owner.id, owner.groupId, suffix);
+        m_addedSamples.add({kind, resource, suffix, component});
         return component;
     }
 
@@ -742,16 +799,18 @@ private:
     template <typename T>
     [[nodiscard]] Samples<T> addSamples(const Component kind, const std::size_t resource,
                                         const GraphicsResourceDescriptor& owner, const int width, const int height,
-                                        const std::initializer_list<AddedChannel> channels, const T* const existing)
+                                        const std::initializer_list<AddedChannel> channels, const T* const existing,
+                                        const std::string_view suffix = graphics_frame_detail::kAddedSamples)
     {
+        const char* const name = kindName(kind);
         if (m_assembler.isPublished())
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
-        if (width <= 0 || height <= 0) failResource("range", owner.id, "width and height must be positive");
+        if (width <= 0 || height <= 0) failResource(name, owner.id, "width and height must be positive");
         for (const AddedChannel& channel : channels)
-            if (*channel.reference) failResource("range", owner.id, "a field already has samples");
+            if (*channel.reference) failResource(name, owner.id, "a field already has samples");
         if (m_error != GraphicsFrameError::None) return Samples<T>(*this, 0U, 0U, 0U);
 
-        const std::size_t component = addedSamplesOf(kind, resource, owner);
+        const std::size_t component = addedSamplesOf(kind, resource, owner, suffix);
         auto& target = m_assembler.content().sourceComponents[component];
         const std::size_t part = graphics_frame_detail::declareAddedPart<T>(target, width, height, channels);
         auto& bytes = target.payload.partBytes[part];
@@ -759,9 +818,9 @@ private:
         const std::size_t samples = rowSamples * static_cast<std::size_t>(height);
         if (samples / static_cast<std::size_t>(height) != rowSamples
             || samples > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
-            failResource("range", owner.id, "the grid is too large", GraphicsFrameError::Capacity);
+            failResource(name, owner.id, "it is too large", GraphicsFrameError::Capacity);
         else if (existing == nullptr
-                 || !placeInput(existing, samples * sizeof(T), alignof(T), bytes, "range", owner.id))
+                 || !placeInput(existing, samples * sizeof(T), alignof(T), bytes, name, owner.id))
         {
             Pending pending;
             pending.kind = Component::SourceComponent;
@@ -830,57 +889,16 @@ private:
         return Image(*this, index);
     }
 
-    void declareGeometry(Pending& pending, const std::string_view id, const std::size_t index)
+    [[nodiscard]] static constexpr const char* kindName(const Component kind) noexcept
     {
-        const bool isSurface = pending.kind == Component::Surface;
-        const char* const kind = isSurface ? "surface" : "point-cloud";
-        if (pending.points == 0U || (isSurface && pending.triangles == 0U))
-            return failResource(kind, id, pending.points == 0U ? "there are no points" : "there are no triangles");
-        // All channels of one point take 19 bytes at most, and one triangle takes 12.
-        constexpr std::size_t maximum = (std::numeric_limits<std::size_t>::max)() / 64U;
-        if (pending.points > maximum || pending.triangles > maximum)
-            return failResource(kind, id, "it is too large", GraphicsFrameError::Capacity);
-        // The four-byte channels come first, so no channel needs padding.
-        pending.bytes = pending.points * 3U * sizeof(float) + pending.triangles * 3U * sizeof(std::uint32_t)
-            + (pending.scalars ? pending.points * sizeof(float) : 0U) + (pending.rgb ? pending.points * 3U : 0U);
-        pending.alignment = alignof(float);
-        declare(pending, index);
+        return kind == Component::Range ? "range" : kind == Component::PointCloud ? "point-cloud" : "surface";
     }
 
-    bool declarePointScalarField(const std::size_t resourceIndex, const std::string_view name,
-                                 MeasurementFieldDescriptor description)
+    void checkCount(const Component kind, const std::string_view id, const std::size_t count, const char* const none)
     {
-        if (m_assembler.isPublished())
-            fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
-        if (m_error != GraphicsFrameError::None) return false;
-        auto& resource = m_assembler.content().pointClouds[resourceIndex];
-        const auto refuse = [&](const char* reason) {
-            failResource("point-cloud", resource.descriptor.id, reason);
-            return false;
-        };
-        const Pending* geometry = nullptr;
-        m_pending.forEach([&](const Pending& part) {
-            if (part.kind == Component::PointCloud && part.index == resourceIndex && !part.pointFieldIndex)
-                geometry = &part;
-        });
-        if (!geometry) return refuse("declare scalar fields before obtaining samples");
-        if (name.empty()) return refuse("a scalar field needs a non-empty name");
-        auto& fields = resource.payload.scalarFields;
-        if (std::any_of(fields.begin(), fields.end(), [name](const ScalarField& field) { return field.name == name; }))
-            return refuse("a scalar field name is already declared");
-        if (!graphics_frame_detail::isKnown(description))
-            return refuse("a scalar field has an unknown domain or sample kind");
-
-        // Like XYZ/RGB, this is one planned part of the frame's single reservation.
-        // Point count was checked by declareGeometry; commit sums and aligns every part.
-        Pending part;
-        part.kind = Component::PointCloud;
-        part.pointFieldIndex = fields.size();
-        part.bytes = geometry->points * sizeof(float);
-        part.alignment = alignof(float);
-        fields.push_back({std::string(name), {}, std::move(description)});
-        declare(part, resourceIndex);
-        return true;
+        if (count == 0U) failResource(kindName(kind), id, none);
+        else if (count > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+            failResource(kindName(kind), id, "it is too large", GraphicsFrameError::Capacity);
     }
 
     void declare(Pending& pending, const std::size_t index)
@@ -1037,12 +1055,6 @@ private:
             {
                 hasDeferredInputs = true;
                 return;
-            }
-            if (pending.pointFieldIndex)
-            {
-                const auto& cloud = m_assembler.content().pointClouds[pending.index];
-                if (*pending.pointFieldIndex >= cloud.payload.scalarFields.size())
-                    return failResource("point-cloud", cloud.descriptor.id, "a declared scalar field was removed");
             }
             if (!graphics_frame_detail::appendGraphicsAligned(total, pending.bytes, pending.alignment))
                 return fail(GraphicsFrameError::Capacity);
@@ -1385,16 +1397,6 @@ private:
     {
         if (!m_fixedNeedsFallback && !m_fixedScratch && m_pending.empty()) return true;
 
-        m_pending.forEach([&](Pending& pending) {
-            if (pending.pointFieldIndex)
-            {
-                const auto& cloud = m_assembler.content().pointClouds[pending.index];
-                if (*pending.pointFieldIndex >= cloud.payload.scalarFields.size())
-                    failResource("point-cloud", cloud.descriptor.id, "a declared scalar field was removed");
-            }
-        });
-        if (m_error != GraphicsFrameError::None) return false;
-
         const auto* const fixedAlloc = m_reservedMemory.allocation().get();
         // Clear any row padding the caller might have touched on scratch images before packing or copying.
         for (auto& entry : m_assembler.content().images)
@@ -1553,12 +1555,6 @@ private:
         std::size_t total = reservedBytes;
         std::size_t alignment = reservedBytes != 0U ? kReservedMemoryAlignment : 1U;
         m_pending.forEach([&](Pending& pending) {
-            if (pending.pointFieldIndex)
-            {
-                const auto& cloud = m_assembler.content().pointClouds[pending.index];
-                if (*pending.pointFieldIndex >= cloud.payload.scalarFields.size())
-                    return failResource("point-cloud", cloud.descriptor.id, "a declared scalar field was removed");
-            }
             if (!graphics_frame_detail::appendGraphicsAligned(total, pending.bytes, pending.alignment))
                 return fail(GraphicsFrameError::Capacity);
             pending.offset = total - pending.bytes;
@@ -1604,50 +1600,18 @@ private:
     /** Gives one resource its part of @p block, which starts at @p memory. */
     void place(const Pending& pending, const GraphicsSpan<std::uint8_t>& block, std::uint8_t* const memory)
     {
-        const auto assign = [&](auto& span, const std::size_t offset, const std::size_t bytes) {
-            using T = typename std::remove_reference_t<decltype(span)>::value_type;
-            span = Assembler::slice<T>(block, pending.offset + offset, bytes / sizeof(T)).value();
-        };
-        std::size_t end = 0U;
-        const auto assignNext = [&](auto& span, const std::size_t bytes) {
-            assign(span, end, bytes);
-            end += bytes;
-        };
-        const std::size_t xyzBytes = pending.points * 3U * sizeof(float);
-        const std::size_t rgbBytes = pending.rgb ? pending.points * 3U : 0U;
+        const auto bytes = Assembler::slice<std::uint8_t>(block, pending.offset, pending.bytes).value();
         if (pending.kind == Component::Image)
         {
-            assign(m_assembler.content().images[pending.index].payload.pixels, 0U, pending.bytes);
+            m_assembler.content().images[pending.index].payload.pixels = bytes;
             graphics_image_detail::ImagePlan plan;
             if (pending.image.data != nullptr
                 && graphics_image_detail::planImage(pending.image, plan) == GraphicsImageFailure::None)
                 graphics_image_detail::writeImage(pending.image, plan, memory);
+            return;
         }
-        else if (pending.kind == Component::SourceComponent)
-        {
-            auto& source = m_assembler.content().sourceComponents[pending.index].payload;
-            if (pending.inputSamples) std::memcpy(memory, pending.inputSamples, pending.bytes);
-            assign(source.partBytes[pending.sourcePartIndex], 0U, pending.bytes);
-        }
-        else if (pending.kind == Component::PointCloud)
-        {
-            PointCloudData& cloud = m_assembler.content().pointClouds[pending.index].payload;
-            if (pending.pointFieldIndex)
-                assign(cloud.scalarFields[*pending.pointFieldIndex].values, 0U, pending.bytes);
-            else
-            {
-                assignNext(cloud.xyz, xyzBytes);
-                assignNext(cloud.rgb, rgbBytes);
-            }
-        }
-        else
-        {
-            SurfaceMeshData& surface = m_assembler.content().surfaces[pending.index].payload;
-            assignNext(surface.xyz, xyzBytes);
-            assignNext(surface.triangles, pending.triangles * 3U * sizeof(std::uint32_t));
-            assignNext(surface.scalars, pending.scalars ? pending.points * sizeof(float) : 0U);
-            assignNext(surface.rgb, rgbBytes);
-        }
+        if (pending.inputSamples) std::memcpy(memory, pending.inputSamples, pending.bytes);
+        m_assembler.content().sourceComponents[pending.index].payload.partBytes[pending.sourcePartIndex] = bytes;
     }
 
     /** Set for a frame in the memory of a host, whose context replaces the empty one on first use. */
@@ -1691,7 +1655,7 @@ inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromPointCloud(const float* 
     if (xyz == nullptr) return {GraphicsFrameError::InvalidInput, "There are no XYZ samples."};
     GraphicsFrameBuilder builder;
     const auto cloud = builder.addPointCloud("point-cloud", pointCount);
-    if (float* const samples = cloud.xyz()) std::memcpy(samples, xyz, cloud->xyz.sizeBytes());
+    cloud.addXyz(xyz);
     return builder.publish();
 }
 
@@ -1703,10 +1667,7 @@ inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromSurface(
         return {GraphicsFrameError::InvalidInput, "There are no XYZ samples or no triangles."};
     GraphicsFrameBuilder builder;
     const auto surface = builder.addSurface("surface", pointCount, triangleCount);
-    if (surface)
-    {
-        std::memcpy(surface.xyz(), xyz, surface->xyz.sizeBytes());
-        std::memcpy(surface.triangles(), triangles, surface->triangles.sizeBytes());
-    }
+    surface.addXyz(xyz);
+    surface.addTriangles(triangles);
     return builder.publish();
 }

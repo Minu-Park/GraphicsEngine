@@ -551,31 +551,99 @@ private:
     };
 
     template <typename Payload>
-    [[nodiscard]] static const char* problemOf(const Payload& payload, const bool readSamples) noexcept
+    [[nodiscard]] static const char* problemOf(const Payload& payload) noexcept
     {
-        // Only the rules of a surface read samples.
-        if constexpr (std::is_same_v<Payload, SurfaceMeshData>)
-            if (!readSamples) return structureProblem(payload);
         if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
             if (const char* const problem = channelDeclarationProblem(payload.layout)) return problem;
         return payloadProblem(payload);
     }
 
-    /** Why the channels that a Range names cannot belong to it, or null. */
-    [[nodiscard]] const char* rangeSamplesProblem(const RangeFrame& range) const
+    /** The source component that a reference names, or null. */
+    [[nodiscard]] const GraphicsSampleComponent* componentOf(const GraphicsChannelRef& reference) const noexcept
     {
+        for (const auto& source : sourceComponents)
+            if (source.descriptor.id == reference.componentId) return &source.payload;
+        return nullptr;
+    }
+
+    /** Why a channel cannot belong to a grid of this size, or null. */
+    [[nodiscard]] const char* referenceProblem(const GraphicsChannelRef& reference, const int width, const int height) const
+    {
+        const auto* const component = componentOf(reference);
+        return component == nullptr ? "a field refers to a source component that does not exist"
+                                    : channelReferenceProblem(component->layout, reference.channel, width, height);
+    }
+
+    /** Why the channels that a Range, a point cloud or a surface names cannot belong to it, or null. */
+    template <typename Payload>
+    [[nodiscard]] const char* samplesProblem(const Payload& payload, const bool readSamples) const
+    {
+        int width = 0;
+        int height = 1;
+        if constexpr (std::is_same_v<Payload, RangeFrame>)
+        {
+            width = payload.width;
+            height = payload.height;
+        }
+        else width = static_cast<int>(payload.pointCount);
+
         const char* problem = nullptr;
-        forEachChannelRef(range, [&](const GraphicsChannelRef& reference) {
+        forEachChannelRef(payload, [&](const GraphicsChannelRef& reference) {
             if (problem != nullptr) return;
-            problem = "a field refers to a source component that does not exist";
-            for (const auto& source : sourceComponents)
-            {
-                if (source.descriptor.id != reference.componentId) continue;
-                problem = channelReferenceProblem(source.payload.layout, reference.channel, range.width, range.height);
-                break;
-            }
+            if constexpr (std::is_same_v<Payload, SurfaceMeshData>)
+                if (&reference == &payload.triangles)
+                {
+                    problem = trianglesProblem(payload, readSamples);
+                    return;
+                }
+            problem = referenceProblem(reference, width, height);
         });
         return problem;
+    }
+
+    /** Why the triangles of a surface cannot be used, or null. */
+    [[nodiscard]] const char* trianglesProblem(const SurfaceMeshData& surface, const bool readSamples) const
+    {
+        const int count = static_cast<int>(surface.triangleCount);
+        if (const char* const problem = referenceProblem(surface.triangles, 3, count)) return problem;
+        if (!readSamples) return nullptr;
+        const auto& component = *componentOf(surface.triangles);
+        const GraphicsChannelReader corners(component, graphicsChannelLayout(component.layout), surface.triangles.channel);
+        if (!corners) return corners.problem();
+        if (corners.channel().type == GraphicsSampleType::Float) return "the corners of triangles must be integers";
+        bool inside = false;
+        if (const auto indices = corners.view<std::uint32_t>())
+            inside = cornersNamePoints(*indices, count, static_cast<std::uint32_t>(surface.pointCount));
+        else
+            corners.visit([&](const auto& samples) {
+                inside = cornersNamePoints(samples, count, static_cast<double>(surface.pointCount));
+            });
+        return inside ? nullptr : "a triangle refers to a point that does not exist";
+    }
+
+    /** Whether every corner is the index of a point. A missing sample, which is NaN, is none. */
+    template <typename Corners, typename Number>
+    [[nodiscard]] static bool cornersNamePoints(const Corners& corners, const int triangles, const Number points) noexcept
+    {
+        for (int row = 0; row < triangles; ++row)
+        {
+            const auto a = static_cast<Number>(corners(0, row));
+            const auto b = static_cast<Number>(corners(1, row));
+            const auto c = static_cast<Number>(corners(2, row));
+            if (!(a >= Number{} && b >= Number{} && c >= Number{} && a < points && b < points && c < points)) return false;
+        }
+        return true;
+    }
+
+    /** The first resource of a list whose channels cannot belong to it. */
+    template <typename Payload>
+    [[nodiscard]] ValidationFailure samplesFailure(const GraphicsResourceList<Payload>& resources, const char* const kind,
+                                                   const bool readSamples) const
+    {
+        for (const auto& resource : resources)
+            if (const char* const problem = samplesProblem(resource.payload, readSamples))
+                return {ValidationError::InvalidPayload, &resource.descriptor, kind, false, false, problem};
+        return {};
     }
 
     /** Check source links without allocating or instantiating a nested generic lambda. */
@@ -626,7 +694,7 @@ private:
             for (const auto& resource : resources) {
                 const auto& descriptor = resource.descriptor;
                 if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
-                if (const char* const problem = problemOf(resource.payload, readSamples))
+                if (const char* const problem = problemOf(resource.payload))
                     return {ValidationError::InvalidPayload, &descriptor, kind, false, false, problem};
                 if (resource.initialView && !isUsable(*resource.initialView))
                     return {ValidationError::InvalidView, &descriptor, kind};
@@ -648,9 +716,9 @@ private:
         for (const auto& source : sourceComponents)
             if (!source.descriptor.derivedFromSources.empty())
                 return {ValidationError::InvalidSourceReference, &source.descriptor};
-        for (const auto& range : ranges)
-            if (const char* const problem = rangeSamplesProblem(range.payload))
-                return {ValidationError::InvalidPayload, &range.descriptor, "range", false, false, problem};
+        failure = samplesFailure(ranges, "range", readSamples); if (failure.code != ValidationError::None) return failure;
+        failure = samplesFailure(pointClouds, "point-cloud", readSamples); if (failure.code != ValidationError::None) return failure;
+        failure = samplesFailure(surfaces, "surface", readSamples); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(images); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(ranges); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(pointClouds); if (failure.code != ValidationError::None) return failure;
@@ -1050,43 +1118,6 @@ void visitSpan(Span& span, Visitor& visit) noexcept
     visit(span, alignof(typename std::remove_const_t<Span>::value_type), span.byteOffset());
 }
 
-/** One traversal shared by the const and the mutable overloads, so a new span field is listed once. */
-template <typename Cloud, typename Visitor>
-void forEachCloudSpan(Cloud& cloud, Visitor& visit) noexcept
-{
-    visitSpan(cloud.xyz, visit);
-    visitSpan(cloud.rgb, visit);
-    for (auto& field : cloud.scalarFields)
-    {
-        visitSpan(field.values, visit);
-    }
-}
-
-template <typename Surface, typename Visitor>
-void forEachSurfaceSpan(Surface& surface, Visitor& visit) noexcept
-{
-    visitSpan(surface.xyz, visit);
-    visitSpan(surface.triangles, visit);
-    visitSpan(surface.scalars, visit);
-    visitSpan(surface.rgb, visit);
-    for (auto& field : surface.scalarFields)
-    {
-        visitSpan(field.values, visit);
-    }
-}
-
-template <typename Visitor>
-void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
-{
-    forEachCloudSpan(cloud, visit);
-}
-
-template <typename Visitor>
-void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
-{
-    forEachSurfaceSpan(surface, visit);
-}
-
 [[nodiscard]] inline bool hasSampleAlias(const GraphicsResourceDescriptor& descriptor,
                                          const GraphicsAliasedSample sample) noexcept
 {
@@ -1106,14 +1137,11 @@ void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
 }
 
 /** Traverses the same physical span fields for readers, accounting and mutable remapping. */
-template <typename Images, typename Clouds, typename Surfaces, typename Sources, typename Visitor>
-void forEachResourceSpan(Images&& images, Clouds&& clouds, Surfaces&& surfaces,
-                         Sources&& sources, Visitor& visit) noexcept
+template <typename Images, typename Sources, typename Visitor>
+void forEachResourceSpan(Images&& images, Sources&& sources, Visitor& visit) noexcept
 {
     for (auto& image : images)
         if (!hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) visitSpan(image.payload.pixels, visit);
-    for (auto& cloud : clouds) forEachCloudSpan(cloud.payload, visit);
-    for (auto& surface : surfaces) forEachSurfaceSpan(surface.payload, visit);
     for (auto& source : sources)
         for (std::size_t part = 0U; part < source.payload.partBytes.size(); ++part)
         {
@@ -1125,8 +1153,7 @@ void forEachResourceSpan(Images&& images, Clouds&& clouds, Surfaces&& surfaces,
 template <typename Visitor>
 void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
 {
-    forEachResourceSpan(content.images, content.pointClouds, content.surfaces,
-                        content.sourceComponents, visit);
+    forEachResourceSpan(content.images, content.sourceComponents, visit);
 }
 
 /** Visits physical spans mutably. Typed source aliases are rebuilt at publication after remapping. */
@@ -1137,15 +1164,13 @@ void forEachSpanMutable(GraphicsFrameContent& content, Visitor& visit) noexcept
     // of those parts before the respective replacement allocations are made.
     for (auto& image : content.images)
         if (hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) image.payload.pixels = {};
-    forEachResourceSpan(content.images, content.pointClouds, content.surfaces,
-                        content.sourceComponents, visit);
+    forEachResourceSpan(content.images, content.sourceComponents, visit);
 }
 
 template <typename Visitor>
 void forEachSpan(const GraphicsFrame& frame, Visitor& visit) noexcept
 {
-    forEachResourceSpan(frame.images(), frame.pointClouds(), frame.surfaces(),
-                        frame.sourceComponents(), visit);
+    forEachResourceSpan(frame.images(), frame.sourceComponents(), visit);
 }
 
 } // namespace graphics_frame_detail

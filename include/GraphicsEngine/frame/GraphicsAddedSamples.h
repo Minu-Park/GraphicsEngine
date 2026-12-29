@@ -5,7 +5,8 @@
  * @brief Internal: describes samples that a producer adds to a resource, instead of referring to a device's component.
  *
  * All samples added to one resource are parts of one source component, whose id is the id of the resource and
- * ".samples". Every part has its own declared channels, so a reader treats it like any other component.
+ * ".samples". The triangles of a surface have another size, so they are a component of their own, ".triangles". Every
+ * part has its own declared channels, so a reader treats it like any other component.
  */
 
 #include "GraphicsChannelReader.h"
@@ -27,13 +28,20 @@ struct AddedChannel
     GraphicsChannelRef* reference;
 };
 
-/** Appends the component for the samples of the resource @p id, still without parts, and returns its index. */
+inline constexpr std::string_view kAddedSamples = ".samples";
+inline constexpr std::string_view kAddedTriangles = ".triangles";
+
+/**
+ * Appends a component for samples of the resource @p id, still without parts, and returns its index. @p suffix is one
+ * of the names above.
+ */
 [[nodiscard]] inline std::size_t appendAddedSamples(GraphicsFrameContent& content, const std::string_view id,
-                                                    const std::string_view groupId)
+                                                    const std::string_view groupId,
+                                                    const std::string_view suffix = kAddedSamples)
 {
     const std::size_t index = content.sourceComponents.size();
     content.addSourceLayout(id, nullptr, {}, groupId);
-    content.sourceComponents[index].descriptor.id.append(".samples");
+    content.sourceComponents[index].descriptor.id.append(suffix);
     return index;
 }
 

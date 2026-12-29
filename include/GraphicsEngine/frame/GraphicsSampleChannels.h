@@ -50,7 +50,9 @@ enum class GraphicsChannelRole : std::uint8_t
     CoordinateC,
     Intensity,
     Confidence,
-    Validity
+    Validity,
+    /** Which point a corner of a triangle is. */
+    Index
 };
 
 /** How the bits of one sample form a number. */
