@@ -44,8 +44,8 @@ public:
         m_y = open(range.yValues, {});
         m_xFloats = m_x.samples().view<float>().value_or(GraphicsChannelView<float>{});
         m_yFloats = m_y.samples().view<float>().value_or(GraphicsChannelView<float>{});
-        m_intensity = open(range.intensity, range.intensityValidMask);
-        m_confidence = open(range.confidence, range.confidenceValidMask);
+        m_intensity = openAuxiliary(range.intensity, range.intensityRaw, range.intensityValidMask);
+        m_confidence = openAuxiliary(range.confidence, range.confidenceRaw, range.confidenceValidMask);
     }
 
     /** Whether the Range can be read. */
@@ -133,6 +133,37 @@ public:
         return result;
     }
 
+    /**
+     * Where the 3D views place a sample, in millimeters; without physical coordinates X and Y are the column and the
+     * row. Nothing for a sample without a valid height and position, or beyond the numbers that a GPU can draw.
+     */
+    [[nodiscard]] std::optional<std::array<double, 3>> position(const int column, const int row) const noexcept
+    {
+        const auto height = m_z.physical(column, row);
+        if (!height) return std::nullopt;
+        const auto result = placement()(column, row, *height);
+        return hasPosition(result) ? std::optional(result) : std::nullopt;
+    }
+
+    /**
+     * Calls `body` once with a function `positions(column, row)` for loops over many samples. It returns the same as
+     * position(), but a sample without a position does not pass hasPosition(). The rules of visit() apply.
+     */
+    template <typename Body>
+    void visitPositions(Body&& body) const
+    {
+        m_z.visitAs<float, std::uint16_t>([&](const auto& heights) {
+            body([place = placement(), heights](const int column, const int row) noexcept {
+                return place(column, row, heights(column, row));
+            });
+        });
+    }
+
+    [[nodiscard]] static bool hasPosition(const std::array<double, 3>& position) noexcept
+    {
+        return position[2] == position[2];
+    }
+
     /** Distance in X and Y of an even grid, without the rounding of absolute coordinates. */
     [[nodiscard]] std::array<double, 2> stepXY(const double columns, const double rows,
                                                const GraphicsLengthUnit unit) const noexcept
@@ -142,6 +173,51 @@ public:
     }
 
 private:
+    /** Puts a height at the X and Y of its sample. A copy in local variables lets a loop keep it in registers. */
+    struct Placement
+    {
+        std::array<double, 2> origin;
+        std::array<double, 2> columnStep;
+        std::array<double, 2> rowStep;
+        double toMillimeters;
+        /** For X and Y, which do not have a unit without physical coordinates. */
+        double toMillimetersXY;
+        bool even;
+        GraphicsChannelView<float> xFloats;
+        GraphicsChannelView<float> yFloats;
+        const GraphicsFieldReader* x;
+        const GraphicsFieldReader* y;
+
+        /** `height` is in the unit of the Range. The result has a NaN height if there is no position. */
+        [[nodiscard]] std::array<double, 3> operator()(const int column, const int row, const double height) const noexcept
+        {
+            constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
+            std::array<double, 3> result{};
+            if (even)
+                for (std::size_t axis = 0U; axis < 2U; ++axis)
+                    result[axis] = origin[axis] + column * columnStep[axis] + row * rowStep[axis];
+            else if (xFloats.data != nullptr && yFloats.data != nullptr)
+                result = {double{xFloats(column, row)}, double{yFloats(column, row)}, 0.0};
+            else result = {x->physical(column, row).value_or(kNone), y->physical(column, row).value_or(kNone), 0.0};
+            result = {result[0] * toMillimetersXY, result[1] * toMillimetersXY, height * toMillimeters};
+            // A GPU draws numbers of type float. The difference is zero for a finite one, and NaN for all others.
+            const auto difference = [](const double value) {
+                const auto drawn = static_cast<float>(value);
+                return drawn - drawn;
+            };
+            const bool valid = difference(result[0]) + difference(result[1]) + difference(result[2]) == 0.0F;
+            result[2] = valid ? result[2] : kNone;
+            return result;
+        }
+    };
+
+    [[nodiscard]] Placement placement() const noexcept
+    {
+        const double toMillimeters = convertGraphicsLength(1.0, m_unit, GraphicsLengthUnit::Millimeter);
+        return {m_origin, m_columnStep, m_rowStep, toMillimeters, m_physicalXY ? toMillimeters : 1.0,
+                m_mode != RangeFrameXYCoordinateMode::ExplicitXY, m_xFloats, m_yFloats, &m_x, &m_y};
+    }
+
     /** Opens samples of a Range that still holds them itself, row by row. */
     template <typename T>
     [[nodiscard]] GraphicsChannelReader openSamples(const GraphicsSpan<T>& samples) const
@@ -167,7 +243,8 @@ private:
         return {component, layout, 0U};
     }
 
-    [[nodiscard]] GraphicsFieldReader open(const GraphicsSpan<float>& samples, const GraphicsSpan<std::uint8_t>& mask,
+    template <typename T>
+    [[nodiscard]] GraphicsFieldReader open(const GraphicsSpan<T>& samples, const GraphicsSpan<std::uint8_t>& mask,
                                            const double scale = 1.0, const double offset = 0.0) const
     {
         if (samples.empty()) return {};
@@ -177,6 +254,14 @@ private:
         if (mask.empty()) return {openSamples(samples), field};
         field.validity.emplace();
         return {openSamples(samples), field, openSamples(mask)};
+    }
+
+    /** A Range can hold an auxiliary field as numbers, as codes, or both; the numbers come first. */
+    [[nodiscard]] GraphicsFieldReader openAuxiliary(const GraphicsSpan<float>& numbers,
+                                                    const GraphicsSpan<std::uint16_t>& codes,
+                                                    const GraphicsSpan<std::uint8_t>& mask) const
+    {
+        return numbers.empty() ? open(codes, mask) : open(numbers, mask);
     }
 
     const char* m_problem = "no Range was opened";

@@ -5,6 +5,8 @@
 - The frame headers can describe the samples of an original source component as channels and read their exact stored values through one reader, `GraphicsChannelReader`, for all published PFNC and GigE Vision formats whose arrangement is documented. Display, analysis and files are unchanged.
 - A producer can declare the channels of a format that GraphicsEngine does not know. Frame records and GFD files keep them. `GraphicsField` refers to a channel and holds its calibration, and `GraphicsFrame::read()` opens a channel or a field.
 
+- Display, analysis and export of a Range read its samples in one way. An Intensity or Confidence that a producer supplies only as 16-bit codes can now also be selected and analyzed, not only shown. The 3D views place a uniform grid without the rounding of absolute coordinates.
+
 - Native unsigned diagnostic images with explicitly reported disparity-error content show Disparity error code in full hover. Original codes and declared coverage stay separate; no physical disparity or depth uncertainty is inferred.
 
 - The frame data contract can retain explicit measured, unavailable and unknown raster regions separately from original bytes and numerical validity. Coverage-bearing files preserve the report in GFR3; no-report files keep the existing GFR2 layout. Selected-image data-only analysis respects explicit coverage without replacing samples. FramePlane generation 10 carries the same metadata contract.

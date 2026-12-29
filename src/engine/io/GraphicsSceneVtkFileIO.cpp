@@ -5,7 +5,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 
-#include "data/detail/GraphicsRangeCoordinateAccess.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
 #include <cstring>
@@ -250,18 +250,28 @@ void addScalarFields(vtkPointData* pointData, const std::vector<ScalarField>& fi
     }
 }
 
+/** Calls `add` with each calibrated height in millimetres. A masked sample keeps its height: the file has the mask too. */
+template <typename Add>
+void forEachStoredHeight(const RangeFrame& frame, Add&& add)
+{
+    const GraphicsRangeReader range(frame);
+    range.field(RangeFrameChannel::Range).samples().visit([&](const auto& stored) {
+        for (int y = 0; y < frame.height; ++y)
+            for (int x = 0; x < frame.width; ++x)
+                add(x, y, convertGraphicsLength(frame.zOffset + stored(x, y) * frame.zScale, frame.lengthUnit,
+                                                GraphicsLengthUnit::Millimeter));
+    });
+}
+
 void addRangePointData(vtkPointData* pointData,
                        vtkFieldData* fieldData,
                        const RangeFrame& frame)
 {
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
-    std::vector<double> worldZ(count, std::numeric_limits<double>::quiet_NaN());
-    for (std::size_t index = 0; index < count; ++index)
-    {
-        worldZ[index] = GraphicsRangeGeometry::detail::RangeCoordinateAccess::zAt(
-            frame, index, GraphicsLengthUnit::Millimeter);
-    }
+    std::vector<double> worldZ;
+    worldZ.reserve(count);
+    forEachStoredHeight(frame, [&](int, int, const double height) { worldZ.push_back(height); });
     addFloatArray(pointData, "Range", frame.zValues);
     addDoubleArray(pointData, "Z", worldZ);
     addByteArray(pointData, "ValidMask", frame.validMask);
@@ -343,25 +353,34 @@ struct ExportGeometry
 class ExportPositions
 {
 public:
-    ExportPositions(const GraphicsSpan<float>& xyz, const RangeFrame* range) : m_xyz(xyz), m_range(range) {}
+    ExportPositions(const GraphicsSpan<float>& xyz, const RangeFrame* range) : m_xyz(xyz)
+    {
+        if (range != nullptr) m_range.emplace(*range);
+    }
 
     [[nodiscard]] std::size_t count() const { return m_xyz.size() / 3U; }
-    [[nodiscard]] bool isDouble() const { return m_range != nullptr; }
+    [[nodiscard]] bool isDouble() const { return m_range.has_value(); }
     [[nodiscard]] std::array<double, 3> next()
     {
-        if (m_range == nullptr)
+        if (!m_range)
         {
             const std::size_t base = 3U * m_next++;
             return {m_xyz[base], m_xyz[base + 1U], m_xyz[base + 2U]};
         }
-        while (!m_range->physicalPointIsRenderable(m_next)) ++m_next;
-        return GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(*m_range, m_next++);
+        for (;;)
+        {
+            const auto position = m_range->position(m_column, m_row);
+            if (++m_column == m_range->width()) m_column = 0, ++m_row;
+            if (position) return *position;
+        }
     }
 
 private:
     const GraphicsSpan<float>& m_xyz;
-    const RangeFrame* m_range;
+    std::optional<GraphicsRangeReader> m_range;
     std::size_t m_next = 0U;
+    int m_column = 0;
+    int m_row = 0;
 };
 
 std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
@@ -1091,19 +1110,18 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
 
     auto image = vtkSmartPointer<vtkImageData>::New();
     image->SetDimensions(frame.width, frame.height, 1);
-    const auto origin = GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(frame, 0U);
+    const auto origin = GraphicsRangeReader(frame).physicalXY(0, 0, GraphicsLengthUnit::Millimeter);
     const auto affine = vtiAffineGrid(frame);
     const double spacingX = affine ? affine->spacingX : convertGraphicsLength(
         frame.xScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
     const double spacingY = affine ? affine->spacingY : convertGraphicsLength(
         frame.yScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
-    if (!std::isfinite(origin[0]) || !std::isfinite(origin[1])
-        || !std::isfinite(spacingX) || !std::isfinite(spacingY)
+    if (!origin || !std::isfinite(spacingX) || !std::isfinite(spacingY)
         || spacingX <= 0.0 || spacingY <= 0.0)
     {
         return failure(QStringLiteral("The RangeFrame grid geometry is invalid."));
     }
-    image->SetOrigin(origin[0], origin[1], 0.0);
+    image->SetOrigin((*origin)[0], (*origin)[1], 0.0);
     image->SetSpacing(spacingX, spacingY, 1.0);
     if (affine)
         image->SetDirectionMatrix(affine->direction.data());
@@ -1130,22 +1148,14 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
     auto points = vtkSmartPointer<vtkPoints>::New();
     points->SetDataTypeToDouble();
     points->SetNumberOfPoints(static_cast<vtkIdType>(count));
-    for (int y = 0; y < frame.height; ++y)
-    {
-        for (int x = 0; x < frame.width; ++x)
-        {
-            const std::size_t index = static_cast<std::size_t>(y)
-                * static_cast<std::size_t>(frame.width) + static_cast<std::size_t>(x);
-            constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-            const auto world = GraphicsRangeGeometry::detail::RangeCoordinateAccess::at(frame, index);
-            // A missing depth return does not invalidate known physical X/Y.
-            // Keep each coordinate independently available for Range analysis.
-            points->SetPoint(static_cast<vtkIdType>(index),
-                             std::isfinite(world[0]) ? world[0] : nan,
-                             std::isfinite(world[1]) ? world[1] : nan,
-                             std::isfinite(world[2]) ? world[2] : nan);
-        }
-    }
+    const GraphicsRangeReader reader(frame);
+    vtkIdType point = 0;
+    forEachStoredHeight(frame, [&](const int x, const int y, const double height) {
+        constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+        // A missing height does not invalidate known physical X/Y.
+        const auto xy = reader.physicalXY(x, y, GraphicsLengthUnit::Millimeter).value_or(std::array<double, 2>{nan, nan});
+        points->SetPoint(point++, xy[0], xy[1], std::isfinite(height) ? height : nan);
+    });
     grid->SetPoints(points);
     addRangePointData(grid->GetPointData(), grid->GetFieldData(), frame);
 

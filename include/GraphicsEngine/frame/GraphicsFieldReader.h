@@ -81,6 +81,7 @@ public:
         else if (!*m_validity) m_problem = m_validity->problem();
         else if (m_validity->width() != m_samples.width() || m_validity->height() != m_samples.height())
             m_problem = "the validity channel has another size than the samples";
+        else m_mask = m_validity->view<std::uint8_t>().value_or(GraphicsChannelView<std::uint8_t>{});
     }
 
     /** Whether the field can be read. */
@@ -105,7 +106,11 @@ public:
     {
         const auto stored = value(column, row);
         if (!stored || *stored == m_invalid) return std::nullopt;
-        if (m_validity)
+        if (m_mask.data != nullptr)
+        {
+            if (m_mask(column, row) == 0U) return std::nullopt;
+        }
+        else if (m_validity)
         {
             const auto valid = m_validity->value(column, row);
             if (!valid || *valid == 0.0) return std::nullopt;
@@ -122,10 +127,8 @@ public:
     template <typename Body>
     void visit(Body&& body) const
     {
-        using namespace graphics_channel_detail;
         if (m_problem != nullptr) return;
-        const auto mask = m_validity ? m_validity->view<std::uint8_t>() : std::nullopt;
-        if (m_validity && !mask)
+        if (m_validity && m_mask.data == nullptr)
         {
             // Validity that is not one byte for each sample is rare, so it has no loop of its own.
             body([this](const int column, const int row) noexcept {
@@ -133,17 +136,42 @@ public:
             });
             return;
         }
-        m_samples.visit([&](const auto& samples) {
-            using Samples = std::decay_t<decltype(samples)>;
-            const CalibratedSamples<Samples> values{samples, m_scale, m_offset, m_invalid};
-            if (mask) body(MaskedSamples<Samples>{values, *mask});
-            else body(values);
+        m_samples.visit([&](const auto& samples) { calibrate(samples, body); });
+    }
+
+    /**
+     * Like visit(), for a large `body`: it is compiled only for samples that the memory holds as numbers of the types T,
+     * and once for every other kind of storage, whose samples are read one by one.
+     */
+    template <typename... T, typename Body>
+    void visitAs(Body&& body) const
+    {
+        if (m_problem != nullptr) return;
+        const auto tryType = [&](auto zero) {
+            const auto samples = m_samples.view<decltype(zero)>();
+            if (samples) calibrate(*samples, body);
+            return samples.has_value();
+        };
+        if ((!m_validity || m_mask.data != nullptr) && (tryType(T{}) || ...)) return;
+        body([this](const int column, const int row) noexcept {
+            return physical(column, row).value_or(std::numeric_limits<double>::quiet_NaN());
         });
     }
 
 private:
+    template <typename Samples, typename Body>
+    void calibrate(const Samples& samples, Body& body) const
+    {
+        using namespace graphics_channel_detail;
+        const CalibratedSamples<Samples> values{samples, m_scale, m_offset, m_invalid};
+        if (m_mask.data != nullptr) body(MaskedSamples<Samples>{values, m_mask});
+        else body(values);
+    }
+
     GraphicsChannelReader m_samples;
     std::optional<GraphicsChannelReader> m_validity;
+    /** The validity directly, if it is one byte for each sample. */
+    GraphicsChannelView<std::uint8_t> m_mask;
     double m_scale = 1.0;
     double m_offset = 0.0;
     double m_invalid = std::numeric_limits<double>::quiet_NaN();

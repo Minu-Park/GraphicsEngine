@@ -528,9 +528,12 @@ z.physical(x, y);                   // value * scale + offset, nothing for an in
   beyond the received bytes are invalid without a declaration. `validity` refers
   to a channel of the same size in which zero marks an invalid sample.
 - `visit()` gives a loop the calibrated values, with NaN for invalid samples.
+  `visitAs<T...>()` does the same for a large loop, which is compiled only for
+  the storage types T and once for all others.
 
-Image, Range, PointCloud and Surface resources, display and analysis do not use
-fields yet.
+Display, analysis and export read a Range through field readers, although the
+Range still holds its samples itself. Image, PointCloud and Surface resources do
+not use fields yet.
 
 ### Registry reference snapshot
 

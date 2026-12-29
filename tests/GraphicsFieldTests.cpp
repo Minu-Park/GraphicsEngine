@@ -100,7 +100,7 @@ void checkPhysical(const GraphicsFieldReader& reader, const std::vector<double>&
     assert(reader && reader.problem() == nullptr);
     assert(expected.size() == static_cast<std::size_t>(reader.width()) * static_cast<std::size_t>(reader.height()));
     int calls = 0;
-    reader.visit([&](const auto& values) {
+    const auto check = [&](const auto& values) {
         ++calls;
         for (int y = 0; y < reader.height(); ++y)
             for (int x = 0; x < reader.width(); ++x)
@@ -109,8 +109,10 @@ void checkPhysical(const GraphicsFieldReader& reader, const std::vector<double>&
                 assert(same(values(x, y), wanted));
                 assert(same(reader.physical(x, y).value_or(kNaN), wanted));
             }
-    });
-    assert(calls == 1);
+    };
+    reader.visit(check);
+    reader.visitAs<float, std::uint16_t>(check);
+    assert(calls == 2);
     assert(!reader.physical(-1, 0) && !reader.physical(0, -1));
     assert(!reader.physical(reader.width(), 0) && !reader.physical(0, reader.height()));
 }
@@ -120,6 +122,7 @@ void checkUnreadable(const GraphicsFieldReader& reader, const std::string_view r
     assert(!reader && reader.problem() != nullptr && reason == reader.problem());
     assert(reader.width() == 0 && reader.height() == 0 && !reader.value(0, 0) && !reader.physical(0, 0));
     reader.visit([](const auto&) { assert(false); });
+    reader.visitAs<float>([](const auto&) { assert(false); });
 }
 
 void calibrationIsAppliedWhenReading()

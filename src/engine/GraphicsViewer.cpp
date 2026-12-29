@@ -8922,77 +8922,7 @@ GraphicsScreenProjection::Transform GraphicsViewer::resolveScreenProjection() co
         return GraphicsScreenProjection::sourceGridTransform(*range);
     }
 
-    // Grid axes in world space, matching `sourceGridTransform`'s convention.
-    // For a pixel grid the row index *is* world Y (`heightMapYAt` returns the row),
-    // so the row direction stays +Y; the camera-basis composition supplies the
-    // screen-down mapping, exactly as the reflection does on the unhinted path.
-    std::array<double, 3> columnDirection{1.0, 0.0, 0.0};
-    std::array<double, 3> rowDirection{0.0, 1.0, 0.0};
-    if (range->hasAffinePhysicalXY())
-    {
-        columnDirection = {range->xScale, range->yColumnStep, 0.0};
-        rowDirection = {range->xRowStep, range->yScale, 0.0};
-    }
-    else if (range->usesPixelGridXY() || range->xValues.empty() || range->yValues.empty())
-    {
-        // Uniform grid: scale signs only flip the axes. A pixel grid ignores
-        // xScale/yScale because its coordinates are indices.
-        if (!range->usesPixelGridXY())
-        {
-            if (std::isfinite(range->xScale) && range->xScale < 0.0) columnDirection[0] = -1.0;
-            if (std::isfinite(range->yScale) && range->yScale < 0.0) rowDirection[1] = -1.0;
-        }
-    }
-    else
-    {
-        const auto width = static_cast<std::size_t>(range->width);
-        const auto height = static_cast<std::size_t>(range->height);
-        if (width == 0 || height == 0) return {};
-        const std::size_t lastRow = width * (height - 1);
-        const auto edge = [&](std::size_t a, std::size_t b) {
-            return std::array<double, 3>{double(range->xValues[b]) - range->xValues[a],
-                                         double(range->yValues[b]) - range->yValues[a], 0.0};
-        };
-        const auto usable = [](const std::array<double, 3>& v) {
-            return std::isfinite(v[0]) && std::isfinite(v[1]) && (v[0] != 0.0 || v[1] != 0.0);
-        };
-        bool found = false;
-        for (const auto row : {std::size_t{0}, lastRow})
-        {
-            if (width < 2) break;
-            const auto column = edge(row, row + width - 1);
-            if (!usable(column)) continue;
-            if (height == 1)
-            {
-                columnDirection = column;
-                rowDirection = {-column[1], column[0], 0.0};
-                found = true;
-                break;
-            }
-            for (const auto col : {std::size_t{0}, width - 1})
-            {
-                const auto rowEdge = edge(col, lastRow + col);
-                const double cross = column[0] * rowEdge[1] - column[1] * rowEdge[0];
-                if (!usable(rowEdge) || !std::isfinite(cross) || cross == 0.0) continue;
-                columnDirection = column;
-                rowDirection = rowEdge;
-                found = true;
-                break;
-            }
-            if (found) break;
-        }
-        if (!found && width == 1 && height > 1)
-        {
-            rowDirection = edge(0, lastRow);
-            if (usable(rowDirection))
-            {
-                columnDirection = {rowDirection[1], -rowDirection[0], 0.0};
-                found = true;
-            }
-        }
-        if (!found) return GraphicsScreenProjection::sourceGridTransform(*range);
-    }
-    return GraphicsScreenProjection::gridTransformThroughCamera(columnDirection, rowDirection, basis);
+    return GraphicsScreenProjection::gridTransformThroughCamera(GraphicsRangeReader(*range), basis);
 }
 
 void GraphicsViewer::updateScreenProjection()

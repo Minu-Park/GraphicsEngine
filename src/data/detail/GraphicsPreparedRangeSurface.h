@@ -2,7 +2,7 @@
 
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "data/detail/GraphicsRangeSurfaceStorage.h"
-#include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsRangeReader.h"
 #include "graphics/data/GraphicsFiniteRange.h"
 
 #include <algorithm>
@@ -28,27 +28,28 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
     using PointId = typename Topology::PointId;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
     if (stopped() || !frame.canDeriveSurface()) return {};
+    const GraphicsRangeReader range(frame);
     const int width = frame.width, height = frame.height;
     const auto samples = static_cast<std::size_t>(width) * height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
-    const bool explicitCoordinates = !frame.xValues.empty() || !frame.yValues.empty();
+    const bool explicitCoordinates = range.hasPhysicalXY() && !range.hasEvenXY();
     auto topology = std::make_shared<Topology>();
     topology->width = width; topology->height = height;
     topology->explicitCoordinates = explicitCoordinates;
     topology->renderable.resize(samples);
     auto* flags = topology->renderable.data();
-#pragma omp parallel for schedule(static) if(parallel)
-    for (int y = 0; y < height; ++y) {
-        if (stopped()) continue;
-        for (int x = 0; x < width; ++x) {
-            if ((x & 4095) == 0 && stopped()) break;
-            const auto index = static_cast<std::size_t>(y) * width + x;
-            flags[index] = (frame.validMask.empty() || frame.validMask[index] != 0)
-                && std::isfinite(frame.heightMapXAt(index, x))
-                && std::isfinite(frame.heightMapYAt(index, y))
-                && std::isfinite(frame.physicalZAt(index));
+    range.visitPositions([&](const auto& positions) {
+        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
+        [[maybe_unused]] const bool parallelRows = parallel;
+#pragma omp parallel for schedule(static) if(parallelRows)
+        for (int y = 0; y < height; ++y) {
+            if (stopped()) continue;
+            for (int x = 0; x < width; ++x) {
+                if ((x & 4095) == 0 && stopped()) break;
+                flags[static_cast<std::size_t>(y) * width + x] = GraphicsRangeReader::hasPosition(positions(x, y));
+            }
         }
-    }
+    });
     if (stopped()) return {};
     if (previous && previous->width == width && previous->height == height
         && previous->explicitCoordinates == explicitCoordinates
@@ -134,16 +135,19 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     const std::atomic<bool>* cancelled = nullptr, Geometry output = {})
 {
     using Range = typename Geometry::Range;
+    constexpr auto unit = GraphicsLengthUnit::Millimeter;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
     auto topology = prepareRangeSurfaceTopology(frame, std::move(previous), cancelled);
     if (!topology || stopped()) return std::nullopt;
+    const GraphicsRangeReader source(frame);
     const int width = frame.width;
     const auto samples = static_cast<std::size_t>(width) * frame.height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
     output.topology = std::move(topology);
     const auto points = output.topology->validIndices.size();
     output.xyz.resize(points * 3); output.heights.resize(points);
-    const bool intensity = frame.intensity.size() == samples, confidence = frame.confidence.size() == samples;
+    const bool intensity = bool(source.field(RangeFrameChannel::Intensity));
+    const bool confidence = bool(source.field(RangeFrameChannel::Confidence));
     const bool rgb = frame.rgb.size() == samples * 3;
     output.intensity.resize(intensity ? points : 0); output.confidence.resize(confidence ? points : 0);
     output.rgb.resize(rgb ? points * 3 : 0);
@@ -156,12 +160,14 @@ template<class Geometry = NativeRangeSurfaceGeometry>
         for (auto point = block; point < end; ++point) {
             const auto index = output.topology->validIndices[static_cast<std::size_t>(point)];
             const int x = static_cast<int>(index % width), y = static_cast<int>(index / width);
-            const float z = static_cast<float>(frame.physicalZAt(index));
-            output.xyz[point * 3] = static_cast<float>(frame.heightMapXAt(index, x));
-            output.xyz[point * 3 + 1] = static_cast<float>(frame.heightMapYAt(index, y));
-            output.xyz[point * 3 + 2] = z; output.heights[point] = z;
-            if (intensity) output.intensity[point] = frame.intensitySampleIsValid(index) ? frame.intensity[index] : std::numeric_limits<float>::quiet_NaN();
-            if (confidence) output.confidence[point] = frame.confidenceSampleIsValid(index) ? frame.confidence[index] : std::numeric_limits<float>::quiet_NaN();
+            const auto position = *source.position(x, y); // The topology has only samples with a position.
+            for (std::size_t axis = 0; axis < 3; ++axis) output.xyz[point * 3 + axis] = static_cast<float>(position[axis]);
+            output.heights[point] = static_cast<float>(position[2]);
+            const auto measured = [&](RangeFrameChannel channel) {
+                return static_cast<float>(source.value(channel, x, y, unit).value_or(std::numeric_limits<double>::quiet_NaN()));
+            };
+            if (intensity) output.intensity[point] = measured(RangeFrameChannel::Intensity);
+            if (confidence) output.confidence[point] = measured(RangeFrameChannel::Confidence);
             if (rgb) std::copy_n(frame.rgb.data() + index * 3, 3, output.rgb.data() + point * 3);
         }
     }

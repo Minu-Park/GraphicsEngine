@@ -19,7 +19,7 @@ public:
      * @brief Builds a physical XYZ point cloud when `RangeFrame::canDerivePointCloud()`.
      *
      * @param builder Destination transaction that reserves and seals output samples.
-     * @param frame Source grid. Samples that pass `RangeFrame::physicalPointIsRenderable()`
+     * @param frame Source grid. Samples that have a `GraphicsRangeReader::position()`
      *        become points in row-major order.
      * @param includeColors Whether RGB, Intensity, and Confidence are copied.
      * @param rowPointStarts Optional output: the first point index of each source row,

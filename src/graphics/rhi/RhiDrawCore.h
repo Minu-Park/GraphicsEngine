@@ -125,10 +125,10 @@ struct PickedRangeSample
     std::array<double, 3> position; // Physical mm, except PixelGrid X/Y are columns/rows.
     bool pixelGridXY;
     GraphicsLengthUnit lengthUnit; // Of the source; Unspecified means unitless numbers.
-    float depthSample;
+    double depthSample; // As the producer stored it, before calibration.
     std::optional<std::uint16_t> rawSensorDepth;
-    std::optional<float> intensity;
-    std::optional<float> confidence;
+    std::optional<double> intensity;
+    std::optional<double> confidence;
     std::optional<std::array<std::uint8_t, 3>> rgb;
     RangePickAnchor anchor;
 };
