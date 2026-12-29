@@ -536,8 +536,9 @@ inline void addPlane(const Format& format, const std::string_view samples, const
     }
     else if (part.raster && part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous)
     {
-        if (layout.width % groupPixels != 0U) return "a group of samples continues in the next row";
-        position.rowStepBits = static_cast<std::int64_t>(rowBits);
+        if (layout.width % groupPixels == 0U) position.rowStepBits = static_cast<std::int64_t>(rowBits);
+        else if (channel.rowsPerSample == 1U) position.continuousRows = true;
+        else return "samples of several rows continue in the next row";
     }
     else if (layout.height > channel.rowsPerSample)
         return "the distance between rows is not reported";

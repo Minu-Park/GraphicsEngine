@@ -329,6 +329,7 @@ void describeSamplePosition(Io& io, Position& position)
         io.value(1U, range.firstBit);
         io.value(2U, range.bits);
     });
+    io.value(10U, position.continuousRows);
 }
 
 template <typename Io, typename Channel>

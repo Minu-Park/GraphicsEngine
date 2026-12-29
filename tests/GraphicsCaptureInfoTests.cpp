@@ -147,9 +147,9 @@ struct Scene final
         content.addPointCloud("cloud", cloud);
         SurfaceMeshData surface;
         surface.pointCount = 3U;
-        GraphicsResourceSamples(builder, "surface", {}, surface).addXyz(span<float>(9U), surface);
-        addGraphicsTriangles(builder, "surface", {}, span<std::uint32_t>(3U), surface);
-        content.addSurface("surface", surface);
+        GraphicsResourceSamples(builder, "mesh", {}, surface).addXyz(span<float>(9U), surface);
+        addGraphicsTriangles(builder, "mesh", {}, span<std::uint32_t>(3U), surface);
+        content.addSurface("mesh", surface);
         fill(content.images.back().descriptor.capture, 1U);
         fill(content.ranges.back().descriptor.capture, 2U);
         fill(content.pointClouds.back().descriptor.capture, 3U);

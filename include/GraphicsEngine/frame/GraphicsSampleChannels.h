@@ -82,6 +82,7 @@ struct GraphicsBitRange
  *     firstBit + r * rowStepBits + (c / groupColumns) * groupStepBits + bitRanges[(c % groupColumns) * n].firstBit
  *
  * where n is the number of ranges of one sample, `bitRanges.size() / groupColumns`. Without ranges the last term is 0.
+ * With `continuousRows`, r is 0 and c counts all pixels of the image one row after the other, in samples of this channel.
  *
  * With LeastSignificantFirst, bit 0 is the least significant bit of a word of `wordBits`, and `byteOrder` orders the
  * bytes inside each word. The words follow each other from the start of each row, or from the start of the part if
@@ -108,6 +109,8 @@ struct GraphicsSamplePosition
     std::uint8_t wordBits = 8U;
     GraphicsSampleByteOrder byteOrder = GraphicsSampleByteOrder::LittleEndian;
     GraphicsSampleBitOrder bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    /** Whether a group of columns that a row does not fill continues in the next row. Then `rowStepBits` is not used. */
+    bool continuousRows = false;
 };
 
 /** One kind of number in a source component. */
@@ -186,7 +189,8 @@ inline constexpr std::size_t kMaximumMosaicColors = 4096U;
     if (channel.columnsPerSample == 0U || channel.rowsPerSample == 0U || position.groupColumns == 0U
         || channel.columnsPerSample > kMaximumCount || channel.rowsPerSample > kMaximumCount
         || position.groupColumns > kMaximumCount || (position.bitRanges.empty() && position.groupColumns != 1U)
-        || position.bitRanges.size() % position.groupColumns != 0U)
+        || position.bitRanges.size() % position.groupColumns != 0U
+        || (position.continuousRows && channel.rowsPerSample != 1U))
         return "the arrangement of the samples is not valid";
     const std::size_t rangesPerSample = position.bitRanges.size() / position.groupColumns;
     for (std::size_t first = 0U; first < position.bitRanges.size(); first += rangesPerSample)

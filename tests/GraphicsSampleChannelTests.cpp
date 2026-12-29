@@ -746,6 +746,55 @@ void testHandWrittenLayouts() {
         GraphicsSampleType::Unsigned, 12, position(0U, 0U, 24U, 2U, {{0U, 4U}, {4U, 8U}, {12U, 8U}, {20U, 4U}}, 24)));
     checkChannel(unequalFx.reader(), {{0xCA5, 0x7E3}});
 }
+// Rows that share a group of samples are one long row, so the expected bytes come from an image with that one row.
+void testRowsThatShareGroups() {
+    struct Shared { const char* name; u32 code; int width, height; usize missingEnd; };
+    for (const auto& item : std::array<Shared, 7>{
+             Shared{"Mono12Packed", 0x010C0006U, 3, 2, 0U}, Shared{"Mono12Packed", 0x010C0006U, 5, 3, 1U},
+             Shared{"Mono10Packed", 0x010C0004U, 1, 5, 1U}, Shared{"Mono12Packed", 0x010C0006U, 4, 2, 0U},
+             Shared{"YUV422_8", 0x02100032U, 3, 3, 0U}, Shared{"YCbCr422_8", 0x0210003BU, 5, 2, 0U},
+             Shared{"Mono12p", 0x010C0047U, 3, 3, 0U}}) {
+        g_context = std::string("rows sharing groups ") + item.name;
+        const TestFormat format = deriveFormat(item.name);
+        const int pixels = item.width * item.height;
+        auto encoded = encodeStandard(format, pixels + pixels % 2, 1);
+        // The end that belongs to no pixel of the image does not have to be there.
+        encoded.parts[0].resize(encoded.parts[0].size() - item.missingEnd);
+        const auto publish = [&] {
+            return publishStandard((std::string(item.name).find("Packed") != std::string::npos ? GraphicsFormatAuthority::GigEVision
+                                                                                    : GraphicsFormatAuthority::Pfnc), item.code, item.width, item.height,
+                {GraphicsSampleExtent{u64(item.width), u64(item.height)}}, {0U}, GraphicsSampleByteOrder::NotApplicable,
+                GraphicsSampleBitOrder::LeastSignificantFirst, encoded.parts, true);
+        };
+        const GraphicsFrame frame = publish();
+        const auto& component = singleComponent(frame);
+        const auto layout = graphicsChannelLayout(component.layout);
+        require(layout.problem == nullptr && layout.channels.size() == encoded.channels.size(), "shared rows have a problem");
+        for (usize i = 0U; i < layout.channels.size(); ++i) {
+            const Grid line = gridFromEncoded(encoded, i, pixels + pixels % 2, 1);
+            Grid expected(usize(item.height), std::vector<double>(usize(item.width)));
+            for (int p = 0; p < pixels; ++p) expected[usize(p / item.width)][usize(p % item.width)] = line[0][usize(p)];
+            const auto reader = openReader(component, layout, i);
+            require(reader.isComplete(), "shared rows are incomplete");
+            checkChannel(reader, expected);
+        }
+        // Without the bytes of the last pixel, only that pixel is missing.
+        encoded.parts[0].resize((usize(pixels - 1) * usize(format.packing == TestPacking::Bytes ? 16 : 12)) / 8U);
+        const GraphicsFrame shorter = publish();
+        const auto shorterLayout = graphicsChannelLayout(singleComponent(shorter).layout);
+        const auto reader = openReader(singleComponent(shorter), shorterLayout);
+        require(!reader.isComplete() && !reader.value(item.width - 1, item.height - 1), "a missing pixel was read");
+        require(reader.value(0, 0).has_value(), "a present pixel was not read");
+    }
+    // Samples that also belong to several rows cannot be one long row.
+    GraphicsChannel channel = makeChannel(GraphicsChannelRole::Mono, GraphicsSampleType::Unsigned, 8,
+        position(0U, 0U, 8U, 1U, {}, 0));
+    channel.position->continuousRows = true;
+    require(graphics_frame_detail::channelProblem(channel, *channel.position) == nullptr, "shared rows were refused");
+    channel.rowsPerSample = 2U;
+    require(graphics_frame_detail::channelProblem(channel, *channel.position) != nullptr,
+        "shared rows with samples of two rows were accepted");
+}
 void testPackingVariants() {
     g_context = "packing variants";
     for (const auto& item : std::array<std::pair<const char*, u32>, 2>{{{"Mono10p", 0x010A0046U}, {"Mono1p", 0x01010037U}}}) {
@@ -1255,6 +1304,7 @@ int main() {
         registered, described, undescribed, g_samplesChecked);
     std::fflush(stdout);
     testHandWrittenLayouts();
+    testRowsThatShareGroups();
     testPackingVariants();
     testMissingOrContradictoryFacts();
     testTruncation();

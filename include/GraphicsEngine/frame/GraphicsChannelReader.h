@@ -492,9 +492,11 @@ private:
 
         m_width = static_cast<int>(width);
         m_height = static_cast<int>(height);
-        m_rowStepBits = position.rowStepBits;
-        const auto lastRow = static_cast<std::int64_t>((height - 1U) / m_channel.rowsPerSample);
-        const auto lastColumn = (width - 1U) / m_channel.columnsPerSample;
+        // Rows that continue in the middle of a group are one long row.
+        const bool continuous = position.continuousRows;
+        m_rowStepBits = continuous ? 0 : position.rowStepBits;
+        const auto lastRow = continuous ? std::int64_t{0} : static_cast<std::int64_t>((height - 1U) / m_channel.rowsPerSample);
+        const auto lastColumn = ((continuous ? width * height : width) - 1U) / m_channel.columnsPerSample;
         const std::uint64_t lastGroup = lastColumn / position.groupColumns;
         const auto within = [](const std::uint64_t count, const std::uint64_t step) {
             return count == 0U || step <= static_cast<std::uint64_t>(kMaximumBit) / count;
@@ -580,7 +582,7 @@ private:
 
     void chooseLoop(const bool mostSignificantFirst, const bool groupsBeginInside) noexcept
     {
-        if (!m_complete || mostSignificantFirst) return;
+        if (!m_complete || mostSignificantFirst || m_channel.position->continuousRows) return;
         const unsigned bits = m_channel.bits;
         const bool even = isEven();
         const bool little = graphics_channel_detail::littleEndianHost();
@@ -624,12 +626,15 @@ private:
     [[nodiscard]] bool read(const int column, const int row, std::uint64_t& code) const noexcept
     {
         const auto& position = *m_channel.position;
-        const auto index = static_cast<std::uint32_t>(column) / m_channel.columnsPerSample;
+        const std::uint64_t pixel = position.continuousRows
+            ? static_cast<std::uint64_t>(row) * static_cast<std::uint64_t>(m_width) + static_cast<std::uint64_t>(column)
+            : static_cast<std::uint64_t>(column);
+        const std::uint64_t index = pixel / m_channel.columnsPerSample;
         const std::int64_t rowBit = static_cast<std::int64_t>(static_cast<std::uint32_t>(row) / m_channel.rowsPerSample) * m_rowStepBits;
         const std::int64_t rowByte = rowsBeginAtBytes() ? rowBit / 8 : 0;
         const std::int64_t first = static_cast<std::int64_t>(position.firstBit) + (rowBit - rowByte * 8)
             + static_cast<std::int64_t>(index / position.groupColumns * position.groupStepBits);
-        const auto* range = ranges() + std::size_t{index % position.groupColumns} * m_rangesPerSample;
+        const auto* range = ranges() + static_cast<std::size_t>(index % position.groupColumns) * m_rangesPerSample;
         const bool most = position.bitOrder == GraphicsSampleBitOrder::MostSignificantFirst;
         code = 0U;
         unsigned done = 0U;

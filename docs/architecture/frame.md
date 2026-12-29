@@ -241,7 +241,9 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
 
 The channels describe positions inside line-padded, image-continuous and planar
 storage, also with rows from the bottom up, other bit orders and samples split
-into several bit ranges. Tiled, interlaced and compressed samples have no
+into several bit ranges. In image-continuous storage a group of samples may
+begin in one row and end in the next, as the pixel pairs of a GigE Vision packed
+image with an odd width do. Tiled, interlaced and compressed samples have no
 position.
 
 A `GraphicsField` ([`GraphicsField.h`](../../include/GraphicsEngine/frame/GraphicsField.h))

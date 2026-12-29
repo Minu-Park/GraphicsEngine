@@ -570,6 +570,14 @@ void declaredChannelsRoundTrip()
         assert(kept.mosaic && kept.mosaic->at(1U, 0U) == GraphicsChannelRole::Red);
     }
 
+    // Rows that share groups of samples stay so.
+    auto shared = source.layout;
+    shared.channels[0].position->continuousRows = true;
+    encoded.clear();
+    assert(writeGraphicsSampleLayoutRecord(shared, encoded));
+    const auto sharedAgain = readGraphicsSampleLayoutRecord(encoded.data(), encoded.size());
+    assert(sharedAgain && sharedAgain.value().channels[0].position->continuousRows);
+
     // A record with a channel that cannot be read is refused, and so is one that is not a layout.
     auto broken = source.layout;
     broken.channels[0].position->part = 1U;
