@@ -41,8 +41,7 @@ struct GraphicsSampleComponent
 /** Which sample array in an interpreted resource uses an original byte part directly. */
 enum class GraphicsAliasedSample : std::uint8_t
 {
-    ImagePixels = 1U,
-    RangeZ = 2U
+    ImagePixels = 1U
 };
 
 /** A logical sample view of a source part in the same frame, not a second physical sample array. */

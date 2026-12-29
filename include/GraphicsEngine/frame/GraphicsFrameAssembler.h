@@ -343,10 +343,10 @@ public:
      */
     [[nodiscard]] static bool resolveSourceAliases(GraphicsFrameContent& content) noexcept
     {
-        const auto sourcePart = [&](const GraphicsSampleAlias& alias, const SourceViewKind kind,
+        const auto sourcePart = [&](const GraphicsSampleAlias& alias,
                                     const int width, const int height, const int stride,
-                                    const GraphicsImagePixelFormat pixelFormat = GraphicsImagePixelFormat::Unknown,
-                                    const GraphicsImagePacking packing = GraphicsImagePacking::Packed)
+                                    const GraphicsImagePixelFormat pixelFormat,
+                                    const GraphicsImagePacking packing)
             -> const GraphicsSpan<std::uint8_t>* {
             const auto source = std::find_if(content.sourceComponents.begin(), content.sourceComponents.end(),
                 [&](const auto& resource) { return resource.descriptor.id == alias.sourceComponentId; });
@@ -354,9 +354,8 @@ public:
                 return nullptr;
             const auto shape = sourceViewShape(source->payload.layout, alias.partIndex);
             const auto& bytes = source->payload.partBytes[alias.partIndex];
-            if (!shape || shape->kind != kind || shape->width != width || shape->height != height
-                || (kind == SourceViewKind::Image && (shape->stride != stride || shape->pixelFormat != pixelFormat
-                    || shape->packing != packing)) || !shape->matchesReadableBytes(bytes.size()))
+            if (!shape || shape->width != width || shape->height != height || shape->stride != stride
+                || shape->pixelFormat != pixelFormat || shape->packing != packing || !shape->matchesReadableBytes(bytes.size()))
                 return nullptr;
             if (reinterpret_cast<std::uintptr_t>(bytes.data()) % shape->alignment != 0U)
                 return nullptr;
@@ -369,34 +368,18 @@ public:
             auto& image = resource.payload;
             if (resource.descriptor.sampleAliases.size() != 1U || alias.sample != GraphicsAliasedSample::ImagePixels)
                 return false;
-            const auto* bytes = sourcePart(alias, SourceViewKind::Image, image.width, image.height, image.stride,
+            const auto* bytes = sourcePart(alias, image.width, image.height, image.stride,
                                            image.pixelFormat, image.packing);
             if (!bytes) return false;
             if (!image.pixels.empty() && (image.pixels.data() != bytes->data()
                 || image.pixels.size() != bytes->size() || image.pixels.allocation() != bytes->allocation())) return false;
             image.pixels = *bytes;
         }
-        for (auto& resource : content.ranges)
-        {
-            if (resource.descriptor.sampleAliases.empty()) continue;
-            const auto& alias = resource.descriptor.sampleAliases.front();
-            auto& range = resource.payload;
-            if (resource.descriptor.sampleAliases.size() != 1U || alias.sample != GraphicsAliasedSample::RangeZ)
-                return false;
-            const auto* bytes = sourcePart(alias, SourceViewKind::RangeZFloat32, range.width, range.height, 0);
-            if (!bytes) return false;
-            auto values = slice<float>(*bytes, 0U, bytes->size() / sizeof(float));
-            if (!values) return false;
-            if (!range.zValues.empty() && (range.zValues.data() != values.value().data()
-                || range.zValues.size() != values.value().size()
-                || range.zValues.allocation() != values.value().allocation())) return false;
-            range.zValues = std::move(values).value();
-        }
         const auto noAliases = [](const auto& resources) {
             return std::all_of(resources.begin(), resources.end(),
                                [](const auto& resource) { return resource.descriptor.sampleAliases.empty(); });
         };
-        return noAliases(content.sourceComponents) && noAliases(content.pointClouds) && noAliases(content.surfaces);
+        return noAliases(content.sourceComponents) && noAliases(content.ranges) && noAliases(content.pointClouds) && noAliases(content.surfaces);
     }
 
     /** Publishes once; the write regions and content() must not be used afterwards. */

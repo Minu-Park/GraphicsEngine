@@ -73,6 +73,7 @@ endif()
 # Every header of the frame types. A consumer includes GraphicsFrame.h, which reaches the others.
 set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/GraphicsFrame.h
+    include/GraphicsEngine/frame/GraphicsAddedSamples.h
     include/GraphicsEngine/frame/GraphicsAllocation.h
     include/GraphicsEngine/frame/GraphicsCaptureInfo.h
     include/GraphicsEngine/frame/GraphicsChannelReader.h
@@ -87,7 +88,6 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsFrameTypes.h
     include/GraphicsEngine/frame/GraphicsImage.h
     include/GraphicsEngine/frame/GraphicsImageSource.h
-    include/GraphicsEngine/frame/GraphicsRangeLayout.h
     include/GraphicsEngine/frame/GraphicsSampleChannels.h
     include/GraphicsEngine/frame/GraphicsSampleComponent.h
     include/GraphicsEngine/frame/GraphicsRasterCoverage.h

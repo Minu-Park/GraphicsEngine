@@ -561,6 +561,23 @@ private:
         return payloadProblem(payload);
     }
 
+    /** Why the channels that a Range names cannot belong to it, or null. */
+    [[nodiscard]] const char* rangeSamplesProblem(const RangeFrame& range) const
+    {
+        const char* problem = nullptr;
+        forEachChannelRef(range, [&](const GraphicsChannelRef& reference) {
+            if (problem != nullptr) return;
+            problem = "a field refers to a source component that does not exist";
+            for (const auto& source : sourceComponents)
+            {
+                if (source.descriptor.id != reference.componentId) continue;
+                problem = channelReferenceProblem(source.payload.layout, reference.channel, range.width, range.height);
+                break;
+            }
+        });
+        return problem;
+    }
+
     /** Check source links without allocating or instantiating a nested generic lambda. */
     [[nodiscard]] ValidationFailure sourceReferencesFailure(const GraphicsResourceDescriptor& descriptor) const noexcept
     {
@@ -631,6 +648,9 @@ private:
         for (const auto& source : sourceComponents)
             if (!source.descriptor.derivedFromSources.empty())
                 return {ValidationError::InvalidSourceReference, &source.descriptor};
+        for (const auto& range : ranges)
+            if (const char* const problem = rangeSamplesProblem(range.payload))
+                return {ValidationError::InvalidPayload, &range.descriptor, "range", false, false, problem};
         failure = verifySourceReferences(images); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(ranges); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(pointClouds); if (failure.code != ValidationError::None) return failure;
@@ -881,7 +901,7 @@ public:
     [[nodiscard]] GraphicsFieldReader read(const GraphicsField& field) const
     {
         std::optional<GraphicsChannelReader> validity;
-        if (field.validity) validity = read(*field.validity);
+        if (field.validity) validity = read(field.validity);
         return {read(field.samples), field, std::move(validity)};
     }
 
@@ -1031,23 +1051,6 @@ void visitSpan(Span& span, Visitor& visit) noexcept
 }
 
 /** One traversal shared by the const and the mutable overloads, so a new span field is listed once. */
-template <typename Range, typename Visitor>
-void forEachRangeSpan(Range& range, Visitor& visit, const bool includeZ = true) noexcept
-{
-    if (includeZ) visitSpan(range.zValues, visit);
-    visitSpan(range.xValues, visit);
-    visitSpan(range.yValues, visit);
-    visitSpan(range.validMask, visit);
-    visitSpan(range.intensityValidMask, visit);
-    visitSpan(range.confidenceValidMask, visit);
-    visitSpan(range.intensity, visit);
-    visitSpan(range.confidence, visit);
-    visitSpan(range.rangeRaw, visit);
-    visitSpan(range.intensityRaw, visit);
-    visitSpan(range.confidenceRaw, visit);
-    visitSpan(range.rgb, visit);
-}
-
 template <typename Cloud, typename Visitor>
 void forEachCloudSpan(Cloud& cloud, Visitor& visit) noexcept
 {
@@ -1073,12 +1076,6 @@ void forEachSurfaceSpan(Surface& surface, Visitor& visit) noexcept
 }
 
 template <typename Visitor>
-void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
-{
-    forEachRangeSpan(range, visit);
-}
-
-template <typename Visitor>
 void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
 {
     forEachCloudSpan(cloud, visit);
@@ -1097,45 +1094,38 @@ void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
                        [sample](const auto& alias) { return alias.sample == sample; });
 }
 
-/** A byte part has typed alignment requirements only when an actual view references it. */
-template <typename Images, typename Ranges>
-[[nodiscard]] std::size_t sourcePartAlignment(const GraphicsSampleComponentResource& source,
-                                               const std::size_t part, const Images& images,
-                                               const Ranges& ranges) noexcept
+/**
+ * Alignment that a part keeps when it moves. Numbers of this computer can be read directly only while they are aligned;
+ * a part that a producer placed without alignment does not get one.
+ */
+[[nodiscard]] inline std::size_t sourcePartAlignment(const GraphicsSampleComponent& source, const std::size_t part) noexcept
 {
-    const auto referenced = [&](const auto& resources) {
-        for (const auto& resource : resources)
-            for (const auto& alias : resource.descriptor.sampleAliases)
-                if (alias.sourceComponentId == source.descriptor.id && alias.partIndex == part) return true;
-        return false;
-    };
-    return referenced(images) || referenced(ranges) ? sourceViewAlignment(source.payload.layout, part)
-                                                     : alignof(std::uint8_t);
+    const std::size_t alignment =
+        (std::max)(sourceViewAlignment(source.layout, part), naturalPartAlignment(source.layout, part));
+    return source.partBytes[part].byteOffset() % alignment == 0U ? alignment : alignof(std::uint8_t);
 }
 
 /** Traverses the same physical span fields for readers, accounting and mutable remapping. */
-template <typename Images, typename Ranges, typename Clouds, typename Surfaces, typename Sources, typename Visitor>
-void forEachResourceSpan(Images&& images, Ranges&& ranges, Clouds&& clouds, Surfaces&& surfaces,
+template <typename Images, typename Clouds, typename Surfaces, typename Sources, typename Visitor>
+void forEachResourceSpan(Images&& images, Clouds&& clouds, Surfaces&& surfaces,
                          Sources&& sources, Visitor& visit) noexcept
 {
     for (auto& image : images)
         if (!hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) visitSpan(image.payload.pixels, visit);
-    for (auto& range : ranges)
-        forEachRangeSpan(range.payload, visit, !hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ));
     for (auto& cloud : clouds) forEachCloudSpan(cloud.payload, visit);
     for (auto& surface : surfaces) forEachSurfaceSpan(surface.payload, visit);
     for (auto& source : sources)
         for (std::size_t part = 0U; part < source.payload.partBytes.size(); ++part)
         {
             auto& bytes = source.payload.partBytes[part];
-            visit(bytes, sourcePartAlignment(source, part, images, ranges), bytes.byteOffset());
+            visit(bytes, sourcePartAlignment(source.payload, part), bytes.byteOffset());
         }
 }
 
 template <typename Visitor>
 void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
 {
-    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces,
+    forEachResourceSpan(content.images, content.pointClouds, content.surfaces,
                         content.sourceComponents, visit);
 }
 
@@ -1147,16 +1137,14 @@ void forEachSpanMutable(GraphicsFrameContent& content, Visitor& visit) noexcept
     // of those parts before the respective replacement allocations are made.
     for (auto& image : content.images)
         if (hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) image.payload.pixels = {};
-    for (auto& range : content.ranges)
-        if (hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ)) range.payload.zValues = {};
-    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces,
+    forEachResourceSpan(content.images, content.pointClouds, content.surfaces,
                         content.sourceComponents, visit);
 }
 
 template <typename Visitor>
 void forEachSpan(const GraphicsFrame& frame, Visitor& visit) noexcept
 {
-    forEachResourceSpan(frame.images(), frame.ranges(), frame.pointClouds(), frame.surfaces(),
+    forEachResourceSpan(frame.images(), frame.pointClouds(), frame.surfaces(),
                         frame.sourceComponents(), visit);
 }
 

@@ -536,6 +536,28 @@ namespace graphics_frame_detail
 }
 } // namespace graphics_frame_detail
 
+namespace graphics_frame_detail
+{
+/** Size of a component in pixels; a size that is not known is zero. Returns why it is not known, or null. */
+[[nodiscard]] inline const char* componentSize(const GraphicsSampleComponentLayout& component, std::uint64_t& width,
+                                               std::uint64_t& height) noexcept
+{
+    width = height = 0U;
+    if (component.parts.empty()) return "the component has no parts";
+    const auto& firstPart = component.parts.front();
+    const auto& extent = component.extent ? component.extent : firstPart.extent;
+    if (!extent) return "the size of the component is not reported";
+    width = extent->width;
+    if (extent->height) height = *extent->height;
+    else if (firstPart.kind == GraphicsSampleStorageKind::Array) height = 1U;
+    else return "the height of the component is not reported";
+    if (component.parts.size() == 1U && firstPart.extent
+        && (firstPart.extent->width != extent->width || firstPart.extent->height != extent->height))
+        return "the sizes of the component and its part differ";
+    return nullptr;
+}
+} // namespace graphics_frame_detail
+
 /**
  * @brief The channels of a source component, from the format and the layout that its producer reported.
  *
@@ -549,25 +571,9 @@ namespace graphics_frame_detail
     const auto fail = [&result](const char* problem) {
         if (result.problem == nullptr) result.problem = problem;
     };
-    if (component.parts.empty())
-    {
-        fail("the component has no parts");
-        return result;
-    }
-
-    const auto& firstPart = component.parts.front();
-    const auto& extent = component.extent ? component.extent : firstPart.extent;
-    if (!extent) fail("the size of the component is not reported");
-    else
-    {
-        result.width = extent->width;
-        if (extent->height) result.height = *extent->height;
-        else if (firstPart.kind == GraphicsSampleStorageKind::Array) result.height = 1U;
-        else fail("the height of the component is not reported");
-        if (component.parts.size() == 1U && firstPart.extent
-            && (firstPart.extent->width != extent->width || firstPart.extent->height != extent->height))
-            fail("the sizes of the component and its part differ");
-    }
+    if (const char* const problem = graphics_frame_detail::componentSize(component, result.width, result.height))
+        fail(problem);
+    if (component.parts.empty()) return result;
 
     const auto* registered = graphics_frame_detail::registeredSourceFormat(component);
     const Format* format = registered != nullptr ? find(*registered) : nullptr;
@@ -613,3 +619,43 @@ namespace graphics_frame_detail
     }
     return result;
 }
+
+namespace graphics_frame_detail
+{
+/**
+ * Alignment with which this computer reads the numbers of a part directly. A part may lie anywhere; one that is copied
+ * into a frame gets this alignment, because aligned samples are faster to read.
+ */
+[[nodiscard]] inline std::size_t naturalPartAlignment(const GraphicsSampleComponentLayout& component,
+                                                      const std::size_t part) noexcept
+{
+    std::size_t bits = 8U;
+    if (component.channels.empty())
+    {
+        const auto* const registered = registeredSourceFormat(component);
+        const auto* const format = registered != nullptr ? graphics_channel_table::find(*registered) : nullptr;
+        if (format != nullptr && format->packing == graphics_channel_table::Packing::Words) bits = format->step;
+    }
+    for (const auto& channel : component.channels)
+        if (channel.position && channel.position->part == part) bits = (std::max)(bits, std::size_t{channel.position->wordBits});
+    return bits / 8U;
+}
+
+/**
+ * Why a grid of this size cannot refer to a channel of @p component, or null. A channel whose samples or whose size are
+ * not known is not a problem: the frame keeps it, and its reader tells the reason.
+ */
+[[nodiscard]] inline const char* channelReferenceProblem(const GraphicsSampleComponentLayout& component,
+                                                         const std::size_t channel, const int width, const int height)
+{
+    // Declared channels are examined in place, so that publishing a frame of new samples allocates nothing.
+    const std::size_t channels = component.channels.empty() ? graphicsChannelLayout(component).channels.size()
+                                                            : component.channels.size();
+    if (channel >= channels) return "a field refers to a channel that does not exist";
+    std::uint64_t columns = 0U;
+    std::uint64_t rows = 0U;
+    if (componentSize(component, columns, rows) != nullptr) return nullptr;
+    return columns == static_cast<std::uint64_t>(width) && rows == static_cast<std::uint64_t>(height)
+        ? nullptr : "a field refers to a channel of another size";
+}
+} // namespace graphics_frame_detail

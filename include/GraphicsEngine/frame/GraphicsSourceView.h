@@ -16,10 +16,8 @@
 
 namespace graphics_frame_detail
 {
-enum class SourceViewKind { Image, RangeZFloat32 };
 struct SourceViewShape
 {
-    SourceViewKind kind;
     int width;
     int height;
     int stride;
@@ -259,7 +257,7 @@ struct SourceLayoutResolution
     // Jpeg's existing typed interface has no addressable sample rows; its
     // positive stride member is only a placeholder. The original part has
     // no raster stride and its actual compressed byte count is authoritative.
-    return SourceViewShape{SourceViewKind::Image, width, static_cast<int>(*extent->height), width,
+    return SourceViewShape{width, static_cast<int>(*extent->height), width,
                            0U, 1U, GraphicsImagePixelFormat::Jpeg, GraphicsImagePacking::Packed};
 }
 
@@ -322,18 +320,13 @@ struct SourceLayoutResolution
                         && part.bitOrder != GraphicsSampleBitOrder::NotApplicable))) return std::nullopt;
             if (GraphicsImageValidation::layoutFailure(interpretation.pixelFormat, interpretation.packing,
                 w, h, row, bytes) != GraphicsImageFailure::None) return std::nullopt;
-            return SourceViewShape{SourceViewKind::Image, w, h, row, bytes,
+            return SourceViewShape{w, h, row, bytes,
                 graphics_image_detail::componentAlignment(interpretation.pixelFormat, interpretation.packing),
                 interpretation.pixelFormat, interpretation.packing};
         }
         return std::nullopt;
     }
 
-    // C32f is a single coordinate plane. Range retains the source float codes
-    // and interprets its own calibrated values and validity mask separately.
-    if (format->name == "Coord3D_C32f" && sizeof(float) == 4U && std::numeric_limits<float>::is_iec559
-        && stride == width * sizeof(float) && part.byteOrder == nativeOrder && width * height <= maxInt)
-        return SourceViewShape{SourceViewKind::RangeZFloat32, w, h, row, bytes, alignof(float)};
     return std::nullopt;
 }
 
@@ -355,13 +348,5 @@ struct SourceLayoutResolution
                                                        const std::size_t partIndex, const std::size_t readableBytes) noexcept
 {
     const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
-    return shape && shape->kind == graphics_frame_detail::SourceViewKind::Image && shape->matchesReadableBytes(readableBytes);
-}
-
-/** Whether the original part can be viewed as dense native-endian Float32 Range Z without conversion. */
-[[nodiscard]] inline bool graphicsSourceCanAliasRangeZ(const GraphicsSampleComponentLayout& layout,
-                                                        const std::size_t partIndex, const std::size_t readableBytes) noexcept
-{
-    const auto shape = graphics_frame_detail::sourceViewShape(layout, partIndex);
-    return shape && shape->kind == graphics_frame_detail::SourceViewKind::RangeZFloat32 && shape->matchesReadableBytes(readableBytes);
+    return shape && shape->matchesReadableBytes(readableBytes);
 }

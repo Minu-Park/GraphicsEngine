@@ -460,7 +460,7 @@ private:
         m_channel = layout.channels[index];
         if (!m_channel.position)
             return layout.problem != nullptr ? layout.problem : "the position of the samples is not described";
-        const auto& position = *m_channel.position;
+        auto& position = *m_channel.position;
         if (layout.width == 0U || layout.height == 0U || layout.width > kMaximumSize || layout.height > kMaximumSize)
             return "the size of the component is not supported";
         if (position.part >= component.partBytes.size()) return "the part of the channel is missing";
@@ -468,6 +468,7 @@ private:
         if (m_bytes.size() > static_cast<std::size_t>(kMaximumBit / 8)) return "the part is too large";
 
         if (const char* const problem = graphics_frame_detail::channelProblem(m_channel, position)) return problem;
+        if (position.bitRanges.empty()) position.bitRanges.push_back({0U, m_channel.bits});
         m_rangesPerSample = position.bitRanges.size() / position.groupColumns;
         const bool most = position.bitOrder == GraphicsSampleBitOrder::MostSignificantFirst;
         const unsigned word = position.wordBits;

@@ -63,9 +63,37 @@ class GraphicsRangeReader final
 public:
     GraphicsRangeReader() noexcept = default;
 
-    explicit GraphicsRangeReader(const GraphicsRangeHandle& range)
-        : GraphicsRangeReader(range ? GraphicsRangeReader(*range) : GraphicsRangeReader())
+    /** Reads the Range of a handle with the samples of its frame. */
+    explicit GraphicsRangeReader(const GraphicsRangeHandle& handle)
     {
+        if (!handle) return;
+        const RangeFrame& range = *handle;
+        const GraphicsFrame& frame = handle.frame();
+        const auto open = [&frame](const GraphicsField& field) {
+            return field ? frame.read(field) : GraphicsFieldReader();
+        };
+        m_z = open(range.z);
+        m_x = open(range.x);
+        m_y = open(range.y);
+        m_problem = graphics_frame_detail::payloadProblem(range);
+        if (m_problem == nullptr) m_problem = m_z.problem();
+        if (m_problem == nullptr && range.x) m_problem = m_x.problem();
+        if (m_problem == nullptr && range.y) m_problem = m_y.problem();
+        if (m_problem != nullptr) return;
+        m_width = range.width;
+        m_height = range.height;
+        m_unit = range.lengthUnit;
+        m_physicalXY = range.hasPhysicalXY();
+        // Only numbers without calibration and validity are X and Y directly.
+        const auto numbers = [](const GraphicsField& field, const GraphicsFieldReader& reader) {
+            const bool plain = field.scale == 1.0 && field.offset == 0.0 && !field.invalidValue && !field.validity;
+            return (plain ? reader.samples().view<float>() : std::nullopt).value_or(GraphicsChannelView<float>{});
+        };
+        m_grid = {range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY,
+                  range.xOffset, range.yOffset, range.xScale, range.yColumnStep, range.xRowStep, range.yScale,
+                  numbers(range.x, m_x), numbers(range.y, m_y)};
+        m_intensity = open(range.intensity);
+        m_confidence = open(range.confidence);
     }
 
     /** Whether the Range can be read. */
@@ -167,25 +195,6 @@ public:
     }
 
 private:
-    explicit GraphicsRangeReader(const RangeFrame& range)
-        : m_problem(graphics_frame_detail::payloadProblem(range))
-    {
-        if (m_problem != nullptr) return;
-        m_width = range.width;
-        m_height = range.height;
-        m_unit = range.lengthUnit;
-        m_physicalXY = range.hasPhysicalXY();
-        m_z = open(range.zValues, range.validMask, range.zScale, range.zOffset);
-        m_x = open(range.xValues, {});
-        m_y = open(range.yValues, {});
-        m_grid = {range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY,
-                  range.xOffset, range.yOffset, range.xScale, range.yColumnStep, range.xRowStep, range.yScale,
-                  m_x.samples().view<float>().value_or(GraphicsChannelView<float>{}),
-                  m_y.samples().view<float>().value_or(GraphicsChannelView<float>{})};
-        m_intensity = openAuxiliary(range.intensity, range.intensityRaw, range.intensityValidMask);
-        m_confidence = openAuxiliary(range.confidence, range.confidenceRaw, range.confidenceValidMask);
-    }
-
     /** Where the samples are in X and Y, in the unit of the Range. */
     struct Grid
     {
@@ -197,7 +206,7 @@ private:
         double columnY = 0.0;
         double rowX = 0.0;
         double rowY = 1.0;
-        /** X and Y of each sample directly, if they are plain numbers. Two field readers for each one are slow. */
+        /** X and Y of each sample directly, if they are plain numbers. Two field readers for each sample are slow. */
         GraphicsChannelView<float> xFloats;
         GraphicsChannelView<float> yFloats;
     };
@@ -258,52 +267,6 @@ private:
             return {grid.xFloats(column, row), grid.yFloats(column, row)};
         constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
         return {m_x.physical(column, row).value_or(kNone), m_y.physical(column, row).value_or(kNone)};
-    }
-
-    /** Opens samples of a Range that still holds them itself, row by row. */
-    template <typename T>
-    [[nodiscard]] GraphicsChannelReader openSamples(const GraphicsSpan<T>& samples) const
-    {
-        constexpr auto kBits = static_cast<std::uint8_t>(sizeof(T) * 8U);
-        GraphicsSampleComponent component;
-        component.partBytes.push_back(graphics_frame_detail::GraphicsFrameAssembler::asBytes(samples));
-        GraphicsChannelLayout layout;
-        layout.width = static_cast<std::uint64_t>(m_width);
-        layout.height = static_cast<std::uint64_t>(m_height);
-        GraphicsChannel channel;
-        channel.type = std::is_floating_point_v<T> ? GraphicsSampleType::Float : GraphicsSampleType::Unsigned;
-        channel.bits = kBits;
-        GraphicsSamplePosition position;
-        position.groupStepBits = kBits;
-        position.bitRanges = {{0U, kBits}};
-        position.rowStepBits = std::int64_t{m_width} * kBits;
-        position.wordBits = kBits;
-        position.byteOrder = graphics_channel_detail::littleEndianHost() ? GraphicsSampleByteOrder::LittleEndian
-                                                                         : GraphicsSampleByteOrder::BigEndian;
-        channel.position = std::move(position);
-        layout.channels.push_back(std::move(channel));
-        return {component, layout, 0U};
-    }
-
-    template <typename T>
-    [[nodiscard]] GraphicsFieldReader open(const GraphicsSpan<T>& samples, const GraphicsSpan<std::uint8_t>& mask,
-                                           const double scale = 1.0, const double offset = 0.0) const
-    {
-        if (samples.empty()) return {};
-        GraphicsField field;
-        field.scale = scale;
-        field.offset = offset;
-        if (mask.empty()) return {openSamples(samples), field};
-        field.validity.emplace();
-        return {openSamples(samples), field, openSamples(mask)};
-    }
-
-    /** A Range can hold an auxiliary field as numbers, as codes, or both; the numbers come first. */
-    [[nodiscard]] GraphicsFieldReader openAuxiliary(const GraphicsSpan<float>& numbers,
-                                                    const GraphicsSpan<std::uint16_t>& codes,
-                                                    const GraphicsSpan<std::uint8_t>& mask) const
-    {
-        return numbers.empty() ? open(codes, mask) : open(numbers, mask);
     }
 
     const char* m_problem = "no Range was opened";

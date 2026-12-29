@@ -79,7 +79,7 @@ struct GraphicsBitRange
  *
  *     firstBit + r * rowStepBits + (c / groupColumns) * groupStepBits + bitRanges[(c % groupColumns) * n].firstBit
  *
- * where n is the number of ranges of one sample, `bitRanges.size() / groupColumns`.
+ * where n is the number of ranges of one sample, `bitRanges.size() / groupColumns`. Without ranges the last term is 0.
  *
  * With LeastSignificantFirst, bit 0 is the least significant bit of a word of `wordBits`, and `byteOrder` orders the
  * bytes inside each word. With MostSignificantFirst, bit 0 is the most significant bit of the first byte, and the
@@ -94,7 +94,10 @@ struct GraphicsSamplePosition
     std::uint64_t groupStepBits = 0U;
     /** Number of columns after which the arrangement repeats; 1 for ordinary formats. */
     std::uint32_t groupColumns = 1U;
-    /** The ranges of each column of a group, one column after the other. Within a sample the low part comes first. */
+    /**
+     * The ranges of each column of a group, one column after the other. Within a sample the low part comes first.
+     * Empty for ordinary samples, whose bits follow each other from the start of their group of one column.
+     */
     std::vector<GraphicsBitRange> bitRanges;
     /** Distance between two rows. Negative for an image stored from the bottom up; need not be a multiple of 8. */
     std::int64_t rowStepBits = 0;
@@ -179,7 +182,7 @@ inline constexpr std::size_t kMaximumMosaicColors = 4096U;
 
     if (channel.columnsPerSample == 0U || channel.rowsPerSample == 0U || position.groupColumns == 0U
         || channel.columnsPerSample > kMaximumCount || channel.rowsPerSample > kMaximumCount
-        || position.groupColumns > kMaximumCount || position.bitRanges.empty()
+        || position.groupColumns > kMaximumCount || (position.bitRanges.empty() && position.groupColumns != 1U)
         || position.bitRanges.size() % position.groupColumns != 0U)
         return "the arrangement of the samples is not valid";
     const std::size_t rangesPerSample = position.bitRanges.size() / position.groupColumns;

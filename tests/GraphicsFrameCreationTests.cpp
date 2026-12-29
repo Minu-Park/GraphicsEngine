@@ -51,7 +51,7 @@ using graphics_test::SharedOriginalImageFixture;
 static_assert(!std::is_copy_constructible_v<GraphicsFrameBuilder>);
 static_assert(!std::is_default_constructible_v<GraphicsFrameBuilder::Range>);
 static_assert(std::is_aggregate_v<GraphicsImageSource>);
-static_assert(std::is_aggregate_v<GraphicsRangeSource>);
+static_assert(std::is_aggregate_v<RangeFrame> && std::is_aggregate_v<GraphicsField>);
 // A view comes only from a frame.
 static_assert(!std::is_constructible_v<GraphicsResourceView<GraphicsImageResource>, const GraphicsImageResource*, std::size_t>);
 
@@ -98,6 +98,32 @@ GraphicsFrame published(GraphicsFrameBuilder& builder)
     return std::move(frame).value();
 }
 
+/** The bytes of the part with this channel. */
+const GraphicsSpan<std::uint8_t>& part(const GraphicsFrame& frame, const GraphicsChannelRef& reference)
+{
+    for (const auto& source : frame.sourceComponents())
+        if (source.descriptor.id == reference.componentId)
+            return source.payload.partBytes[frame.read(reference).channel().position->part];
+    assert(false);
+    return frame.sourceComponents()[0].payload.partBytes[0];
+}
+
+/** Samples that the frame holds as numbers of type T; valid while the frame exists. */
+template <typename T>
+GraphicsChannelView<T> samples(const GraphicsFrame& frame, const GraphicsChannelRef& reference)
+{
+    const auto view = frame.read(reference).view<T>();
+    assert(view);
+    return *view;
+}
+
+template <typename T, std::size_t N>
+bool holds(const GraphicsFrame& frame, const GraphicsChannelRef& reference, const std::array<T, N>& expected)
+{
+    const auto& bytes = part(frame, reference);
+    return bytes.sizeBytes() == sizeof(expected) && std::memcmp(bytes.data(), expected.data(), sizeof(expected)) == 0;
+}
+
 GraphicsImage copied(const GraphicsImageSource& source)
 {
     assert(source.failure() == GraphicsImageFailure::None);
@@ -124,7 +150,8 @@ void oneCallCreatesAFrame()
     const std::array<float, 6> z{1, 2, 3, 4, 5, 6};
     const auto range = GraphicsFrame::fromRange(z.data(), 2, 3);
     assert(range && range.value().firstRange()->descriptor.id == "range");
-    assert(range.value().firstRange()->payload.zValues[5] == 6.0F);
+    assert(holds(range.value(), range.value().firstRange()->payload.z.samples, z));
+    assert(range.value().firstRange()->payload.lengthUnit == GraphicsLengthUnit::Unspecified);
     assert(range.value().firstRange()->payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
 
     const std::array<float, 9> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0};
@@ -155,15 +182,19 @@ void everyResourceSharesOneBlock()
     HostSource host;
     GraphicsFrameBuilder builder(host);
     builder.addImage("image", {pixels.data(), 3, 2, Format::Mono8, 4, pixels.size()}, "Camera", "primary");
-    constexpr auto all = GraphicsRangeChannel::XY | GraphicsRangeChannel::ValidMask | GraphicsRangeChannel::Intensity
-        | GraphicsRangeChannel::IntensityValidMask | GraphicsRangeChannel::Confidence
-        | GraphicsRangeChannel::ConfidenceValidMask | GraphicsRangeChannel::RangeRaw
-        | GraphicsRangeChannel::IntensityRaw | GraphicsRangeChannel::ConfidenceRaw | GraphicsRangeChannel::Rgb;
-    const auto range = builder.addRange("range", 2, 2, all, "Depth", "primary");
+    const auto range = builder.addRange("range", 2, 2, "Depth", "primary");
+    const auto z = range.addZ<std::uint16_t>();
+    const auto valid = range.addValidity(range->z);
+    const auto x = range.addX<float>();
+    const auto y = range.addY<double>();
+    const auto intensity = range.addIntensity<std::int32_t>();
+    const auto intensityValid = range.addValidity(range->intensity);
+    const auto confidence = range.addConfidence<std::uint8_t>();
+    const auto color = range.addColor<std::uint8_t>();
     const auto cloud = builder.addPointCloud("cloud", 5U, GraphicsPointCloudChannel::Rgb);
     const auto surface = builder.addSurface(
         "surface", 3U, 1U, GraphicsSurfaceChannel::Rgb | GraphicsSurfaceChannel::Scalars);
-    range->zScale = 0.5;
+    range->z.scale = 0.5;
     range->lengthUnit = GraphicsLengthUnit::Micrometer;
     range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
     range.descriptor().displayName = "Range";
@@ -176,18 +207,15 @@ void everyResourceSharesOneBlock()
     assert(range);
     for (int index = 0; index < 4; ++index)
     {
-        range.z()[index] = static_cast<float>(index);
-        range.x()[index] = 10.0F;
-        range.y()[index] = 20.0F;
-        range.validMask()[index] = 1U;
-        range.intensity()[index] = 30.0F;
-        range.intensityValidMask()[index] = 2U;
-        range.confidence()[index] = 40.0F;
-        range.confidenceValidMask()[index] = 3U;
-        range.rangeRaw()[index] = 50U;
-        range.intensityRaw()[index] = 60U;
-        range.confidenceRaw()[index] = 70U;
-        for (int channel = 0; channel < 3; ++channel) range.rgb()[index * 3 + channel] = 80U;
+        z.data()[index] = static_cast<std::uint16_t>(index);
+        x.data()[index] = 10.0F;
+        y.data()[index] = 20.0;
+        valid.data()[index] = index == 1 ? 0U : 1U;
+        intensity.data()[index] = -30;
+        intensityValid.data()[index] = 2U;
+        confidence.data()[index] = 40U;
+        for (int channel = 0; channel < 3; ++channel)
+            color.row(index / 2)[index % 2 * 3 + channel] = static_cast<std::uint8_t>(80 + channel);
     }
     for (int index = 0; index < 15; ++index)
     {
@@ -215,12 +243,20 @@ void everyResourceSharesOneBlock()
     assert(frame.firstRange()->descriptor.displayName == "Range");
     assert(!frame.firstRange()->descriptor.capture.attributes.empty());
     assert(frame.firstRange()->initialView == nearView);
-    assert(sealed.zScale == 0.5 && sealed.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
-    assert(sealed.zValues[3] == 3.0F && sealed.xValues[3] == 10.0F && sealed.yValues[3] == 20.0F);
-    assert(sealed.validMask[3] == 1U && sealed.intensityValidMask[3] == 2U && sealed.confidenceValidMask[3] == 3U);
-    assert(sealed.intensity[3] == 30.0F && sealed.confidence[3] == 40.0F);
-    assert(sealed.rangeRaw[3] == 50U && sealed.intensityRaw[3] == 60U && sealed.confidenceRaw[3] == 70U);
-    assert(sealed.rgb.size() == 12U && sealed.rgb[11] == 80U);
+    assert(sealed.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
+    const auto heights = frame.read(sealed.z);
+    assert(heights.physical(1, 1) == 1.5 && heights.value(1, 0) == 1.0 && !heights.physical(1, 0));
+    assert(frame.read(sealed.x).physical(1, 1) == 10.0 && frame.read(sealed.y).physical(1, 1) == 20.0);
+    assert(frame.read(sealed.intensity).physical(1, 0) == -30.0 && frame.read(sealed.confidence).physical(1, 1) == 40.0);
+    assert(frame.read(sealed.color.red).value(1, 1) == 80.0 && frame.read(sealed.color.blue).value(1, 1) == 82.0);
+    // All of them are channels of one component, which tells their type.
+    assert(frame.sourceComponents().size() == 1U);
+    const auto& added = *frame.firstSourceComponent();
+    assert(added.descriptor.id == "range.samples" && added.descriptor.groupId == "primary");
+    assert(added.payload.partBytes.size() == 8U && added.payload.layout.channels.size() == 10U);
+    assert(!added.payload.layout.format && heights.samples().channel().role == GraphicsChannelRole::CoordinateC);
+    assert(frame.read(sealed.y.samples).channel().type == GraphicsSampleType::Float
+           && frame.read(sealed.y.samples).channel().bits == 64U);
     assert(frame.firstPointCloud()->payload.xyz[14] == 14.0F && frame.firstPointCloud()->payload.rgb[14] == 14U);
     assert(frame.firstPointCloud()->initialView.has_value());
     const SurfaceMeshData& mesh = frame.firstSurface()->payload;
@@ -310,22 +346,46 @@ void pointScalarFieldDeclarationErrorsHaveReasons()
     assert(!delayed && delayed.reason() == "point-cloud resource=cloud: declare scalar fields before obtaining samples");
 }
 
-void absentChannelsAndPublishedSamplesAreNull()
+void publishedSamplesAreNull()
 {
     GraphicsFrameBuilder builder;
     const auto range = builder.addRange("range", 1, 1);
-    assert(range.z() != nullptr);
-    assert(range.x() == nullptr && range.validMask() == nullptr && range.rgb() == nullptr);
-    range.z()[0] = 7.0F;
+    const auto z = range.addZ<float>();
+    assert(!range->x && !range->intensity && !range->color);
+    z.data()[0] = 7.0F;
     const GraphicsFrame frame = published(builder);
+    assert(z.data() == nullptr && z.row(0) == nullptr);
+    assert(samples<float>(frame, frame.firstRange()->payload.z.samples)(0, 0) == 7.0F);
+}
 
-    // Samples of a published frame can be referenced by a new one, but not written.
-    GraphicsFrameBuilder second;
-    const auto reuse = second.addRange("reuse", 1, 1);
-    assert(reuse);
-    reuse->zValues = frame.firstRange()->payload.zValues;
-    assert(reuse.z() == nullptr);
-    assert(published(second).firstRange()->payload.zValues[0] == 7.0F);
+/** Two Ranges can use the same samples, and a Range can combine delivered with new ones. */
+void fieldsReferToAnyChannelOfTheFrame()
+{
+    const std::array<std::uint16_t, 4> codes{10U, 20U, 30U, 65535U};
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01100007U, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{2U, 2U};
+    auto& plane = layout.parts.emplace_back();
+    plane.kind = GraphicsSampleStorageKind::Raster;
+    plane.extent = layout.extent;
+    plane.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+    plane.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    GraphicsFrameBuilder builder;
+    const auto source = builder.addSourceComponent("device", layout, {{codes.data(), sizeof(codes)}});
+    const auto range = builder.addRange("range", 2, 2);
+    range->z.samples = source.channel(0U);
+    range->z.scale = 0.001;
+    range->z.invalidValue = 65535.0;
+    const auto intensity = range.addIntensity<float>();
+    for (int index = 0; index < 4; ++index) intensity.data()[index] = 0.5F;
+    const auto again = builder.addRange("again", 2, 2);
+    again->z = range->z;
+    again->z.scale = 1.0;
+    const auto frame = published(builder);
+    const auto& first = frame.ranges()[0].payload;
+    assert(frame.read(first.z).physical(1, 0) == 20.0 * 0.001 && !frame.read(first.z).physical(1, 1));
+    assert(frame.read(frame.ranges()[1].payload.z).physical(1, 0) == 20.0);
+    assert(frame.sourceComponents().size() == 2U && holds(frame, first.z.samples, codes));
 }
 
 void sourcesAreConverted()
@@ -464,7 +524,7 @@ void errorsSayWhatIsWrong()
     const auto rejected = [](const auto& change) {
         GraphicsFrameBuilder builder;
         auto range = builder.addRange("range", 1, 1);
-        range.z()[0] = 1.0F;
+        range.addZ<float>().data()[0] = 1.0F;
         change(builder, range);
         const auto result = builder.publish();
         assert(result.error() == Error::InvalidInput);
@@ -476,7 +536,7 @@ void errorsSayWhatIsWrong()
     static constexpr double nan = std::numeric_limits<double>::quiet_NaN();
     static constexpr double infinity = std::numeric_limits<double>::infinity();
     // A frame that no file could store is refused here, where the producer sees it.
-    assert(rejected([](auto&, Range& range) { range->zScale = nan; }) == scales);
+    assert(rejected([](auto&, Range& range) { range->z.scale = nan; }) == scales);
     assert(rejected([](auto&, Range& range) { range->xOffset = infinity; }) == scales);
     assert(rejected([](auto&, Range& range) {
                range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
@@ -489,8 +549,38 @@ void errorsSayWhatIsWrong()
                == "range resource=range: X and Y scales and offsets need the UniformPhysical coordinate mode");
     for (const auto mode : {RangeFrameXYCoordinateMode::PixelGrid, RangeFrameXYCoordinateMode::UniformPhysical})
         assert(rejected([mode](GraphicsFrameBuilder& builder, Range&) {
-                   builder.addRange("explicit", 1, 1, GraphicsRangeChannel::XY)->xyCoordinateMode = mode;
-               }) == "range resource=explicit: X and Y values need the ExplicitXY coordinate mode");
+                   const float place = 0.0F;
+                   const auto range = builder.addRange("explicit", 1, 1);
+                   range.addZ(&place);
+                   range.addX(&place);
+                   range.addY(&place);
+                   range->xyCoordinateMode = mode;
+                   assert(range); // Copies the samples now.
+               }) == "range resource=explicit: X and Y samples need the ExplicitXY coordinate mode");
+    const auto range = [](const std::string& problem) { return "range resource=range: " + problem; };
+    assert(rejected([](auto&, Range& target) { target->z = {}; }) == range("there are no Z samples"));
+    assert(rejected([](auto&, Range& target) { target->x = target->z; }) == range("X and Y need samples each, or none"));
+    assert(rejected([](auto&, Range& target) { target->intensity.validity = target->z.samples; })
+           == range("a field has validity but no samples"));
+    assert(rejected([](auto&, Range& target) { target->color.red = target->z.samples; })
+           == range("a color needs red, green and blue"));
+    assert(rejected([](auto&, Range& target) { target->z.samples.componentId = "other"; })
+           == range("a field refers to a source component that does not exist"));
+    assert(rejected([](auto&, Range& target) { target->z.samples.channel = 1U; })
+           == range("a field refers to a channel that does not exist"));
+    assert(rejected([](auto&, Range& target) { target->width = 2; })
+           == range("a field refers to a channel of another size"));
+    const auto refusedAdd = [](const auto& change) {
+        GraphicsFrameBuilder builder;
+        change(builder.addRange("range", 1, 1));
+        return builder.publish().reason();
+    };
+    assert(refusedAdd([](const Range& target) {
+               (void)target.template addZ<float>();
+               (void)target.template addZ<float>();
+           }) == range("a field already has samples"));
+    assert(refusedAdd([](const Range& target) { target.addZ(static_cast<const float*>(nullptr)); })
+           == range("there are no samples to add"));
     assert(rejected([](auto&, Range& range) { range->lengthUnit = static_cast<GraphicsLengthUnit>(9); })
            == "range resource=range: the length unit is unknown");
     assert(rejected([](auto&, Range& range) {
@@ -503,8 +593,9 @@ void errorsSayWhatIsWrong()
            }) == "range resource=range: a field descriptor has an unknown domain or sample kind");
     assert(rejected([](auto&, Range& range) { range.initialView() = InitialView3D{{0.0, nan, 1.0}}; })
            == "range resource=range has an initial view that is not finite");
-    assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addRange("range", 1, 1); })
-           == "duplicate resource id=range");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
+               (void)builder.addRange("range", 1, 1).addZ<float>();
+           }) == "duplicate resource id=range");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
                builder.addImage("image", 1, 1, Format::Mono8)->packing = static_cast<GraphicsImagePacking>(256);
            }) == "image resource=image: the pixel format cannot have this packing");
@@ -516,8 +607,11 @@ void errorsSayWhatIsWrong()
 
     // A range claims no X/Y distances by itself, and a mirrored axis is allowed.
     GraphicsFrameBuilder grid;
-    assert(grid.addRange("grid", 1, 1)->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
+    const auto plain = grid.addRange("grid", 1, 1);
+    (void)plain.addZ<float>();
+    assert(plain->xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid);
     auto mirrored = grid.addRange("mirrored", 1, 1);
+    mirrored->z = plain->z;
     mirrored->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     mirrored->xScale = -1.0;
     assert(grid.publish());
@@ -526,11 +620,11 @@ void errorsSayWhatIsWrong()
     HostSource host;
     host.refusal = Error::NoReadyCredit;
     GraphicsFrameBuilder full(host);
-    (void)full.addRange("range", 1, 1);
+    (void)full.addRange("range", 1, 1).addZ<float>();
     const auto dropped = full.publish();
     assert(dropped.error() == Error::NoReadyCredit && !dropped.reason().empty());
     GraphicsFrameBuilder good;
-    (void)good.addRange("range", 1, 1);
+    (void)good.addRange("range", 1, 1).addZ<float>();
     assert(good.publish().reason().empty());
 
     bool thrown = false;
@@ -548,15 +642,16 @@ void errorsSayWhatIsWrong()
 void resourcesAfterPublishingAreHarmless()
 {
     GraphicsFrameBuilder builder;
-    (void)builder.addRange("first", 1, 1);
+    (void)builder.addRange("first", 1, 1).addZ<float>();
     const auto range = builder.addRange("range", 1, 1);
-    range.z()[0] = 1.0F;
+    const auto z = range.addZ<float>();
+    z.data()[0] = 1.0F;
     const GraphicsFrame frame = published(builder);
-    range->zScale = 5.0;
+    range->z.scale = 5.0;
     range.descriptor().id = "changed";
     builder.metadata().frameId = "changed";
-    assert(range.z() == nullptr && !range);
-    assert(frame.ranges()[1].payload.zScale == 1.0 && frame.ranges()[1].descriptor.id == "range");
+    assert(z.data() == nullptr && !range && range.addZ<float>().data() == nullptr);
+    assert(frame.ranges()[1].payload.z.scale == 1.0 && frame.ranges()[1].descriptor.id == "range");
     assert(frame.metadata().frameId.empty());
 }
 
@@ -566,42 +661,43 @@ void theFirstErrorIsKept()
     host.refusal = Error::NoReadyCredit;
     GraphicsFrameBuilder builder(host);
     const auto range = builder.addRange("range", 2, 2);
-    assert(!range && range.z() == nullptr);
+    const auto z = range.addZ<float>();
+    assert(!range && z.data() == nullptr);
     const auto bad = builder.addRange("bad", 0, 0);
-    assert(bad.z() == nullptr && builder.reserve(8U) == nullptr);
+    assert(bad.addZ<float>().data() == nullptr && builder.reserve(8U) == nullptr);
     assert(builder.publish().error() == Error::NoReadyCredit && host.requests == 1);
 
     GraphicsFrameBuilder empty;
     assert(empty.publish().error() == Error::InvalidInput);
     GraphicsFrameBuilder duplicate;
-    duplicate.addRange("same", 1, 1).z()[0] = 0.0F;
-    duplicate.addRange("same", 1, 1).z()[0] = 0.0F;
+    duplicate.addRange("same", 1, 1).addZ<float>().data()[0] = 0.0F;
+    duplicate.addRange("same", 1, 1).addZ<float>().data()[0] = 0.0F;
     assert(duplicate.publish().error() == Error::InvalidInput);
 
     GraphicsFrameBuilder once;
-    once.addRange("range", 1, 1).z()[0] = 0.0F;
+    once.addRange("range", 1, 1).addZ<float>().data()[0] = 0.0F;
     assert(once.publish());
     const auto again = once.publish();
     assert(again.error() == Error::InvalidInput && again.reason() == "The builder has already published its frame.");
-    assert(once.addRange("late", 1, 1).z() == nullptr);
+    assert(once.addRange("late", 1, 1).addZ<float>().data() == nullptr);
 }
 
 void addingAfterFilling()
 {
     GraphicsFrameBuilder builder;
-    const auto first = builder.addRange("first", 2, 1);
-    float* const samples = first.z();
-    samples[0] = samples[1] = 1.0F;
-    const auto second = builder.addRange("second", 1, 1);
-    second.z()[0] = 2.0F;
-    assert(first.z() == samples);
+    const auto first = builder.addRange("first", 2, 1).addZ<float>();
+    float* const written = first.data();
+    written[0] = written[1] = 1.0F;
+    builder.addRange("second", 1, 1).addZ<float>().data()[0] = 2.0F;
+    assert(first.data() == written);
     const GraphicsFrame frame = published(builder);
-    assert(frame.ranges()[0].payload.zValues[1] == 1.0F && frame.ranges()[1].payload.zValues[0] == 2.0F);
+    assert(samples<float>(frame, frame.ranges()[0].payload.z.samples)(1, 0) == 1.0F);
+    assert(samples<float>(frame, frame.ranges()[1].payload.z.samples)(0, 0) == 2.0F);
 
     HostSource host;
     GraphicsFrameBuilder hosted(host);
-    hosted.addRange("first", 1, 1).z()[0] = 1.0F;
-    assert(hosted.addRange("second", 1, 1).z() == nullptr);
+    hosted.addRange("first", 1, 1).addZ<float>().data()[0] = 1.0F;
+    assert(hosted.addRange("second", 1, 1).addZ<float>().data() == nullptr);
     assert(hosted.publish().error() == Error::InvalidInput && host.requests == 1);
 }
 
@@ -641,13 +737,17 @@ void reservedMemoryIsDescribedLater()
 void manyResourcesFit()
 {
     GraphicsFrameBuilder builder;
-    for (int index = 0; index < 20; ++index) builder.addRange(std::to_string(index), 1, 1)->zOffset = index;
-    const auto last = builder.addRange("last", 1, 1);
-    last.z()[0] = 3.0F;
+    for (int index = 0; index < 20; ++index)
+    {
+        const auto range = builder.addRange(std::to_string(index), 1, 1);
+        (void)range.addZ<float>();
+        range->z.offset = index;
+    }
+    builder.addRange("last", 1, 1).addZ<float>().data()[0] = 3.0F;
     const GraphicsFrame frame = published(builder);
-    for (const GraphicsRangeResource& range : frame.ranges()) assert(range.payload.zValues.size() == 1U);
-    assert(frame.ranges().size() == 21U && frame.ranges()[19].payload.zOffset == 19.0);
-    assert(frame.ranges()[20].payload.zValues[0] == 3.0F);
+    for (const GraphicsRangeResource& range : frame.ranges()) assert(part(frame, range.payload.z.samples).size() == 4U);
+    assert(frame.ranges().size() == 21U && frame.ranges()[19].payload.z.offset == 19.0);
+    assert(samples<float>(frame, frame.ranges()[20].payload.z.samples)(0, 0) == 3.0F);
 }
 
 void aWarmStreamAllocatesNoBookkeeping()
@@ -658,8 +758,15 @@ void aWarmStreamAllocatesNoBookkeeping()
         GraphicsFrameBuilder builder(host);
         for (const char* const id : {"left-image-of-the-camera", "right-image-of-the-camera"})
             builder.addImage(id, {pixels.data(), 3, 2, Format::Mono8}, "A display name on the heap", "primary-group");
-        const auto range = builder.addRange("range-of-the-same-camera", 8, 8, GraphicsRangeChannel::Intensity);
-        if (range) range.z()[0] = range.intensity()[0] = 1.0F;
+        const auto range = builder.addRange("range-of-the-same-camera", 8, 8, "A display name on the heap");
+        const auto z = range.addZ<float>();
+        const auto intensity = range.addIntensity<std::uint16_t>();
+        const auto valid = range.addValidity(range->intensity);
+        if (range)
+        {
+            z.data()[0] = 1.0F;
+            intensity.data()[0] = valid.data()[0] = 1U;
+        }
         return static_cast<bool>(builder.publish());
     };
     for (int index = 0; index < 3; ++index) assert(build());
@@ -684,9 +791,9 @@ void metadataIsFilledInSteps()
         assert(!builder.metadata().frameIndex && builder.metadata().attributes.empty());
 
         builder.metadata().sourceName = "camera";
-        auto range = builder.addRange("range", 1, 1);
+        const auto z = builder.addRange("range", 1, 1).addZ<float>();
         builder.metadata().frameId = std::to_string(frame);
-        range.z()[0] = 1.0F; // obtains the memory of the host
+        z.data()[0] = 1.0F; // obtains the memory of the host
         builder.metadata().frameIndex = 7U;
         builder.metadata().attributes.setInteger("tag", 3);
 
@@ -713,11 +820,11 @@ void aSourceWithoutAPoolStillWorks()
         }
     } plain;
     GraphicsFrameBuilder builder(plain);
-    builder.addRange("range", 1, 1).z()[0] = 1.0F;
+    builder.addRange("range", 1, 1).addZ<float>().data()[0] = 1.0F;
     assert(published(builder).hasRangeFrame());
     GraphicsLocalFrameContextSource local;
     GraphicsFrameBuilder second(local);
-    second.addRange("range", 1, 1).z()[0] = 1.0F;
+    second.addRange("range", 1, 1).addZ<float>().data()[0] = 1.0F;
     assert(published(second).hasRangeFrame() && local.contentPoolStats().acquisitions == 1U);
 }
 
@@ -1115,43 +1222,43 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         }
     }
 }
-/** Float planes are input-only; all consumers see the same grid, raw values and calibration. */
-void rangeSourcesUseFixedPlanesAndRetainTheBacking()
+/** Existing samples of several types stay in a fixed buffer, and all consumers see the same grid and values. */
+void existingRangeSamplesStayInAFixedBuffer()
 {
     constexpr std::array<float, 6> z{1.5F, 2.0F, -999.0F, -3.5F, 5.0F, 6.0F};
-    constexpr std::array<float, 6> x{1.0F, 2.0F, 3.0F, 1.0F, 2.0F, 3.0F};
-    constexpr std::array<float, 6> y{4.0F, 4.0F, 4.0F, 5.0F, 5.0F, 5.0F};
-    constexpr std::array<float, 6> intensity{5, 10, 15, 20, 25, 30};
+    constexpr std::array<double, 6> x{1.0, 2.0, 3.0, 1.0, 2.0, 3.0};
+    constexpr std::array<std::int16_t, 6> y{4, 4, 4, 5, 5, 5};
+    constexpr std::array<std::uint16_t, 6> intensity{5, 10, 15, 20, 25, 30};
     constexpr std::array<float, 6> confidence{90, 91, 92, 93, 94, 95};
     constexpr std::array<std::uint8_t, 6> mask{1, 1, 0, 1, 1, 1};
-    constexpr std::array<std::uint16_t, 6> raw{15, 20, 0, 35, 50, 60};
     FixedSource slot(256U);
     const auto writePlane = [&](const std::size_t offset, const auto& plane) {
         auto* const p = slot.data() + offset;
         std::memcpy(p, plane.data(), sizeof(plane));
-        return p;
+        return reinterpret_cast<const typename std::decay_t<decltype(plane)>::value_type*>(p);
     };
-    const auto* const zBytes = writePlane(0U, z);
-    const auto* const xBytes = writePlane(32U, x);
-    const auto* const yBytes = writePlane(64U, y);
-    const auto* const intensityBytes = writePlane(96U, intensity);
+    const auto* const zPlane = writePlane(0U, z);
+    const auto* const xPlane = writePlane(32U, x);
+    const auto* const yPlane = writePlane(80U, y);
+    const auto* const intensityPlane = writePlane(96U, intensity);
 
     GraphicsFrame frame;
     {
         GraphicsFrameBuilder builder(slot);
-        const auto range = builder.addRange("height", {3, 2, zBytes, xBytes, yBytes, intensityBytes, confidence.data()},
-            GraphicsRangeChannel::ValidMask | GraphicsRangeChannel::RangeRaw, "Height", "capture");
-        // Supplied input planes must never be mistaken for writable destinations.
-        assert(!range.z() && !range.x() && !range.y() && !range.intensity() && !range.confidence());
+        const auto range = builder.addRange("height", 3, 2, "Height", "capture");
+        range.addZ(zPlane);
+        range.addX(xPlane);
+        range.addY(yPlane);
+        range.addIntensity(intensityPlane);
+        range.addConfidence(confidence.data());
+        const auto valid = range.addValidity(range->z);
         range->lengthUnit = GraphicsLengthUnit::Micrometer;
-        range->zScale = 2.0;
-        range->zOffset = 10.0;
-        range->rangeBits = 12;
+        range->z.scale = 2.0;
+        range->z.offset = 10.0;
         range->sensorType = "organized-depth";
         builder.metadata().frameIndex = 41U;
-        // Requesting generated masks/codes must not stage a copy of the existing source planes.
-        std::memcpy(range.validMask(), mask.data(), sizeof(mask));
-        std::memcpy(range.rangeRaw(), raw.data(), sizeof(raw));
+        // Writing new samples must not make a copy of the existing ones.
+        std::memcpy(valid.data(), mask.data(), sizeof(mask));
         frame = published(builder);
     }
 
@@ -1161,50 +1268,44 @@ void rangeSourcesUseFixedPlanesAndRetainTheBacking()
     assert(resource.descriptor.id == "height" && resource.descriptor.displayName == "Height"
         && resource.descriptor.groupId == "capture" && frame.metadata().frameIndex == 41U);
     assert(r.width == 3 && r.height == 2 && r.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
-    assert(r.lengthUnit == GraphicsLengthUnit::Micrometer && r.rangeBits == 12 && r.sensorType == "organized-depth");
-    assert(static_cast<const void*>(r.zValues.data()) == zBytes);
-    assert(static_cast<const void*>(r.xValues.data()) == xBytes);
-    assert(static_cast<const void*>(r.yValues.data()) == yBytes);
-    assert(static_cast<const void*>(r.intensity.data()) == intensityBytes);
-    assert(std::equal(z.begin(), z.end(), r.zValues.begin()));
-    assert(std::equal(x.begin(), x.end(), r.xValues.begin()));
-    assert(std::equal(y.begin(), y.end(), r.yValues.begin()));
-    assert(std::equal(intensity.begin(), intensity.end(), r.intensity.begin()));
-    assert(std::equal(confidence.begin(), confidence.end(), r.confidence.begin()));
-    assert(std::equal(raw.begin(), raw.end(), r.rangeRaw.begin()));
-    assert(std::equal(mask.begin(), mask.end(), r.validMask.begin()));
-    assert(r.confidence.data() != confidence.data());
-    const auto sameBacking = [&](const auto& span) { assert(span.allocation().get() == r.zValues.allocation().get()); };
-    sameBacking(r.xValues); sameBacking(r.yValues); sameBacking(r.intensity);
-    sameBacking(r.confidence); sameBacking(r.validMask); sameBacking(r.rangeRaw);
-    assert(!r.rangeSampleIsValid(2U) && r.intensitySampleIsValid(2U) && r.confidenceSampleIsValid(2U));
-    assert(std::isnan(r.physicalZAt(2, 0)));
-    assert(r.physicalZAt(0U, GraphicsLengthUnit::Micrometer) == 13.0F);
-    assert(r.physicalXAt(1U, 1, GraphicsLengthUnit::Micrometer) == 2.0F);
-    assert(r.physicalYAt(4U, 1, GraphicsLengthUnit::Micrometer) == 5.0F);
+    assert(r.lengthUnit == GraphicsLengthUnit::Micrometer && r.sensorType == "organized-depth");
+    assert(samples<float>(frame, r.z.samples).data == zPlane && samples<double>(frame, r.x.samples).data == xPlane);
+    assert(samples<std::int16_t>(frame, r.y.samples).data == yPlane);
+    assert(samples<std::uint16_t>(frame, r.intensity.samples).data == intensityPlane);
+    assert(holds(frame, r.z.samples, z) && holds(frame, r.x.samples, x) && holds(frame, r.y.samples, y));
+    assert(holds(frame, r.intensity.samples, intensity) && holds(frame, r.confidence.samples, confidence));
+    assert(holds(frame, r.z.validity, mask));
+    const auto& backing = part(frame, r.z.samples).allocation();
+    forEachChannelRef(r, [&](const GraphicsChannelRef& reference) {
+        assert(part(frame, reference).allocation() == backing);
+    });
+    assert(!frame.read(r.z).physical(2, 0) && frame.read(r.intensity).physical(2, 0) == 15.0);
+    assert(frame.read(r.confidence).physical(2, 0) == 92.0);
+    assert(frame.read(r.z).physical(0, 0) == 13.0 && frame.read(r.x).physical(1, 0) == 2.0);
+    assert(frame.read(r.y).physical(1, 1) == 5.0);
 
-    // The last independent reader of the original source keeps the buffer alive.
-    GraphicsSpan<float> kept = r.zValues;
+    // The last reader of the samples keeps the buffer.
+    auto kept = std::make_unique<GraphicsFieldReader>(frame.read(r.z));
     GraphicsFrame other = frame;
     frame = {};
-    assert(slot.returns() == 0U && other.firstRange()->payload.zValues[3U] == -3.5F);
+    assert(slot.returns() == 0U);
     other = {};
-    assert(slot.returns() == 0U && kept[5U] == 6.0F);
-    kept = {};
+    assert(slot.returns() == 0U && kept->value(2, 1) == 6.0);
+    kept.reset();
     assert(slot.returns() == 1U);
 
-    // An ordinary reserve (without a fixed source) can also keep an existing Float32 plane in place.
+    // Samples in the memory of an ordinary reserve() stay in place, too.
     GraphicsFrameBuilder reserving;
     auto* const reserved = reserving.reserve(sizeof(z));
     std::memcpy(reserved, z.data(), sizeof(z));
-    reserving.addRange("pixel-grid", {3, 2, reserved});
+    reserving.addRange("pixel-grid", 3, 2).addZ(reinterpret_cast<const float*>(reserved));
     const auto reservedFrame = published(reserving);
-    assert(static_cast<const void*>(reservedFrame.firstRange()->payload.zValues.data()) == reserved);
-    assert(reservedFrame.firstRange()->payload.usesPixelGridXY());
+    const auto& grid = reservedFrame.firstRange()->payload;
+    assert(part(reservedFrame, grid.z.samples).data() == reserved && grid.usesPixelGridXY());
 }
 
-/** A normal exact-height slot needs fallback if the generated mask cannot fit, as does misalignment. */
-void rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork()
+/** Without room for a new mask, or with samples that are not aligned, the frame moves into other memory. */
+void existingRangeSamplesAreCopiedWhenTheyCannotStay()
 {
     constexpr std::array<float, 6> z{1, 2, 3, 4, 5, 6};
     constexpr std::array<std::uint8_t, 6> mask{1, 0, 1, 1, 1, 1};
@@ -1215,38 +1316,37 @@ void rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork()
         GraphicsFrame frame;
         {
             GraphicsFrameBuilder builder(slot);
-            const auto range = builder.addRange("height", {3, 2, slot.data() + offset}, GraphicsRangeChannel::ValidMask);
-            range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-            range->xScale = 0.5;
-            range->yScale = 1.5;
-            range->zScale = 2.0;
-            range->zOffset = -1.0;
-            std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+            const auto range = builder.addRange("height", 3, 2);
+            range.addZ(reinterpret_cast<const float*>(slot.data() + offset));
+            const auto valid = range.addValidity(range->z);
+            range->z.scale = 2.0;
+            range->z.offset = -1.0;
+            std::memcpy(valid.data(), mask.data(), sizeof(mask));
             frame = published(builder);
         }
         assert(slot.fallbackRequests == 1U && slot.returns() == 1U);
         const auto& r = frame.firstRange()->payload;
-        assert(static_cast<const void*>(r.zValues.data()) != slot.data() + offset);
-        assert(r.validMask.allocation().get() == r.zValues.allocation().get());
-        assert(std::equal(z.begin(), z.end(), r.zValues.begin()));
-        assert(std::equal(mask.begin(), mask.end(), r.validMask.begin()));
+        assert(part(frame, r.z.samples).data() != slot.data() + offset);
+        assert(part(frame, r.z.validity).allocation() == part(frame, r.z.samples).allocation());
+        assert(holds(frame, r.z.samples, z) && holds(frame, r.z.validity, mask));
         assert(std::memcmp(slot.data() + offset, z.data(), bytes) == 0);
-        assert(std::isnan(r.physicalZAt(1, 0)));
-        assert(r.physicalZAt(2, 1) == 11.0F && r.physicalXAt(5U, 2) == 1.0F && r.physicalYAt(5U, 1) == 1.5F);
+        assert(!frame.read(r.z).physical(1, 0) && frame.read(r.z).physical(2, 1) == 11.0);
+        assert(frame.read(r.z.samples).view<float>());
     };
     checkFallback(bytes, 0U);
     checkFallback(128U, 1U);
 
-    // Ordinary host memory is planned once for copied planes and writable channels together.
+    // Memory of a host is planned once for copied and new samples together.
     HostSource host;
     GraphicsFrameBuilder builder(host);
-    const auto range = builder.addRange("height", {3, 2, z.data()}, GraphicsRangeChannel::ValidMask);
-    std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+    const auto range = builder.addRange("height", 3, 2);
+    range.addZ(z.data());
+    std::memcpy(range.addValidity(range->z).data(), mask.data(), sizeof(mask));
     const auto copied = published(builder);
     assert(host.requests == 1 && host.allocator->blocks == 1);
-    assert(copied.firstRange()->payload.zValues.data() != z.data());
-    assert(std::equal(z.begin(), z.end(), copied.firstRange()->payload.zValues.begin()));
-    assert(std::equal(mask.begin(), mask.end(), copied.firstRange()->payload.validMask.begin()));
+    const auto& field = copied.firstRange()->payload.z;
+    assert(holds(copied, field.samples, z) && holds(copied, field.validity, mask));
+    assert(part(copied, field.samples).data() != reinterpret_cast<const std::uint8_t*>(z.data()));
 }
 
 /** Fully described (or opaque) original bytes remain unchanged when a complete
@@ -1428,11 +1528,11 @@ void clearingKeepsBytesOfOtherResources()
         const std::array<float, 2> z{1.5F, -2.5F};
         std::memcpy(slot.data() + 8, z.data(), sizeof(z));
         GraphicsFrameBuilder builder(slot);
-        builder.addRange("height", {2, 1, reinterpret_cast<const float*>(slot.data() + 8)});
+        builder.addRange("height", 2, 1).addZ(reinterpret_cast<const float*>(slot.data() + 8));
         builder.addImage("display", {slot.data(), width, height, Format::Mono8, 0, delivered});
         const GraphicsFrame frame = published(builder);
-        const auto& kept = frame.firstRange()->payload.zValues;
-        assert(static_cast<const void*>(kept.data()) == slot.data() + 8 && kept[0] == z[0] && kept[1] == z[1]);
+        const auto& kept = frame.firstRange()->payload.z.samples;
+        assert(part(frame, kept).data() == slot.data() + 8 && holds(frame, kept, z));
         isShortImage(frame.firstImage()->payload, delivered);
     }
     {
@@ -1517,7 +1617,7 @@ void canonicalSourceComponentKeepsPhysicalParts()
 
     const auto check = [&](const GraphicsFrame& frame) {
         assert(frame.hasResources() && frame.hasSourceComponents());
-        assert(frame.sourceComponents().size() == 1U);
+        assert(frame.sourceComponents().size() == 1U + frame.ranges().size());
         const auto& resource = *frame.firstSourceComponent();
         const auto& part = resource.payload;
         assert(part.layout.format == layout.format && part.layout.parts.size() == 3U
@@ -1552,9 +1652,9 @@ void canonicalSourceComponentKeepsPhysicalParts()
         builder.metadata().frameIndex = 0U;
         // Ordinary independent measurement data may request writable storage before publication.
         // That must not force any copy of the two in-place source planes.
-        const auto measurement = builder.addRange("measurement", 2, 1);
-        measurement.z()[0] = 1.0F;
-        measurement.z()[1] = 2.0F;
+        const auto measurement = builder.addRange("measurement", 2, 1).addZ<float>();
+        measurement.data()[0] = 1.0F;
+        measurement.data()[1] = 2.0F;
         frame = published(builder);
     }
     check(frame);
@@ -1563,7 +1663,7 @@ void canonicalSourceComponentKeepsPhysicalParts()
     const auto& component = frame.firstSourceComponent()->payload;
     assert(component.partBytes[0].data() == slot.data() && component.partBytes[1].data() == slot.data() + 32U);
     assert(component.partBytes[2].data() != blue.data() && slot.fallbackRequests == 0U && slot.returns() == 0U);
-    assert(frame.firstRange()->payload.zValues.allocation().get() == component.partBytes[0].allocation().get());
+    assert(part(frame, frame.firstRange()->payload.z.samples).allocation() == component.partBytes[0].allocation());
 
     GraphicsSpan<std::uint8_t> reader = component.partBytes[1];
     GraphicsFrame other = frame;
@@ -1660,7 +1760,7 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
     constexpr std::array<std::uint8_t, 6> mask{1, 1, 0, 1, 1, 1};
 
     const auto check = [&](const GraphicsFrame& frame) {
-        assert(frame.sourceComponents().size() == 2U && frame.images().size() == 1U && frame.ranges().size() == 1U);
+        assert(frame.sourceComponents().size() == 3U && frame.images().size() == 1U && frame.ranges().size() == 1U);
         const auto& rawImage = frame.sourceComponents()[0].payload.partBytes[0];
         const auto& rawZ = frame.sourceComponents()[1].payload.partBytes[0];
         const auto& image = frame.firstImage()->payload;
@@ -1668,12 +1768,9 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         assert(image.pixels.data() == rawImage.data() && image.pixels.allocation() == rawImage.allocation());
         assert(image.width == 3 && image.height == 2 && image.stride == 4);
         assert(std::equal(pixels.begin(), pixels.end(), image.pixels.begin()));
-        assert(static_cast<const void*>(range.zValues.data()) == rawZ.data() && range.zValues.allocation() == rawZ.allocation());
-        assert(std::equal(z.begin(), z.end(), range.zValues.begin()));
-        assert(std::equal(mask.begin(), mask.end(), range.validMask.begin()));
-        assert(range.validMask.allocation() == rawZ.allocation());
-        assert(range.physicalZAt(0, 0) == 13.0F && std::isnan(range.physicalZAt(2, 0)));
-        assert(frame.firstRange()->descriptor.sampleAliases[0].sourceComponentId == "original-z");
+        assert(part(frame, range.z.samples).data() == rawZ.data() && holds(frame, range.z.samples, z));
+        assert(holds(frame, range.z.validity, mask) && part(frame, range.z.validity).allocation() == rawZ.allocation());
+        assert(frame.read(range.z).physical(0, 0) == 13.0 && !frame.read(range.z).physical(2, 0));
         assert(frame.firstImage()->descriptor.sampleAliases[0].sourceComponentId == "original-mono");
         std::size_t physicalBytes = 0U, physicalSpans = 0U;
         auto count = [&](const auto& span, std::size_t, std::size_t) {
@@ -1684,13 +1781,15 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
     };
     const auto build = [&](GraphicsFrameBuilder& builder, const void* monoBytes, const void* zBytes) {
         builder.addSourceComponent("original-mono", mono, {{monoBytes, sizeof(pixels)}});
-        builder.addSourceComponent("original-z", height, {{zBytes, sizeof(z)}});
+        const auto heights = builder.addSourceComponent("original-z", height, {{zBytes, sizeof(z)}});
         const auto image = builder.addSourceImageView("image", "original-mono", 0U);
-        const auto range = builder.addSourceRangeView("range", "original-z", 0U, GraphicsRangeChannel::ValidMask);
-        assert(!image.data() && !range.z());
-        range->zScale = 2.0;
-        range->zOffset = 10.0;
-        std::memcpy(range.validMask(), mask.data(), sizeof(mask));
+        const auto range = builder.addRange("range", 3, 2);
+        range->z.samples = heights.channel(0U);
+        range->z.scale = 2.0;
+        range->z.offset = 10.0;
+        const auto valid = range.addValidity(range->z);
+        assert(!image.data());
+        std::memcpy(valid.data(), mask.data(), sizeof(mask));
         return published(builder);
     };
 
@@ -1705,19 +1804,19 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
     }
     check(frame);
     assert(frame.firstImage()->payload.pixels.data() == slot.data());
-    assert(static_cast<const void*>(frame.firstRange()->payload.zValues.data()) == slot.data() + 16U);
+    assert(part(frame, frame.firstRange()->payload.z.samples).data() == slot.data() + 16U);
     assert(slot.fallbackRequests == 0U && slot.returns() == 0U);
-    auto typed = frame.firstRange()->payload.zValues;
+    auto typed = part(frame, frame.firstRange()->payload.z.samples);
     auto raw = frame.firstSourceComponent()->payload.partBytes[0];
     frame = {};
-    assert(slot.returns() == 0U && typed[3] == -3.5F);
+    assert(slot.returns() == 0U && std::memcmp(typed.data(), z.data(), sizeof(z)) == 0);
     typed = {};
     assert(slot.returns() == 0U && raw[3] == 0xA1);
     raw = {};
     assert(slot.returns() == 1U);
 
-    // Normal exact-fit source slot (no mask room) falls back as one allocation.
-    // A valid unaligned byte source also moves once into correctly aligned final storage.
+    // Normal exact-fit source slot (no mask room) falls back as one allocation. A part that was not aligned is
+    // copied as it is, and its samples can still be read.
     for (const std::size_t offset : {sizeof(pixels), sizeof(pixels) + 1U})
     {
         FixedSource tight(offset + sizeof(z));
@@ -1731,7 +1830,8 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
         check(copied);
         assert(tight.fallbackRequests == 1U && tight.returns() == 1U);
         assert(copied.firstImage()->payload.pixels.data() != tight.data());
-        assert(copied.firstImage()->payload.pixels.allocation() == copied.firstRange()->payload.zValues.allocation());
+        assert(copied.firstImage()->payload.pixels.allocation()
+               == part(copied, copied.firstRange()->payload.z.samples).allocation());
         assert(std::memcmp(tight.data() + offset, z.data(), sizeof(z)) == 0);
     }
     HostSource host;
@@ -1762,20 +1862,17 @@ void canonicalSourceAliasesKeepOnePhysicalSampleArray()
     rawOnly = {};
     assert(rawSlot.returns() == 1U);
 
-    // A Local reserve can also declare a typed view after producing valid
-    // byte-aligned samples. Only that requested view requires a realigned copy.
+    // Samples without alignment also stay where they are when a Range uses them.
     GraphicsFrameBuilder local;
     auto* memory = local.reserve(sizeof(z) + 1U);
     std::memcpy(memory + 1U, z.data(), sizeof(z));
-    local.addSourceComponent("original-z", height, {{memory + 1U, sizeof(z)}});
-    local.addSourceRangeView("range", "original-z", 0U);
-    const auto aligned = published(local);
-    const auto& alignedZ = aligned.firstRange()->payload.zValues;
-    assert(reinterpret_cast<std::uintptr_t>(alignedZ.data()) % alignof(float) == 0U);
-    assert(static_cast<const void*>(alignedZ.data()) == aligned.firstSourceComponent()->payload.partBytes[0].data());
-    assert(std::equal(z.begin(), z.end(), alignedZ.begin()));
+    const auto unaligned = local.addSourceComponent("original-z", height, {{memory + 1U, sizeof(z)}});
+    local.addRange("range", 3, 2)->z.samples = unaligned.channel(0U);
+    const auto inPlace = published(local);
+    const auto& field = inPlace.firstRange()->payload.z;
+    assert(part(inPlace, field.samples).data() == memory + 1U && inPlace.read(field).physical(0, 1) == -3.5);
 
-    // Word images require natural alignment just as coordinate views do.
+    // Word images require natural alignment.
     // A normal byte-oriented capture may begin after a one-byte prefix:
     // raw-only preserves it, while an actual Mono16 view uses the builder's
     // existing final-storage placement contract.
@@ -1912,8 +2009,8 @@ int main(int argc, char** argv)
         canonicalSourceAliasesKeepOnePhysicalSampleArray();
         canonicalSourceComponentKeepsPhysicalParts();
         opaqueSourceComponentRetainsIdentity();
-        rangeSourcesUseFixedPlanesAndRetainTheBacking();
-        rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork();
+        existingRangeSamplesStayInAFixedBuffer();
+        existingRangeSamplesAreCopiedWhenTheyCannotStay();
         return 0;
     }
     canonicalSourceMetadataRecyclesWithoutAllocations();
@@ -1924,7 +2021,8 @@ int main(int argc, char** argv)
     everyResourceSharesOneBlock();
     pointScalarFieldsUseTheSameHostBlock();
     pointScalarFieldDeclarationErrorsHaveReasons();
-    absentChannelsAndPublishedSamplesAreNull();
+    publishedSamplesAreNull();
+    fieldsReferToAnyChannelOfTheFrame();
     sourcesAreConverted();
     shortSourcesAreZeroFilled();
     badDescriptionsAreRefused();
@@ -1940,8 +2038,8 @@ int main(int argc, char** argv)
     aSourceWithoutAPoolStillWorks();
     everyPackingKeepsItsSamples();
     fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap();
-    rangeSourcesUseFixedPlanesAndRetainTheBacking();
-    rangeSourcesCopyIntoFinalMemoryWhenDirectPlacementCannotWork();
+    existingRangeSamplesStayInAFixedBuffer();
+    existingRangeSamplesAreCopiedWhenTheyCannotStay();
     canonicalSourceComponentKeepsPhysicalParts();
     opaqueSourceComponentRetainsIdentity();
     return 0;

@@ -8,6 +8,7 @@
  * types in the public rendering API.
  */
 
+#include "GraphicsField.h"
 #include "GraphicsSpan.h"
 #include "MeasurementField.h"
 
@@ -23,8 +24,6 @@
  * @brief Shared data structure for range/depth/height frames.
  *
  * @details
- * Sensor-specific formats are normalized to RangeFrame before they reach the
- * renderer.
  * `lengthUnit` identifies the adapter-native unit; render paths convert to
  * their required coordinate unit explicitly and numeric presentation may
  * select millimeters or micrometers.
@@ -83,62 +82,46 @@ enum class RangeFrameXYCoordinateMode
     AffinePhysical
 };
 
+/**
+ * @brief A grid of measured heights, and what else was measured at the same places.
+ *
+ * It holds no samples. Its fields refer to channels of source components in the same frame, and each channel must have
+ * `width * height` samples. GraphicsFrame::read() opens them.
+ */
 struct RangeFrame
 {
     int width = 0;
     int height = 0;
 
-    /** Use Unspecified when the producer has no source unit. Geometry uses mm as its default. */
-    GraphicsLengthUnit lengthUnit = GraphicsLengthUnit::Millimeter;
+    /** Unit of the calibrated `z`, `x` and `y` and of the scales and offsets below. */
+    GraphicsLengthUnit lengthUnit = GraphicsLengthUnit::Unspecified;
 
-    double xScale = 1.0;
-    double yScale = 1.0;
-    double zScale = 1.0;
+    /** Height or distance. Every Range has it. */
+    GraphicsField z;
 
-    double xOffset = 0.0;
-    double yOffset = 0.0;
-    double zOffset = 0.0;
     /**
-     * Where a sample lies in X/Y. Set UniformPhysical together with the X/Y scales and offsets, and ExplicitXY
-     * together with the X/Y values. AffinePhysical uses the six double basis and origin
-     * coefficients without X/Y sample arrays: a frame that has them without the mode is refused. The default claims no
-     * distances: X/Y are pixel indices. Z is physical in every mode.
+     * Where a sample lies in X/Y. The default claims no distances: X/Y are the column and the row. Z is physical in
+     * every mode.
      */
     RangeFrameXYCoordinateMode xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
+    /**
+     * UniformPhysical: X = xOffset + column * xScale and Y = yOffset + row * yScale.
+     * AffinePhysical also adds row * xRowStep to X and column * yColumnStep to Y.
+     */
+    double xScale = 1.0;
+    double yScale = 1.0;
+    double xOffset = 0.0;
+    double yOffset = 0.0;
+    double xRowStep = 0.0;
+    double yColumnStep = 0.0;
+    /** ExplicitXY: a coordinate for each sample. */
+    GraphicsField x;
+    GraphicsField y;
 
-    // Adapter-provided depth/range samples. physicalZAt() is the canonical
-    // physical Z domain consumed by Range2D and derived 3D views.
-    GraphicsSpan<float> zValues;
-    GraphicsSpan<float> xValues;
-    GraphicsSpan<float> yValues;
-    // Range/depth geometry validity mask. It is intentionally scoped to the
-    // range field; auxiliary channel masks below are independent.
-    GraphicsSpan<std::uint8_t> validMask;
-    // Optional field-specific validity masks. Auxiliary channels must not be
-    // rejected merely because the range/depth sample at the same pixel is
-    // invalid; their own mask (or finite sample value) is authoritative.
-    GraphicsSpan<std::uint8_t> intensityValidMask;
-    GraphicsSpan<std::uint8_t> confidenceValidMask;
-    GraphicsSpan<float> intensity;
-    GraphicsSpan<float> confidence;
-    // Optional unscaled sensor codes for Mono-style Range2D presentation.
-    // Geometry, hover, analysis, and 3D rendering continue to use the float
-    // values above; these samples only preserve a native integer view path.
-    GraphicsSpan<std::uint16_t> rangeRaw;
-    GraphicsSpan<std::uint16_t> intensityRaw;
-    GraphicsSpan<std::uint16_t> confidenceRaw;
-    GraphicsSpan<std::uint8_t> rgb;
-    // Significant-bit precision of the corresponding unscaled raw channel, not
-    // its storage container width. Adapters that know the sensor sample width
-    // report it; adapters without that metadata leave 0 (unspecified). Depth-
-    // raster imports use PNG `sBIT` when present, the bits needed by a PGM
-    // `maxval`, and otherwise the container width. The value describes
-    // precision only: import preserves stored sample codes, so an `sBIT`
-    // left-shifted source keeps its aligned codes in `*Raw` and in the calibrated
-    // values, and `rangeBits` does not undo or encode that shift. 0 is unspecified.
-    std::uint8_t rangeBits = 0;
-    std::uint8_t intensityBits = 0;
-    std::uint8_t confidenceBits = 0;
+    /** What was measured besides the height. A sample can be valid here although its height is not. */
+    GraphicsField intensity;
+    GraphicsField confidence;
+    GraphicsColorField color;
 
     /** Semantic descriptor for z/range samples. */
     MeasurementFieldDescriptor rangeField{
@@ -168,19 +151,7 @@ struct RangeFrame
     std::string sensorType;
     std::string frameId;
 
-    /**
-     * Off-diagonal XY basis components, used only in AffinePhysical mode.
-     * In lengthUnit: P(column,row) = (xOffset,yOffset)
-     *   + column * (xScale,yColumnStep) + row * (xRowStep,yScale).
-     * No per-sample X/Y planes are needed.
-     */
-    double xRowStep = 0.0;
-    double yColumnStep = 0.0;
-
-    /**
-     * @brief Reports whether every channel has `width * height` samples and the calibration
-     *        can be used: scales and offsets are finite, and uniform X/Y scales are not zero.
-     */
+    /** Whether the description is complete and consistent. Only the frame can check the channels that it names. */
     [[nodiscard]] bool isValid() const noexcept;
 
     /** True when Surface3D/world X/Y must use column/row indices. */
@@ -193,7 +164,6 @@ struct RangeFrame
     [[nodiscard]] bool hasUniformPhysicalXY() const noexcept
     {
         return xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical
-            && xValues.empty() && yValues.empty()
             && std::isfinite(xScale) && std::isfinite(yScale)
             && std::isfinite(xOffset) && std::isfinite(yOffset)
             && xScale > 0.0 && yScale > 0.0;
@@ -204,7 +174,6 @@ struct RangeFrame
     {
         const double determinant = xScale * yScale - xRowStep * yColumnStep;
         return xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical
-            && xValues.empty() && yValues.empty()
             && std::isfinite(xScale) && std::isfinite(yScale)
             && std::isfinite(xRowStep) && std::isfinite(yColumnStep)
             && std::isfinite(xOffset) && std::isfinite(yOffset)
@@ -214,337 +183,21 @@ struct RangeFrame
     /** True when X/Y are physical coordinates rather than pixel indices. */
     [[nodiscard]] bool hasPhysicalXY() const noexcept
     {
-        if (xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
+        switch (xyCoordinateMode)
         {
-            return false;
+        case RangeFrameXYCoordinateMode::PixelGrid: return false;
+        case RangeFrameXYCoordinateMode::ExplicitXY: return x && y;
+        case RangeFrameXYCoordinateMode::AffinePhysical: return hasAffinePhysicalXY();
+        case RangeFrameXYCoordinateMode::UniformPhysical: break;
         }
-        if (xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
-        {
-            return hasAffinePhysicalXY();
-        }
-        if (!xValues.empty())
-        {
-            return xValues.size() == yValues.size();
-        }
-        return std::isfinite(xScale) && std::isfinite(yScale)
-            && std::isfinite(xOffset) && std::isfinite(yOffset);
+        return std::isfinite(xScale) && std::isfinite(yScale) && std::isfinite(xOffset) && std::isfinite(yOffset);
     }
 
     /** True when this grid may derive a physical PointCloudData cache. */
-    [[nodiscard]] bool canDerivePointCloud() const noexcept
-    {
-        return isValid() && std::isfinite(zScale) && std::isfinite(zOffset) && hasPhysicalXY();
-    }
+    [[nodiscard]] bool canDerivePointCloud() const noexcept { return isValid() && hasPhysicalXY(); }
 
     /** True when this grid may be shown as a Surface3D height map. */
-    [[nodiscard]] bool canDeriveSurface() const noexcept
-    {
-        return isValid() && std::isfinite(zScale) && std::isfinite(zOffset)
-            && (usesPixelGridXY() || hasPhysicalXY());
-    }
-
-    /**
-     * @brief Returns the valid physical height at a coordinate.
-     *
-     * @param x
-     * Row-local X index in the range [0, width).
-     *
-     * @param y
-     * Row-local Y index in the range [0, height).
-     *
-     * @return
-     * Canonical physical Z in millimetres when the coordinate and mask are valid;
-     * otherwise a quiet NaN.
-     */
-    [[nodiscard]] float physicalZAt(const int x, const int y) const
-    {
-        if (x < 0 || y < 0 || x >= width || y >= height)
-        {
-            return std::numeric_limits<float>::quiet_NaN();
-        }
-
-        const std::size_t index = static_cast<std::size_t>(y) * static_cast<std::size_t>(width)
-                                + static_cast<std::size_t>(x);
-
-        if (!rangeSampleIsValid(index))
-        {
-            return std::numeric_limits<float>::quiet_NaN();
-        }
-
-        return physicalZAt(index);
-    }
-
-    /**
-     * @brief Returns whether the range/depth sample is valid at an index.
-     *
-     * @param index
-     * Row-major sample index.
-     *
-     */
-    [[nodiscard]] bool rangeSampleIsValid(const std::size_t index) const noexcept
-    {
-        if (index >= zValues.size())
-        {
-            return false;
-        }
-
-        return std::isfinite(zValues[index])
-            && (validMask.empty() || (index < validMask.size() && validMask[index] != 0U));
-    }
-
-    /**
-     * @brief Checks an optional field-specific validity mask.
-     *
-     * @param mask
-     * Mask whose entries correspond to row-major samples.
-     * @param index
-     * Row-major sample index.
-     *
-     * @return True when no mask is supplied or the indexed entry is valid.
-     */
-    [[nodiscard]] static bool fieldSampleIsValid(const GraphicsSpan<std::uint8_t>& mask,
-                                                 const std::size_t index) noexcept
-    {
-        return mask.empty() || (index < mask.size() && mask[index] != 0U);
-    }
-
-    /**
-     * @brief Returns whether an intensity sample is valid at an index.
-     *
-     * @param index
-     * Row-major sample index.
-     *
-     * @note The range/depth validity mask is intentionally not consulted.
-     *       This keeps independent intensity measurements available when
-     *       geometry is missing at the same pixel.
-     */
-    [[nodiscard]] bool intensitySampleIsValid(const std::size_t index) const noexcept
-    {
-        if (index >= intensity.size())
-        {
-            return false;
-        }
-
-        return fieldSampleIsValid(intensityValidMask, index)
-            && std::isfinite(static_cast<double>(intensity[index]));
-    }
-
-    /**
-     * @brief Returns whether a confidence sample is valid at an index.
-     *
-     * @param index
-     * Row-major sample index.
-     *
-     * @note The range/depth validity mask is intentionally not consulted.
-     */
-    [[nodiscard]] bool confidenceSampleIsValid(const std::size_t index) const noexcept
-    {
-        if (index >= confidence.size())
-        {
-            return false;
-        }
-
-        return fieldSampleIsValid(confidenceValidMask, index)
-            && std::isfinite(static_cast<double>(confidence[index]));
-    }
-
-    /**
-     * @brief Returns the canonical physical Z value used by all display paths.
-     *
-     * Vendor-specific calibration and coordinate transforms belong to the
-     * producing adapter. The neutral scale/offset metadata is applied here so
-     * Range2D and derived Surface3D/PointCloud3D views share one Z domain.
-     */
-    [[nodiscard]] float physicalZAt(const std::size_t index) const noexcept
-    {
-        return physicalZAt(index, GraphicsLengthUnit::Millimeter);
-    }
-
-    /** Returns the physical Z value converted to the requested unit. */
-    [[nodiscard]] float physicalZAt(
-        const std::size_t index,
-        const GraphicsLengthUnit outputUnit) const noexcept
-    {
-        return static_cast<float>(precisePhysicalZAt(index, outputUnit));
-    }
-
-    /**
-     * Both physical XY coordinates of a row-major sample, without Float32
-     * rounding. Neither the range value nor its validity mask determines XY.
-     * PixelGrid has no physical XY. As with the older coordinate accessors,
-     * an unavailable physical coordinate is NaN.
-     */
-    [[nodiscard]] std::array<double, 2> precisePhysicalXYAt(
-        const std::size_t index,
-        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
-    {
-        if (width <= 0 || height <= 0
-            || index / static_cast<std::size_t>(width) >= static_cast<std::size_t>(height))
-        {
-            const auto missing = std::numeric_limits<double>::quiet_NaN();
-            return {missing, missing};
-        }
-        const auto columns = static_cast<std::size_t>(width);
-        return {precisePhysicalXAt(index, static_cast<int>(index % columns), outputUnit),
-                precisePhysicalYAt(index, static_cast<int>(index / columns), outputUnit)};
-    }
-
-    /** Returns the physical X coordinate converted to the requested unit. */
-    [[nodiscard]] float physicalXAt(
-        const std::size_t index,
-        const int x,
-        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
-    {
-        return static_cast<float>(precisePhysicalXAt(index, x, outputUnit));
-    }
-
-    /** Returns the physical Y coordinate converted to the requested unit. */
-    [[nodiscard]] float physicalYAt(
-        const std::size_t index,
-        const int y,
-        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
-    {
-        return static_cast<float>(precisePhysicalYAt(index, y, outputUnit));
-    }
-
-    /**
-     * @brief Returns Surface3D height-map X: column index for PixelGrid, else physical X.
-     */
-    [[nodiscard]] float heightMapXAt(
-        const std::size_t index,
-        const int x,
-        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
-    {
-        if (usesPixelGridXY())
-        {
-            return static_cast<float>(x);
-        }
-        return physicalXAt(index, x, outputUnit);
-    }
-
-    /**
-     * @brief Returns Surface3D height-map Y: row index for PixelGrid, else physical Y.
-     */
-    [[nodiscard]] float heightMapYAt(
-        const std::size_t index,
-        const int y,
-        const GraphicsLengthUnit outputUnit = GraphicsLengthUnit::Millimeter) const noexcept
-    {
-        if (usesPixelGridXY())
-        {
-            return static_cast<float>(y);
-        }
-        return physicalYAt(index, y, outputUnit);
-    }
-
-    /**
-     * @brief Returns whether a sample becomes a point of the derived physical point cloud.
-     *
-     * @param index Row-major sample index.
-     * @param x Column of @p index.
-     * @param y Row of @p index.
-     *
-     * @return True when the validity mask accepts the sample and its physical XYZ is finite.
-     *
-     * @note A derived point cloud keeps exactly these samples in row-major order,
-     *       so this predicate also maps grid samples to point indices.
-     */
-    [[nodiscard]] bool physicalPointIsRenderable(const std::size_t index,
-                                                 const int x,
-                                                 const int y) const noexcept
-    {
-        if (index >= zValues.size()
-            || (!validMask.empty() && (index >= validMask.size() || validMask[index] == 0U)))
-        {
-            return false;
-        }
-
-        return std::isfinite(physicalXAt(index, x))
-            && std::isfinite(physicalYAt(index, y))
-            && std::isfinite(physicalZAt(index));
-    }
-
-    /** @brief Row-major overload of physicalPointIsRenderable(index, x, y). */
-    [[nodiscard]] bool physicalPointIsRenderable(const std::size_t index) const noexcept
-    {
-        if (width <= 0)
-        {
-            return false;
-        }
-
-        const auto columns = static_cast<std::size_t>(width);
-        return physicalPointIsRenderable(index,
-                                         static_cast<int>(index % columns),
-                                         static_cast<int>(index / columns));
-    }
-
-private:
-    [[nodiscard]] double precisePhysicalZAt(
-        const std::size_t index, const GraphicsLengthUnit outputUnit) const noexcept
-    {
-        if (index >= zValues.size())
-        {
-            return std::numeric_limits<double>::quiet_NaN();
-        }
-
-        const double value = zOffset + static_cast<double>(zValues[index]) * zScale;
-        return convertGraphicsLength(value, lengthUnit, outputUnit);
-    }
-
-    [[nodiscard]] double precisePhysicalXAt(
-        const std::size_t index,
-        const int x,
-        const GraphicsLengthUnit outputUnit) const noexcept
-    {
-        if (usesPixelGridXY())
-        {
-            return std::numeric_limits<double>::quiet_NaN();
-        }
-        if (!xValues.empty())
-        {
-            if (index >= xValues.size())
-            {
-                return std::numeric_limits<double>::quiet_NaN();
-            }
-            return convertGraphicsLength(xValues[index], lengthUnit, outputUnit);
-        }
-
-        const double value = xOffset + static_cast<double>(x) * xScale;
-        if (xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical && width > 0)
-        {
-            const auto row = index / static_cast<std::size_t>(width);
-            return convertGraphicsLength(value + static_cast<double>(row) * xRowStep, lengthUnit, outputUnit);
-        }
-        return convertGraphicsLength(value, lengthUnit, outputUnit);
-    }
-
-    [[nodiscard]] double precisePhysicalYAt(
-        const std::size_t index,
-        const int y,
-        const GraphicsLengthUnit outputUnit) const noexcept
-    {
-        if (usesPixelGridXY())
-        {
-            return std::numeric_limits<double>::quiet_NaN();
-        }
-        if (!yValues.empty())
-        {
-            if (index >= yValues.size())
-            {
-                return std::numeric_limits<double>::quiet_NaN();
-            }
-            return convertGraphicsLength(yValues[index], lengthUnit, outputUnit);
-        }
-
-        if (xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical && width > 0)
-        {
-            const auto column = index % static_cast<std::size_t>(width);
-            const double value = yOffset + static_cast<double>(column) * yColumnStep + static_cast<double>(y) * yScale;
-            return convertGraphicsLength(value, lengthUnit, outputUnit);
-        }
-        const double value = yOffset + static_cast<double>(y) * yScale;
-        return convertGraphicsLength(value, lengthUnit, outputUnit);
-    }
+    [[nodiscard]] bool canDeriveSurface() const noexcept { return isValid(); }
 };
 
 /**
@@ -560,20 +213,17 @@ enum class RangeFrameChannel
     Confidence
 };
 
-[[nodiscard]] inline bool rangeFrameHasChannel(
-    const RangeFrame& frame,
-    const RangeFrameChannel channel) noexcept
+/** The field of a Range; it can be empty. */
+[[nodiscard]] inline const GraphicsField& rangeFrameField(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
 {
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        return frame.isValid();
-    case RangeFrameChannel::Intensity:
-        return frame.isValid() && (!frame.intensity.empty() || !frame.intensityRaw.empty());
-    case RangeFrameChannel::Confidence:
-        return frame.isValid() && (!frame.confidence.empty() || !frame.confidenceRaw.empty());
-    }
-    return false;
+    return channel == RangeFrameChannel::Intensity ? frame.intensity
+        : channel == RangeFrameChannel::Confidence ? frame.confidence
+                                                   : frame.z;
+}
+
+[[nodiscard]] inline bool rangeFrameHasChannel(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
+{
+    return frame.isValid() && rangeFrameField(frame, channel);
 }
 
 /**
@@ -660,35 +310,35 @@ namespace graphics_frame_detail
         && static_cast<unsigned>(field.sampleKind) <= static_cast<unsigned>(MeasurementSampleKind::Scalar);
 }
 
-/** Why a frame cannot hold @p range, or null. A frame that passes can also be stored in every file. */
+/** Why a field cannot be used, or null. An empty field is not a problem. */
+[[nodiscard]] inline const char* fieldProblem(const GraphicsField& field) noexcept
+{
+    if (!std::isfinite(field.scale) || !std::isfinite(field.offset)) return "scales and offsets must be finite";
+    if (!field && field.validity) return "a field has validity but no samples";
+    return nullptr;
+}
+
+/** Why a frame cannot hold @p range, or null. The frame also checks the channels that the fields name. */
 [[nodiscard]] inline const char* payloadProblem(const RangeFrame& range) noexcept
 {
     if (range.width <= 0 || range.height <= 0) return "width and height must be positive";
-    const auto width = static_cast<std::size_t>(range.width);
-    const auto height = static_cast<std::size_t>(range.height);
-    if (height > (std::numeric_limits<std::size_t>::max)() / 3U / width) return "the grid is too large";
-    const std::size_t samples = width * height;
-    if (range.zValues.size() != samples) return "Z needs width * height samples";
-    const auto fits = [samples](const auto& channel, const std::size_t values = 1U) {
-        return channel.empty() || channel.size() == samples * values;
-    };
-    if (!fits(range.xValues) || !fits(range.yValues) || range.xValues.empty() != range.yValues.empty())
-        return "X and Y need width * height samples each, or none";
-    if (!fits(range.validMask) || !fits(range.intensityValidMask) || !fits(range.confidenceValidMask)
-        || !fits(range.intensity) || !fits(range.confidence) || !fits(range.rangeRaw) || !fits(range.intensityRaw)
-        || !fits(range.confidenceRaw) || !fits(range.rgb, 3U))
-        return "an optional channel does not have width * height samples";
+    if (range.height > (std::numeric_limits<int>::max)() / range.width) return "the grid is too large";
+    if (!range.z) return "there are no Z samples";
+    for (const GraphicsField* const field : {&range.z, &range.x, &range.y, &range.intensity, &range.confidence})
+        if (const char* const problem = fieldProblem(*field)) return problem;
+    if (range.color && !(range.color.red && range.color.green && range.color.blue))
+        return "a color needs red, green and blue";
     if (!isKnown(range.lengthUnit)) return "the length unit is unknown";
     if (static_cast<unsigned>(range.xyCoordinateMode) > static_cast<unsigned>(RangeFrameXYCoordinateMode::AffinePhysical))
         return "the X/Y coordinate mode is unknown";
-    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY && range.xValues.empty())
+    if (static_cast<bool>(range.x) != static_cast<bool>(range.y)) return "X and Y need samples each, or none";
+    if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY && !range.x)
         return "explicit X/Y coordinates are missing";
-    if (range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY && !range.xValues.empty())
-        return "X and Y values need the ExplicitXY coordinate mode";
+    if (range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY && range.x)
+        return "X and Y samples need the ExplicitXY coordinate mode";
     if (!isKnown(range.rangeField) || !isKnown(range.intensityField) || !isKnown(range.confidenceField))
         return "a field descriptor has an unknown domain or sample kind";
-    for (const double value :
-         {range.xScale, range.yScale, range.zScale, range.xOffset, range.yOffset, range.zOffset})
+    for (const double value : {range.xScale, range.yScale, range.xOffset, range.yOffset})
         if (!std::isfinite(value)) return "scales and offsets must be finite";
     if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
         && (range.xScale != 1.0 || range.yScale != 1.0 || range.xOffset != 0.0 || range.yOffset != 0.0))
@@ -703,6 +353,19 @@ namespace graphics_frame_detail
         for (const double scale : {range.xScale, range.yScale})
             if (std::fabs(scale) < (std::numeric_limits<double>::min)()) return "the X and Y scales must not be zero";
     return nullptr;
+}
+
+/** Calls @p visit(reference) for every channel that a Range names. */
+template <typename Range, typename Visitor>
+void forEachChannelRef(Range& range, Visitor&& visit)
+{
+    for (auto* const field : {&range.z, &range.x, &range.y, &range.intensity, &range.confidence})
+    {
+        if (field->samples) visit(field->samples);
+        if (field->validity) visit(field->validity);
+    }
+    for (auto* const reference : {&range.color.red, &range.color.green, &range.color.blue})
+        if (*reference) visit(*reference);
 }
 
 /** Rules shared by point clouds and surfaces: coordinates, colors and scalar fields of the points. */
