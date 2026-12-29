@@ -15,6 +15,7 @@
 #include "data/GraphicsResourceAssembly.h"
 #include "data/GraphicsRangeReader.h"
 #include "framerecord/GraphicsFrameRecord.h"
+#include "framerecord/GraphicsSampleBlock.h"
 
 #include <algorithm>
 #include <cassert>
@@ -1891,6 +1892,133 @@ static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 
               && numberOf(graphics_frame_detail::GraphicsFrameComponent::PointCloud) == 4
               && numberOf(graphics_frame_detail::GraphicsFrameComponent::Surface) == 8
               && numberOf(graphics_frame_detail::GraphicsFrameComponent::SourceComponent) == 16);
+
+/** @p bytes writable bytes that begin @p shift bytes after an address aligned to 64. */
+class ShiftedMemory final : public GraphicsAllocation
+{
+public:
+    [[nodiscard]] static GraphicsAllocationRef create(const std::size_t bytes, const std::size_t shift = 0U)
+    {
+        auto memory = std::make_unique<Bytes>();
+        assert(shift + bytes <= sizeof(memory->values));
+        auto* const allocation = new ShiftedMemory(std::move(memory), bytes, shift);
+        return GraphicsAllocationRef::adoptNew(allocation);
+    }
+
+private:
+    struct Bytes
+    {
+        // The test's operator new gives no more than the fundamental alignment.
+        std::byte values[512]{};
+        [[nodiscard]] std::byte* aligned() noexcept
+        {
+            return values + (64U - reinterpret_cast<std::uintptr_t>(values) % 64U) % 64U;
+        }
+    };
+    ShiftedMemory(std::unique_ptr<Bytes> memory, const std::size_t bytes, const std::size_t shift) noexcept
+        : GraphicsAllocation(memory->aligned() + shift, bytes, GraphicsAllocationOrigin::Managed, 0U,
+                             GraphicsAllocationState::Writable)
+        , m_memory(std::move(memory))
+    {
+    }
+    void destroy() noexcept override { delete this; }
+
+    std::unique_ptr<Bytes> m_memory;
+};
+
+struct WritableBlock
+{
+    GraphicsSpan<std::uint8_t> samples;
+    std::uint8_t* memory = nullptr;
+};
+
+[[nodiscard]] WritableBlock writableBlock(const std::size_t bytes, const std::size_t shift = 0U)
+{
+    GraphicsFrameContext context(std::make_shared<GraphicsBlockAllocator>(ShiftedMemory::create(bytes, shift)));
+    GraphicsFrameAssembler assembler(context);
+    auto region = assembler.reserve<std::uint8_t>(bytes, 1U);
+    assert(region);
+    std::uint8_t* const memory = region.value().data();
+    return {assembler.seal(std::move(region).value()), memory};
+}
+
+void oneBlockHoldsTheArraysOfAFrame()
+{
+    GraphicsFrameContext context(std::make_shared<GraphicsBlockAllocator>(ShiftedMemory::create(32U)));
+    GraphicsFrameAssembler assembler(context);
+    auto bytes = assembler.reserve<std::uint8_t>(3U, 1U);
+    auto numbers = assembler.reserve<double>(2U, alignof(double));
+    assert(bytes && numbers);
+    assert(reinterpret_cast<std::uint8_t*>(numbers.value().data()) - bytes.value().data() == 8);
+    assert(assembler.reserve<std::uint8_t>(9U, 1U).error() == GraphicsFrameError::Capacity);
+    // A refused array takes nothing away.
+    assert(assembler.reserve<std::uint8_t>(8U, 1U));
+
+    GraphicsFrameContext shiftedContext(std::make_shared<GraphicsBlockAllocator>(ShiftedMemory::create(32U, 4U)));
+    GraphicsFrameAssembler shifted(shiftedContext);
+    assert(shifted.reserve<double>(1U, alignof(double)).error() == GraphicsFrameError::InvalidInput);
+    assert(shifted.reserve<float>(1U, alignof(float)));
+}
+
+void samplesMoveIntoOneBlock()
+{
+    GraphicsFrameBuilder builder;
+    const auto small = builder.addImage("small", 3, 1, GraphicsPixelFormat::Mono8);
+    const auto wide = builder.addImage("wide", 2, 1, GraphicsPixelFormat::Mono16);
+    std::memcpy(small.data(), "\x01\x02\x03", 3U);
+    std::memcpy(wide.data(), "\x04\x05\x06\x07", 4U);
+    const auto published = builder.publish();
+    assert(published);
+    const GraphicsFrame& frame = published.value();
+    const auto part = [](const GraphicsFrameContent& content, const std::size_t index) -> const auto& {
+        return content.sourceComponents[index].payload.partBytes.front();
+    };
+    const auto all = [](const auto&) { return true; };
+
+    GraphicsSampleMove move(all);
+    assert(move.measure(frame) && move.alignment() == alignof(std::uint16_t));
+    const std::size_t second = 4U; // The three bytes before it are followed by one for the alignment.
+    assert(move.bytes() == second + 4U);
+    {
+        GraphicsFrameAssembler result;
+        result.revise(frame);
+        const WritableBlock block = writableBlock(move.bytes());
+        assert(move.move(result.content(), block.samples, block.memory));
+        assert(part(result.content(), 0U).data() == block.memory
+               && part(result.content(), 1U).data() == block.memory + second);
+        assert(std::memcmp(block.memory, "\x01\x02\x03", 3U) == 0
+               && std::memcmp(block.memory + second, "\x04\x05\x06\x07", 4U) == 0);
+        assert(result.publish());
+    }
+    {
+        // Too small or not aligned: nothing changes.
+        GraphicsFrameAssembler result;
+        result.revise(frame);
+        const auto* const before = part(result.content(), 0U).data();
+        const WritableBlock little = writableBlock(move.bytes() - 1U);
+        assert(!move.move(result.content(), little.samples, little.memory));
+        const WritableBlock shifted = writableBlock(move.bytes(), 1U);
+        assert(!move.move(result.content(), shifted.samples, shifted.memory));
+        assert(part(result.content(), 0U).data() == before);
+    }
+
+    // Other parts than the measured ones: fewer, and more although the block has room.
+    std::size_t largest = 3U;
+    GraphicsSampleMove changing([&](const GraphicsSpan<std::uint8_t>& samples) { return samples.size() <= largest; });
+    for (const bool grows : {false, true})
+    {
+        largest = grows ? 3U : 4U;
+        assert(changing.measure(frame));
+        largest = grows ? 4U : 3U;
+        GraphicsFrameAssembler result;
+        result.revise(frame);
+        const WritableBlock block = writableBlock(64U);
+        assert(!changing.move(result.content(), block.samples, block.memory));
+    }
+
+    GraphicsSampleMove none([](const auto&) { return false; });
+    assert(none.measure(frame) && none.bytes() == 0U);
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -1972,5 +2100,7 @@ int main(int argc, char** argv)
     refusalsOfTheStorageArePassedOn();
     writerTellsWhyItRefuses();
     steadyStreamAllocatesNothing();
+    oneBlockHoldsTheArraysOfAFrame();
+    samplesMoveIntoOneBlock();
     return 0;
 }

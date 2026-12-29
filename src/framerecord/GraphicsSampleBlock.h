@@ -15,7 +15,19 @@
 #include <mutex>
 #include <utility>
 
-/** @brief Places the sample arrays of one frame one behind the other in @p block, which must be Writable. */
+namespace graphics_frame_detail
+{
+[[nodiscard]] inline bool isGraphicsAligned(const void* const memory, const std::size_t alignment) noexcept
+{
+    return alignment != 0U && reinterpret_cast<std::uintptr_t>(memory) % alignment == 0U;
+}
+} // namespace graphics_frame_detail
+
+/**
+ * @brief Places the sample arrays of one frame one behind the other in @p block, which must be Writable.
+ *
+ * The block itself must be aligned for every array placed in it; an array that needs more is refused.
+ */
 class GraphicsBlockAllocator final : public GraphicsFrameAllocator
 {
 public:
@@ -28,6 +40,8 @@ private:
     [[nodiscard]] GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
                                                                    const std::size_t alignment) noexcept override
     {
+        if (!graphics_frame_detail::isGraphicsAligned(m_block->base(), alignment))
+            return GraphicsFrameError::InvalidInput;
         std::lock_guard<std::mutex> lock(m_mutex);
         std::size_t end = m_used;
         if (!appendGraphicsAligned(end, bytes, alignment)) return GraphicsFrameError::InvalidInput;
@@ -73,22 +87,27 @@ public:
     [[nodiscard]] std::size_t bytes() const noexcept { return m_bytes; }
     [[nodiscard]] std::size_t alignment() const noexcept { return m_alignment; }
 
-    /** Fills @p block, whose bytes can be written at @p memory. */
+    /**
+     * Fills @p block, whose bytes can be written at @p memory. False if the block has fewer than bytes() bytes or is
+     * not aligned to alignment(); @p content is then unchanged. Also false if other parts move than were measured;
+     * @p content must then be discarded.
+     */
     [[nodiscard]] bool move(GraphicsFrameContent& content, const GraphicsSpan<std::uint8_t>& block,
                             std::uint8_t* const memory)
     {
+        if (block.size() < m_bytes || !graphics_frame_detail::isGraphicsAligned(block.data(), m_alignment)) return false;
         std::size_t used = 0;
-        bool valid = block.size() >= m_bytes;
+        bool valid = true;
         const auto copy = [&](GraphicsSpan<std::uint8_t>& part, const std::size_t alignment, std::size_t) {
             if (!valid || part.empty() || !m_chosen(part)) return;
             const std::size_t bytes = part.sizeBytes();
-            valid = appendGraphicsAligned(used, bytes, alignment) && used <= block.size();
+            valid = alignment <= m_alignment && appendGraphicsAligned(used, bytes, alignment) && used <= m_bytes;
             if (!valid) return;
             std::memcpy(memory + used - bytes, part.data(), bytes);
             part = block.subspan(used - bytes, bytes);
         };
         graphics_frame_detail::forEachSpanMutable(content, copy);
-        return valid;
+        return valid && used == m_bytes;
     }
 
 private:

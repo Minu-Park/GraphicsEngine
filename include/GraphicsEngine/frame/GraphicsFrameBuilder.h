@@ -440,8 +440,11 @@ public:
      * Creates one frame in the memory of a host. The builder asks @p source once, for the
      * exact size of everything added until then, so all add*() calls come before the first
      * access to samples.
+     *
+     * A source with a fixed buffer is asked for it here. An error is then reported here too, so
+     * the constructor throws what @p source throws from onFrameError().
      */
-    explicit GraphicsFrameBuilder(GraphicsFrameContextSource& source) noexcept
+    explicit GraphicsFrameBuilder(GraphicsFrameContextSource& source)
         : m_source(&source)
         , m_sourceContext(std::in_place, nullptr, Access::contentPool(source))
         , m_assembler(*m_sourceContext)
@@ -455,6 +458,8 @@ public:
             }
             catch (...)
             {
+                // With an error already recorded, it is the source that throws.
+                if (m_error != GraphicsFrameError::None) throw;
                 fail(GraphicsFrameError::Allocation);
             }
         }

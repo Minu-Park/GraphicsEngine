@@ -82,6 +82,24 @@ private:
     }
 };
 
+/** Announces a fixed buffer that it then cannot give. */
+class RefusingFixedSource final : public GraphicsFrameContextSource
+{
+public:
+    std::size_t errors = 0U;
+    bool throws = true;
+
+private:
+    std::size_t fixedBufferBytes() const noexcept override { return 64U; }
+    GraphicsResult<GraphicsFrameContext> beginFrame(std::size_t) noexcept override { return Error::Capacity; }
+    void onFrameError(const Error error, const std::string& reason) override
+    {
+        assert(error == Error::Capacity);
+        ++errors;
+        if (throws) throw std::runtime_error(reason);
+    }
+};
+
 template <typename Call>
 std::string thrown(Call&& call)
 {
@@ -337,6 +355,16 @@ void aSourceCanThrowErrorsAndGiveMoreMemory()
     // The error stays, but it is reported once.
     assert(thrown([&] { assert(wrong.publish().error() == Error::InvalidInput); }).empty());
 }
+
+void anErrorOfAFixedBufferReachesTheProducer()
+{
+    RefusingFixedSource source;
+    assert(!thrown([&] { GraphicsFrameBuilder builder(source); }).empty() && source.errors == 1U);
+
+    source.throws = false;
+    GraphicsFrameBuilder builder(source);
+    assert(source.errors == 2U && builder.publish().error() == Error::Capacity && source.errors == 2U);
+}
 } // namespace
 
 int main()
@@ -352,5 +380,6 @@ int main()
     whatCannotBeEditedIsNamed();
     anExistingResourceGetsMoreSamples();
     aSourceCanThrowErrorsAndGiveMoreMemory();
+    anErrorOfAFixedBufferReachesTheProducer();
     return 0;
 }
