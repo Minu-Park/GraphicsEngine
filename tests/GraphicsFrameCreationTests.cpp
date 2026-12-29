@@ -2362,6 +2362,32 @@ void canonicalSourceMetadataRecyclesWithoutAllocations()
 
 } // namespace
 
+namespace
+{
+void receivedSamplesAreReadInPlace()
+{
+    std::vector<std::uint16_t> codes{1U, 2U, 3U, 4U, 5U, 6U};
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatRegistry::find(GraphicsFormatAuthority::Pfnc, 0x01100007U)->identity(); // Mono16
+    layout.extent = GraphicsSampleExtent{3U, 2U};
+    auto& part = layout.parts.emplace_back();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 48U};
+    part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+
+    // The last number did not arrive.
+    const auto reader = readGraphicsSamples(layout, {{codes.data(), 11U}}, 0U);
+    assert(reader && !reader.isComplete() && reader.value(1, 1) == 5.0 && !reader.value(2, 1));
+    codes[4] = 50U;
+    assert(reader.value(1, 1) == 50.0);
+
+    assert(!readGraphicsSamples(layout, {{codes.data(), 12U}}, 1U));
+    assert(!readGraphicsSamples(layout, {}, 0U));
+    assert(!readGraphicsSamples(layout, {{nullptr, 12U}}, 0U));
+}
+} // namespace
+
 int main(int argc, char** argv)
 {
     if (argc == 2 && std::string(argv[1]) == "--shared-original-padding")
@@ -2415,5 +2441,6 @@ int main(int argc, char** argv)
     existingRangeSamplesAreCopiedWhenTheyCannotStay();
     canonicalSourceComponentKeepsPhysicalParts();
     opaqueSourceComponentRetainsIdentity();
+    receivedSamplesAreReadInPlace();
     return 0;
 }

@@ -4,7 +4,7 @@
 
 - Native image analysis, display, previews, scalar surfaces and save operations now read the channels of the same retained frame. The image payload and file layouts are unchanged.
 
-- The frame headers can describe the samples of an original source component as channels and read their exact stored values through one reader, `GraphicsChannelReader`, for all published PFNC and GigE Vision formats whose arrangement is documented.
+- The frame headers can describe the samples of an original source component as channels and read their exact stored values through one reader, `GraphicsChannelReader`, for all published PFNC and GigE Vision formats whose arrangement is documented. A producer that calculates samples opens the received bytes with `readGraphicsSamples()`, without a copy.
 - A producer can declare the channels of a format that GraphicsEngine does not know. Frame records and GFD files keep them. `GraphicsField` refers to a channel and holds its calibration, and `GraphicsFrame::read()` opens a channel or a field.
 
 - A Range no longer holds sample arrays. Its Z, X, Y, Intensity, Confidence and colors refer to channels of source components in the same frame, each with its own scale, offset, invalid value and validity. The numbers stay as the device delivered them, in any layout that the channel reader reads, and display, analysis and files read those same numbers. `GraphicsFrameBuilder::addRange()` takes the size only, and `addZ<T>()`, `addIntensity<T>()`, `addColor<T>()` and the like add samples of any type. `GraphicsRangeChannel`, `GraphicsRangeSource`, `addSourceRangeView()`, the raw code arrays, `rangeBits` and the separate `*ValidMask` members are gone.

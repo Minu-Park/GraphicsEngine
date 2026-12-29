@@ -1495,6 +1495,33 @@ private:
     std::string m_errorReason;
 };
 
+/**
+ * Opens a channel of received samples that are in no published frame, for a producer that calculates from them.
+ * `layout` and `parts` are those of addSourceComponent(). Nothing is copied: the bytes must stay readable and unchanged
+ * while the reader is used.
+ */
+[[nodiscard]] inline GraphicsChannelReader readGraphicsSamples(const GraphicsSampleComponentLayout& layout,
+                                                               const std::vector<GraphicsSamplePartSource>& parts,
+                                                               const std::size_t channel)
+{
+    using namespace graphics_frame_detail;
+    GraphicsFrameContext context = GraphicsFrameContext::local();
+    GraphicsFrameAssembler assembler(context);
+    GraphicsSampleComponent component;
+    component.layout = layout;
+    component.partBytes.reserve(parts.size());
+    for (const auto& part : parts)
+    {
+        // The caller owns the bytes. A span needs an owner nevertheless.
+        const std::shared_ptr<const void> bytes(part.data, [](const void*) {});
+        auto span = assembler.borrow(bytes, static_cast<const std::uint8_t*>(part.data), part.bytes,
+                                     GraphicsBorrow::Immutable);
+        if (!span) return {};
+        component.partBytes.push_back(std::move(span).value());
+    }
+    return GraphicsChannelReader(component, graphicsChannelLayout(layout), channel);
+}
+
 inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromImage(const GraphicsImageSource& source)
 {
     GraphicsFrameBuilder builder;

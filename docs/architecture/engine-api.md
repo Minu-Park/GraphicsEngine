@@ -280,6 +280,9 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
 
   `view<T>()` gives the samples themselves when they are aligned numbers of type T, with the distance between their rows.
   Do not calculate that distance from the width.
+- **Calculate from what arrived.** A producer that computes samples, such as depth from disparity, opens the channels of
+  the received bytes with `readGraphicsSamples(layout, parts, channel)`. It takes what `addSourceComponent()` takes and
+  copies nothing, so the bytes must stay readable while the reader is used.
 
 Write regions, sealing, allocators, contexts, pools and layout planning are not public.
 Their types are in the namespace `graphics_frame_detail`, which has no compatibility
