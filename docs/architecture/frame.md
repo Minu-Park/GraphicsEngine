@@ -339,6 +339,17 @@ identities.
   codes as millimetres, infer calibration or mark numeric zero invalid.
   If the semantic role is unreported, an original-only C16 stays raw-only.
   A preexisting producer typed image or Range is not duplicated.
+- The same code-only diagnostic meaning applies to exact complete PFNC
+  Coord3D_C8, Coord3D_C10p and Coord3D_C12p byte-strided originals, only
+  with explicitly reported Range or Disparity content. C8 has one byte
+  per measured code; C10p/C12p require the explicitly LSB-first packed
+  code sequence. The qualified declaration is a byte stream, with no
+  multi-byte word order. Each existing Mono16 derived view preserves
+  all measured 8-, 10- or 12-bit codes, the actual source capture,
+  original bytes and padding, applicable independent same-grid coverage
+  and whole-component provenance. Unreported roles stay original-only.
+  Neither the standard identity nor the code view establishes calibration,
+  physical coordinates/units or a numeric invalid marker.
 - The same explicit CPU projection path supports a separately declared
   PFNC Mono8s single byte-strided raster, preserving its two's-complement
   signed code in existing native-endian Mono32Signed storage, with declared
