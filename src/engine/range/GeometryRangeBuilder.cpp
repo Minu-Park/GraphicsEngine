@@ -32,13 +32,13 @@ GraphicsRangeGeometry::ProjectionOptions pointProjectionOptions(const Projection
 
 }
 
-GraphicsResult<RangeFrame> GeometryRangeBuilder::restoreGrid(
+GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::restoreGrid(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, cloud);
 }
 
-GraphicsResult<RangeFrame> GeometryRangeBuilder::restoreGrid(
+GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::restoreGrid(
     GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, mesh);
@@ -68,7 +68,7 @@ GeometryRangeBuilder::ProjectionEstimate GeometryRangeBuilder::estimateProjectio
     return {estimate.width, estimate.height};
 }
 
-GraphicsResult<RangeFrame> GeometryRangeBuilder::project(
+GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::project(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
@@ -87,7 +87,7 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
         if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
         const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
         auto group = resource.descriptor.groupId.empty() ? id : resource.descriptor.groupId;
-        builder.addRange(id, std::move(range).value(), "Projected Range", group);
+        addGraphicsRange(builder, id, std::move(range).value(), "Projected Range", group);
         // The samples still come from the same capture, but no longer lie on the pixels of the camera.
         GraphicsCaptureInfo& capture = builder.content().ranges.back().descriptor.capture;
         capture = resource.descriptor.capture;
@@ -113,7 +113,7 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
     return GraphicsFrameError::InvalidInput;
 }
 
-GraphicsResult<RangeFrame> GeometryRangeBuilder::project(
+GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::project(
     GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {

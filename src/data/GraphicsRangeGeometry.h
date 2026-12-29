@@ -1,6 +1,7 @@
 #pragma once
 
-#include "data/GraphicsResourceHandle.h"
+#include "GraphicsRangeAssembly.h"
+#include "GraphicsResourceHandle.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
@@ -10,9 +11,9 @@
 
 namespace GraphicsRangeGeometry
 {
-/** Explicit GFD presentation of an organized native Cartesian ABC source with
- * source-local SFNC identity calibration. Not a generic source alias. */
+/** Whether the source is a complete grid of Cartesian coordinates in millimetres, according to its SFNC attributes. */
 [[nodiscard]] bool canDeriveCartesianAbcView(const GraphicsSampleComponentResource& source) noexcept;
+/** Adds a Range that refers to the coordinates of such a source. */
 [[nodiscard]] GraphicsResult<GraphicsFrame> deriveCartesianAbcView(
     GraphicsFrameContext& context, const GraphicsFrame& frame, std::string_view sourceId, std::string_view rangeId);
 
@@ -29,13 +30,13 @@ struct ProjectionOptions
 
 /** Projects finite XYZ onto the chosen coordinate plane in the cloud's unit.
  *  Points round to their nearest grid cell. The selected side keeps the
- *  greatest or least depth; ties retain the first point. Empty cells are NaN
- *  with a zero validity byte. Refuses malformed/nonfinite XYZ, invalid options
+ *  greatest or least depth; ties retain the first point. Empty cells are NaN.
+ *  Refuses malformed/nonfinite XYZ, invalid options
  *  or grids larger than maximumSamples. A cancellation observed by the final
  *  pre-seal check returns InvalidInput without transferring the output samples.
- *  Depth and validity are written directly into the caller's two reservations.
+ *  Depth is written directly into the caller's reservation.
  */
-[[nodiscard]] GraphicsResult<RangeFrame> project(
+[[nodiscard]] GraphicsResult<GraphicsHeightGrid> project(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 
@@ -73,10 +74,10 @@ struct ProjectionOptions
  *  Exact duplicate positions with the same height are accepted. Writes rows in
  *  ascending Y, then X, into the caller's builder and preserves coordinate units.
  */
-[[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
+[[nodiscard]] GraphicsResult<GraphicsHeightGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud);
 
 /** Also requires two triangles meeting on a diagonal in every grid cell. */
-[[nodiscard]] GraphicsResult<RangeFrame> restoreGrid(
+[[nodiscard]] GraphicsResult<GraphicsHeightGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh);
 }

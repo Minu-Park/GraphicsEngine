@@ -563,23 +563,13 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
     // Reserve destination storage before Qt decodes the PNG so capacity/disconnect
     // refusal never triggers an unmanaged decoder allocation.
     GraphicsFrameAssembler builder(context);
-    GraphicsWriteRegion<float> zRegion;
-    GraphicsWriteRegion<std::uint8_t> maskRegion;
-    GraphicsWriteRegion<std::uint16_t> rawRegion;
-    GraphicsFrameError frameError = GraphicsFrameError::None;
-    QString allocError;
-    if (!reserveDepthBuffers(builder, sampleCount, true, zRegion, maskRegion, rawRegion, frameError, allocError))
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            frameError, allocError, GraphicsSceneFileKind::DepthRaster, GraphicsSceneFileError::DecodeFailed);
-    }
+    DepthRasterSamples samples;
+    if (const auto error = samples.reserve(builder, sampleCount, png.bitDepth == 16); error != GraphicsFrameError::None)
+        return depthStorageRefused(error);
 
     const std::uint8_t rangeBits = png.significantBits > 0
         ? static_cast<std::uint8_t>(png.significantBits)
         : static_cast<std::uint8_t>(png.bitDepth);
-    float* const zData = zRegion.data();
-    std::uint8_t* const maskData = maskRegion.data();
-    std::uint16_t* const rawData = rawRegion.data();
     const std::size_t bytesPerPixel = static_cast<std::size_t>(png.bitDepth / 8);
     if (static_cast<std::size_t>(width) > ((std::numeric_limits<std::size_t>::max)() - 3U) / bytesPerPixel)
     {
@@ -638,8 +628,7 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
             {
                 for (int x = 0; x < width; ++x)
                 {
-                    writeDepthSample(rowBase + static_cast<std::size_t>(x), static_cast<double>(line[x]),
-                                     options, true, zData, maskData, rawData);
+                    samples.set(rowBase + static_cast<std::size_t>(x), line[x]);
                 }
             }
             else
@@ -648,14 +637,12 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
                 {
                     std::uint16_t sample = 0;
                     std::memcpy(&sample, line + static_cast<std::size_t>(x) * 2U, sizeof(sample));
-                    writeDepthSample(rowBase + static_cast<std::size_t>(x), static_cast<double>(sample),
-                                     options, true, zData, maskData, rawData);
+                    samples.set(rowBase + static_cast<std::size_t>(x), sample);
                 }
             }
         }
     }
-    return finishDepthRaster(builder, filePath, width, height, rangeBits, true, options,
-                             std::move(zRegion), std::move(maskRegion), std::move(rawRegion));
+    return finishDepthRaster(builder, filePath, width, height, rangeBits, options, std::move(samples));
 }
 
 } // namespace GraphicsSceneFileLoaderDetail

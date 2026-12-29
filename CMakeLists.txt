@@ -759,7 +759,6 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
     src/graphics/data/GraphicsLengthDisplayUnit.h
-    src/graphics/data/GraphicsRangeFrameWriter.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h
@@ -1071,17 +1070,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(GraphicsEngineImageWriterTests PRIVATE GraphicsEngine::Contracts Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineImageWriterTests)
 
-    qt_add_executable(GraphicsEngineRangeFrameWriterTests
-        tests/GraphicsRangeFrameWriterTests.cpp
-    )
-    target_include_directories(GraphicsEngineRangeFrameWriterTests
-        PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_compile_definitions(GraphicsEngineRangeFrameWriterTests PRIVATE GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/writer-frames.gfd")
-    target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::Viewer Qt6::Test)
-    graphicsengine_add_qtest(GraphicsEngineRangeFrameWriterTests)
-
     qt_add_executable(GraphicsEngineImageQtAdapterTests
         tests/GraphicsImageQtAdapterTests.cpp
     )
@@ -1094,7 +1082,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     graphicsengine_add_qtest(GraphicsEngineImageQtAdapterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageValidationTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageWriterTests)
-    graphicsengine_set_test_runtime(GraphicsEngineRangeFrameWriterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageQtAdapterTests)
 
     qt_add_executable(GraphicsEngineImageFileWriterTests

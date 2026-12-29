@@ -204,77 +204,22 @@ std::uint8_t bitsForMaximumSample(const int maximum) noexcept
     return bits;
 }
 
-bool reserveDepthBuffers(
-    GraphicsFrameAssembler& builder,
-    const std::size_t sampleCount,
-    const bool retainRaw,
-    GraphicsWriteRegion<float>& zRegion,
-    GraphicsWriteRegion<std::uint8_t>& maskRegion,
-    GraphicsWriteRegion<std::uint16_t>& rawRegion,
-    GraphicsFrameError& frameError,
-    QString& diagnostic)
+GraphicsFrameError DepthRasterSamples::reserve(GraphicsFrameAssembler& builder, const std::size_t count, const bool twoBytes)
 {
-    auto zRegionRes = builder.reserve<float>(sampleCount);
-    if (!zRegionRes)
-    {
-        frameError = zRegionRes.error();
-        diagnostic = QStringLiteral("Could not allocate depth raster storage.");
-        return false;
-    }
-    auto maskRegionRes = builder.reserve<std::uint8_t>(sampleCount);
-    if (!maskRegionRes)
-    {
-        frameError = maskRegionRes.error();
-        diagnostic = QStringLiteral("Could not allocate depth raster storage.");
-        return false;
-    }
-    zRegion = std::move(zRegionRes).value();
-    maskRegion = std::move(maskRegionRes).value();
-    std::fill(zRegion.begin(), zRegion.end(), std::numeric_limits<float>::quiet_NaN());
-    std::fill(maskRegion.begin(), maskRegion.end(), std::uint8_t{0});
-    if (retainRaw)
-    {
-        auto rawRes = builder.reserve<std::uint16_t>(sampleCount);
-        if (!rawRes)
-        {
-            frameError = rawRes.error();
-            diagnostic = QStringLiteral("Could not allocate depth raw storage.");
-            return false;
-        }
-        rawRegion = std::move(rawRes).value();
-        std::fill(rawRegion.begin(), rawRegion.end(), std::uint16_t{0});
-    }
-    return true;
+    const auto open = [&](auto& region, auto reserved) {
+        if (!reserved) return reserved.error();
+        region = std::move(reserved).value();
+        return GraphicsFrameError::None;
+    };
+    return twoBytes ? open(m_words, builder.reserve<std::uint16_t>(count))
+                    : open(m_bytes, builder.reserve<std::uint8_t>(count));
 }
 
-void writeDepthSample(
-    const std::size_t index,
-    const double raw,
-    const DepthRasterImportOptions& options,
-    const bool retainRaw,
-    float* const zData,
-    std::uint8_t* const maskData,
-    std::uint16_t* const rawData) noexcept
+GraphicsFrameFileLoadResult depthStorageRefused(const GraphicsFrameError error)
 {
-    if (!std::isfinite(raw)
-        || (options.hasInvalidRawValue && raw == options.invalidRawValue))
-    {
-        return;
-    }
-    const double value = raw * options.zScaleMmPerUnit + options.zOffsetMm;
-    if (!std::isfinite(value)
-        || value < static_cast<double>(std::numeric_limits<float>::lowest())
-        || value > static_cast<double>(std::numeric_limits<float>::max()))
-    {
-        return;
-    }
-    zData[index] = static_cast<float>(value);
-    maskData[index] = 1U;
-    if (retainRaw)
-    {
-        rawData[index] = static_cast<std::uint16_t>(std::clamp(
-            raw, 0.0, static_cast<double>((std::numeric_limits<std::uint16_t>::max)())));
-    }
+    return GraphicsFrameFileLoadResult::frameFailure(
+        error, QStringLiteral("Could not allocate depth raster storage."),
+        GraphicsSceneFileKind::DepthRaster, GraphicsSceneFileError::DecodeFailed);
 }
 
 GraphicsFrameFileLoadResult finishDepthRaster(
@@ -282,32 +227,33 @@ GraphicsFrameFileLoadResult finishDepthRaster(
     const QString& filePath,
     const int width,
     const int height,
-    const std::uint8_t rangeBits,
-    const bool retainRaw,
+    const std::uint8_t significantBits,
     const DepthRasterImportOptions& options,
-    GraphicsWriteRegion<float>&& zRegion,
-    GraphicsWriteRegion<std::uint8_t>&& maskRegion,
-    GraphicsWriteRegion<std::uint16_t>&& rawRegion)
+    DepthRasterSamples&& samples)
 {
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = options.xPitchMm;
     frame.yScale = options.yPitchMm;
-    frame.zScale = 1.0;
-    frame.zOffset = 0.0;
-    frame.rangeBits = rangeBits;
+    frame.z.scale = options.zScaleMmPerUnit;
+    frame.z.offset = options.zOffsetMm;
+    if (options.hasInvalidRawValue) frame.z.invalidValue = options.invalidRawValue;
     frame.rangeField = {
         "file.depth", "Depth", "mm",
         MeasurementValueDomain::Calibrated,
         MeasurementSampleKind::GridSample,
-        rangeBits};
+        significantBits};
     frame.sensorType = "Depth raster";
     frame.frameId = QFileInfo(filePath).baseName().toStdString();
-    frame.zValues = builder.seal(std::move(zRegion));
-    frame.validMask = builder.seal(std::move(maskRegion));
-    if (retainRaw) frame.rangeRaw = builder.seal(std::move(rawRegion));
+    GraphicsRangeSamples added(builder, "range", {}, width, height);
+    const auto addHeights = [&](auto& region) {
+        added.add(builder.seal(std::move(region)), GraphicsChannelRole::CoordinateC, frame.z.samples);
+    };
+    if (samples.m_words.isOpen()) addHeights(samples.m_words);
+    else addHeights(samples.m_bytes);
     GraphicsFrameFileLoadResult result;
     result.kind = GraphicsSceneFileKind::DepthRaster;
     builder.addRange("range", std::move(frame), "Range");
@@ -397,20 +343,10 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     }
 
     GraphicsFrameAssembler builder(context);
-    GraphicsWriteRegion<float> zRegion;
-    GraphicsWriteRegion<std::uint8_t> maskRegion;
-    GraphicsWriteRegion<std::uint16_t> rawRegion;
-    GraphicsFrameError frameError = GraphicsFrameError::None;
-    QString allocError;
-    if (!reserveDepthBuffers(builder, sampleCount, true, zRegion, maskRegion, rawRegion, frameError, allocError))
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            frameError, allocError, GraphicsSceneFileKind::DepthRaster, GraphicsSceneFileError::DecodeFailed);
-    }
+    DepthRasterSamples samples;
+    if (const auto error = samples.reserve(builder, sampleCount, bytesPerSample == 2); error != GraphicsFrameError::None)
+        return depthStorageRefused(error);
 
-    float* const zData = zRegion.data();
-    std::uint8_t* const maskData = maskRegion.data();
-    std::uint16_t* const rawData = rawRegion.data();
     if (ascii)
     {
         for (std::size_t index = 0; index < sampleCount; ++index)
@@ -428,7 +364,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
                                 QStringLiteral("The PGM payload contains an invalid sample."),
                                 GraphicsSceneFileKind::DepthRaster);
             }
-            writeDepthSample(index, static_cast<double>(value), options, true, zData, maskData, rawData);
+            samples.set(index, static_cast<std::uint16_t>(value));
         }
     }
     else
@@ -444,18 +380,16 @@ GraphicsFrameFileLoadResult loadPgmRaster(
             const std::size_t rowBase = static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
             for (int x = 0; x < width; ++x)
             {
-                const double raw = bytesPerSample == 1
-                    ? static_cast<double>(rowBuffer[static_cast<std::size_t>(x)])
-                    : static_cast<double>(
-                        (static_cast<unsigned>(rowBuffer[static_cast<std::size_t>(x) * 2U]) << 8U)
-                        | rowBuffer[static_cast<std::size_t>(x) * 2U + 1U]);
-                writeDepthSample(rowBase + static_cast<std::size_t>(x), raw, options, true, zData, maskData, rawData);
+                const unsigned code = bytesPerSample == 1
+                    ? rowBuffer[static_cast<std::size_t>(x)]
+                    : (static_cast<unsigned>(rowBuffer[static_cast<std::size_t>(x) * 2U]) << 8U)
+                        | rowBuffer[static_cast<std::size_t>(x) * 2U + 1U];
+                samples.set(rowBase + static_cast<std::size_t>(x), static_cast<std::uint16_t>(code));
             }
         }
     }
 
-    return finishDepthRaster(builder, filePath, width, height, bitsForMaximumSample(maximum), true, options,
-                             std::move(zRegion), std::move(maskRegion), std::move(rawRegion));
+    return finishDepthRaster(builder, filePath, width, height, bitsForMaximumSample(maximum), options, std::move(samples));
 }
 
 /**
@@ -556,15 +490,9 @@ GraphicsFrameFileLoadResult GraphicsSceneFileLoader::load(
                 GraphicsSceneFileKind::ThirdPartyRangeCsv,
                 GraphicsSceneFileError::DecodeFailed);
         }
-        if (!range.value().isValid())
-        {
-            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
-                            QStringLiteral("The third-party range CSV calibration is invalid."),
-                            GraphicsSceneFileKind::ThirdPartyRangeCsv);
-        }
         GraphicsFrameFileLoadResult result;
         result.kind = GraphicsSceneFileKind::ThirdPartyRangeCsv;
-        builder.addRange("range", std::move(range).value(), "Range");
+        addGraphicsRange(builder, "range", std::move(range).value(), "Range");
         result.diagnostic = std::move(diagnostic);
         setFileMetadata(builder, filePath, GraphicsFrameComponent::Range);
         auto published = std::move(builder).publish();

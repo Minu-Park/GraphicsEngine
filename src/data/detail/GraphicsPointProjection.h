@@ -4,6 +4,7 @@
 #include "engine/GraphicsFrameInternals.h"
 
 #include <array>
+#include <cmath>
 #include <optional>
 
 // Internal projection policy shared by the CPU point raster and the Viewer
@@ -41,11 +42,18 @@ struct ProjectionLayout
     std::array<double, 3> high;
 };
 
-struct ProjectionRasterRegions
+struct ProjectionRaster
 {
     RangeFrame range;
-    GraphicsWriteRegion<float> zValues;
-    GraphicsWriteRegion<std::uint8_t> validMask;
+    /** NaN where nothing was projected yet. */
+    GraphicsWriteRegion<float> heights;
+
+    /** Whether a finite height is the first one of its cell, or nearer to the chosen side than the present one. */
+    [[nodiscard]] bool accepts(const std::size_t index, const float height, const bool positive) const noexcept
+    {
+        const float present = heights[index];
+        return std::isnan(present) || (positive ? height > present : height < present);
+    }
 };
 
 #ifdef GRAPHICSENGINE_TEST_PROJECTION_CANCEL
@@ -62,6 +70,6 @@ void testBeforeProjectionSeal(const std::atomic_bool* cancelled) noexcept;
 [[nodiscard]] ProjectionEstimate estimateProjection(const ProjectionBounds& bounds, const ProjectionOptions& options);
 [[nodiscard]] std::optional<ProjectionLayout> describeProjection(
     const GraphicsSpan<float>& xyz, const ProjectionOptions& options);
-[[nodiscard]] GraphicsResult<ProjectionRasterRegions> projectionRaster(
+[[nodiscard]] GraphicsResult<ProjectionRaster> projectionRaster(
     GraphicsFrameAssembler& builder, const ProjectionLayout& layout, double spacing, GraphicsLengthUnit unit);
 }

@@ -200,7 +200,7 @@ bool GraphicsThirdPartyRangeCsvAdapter::canLoad(const QString& filePath)
     return false;
 }
 
-GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
+GraphicsResult<GraphicsHeightGrid> GraphicsThirdPartyRangeCsvAdapter::load(
     const QString& filePath,
     GraphicsFrameAssembler& builder,
     const std::size_t maxSamples,
@@ -232,6 +232,7 @@ GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     const SamplingPlan sampling = makeSamplingPlan(layout.width, layout.height, sampleBudget);
 
     RangeFrame frame;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.width = sampling.width;
     frame.height = sampling.height;
@@ -242,15 +243,8 @@ GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     {
         return zRegionRes.error();
     }
-    auto maskRegionRes = builder.reserve<std::uint8_t>(sampleCount);
-    if (!maskRegionRes)
-    {
-        return maskRegionRes.error();
-    }
     GraphicsWriteRegion<float> zRegion = std::move(zRegionRes).value();
-    GraphicsWriteRegion<std::uint8_t> maskRegion = std::move(maskRegionRes).value();
-    std::fill(zRegion.begin(), zRegion.end(), 0.0F);
-    std::fill(maskRegion.begin(), maskRegion.end(), std::uint8_t{0});
+    std::fill(zRegion.begin(), zRegion.end(), std::numeric_limits<float>::quiet_NaN());
     frame.rangeField = {
         "gocator.csv.range",
         "Range",
@@ -332,7 +326,6 @@ GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
                     * static_cast<std::size_t>(frame.width)
                     + static_cast<std::size_t>(outputColumn);
                 zRegion[index] = z;
-                maskRegion[index] = 1U;
             }
         }
         ++outputRow;
@@ -342,8 +335,6 @@ GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
     {
         return GraphicsFrameError::InvalidInput;
     }
-    frame.zValues = builder.seal(std::move(zRegion));
-    frame.validMask = builder.seal(std::move(maskRegion));
     if (frame.xScale == 0.0)
     {
         frame.xScale = static_cast<double>(sampling.columnStride);
@@ -368,9 +359,5 @@ GraphicsResult<RangeFrame> GraphicsThirdPartyRangeCsvAdapter::load(
                           .arg(frame.height);
     }
 
-    if (!frame.isValid())
-    {
-        return GraphicsFrameError::InvalidInput;
-    }
-    return frame;
+    return GraphicsHeightGrid{std::move(frame), builder.seal(std::move(zRegion))};
 }

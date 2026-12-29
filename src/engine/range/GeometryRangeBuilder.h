@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GraphicsEngineExport.h"
+#include "data/GraphicsRangeAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
@@ -54,9 +55,9 @@ struct ProjectionEstimate
     const ProjectionBounds& bounds, const ProjectionOptions& options);
 
 /** Restores a complete, single-height, uniform XY grid from the original vertices. */
-[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> restoreGrid(
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud);
-[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> restoreGrid(
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh);
 
 /** Estimates dimensions without allocating the output raster. */
@@ -64,10 +65,10 @@ struct ProjectionEstimate
     const GraphicsSpan<float>& xyz, const ProjectionOptions& options);
 
 /** Samples the first triangle hit or nearest-depth point per cell; leaves absent cells invalid. */
-[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> project(
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> project(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
-[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<RangeFrame> project(
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> project(
     GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh, const ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 

@@ -8,6 +8,7 @@
  * public rendering API stays sensor-independent.
  */
 
+#include "data/GraphicsRangeAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cstddef>
@@ -20,7 +21,7 @@ public:
     static constexpr std::size_t DefaultMaxSamples = 2'000'000U;
 
     [[nodiscard]] static bool canLoad(const QString& filePath);
-    [[nodiscard]] static GraphicsResult<RangeFrame> load(
+    [[nodiscard]] static GraphicsResult<GraphicsHeightGrid> load(
         const QString& filePath,
         GraphicsFrameAssembler& builder,
         std::size_t maxSamples = DefaultMaxSamples,

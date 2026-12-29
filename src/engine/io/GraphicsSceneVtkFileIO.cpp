@@ -5,6 +5,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
 
+#include "data/GraphicsRangeAssembly.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 
@@ -23,14 +24,19 @@
 #include <vtkFieldData.h>
 #include <vtkFloatArray.h>
 #include <vtkImageData.h>
+#include <vtkIntArray.h>
 #include <vtkMatrix3x3.h>
 #include <vtkPointData.h>
+#include <vtkPointSet.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
+#include <vtkShortArray.h>
+#include <vtkSignedCharArray.h>
 #include <vtkStringArray.h>
 #include <vtkStructuredGrid.h>
 #include <vtkSmartPointer.h>
 #include <vtkUnsignedCharArray.h>
+#include <vtkUnsignedIntArray.h>
 #include <vtkUnsignedShortArray.h>
 #include <vtkXMLImageDataReader.h>
 #include <vtkXMLImageDataWriter.h>
@@ -64,7 +70,6 @@ constexpr char kVtkFormatField[] = "PlaygroundFormat";
 constexpr char kVtkLengthUnitField[] = "PlaygroundLengthUnit";
 constexpr char kVtkCoordinateModeField[] = "PlaygroundCoordinateMode";
 constexpr char kVtkExplicitCoordinatesField[] = "PlaygroundExplicitCoordinates";
-constexpr char kVtkValidMaskModeField[] = "PlaygroundValidMaskMode";
 constexpr char kVtkSensorTypeField[] = "PlaygroundSensorType";
 constexpr char kVtkFrameIdField[] = "PlaygroundFrameId";
 constexpr char kVtkRangeFieldName[] = "PlaygroundRangeFieldName";
@@ -73,6 +78,26 @@ constexpr char kVtkIntensityFieldName[] = "PlaygroundIntensityFieldName";
 constexpr char kVtkIntensityFieldUnit[] = "PlaygroundIntensityFieldUnit";
 constexpr char kVtkConfidenceFieldName[] = "PlaygroundConfidenceFieldName";
 constexpr char kVtkConfidenceFieldUnit[] = "PlaygroundConfidenceFieldUnit";
+
+/** Names in the file for one measured quantity of a Range. The array holds the samples as they are stored. */
+struct VtkRangeField
+{
+    const char* samples;
+    const char* validity;
+    const char* scale;
+    const char* offset;
+    const char* invalidValue;
+    GraphicsChannelRole role;
+    GraphicsField RangeFrame::* field;
+};
+
+constexpr VtkRangeField kVtkRangeFields[]{
+    {"Range", "ValidMask", "PlaygroundZScale", "PlaygroundZOffset", "PlaygroundZInvalidValue",
+     GraphicsChannelRole::CoordinateC, &RangeFrame::z},
+    {"Intensity", "IntensityValidMask", "PlaygroundIntensityScale", "PlaygroundIntensityOffset",
+     "PlaygroundIntensityInvalidValue", GraphicsChannelRole::Intensity, &RangeFrame::intensity},
+    {"Confidence", "ConfidenceValidMask", "PlaygroundConfidenceScale", "PlaygroundConfidenceOffset",
+     "PlaygroundConfidenceInvalidValue", GraphicsChannelRole::Confidence, &RangeFrame::confidence}};
 
 void addVtkStringField(vtkFieldData* fieldData, const char* name, const std::string& value)
 {
@@ -106,9 +131,7 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
     addVtkStringField(fieldData, kVtkCoordinateModeField,
                       std::to_string(static_cast<int>(frame.xyCoordinateMode)));
     addVtkStringField(fieldData, kVtkExplicitCoordinatesField,
-                      frame.xValues.empty() && frame.yValues.empty() ? "0" : "1");
-    addVtkStringField(fieldData, kVtkValidMaskModeField,
-                      frame.validMask.empty() ? "implicit-all" : "explicit");
+                      frame.x ? "1" : "0");
     addVtkStringField(fieldData, kVtkSensorTypeField, frame.sensorType);
     addVtkStringField(fieldData, kVtkFrameIdField, frame.frameId);
     addVtkStringField(fieldData, kVtkRangeFieldName, frame.rangeField.displayName);
@@ -119,10 +142,16 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
     addVtkStringField(fieldData, kVtkConfidenceFieldUnit, frame.confidenceField.unitSymbol);
     addVtkDoubleField(fieldData, "PlaygroundXScale", frame.xScale);
     addVtkDoubleField(fieldData, "PlaygroundYScale", frame.yScale);
-    addVtkDoubleField(fieldData, "PlaygroundZScale", frame.zScale);
     addVtkDoubleField(fieldData, "PlaygroundXOffset", frame.xOffset);
     addVtkDoubleField(fieldData, "PlaygroundYOffset", frame.yOffset);
-    addVtkDoubleField(fieldData, "PlaygroundZOffset", frame.zOffset);
+    for (const auto& names : kVtkRangeFields)
+    {
+        const GraphicsField& field = frame.*names.field;
+        if (!field) continue;
+        addVtkDoubleField(fieldData, names.scale, field.scale);
+        addVtkDoubleField(fieldData, names.offset, field.offset);
+        if (field.invalidValue) addVtkDoubleField(fieldData, names.invalidValue, *field.invalidValue);
+    }
     if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
     {
         addVtkDoubleField(fieldData, "PlaygroundXRowStep", frame.xRowStep);
@@ -150,63 +179,51 @@ void addFloatArray(vtkPointData* pointData,
     pointData->AddArray(array);
 }
 
-template <typename Values>
-void addDoubleArray(vtkPointData* pointData,
-                    const char* name,
-                    const Values& values)
+/** Adds the stored values of a channel in the array type that holds them all. */
+template <typename Array>
+void addSamplesAs(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples)
 {
-    if (!pointData || values.empty())
-    {
-        return;
-    }
-    auto array = vtkSmartPointer<vtkDoubleArray>::New();
+    auto array = vtkSmartPointer<Array>::New();
     array->SetName(name);
-    array->SetNumberOfComponents(1);
-    array->SetNumberOfTuples(static_cast<vtkIdType>(values.size()));
-    for (std::size_t index = 0; index < values.size(); ++index)
-    {
-        array->SetValue(static_cast<vtkIdType>(index), values[index]);
-    }
+    array->SetNumberOfTuples(static_cast<vtkIdType>(samples.width()) * samples.height());
+    for (int row = 0; row < samples.height(); ++row)
+        if (!samples.readRow(row, 0, array->GetPointer(static_cast<vtkIdType>(row) * samples.width()), samples.width()))
+            return;
     pointData->AddArray(array);
 }
 
-template <typename Values>
-void addByteArray(vtkPointData* pointData,
-                  const char* name,
-                  const Values& values)
+void addSamples(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples)
 {
-    if (!pointData || values.empty())
-    {
-        return;
-    }
+    if (!samples) return;
+    const auto type = samples.channel().type;
+    const unsigned bits = samples.channel().bits;
+    if (type == GraphicsSampleType::Float && bits <= 32U) return addSamplesAs<vtkFloatArray>(pointData, name, samples);
+    // Only a floating-point array can say that a sample is missing.
+    if (type == GraphicsSampleType::Float || bits > 32U || !samples.isComplete())
+        return addSamplesAs<vtkDoubleArray>(pointData, name, samples);
+    if (type == GraphicsSampleType::Signed)
+        return bits <= 8U ? addSamplesAs<vtkSignedCharArray>(pointData, name, samples)
+            : bits <= 16U ? addSamplesAs<vtkShortArray>(pointData, name, samples)
+                          : addSamplesAs<vtkIntArray>(pointData, name, samples);
+    return bits <= 8U ? addSamplesAs<vtkUnsignedCharArray>(pointData, name, samples)
+        : bits <= 16U ? addSamplesAs<vtkUnsignedShortArray>(pointData, name, samples)
+                      : addSamplesAs<vtkUnsignedIntArray>(pointData, name, samples);
+}
+
+/** Adds one byte for each sample, zero for an invalid one. */
+void addValidity(vtkPointData* pointData, const char* name, const GraphicsChannelReader& validity)
+{
+    if (!validity) return;
     auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
     array->SetName(name);
-    array->SetNumberOfComponents(1);
-    array->SetNumberOfTuples(static_cast<vtkIdType>(values.size()));
-    for (std::size_t index = 0; index < values.size(); ++index)
-    {
-        array->SetValue(static_cast<vtkIdType>(index), values[index]);
-    }
-    pointData->AddArray(array);
-}
-
-template <typename Values>
-void addUShortArray(vtkPointData* pointData,
-                    const char* name,
-                    const Values& values)
-{
-    if (!pointData || values.empty())
-    {
-        return;
-    }
-    auto array = vtkSmartPointer<vtkUnsignedShortArray>::New();
-    array->SetName(name);
-    array->SetNumberOfComponents(1);
-    array->SetNumberOfTuples(static_cast<vtkIdType>(values.size()));
-    for (std::size_t index = 0; index < values.size(); ++index)
-    {
-        array->SetValue(static_cast<vtkIdType>(index), values[index]);
-    }
+    array->SetNumberOfTuples(static_cast<vtkIdType>(validity.width()) * validity.height());
+    vtkIdType index = 0;
+    for (int y = 0; y < validity.height(); ++y)
+        for (int x = 0; x < validity.width(); ++x)
+        {
+            const auto value = validity.value(x, y);
+            array->SetValue(index++, value && *value != 0.0 ? 1U : 0U);
+        }
     pointData->AddArray(array);
 }
 
@@ -250,42 +267,59 @@ void addScalarFields(vtkPointData* pointData, const std::vector<ScalarField>& fi
     }
 }
 
-/** Calls `add` with each calibrated height in millimetres. A masked sample keeps its height: the file has the mask too. */
+/**
+ * Calls `add` with each calibrated height in millimetres, or NaN if there is none. A height that only the validity
+ * excludes stays, because the file has the validity too.
+ */
 template <typename Add>
-void forEachStoredHeight(const GraphicsRangeHandle& rangeHandle, Add&& add)
+void forEachStoredHeight(const GraphicsRangeHandle& range, Add&& add)
 {
-    const RangeFrame& frame = *rangeHandle;
-    const GraphicsRangeReader range(rangeHandle);
-    range.field(RangeFrameChannel::Range).samples().visit([&](const auto& stored) {
-        for (int y = 0; y < frame.height; ++y)
-            for (int x = 0; x < frame.width; ++x)
-                add(x, y, convertGraphicsLength(frame.zOffset + stored(x, y) * frame.zScale, frame.lengthUnit,
-                                                GraphicsLengthUnit::Millimeter));
+    GraphicsField heights = range->z;
+    heights.validity = {};
+    range.frame().read(heights).visit([&](const auto& values) {
+        for (int y = 0; y < range->height; ++y)
+            for (int x = 0; x < range->width; ++x)
+                add(x, y, convertGraphicsLength(values(x, y), range->lengthUnit, GraphicsLengthUnit::Millimeter));
     });
 }
 
 void addRangePointData(vtkPointData* pointData,
                        vtkFieldData* fieldData,
-                       const GraphicsRangeHandle& rangeHandle)
+                       const GraphicsRangeHandle& range)
 {
-    const RangeFrame& frame = *rangeHandle;
-    const std::size_t count = static_cast<std::size_t>(frame.width)
-        * static_cast<std::size_t>(frame.height);
-    std::vector<double> worldZ;
-    worldZ.reserve(count);
-    forEachStoredHeight(rangeHandle, [&](int, int, const double height) { worldZ.push_back(height); });
-    addFloatArray(pointData, "Range", frame.zValues);
-    addDoubleArray(pointData, "Z", worldZ);
-    addByteArray(pointData, "ValidMask", frame.validMask);
-    addFloatArray(pointData, "Intensity", frame.intensity);
-    addFloatArray(pointData, "Confidence", frame.confidence);
-    addByteArray(pointData, "IntensityValidMask", frame.intensityValidMask);
-    addByteArray(pointData, "ConfidenceValidMask", frame.confidenceValidMask);
-    addUShortArray(pointData, "RangeRaw", frame.rangeRaw);
-    addUShortArray(pointData, "IntensityRaw", frame.intensityRaw);
-    addUShortArray(pointData, "ConfidenceRaw", frame.confidenceRaw);
-    addRgbArray(pointData, frame.rgb);
-    addRangeMetadata(fieldData, frame);
+    const GraphicsFrame& frame = range.frame();
+    const auto count = static_cast<vtkIdType>(range->width) * range->height;
+    auto worldZ = vtkSmartPointer<vtkDoubleArray>::New();
+    worldZ->SetName("Z");
+    worldZ->SetNumberOfTuples(count);
+    vtkIdType index = 0;
+    forEachStoredHeight(range, [&](int, int, const double height) { worldZ->SetValue(index++, height); });
+    pointData->AddArray(worldZ);
+    for (const auto& names : kVtkRangeFields)
+    {
+        const GraphicsField& field = (*range).*names.field;
+        if (field) addSamples(pointData, names.samples, frame.read(field.samples));
+        if (field.validity) addValidity(pointData, names.validity, frame.read(field.validity));
+    }
+    if (range->color)
+        // Programs that read VTK files expect bytes.
+        GraphicsColorReader(frame, range->color).visit([&](const auto& colors) {
+            auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
+            array->SetName("RGB");
+            array->SetNumberOfComponents(3);
+            array->SetNumberOfTuples(count);
+            unsigned char* bytes = array->GetPointer(0);
+            for (int y = 0; y < range->height; ++y)
+                for (int x = 0; x < range->width; ++x, bytes += 3)
+                {
+                    const GraphicsColorBytes color = colors(x, y);
+                    bytes[0] = color.red;
+                    bytes[1] = color.green;
+                    bytes[2] = color.blue;
+                }
+            pointData->AddArray(array);
+        });
+    addRangeMetadata(fieldData, *range);
 }
 
 template <typename Writer, typename DataSet>
@@ -355,10 +389,9 @@ struct ExportGeometry
 class ExportPositions
 {
 public:
-    ExportPositions(const GraphicsSpan<float>& xyz, const GraphicsRangeHandle& range)
-        : m_xyz(xyz), m_source(range)
+    ExportPositions(const GraphicsSpan<float>& xyz, const GraphicsRangeHandle& range) : m_xyz(xyz)
     {
-        if (m_source) m_range.emplace(m_source);
+        if (range) m_range.emplace(range);
     }
 
     [[nodiscard]] std::size_t count() const { return m_xyz.size() / 3U; }
@@ -380,7 +413,6 @@ public:
 
 private:
     const GraphicsSpan<float>& m_xyz;
-    GraphicsRangeHandle m_source;
     std::optional<GraphicsRangeReader> m_range;
     std::size_t m_next = 0U;
     int m_column = 0;
@@ -401,13 +433,12 @@ std::optional<ExportGeometry<PointCloudData>> pointCloudForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        const GraphicsRangeHandle rangeHandle(frame, *resource);
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, rangeHandle);
+        auto cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, {frame, *resource});
         if (cloud && cloud.value().isValid())
         {
             noteGraphicsSaveScratchPointCloud(cloud.value());
-            return ExportGeometry<PointCloudData>{std::move(cloud).value(), rangeHandle};
+            return ExportGeometry<PointCloudData>{std::move(cloud).value(), {frame, *resource}};
         }
     }
     if (const auto* resource = frame.firstSurface(); resource != nullptr)
@@ -439,13 +470,12 @@ std::optional<ExportGeometry<SurfaceMeshData>> surfaceForExport(
     }
     if (const auto* resource = frame.firstRange(); resource != nullptr)
     {
-        const GraphicsRangeHandle rangeHandle(frame, *resource);
         GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, rangeHandle);
+        auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, {frame, *resource});
         if (mesh)
         {
             noteGraphicsSaveScratchSurface(mesh.value());
-            return ExportGeometry<SurfaceMeshData>{std::move(mesh).value(), rangeHandle};
+            return ExportGeometry<SurfaceMeshData>{std::move(mesh).value(), {frame, *resource}};
         }
     }
     return std::nullopt;
@@ -489,59 +519,64 @@ Value vtkIntegerSample(const double value) noexcept
                                          static_cast<double>(std::numeric_limits<Value>::max())));
 }
 
-/** @brief Reserves and fills a scalar channel directly from VTK, distinguishing absent data from admission failure. */
-template <typename Value>
-GraphicsFrameError readVtkScalarChannel(GraphicsFrameAssembler& builder,
-                                        vtkPointData* pointData,
-                                        const char* name,
-                                        const vtkIdType count,
-                                        GraphicsSpan<Value>& target)
+/**
+ * Adds the first values of each tuple in the type of the array, one for each of `channels`. An integer type that has no
+ * samples of its own is read as double.
+ */
+GraphicsFrameError addVtkSamples(GraphicsFrameAssembler& builder, GraphicsRangeSamples& samples, vtkDataArray& array,
+                                 const std::initializer_list<GraphicsRangeSamples::Channel> channels)
 {
-    target = {};
-    if (pointData == nullptr)
-    {
+    const auto addAs = [&](auto zero) {
+        using Value = decltype(zero);
+        const auto tuples = static_cast<std::size_t>(array.GetNumberOfTuples());
+        const auto components = static_cast<std::size_t>(array.GetNumberOfComponents());
+        if (tuples > (std::numeric_limits<std::size_t>::max)() / channels.size()) return GraphicsFrameError::Capacity;
+        auto region = builder.reserve<Value>(tuples * channels.size());
+        if (!region) return region.error();
+        Value* target = region.value().data();
+        const auto* const stored = array.HasStandardMemoryLayout() && array.GetDataTypeSize() == int(sizeof(Value))
+            ? static_cast<const Value*>(array.GetVoidPointer(0)) : nullptr;
+        for (std::size_t tuple = 0U; tuple < tuples; ++tuple)
+            for (std::size_t channel = 0U; channel < channels.size(); ++channel)
+                *target++ = stored != nullptr
+                    ? stored[tuple * components + channel]
+                    : static_cast<Value>(array.GetComponent(static_cast<vtkIdType>(tuple), static_cast<int>(channel)));
+        samples.add(builder.seal(std::move(region).value()), channels);
         return GraphicsFrameError::None;
-    }
-    vtkDataArray* array = pointData->GetArray(name);
-    if (array == nullptr || array->GetNumberOfTuples() != count
-        || array->GetNumberOfComponents() != 1)
+    };
+    switch (array.GetDataType())
     {
-        return GraphicsFrameError::None;
+    case VTK_CHAR: return std::is_signed_v<char> ? addAs(std::int8_t{}) : addAs(std::uint8_t{});
+    case VTK_SIGNED_CHAR: return addAs(std::int8_t{});
+    case VTK_UNSIGNED_CHAR: return addAs(std::uint8_t{});
+    case VTK_SHORT: return addAs(std::int16_t{});
+    case VTK_UNSIGNED_SHORT: return addAs(std::uint16_t{});
+    case VTK_INT: return addAs(std::int32_t{});
+    case VTK_UNSIGNED_INT: return addAs(std::uint32_t{});
+    case VTK_FLOAT: return addAs(float{});
+    default: break;
     }
-    auto region = builder.reserve<Value>(static_cast<std::size_t>(count));
-    if (!region)
-    {
-        return region.error();
-    }
-    Value* destination = region.value().data();
-    for (vtkIdType index = 0; index < count; ++index)
-    {
-        const double value = array->GetComponent(index, 0);
-        if constexpr (std::is_floating_point_v<Value>)
-        {
-            constexpr double minimum = static_cast<double>(std::numeric_limits<Value>::lowest());
-            constexpr double maximum = static_cast<double>(std::numeric_limits<Value>::max());
-            if (value < minimum || value > maximum)
-            {
-                return GraphicsFrameError::InvalidInput;
-            }
-            destination[static_cast<std::size_t>(index)] = static_cast<Value>(value);
-        }
-        else
-        {
-            destination[static_cast<std::size_t>(index)] = vtkIntegerSample<Value>(value);
-        }
-    }
-    target = builder.seal(std::move(region).value());
-    return GraphicsFrameError::None;
+    // An array of 64-bit integers has the size of a double, but its bits are no doubles.
+    if (array.GetDataType() == VTK_DOUBLE) return addAs(double{});
+    auto numbers = vtkSmartPointer<vtkDoubleArray>::New();
+    numbers->DeepCopy(&array);
+    return addVtkSamples(builder, samples, *numbers, channels);
 }
 
-GraphicsFrameError readVtkRgbChannel(GraphicsFrameAssembler& builder,
-                                     vtkPointData* pointData,
-                                     const vtkIdType count,
-                                     GraphicsSpan<std::uint8_t>& target)
+/** An array with one value for each sample, or null. */
+vtkDataArray* vtkScalars(vtkPointData* pointData, const char* name, const vtkIdType count)
 {
-    target = {};
+    vtkDataArray* const array = pointData != nullptr ? pointData->GetArray(name) : nullptr;
+    return array != nullptr && array->GetNumberOfTuples() == count && array->GetNumberOfComponents() == 1 ? array : nullptr;
+}
+
+/** Adds the colors of the file, which are bytes in a numeric array of any type. */
+GraphicsFrameError addVtkColors(GraphicsFrameAssembler& builder,
+                                GraphicsRangeSamples& samples,
+                                vtkPointData* pointData,
+                                const vtkIdType count,
+                                GraphicsColorField& color)
+{
     if (!pointData)
     {
         return GraphicsFrameError::None;
@@ -571,7 +606,9 @@ GraphicsFrameError readVtkRgbChannel(GraphicsFrameAssembler& builder,
                 vtkIntegerSample<std::uint8_t>(array->GetComponent(index, component));
         }
     }
-    target = builder.seal(std::move(region).value());
+    samples.add(builder.seal(std::move(region).value()),
+                {{GraphicsChannelRole::Red, &color.red}, {GraphicsChannelRole::Green, &color.green},
+                 {GraphicsChannelRole::Blue, &color.blue}});
     return GraphicsFrameError::None;
 }
 
@@ -679,10 +716,8 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                              : RangeFrameXYCoordinateMode::UniformPhysical);
     frame.xScale = xScale.value_or(useAffineFallback ? affineFallback->xColumn : fallbackXScale);
     frame.yScale = yScale.value_or(useAffineFallback ? affineFallback->yRow : fallbackYScale);
-    frame.zScale = vtkDoubleField(data->GetFieldData(), "PlaygroundZScale").value_or(1.0);
     frame.xOffset = xOffset.value_or(useAffineFallback ? affineFallback->xOrigin : fallbackXOffset);
     frame.yOffset = yOffset.value_or(useAffineFallback ? affineFallback->yOrigin : fallbackYOffset);
-    frame.zOffset = vtkDoubleField(data->GetFieldData(), "PlaygroundZOffset").value_or(0.0);
     if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
     {
         frame.xRowStep = vtkDoubleField(data->GetFieldData(), "PlaygroundXRowStep")
@@ -691,70 +726,38 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             .value_or(useAffineFallback ? affineFallback->yColumn : 0.0);
     }
 
-    GraphicsFrameError err = readVtkScalarChannel(builder, pointData, "Range", count, frame.zValues);
-    if (err != GraphicsFrameError::None)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(err,
-                           QStringLiteral("The VTK structured data could not allocate Range storage."),
+    const auto storageRefused = [](const GraphicsFrameError error, const char* const what) {
+        return GraphicsFrameFileLoadResult::frameFailure(error,
+                           QStringLiteral("The VTK structured data could not allocate %1 storage.").arg(QLatin1String(what)),
                            GraphicsSceneFileKind::DepthRaster);
-    }
-    if (frame.zValues.empty())
+    };
+    GraphicsRangeSamples samples(builder, "range", {}, width, height);
+    for (const auto& names : kVtkRangeFields)
     {
-        err = readVtkScalarChannel(builder, pointData, "Z", count, frame.zValues);
-        if (err != GraphicsFrameError::None)
-        {
-            return GraphicsFrameFileLoadResult::frameFailure(err,
-                               QStringLiteral("The VTK structured data could not allocate Z storage."),
-                               GraphicsSceneFileKind::DepthRaster);
-        }
+        GraphicsField& field = frame.*names.field;
+        vtkDataArray* stored = vtkScalars(pointData, names.samples, count);
+        // Another program may only have written calibrated heights.
+        if (stored == nullptr && names.field == &RangeFrame::z) stored = vtkScalars(pointData, "Z", count);
+        if (stored == nullptr) continue;
+        if (const auto error = addVtkSamples(builder, samples, *stored, {{names.role, &field.samples}});
+            error != GraphicsFrameError::None)
+            return storageRefused(error, names.samples);
+        if (vtkDataArray* const validity = vtkScalars(pointData, names.validity, count))
+            if (const auto error = addVtkSamples(builder, samples, *validity, {{GraphicsChannelRole::Validity, &field.validity}});
+                error != GraphicsFrameError::None)
+                return storageRefused(error, names.validity);
+        field.scale = vtkDoubleField(data->GetFieldData(), names.scale).value_or(1.0);
+        field.offset = vtkDoubleField(data->GetFieldData(), names.offset).value_or(0.0);
+        field.invalidValue = vtkDoubleField(data->GetFieldData(), names.invalidValue);
     }
-    if (frame.zValues.empty())
+    if (!frame.z)
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                            QStringLiteral("The VTK structured data has no Range or Z array."),
                            GraphicsSceneFileKind::DepthRaster);
     }
-
-    err = readVtkScalarChannel(builder, pointData, "ValidMask", count, frame.validMask);
-    if (err != GraphicsFrameError::None)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(err,
-                           QStringLiteral("The VTK structured data could not allocate ValidMask storage."),
-                           GraphicsSceneFileKind::DepthRaster);
-    }
-    const QString validMaskMode = vtkStringField(
-        data->GetFieldData(), kVtkValidMaskModeField).value_or(QString());
-    if (frame.validMask.empty() && validMaskMode != QStringLiteral("implicit-all"))
-    {
-        auto validRegion = builder.reserve<std::uint8_t>(static_cast<std::size_t>(count));
-        if (!validRegion)
-        {
-            return GraphicsFrameFileLoadResult::frameFailure(validRegion.error(),
-                               QStringLiteral("The VTK structured data could not reserve ValidMask."),
-                               GraphicsSceneFileKind::DepthRaster);
-        }
-        std::uint8_t* maskData = validRegion.value().data();
-        for (vtkIdType index = 0; index < count; ++index)
-        {
-            maskData[static_cast<std::size_t>(index)] = std::isfinite(
-                static_cast<double>(frame.zValues[static_cast<std::size_t>(index)])) ? 1U : 0U;
-        }
-        frame.validMask = builder.seal(std::move(validRegion).value());
-    }
-
-    if ((err = readVtkScalarChannel(builder, pointData, "Intensity", count, frame.intensity)) != GraphicsFrameError::None
-        || (err = readVtkScalarChannel(builder, pointData, "Confidence", count, frame.confidence)) != GraphicsFrameError::None
-        || (err = readVtkScalarChannel(builder, pointData, "IntensityValidMask", count, frame.intensityValidMask)) != GraphicsFrameError::None
-        || (err = readVtkScalarChannel(builder, pointData, "ConfidenceValidMask", count, frame.confidenceValidMask)) != GraphicsFrameError::None
-        || (err = readVtkScalarChannel(builder, pointData, "RangeRaw", count, frame.rangeRaw)) != GraphicsFrameError::None
-        || (err = readVtkScalarChannel(builder, pointData, "IntensityRaw", count, frame.intensityRaw)) != GraphicsFrameError::None
-        || (err = readVtkScalarChannel(builder, pointData, "ConfidenceRaw", count, frame.confidenceRaw)) != GraphicsFrameError::None
-        || (err = readVtkRgbChannel(builder, pointData, count, frame.rgb)) != GraphicsFrameError::None)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(err,
-                           QStringLiteral("The VTK structured data could not allocate channel storage."),
-                           GraphicsSceneFileKind::DepthRaster);
-    }
+    if (const auto error = addVtkColors(builder, samples, pointData, count, frame.color); error != GraphicsFrameError::None)
+        return storageRefused(error, "RGB");
     frame.rangeField.displayName = vtkStringField(data->GetFieldData(), kVtkRangeFieldName)
         .value_or(QStringLiteral("Range")).toStdString();
     frame.rangeField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkRangeFieldUnit)
@@ -778,33 +781,15 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             data->GetFieldData(), kVtkExplicitCoordinatesField).value_or(QStringLiteral("1"));
         if (explicitCoordinates != QStringLiteral("0"))
         {
-            auto xRegion = builder.reserve<float>(static_cast<std::size_t>(count));
-            if (!xRegion)
-            {
-                return GraphicsFrameFileLoadResult::frameFailure(xRegion.error(),
-                                   QStringLiteral("The VTK structured data could not reserve XY coordinates."),
-                                   GraphicsSceneFileKind::DepthRaster);
-            }
-            auto yRegion = builder.reserve<float>(static_cast<std::size_t>(count));
-            if (!yRegion)
-            {
-                return GraphicsFrameFileLoadResult::frameFailure(yRegion.error(),
-                                   QStringLiteral("The VTK structured data could not reserve XY coordinates."),
-                                   GraphicsSceneFileKind::DepthRaster);
-            }
-            float* xData = xRegion.value().data();
-            float* yData = yRegion.value().data();
-            for (vtkIdType index = 0; index < count; ++index)
-            {
-                double coordinates[3]{};
-                data->GetPoint(index, coordinates);
-                xData[static_cast<std::size_t>(index)] = static_cast<float>(
-                    convertGraphicsLength(coordinates[0], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
-                yData[static_cast<std::size_t>(index)] = static_cast<float>(
-                    convertGraphicsLength(coordinates[1], GraphicsLengthUnit::Millimeter, frame.lengthUnit));
-            }
-            frame.xValues = builder.seal(std::move(xRegion).value());
-            frame.yValues = builder.seal(std::move(yRegion).value());
+            vtkPoints* const points = static_cast<vtkPointSet*>(data)->GetPoints();
+            if (const auto error = addVtkSamples(builder, samples, *points->GetData(),
+                                                 {{GraphicsChannelRole::CoordinateA, &frame.x.samples},
+                                                  {GraphicsChannelRole::CoordinateB, &frame.y.samples}});
+                error != GraphicsFrameError::None)
+                return storageRefused(error, "XY coordinate");
+            // The coordinates of a file are millimetres.
+            frame.x.scale = frame.y.scale =
+                convertGraphicsLength(1.0, GraphicsLengthUnit::Millimeter, frame.lengthUnit);
             frame.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
         }
     }
@@ -1105,19 +1090,19 @@ bool supportsVtiGrid(const RangeFrame& frame) noexcept
 
 GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    const auto* range = sourceFrame.firstRange();
-    if (range == nullptr
-        || !range->payload.canDerivePointCloud()
-        || !supportsVtiGrid(range->payload))
+    const auto* resource = sourceFrame.firstRange();
+    if (resource == nullptr
+        || !resource->payload.canDerivePointCloud()
+        || !supportsVtiGrid(resource->payload))
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTI export."));
     }
-    const GraphicsRangeHandle rangeHandle(sourceFrame, *range);
-    const RangeFrame& frame = *rangeHandle;
+    const GraphicsRangeHandle range(sourceFrame, *resource);
+    const RangeFrame& frame = *range;
 
     auto image = vtkSmartPointer<vtkImageData>::New();
     image->SetDimensions(frame.width, frame.height, 1);
-    const auto origin = GraphicsRangeReader(rangeHandle).physicalXY(0, 0, GraphicsLengthUnit::Millimeter);
+    const auto origin = GraphicsRangeReader(range).physicalXY(0, 0, GraphicsLengthUnit::Millimeter);
     const auto affine = vtiAffineGrid(frame);
     const double spacingX = affine ? affine->spacingX : convertGraphicsLength(
         frame.xScale, frame.lengthUnit, GraphicsLengthUnit::Millimeter);
@@ -1132,7 +1117,7 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
     image->SetSpacing(spacingX, spacingY, 1.0);
     if (affine)
         image->SetDirectionMatrix(affine->direction.data());
-    addRangePointData(image->GetPointData(), image->GetFieldData(), rangeHandle);
+    addRangePointData(image->GetPointData(), image->GetFieldData(), range);
 
     auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
     return writeVtkData(writer.GetPointer(), image.GetPointer(), filePath,
@@ -1141,14 +1126,14 @@ GraphicsFileSaveResult saveVti(const GraphicsFrame& sourceFrame, const QString& 
 
 GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& filePath)
 {
-    const auto* range = sourceFrame.firstRange();
-    if (range == nullptr
-        || !range->payload.canDerivePointCloud())
+    const auto* resource = sourceFrame.firstRange();
+    if (resource == nullptr
+        || !resource->payload.canDerivePointCloud())
     {
         return failure(QStringLiteral("A valid RangeFrame is required for VTS export."));
     }
-    const GraphicsRangeHandle rangeHandle(sourceFrame, *range);
-    const RangeFrame& frame = *rangeHandle;
+    const GraphicsRangeHandle range(sourceFrame, *resource);
+    const RangeFrame& frame = *range;
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
     auto grid = vtkSmartPointer<vtkStructuredGrid>::New();
@@ -1156,16 +1141,15 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
     auto points = vtkSmartPointer<vtkPoints>::New();
     points->SetDataTypeToDouble();
     points->SetNumberOfPoints(static_cast<vtkIdType>(count));
-    const GraphicsRangeReader reader(rangeHandle);
+    const GraphicsRangeReader reader(range);
     vtkIdType point = 0;
-    forEachStoredHeight(rangeHandle, [&](const int x, const int y, const double height) {
-        constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    forEachStoredHeight(range, [&](const int x, const int y, const double height) {
         // A missing height does not invalidate known physical X/Y.
         const auto xy = reader.physicalXY(x, y, GraphicsLengthUnit::Millimeter);
-        points->SetPoint(point++, xy.x, xy.y, std::isfinite(height) ? height : nan);
+        points->SetPoint(point++, xy.x, xy.y, height);
     });
     grid->SetPoints(points);
-    addRangePointData(grid->GetPointData(), grid->GetFieldData(), rangeHandle);
+    addRangePointData(grid->GetPointData(), grid->GetFieldData(), range);
 
     auto writer = vtkSmartPointer<vtkXMLStructuredGridWriter>::New();
     return writeVtkData(writer.GetPointer(), grid.GetPointer(), filePath,

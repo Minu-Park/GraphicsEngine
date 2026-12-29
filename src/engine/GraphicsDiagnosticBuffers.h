@@ -58,21 +58,21 @@ struct GraphicsDiagnosticBuffers
         add(spans, values.data(), values.size(), derived);
     }
 
-    /** @brief Appends each owned range channel and validity buffer. */
-    static void addRange(std::vector<Span>& spans, const RangeFrame& frame, const bool derived)
+    /** @brief Appends every part that holds samples of a Range. */
+    static void addRange(std::vector<Span>& spans, const GraphicsRangeHandle& range, const bool derived)
     {
-        addVector(spans, frame.zValues, derived);
-        addVector(spans, frame.xValues, derived);
-        addVector(spans, frame.yValues, derived);
-        addVector(spans, frame.validMask, derived);
-        addVector(spans, frame.intensityValidMask, derived);
-        addVector(spans, frame.confidenceValidMask, derived);
-        addVector(spans, frame.intensity, derived);
-        addVector(spans, frame.confidence, derived);
-        addVector(spans, frame.rangeRaw, derived);
-        addVector(spans, frame.intensityRaw, derived);
-        addVector(spans, frame.confidenceRaw, derived);
-        addVector(spans, frame.rgb, derived);
+        if (!range) return;
+        graphics_frame_detail::forEachChannelRef(*range, [&](const GraphicsChannelRef& reference) {
+            for (const auto& source : range.frame().sourceComponents())
+                if (source.descriptor.id == reference.componentId)
+                    addComponent(spans, source.payload, derived);
+        });
+    }
+
+    /** @brief Appends the bytes of a source component. */
+    static void addComponent(std::vector<Span>& spans, const GraphicsSampleComponent& component, const bool derived)
+    {
+        for (const auto& bytes : component.partBytes) addVector(spans, bytes, derived);
     }
 
     /** @brief Appends point coordinates, colors and scalar field buffers. */

@@ -1,7 +1,6 @@
 #include "GraphicsRangeGeometry.h"
 #include "GraphicsRangeReader.h"
-#include "data/detail/CartesianAbcRows.h"
-#include "graphics/data/GraphicsRangeFrameWriter.h"
+#include "data/detail/CartesianAbcSource.h"
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "detail/GraphicsObservedCancellation.h"
 #include "detail/GraphicsRangePointIdentity.h"
@@ -130,10 +129,16 @@ struct RangePointRegions
                 for (std::size_t i = 0; i < count; ++i) heights[point + i] = xyz[(point + i) * 3U + 2U];
             if (rgb.isOpen())
             {
-                const auto* const source = frame.rgb.data() + static_cast<std::size_t>(row) * frame.width * 3U;
-                for (std::size_t i = 0; i < count; ++i)
-                    for (std::size_t part = 0; part < 3U; ++part)
-                        rgb[(point + i) * 3U + part] = source[static_cast<std::size_t>(columns[i]) * 3U + part];
+                range.color().visit([&](const auto& colors) {
+                    std::uint8_t* target = rgb.data() + point * 3U;
+                    for (std::size_t i = 0; i < count; ++i, target += 3)
+                    {
+                        const GraphicsColorBytes color = colors(columns[i], row);
+                        target[0] = color.red;
+                        target[1] = color.green;
+                        target[2] = color.blue;
+                    }
+                });
             }
             auxiliary.write(range, columns.data(), row, point, count);
             point += count;
@@ -222,7 +227,7 @@ bool coversGrid(const SurfaceMeshData& mesh,
     return std::all_of(covered.begin(), covered.end(), [](const auto cell) { return cell == 6 || cell == 9; });
 }
 
-GraphicsResult<RangeFrame> restore(GraphicsFrameAssembler& builder,
+GraphicsResult<GraphicsHeightGrid> restore(GraphicsFrameAssembler& builder,
                                    const GraphicsSpan<float>& xyz,
                                    const GraphicsLengthUnit unit,
                                    const SurfaceMeshData* const mesh)
@@ -283,8 +288,7 @@ GraphicsResult<RangeFrame> restore(GraphicsFrameAssembler& builder,
     range.yScale = y.pitch;
     range.xOffset = x.origin;
     range.yOffset = y.origin;
-    range.zValues = builder.seal(std::move(zRegion));
-    return range;
+    return GraphicsHeightGrid{std::move(range), builder.seal(std::move(zRegion))};
 }
 }
 
@@ -353,8 +357,7 @@ GraphicsResult<PointCloudData> GraphicsRangeGeometry::buildPointCloud(
 
     const auto width = static_cast<std::size_t>(frame.width);
     const auto height = static_cast<std::size_t>(frame.height);
-    const std::size_t pixelCount = width * height;
-    const bool hasRgb = includeColors && frame.rgb.size() == pixelCount * 3U;
+    const bool hasRgb = includeColors && range.color();
 
     auto xyzRes = builder.reserve<float>(validPointCount * 3U);
     if (!xyzRes)
@@ -428,7 +431,7 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
     const std::size_t width = static_cast<std::size_t>(frame.width);
     const std::size_t height = static_cast<std::size_t>(frame.height);
     const std::size_t pointCount = width * height;
-    const bool hasRgb = frame.rgb.size() == pointCount * 3U;
+    const bool hasRgb = bool(range.color());
     std::vector<std::int64_t> pointIds(pointCount, -1);
     std::vector<std::size_t> rowStarts(height);
     std::size_t validPointCount = 0U;
@@ -542,13 +545,13 @@ GraphicsResult<SurfaceMeshData> GraphicsRangeGeometry::buildSurfaceMesh(
 #undef GE_POINT_CLOUD_WRITE_STOP
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR
 
-GraphicsResult<RangeFrame> GraphicsRangeGeometry::restoreGrid(
+GraphicsResult<GraphicsHeightGrid> GraphicsRangeGeometry::restoreGrid(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud)
 {
     return restore(builder, cloud.xyz, cloud.coordinateUnit, nullptr);
 }
 
-GraphicsResult<RangeFrame> GraphicsRangeGeometry::restoreGrid(
+GraphicsResult<GraphicsHeightGrid> GraphicsRangeGeometry::restoreGrid(
     GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh)
 {
     return restore(builder, mesh.xyz, mesh.coordinateUnit, &mesh);
@@ -612,7 +615,7 @@ std::optional<ProjectionLayout> describeProjection(const GraphicsSpan<float>& xy
                             *axes, bounds->low, bounds->high};
 }
 
-GraphicsResult<ProjectionRasterRegions> projectionRaster(
+GraphicsResult<ProjectionRaster> projectionRaster(
     GraphicsFrameAssembler& builder,
     const ProjectionLayout& layout,
     const double spacing,
@@ -621,26 +624,22 @@ GraphicsResult<ProjectionRasterRegions> projectionRaster(
     const auto count = static_cast<std::size_t>(layout.grid.width) * static_cast<std::size_t>(layout.grid.height);
     auto zRes = builder.reserve<float>(count);
     if (!zRes) return zRes.error();
-    auto maskRes = builder.reserve<std::uint8_t>(count);
-    if (!maskRes) return maskRes.error();
 
-    ProjectionRasterRegions regions;
-    regions.range.width = layout.grid.width;
-    regions.range.height = layout.grid.height;
-    regions.range.lengthUnit = unit;
-    regions.range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-    regions.range.xOffset = layout.low[layout.axes[0]];
-    regions.range.yOffset = layout.low[layout.axes[1]];
-    regions.range.xScale = regions.range.yScale = spacing;
-    regions.zValues = std::move(zRes).value();
-    regions.validMask = std::move(maskRes).value();
-    std::fill_n(regions.zValues.data(), count, std::numeric_limits<float>::quiet_NaN());
-    std::fill_n(regions.validMask.data(), count, std::uint8_t{0});
-    return regions;
+    ProjectionRaster raster;
+    raster.range.width = layout.grid.width;
+    raster.range.height = layout.grid.height;
+    raster.range.lengthUnit = unit;
+    raster.range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    raster.range.xOffset = layout.low[layout.axes[0]];
+    raster.range.yOffset = layout.low[layout.axes[1]];
+    raster.range.xScale = raster.range.yScale = spacing;
+    raster.heights = std::move(zRes).value();
+    std::fill_n(raster.heights.data(), count, std::numeric_limits<float>::quiet_NaN());
+    return raster;
 }
 }
 
-GraphicsResult<RangeFrame> GraphicsRangeGeometry::project(
+GraphicsResult<GraphicsHeightGrid> GraphicsRangeGeometry::project(
     GraphicsFrameAssembler& builder, const PointCloudData& cloud, const ProjectionOptions& options,
     const std::atomic_bool* cancelled)
 {
@@ -652,7 +651,7 @@ GraphicsResult<RangeFrame> GraphicsRangeGeometry::project(
     auto rasterRes = projectionRaster(builder, *layout, options.spacing, cloud.coordinateUnit);
     if (!rasterRes) return rasterRes.error();
     auto raster = std::move(rasterRes).value();
-    auto& range = raster.range;
+    const auto& range = raster.range;
     const auto [u, v, depth] = layout->axes;
     const bool positive = options.side == ProjectionSide::Positive;
     for (std::size_t base = 0; base < cloud.xyz.size(); base += 3)
@@ -662,25 +661,19 @@ GraphicsResult<RangeFrame> GraphicsRangeGeometry::project(
         const auto row = std::lround((cloud.xyz[base + v] - range.yOffset) / options.spacing);
         const auto index = static_cast<std::size_t>(row) * range.width + column;
         const float z = cloud.xyz[base + depth];
-        if (!raster.validMask[index] || (positive ? z > raster.zValues[index] : z < raster.zValues[index]))
-        {
-            raster.validMask[index] = 1;
-            raster.zValues[index] = z;
-        }
+        if (raster.accepts(index, z, positive)) raster.heights[index] = z;
     }
 #ifdef GRAPHICSENGINE_TEST_PROJECTION_CANCEL
     testBeforeProjectionSeal(cancelled);
 #endif
     if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
-    range.zValues = builder.seal(std::move(raster.zValues));
-    range.validMask = builder.seal(std::move(raster.validMask));
-    return range;
+    return GraphicsHeightGrid{std::move(raster.range), builder.seal(std::move(raster.heights))};
 }
 
 
 bool GraphicsRangeGeometry::canDeriveCartesianAbcView(const GraphicsSampleComponentResource& source) noexcept
 {
-    return bool(graphics::detail::CartesianAbcRows::describe(source));
+    return graphics::detail::describeCartesianAbc(source).has_value();
 }
 
 GraphicsResult<GraphicsFrame> GraphicsRangeGeometry::deriveCartesianAbcView(
@@ -691,26 +684,13 @@ GraphicsResult<GraphicsFrame> GraphicsRangeGeometry::deriveCartesianAbcView(
         return value.descriptor.id == sourceId;
     });
     if (source == sources.end()) return GraphicsFrameError::InvalidInput;
-    const auto rows = graphics::detail::CartesianAbcRows::describe(*source);
-    if (!rows) return GraphicsFrameError::InvalidInput;
+    auto range = graphics::detail::describeCartesianAbc(*source);
+    if (!range) return GraphicsFrameError::InvalidInput;
     try
     {
         GraphicsFrameAssembler builder(context);
         builder.revise(frame);
-        GraphicsRangeFrameLayout layout{rows->width,rows->height,{}};
-        layout.channels.x = layout.channels.y = true;
-        GraphicsRangeFrameWriter output(builder,layout);
-        if (!output.isValid())
-            return output.failure() == GraphicsRangeFrameWriterFailure::SizeLimitExceeded
-                ? GraphicsFrameError::Capacity : GraphicsFrameError::Allocation;
-        for (int y = 0; y < rows->height; ++y)
-        {
-            const auto start = static_cast<std::size_t>(y) * static_cast<std::size_t>(rows->width);
-            rows->write(y,output.xData() + start,output.yData() + start,output.zData() + start);
-        }
-        auto range = output.takeFrame();
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
-        builder.addRange(rangeId,std::move(range),source->descriptor.displayName,source->descriptor.groupId);
+        builder.addRange(rangeId, std::move(*range), source->descriptor.displayName, source->descriptor.groupId);
         auto& descriptor = builder.content().ranges.back().descriptor;
         descriptor.capture = source->descriptor.capture;
         descriptor.derivedFromSources.push_back({source->descriptor.id,std::nullopt});

@@ -9,6 +9,7 @@
 
 #include <GraphicsEngine/GraphicsFrame.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -50,6 +51,69 @@ struct GraphicsRangePosition
     /** False for a sample that the 3D views do not show; the height is NaN then, and X and Y mean nothing. */
     [[nodiscard]] explicit operator bool() const noexcept { return height == height; }
     [[nodiscard]] std::array<double, 3> xyz() const noexcept { return {x, y, height}; }
+};
+
+/** The color of a sample as a screen shows it: black, and false, if a part of it is missing. */
+struct GraphicsColorBytes
+{
+    std::uint8_t red = 0U;
+    std::uint8_t green = 0U;
+    std::uint8_t blue = 0U;
+    bool valid = false;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return valid; }
+};
+
+/** Three channels opened as colors. Integers use the whole range of their bits, and floating-point colors 0 to 1. */
+class GraphicsColorReader final
+{
+public:
+    GraphicsColorReader() noexcept = default;
+    GraphicsColorReader(const GraphicsFrame& frame, const GraphicsColorField& field)
+        : m_parts{frame.read(field.red), frame.read(field.green), frame.read(field.blue)}
+    {
+        for (std::size_t part = 0U; part < m_parts.size(); ++part)
+        {
+            const auto& channel = m_parts[part].channel();
+            m_scales[part] = channel.type == GraphicsSampleType::Float
+                ? 255.0 : 255.0 / static_cast<double>((std::uint64_t{1U} << std::min<unsigned>(channel.bits, 53U)) - 1U);
+        }
+    }
+
+    /** Whether the colors can be read. */
+    [[nodiscard]] explicit operator bool() const noexcept { return m_parts[0] && m_parts[1] && m_parts[2]; }
+
+    [[nodiscard]] GraphicsColorBytes at(const int column, const int row) const noexcept
+    {
+        std::array<std::uint8_t, 3> bytes{};
+        for (std::size_t part = 0U; part < m_parts.size(); ++part)
+        {
+            const double value = m_parts[part].value(column, row).value_or(std::numeric_limits<double>::quiet_NaN())
+                * m_scales[part];
+            if (value != value) return {};
+            bytes[part] = static_cast<std::uint8_t>((value < 0.0 ? 0.0 : value > 255.0 ? 255.0 : value) + 0.5);
+        }
+        return {bytes[0], bytes[1], bytes[2], true};
+    }
+
+    /** Calls `body` once with a function `colors(column, row)`, unless the colors cannot be read. */
+    template <typename Body>
+    void visit(Body&& body) const
+    {
+        if (!*this) return;
+        const auto red = m_parts[0].view<std::uint8_t>();
+        const auto green = m_parts[1].view<std::uint8_t>();
+        const auto blue = m_parts[2].view<std::uint8_t>();
+        if (red && green && blue)
+            body([red = *red, green = *green, blue = *blue](const int column, const int row) noexcept {
+                return GraphicsColorBytes{red(column, row), green(column, row), blue(column, row), true};
+            });
+        else body([this](const int column, const int row) noexcept { return at(column, row); });
+    }
+
+private:
+    std::array<GraphicsChannelReader, 3> m_parts;
+    std::array<double, 3> m_scales{};
 };
 
 /**
@@ -94,6 +158,7 @@ public:
                   numbers(range.x, m_x), numbers(range.y, m_y)};
         m_intensity = open(range.intensity);
         m_confidence = open(range.confidence);
+        if (range.color) m_color = GraphicsColorReader(frame, range.color);
     }
 
     /** Whether the Range can be read. */
@@ -112,6 +177,9 @@ public:
             : channel == RangeFrameChannel::Confidence ? m_confidence
                                                        : m_z;
     }
+
+    /** The colors. They cannot be read if the Range has none. */
+    [[nodiscard]] const GraphicsColorReader& color() const noexcept { return m_color; }
 
     /** The value of one sample; heights are in `unit`. Nothing for an invalid sample and outside the Range. */
     [[nodiscard]] std::optional<double> value(const RangeFrameChannel channel, const int column, const int row,
@@ -280,4 +348,5 @@ private:
     GraphicsFieldReader m_y;
     GraphicsFieldReader m_intensity;
     GraphicsFieldReader m_confidence;
+    GraphicsColorReader m_color;
 };

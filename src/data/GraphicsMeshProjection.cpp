@@ -28,7 +28,7 @@ constexpr double kBoundsPadSamples = 1.0e-9;
 }
 }
 
-GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
+GraphicsResult<GraphicsHeightGrid> GraphicsMeshProjection::project(
     GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh,
     const GraphicsRangeGeometry::ProjectionOptions& options, const std::atomic_bool* cancelled)
 {
@@ -40,7 +40,7 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
         builder, *layout, options.spacing, mesh.coordinateUnit);
     if (!rasterRes) return rasterRes.error();
     auto raster = std::move(rasterRes).value();
-    auto& range = raster.range;
+    const auto& range = raster.range;
 
     const auto [u, v, depth] = layout->axes;
     const bool positive = options.side == GraphicsRangeGeometry::ProjectionSide::Positive;
@@ -138,10 +138,9 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
                 if (!std::isfinite(z)) continue;
 
                 const std::size_t index = rowOffset + static_cast<std::size_t>(col);
-                if (!raster.validMask[index] || (positive ? z > raster.zValues[index] : z < raster.zValues[index]))
+                if (raster.accepts(index, z, positive))
                 {
-                    raster.zValues[index] = z;
-                    raster.validMask[index] = 1;
+                    raster.heights[index] = z;
                     any = true;
                 }
             }
@@ -152,7 +151,5 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
     GraphicsRangeGeometry::detail::testBeforeProjectionSeal(cancelled);
 #endif
     if (!any || stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
-    range.zValues = builder.seal(std::move(raster.zValues));
-    range.validMask = builder.seal(std::move(raster.validMask));
-    return range;
+    return GraphicsHeightGrid{std::move(raster.range), builder.seal(std::move(raster.heights))};
 }
