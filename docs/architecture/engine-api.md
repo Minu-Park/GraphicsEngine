@@ -149,6 +149,19 @@ if (image)
     for (int y = 0; y < height; ++y) camera.readLine(image.row(y));  // rows are image.stride() bytes apart
 ```
 
+A builder can also begin with an existing frame. It shares all samples of that frame, and copies only the channels
+that are edited:
+
+```cpp
+GraphicsFrameBuilder builder(frame);
+auto z = builder.edit<float>(frame.firstRange()->payload.z);  // a copy of the stored numbers
+z.row(10)[5] = 0.0F;
+auto edited = builder.publish();                              // `frame` has not changed
+```
+
+The type must be able to hold every stored number of the channel, so nothing is rounded. The original samples stay in
+the new frame, and the edited resource names them in `derivedFromSources`.
+
 A source component preserves the actual reported encoding identity, when available, and every declared
 readable part (including reported row padding). A source with an unrecognized or unreported encoding
 can retain its bytes without a meaning. An image, a Range, a point cloud or a surface refers to the samples of a

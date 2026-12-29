@@ -10,6 +10,9 @@
  * first accessed, or in publish(). It remembers the first error, so only the result of
  * publish() has to be checked. Samples that the producer does not write have no defined value.
  *
+ * A builder can begin with an existing frame. It refers to the samples of that frame, and edit*() replaces some of
+ * them by a copy that can be written. The existing frame does not change.
+ *
  * The builder is neither copyable nor movable, because the resources that it returns refer
  * to it; they must not outlive it. Destroying it without publishing releases its memory.
  */
@@ -426,6 +429,13 @@ public:
     {
     }
 
+    /** Begins with everything that @p base has. No samples are copied. */
+    explicit GraphicsFrameBuilder(const GraphicsFrame& base, FrameContext& context = FrameContext::local())
+        : GraphicsFrameBuilder(context)
+    {
+        beginWith(base);
+    }
+
     /**
      * Creates one frame in the memory of a host. The builder asks @p source once, for the
      * exact size of everything added until then, so all add*() calls come before the first
@@ -448,6 +458,13 @@ public:
                 fail(GraphicsFrameError::Allocation);
             }
         }
+    }
+
+    /** Begins with everything that @p base has, and uses the memory of a host for what is added or edited. */
+    GraphicsFrameBuilder(const GraphicsFrame& base, GraphicsFrameContextSource& source)
+        : GraphicsFrameBuilder(source)
+    {
+        beginWith(base);
     }
     GraphicsFrameBuilder(const GraphicsFrameBuilder&) = delete;
     GraphicsFrameBuilder& operator=(const GraphicsFrameBuilder&) = delete;
@@ -642,6 +659,46 @@ public:
         return Surface(*this, index);
     }
 
+    /** A resource of the frame that the builder began with, or that was added before. Without an id, the first one. */
+    [[nodiscard]] Image image(const std::string_view id = {}) { return Image(*this, find<GraphicsImage>("image", id)); }
+    [[nodiscard]] Range range(const std::string_view id = {}) { return Range(*this, find<RangeFrame>("range", id)); }
+    [[nodiscard]] PointCloud pointCloud(const std::string_view id = {})
+    {
+        return PointCloud(*this, find<PointCloudData>("point-cloud", id));
+    }
+    [[nodiscard]] Surface surface(const std::string_view id = {})
+    {
+        return Surface(*this, find<SurfaceMeshData>("surface", id));
+    }
+
+    /**
+     * Replaces the samples of one channel of the frame that the builder began with by a copy, which the result writes.
+     * Everything that refers to the channel refers to the copy afterwards and names the original in
+     * `derivedFromSources`. The original samples and all other channels stay where they are.
+     *
+     * The copy holds the stored numbers, without the calibration of a field. T is the type of its samples and must be
+     * able to hold every number of the channel. Missing samples need float or double, where they become NaN. Like
+     * add*(), call it before the first access to samples.
+     */
+    template <typename T>
+    Samples<T> edit(const GraphicsChannelRef& channel)
+    {
+        return editChannels<T>(&channel, 1U);
+    }
+    template <typename T>
+    Samples<T> edit(const GraphicsField& field)
+    {
+        return editChannels<T>(&field.samples, 1U);
+    }
+    /** The same for all channels of an image, whose copy has them side by side in the order of `image.channels`. */
+    template <typename T>
+    Samples<T> edit(const GraphicsImage& image)
+    {
+        std::size_t count = 0U;
+        while (count < image.channels.size() && image.channels[count]) ++count;
+        return editChannels<T>(image.channels.data(), count);
+    }
+
     /**
      * Obtains @p bytes of frame memory before their layout is known, for a device that
      * writes into its destination first. Aligned samples that are added to a resource from the latest such memory stay
@@ -692,7 +749,10 @@ private:
         /** Set if the padding between the rows of the existing samples is left out. */
         std::size_t rowBytes = 0U;
         std::size_t rowStride = 0U;
+        /** Index in m_edits if the part begins as a copy of other channels. */
+        std::size_t edit = kNoEdit;
     };
+    static constexpr std::size_t kNoEdit = (std::numeric_limits<std::size_t>::max)();
 
     /** Up to N elements without memory of their own; only a frame that needs more allocates. */
     template <typename T, std::size_t N>
@@ -844,6 +904,130 @@ private:
             writableSamples(m_assembler.content().sourceComponents[component].payload.partBytes[part]));
     }
 
+    void beginWith(const GraphicsFrame& base)
+    {
+        if (!base.hasResources()) fail(GraphicsFrameError::InvalidInput, "The frame to begin with is empty.");
+        else m_assembler.revise(base);
+    }
+
+    /** Index of a resource. After an error it is one that does not exist, which Resource::entry() creates. */
+    template <typename Payload>
+    [[nodiscard]] std::size_t find(const char* const kind, const std::string_view id)
+    {
+        const auto& candidates = resources<Payload>(m_assembler.content());
+        for (std::size_t index = 0U; index < candidates.size(); ++index)
+            if (id.empty() || candidates[index].descriptor.id == id) return index;
+        failResource(kind, id, "the frame has no such resource");
+        return candidates.size();
+    }
+
+    /** Lets every resource of one kind refer to the copy of a channel. Returns whether one did. */
+    template <typename Payload>
+    [[nodiscard]] bool redirect(const GraphicsChannelRef& from, const GraphicsChannelRef& to)
+    {
+        bool any = false;
+        for (auto& resource : resources<Payload>(m_assembler.content()))
+        {
+            bool changed = false;
+            graphics_frame_detail::forEachChannelRef(resource.payload, [&](GraphicsChannelRef& reference) {
+                if (reference.channel != from.channel || reference.componentId != from.componentId) return;
+                reference = to;
+                changed = true;
+            });
+            if (!changed) continue;
+            any = true;
+            auto& origins = resource.descriptor.derivedFromSources;
+            const bool known = std::any_of(origins.begin(), origins.end(), [&](const GraphicsSourceReference& origin) {
+                return origin.sourceComponentId == from.componentId && !origin.partIndex;
+            });
+            if (!known) origins.push_back({from.componentId, std::nullopt});
+        }
+        return any;
+    }
+
+    template <typename T>
+    [[nodiscard]] Samples<T> editChannels(const GraphicsChannelRef* const references, const std::size_t count)
+    {
+        if (m_assembler.isPublished())
+            fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
+        if (count == 0U || !references[0]) fail(GraphicsFrameError::InvalidInput, "There are no samples to edit.");
+        if (m_error != GraphicsFrameError::None) return Samples<T>(*this, 0U, 0U, 0U);
+
+        auto& content = m_assembler.content();
+        graphics_frame_detail::EditedChannels edited;
+        edited.count = count;
+        edited.copy = &graphics_frame_detail::copyChannels<T>;
+        std::array<GraphicsChannelRef, 4U> originals;
+        std::array<GraphicsChannelRef, 4U> copies;
+        std::array<GraphicsChannel, 4U> channels;
+        std::optional<GraphicsMosaicPattern> mosaic;
+        int width = 0;
+        int height = 0;
+        for (std::size_t i = 0U; i < count; ++i)
+        {
+            // The caller's references can be those that are redirected below.
+            originals[i] = references[i];
+            const char* problem = "the frame has no such samples";
+            std::size_t component = 0U;
+            while (component < content.sourceComponents.size()
+                   && content.sourceComponents[component].descriptor.id != originals[i].componentId)
+                ++component;
+            if (component < content.sourceComponents.size())
+            {
+                const auto& source = content.sourceComponents[component].payload;
+                const auto reader = graphics_frame_detail::readChannel(source, originals[i].channel);
+                T none{};
+                problem = reader.problem();
+                if (problem == nullptr && i != 0U && (reader.width() != width || reader.height() != height))
+                    problem = "the channels have different sizes";
+                if (problem == nullptr && !reader.readRow(0, 0, &none, 0))
+                    problem = "this type cannot hold every stored value";
+                if (problem == nullptr && std::is_integral_v<T> && !reader.isComplete())
+                    problem = "samples are missing, which only float and double can express";
+                if (problem == nullptr)
+                {
+                    width = reader.width();
+                    height = reader.height();
+                    channels[i] = reader.channel();
+                    edited.sources[i] = {component, originals[i].channel};
+                    if (channels[i].role == GraphicsChannelRole::Mosaic) mosaic = graphicsChannelLayout(source.layout).mosaic;
+                }
+            }
+            if (problem != nullptr)
+            {
+                failResource("source-component", originals[i].componentId, problem);
+                return Samples<T>(*this, 0U, 0U, 0U);
+            }
+        }
+
+        const std::string groupId = content.sourceComponents[edited.sources[0U].component].descriptor.groupId;
+        const std::size_t target = graphics_frame_detail::appendAddedSamples(
+            content, originals[0U].componentId, groupId, graphics_frame_detail::kEditedSamples);
+        auto& component = content.sourceComponents[target];
+        const std::size_t part = graphics_frame_detail::declareCopiedPart<T>(component, width, height, channels.data(),
+                                                                             copies.data(), count);
+        component.payload.layout.mosaic = std::move(mosaic);
+        for (std::size_t i = 0U; i < count; ++i)
+        {
+            const bool images = redirect<GraphicsImage>(originals[i], copies[i]);
+            const bool ranges = redirect<RangeFrame>(originals[i], copies[i]);
+            const bool pointClouds = redirect<PointCloudData>(originals[i], copies[i]);
+            const bool surfaces = redirect<SurfaceMeshData>(originals[i], copies[i]);
+            if (!images && !ranges && !pointClouds && !surfaces)
+                failResource("source-component", originals[i].componentId, "no resource uses the samples to edit");
+        }
+
+        const std::size_t rowSamples = static_cast<std::size_t>(width) * count;
+        Pending pending;
+        pending.part = part;
+        pending.bytes = rowSamples * static_cast<std::size_t>(height) * sizeof(T);
+        pending.alignment = alignof(T);
+        pending.edit = m_edits.size();
+        m_edits.push_back(edited);
+        declare(pending, target);
+        return Samples<T>(*this, target, part, rowSamples);
+    }
+
     [[nodiscard]] static constexpr const char* kindName(const Component kind) noexcept
     {
         return kind == Component::Range ? "range" : kind == Component::PointCloud ? "point-cloud" : "surface";
@@ -863,11 +1047,14 @@ private:
         m_pending.add(pending);
     }
 
-    void fail(const GraphicsFrameError error, std::string reason = {}) noexcept
+    void fail(const GraphicsFrameError error, std::string reason = {})
     {
         if (m_error != GraphicsFrameError::None) return;
         m_error = error;
         m_errorReason = std::move(reason);
+        if (m_source != nullptr)
+            Access::reportError(*m_source, error,
+                                m_errorReason.empty() ? graphics_frame_detail::errorText(error) : m_errorReason);
     }
 
     void failResource(const char* const kind, const std::string_view id, const char* const problem,
@@ -966,7 +1153,7 @@ private:
         });
         if (hasDeferredInputs) keepDeferredInputsPending();
         else m_pending.clear();
-        return true;
+        return m_error == GraphicsFrameError::None;
     }
 
     [[nodiscard]] static bool alignFixedOffset(
@@ -1242,24 +1429,21 @@ private:
         if (reservedBytes != 0U) m_reservedMemory = block.subspan(0U, reservedBytes);
         m_pending.forEach([&](const Pending& pending) { place(pending, block, memory + pending.offset); });
         m_pending.clear();
-        return true;
+        return m_error == GraphicsFrameError::None;
     }
 
-    /** A source gives the memory of a frame once. */
+    /** A source gives the memory of a frame once, unless it allows more. */
     [[nodiscard]] bool openSource(const std::size_t bytes)
     {
         if (m_source == nullptr) return true;
-        if (m_sourceOpened)
-        {
-            fail(GraphicsFrameError::InvalidInput,
-                 "A resource was added after the memory of the frame was obtained. Add every resource before filling one.");
-            return false;
-        }
-        m_sourceOpened = true;
-        auto context = Access::beginFrame(*m_source, bytes);
+        const bool more = std::exchange(m_sourceOpened, true);
+        auto context = more ? Access::beginMoreMemory(*m_source, bytes) : Access::beginFrame(*m_source, bytes);
         if (!context)
         {
-            fail(context.error());
+            if (more && context.error() == GraphicsFrameError::InvalidInput)
+                fail(context.error(), "A resource was added after the memory of the frame was obtained. "
+                                      "Add every resource before filling one.");
+            else fail(context.error());
             return false;
         }
         m_sourceContext.emplace(std::move(context).value());
@@ -1270,7 +1454,14 @@ private:
     void place(const Pending& pending, const GraphicsSpan<std::uint8_t>& block, std::uint8_t* const memory)
     {
         const auto* const input = static_cast<const std::uint8_t*>(pending.inputSamples);
-        if (input != nullptr && pending.rowStride == 0U) std::memcpy(memory, input, pending.bytes);
+        if (pending.edit != kNoEdit)
+        {
+            const auto& edited = m_edits[pending.edit];
+            if (const char* const problem = edited.copy(m_assembler.content(), edited, memory); problem != nullptr)
+                failResource("source-component",
+                             m_assembler.content().sourceComponents[pending.component].descriptor.id, problem);
+        }
+        else if (input != nullptr && pending.rowStride == 0U) std::memcpy(memory, input, pending.bytes);
         else if (input != nullptr)
             for (std::size_t row = 0U; row * pending.rowBytes < pending.bytes; ++row)
                 std::memcpy(memory + row * pending.rowBytes, input + row * pending.rowStride,
@@ -1287,6 +1478,7 @@ private:
     GraphicsSpan<std::uint8_t> m_reservedMemory;
     InlineList<Pending, 8U> m_pending;
     InlineList<AddedSamples, 4U> m_addedSamples;
+    std::vector<graphics_frame_detail::EditedChannels> m_edits;
     bool m_sourceOpened = false;
     bool m_fixedBuffer = false;
     bool m_fixedNeedsFallback = false;
