@@ -42,7 +42,6 @@ public:
     /** Installs a payload packed off the GUI thread; stamps the inspection
      *  revision and resource here, then presents it without copying vertices. */
     bool installPreparedDrawPayload(std::optional<DrawPayload> payload, std::uint64_t revision);
-    void setRangeFrame(RangeFrame&&, std::uint64_t revision);
     void setPointCloud(PointCloudData&&, std::uint64_t revision);
     void setPointCloud(PointCloudData&&, GraphicsRangeHandle,
                        std::vector<std::size_t>, std::uint64_t revision);

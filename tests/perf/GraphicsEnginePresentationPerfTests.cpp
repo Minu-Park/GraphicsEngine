@@ -2,7 +2,7 @@
  * @brief Private RHI presentation comparison; never a product render policy.
  */
 #include "engine/GraphicsViewer.h"
-#include "GraphicsRangeFixture.h"
+#include "../GraphicsRangeFixture.h"
 #include "PerfPresentation.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"

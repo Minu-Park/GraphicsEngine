@@ -25,7 +25,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
-#include "GraphicsRangeFixture.h"
+#include "../GraphicsRangeFixture.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "graphics/image/ImageViewWidget.h"

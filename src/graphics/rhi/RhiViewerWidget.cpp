@@ -217,18 +217,6 @@ bool RhiViewerWidget::installPreparedDrawPayload(std::optional<DrawPayload> payl
     return visible;
 }
 
-void RhiViewerWidget::setRangeFrame(RangeFrame&& frame, const std::uint64_t revision)
-{
-    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
-    assembler.addRange("range", std::move(frame));
-    auto published = std::move(assembler).publish();
-    GraphicsRangeHandle source;
-    if (published) source = GraphicsRangeHandle(published.value(), published.value().ranges().front());
-    auto topology = source ? GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(source) : nullptr;
-    if (topology) setPreparedRange(std::move(topology), std::move(source), revision);
-    else present(std::nullopt, revision);
-}
-
 void RhiViewerWidget::setPointCloud(PointCloudData&& points, const std::uint64_t revision)
 {
     present(makeDrawPayload(points, ++m_internalRevision), revision);

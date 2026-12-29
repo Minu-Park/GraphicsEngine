@@ -1,6 +1,7 @@
 #include "QtTestHangLimit.h"
 #include "data/GraphicsResourceHandle.h"
 #include "data/GraphicsRangeReader.h"
+#include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "GraphicsRangeFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsFileDialog.h"
@@ -57,11 +58,18 @@ std::string nextRangeSourceId(GraphicsFrameAssembler& builder)
     return "graphics.test.range." + std::to_string(builder.content().sourceComponents.size());
 }
 
-double loadedRangeValue(const GraphicsFrame& frame, const RangeFrame& range, const int column, const int row)
+std::optional<double> loadedRangeValue(const GraphicsFrame& frame, const int column, const int row)
 {
     const GraphicsRangeHandle handle(frame, frame.ranges().front());
-    (void)range;
-    return GraphicsRangeReader(handle).value(RangeFrameChannel::Range, column, row, handle->lengthUnit).value_or(0.0);
+    return GraphicsRangeReader(handle).value(RangeFrameChannel::Range, column, row, handle->lengthUnit);
+}
+
+/** Shows the first Range of the frame as a surface, as the 3D backend does. */
+bool showRange(ge::rhi::RhiViewerWidget& widget, const GraphicsFrame& frame, const std::uint64_t revision)
+{
+    GraphicsRangeHandle range(frame, frame.ranges().front());
+    auto topology = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(range);
+    return topology && widget.setPreparedRange(std::move(topology), std::move(range), revision);
 }
 
 QObject* viewer3DBackend(const GraphicsViewer& viewer)
@@ -193,9 +201,8 @@ GraphicsFrame scalarFrame(std::uint32_t first)
     return frame ? std::move(frame).value() : GraphicsFrame{};
 }
 
-GraphicsFrame rangeFrame(float depth, std::uint16_t raw, float intensity)
+GraphicsFrame rangeFrame(float depth, float intensity)
 {
-    (void)raw;
     GraphicsFrameAssembler builder;
     RangeFrame range;
     range.width = range.height = 3;
@@ -651,7 +658,6 @@ private slots:
         widget.resize(640, 480);
         std::uint64_t revision = 0;
         const auto present = [&](const GraphicsFrame& frame) {
-            const auto range = frame.ranges().front().payload;
             const GraphicsRangeHandle rangeHandle(frame, frame.ranges().front());
             if (pointCloud) {
                 GraphicsFrameAssembler builder(GraphicsFrameContext::local());
@@ -661,7 +667,7 @@ private slots:
                 widget.setPointCloud(std::move(cloud).value(), rangeHandle,
                                      std::move(rows), ++revision);
             } else {
-                widget.setRangeFrame(RangeFrame(range), ++revision);
+                QVERIFY(showRange(widget, frame, ++revision));
             }
         };
         const GraphicsFrame first = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
@@ -692,7 +698,7 @@ private slots:
     {
         ge::rhi::RhiViewerWidget widget;
         widget.resize(640, 480);
-        widget.setRangeFrame(RangeFrame(explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3}).ranges().front().payload), 1);
+        QVERIFY(showRange(widget, explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3}), 1));
         widget.rotateCamera(37, 23);
         widget.zoomCamera(1.4);
         const auto tilted = widget.cameraState();
@@ -734,7 +740,7 @@ private slots:
         const auto present = [&](ge::rhi::RhiViewerWidget& widget) {
             widget.resize(640, 480);
             widget.setScreenProjection(projection);
-            widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+            QVERIFY(showRange(widget, frame, 1));
         };
         const std::array<std::array<double, 3>, 2> samples{{{0.0, 0.0, 0.0}, {0.5, 0.4, 0.0}}};
         ge::rhi::RhiViewerWidget source;
@@ -748,7 +754,7 @@ private slots:
         if (reflected) {
             ge::rhi::RhiViewerWidget unprojected;
             unprojected.resize(640, 480);
-            unprojected.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+            QVERIFY(showRange(unprojected, frame, 1));
             QVERIFY(unprojected.setCameraState(*captured));
             const auto plain = projectedDisplayPoint(unprojected, samples[1][0], samples[1][1], samples[1][2]);
             QVERIFY2(std::abs(plain[1] - expected[1][1]) > 1.0,
@@ -797,7 +803,7 @@ private slots:
         ge::rhi::RhiViewerWidget widget;
         widget.resize(width, height);
         const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 0, 0, 0});
-        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        QVERIFY(showRange(widget, frame, 1));
         widget.setScreenProjection({rotation, reflected});
         const auto project = [&widget](const double x, const double y) {
             return projectedDisplayPoint(widget, x, y, 0.0);
@@ -828,7 +834,7 @@ private slots:
         widget.resize(640, 480);
         widget.setScreenProjection({0.0, true});
         const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
-        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        QVERIFY(showRange(widget, frame, 1));
         QCOMPARE(widget.screenProjection().reflected, true);
         QVERIFY(widget.cameraState());
         widget.clearData();
@@ -837,10 +843,10 @@ private slots:
         QVERIFY(!widget.cameraState());
         QVERIFY(!widget.hasTriangles());
         QCOMPARE(widget.stagedInspectionRevision(), std::uint64_t(0U));
-        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 2);
+        QVERIFY(showRange(widget, frame, 2));
         ge::rhi::RhiViewerWidget reference;
         reference.resize(640, 480);
-        reference.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        QVERIFY(showRange(reference, frame, 1));
         QCOMPARE(widget.cameraState()->focalPoint, reference.cameraState()->focalPoint);
         for (const auto& point : {std::array{0.0, 0.0, 0.0}, std::array{1.0, 1.0, 3.0}}) {
             const auto actual = projectedDisplayPoint(widget, point[0], point[1], point[2]);
@@ -855,7 +861,7 @@ private slots:
         ge::rhi::RhiViewerWidget widget;
         widget.resize(640, 480);
         const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 0, 0, 0});
-        widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+        QVERIFY(showRange(widget, frame, 1));
         widget.setScreenProjection({30.0, false});
         const auto orthogonality = [&widget] {
             const auto origin = projectedDisplayPoint(widget, 0.0, 0.0, 0.0);
@@ -884,7 +890,7 @@ private slots:
             ge::rhi::RhiViewerWidget widget;
             widget.resize(640, 480);
             widget.setScreenProjection({0.0, reflected});
-            widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 1);
+            QVERIFY(showRange(widget, frame, 1));
             const auto surfaceCamera = widget.cameraState();
             QVERIFY(surfaceCamera);
             const auto sample = projectedDisplayPoint(widget, 1.0, 1.0, 3.0);
@@ -902,7 +908,7 @@ private slots:
             const auto cloudDisplay = projectedDisplayPoint(widget, 1.0, 1.0, 3.0);
             QVERIFY(std::abs(cloudDisplay[0] - sample[0]) < 1e-6
                     && std::abs(cloudDisplay[1] - sample[1]) < 1e-6);
-            widget.setRangeFrame(RangeFrame(frame.ranges().front().payload), 3);
+            QVERIFY(showRange(widget, frame, 3));
             QCOMPARE(widget.screenProjection().reflected, reflected);
             QCOMPARE(widget.cameraState()->position, surfaceCamera->position);
         }
@@ -915,7 +921,7 @@ private slots:
         InitialView3D hint;
         hint.parallelProjection = true;
         widget.setInitialViewHint(hint);
-        widget.setRangeFrame(RangeFrame(explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3}).ranges().front().payload), 1);
+        QVERIFY(showRange(widget, explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3}), 1));
         QVERIFY(widget.cameraState()->parallelProjection);
         widget.setPointCloud(directPointCloud(0.5f, 2), 2);
         QVERIFY(widget.cameraState()->parallelProjection);
@@ -925,7 +931,6 @@ private slots:
     {
         const auto frame = explicitRangeFrame({0, 1, 0, 1}, {0, 0, 1, 1}, {0, 1, 2, 3});
         QVERIFY(frame.isValid());
-        const auto grid = frame.ranges().front().payload;
         ge::rhi::RhiViewerWidget widget;
         widget.resize(640, 480);
         widget.setPreserveCameraOnHintChange(true);
@@ -938,13 +943,13 @@ private slots:
         second.viewUp = {0, -1, 0};
         second.parallelProjection = false;
         widget.setInitialViewHint(first);
-        widget.setRangeFrame(RangeFrame(grid), 1);
+        QVERIFY(showRange(widget, frame, 1));
         const auto initial = widget.cameraState();
         QVERIFY(initial && initial->parallelProjection);
         const auto direction = cameraDirection(*initial);
         QVERIFY(direction[2] < -0.99);
         widget.setInitialViewHint(second);
-        widget.setRangeFrame(RangeFrame(grid), 2);
+        QVERIFY(showRange(widget, frame, 2));
         const auto switched = widget.cameraState();
         QVERIFY(switched && switched->parallelProjection);
         QCOMPARE(switched->position, initial->position);
@@ -957,7 +962,7 @@ private slots:
             QVERIFY(std::abs(resetDirection[axis] - direction[axis]) < 1e-9);
         widget.clearData();
         widget.setInitialViewHint(second);
-        widget.setRangeFrame(RangeFrame(grid), 3);
+        QVERIFY(showRange(widget, frame, 3));
         const auto afterClear = widget.cameraState();
         QVERIFY(afterClear && !afterClear->parallelProjection);
         const auto clearDirection = cameraDirection(*afterClear);
@@ -1262,7 +1267,7 @@ private slots:
         viewer.resize(740,520);
         viewer.show();
         QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
-        QCOMPARE(viewer.setFrame(rangeFrame(350.f,101,11.f)).status,GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(rangeFrame(350.f, 11.f)).status,GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native != nullptr);
@@ -1408,7 +1413,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded,4,graphics_test::hangLimitMs);
         restored = viewer.activeSourceSnapshot();
         QVERIFY(restored && restored->root && restored->root->ranges().size() == 1);
-        QCOMPARE(loadedRangeValue(*restored->root, restored->root->ranges().front().payload, 1, 1), 515.0);
+        QCOMPARE(loadedRangeValue(*restored->root, 1, 1), std::optional<double>(515.0));
 
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         savePath = gfdPath;
@@ -1435,7 +1440,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(loaded,5,graphics_test::hangLimitMs);
         restored = viewer.activeSourceSnapshot();
         QVERIFY(restored && restored->root && restored->root->ranges().size() == 1);
-        QCOMPARE(loadedRangeValue(*restored->root, restored->root->ranges().front().payload, 1, 1), 515.0);
+        QCOMPARE(loadedRangeValue(*restored->root, 1, 1), std::optional<double>(515.0));
 
 #ifdef GRAPHICSENGINE_TEST_VTK_FILE_ADDON
         QVERIFY(GraphicsSceneFileLoader::supportsFile(imagePath)); // explicit depth PNG
@@ -1578,7 +1583,7 @@ private slots:
         QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
         QVERIFY(values.isValid());
 
-        QCOMPARE(viewer.setFrame(rangeFrame(350.f, 101, 11.f)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(rangeFrame(350.f, 11.f)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
         QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
@@ -1605,8 +1610,8 @@ private slots:
         };
         QVERIFY(drawPixel(hit) != picture.pixel(1,1));
         QCOMPARE(drawPixel(hole),picture.pixel(1,1));
-        const QString valueA = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -300.000 \u00B5m  Intensity 11");
-        const QString valueB = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -100.000 \u00B5m  Intensity 29");
+        const QString valueA = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -300.000 \u00B5m  Raw 350  Intensity 11");
+        const QString valueB = QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z -100.000 \u00B5m  Raw 450  Intensity 29");
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),valueA,graphics_test::hangLimitMs);
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hole);
@@ -1614,7 +1619,7 @@ private slots:
 
         const auto a = native->property("submittedInspectionRevision").toULongLong();
         native->setUpdatesEnabled(false);
-        QCOMPARE(viewer.setFrame(rangeFrame(450.f, 202, 29.f)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(rangeFrame(450.f, 29.f)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong() > a,graphics_test::hangLimitMs);
         const auto b = native->property("stagedInspectionRevision").toULongLong();
         QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),a);
@@ -1871,7 +1876,7 @@ private slots:
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
         QVERIFY(native && readout);
-        QCOMPARE(viewer.setFrame(rangeFrame(350,101,11)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(rangeFrame(350, 11)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
         QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
@@ -1888,14 +1893,14 @@ private slots:
         const QPoint hit{native->width() / 2 - native->height() / 4 + 5,
                          native->height() / 2 + native->height() / 4 - 5};
         for (const auto& frame : std::array{
-                 std::tuple{350.f, std::uint16_t{101}, "-300.000", true},
-                 std::tuple{-99500.f, std::uint16_t{202}, "-200000.000", true},
-                 std::tuple{15500.f, std::uint16_t{303}, "30000.000", false},
-                 std::tuple{10495.f, std::uint16_t{404}, "19990.000", true}}) {
-            const auto [depth, raw, expectedZ, visible] = frame;
-            if (raw != 101) {
+                 std::tuple{350.f, "-300.000", true},
+                 std::tuple{-99500.f, "-200000.000", true},
+                 std::tuple{15500.f, "30000.000", false},
+                 std::tuple{10495.f, "19990.000", true}}) {
+            const auto [depth, expectedZ, visible] = frame;
+            if (depth != 350.f) {
                 const auto previous = native->property("submittedInspectionRevision").toULongLong();
-                QCOMPARE(viewer.setFrame(rangeFrame(depth,raw,11)).status, GraphicsSubmitStatus::Accepted);
+                QCOMPARE(viewer.setFrame(rangeFrame(depth, 11)).status, GraphicsSubmitStatus::Accepted);
                 QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > previous,graphics_test::hangLimitMs);
             }
             QVERIFY(viewer.viewState().camera3D.has_value());
@@ -1910,10 +1915,10 @@ private slots:
             const auto painted = picture.pixel(hit.x() * picture.width() / native->width(),
                                                 hit.y() * picture.height() / native->height());
             QVERIFY2((painted != picture.pixel(1,1)) == visible,
-                qPrintable(QStringLiteral("Expected actual framebuffer visibility=%1 for Range sample %2").arg(visible).arg(raw)));
+                qPrintable(QStringLiteral("Expected actual framebuffer visibility=%1 for Range sample %2").arg(visible).arg(depth)));
             QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
-            const QString expected = visible ? QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z %1 \u00B5m  Intensity 11")
-                                                    .arg(QString::fromLatin1(expectedZ)) : QString{};
+            const QString expected = visible ? QStringLiteral("Sample 0  X -1000.000  Y -1000.000 (\u00B5m)  Z %1 \u00B5m  Raw %2  Intensity 11")
+                                                    .arg(QString::fromLatin1(expectedZ)).arg(depth) : QString{};
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expected,graphics_test::hangLimitMs);
         }
     }
@@ -1930,7 +1935,7 @@ private slots:
         QFETCH(bool, pointCloud);
         using Rgb = std::array<std::uint8_t, 3>;
         constexpr Rgb rgbA{201,30,10}, rgbB{35,56,187};
-        const auto makeFrame = [](float depth, std::uint16_t raw, std::optional<Rgb> firstColor,
+        const auto makeFrame = [](float depth, std::optional<Rgb> firstColor,
                                   std::optional<float> confidence, bool confidenceValid = true) {
             RangeFrame range;
             range.width = range.height = 2;
@@ -1941,7 +1946,6 @@ private slots:
             range.z.offset = 1000000.011;
             range.xScale = range.yScale = .020;
             range.z.scale = .009;
-            (void)raw;
             GraphicsFrameAssembler builder;
             auto z = builder.adopt(std::vector<float>(4,depth));
             if (!z) return GraphicsFrame{};
@@ -1979,7 +1983,7 @@ private slots:
         QVERIFY(native && readout && backend);
         QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
         QVERIFY(values.isValid());
-        QCOMPARE(viewer.setFrame(makeFrame(1,101,rgbA,.5f)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(1,rgbA,.5f)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(pointCloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
         const auto pixels = native->grabFramebuffer().size();
@@ -2010,8 +2014,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),graphics_test::hangLimitMs);
 
         const QString prefix = QStringLiteral("Sample 0  X 1000000.007  Y -999999.994 (mm)  Z ");
-        const QString textA = prefix + QStringLiteral("1000000.020 mm  Confidence 0.5  RGB [201, 30, 10]");
-        const QString textB = prefix + QStringLiteral("1000000.029 mm  Confidence 0.50000006  RGB [35, 56, 187]");
+        const QString textA = prefix + QStringLiteral("1000000.020 mm  Raw 1  Confidence 0.5  RGB [201, 30, 10]");
+        const QString textB = prefix + QStringLiteral("1000000.029 mm  Raw 2  Confidence 0.50000006  RGB [35, 56, 187]");
         const auto pictureA = native->grabFramebuffer();
         QCOMPARE(pictureA.size(),pixels);
         if (pointCloud) QCOMPARE(pictureA.pixelColor(px,py).rgb(), QColor(201,30,10).rgb());
@@ -2021,7 +2025,7 @@ private slots:
 
         const auto revisionA = native->property("submittedInspectionRevision").toULongLong();
         native->setUpdatesEnabled(false);
-        QCOMPARE(viewer.setFrame(makeFrame(2,202,rgbB,std::nextafter(.5f,1.f))).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(2,rgbB,std::nextafter(.5f,1.f))).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong() > revisionA,graphics_test::hangLimitMs);
         QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),revisionA);
         // A fresh pick still reads A while B is queued. The busy overlay
@@ -2042,17 +2046,17 @@ private slots:
         else QVERIFY(pictureB.pixel(px,py) != pictureB.pixel(1,1));
 
         const auto revisionB = native->property("submittedInspectionRevision").toULongLong();
-        QCOMPARE(viewer.setFrame(makeFrame(3,303,std::nullopt,.75f,false)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(3,std::nullopt,.75f,false)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionB,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.038 mm"),graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.038 mm  Raw 3"),graphics_test::hangLimitMs);
         const auto revisionC = native->property("submittedInspectionRevision").toULongLong();
-        QCOMPARE(viewer.setFrame(makeFrame(4,404,std::nullopt,0.f)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(4,std::nullopt,0.f)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionC,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.047 mm  Confidence 0"),graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.047 mm  Raw 4  Confidence 0"),graphics_test::hangLimitMs);
         const auto revisionD = native->property("submittedInspectionRevision").toULongLong();
-        QCOMPARE(viewer.setFrame(makeFrame(5,505,std::nullopt,std::nullopt)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(makeFrame(5,std::nullopt,std::nullopt)).status, GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionD,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.056 mm"),graphics_test::hangLimitMs);
+        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.056 mm  Raw 5"),graphics_test::hangLimitMs);
     }
 
     void orbitRefitsClipDepthForAFlatRange_data()
@@ -2072,12 +2076,12 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
-        QCOMPARE(viewer.setFrame(rangeFrame(350,101,11)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(rangeFrame(350, 11)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
         if (liveBoundsChange) {
             const auto previous = native->property("submittedInspectionRevision").toULongLong();
-            QCOMPARE(viewer.setFrame(rangeFrame(450,202,11)).status, GraphicsSubmitStatus::Accepted);
+            QCOMPARE(viewer.setFrame(rangeFrame(450, 11)).status, GraphicsSubmitStatus::Accepted);
             QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > previous,graphics_test::hangLimitMs);
         }
         const auto baseline = paintedSamples(native->grabFramebuffer());
@@ -2219,7 +2223,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         QVERIFY(native);
-        QCOMPARE(viewer.setFrame(rangeFrame(350,101,11)).status, GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(rangeFrame(350, 11)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
         GraphicsCameraState camera;
@@ -3002,7 +3006,7 @@ private slots:
     void organizedReadoutFollowsSubmittedRowAndColumn()
     {
         QFETCH(bool,cloud);
-        const auto frameFor = [](int width,float depth,std::uint16_t raw,bool masked,
+        const auto frameFor = [](int width,float depth,bool masked,
                                  const char* id="primary",
                                  GraphicsLengthUnit unit=GraphicsLengthUnit::Micrometer,
                                  bool pixelGrid=false) {
@@ -3021,7 +3025,6 @@ private slots:
             }
             range.z.scale=.002*scale;
             range.z.offset=-scale;
-            (void)raw;
             const auto index=static_cast<std::size_t>(width+1); // Original column 1, row 1.
             std::vector<std::uint8_t> valid(static_cast<std::size_t>(width*3),1);
             valid[index]=masked ? 0 : 1;
@@ -3056,7 +3059,7 @@ private slots:
         showIn(GraphicsLengthDisplayUnit::Millimeter);
         const auto plane=GraphicsReferencePlane::fromPointAndNormal({999.5,0.,.2},{3,0,4});
         QVERIFY(plane && !viewer.setRangeInspectionReferencePlane(plane)); // No selection yet.
-        QCOMPARE(viewer.setFrame(frameFor(3,350,101,false)).status,GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(frameFor(3,350,false)).status,GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
         GraphicsCameraState camera;
@@ -3091,9 +3094,9 @@ private slots:
             QCoreApplication::sendEvent(native,&click);
         };
         pick();
-        const QString originalA=QStringLiteral("Sample 4  X 1000.000  Y 0.000 (mm)  Z -0.300 mm");
+        const QString originalA=QStringLiteral("Sample 4  X 1000.000  Y 0.000 (mm)  Z -0.300 mm  Raw 350");
         const QString expectedA=originalA+QStringLiteral("  Plane deviation -0.1 mm");
-        const QString expectedB=QStringLiteral("Sample 5  X 1000.000  Y 0.000 (mm)  Z -0.100 mm  Plane deviation +0.06 mm");
+        const QString expectedB=QStringLiteral("Sample 5  X 1000.000  Y 0.000 (mm)  Z -0.100 mm  Raw 450  Plane deviation +0.06 mm");
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),originalA,graphics_test::hangLimitMs);
         const auto marker = [&] { return markerCenter(native->grab().toImage(),native->size()); };
         QTRY_VERIFY_WITH_TIMEOUT(marker() && QLineF(*marker(),position).length()<4.,graphics_test::hangLimitMs);
@@ -3105,9 +3108,9 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(readout->text(),expectedA,graphics_test::hangLimitMs);
         for (const auto& [shown,text] : {
                  std::pair{GraphicsLengthDisplayUnit::Automatic,
-                     QStringLiteral("Sample 4  X 1000000.000  Y 0.000 (\u00B5m)  Z -300.000 \u00B5m  Plane deviation -100 \u00B5m")},
+                     QStringLiteral("Sample 4  X 1000000.000  Y 0.000 (\u00B5m)  Z -300.000 \u00B5m  Raw 350  Plane deviation -100 \u00B5m")},
                  std::pair{GraphicsLengthDisplayUnit::Nanometer,
-                     QStringLiteral("Sample 4  X 1000000000.000  Y 0.000 (nm)  Z -300000.000 nm  Plane deviation -100000 nm")},
+                     QStringLiteral("Sample 4  X 1000000000.000  Y 0.000 (nm)  Z -300000.000 nm  Raw 350  Plane deviation -100000 nm")},
                  std::pair{GraphicsLengthDisplayUnit::Millimeter,expectedA}}) {
             showIn(shown);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),text,graphics_test::hangLimitMs);
@@ -3115,7 +3118,7 @@ private slots:
 
         const auto a=native->property("submittedInspectionRevision").toULongLong();
         native->setUpdatesEnabled(false);
-        QCOMPARE(viewer.setFrame(frameFor(4,450,202,false)).status,GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(frameFor(4,450,false)).status,GraphicsSubmitStatus::Accepted);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong()>a,graphics_test::hangLimitMs);
         const auto b=native->property("stagedInspectionRevision").toULongLong();
         QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),a);
@@ -3134,41 +3137,41 @@ private slots:
         qInfo() << "Submitted calibrated reference plane:" << logged(expectedA) << logged(expectedB);
 
         for (const auto& frame : std::array{
-            std::tuple{500.f,std::uint16_t{303},true,"Picked sample has no valid point"},
-            std::tuple{550.f,std::uint16_t{404},false,"Sample 5  X 1000.000  Y 0.000 (mm)  Z 0.100 mm  Plane deviation +0.22 mm"}}) {
-            const auto [z,raw,masked,expected] = frame;
+            std::tuple{500.f,true,"Picked sample has no valid point"},
+            std::tuple{550.f,false,"Sample 5  X 1000.000  Y 0.000 (mm)  Z 0.100 mm  Raw 550  Plane deviation +0.22 mm"}}) {
+            const auto [z,masked,expected] = frame;
             const auto before=native->property("submittedInspectionRevision").toULongLong();
-            QCOMPARE(viewer.setFrame(frameFor(4,z,raw,masked)).status,GraphicsSubmitStatus::Accepted);
+            QCOMPARE(viewer.setFrame(frameFor(4,z,masked)).status,GraphicsSubmitStatus::Accepted);
             QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,graphics_test::hangLimitMs);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),QString::fromLatin1(expected),graphics_test::hangLimitMs);
             QTRY_COMPARE_WITH_TIMEOUT(marker().has_value(),!masked,graphics_test::hangLimitMs);
         }
         {
             const auto before=native->property("submittedInspectionRevision").toULongLong();
-            QCOMPARE(viewer.setFrame(frameFor(4,550,414,false,"primary",GraphicsLengthUnit::Unspecified)).status,
+            QCOMPARE(viewer.setFrame(frameFor(4,550,false,"primary",GraphicsLengthUnit::Unspecified)).status,
                      GraphicsSubmitStatus::Accepted);
             QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,graphics_test::hangLimitMs);
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
-                QStringLiteral("Sample 5  X 1000.000  Y 0.000  Z 0.100"),graphics_test::hangLimitMs);
+                QStringLiteral("Sample 5  X 1000.000  Y 0.000  Z 0.100  Raw 550"),graphics_test::hangLimitMs);
             QVERIFY(!viewer.setRangeInspectionReferencePlane(plane));
         }
         // A new Range page is not the captured source row/column, even if its
         // geometry and the pixel under the cursor are identical.
         const auto before=native->property("submittedInspectionRevision").toULongLong();
-        QCOMPARE(viewer.setFrame(frameFor(4,600,505,false,"replacement")).status,GraphicsSubmitStatus::Accepted);
+        QCOMPARE(viewer.setFrame(frameFor(4,600,false,"replacement")).status,GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(cloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
         QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>before,graphics_test::hangLimitMs);
         QTRY_VERIFY_WITH_TIMEOUT(readout->text().isEmpty(),graphics_test::hangLimitMs);
         QVERIFY(!marker());
 
         pick();
-        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Z 0.200 mm")),graphics_test::hangLimitMs);
+        QTRY_VERIFY_WITH_TIMEOUT(readout->text().contains(QStringLiteral("Z 0.200 mm  Raw 600")),graphics_test::hangLimitMs);
         QTRY_VERIFY_WITH_TIMEOUT(marker(),graphics_test::hangLimitMs);
 
         QVERIFY(!readout->text().contains(QStringLiteral("Plane deviation")));
         if (!cloud) {
             const auto beforeGrid=native->property("submittedInspectionRevision").toULongLong();
-            QCOMPARE(viewer.setFrame(frameFor(4,550,515,false,"pixels",GraphicsLengthUnit::Micrometer,true)).status,
+            QCOMPARE(viewer.setFrame(frameFor(4,550,false,"pixels",GraphicsLengthUnit::Micrometer,true)).status,
                      GraphicsSubmitStatus::Accepted);
             viewer.setDisplayMode(GraphicsDisplayMode::Surface3D);
             QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong()>beforeGrid,graphics_test::hangLimitMs);
@@ -3179,7 +3182,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(!rendered.isEmpty(),graphics_test::hangLimitMs);
             pick();
             QTRY_COMPARE_WITH_TIMEOUT(readout->text(),
-                QStringLiteral("Sample 5  X 1.000  Y 1.000 (px)  Z 0.100 mm"),graphics_test::hangLimitMs);
+                QStringLiteral("Sample 5  X 1.000  Y 1.000 (px)  Z 0.100 mm  Raw 550"),graphics_test::hangLimitMs);
             QVERIFY(!viewer.setRangeInspectionReferencePlane(plane));
         }
         viewer.clearData();

@@ -2926,7 +2926,7 @@ private slots:
         QVERIFY(handle.isValid());
         QVERIFY(frame.usesPixelGridXY());
         QVERIFY(!frame.hasUniformPhysicalXY());
-        QVERIFY(frame.hasPhysicalXY() == false);
+        QVERIFY(!frame.hasPhysicalXY());
         QVERIFY(handle->canDeriveSurface());
         QVERIFY(!handle->canDerivePointCloud());
         const GraphicsRangeReader reader(handle);
@@ -2953,7 +2953,8 @@ private slots:
         QVERIFY(physicalHandle->canDeriveSurface());
         const GraphicsRangeReader physicalReader(physicalHandle);
         QCOMPARE(physicalReader.physicalXY(1, 1, GraphicsLengthUnit::Millimeter).x, 0.102);
-        QCOMPARE(physicalReader.physicalXY(1, 1, GraphicsLengthUnit::Millimeter).x, 0.102);
+        QCOMPARE(physicalReader.physicalXY(1, 1, GraphicsLengthUnit::Millimeter).y, 0.053);
+        QCOMPARE(physicalReader.position(1, 1).x, 0.102);
     }
 
     void micrometerUsesSiSymbol()

@@ -792,7 +792,6 @@ private slots:
         QFETCH(double, zoom);
         QFETCH(int, rangeMode);
         RangeSamples range;
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 4; range.height = 3;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -865,7 +864,6 @@ private slots:
         QFETCH(int, channel);
         QFETCH(bool, valid);
         RangeSamples range;
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 3;
         range.lengthUnit = GraphicsLengthUnit::Micrometer;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
@@ -2052,7 +2050,7 @@ private slots:
         QVERIFY(firstValue && secondValue);
         QVERIFY(*firstValue == double(first));
         QVERIFY(*secondValue == double(second));
-        QVERIFY(range.validMask[1] == 0U); // a missing Z does not invalidate either auxiliary field
+        QVERIFY(!GraphicsRangeReader(publishedRange(range)).value(RangeFrameChannel::Range, 1, 0, range.lengthUnit)); // a missing Z does not invalidate either auxiliary field
         const auto firstText = ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(0, 0));
         const auto secondText = ImageHoverSampler::rangeHoverText(publishedRange(range), channel, unit, QPoint(1, 0));
         bool firstOk = false, secondOk = false;
@@ -2077,7 +2075,6 @@ private slots:
     {
         GraphicsFrameAssembler builder;
         RangeSamples range;
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 2;
         range.height = 1;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -2122,7 +2119,6 @@ private slots:
         QFETCH(int, coordinates);
         QFETCH(bool, unitless);
         RangeSamples range;
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
         range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(coordinates);
         range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
@@ -2237,7 +2233,6 @@ private slots:
     {
         GraphicsFrameAssembler builder;
         RangeSamples range;
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 2;
         range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
@@ -4268,7 +4263,6 @@ private slots:
     {
         QFETCH(bool, unitless);
         RangeSamples range;
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = 3; range.height = 2;
         range.lengthUnit = unitless ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Micrometer;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
@@ -4289,7 +4283,9 @@ private slots:
         range.validMask = makeSpan<std::uint8_t>({1,1,1,1,0,1});
         range.intensityValidMask = makeSpan<std::uint8_t>({1,1,1,0,1,1});
         QVERIFY(publishedRange(range).isValid());
-        QVERIFY(range.validMask[4] == 0U && range.intensityValidMask[4] != 0U);
+        const GraphicsRangeReader reader(publishedRange(range));
+        QVERIFY(!reader.value(RangeFrameChannel::Range, 1, 1, range.lengthUnit));
+        QCOMPARE(reader.value(RangeFrameChannel::Intensity, 1, 1, range.lengthUnit), std::optional<double>(28.0));
 
         ImageViewBackend backend;
         backend.resize(640, 480);
@@ -4346,7 +4342,6 @@ private slots:
     void rangeTileHoverWaitsForAcceptedChannel()
     {
         RangeSamples range;
-        range.lengthUnit = GraphicsLengthUnit::Millimeter;
         range.width = range.height = 4;
         range.zValues = makeSpan<float>(std::vector<float>(16, 2.f));
         range.confidenceValues = makeSpan<float>(std::vector<float>(16, 0.5f));
