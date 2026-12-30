@@ -1192,6 +1192,7 @@ private slots:
     void rangeScalarFieldsSurviveFiles();
     void eachPartOfAFieldDescriptionIsRead();
     void pointFilesOfARangeHaveTheTypesOfItsFields();
+    void geometryFilesKeepHeightWhenAliasIdentityIsLost();
     void gridOfPointsBecomesACompleteRange();
     void arraysOfOtherProgramsAreScalarFields();
     void vtpRefusesNamesThatAreNotXml();
@@ -10546,6 +10547,80 @@ void GraphicsSceneFileLoaderTests::pointFilesOfARangeHaveTheTypesOfItsFields()
                 compare("levels", levels);
                 if (hasWide) compare("counts", counts);
             }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::geometryFilesKeepHeightWhenAliasIdentityIsLost()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<double, 4> z{10., 20., 30., 40.};
+    const std::array<double, 12> xyz{0., 0., 10., 1., 0., 20., 0., 1., 30., 1., 1., 40.};
+    const std::array<std::uint32_t, 6> triangles{0, 1, 3, 0, 3, 2};
+    for (const bool fromRange : {false, true})
+    {
+        GraphicsFrameBuilder builder;
+        if (fromRange)
+        {
+            const auto range = builder.addRange("range", 2, 2);
+            range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range->lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.addZ(z.data());
+        }
+        else
+        {
+            const auto surface = builder.addSurface("surface", 4, 2);
+            surface->lengthUnit = GraphicsLengthUnit::Millimeter;
+            surface.addXyz(xyz.data());
+            surface.addTriangles(triangles.data());
+            // A separate measured array can legitimately coincide with the Z coordinates.
+            surface.addScalarField("Height", z.data(), {"vendor.height", "Independent height", "mm",
+                MeasurementValueDomain::Native, MeasurementSampleKind::Point, 64});
+        }
+        const auto published = builder.publish();
+        QVERIFY(published);
+        for (const bool ply : {false, true})
+        {
+            const auto path = directory.filePath(ply ? QStringLiteral("height.ply") : QStringLiteral("height.vtp"));
+            const auto saved = ply
+                ? GraphicsSceneFileIO::savePly(published.value(), path, GraphicsDisplayMode::Surface3D)
+                : GraphicsSceneFileIO::saveVtp(published.value(), path, GraphicsDisplayMode::Surface3D);
+            QVERIFY2(saved.success, qPrintable(saved.error));
+            const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            QVERIFY(loaded.frame.firstSurface() && loaded.frame.firstRange());
+            const auto& surface = loaded.frame.firstSurface()->payload;
+            QCOMPARE(surface.scalarFields.size(), std::size_t(1));
+            const auto& height = surface.scalarFields.front();
+            QCOMPARE(height.name, std::string("Height"));
+            // PLY/VTP store a named point array, but not its former alias identity.
+            QVERIFY(height.values.samples != surface.z.samples);
+            QCOMPARE(height.descriptor.id, std::string("geometry.Height"));
+            QCOMPARE(height.descriptor.domain, MeasurementValueDomain::Decoded);
+            const auto& range = loaded.frame.firstRange()->payload;
+            QCOMPARE(range.width, 2);
+            QCOMPARE(range.height, 2);
+            QCOMPARE(range.scalarFields.size(), std::size_t(1));
+            const auto& restored = range.scalarFields.front();
+            QCOMPARE(restored.name, std::string("Height_"));
+            QCOMPARE(restored.descriptor.id, height.descriptor.id);
+            QCOMPARE(restored.descriptor.displayName, height.descriptor.displayName);
+            QCOMPARE(restored.descriptor.unitSymbol, height.descriptor.unitSymbol);
+            QCOMPARE(restored.descriptor.domain, height.descriptor.domain);
+            QCOMPARE(restored.descriptor.bitsPerSample, height.descriptor.bitsPerSample);
+            QCOMPARE(restored.descriptor.sampleKind, MeasurementSampleKind::GridSample);
+            const auto original = loaded.frame.read(height.values);
+            const auto copied = loaded.frame.read(restored.values);
+            const auto heights = loaded.frame.read(range.z);
+            QCOMPARE(copied.samples().channel().type, original.samples().channel().type);
+            QCOMPARE(copied.samples().channel().bits, original.samples().channel().bits);
+            for (int i = 0; i < 4; ++i)
+            {
+                QCOMPARE(heights.physical(i % 2, i / 2), std::optional(z[static_cast<std::size_t>(i)]));
+                QCOMPARE(copied.physical(i % 2, i / 2), heights.physical(i % 2, i / 2));
+                QVERIFY(copied.samples().exactValue(i % 2, i / 2) == original.samples().exactValue(i, 0));
+            }
+        }
     }
 }
 
