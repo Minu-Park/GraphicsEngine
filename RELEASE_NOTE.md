@@ -2,10 +2,7 @@
 
 ## Unreleased
 
-- Opening 16-bit RGB and RGBA PNG keeps exact 16-bit color codes and genuine alpha instead of quantizing to 8-bit or adding alpha to RGB.
-- Planar-separate 8-bit MINISBLACK Gray+A TIFF strips and tiles decode to straight alpha just like contiguous ones, preventing double premultiplication.
-- General Open recognizes color PNM (P3/P6 with `maxval=255`), including files saved by the color PNM writer. Other color sample ranges are refused rather than silently quantized; grayscale PNM and explicit depth import retain their previous behavior.
-
+- Presentation admission counts separate host-local views of one broker backing only once while retaining each view’s own lifetime, so a reference-only frame no longer adds duplicate pending bytes.
 - Fixed-buffer publication accepts atomic batches using more than sixteen distinct granted slots, within the existing frame and storage-reference limits.
 
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
@@ -15,6 +12,9 @@
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.
 - A native TIFF save that would lose missing samples or cells whose coverage is Unavailable or Unknown is refused with a recommendation to save as GFD. The rendered/displayed image save keeps its existing preview.
 - A four-sample RGB TIFF is RGBA only when ExtraSamples declares associated or unassociated alpha; an unspecified fourth sample stays an unknown-role channel and is not used as opacity.
+- Opening 16-bit RGB and RGBA PNG keeps exact 16-bit color codes and genuine alpha instead of quantizing to 8-bit or adding alpha to RGB.
+- Planar-separate 8-bit MINISBLACK Gray+A TIFF strips and tiles decode to straight alpha just like contiguous ones, preventing double premultiplication.
+- General Open recognizes color PNM (P3/P6 with `maxval=255`), including files saved by the color PNM writer. Other color sample ranges are refused rather than silently quantized; grayscale PNM and explicit depth import retain their previous behavior.
 - VTP import prefers an explicitly named typed RGB or RGBA array over unnamed byte-color detection; ordinary legacy byte RGB files still load.
 - Native image analysis keeps each channel's own number type, bit count, role, name and unit: RGB565p/BGR565p use 5/6/5 bits and 32/64/32 bins, mixed channel types keep their own domains, and single Confidence or DisparityError channels keep that identity.
 - Scalar-image Surface3D excludes cells whose coverage report marks them Unavailable or Unknown from geometry and picking, while an absent report and the 2D preview remain unchanged.
