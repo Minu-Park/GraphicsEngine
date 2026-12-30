@@ -8,6 +8,7 @@
  * stored; calibration is not applied.
  */
 
+#include "GraphicsNumber.h"
 #include "GraphicsSampleChannels.h"
 #include "GraphicsSampleComponent.h"
 
@@ -35,15 +36,18 @@ namespace graphics_channel_detail
     return bits >= 64U ? value : value & ((std::uint64_t{1U} << bits) - 1U);
 }
 
-/** Number that the bits of one sample mean. */
+/** The integer that a two's complement code of `bits` bits means. */
+[[nodiscard]] inline std::int64_t signedNumber(const std::uint64_t code, const unsigned bits) noexcept
+{
+    const std::uint64_t sign = std::uint64_t{1U} << (bits - 1U);
+    return static_cast<std::int64_t>((code ^ sign) - sign);
+}
+
+/** Number that the bits of one sample mean; the nearest one for an integer that `double` does not hold. */
 [[nodiscard]] inline double number(const std::uint64_t code, const GraphicsSampleType type, const unsigned bits) noexcept
 {
     if (type == GraphicsSampleType::Unsigned) return static_cast<double>(code);
-    if (type == GraphicsSampleType::Signed)
-    {
-        const std::uint64_t sign = std::uint64_t{1U} << (bits - 1U);
-        return static_cast<double>(static_cast<std::int64_t>(code ^ sign) - static_cast<std::int64_t>(sign));
-    }
+    if (type == GraphicsSampleType::Signed) return static_cast<double>(signedNumber(code, bits));
     if (bits == 64U)
     {
         double value = 0.0;
@@ -242,7 +246,11 @@ public:
     /** Whether the component holds every sample of this channel. A shortened transfer can end earlier. */
     [[nodiscard]] bool isComplete() const noexcept { return m_complete; }
 
-    /** The stored value. Nothing for a pixel outside the component or a sample beyond the received bytes. */
+    /**
+     * The stored value. Nothing for a pixel outside the component or a sample beyond the received bytes.
+     *
+     * For an integer of more than 53 bits it is the nearest `double`; exactValue() has the integer itself.
+     */
     [[nodiscard]] std::optional<double> value(const int column, const int row) const noexcept
     {
         if (column < 0 || row < 0 || column >= m_width || row >= m_height) return std::nullopt;
@@ -250,6 +258,27 @@ public:
         std::uint64_t code = 0U;
         if (!read(column, row, code)) return std::nullopt;
         return graphics_channel_detail::number(code, m_channel.type, m_channel.bits);
+    }
+
+    /** Like value(), without rounding. */
+    [[nodiscard]] std::optional<GraphicsNumber> exactValue(const int column, const int row) const noexcept
+    {
+        if (!hasWideIntegers())
+        {
+            const auto stored = value(column, row);
+            return stored ? std::optional<GraphicsNumber>(*stored) : std::nullopt;
+        }
+        std::uint64_t code = 0U;
+        if (column < 0 || row < 0 || column >= m_width || row >= m_height || !wideCode(column, row, code))
+            return std::nullopt;
+        if (m_channel.type == GraphicsSampleType::Unsigned) return GraphicsNumber(code);
+        return GraphicsNumber(graphics_channel_detail::signedNumber(code, m_channel.bits));
+    }
+
+    /** Whether the samples are integers of more than 53 bits, so that value() and visit() can round them. */
+    [[nodiscard]] bool hasWideIntegers() const noexcept
+    {
+        return m_problem == nullptr && m_channel.type != GraphicsSampleType::Float && m_channel.bits > 53U;
     }
 
     /**
@@ -276,6 +305,20 @@ public:
             return true;
         }
         bool present = true;
+        if constexpr (std::is_integral_v<T>)
+        {
+            if (hasWideIntegers())
+            {
+                for (int i = 0; i < count; ++i)
+                {
+                    std::uint64_t code = 0U;
+                    if (!wideCode(firstColumn + i, row, code)) present = false;
+                    else if (m_channel.type == GraphicsSampleType::Unsigned) output[i] = limited<T>(code);
+                    else output[i] = limited<T>(graphics_channel_detail::signedNumber(code, m_channel.bits));
+                }
+                return present;
+            }
+        }
         visit([&](const auto& samples) {
             for (int i = 0; i < count; ++i)
             {
@@ -306,8 +349,8 @@ public:
      * @brief Calls `body` once with a function `samples(column, row)` that returns the value as a double.
      *
      * For loops over many samples: the format is examined once, and `body` is compiled for each kind of storage. The
-     * coordinates must be inside the component. A missing sample is NaN. `body` is not called if the channel cannot be
-     * read. Do not keep `samples`.
+     * coordinates must be inside the component. A missing sample is NaN, and an integer of more than 53 bits is the
+     * nearest `double`. `body` is not called if the channel cannot be read. Do not keep `samples`.
      */
     template <typename Body>
     void visit(Body&& body) const
@@ -379,9 +422,11 @@ private:
         Unsigned8,
         Unsigned16,
         Unsigned32,
+        Unsigned64,
         Signed8,
         Signed16,
         Signed32,
+        Signed64,
         Float32,
         Float64
     };
@@ -438,6 +483,30 @@ private:
         return static_cast<T>(value);
     }
 
+    template <typename T>
+    [[nodiscard]] static T limited(const std::uint64_t value) noexcept
+    {
+        constexpr T kMaximum = (std::numeric_limits<T>::max)();
+        return value > static_cast<std::uint64_t>(kMaximum) ? kMaximum : static_cast<T>(value);
+    }
+
+    template <typename T>
+    [[nodiscard]] static T limited(const std::int64_t value) noexcept
+    {
+        if (value >= 0) return limited<T>(static_cast<std::uint64_t>(value));
+        if constexpr (std::is_signed_v<T>)
+            if (value >= static_cast<std::int64_t>((std::numeric_limits<T>::min)())) return static_cast<T>(value);
+        return (std::numeric_limits<T>::min)();
+    }
+
+    /** The bits of an integer of more than 53 bits. Returns false for a missing sample. */
+    [[nodiscard]] bool wideCode(const int column, const int row, std::uint64_t& code) const noexcept
+    {
+        if (m_word == Word::None) return read(column, row, code);
+        std::memcpy(&code, m_firstWord + row * m_rowStepBytes + column * m_columnStepBytes, sizeof(code));
+        return true;
+    }
+
     /** The value of a sample that is an ordinary number of this computer. */
     [[nodiscard]] double wordValue(const int column, const int row) const noexcept
     {
@@ -451,9 +520,11 @@ private:
         case Word::Unsigned8: return load(std::uint8_t{});
         case Word::Unsigned16: return load(std::uint16_t{});
         case Word::Unsigned32: return load(std::uint32_t{});
+        case Word::Unsigned64: return load(std::uint64_t{});
         case Word::Signed8: return load(std::int8_t{});
         case Word::Signed16: return load(std::int16_t{});
         case Word::Signed32: return load(std::int32_t{});
+        case Word::Signed64: return load(std::int64_t{});
         case Word::Float32: return load(float{});
         default: return load(double{});
         }
@@ -607,9 +678,11 @@ private:
         m_word = matches<std::uint8_t>() ? Word::Unsigned8
             : matches<std::uint16_t>()   ? Word::Unsigned16
             : matches<std::uint32_t>()   ? Word::Unsigned32
+            : matches<std::uint64_t>()   ? Word::Unsigned64
             : matches<std::int8_t>()     ? Word::Signed8
             : matches<std::int16_t>()    ? Word::Signed16
             : matches<std::int32_t>()    ? Word::Signed32
+            : matches<std::int64_t>()    ? Word::Signed64
             : matches<float>()           ? Word::Float32
             : matches<double>()          ? Word::Float64
                                          : Word::None;

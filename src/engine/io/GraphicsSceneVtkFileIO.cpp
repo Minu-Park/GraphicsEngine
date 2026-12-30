@@ -37,6 +37,8 @@
 #include <vtkStringArray.h>
 #include <vtkStructuredGrid.h>
 #include <vtkSmartPointer.h>
+#include <vtkTypeInt64Array.h>
+#include <vtkTypeUInt64Array.h>
 #include <vtkUnsignedCharArray.h>
 #include <vtkUnsignedIntArray.h>
 #include <vtkUnsignedShortArray.h>
@@ -128,6 +130,19 @@ void addVtkDoubleField(vtkFieldData* fieldData, const char* name, const double v
     fieldData->AddArray(field);
 }
 
+/** Adds a number in the array type that holds it exactly. */
+void addVtkNumberField(vtkFieldData* fieldData, const char* name, const GraphicsNumber& number)
+{
+    if (const auto real = number.as<double>()) return addVtkDoubleField(fieldData, name, *real);
+    const auto add = [&](auto array, const auto value) {
+        array->SetName(name);
+        array->InsertNextValue(value);
+        fieldData->AddArray(array);
+    };
+    if (const auto positive = number.as<vtkTypeUInt64>()) add(vtkSmartPointer<vtkTypeUInt64Array>::New(), *positive);
+    else if (const auto negative = number.as<vtkTypeInt64>()) add(vtkSmartPointer<vtkTypeInt64Array>::New(), *negative);
+}
+
 void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
 {
     addVtkStringField(fieldData, kVtkFormatField, "RangeFrame");
@@ -155,7 +170,7 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
         if (!field) continue;
         addVtkDoubleField(fieldData, names.scale, field.scale);
         addVtkDoubleField(fieldData, names.offset, field.offset);
-        if (field.invalidValue) addVtkDoubleField(fieldData, names.invalidValue, *field.invalidValue);
+        if (field.invalidValue) addVtkNumberField(fieldData, names.invalidValue, *field.invalidValue);
     }
     if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
     {
@@ -177,12 +192,33 @@ void addSamplesAs(vtkPointData* pointData, const char* name, const GraphicsChann
     pointData->AddArray(array);
 }
 
+/** Adds 64-bit integers. A missing sample becomes zero; addValidity() marks it. */
+template <typename Array>
+void addWideSamplesAs(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples)
+{
+    using Value = typename Array::ValueType;
+    auto array = vtkSmartPointer<Array>::New();
+    array->SetName(name);
+    array->SetNumberOfTuples(static_cast<vtkIdType>(samples.width()) * samples.height());
+    vtkIdType index = 0;
+    for (int row = 0; row < samples.height(); ++row)
+        for (int column = 0; column < samples.width(); ++column)
+        {
+            const auto stored = samples.exactValue(column, row);
+            array->SetValue(index++, stored ? stored->as<Value>().value_or(Value{}) : Value{});
+        }
+    pointData->AddArray(array);
+}
+
 void addSamples(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples)
 {
     if (!samples) return;
     const auto type = samples.channel().type;
     const unsigned bits = samples.channel().bits;
     if (type == GraphicsSampleType::Float && bits <= 32U) return addSamplesAs<vtkFloatArray>(pointData, name, samples);
+    if (samples.hasWideIntegers())
+        return type == GraphicsSampleType::Signed ? addWideSamplesAs<vtkTypeInt64Array>(pointData, name, samples)
+                                                  : addWideSamplesAs<vtkTypeUInt64Array>(pointData, name, samples);
     // Only a floating-point array can say that a sample is missing.
     if (type == GraphicsSampleType::Float || bits > 32U || !samples.isComplete())
         return addSamplesAs<vtkDoubleArray>(pointData, name, samples);
@@ -195,19 +231,21 @@ void addSamples(vtkPointData* pointData, const char* name, const GraphicsChannel
                       : addSamplesAs<vtkUnsignedIntArray>(pointData, name, samples);
 }
 
-/** Adds one byte for each sample, zero for an invalid one. */
-void addValidity(vtkPointData* pointData, const char* name, const GraphicsChannelReader& validity)
+/** Adds one byte for each sample if the array of the samples cannot tell which are invalid: zero for an invalid one. */
+void addValidity(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples,
+                 const GraphicsChannelReader& validity)
 {
-    if (!validity) return;
+    const bool canMiss = samples.hasWideIntegers() && !samples.isComplete();
+    if (!validity && !canMiss) return;
     auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
     array->SetName(name);
-    array->SetNumberOfTuples(static_cast<vtkIdType>(validity.width()) * validity.height());
+    array->SetNumberOfTuples(static_cast<vtkIdType>(samples.width()) * samples.height());
     vtkIdType index = 0;
-    for (int y = 0; y < validity.height(); ++y)
-        for (int x = 0; x < validity.width(); ++x)
+    for (int y = 0; y < samples.height(); ++y)
+        for (int x = 0; x < samples.width(); ++x)
         {
-            const auto value = validity.value(x, y);
-            array->SetValue(index++, value && *value != 0.0 ? 1U : 0U);
+            const bool valid = !validity || validity.value(x, y).value_or(0.0) != 0.0;
+            array->SetValue(index++, valid && (!canMiss || samples.exactValue(x, y)) ? 1U : 0U);
         }
     pointData->AddArray(array);
 }
@@ -266,14 +304,27 @@ struct ExportField
     int type = VTK_DOUBLE;
 };
 
+/** Whether `double` holds every valid value of a field. Only integers of more than 53 bits can have others. */
+bool valuesFitDouble(const GraphicsField& field, const GraphicsFieldReader& reader)
+{
+    const auto& samples = reader.samples();
+    // A calibrated value is a double by definition.
+    if (!samples.hasWideIntegers() || field.scale != 1.0 || field.offset != 0.0) return true;
+    for (int row = 0; row < reader.height(); ++row)
+        for (int column = 0; column < reader.width(); ++column)
+            if (reader.physical(column, row) && !samples.exactValue(column, row)->as<double>()) return false;
+    return true;
+}
+
 int exportType(const GraphicsField& field, const GraphicsFieldReader& reader)
 {
     const GraphicsChannel& channel = reader.samples().channel();
     const bool isStored = field.scale == 1.0 && field.offset == 0.0;
     const bool isComplete = !field.invalidValue && !field.validity && reader.samples().isComplete();
+    const bool isSigned = channel.type == GraphicsSampleType::Signed;
+    if (isStored && isComplete && reader.samples().hasWideIntegers()) return isSigned ? VTK_TYPE_INT64 : VTK_TYPE_UINT64;
     if (channel.type == GraphicsSampleType::Float || !isStored || !isComplete || channel.bits > 32U)
         return graphicsValuesFitFloat(field, reader) ? VTK_FLOAT : VTK_DOUBLE;
-    const bool isSigned = channel.type == GraphicsSampleType::Signed;
     if (channel.bits <= 8U) return isSigned ? VTK_SIGNED_CHAR : VTK_UNSIGNED_CHAR;
     if (channel.bits <= 16U) return isSigned ? VTK_SHORT : VTK_UNSIGNED_SHORT;
     return isSigned ? VTK_INT : VTK_UNSIGNED_INT;
@@ -287,15 +338,22 @@ void addFieldAs(vtkPointData* pointData, const ExportField& field, const std::si
     array->SetName(field.name.c_str());
     array->SetNumberOfTuples(static_cast<vtkIdType>(count));
     auto* const target = static_cast<Value*>(array->GetVoidPointer(0));
-    field.values.visit([&](const auto& values) {
-        for (std::size_t point = 0U; point < count; ++point)
-            target[point] = static_cast<Value>(values(static_cast<int>(point), 0));
-    });
+    if constexpr (std::is_integral_v<Value> && sizeof(Value) == 8U)
+    {
+        if (!field.values.samples().readRow(0, 0, target, static_cast<int>(count))) return;
+    }
+    else
+        field.values.visit([&](const auto& values) {
+            for (std::size_t point = 0U; point < count; ++point)
+                target[point] = static_cast<Value>(values(static_cast<int>(point), 0));
+        });
     pointData->AddArray(array);
 }
 
 void addField(vtkPointData* pointData, const ExportField& field, const std::size_t count)
 {
+    if (field.type == VTK_TYPE_INT64) return addFieldAs<vtkTypeInt64>(pointData, field, count);
+    if (field.type == VTK_TYPE_UINT64) return addFieldAs<vtkTypeUInt64>(pointData, field, count);
     switch (field.type)
     {
     case VTK_SIGNED_CHAR: return addFieldAs<signed char>(pointData, field, count);
@@ -340,8 +398,11 @@ void addRangePointData(vtkPointData* pointData,
     for (const auto& names : kVtkRangeFields)
     {
         const GraphicsField& field = (*range).*names.field;
-        if (field) addSamples(pointData, names.samples, frame.read(field.samples));
-        if (field.validity) addValidity(pointData, names.validity, frame.read(field.validity));
+        if (!field) continue;
+        const auto samples = frame.read(field.samples);
+        addSamples(pointData, names.samples, samples);
+        addValidity(pointData, names.validity, samples,
+                    field.validity ? frame.read(field.validity) : GraphicsChannelReader());
     }
     addColors(pointData, GraphicsRangeReader(range).color(), range->width, range->height);
     addRangeMetadata(fieldData, *range);
@@ -412,6 +473,9 @@ struct ExportGeometry
         {
             auto values = frame.read(field.values);
             const int type = exportType(field.values, values);
+            const bool isExact = valuesFitDouble(field.values, values);
+            fitPly = fitPly && isExact;
+            fitVtp = fitVtp && (isExact || type == VTK_TYPE_INT64 || type == VTK_TYPE_UINT64);
             fields.push_back({field.name.empty() ? field.descriptor.id : field.name, std::move(values), type});
         }
     }
@@ -421,7 +485,20 @@ struct ExportGeometry
     int colorType = VTK_VOID;
     std::vector<ExportField> fields;
     GraphicsTriangleReader triangles;
+    /** Whether the file can hold every value of the fields. PLY has no integers of 64 bits. */
+    bool fitPly = true;
+    bool fitVtp = true;
 };
+
+/** Opens points that were made from a Range. They have its other fields as floating-point numbers. */
+template <typename Points>
+ExportGeometry geometryOfRange(const GraphicsRangeHandle& range, const Points& points)
+{
+    ExportGeometry geometry(points);
+    for (const GraphicsField* field : {&range->intensity, &range->confidence})
+        if (*field && !valuesFitDouble(*field, range.frame().read(*field))) geometry.fitPly = geometry.fitVtp = false;
+    return geometry;
+}
 
 std::optional<ExportGeometry> pointsForExport(const GraphicsFrame& frame)
 {
@@ -434,7 +511,7 @@ std::optional<ExportGeometry> pointsForExport(const GraphicsFrame& frame)
         if (cloud)
         {
             noteGraphicsSaveScratchPointCloud(cloud.value().frame());
-            return ExportGeometry(cloud.value());
+            return geometryOfRange({frame, *resource}, cloud.value());
         }
     }
     if (const auto* resource = frame.firstSurface()) return ExportGeometry(frame, resource->payload);
@@ -454,7 +531,7 @@ std::optional<ExportGeometry> surfaceForExport(
         if (mesh)
         {
             noteGraphicsSaveScratchSurface(mesh.value().frame());
-            return ExportGeometry(mesh.value());
+            return geometryOfRange({frame, *resource}, mesh.value());
         }
     }
     return std::nullopt;
@@ -486,6 +563,19 @@ std::optional<double> vtkDoubleField(vtkFieldData* fieldData, const char* name)
         return std::nullopt;
     }
     return field->GetComponent(0, 0);
+}
+
+/** Like vtkDoubleField(), without rounding a 64-bit integer. */
+std::optional<GraphicsNumber> vtkNumberField(vtkFieldData* fieldData, const char* name)
+{
+    vtkAbstractArray* const array = fieldData ? fieldData->GetAbstractArray(name) : nullptr;
+    if (array != nullptr && array->GetNumberOfTuples() > 0 && array->GetNumberOfComponents() == 1)
+    {
+        if (const auto* integers = vtkTypeInt64Array::SafeDownCast(array)) return GraphicsNumber(integers->GetValue(0));
+        if (const auto* integers = vtkTypeUInt64Array::SafeDownCast(array)) return GraphicsNumber(integers->GetValue(0));
+    }
+    const auto real = vtkDoubleField(fieldData, name);
+    return real ? std::optional<GraphicsNumber>(*real) : std::nullopt;
 }
 
 /** An array with one value for each sample, or null. */
@@ -673,7 +763,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                 return storageRefused(error, names.validity);
         field.scale = vtkDoubleField(data->GetFieldData(), names.scale).value_or(1.0);
         field.offset = vtkDoubleField(data->GetFieldData(), names.offset).value_or(0.0);
-        field.invalidValue = vtkDoubleField(data->GetFieldData(), names.invalidValue);
+        field.invalidValue = vtkNumberField(data->GetFieldData(), names.invalidValue);
     }
     if (!frame.z)
     {
@@ -752,6 +842,7 @@ bool acceptsPlyScalarName(const std::string& originalName, const QString& name)
         && std::find(std::begin(attributes), std::end(attributes), originalName) == std::end(attributes);
 }
 
+/** PLY has no integers of 64 bits; writePly() refuses the values that `double` does not hold. */
 const char* plyType(const int vtkType) noexcept
 {
     switch (vtkType)
@@ -770,7 +861,7 @@ const char* plyType(const int vtkType) noexcept
 /** Writes a number with as many digits as its type needs to be read back unchanged. */
 void writePlyNumber(QTextStream& stream, const double value, const int type)
 {
-    if (type == VTK_FLOAT || type == VTK_DOUBLE)
+    if (type == VTK_FLOAT || plyType(type) == plyType(VTK_DOUBLE))
     {
         stream.setRealNumberPrecision(type == VTK_FLOAT ? std::numeric_limits<float>::max_digits10
                                                         : std::numeric_limits<double>::max_digits10);
@@ -824,6 +915,9 @@ GraphicsFileSaveResult writePly(const ExportGeometry& geometry, const QString& f
             return failure(QStringLiteral("A scalar field name cannot be preserved in PLY. Save as GFD instead."));
         }
     }
+
+    if (!geometry.fitPly)
+        return failure(QStringLiteral("PLY cannot hold all 64-bit integers of this data. Save as GFD instead."));
 
     GraphicsSaveProfiler::StageTimer totalStage("writer.ply.total");
     QSaveFile file(GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("ply")));
@@ -956,6 +1050,9 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
             return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
         }
     }
+
+    if (!exported->fitVtp)
+        return failure(QStringLiteral("These 64-bit integers cannot be preserved in VTP. Save as GFD instead."));
 
     auto polyData = vtkSmartPointer<vtkPolyData>::New();
     auto points = vtkSmartPointer<vtkPoints>::New();

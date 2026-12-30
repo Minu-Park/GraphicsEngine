@@ -9,11 +9,11 @@ the data contract. This page does not say what a camera can deliver.
 | Formats | Count |
 | --- | ---: |
 | Registered | 288 (276 PFNC, 12 GigE Vision) |
-| Samples can be read through channels | 278 |
-| Shown as an image from the original rows | 161 |
-| Shown as an image through a copy | 93 |
+| Samples can be read through channels | 280 |
+| Shown as an image from the original rows | 165 |
+| Shown as an image through a copy | 91 |
 | No image: several coordinates in one format, which belong to a Range or a point cloud | 24 |
-| Samples cannot be read: arrangement not published, deprecated, or integers of 64 bits, which `double` does not hold | 10 |
+| Samples cannot be read: arrangement not published, or deprecated | 8 |
 
 ## Rules
 
@@ -24,6 +24,8 @@ the data contract. This page does not say what a camera can deliver.
 - A compressed part has one channel, whatever format is reported for the decoded image.
 - Hover, pixel labels and analysis read the original, whether the view shows it directly or through a copy.
   Only the colors on the screen come from the copy.
+- The display and the analysis calculate with `double`. An integer of more than 53 bits is rounded there and nowhere else:
+  hover, pixel labels and files have the stored number.
 - `direct` holds for rows with padding or without. An image-continuous source whose rows do not begin at a byte, words of
   the other byte order, samples in planes and an image with missing samples are shown through a copy.
 - The colors of YCbCr follow the name of the format: BT.601 with the full range for the plain names, and matrix and range
@@ -170,12 +172,12 @@ Framegrabber plugin, `L` the list of the LMI GoPxL SDK. `ABC` marks the calibrat
 | `0x0120011B` | `Data32s` | D | data | int32 in 32-bit words | direct | — |
 | `0x0120011C` | `Data32f` | D | data | float32 in 32-bit words | direct | — |
 | `0x0120012F` | `Mono32f` | I | mono | float32 in 32-bit words | direct | — |
-| `0x0140011D` | `Data64` | D | data | uint64 in 64-bit words | — | — |
-| `0x0140011E` | `Data64s` | D | data | int64 in 64-bit words | — | — |
-| `0x0140011F` | `Data64f` | D | data | float64 in 64-bit words | copy | — |
-| `0x01400126` | `Coord3D_A64f` | C | A | float64 in 64-bit words | copy | — |
-| `0x01400127` | `Coord3D_B64f` | C | B | float64 in 64-bit words | copy | — |
-| `0x01400128` | `Coord3D_C64f` | C | C | float64 in 64-bit words | copy | — |
+| `0x0140011D` | `Data64` | D | data | uint64 in 64-bit words | copy | — |
+| `0x0140011E` | `Data64s` | D | data | int64 in 64-bit words | copy | — |
+| `0x0140011F` | `Data64f` | D | data | float64 in 64-bit words | direct | — |
+| `0x01400126` | `Coord3D_A64f` | C | A | float64 in 64-bit words | direct | — |
+| `0x01400127` | `Coord3D_B64f` | C | B | float64 in 64-bit words | direct | — |
+| `0x01400128` | `Coord3D_C64f` | C | C | float64 in 64-bit words | direct | — |
 | `0x020C001E` | `YUV411_8_UYYVYY` | I | Cb Y Cr | uint8 | copy | L |
 | `0x020C003C` | `YCbCr411_8_CbYYCrYY` | I | Cb Y Cr | uint8 | copy | L |
 | `0x020C003F` | `YCbCr601_411_8_CbYYCrYY` | I | Cb Y Cr | uint8 | copy | L |

@@ -166,7 +166,7 @@ public:
      * samples must stay valid until publish(). They stay in place inside a fixed buffer and the latest reserve(), if
      * they are aligned; others are copied once into the memory of the frame.
      *
-     * T is the type of the stored numbers: an integer of up to 32 bits, float or double. `scale` and `offset` of the
+     * T is the type of the stored numbers: an integer of up to 64 bits, float or double. `scale` and `offset` of the
      * field tell what they mean.
      */
     class Range final : public Resource<RangeFrame>

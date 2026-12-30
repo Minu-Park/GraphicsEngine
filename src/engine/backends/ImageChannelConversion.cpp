@@ -49,7 +49,8 @@ template <typename ConvertRow>
             std::size_t next = 0;
             for (const std::size_t channel : channels)
             {
-                (void)source.samples(channel).readRow(y, 0, row, width);
+                // The display is content with the nearest double of a 64-bit integer.
+                (void)source.samples(channel).readRow(y, 0, row, width, GraphicsSampleConversion::AllowLoss);
                 samples[next++] = row;
                 row += width;
             }

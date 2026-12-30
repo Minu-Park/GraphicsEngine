@@ -105,6 +105,12 @@ namespace
     const auto& samples = image.channel(channel);
     if (samples.type == GraphicsSampleType::Float)
         return QString::number(value, 'g', compact ? 4 : samples.bits <= 32U ? 9 : 15);
+    if (samples.bits > 32U)
+    {
+        const auto exact = image.samples(channel).exactValue(pixel.x(), pixel.y());
+        if (const auto positive = exact ? exact->as<quint64>() : std::nullopt) return QString::number(*positive);
+        if (const auto negative = exact ? exact->as<qint64>() : std::nullopt) return QString::number(*negative);
+    }
     return QString::number(value, 'f', 0);
 }
 

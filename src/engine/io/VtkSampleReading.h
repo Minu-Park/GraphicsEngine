@@ -33,29 +33,38 @@ Value vtkIntegerSample(const double value) noexcept
                                          static_cast<double>(std::numeric_limits<Value>::max())));
 }
 
-/**
- * Adds the first values of each tuple in the type of the array, one for each of `channels`. An integer type that has no
- * samples of its own is read as double.
- */
+/** Adds the first values of each tuple in the type of the array, one for each of `channels`. */
 inline GraphicsFrameError addVtkSamples(
     GraphicsFrameAssembler& builder, GraphicsResourceSamples& samples, vtkDataArray& array,
     const std::initializer_list<GraphicsResourceSamples::Channel> channels)
 {
+    if (array.GetDataType() == VTK_BIT)
+    {
+        auto numbers = vtkSmartPointer<vtkDoubleArray>::New();
+        numbers->DeepCopy(&array);
+        return addVtkSamples(builder, samples, *numbers, channels);
+    }
+    if (!array.HasStandardMemoryLayout())
+    {
+        // The values one after the other; GetComponent() would round 64-bit integers.
+        const auto ordered = vtkSmartPointer<vtkDataArray>::Take(vtkDataArray::CreateDataArray(array.GetDataType()));
+        ordered->DeepCopy(&array);
+        return ordered->HasStandardMemoryLayout() ? addVtkSamples(builder, samples, *ordered, channels)
+                                                  : GraphicsFrameError::InvalidInput;
+    }
     const auto addAs = [&](auto zero) {
         using Value = decltype(zero);
+        if (array.GetDataTypeSize() != static_cast<int>(sizeof(Value))) return GraphicsFrameError::InvalidInput;
         const auto tuples = static_cast<std::size_t>(array.GetNumberOfTuples());
         const auto components = static_cast<std::size_t>(array.GetNumberOfComponents());
         if (tuples > (std::numeric_limits<std::size_t>::max)() / channels.size()) return GraphicsFrameError::Capacity;
         auto region = builder.reserve<Value>(tuples * channels.size());
         if (!region) return region.error();
         Value* target = region.value().data();
-        const auto* const stored = array.HasStandardMemoryLayout() && array.GetDataTypeSize() == int(sizeof(Value))
-            ? static_cast<const Value*>(array.GetVoidPointer(0)) : nullptr;
+        const auto* const stored = static_cast<const Value*>(array.GetVoidPointer(0));
         for (std::size_t tuple = 0U; tuple < tuples; ++tuple)
             for (std::size_t channel = 0U; channel < channels.size(); ++channel)
-                *target++ = stored != nullptr
-                    ? stored[tuple * components + channel]
-                    : static_cast<Value>(array.GetComponent(static_cast<vtkIdType>(tuple), static_cast<int>(channel)));
+                *target++ = stored[tuple * components + channel];
         samples.add(builder.seal(std::move(region).value()), channels);
         return GraphicsFrameError::None;
     };
@@ -68,13 +77,14 @@ inline GraphicsFrameError addVtkSamples(
     case VTK_UNSIGNED_SHORT: return addAs(std::uint16_t{});
     case VTK_INT: return addAs(std::int32_t{});
     case VTK_UNSIGNED_INT: return addAs(std::uint32_t{});
+    case VTK_LONG: return sizeof(long) == 4U ? addAs(std::int32_t{}) : addAs(std::int64_t{});
+    case VTK_UNSIGNED_LONG: return sizeof(long) == 4U ? addAs(std::uint32_t{}) : addAs(std::uint64_t{});
+    case VTK_LONG_LONG: return addAs(std::int64_t{});
+    case VTK_UNSIGNED_LONG_LONG: return addAs(std::uint64_t{});
+    case VTK_ID_TYPE: return sizeof(vtkIdType) == 4U ? addAs(std::int32_t{}) : addAs(std::int64_t{});
     case VTK_FLOAT: return addAs(float{});
-    default: break;
+    case VTK_DOUBLE: return addAs(double{});
+    default: return GraphicsFrameError::InvalidInput;
     }
-    // An array of 64-bit integers has the size of a double, but its bits are no doubles.
-    if (array.GetDataType() == VTK_DOUBLE) return addAs(double{});
-    auto numbers = vtkSmartPointer<vtkDoubleArray>::New();
-    numbers->DeepCopy(&array);
-    return addVtkSamples(builder, samples, *numbers, channels);
 }
 } // namespace GraphicsVtkSamples

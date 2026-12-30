@@ -23,7 +23,8 @@ arrangement that the kernels read. Numbers and filter samples keep their value, 
 RGB. The scalar window is evaluated from these numbers in double precision, and only the shade has 8 bits, so two
 `double` samples that are the same as `float` keep their contrast. YCbCr uses matrix and range of `GraphicsImage::color` or of the name of the format. Only the display uses the copy.
 Readouts and analysis open the original, so they show its numbers, and a missing sample is shown as missing. A GFD file
-stores the original; an exported image file is written from what the display reads. A
+stores the original; an exported image file is written from what the display reads, except for integers of more than 53
+bits, which a TIFF file gets from the original. A
 paint pass opens one reader for all pixel labels.
 
 The Mono window is owned by one row kernel in `NativeImageConversion`. It reads

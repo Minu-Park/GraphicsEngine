@@ -214,6 +214,8 @@ GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, co
         if (sampleFormat == SAMPLEFORMAT_UINT && bits == 32) format = GraphicsPixelFormat::Mono32;
         if (sampleFormat == SAMPLEFORMAT_INT && bits == 32) format = GraphicsPixelFormat::Data32s;
         if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 32) format = GraphicsPixelFormat::Mono32f;
+        if (sampleFormat == SAMPLEFORMAT_UINT && bits == 64) format = GraphicsPixelFormat::Data64;
+        if (sampleFormat == SAMPLEFORMAT_INT && bits == 64) format = GraphicsPixelFormat::Data64s;
         if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 64) format = GraphicsPixelFormat::Data64f;
     }
     if (sampleFormat == SAMPLEFORMAT_UINT && photo == PHOTOMETRIC_RGB && (samples == 3 || samples == 4)) {
@@ -292,7 +294,7 @@ GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, co
     // The low-bit RGBA path above already returns min-is-black through libtiff.
     const bool invertMono = photo == PHOTOMETRIC_MINISWHITE
         && (format == GraphicsPixelFormat::Mono8 || format == GraphicsPixelFormat::Mono16
-            || format == GraphicsPixelFormat::Mono32);
+            || format == GraphicsPixelFormat::Mono32 || format == GraphicsPixelFormat::Data64);
     const auto store = [&](uint32_t x, uint32_t y, uint16_t component, const unsigned char* value) {
         uint32_t dx=x, dy=y;
         switch (orientation) {
@@ -331,6 +333,13 @@ GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, co
                 std::uint32_t sample = 0;
                 std::memcpy(&sample, destination, sizeof(sample));
                 sample = (std::numeric_limits<std::uint32_t>::max)() - sample;
+                std::memcpy(destination, &sample, sizeof(sample));
+                break;
+            }
+            case 8: {
+                std::uint64_t sample = 0;
+                std::memcpy(&sample, destination, sizeof(sample));
+                sample = (std::numeric_limits<std::uint64_t>::max)() - sample;
                 std::memcpy(destination, &sample, sizeof(sample));
                 break;
             }

@@ -239,7 +239,7 @@ GraphicsFrame fullFrame(const Storage& storage)
     range.yOffset = 2.0;
     range.x = {{"samples", 1U}, 0.5, 0.0, std::nullopt, {}};
     range.y = {{"samples", 2U}, 1.0, -0.5, 0.0, {}};
-    range.intensity = {{"samples", 3U}, 1.0, 0.0, std::nullopt, {"samples", 9U}};
+    range.intensity = {{"samples", 3U}, 1.0, 0.0, (std::numeric_limits<std::uint64_t>::max)(), {"samples", 9U}};
     range.confidence.samples = {"samples", 4U};
     range.color = {{"samples", 5U}, {"samples", 6U}, {"samples", 7U}};
     range.rangeField = {"z", "Height", "\xC2\xB5m", MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 14};
@@ -256,7 +256,7 @@ GraphicsFrame fullFrame(const Storage& storage)
     cloud.lengthUnit = GraphicsLengthUnit::Nanometer;
     cloud.x = {{"samples", 1U}, 0.5, 0.0, std::nullopt, {}};
     cloud.y = {{"samples", 2U}, 1.0, -0.5, std::nullopt, {}};
-    cloud.z = {{"samples", 0U}, 0.125, 3.0, -999.0, {"samples", 8U}};
+    cloud.z = {{"samples", 0U}, 0.125, 3.0, -999.5, {"samples", 8U}};
     cloud.color = {{"samples", 5U}, {"samples", 6U}, {"samples", 7U}};
     cloud.scalarFields.push_back({"height", {{"samples", 3U}, 2.0, 0.0, std::nullopt, {"samples", 9U}},
         {"h", "Height", "nm", MeasurementValueDomain::Calibrated, MeasurementSampleKind::Point, 32}});
@@ -356,12 +356,13 @@ Bytes fullRecord(const int triangles = 1)
         record(22U, {number(1U, 2), number(2U, 1), number(3U, 2)}), number(23U, 8)});
     const Bytes range = record(17U, {
         text(1U, "range"), text(3U, "group"), number(16U, 2), number(17U, 1), number(18U, 1),
-        record(19U, {channel(1U, 0), reals(2U, {0.125}), reals(3U, {3.0}), record(4U, {reals(1U, {-999.0})}), channel(5U, 8)}),
+        record(19U, {channel(1U, 0), reals(2U, {0.125}), reals(3U, {3.0}), record(4U, {number(2U, -999)}), channel(5U, 8)}),
         number(20U, 2), reals(21U, {0.5}), reals(22U, {0.25}), reals(23U, {-1.0}), reals(24U, {2.0}),
         record(27U, {channel(1U, 1), reals(2U, {0.5})}),
         // The number 0 marks invalid samples here, which is not the same as no such number.
         record(28U, {channel(1U, 2), reals(2U, {1.0}), reals(3U, {-0.5}), record(4U, {})}),
-        record(29U, {channel(1U, 3), reals(2U, {1.0}), channel(5U, 9)}), record(30U, {channel(1U, 4), reals(2U, {1.0})}),
+        // The bits of 2^64 - 1.
+        record(29U, {channel(1U, 3), reals(2U, {1.0}), record(4U, {number(1U, -1)}), channel(5U, 9)}), record(30U, {channel(1U, 4), reals(2U, {1.0})}),
         channel(31U, 5), channel(32U, 6), channel(33U, 7),
         record(34U, {text(1U, "z"), text(2U, "Height"), text(3U, "\xC2\xB5m"), number(4U, 2), number(5U, 1), number(6U, 14)}),
         record(35U, {text(1U, "i"), text(2U, "Intensity"), text(3U, "lx"), number(4U, 1), number(5U, 1), number(6U, 12)}),
@@ -381,7 +382,7 @@ Bytes fullRecord(const int triangles = 1)
     const Bytes cloud = record(18U, {
         text(1U, "cloud"), text(3U, "group"), text(6U, "range"), number(16U, 2), number(17U, 2),
         record(18U, {channel(1U, 1), reals(2U, {0.5})}), record(19U, {channel(1U, 2), reals(2U, {1.0}), reals(3U, {-0.5})}),
-        record(20U, {channel(1U, 0), reals(2U, {0.125}), reals(3U, {3.0}), record(4U, {reals(1U, {-999.0})}), channel(5U, 8)}),
+        record(20U, {channel(1U, 0), reals(2U, {0.125}), reals(3U, {3.0}), record(4U, {reals(3U, {-999.5})}), channel(5U, 8)}),
         channel(21U, 5), channel(22U, 6), channel(23U, 7),
         record(24U, {text(1U, "height"), record(2U, {channel(1U, 3), reals(2U, {2.0}), channel(5U, 9)}),
                      record(3U, {text(1U, "h"), text(2U, "Height"), text(3U, "nm"), number(4U, 2), number(5U, 2), number(6U, 32)})}),
@@ -434,6 +435,8 @@ void storedBytesAreTheFormat()
 
     const auto result = read(bytes, storage);
     assert(result && errorOf(bytes, storage) == GraphicsFrameError::None);
+    assert(result.value().firstRange()->payload.intensity.invalidValue == (std::numeric_limits<std::uint64_t>::max)());
+    assert(result.value().firstRange()->payload.z.invalidValue == -999 && result.value().firstRange()->payload.y.invalidValue == 0);
     const GraphicsFrame& frame = result.value();
     // Writing the same bytes again proves that every field arrived. The samples are the same memory, not copies.
     assert(write(frame, storage) == bytes);
@@ -1633,6 +1636,22 @@ void laterFieldsAreSkipped()
     assert(errorOf(unsupportedLayout, storage) == GraphicsFrameError::InvalidInput);
 }
 
+void contradictingNumbersAreRefused()
+{
+    const Storage storage;
+    const auto error = [&storage](const Bytes& invalid) {
+        return errorOf(join({
+            record(17U, {text(1U, "r"), number(16U, 1), number(17U, 1),
+                         record(19U, {record(1U, {text(1U, "s")}), reals(2U, {1.0}), record(4U, {invalid})}),
+                         reals(21U, {1.0}), reals(22U, {1.0})}),
+            record(20U, {text(1U, "s"), field(16U, mono8Layout(1, 1)), record(17U, {place(1U, 0, 1, 1)})})}), storage);
+    };
+    assert(error(number(1U, 7)) == GraphicsFrameError::None && error({}) == GraphicsFrameError::None);
+    assert(error(join({number(1U, 7), number(2U, -7)})) == GraphicsFrameError::InvalidInput);
+    assert(error(join({number(1U, 7), reals(3U, {0.5})})) == GraphicsFrameError::InvalidInput);
+    assert(error(join({number(2U, -7), reals(3U, {0.5})})) == GraphicsFrameError::InvalidInput);
+}
+
 void damagedRecordsAreRefused()
 {
     const Storage storage;
@@ -2095,6 +2114,7 @@ int main(int argc, char** argv)
     frameNumberZeroIsANumber();
     smallFrameHasFewBytes();
     laterFieldsAreSkipped();
+    contradictingNumbersAreRefused();
     damagedRecordsAreRefused();
     triangleRuleNeedsTheSamples();
     refusalsOfTheStorageArePassedOn();
