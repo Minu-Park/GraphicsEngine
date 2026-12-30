@@ -240,11 +240,25 @@ bool writeColorTiff(const QString& path, std::array<Sample, 12> row,
     if (tiled)
     {
         std::array<Sample, 16U * 16U * 4U> tile{};
-        std::copy_n(row.begin(), 3 * channels, tile.begin());
         if (!TIFFSetField(handle, TIFFTAG_TILEWIDTH, 16U)
-            || !TIFFSetField(handle, TIFFTAG_TILELENGTH, 16U)
-            || TIFFWriteEncodedTile(handle, 0, tile.data(), 16U * 16U * channels * sizeof(Sample)) < 0)
+            || !TIFFSetField(handle, TIFFTAG_TILELENGTH, 16U))
             return false;
+        if (separate)
+        {
+            for (uint16_t channel = 0; channel < channels; ++channel)
+            {
+                for (int x = 0; x < 3; ++x) tile[x] = row[x * channels + channel];
+                if (TIFFWriteEncodedTile(handle, TIFFComputeTile(handle, 0, 0, 0, channel), tile.data(),
+                                         16U * 16U * sizeof(Sample)) < 0)
+                    return false;
+            }
+        }
+        else
+        {
+            std::copy_n(row.begin(), 3 * channels, tile.begin());
+            if (TIFFWriteEncodedTile(handle, 0, tile.data(), 16U * 16U * channels * sizeof(Sample)) < 0)
+                return false;
+        }
     }
     else
     {
@@ -1189,6 +1203,9 @@ private slots:
     void coordinatesThatDoubleRoundsAreRefused();
     void coverageOfAnEditedImageSurvivesAFile();
     void tiffMiniswhitePolarityIsNormalizedAtDecode();
+    void pngNativeColorDepthSurvivesFileOpen_data();
+    void pngNativeColorDepthSurvivesFileOpen();
+    void pnmColorSaveOpensWithoutChangingDepthImport();
     void tiffAssociatedAlphaMatchesStraightColor_data();
     void tiffAssociatedAlphaMatchesStraightColor();
     void tiffColorReadoutUsesSourceCodes_data();
@@ -11036,6 +11053,151 @@ void GraphicsSceneFileLoaderTests::coverageOfAnEditedImageSurvivesAFile()
     QCOMPARE(graphicsImageScalarAt(imageHandle(loaded.frame),0,0),9.0);
 }
 
+void GraphicsSceneFileLoaderTests::pngNativeColorDepthSurvivesFileOpen_data()
+{
+    QTest::addColumn<QImage::Format>("format");
+    QTest::newRow("rgb16") << QImage::Format_RGBX64;
+    QTest::newRow("rgba16") << QImage::Format_RGBA64;
+    QTest::newRow("rgb8") << QImage::Format_RGB888;
+    QTest::newRow("rgba8") << QImage::Format_RGBA8888;
+    QTest::newRow("mono8") << QImage::Format_Grayscale8;
+    QTest::newRow("mono16") << QImage::Format_Grayscale16;
+}
+
+void GraphicsSceneFileLoaderTests::pngNativeColorDepthSurvivesFileOpen()
+{
+    QFETCH(QImage::Format, format);
+    const bool wide = format == QImage::Format_RGBX64 || format == QImage::Format_RGBA64
+        || format == QImage::Format_Grayscale16;
+    const bool mono = format == QImage::Format_Grayscale8 || format == QImage::Format_Grayscale16;
+    const bool alpha = format == QImage::Format_RGBA64 || format == QImage::Format_RGBA8888;
+    const int componentBits = wide ? 16 : 8;
+    const std::array<std::array<unsigned, 4>, 2> values = wide
+        ? std::array<std::array<unsigned, 4>, 2>{{{0x1234, 0x3456, 0x789a, 0x4123}, {0x1235, 0x3457, 0x789b, 0x4124}}}
+        : std::array<std::array<unsigned, 4>, 2>{{{17, 34, 51, 85}, {18, 35, 52, 86}}};
+    QImage image(2, 1, format);
+    for (int x = 0; x < 2; ++x)
+    {
+        const auto& value = values[x];
+        if (mono && wide) reinterpret_cast<std::uint16_t*>(image.scanLine(0))[x] = static_cast<std::uint16_t>(value[0]);
+        else if (mono) image.scanLine(0)[x] = static_cast<unsigned char>(value[0]);
+        else if (wide) reinterpret_cast<QRgba64*>(image.scanLine(0))[x] = QRgba64::fromRgba64(value[0], value[1],
+            value[2], alpha ? value[3] : 65535);
+        else image.setPixelColor(x, 0, QColor(value[0], value[1], value[2], alpha ? value[3] : 255));
+    }
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("native.png"));
+    QVERIFY(image.save(path, "PNG"));
+    const auto check = [&](const GraphicsFrame& frame) {
+        QVERIFY(frame.firstImage());
+        const auto handle = imageHandle(frame);
+        const GraphicsImageReader reader(handle);
+        QCOMPARE(reader.info.componentBits, componentBits);
+        if (wide && !mono) QCOMPARE(imageFormat(handle), alpha ? GraphicsPixelFormat::RGBa16 : GraphicsPixelFormat::RGB16);
+        if (mono) QCOMPARE(imageFormat(handle), wide ? GraphicsPixelFormat::Mono16 : GraphicsPixelFormat::Mono8);
+        if (alpha) QVERIFY(reader.info.alpha);
+        if (wide && !alpha && !mono) QVERIFY(!reader.info.alpha && !handle->channels[3]);
+        const int channelCount = mono ? 1 : alpha ? 4 : 3;
+        for (int channel = 0; channel < channelCount; ++channel)
+        {
+            const auto samples = frame.read(handle->channels[channel]);
+            QCOMPARE(samples.channel().type, GraphicsSampleType::Unsigned);
+            QCOMPARE(samples.channel().bits, static_cast<std::uint16_t>(componentBits));
+            for (int x = 0; x < 2; ++x)
+                QVERIFY(samples.exactValue(x, 0) == GraphicsNumber(values[x][channel]));
+        }
+    };
+    auto context = GraphicsFrameContext::local();
+    const auto scene = configuredGraphicsViewerFileService()->load(path, context);
+    QVERIFY2(scene.succeeded(), qPrintable(scene.diagnostic));
+    QCOMPARE(scene.sources.size(), std::size_t(1));
+    const auto& frame = *scene.sources.front().root;
+    check(frame);
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath(QStringLiteral("native.gfd")));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto reopened = GraphicsSceneFileLoader::load(saved.filePath, context);
+    QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
+    check(reopened.frame);
+    if (format == QImage::Format_RGBA64)
+    {
+        const auto premultiplied = image.convertToFormat(QImage::Format_RGBA64_Premultiplied);
+        const auto straight = premultiplied.convertToFormat(QImage::Format_RGBA64);
+        GraphicsFrameAssembler builder(context);
+        auto native = graphicsImageFromQImage(builder, premultiplied);
+        QVERIFY(native);
+        addGraphicsImage(builder, "image", std::move(native).value(), "Image");
+        const auto published = std::move(builder).publish();
+        QVERIFY(published);
+        const auto handle = imageHandle(published.value());
+        QCOMPARE(imageFormat(handle), GraphicsPixelFormat::RGBa16);
+        for (int x = 0; x < 2; ++x)
+        {
+            const QRgba64 expected = reinterpret_cast<const QRgba64*>(straight.constScanLine(0))[x];
+            const std::array<std::uint16_t, 4> expectedCodes{expected.red(), expected.green(), expected.blue(), expected.alpha()};
+            for (int c = 0; c < 4; ++c)
+                QVERIFY(published.value().read(handle->channels[c]).exactValue(x, 0) == GraphicsNumber(expectedCodes[c]));
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::pnmColorSaveOpensWithoutChangingDepthImport()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto binaryPath = directory.filePath(QStringLiteral("color.pnm"));
+    const auto asciiPath = directory.filePath(QStringLiteral("ascii.pnm"));
+    const auto depthPath = directory.filePath(QStringLiteral("depth.pnm"));
+    const auto wideAsciiPath = directory.filePath(QStringLiteral("wide-ascii.pnm"));
+    const auto wideBinaryPath = directory.filePath(QStringLiteral("wide-binary.pnm"));
+    const auto otherMaxPath = directory.filePath(QStringLiteral("other-max.pnm"));
+    QImage image(2, 1, QImage::Format_RGB888);
+    image.setPixelColor(0, 0, QColor(17, 34, 51));
+    image.setPixelColor(1, 0, QColor(128, 63, 4));
+    const auto saved = GraphicsImageFileWriter::saveImage(image, binaryPath);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(write(asciiPath, QByteArray("P3\n2 1\n255\n17 34 51 128 63 4\n")));
+    QVERIFY(write(depthPath, QByteArray("P5\n2 1\n255\n") + QByteArray::fromHex("113f")));
+    QVERIFY(write(wideAsciiPath, QByteArray("P3\n2 1\n65535\n4660 13398 30874 4661 13399 30875\n")));
+    QVERIFY(write(wideBinaryPath, QByteArray("P6\n2 1\n65535\n") + QByteArray::fromHex("12343456789a12353457789b")));
+    QVERIFY(write(otherMaxPath, QByteArray("P3\n2 1\n100\n17 34 51 95 63 4\n")));
+    auto context = GraphicsFrameContext::local();
+    const auto* service = configuredGraphicsViewerFileService();
+    for (const auto& path : {saved.filePath, asciiPath})
+    {
+        const auto scene = service->load(path, context);
+        QVERIFY2(scene.succeeded(), qPrintable(scene.diagnostic));
+        QCOMPARE(scene.sources.size(), std::size_t(1));
+        const auto& frame = *scene.sources.front().root;
+        QVERIFY(frame.firstImage() && !frame.firstRange());
+        const auto handle = imageHandle(frame);
+        QImage buffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(handle, buffer, QSize{}, 1);
+        QCOMPARE(raster.pixelColor(0, 0), image.pixelColor(0, 0));
+        QCOMPARE(raster.pixelColor(1, 0), image.pixelColor(1, 0));
+        // Explicit scene/depth import still refuses color PNM.
+        QVERIFY(!GraphicsSceneFileLoader::load(path, context).succeeded());
+    }
+    for (const auto& path : {wideAsciiPath, wideBinaryPath, otherMaxPath})
+    {
+        const auto scene = service->load(path, context);
+        QVERIFY(!scene.succeeded());
+        QVERIFY2(scene.diagnostic.contains(QStringLiteral("maxval 255")), qPrintable(scene.diagnostic));
+        QVERIFY(scene.diagnostic.contains(QStringLiteral("No lossy conversion")));
+    }
+    const auto depth = service->load(depthPath, context);
+    QVERIFY2(depth.succeeded(), qPrintable(depth.diagnostic));
+    const auto& frame = *depth.sources.front().root;
+    QVERIFY(frame.firstRange() && !frame.firstImage());
+    const auto z = frame.read(frame.firstRange()->payload.z);
+    QCOMPARE(z.samples().exactValue(0, 0), std::optional(GraphicsNumber(17)));
+    QCOMPARE(z.samples().exactValue(1, 0), std::optional(GraphicsNumber(63)));
+}
+
 void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor_data()
 {
     QTest::addColumn<bool>("wide");
@@ -11050,6 +11212,10 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor_data(
     QTest::newRow("rgba16-tile-big-endian") << true << true << false << false << false;
     QTest::newRow("gray8-strip") << false << false << false << true << false;
     QTest::newRow("gray8-tile") << false << true << false << true << false;
+    QTest::newRow("gray8-separate-strip") << false << false << true << true << false;
+    QTest::newRow("gray8-separate-tile") << false << true << true << true << false;
+    QTest::newRow("gray8-separate-strip-right-to-left") << false << false << true << true << true;
+    QTest::newRow("gray8-separate-tile-right-to-left") << false << true << true << true << true;
     QTest::newRow("gray8-strip-right-to-left") << false << false << false << true << true;
     QTest::newRow("gray8-tile-right-to-left") << false << true << false << true << true;
 }

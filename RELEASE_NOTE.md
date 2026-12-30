@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Opening 16-bit RGB and RGBA PNG keeps exact 16-bit color codes and genuine alpha instead of quantizing to 8-bit or adding alpha to RGB.
+- Planar-separate 8-bit MINISBLACK Gray+A TIFF strips and tiles decode to straight alpha just like contiguous ones, preventing double premultiplication.
+- General Open recognizes color PNM (P3/P6 with `maxval=255`), including files saved by the color PNM writer. Other color sample ranges are refused rather than silently quantized; grayscale PNM and explicit depth import retain their previous behavior.
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
 
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.

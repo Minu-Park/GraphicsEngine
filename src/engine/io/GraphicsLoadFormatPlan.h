@@ -25,7 +25,7 @@ enum class Group { All, Images, Scene };
     return route == Route::Image || route == Route::Tiff;
 }
 
-/** @brief Resolves a path's case-insensitive suffix without probing file contents or runtime plugins. */
+/** @brief Resolves a path's case-insensitive suffix; general Open of an existing PNM asks Qt if it is color PPM. */
 [[nodiscard]] Route routeForPath(const QString& path, Context context);
 
 /** @brief Tests whether the configured file service can dispatch this route. */

@@ -26,7 +26,7 @@ and save GFD without VTK. Other VTK-independent inputs are XYZ point clouds,
 recognized range CSV, PGM/PNM depth, native TIFF, and PNG/JPEG/BMP/WebP images
 for the Qt readers present in the runtime. The existing image writers remain
 available. An image's supported suffix does not guarantee that its payload can
-be decoded. Ordinary PNG image input does not require the depth PNG decoder.
+be decoded. Ordinary PNG image input does not require the depth PNG decoder. RGB and RGBA PNG with 16-bit samples enter the neutral frame as RGB16 and straight RGBa16, with their exact decoded codes; Qt RGBX64 padding is not an alpha plane. A premultiplied Qt 64-bit image is converted to straight alpha at 16-bit precision, subject to the precision and transparency limits of the premultiplied source. General Open recognizes color PPM content in `.pnm` (including color PNM saved by GE), keeps P3/P6 with `maxval=255` as an image, and leaves grayscale PNM and explicit depth import on the existing PGM path. Color PNM with another `maxval` is refused rather than allowing Qt to scale or narrow its stored codes.
 
 The optional VTK file I/O add-on is selected at build time with
 `GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`. It extends Open with STL, PLY, OBJ
@@ -137,14 +137,16 @@ array of a VTP file without a name gets one, and `_` is appended to a name that 
 `GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order, default suffixes and writer dispatch. The `.gfd` writer receives the whole scene from the click-time snapshot (every source root in descriptor order) and the geometry writers receive the active resource cohort. A missing path suffix uses the selected filter, then the mode default; an explicit suffix wins. `resolvedDestination()` gives this final path to both the writer and the Save action. The Save dialog asks before it replaces only the name as typed, so the Save action asks through `GraphicsEngineMessageBox::confirmReplace()` when the final path differs and already exists; a refusal saves nothing. A host supplies the question in its message presenter, and Qt's standard question is the fallback. Image aliases, filter patterns and concrete writer selection share the image writer's catalog. Image-aware filters resolve PNM availability from the source color model.
 
 `GraphicsLoadFormatPlan` owns extension-to-decoder policy and dialog patterns for
-two explicit contexts. General file input reads PNG as images and PGM/PNM as
-depth; explicit scene import reads PNG as depth when the VTK add-on is enabled.
+two explicit contexts. General file input reads PNG as images, grayscale PGM/PNM as
+depth, and recognized 8-bit PPM content (`maxval=255`) in `.pnm` as a color image.
+Explicit scene import reads PNG as depth when the VTK add-on is enabled and keeps
+its PGM/PNM decoder grayscale-only.
 TIFF uses the native image
 decoder in both contexts. It reads 8, 16, 32 and 64-bit unsigned integers, 8, 16,
 32 and 64-bit signed integers, and 32 and 64-bit floating-point numbers. General-file dialog image and scene/range groups are
 derived from that context's routes, so choosing a filter does not imply a change
-in raster meaning. Format recognition is suffix-based and does not guarantee
-successful decoding or runtime plugin availability. Payload parsing and import
+in raster meaning. Format recognition is suffix-based except for the general PNM content distinction,
+and does not guarantee successful decoding or runtime plugin availability. Payload parsing and import
 calibration remain in their owning loaders.
 
 PGM/PNM parsing and PNG decoding reserve the stored codes directly in the
@@ -310,7 +312,7 @@ alpha only when the ExtraSamples tag declares associated or unassociated alpha.
 A missing tag or an unspecified fourth sample keeps RGB and the fourth sample as
 a channel of unknown role; it is not opacity and does not affect the color. The
 Viewer and the singular QImage reader see the same straight-alpha source. This also applies to
-8-bit contiguous MINISBLACK Gray+A strips and tiles with explicitly declared
+8-bit contiguous or planar-separate MINISBLACK Gray+A strips and tiles with explicitly declared
 alpha. The native scanline and tile reader expands the stored gray sample into
 RGB, preserves alpha, and straightens associated colors. It does not depend
 on libtiff's RGBA convenience reader for these pages.
