@@ -43,7 +43,7 @@ enum class GraphicsImagePixelFamily : std::uint8_t
 struct GraphicsImageLayout
 {
     GraphicsImagePixelFamily family = GraphicsImagePixelFamily::Unknown;
-    /** Also set for the samples behind a 2x2 filter that `Channels` reads. */
+    /** Also set for a verified Bayer or BiColor arrangement read through generic Channels. */
     GraphicsImageCfaPattern cfa = GraphicsImageCfaPattern::None;
     GraphicsSampleType type = GraphicsSampleType::Unsigned;
     int componentBits = 0;
@@ -54,6 +54,11 @@ struct GraphicsImageLayout
     /** One number per pixel that visitScalar() reads. */
     bool scalar = false;
 
+    bool biColor() const noexcept
+    {
+        using Phase = GraphicsImageCfaPattern;
+        return cfa == Phase::RGBG || cfa == Phase::GRGB || cfa == Phase::BGRG || cfa == Phase::GBGR;
+    }
     bool mono(int bits) const noexcept
     {
         return family == GraphicsImagePixelFamily::Mono && componentBits == bits;

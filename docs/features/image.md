@@ -16,7 +16,9 @@ The pixel grid is an inspection overlay painted over the current tile at a minim
 (also `float` and `double`), Bayer, BiColor, RGB with or without alpha and YCbCr 4:2:2 in one plane, have a family of their own, and the plan selects a
 specialized row kernel that reads the original rows. Every other arrangement has the family `Channels`: planes, 4:4:4,
 4:2:0 and 4:1:1, other bit depths, signed numbers below 32 bits, the byte order of another computer, rows that do not begin at
-a byte, declared vendor formats, and images with missing samples.
+a byte, declared vendor formats, and images with missing samples. A channel declared with
+`continuousRows` uses its canonical image-wide sequence; its unused row step
+does not qualify it for a byte-strided direct row loop.
 
 `displayableImage()` in `ImageChannelConversion` copies such an image once, when the backend installs it, into an
 arrangement that the kernels read. Numbers and filter samples keep their value, and colors become 8-bit
@@ -125,13 +127,17 @@ What the readout shows:
   keep fifteen significant digits.
 - A mono image of up to 8 bits is displayed with all of its bits. A deeper one goes through the selectable 8-bit window.
 - Bayer shows the code and the color of the filter, and hover adds the interpolated RGB. BiColor shows the two measured
-  codes, green and red or blue, and never the interpolated color.
+  codes, green and red or blue, and never the interpolated color. For a verified BiColor row arrangement whose received
+  bytes do not qualify for direct rows, generic channel readers retain the same phase. Presentation interpolates from
+  available neighboring measured colors, using the same interpolation for fully received neighborhoods; missing original
+  codes remain unavailable, not measured zero.
 - YCbCr shows luma and the chroma codes that the pixel shares with its neighbors. For 4:2:2 images, hover adds the RGB
   value.
 - RGB shows the original codes, with alpha if the image has it. Unused bytes or bits of a format such as `BGR8a32` are no
   channel and are not shown.
 - The content that the producer reports names the number of an image with one channel: Confidence, Intensity, Range code,
-  Disparity code or Disparity error code, and otherwise Mono. The name says nothing about units, calibration or validity.
+  Disparity code or Disparity error code. Without a reported content label, a single Luma channel reads as Luma Y and
+  a plain mono channel as Mono in either reader path. The name says nothing about units, calibration or validity.
 - Raster coverage is separate from the numbers. A cell that was not measured shows that instead of its number, and a
   measured zero stays a zero.
 - JPEG images show the values of the decoded picture.
