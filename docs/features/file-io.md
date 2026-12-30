@@ -78,8 +78,15 @@ otherwise `double` with 17; VTP follows the same rule, and VTS stores Float64
 points. A 1 nm pitch therefore survives far from the origin. The VTI origin
 and spacing are Float64, and the organized-range `Z` point array exported in
 VTI and VTS is Float64 as well. The stored samples of a Range keep their integer type of
-up to 64 bits in both, together with the invalid value. A missing 64-bit integer is zero
-with a zero in the validity array. A mesh saved as points keeps its coordinate unit. PLY
+up to 64 bits in both, together with the invalid value, even when some samples
+were not received. VTK stores them in the smallest signed or unsigned 8, 16, 32 or
+64-bit array that can hold the channel's declared width. When that container widens
+the channel, `Playground…StoredBits` retains its actual significant bits separately
+from the optional measurement descriptor. On reopening, GE restores the original
+channel width if the stored integers fit it; a contradictory stored-width declaration
+is refused rather than truncating values. Files without this metadata retain their
+array's declared width. A missing integer is zero with a zero in the validity array,
+distinct from a measured zero with a valid mark. A mesh saved as points keeps its coordinate unit. PLY
 records a known unit in a comment and loads files without it as `Unspecified`.
 When a physical Range has no declared unit, its derived point cloud and surface
 keep bare coordinates and export no fabricated millimetre unit; known Range
@@ -125,12 +132,15 @@ so independent Intensity and Confidence measurements retain their calibrated loc
 
 VTI and VTS hold the stored numbers of a Range in the arrays `Range`, `Intensity` and `Confidence`, each in the
 smallest VTK type that keeps every value. `PlaygroundZScale`, `PlaygroundZOffset` and `PlaygroundZInvalidValue`, and the
-same names for the other two, tell what the numbers mean, and `ValidMask` arrays hold the declared validity. Only colors
+same names for the other two, tell what the numbers mean. `ValidMask` arrays hold the
+declared validity combined with whether each integer sample was received. Optional
+`PlaygroundZStoredBits`, `PlaygroundIntensityStoredBits` and `PlaygroundConfidenceStoredBits`
+retain a widened integer channel's significant bits. Only colors
 are converted: `RGB` has bytes, because programs that read VTK files expect them.
 
 A scalar field is an array with its own name. Characters that VTK cannot write become `_`, and `_` is appended to a name
 that the file uses for something else. `PlaygroundScalarField0Array` names the array of the first field, and
-`PlaygroundScalarField0Name`, `…Id`, `…DisplayName`, `…Unit`, `…Scale`, `…Offset` and `…InvalidValue` hold the rest.
+`PlaygroundScalarField0Name`, `…Id`, `…DisplayName`, `…Unit`, `…Scale`, `…Offset`, `…InvalidValue` and optional `…StoredBits` hold the rest.
 Every other array with one number for each sample, as other programs write them, is loaded as a scalar field too. An
 array of a VTP file without a name gets one, and `_` is appended to a name that is already used.
 

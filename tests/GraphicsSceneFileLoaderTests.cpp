@@ -1182,6 +1182,8 @@ private slots:
     void arraysOfOtherProgramsAreScalarFields();
     void vtpRefusesNamesThatAreNotXml();
     void integersThatDoubleRoundsSurviveFiles();
+    void storedRangeIntegersKeepTheirType_data();
+    void storedRangeIntegersKeepTheirType();
     void marksThatAreNotFiniteStayInvalidInFiles();
     void partsThatWereNotReceivedSurviveAFile();
     void integersThatAFileCannotHoldAreRefused();
@@ -10725,6 +10727,165 @@ void GraphicsSceneFileLoaderTests::partsThatWereNotReceivedSurviveAFile()
     QCOMPARE(reader.stored(2U, 0, 0), double(colors[0][0][2]));
     const QString hover = ImageHoverSampler::nativeHoverText(image, ImageDisplayPlan::resolve(image, {}), QPoint(0, 0));
     QVERIFY2(hover.contains(QStringLiteral("--")), qPrintable(hover));
+}
+
+void GraphicsSceneFileLoaderTests::storedRangeIntegersKeepTheirType_data()
+{
+    QTest::addColumn<QString>("extension");
+    QTest::addColumn<int>("bits");
+    QTest::addColumn<bool>("signedSamples");
+    QTest::addColumn<bool>("partial");
+    QTest::addColumn<bool>("explicitDescriptor");
+    QTest::addColumn<bool>("withValidity");
+    for (const QString& extension : {QStringLiteral("vti"), QStringLiteral("vts")})
+    {
+        for (const int bits : {8, 16, 32, 33, 53})
+            for (const bool signedSamples : {false, true})
+                QTest::newRow(qPrintable(QString("%1-%2%3").arg(extension, signedSamples ? "i" : "u").arg(bits)))
+                    << extension << bits << signedSamples << (bits <= 32) << (bits == 53) << signedSamples;
+        QTest::newRow(qPrintable(extension + "-u16-with-validity")) << extension << 16 << false << true << false << true;
+        QTest::newRow(qPrintable(extension + "-u16-complete")) << extension << 16 << false << false << false << false;
+    }
+}
+
+void GraphicsSceneFileLoaderTests::storedRangeIntegersKeepTheirType()
+{
+    QFETCH(QString, extension);
+    QFETCH(int, bits);
+    QFETCH(bool, signedSamples);
+    QFETCH(bool, partial);
+    QFETCH(bool, explicitDescriptor);
+    QFETCH(bool, withValidity);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<float, 4> z{1, 2, 3, 4};
+    const std::array<double, 4> control{1.25, 0.0, std::numeric_limits<double>::quiet_NaN(), 3.5};
+    const std::array<std::uint8_t, 4> validity{1, 0, 1, 1};
+    // Measured zero, an observed but independently invalid code, and a large valid code.
+    const std::int64_t largest = (std::int64_t{1} << (bits - (signedSamples ? 1 : 0))) - 1;
+    const std::array<std::int64_t, 4> values{0, signedSamples ? -2 : 2,
+        signedSamples ? -largest : largest, largest};
+    const int containerBits = bits <= 8 ? 8 : bits <= 16 ? 16 : bits <= 32 ? 32 : 64;
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 2, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.addZ(z.data());
+    range.addConfidence(control.data());
+
+    GraphicsSampleComponentLayout layout;
+    layout.extent = GraphicsSampleExtent{2U, 2U};
+    layout.parts.resize(1U);
+    auto& channel = layout.channels.emplace_back();
+    channel.type = signedSamples ? GraphicsSampleType::Signed : GraphicsSampleType::Unsigned;
+    channel.bits = static_cast<std::uint8_t>(bits);
+    channel.position.emplace();
+    channel.position->groupStepBits = static_cast<std::uint64_t>(containerBits);
+    channel.position->rowStepBits = containerBits * 2;
+    channel.position->wordBits = static_cast<std::uint8_t>(containerBits);
+    channel.position->byteOrder = graphics_channel_detail::littleEndianHost()
+        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    // The producer's received bytes stay alive through publish().
+    std::array<std::uint8_t, sizeof(std::uint64_t) * 4U> bytes{};
+    const auto add = [&](auto zero) {
+        using Sample = decltype(zero);
+        std::array<Sample, 4> stored{};
+        std::transform(values.begin(), values.end(), stored.begin(), [](const auto value) { return static_cast<Sample>(value); });
+        const std::size_t receivedBytes = (partial ? 3U : 4U) * sizeof(Sample);
+        std::memcpy(bytes.data(), stored.data(), receivedBytes);
+        return builder.addSourceComponent("width", layout, {{bytes.data(), receivedBytes}}).channel(0U);
+    };
+    ScalarField& field = range->scalarFields.emplace_back();
+    field.name = "Width";
+    // An explicitly declared precision may differ from the channel's significant bits.
+    field.descriptor = {"native.width", "Width", "", MeasurementValueDomain::Native,
+                        MeasurementSampleKind::GridSample, static_cast<std::uint8_t>(explicitDescriptor ? bits - 1 : 0)};
+    if (signedSamples)
+        field.values.samples = containerBits == 8 ? add(std::int8_t{}) : containerBits == 16 ? add(std::int16_t{})
+            : containerBits == 32 ? add(std::int32_t{}) : add(std::int64_t{});
+    else
+        field.values.samples = containerBits == 8 ? add(std::uint8_t{}) : containerBits == 16 ? add(std::uint16_t{})
+            : containerBits == 32 ? add(std::uint32_t{}) : add(std::uint64_t{});
+    if (withValidity) range.addValidity(field.values, validity.data());
+    range->intensity = field.values;
+    range->intensityField = {"native.intensity", "Intensity", "", MeasurementValueDomain::Native,
+                            MeasurementSampleKind::GridSample, 0};
+    const auto published = builder.publish();
+    QVERIFY2(published, published.reason().c_str());
+    const GraphicsFrame& original = published.value();
+    const ScalarField& originalField = original.firstRange()->payload.scalarFields.front();
+    const auto before = original.read(originalField.values);
+    QVERIFY2(before.samples(), before.samples().problem());
+    QCOMPARE(before.samples().channel().bits, static_cast<std::uint8_t>(bits));
+    QCOMPARE(before.samples().isComplete(), !partial);
+    for (int index = 0; index < (partial ? 3 : 4); ++index)
+        QVERIFY(before.samples().exactValue(index % 2, index / 2) == GraphicsNumber(values[std::size_t(index)]));
+
+    const QString path = directory.filePath("range." + extension);
+    const auto saved = extension == "vti" ? GraphicsSceneFileIO::saveVti(original, path)
+                                         : GraphicsSceneFileIO::saveVts(original, path);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const RangeFrame& reopened = loaded.frame.firstRange()->payload;
+    QCOMPARE(reopened.scalarFields.size(), std::size_t{1});
+    const ScalarField& afterField = reopened.scalarFields.front();
+    QCOMPARE(afterField.name, originalField.name);
+    const auto after = loaded.frame.read(afterField.values);
+    QVERIFY(after.samples());
+    QCOMPARE(after.samples().channel().type, before.samples().channel().type);
+    QCOMPARE(int(after.samples().channel().bits), bits);
+    QCOMPARE(int(after.samples().channel().position->wordBits), containerBits);
+    QCOMPARE(afterField.descriptor.bitsPerSample, originalField.descriptor.bitsPerSample);
+    QVERIFY(sameMeasurementNumericIdentity(measurementFieldIdentity(original, originalField.values, originalField.descriptor),
+        measurementFieldIdentity(loaded.frame, afterField.values, afterField.descriptor)));
+    const auto intensity = loaded.frame.read(reopened.intensity);
+    QCOMPARE(int(intensity.samples().channel().bits), bits);
+    QCOMPARE(int(intensity.samples().channel().position->wordBits), containerBits);
+    QCOMPARE(reopened.intensityField.bitsPerSample, original.firstRange()->payload.intensityField.bitsPerSample);
+    QVERIFY(sameMeasurementNumericIdentity(
+        measurementFieldIdentity(original, original.firstRange()->payload.intensity, original.firstRange()->payload.intensityField),
+        measurementFieldIdentity(loaded.frame, reopened.intensity, reopened.intensityField)));
+    if (bits > 32)
+    {
+        std::array<double, 2> beforeRow{}, afterRow{};
+        QVERIFY(before.samples().readRow(0, 0, beforeRow.data(), 2));
+        QVERIFY(after.samples().readRow(0, 0, afterRow.data(), 2));
+        QCOMPARE(beforeRow, afterRow);
+        QVERIFY(before.samples().readRow(1, 0, beforeRow.data(), 2));
+        QVERIFY(after.samples().readRow(1, 0, afterRow.data(), 2));
+        QCOMPARE(beforeRow, afterRow);
+    }
+
+    int beforeValid = 0, afterValid = 0;
+    for (int index = 0; index < 4; ++index)
+    {
+        const int x = index % 2, y = index / 2;
+        const auto expected = before.physical(x, y);
+        const auto actual = after.physical(x, y);
+        QCOMPARE(actual, expected);
+        QCOMPARE(intensity.physical(x, y), expected);
+        if (expected) ++beforeValid;
+        if (actual) ++afterValid;
+        if (!partial || index != 3)
+        {
+            QVERIFY(before.samples().exactValue(x, y) == GraphicsNumber(values[std::size_t(index)]));
+            QVERIFY(after.samples().exactValue(x, y) == before.samples().exactValue(x, y));
+        }
+    }
+    QCOMPARE(beforeValid, (partial ? 3 : 4) - (withValidity ? 1 : 0));
+    QCOMPARE(afterValid, beforeValid);
+    QVERIFY(after.physical(0, 0) == 0.0);
+    if (partial)
+    {
+        QVERIFY(!before.samples().exactValue(1, 1));
+        QVERIFY(after.samples().exactValue(1, 1) == GraphicsNumber(0));
+        QVERIFY(!after.physical(1, 1));
+    }
+    const auto floating = loaded.frame.read(reopened.confidence);
+    QCOMPARE(floating.samples().channel().type, GraphicsSampleType::Float);
+    QCOMPARE(int(floating.samples().channel().bits), 64);
+    QVERIFY(floating.physical(0, 0) == 1.25 && !floating.physical(0, 1));
+    QVERIFY(floating.physical(1, 0) == 0.0 && floating.physical(1, 1) == 3.5);
 }
 
 void GraphicsSceneFileLoaderTests::integersThatDoubleRoundsSurviveFiles()

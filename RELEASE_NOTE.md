@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- VTI and VTS preserve signed and unsigned Range fields, including incomplete integer channels and complete 33–53-bit channels. Their arrays use the smallest exact integer container, widened containers retain the original significant bits separately from the measurement descriptor, and missing integer samples have invalid marks rather than changing the field to Float64.
+
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
 
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.
