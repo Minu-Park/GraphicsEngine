@@ -2573,6 +2573,55 @@ private slots:
         QCOMPARE(auxiliary.statistics.front().mean, 50.0);
     }
 
+    void wideHistogramPublishesAuthoritativeEdgesAndCompleteCounts()
+    {
+        constexpr std::uint64_t offset = std::uint64_t{1} << 53;
+        const auto image = publishedImage(paddedImage(GraphicsPixelFormat::Data64, 2, 1, 19,
+            std::vector<std::uint64_t>{offset, offset + 2}));
+        QVERIFY(image.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        request.histogramBinMode = HistogramBinMode::Exact;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        const auto codes = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(codes.series.size(), 1);
+        QCOMPARE(codes.statistics.size(), 1);
+        const auto& codeSeries = codes.series.front();
+        QVERIFY(codeSeries.hasExactBins && codeSeries.hasIntegralSourceValues && !codeSeries.hasDiscreteUnitBins);
+        QCOMPARE(codeSeries.binCounts, QVector<std::uint64_t>({2}));
+        QCOMPARE(codes.statistics.front().count, std::uint64_t(2));
+        QVERIFY(codeSeries.binEdges.front() <= static_cast<double>(offset));
+        QVERIFY(codeSeries.binEdges.back() > static_cast<double>(offset + 2));
+
+        RangeFrame range;
+        range.width = 2;
+        range.height = 1;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        const std::array<double, 2> z{-1e308, 1e308};
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+        GraphicsResourceSamples samples(builder, "wide-range", {}, range.width, range.height);
+        const auto copied = builder.copy(z.data(), z.size());
+        QVERIFY(copied);
+        samples.add(copied.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
+        builder.addRange("wide-range", std::move(range));
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        const auto handle = GraphicsRangeHandle(frame.value(), frame.value().ranges().front());
+        request.histogramBinMode = HistogramBinMode::FixedCount;
+        request.bins = 4;
+        const auto heights = AnalysisCalculator::fromRangeFrame(handle, RangeFrameChannel::Range, request);
+        QCOMPARE(heights.series.size(), 1);
+        QCOMPARE(heights.statistics.size(), 1);
+        const auto& heightSeries = heights.series.front();
+        QVERIFY(heightSeries.hasExactBins && !heightSeries.hasDiscreteUnitBins);
+        QCOMPARE(heightSeries.binCounts, QVector<std::uint64_t>({1, 0, 0, 1}));
+        QCOMPARE(heights.statistics.front().count, std::uint64_t(2));
+        QCOMPARE(heightSeries.binEdges.size(), 5);
+        QVERIFY(heightSeries.binEdges.front() <= z.front() && heightSeries.binEdges.back() >= z.back());
+        QVERIFY(std::adjacent_find(heightSeries.binEdges.cbegin(), heightSeries.binEdges.cend(),
+            [](double low, double high) { return !std::isfinite(high) || !(low < high); }) == heightSeries.binEdges.cend());
+    }
+
     void lineHistogramAndStatisticsUseSampledLineValues()
     {
         QImage image(QSize(5, 1), QImage::Format_Grayscale8);

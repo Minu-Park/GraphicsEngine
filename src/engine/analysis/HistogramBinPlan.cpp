@@ -39,20 +39,32 @@ int HistogramBinPlan::binIndex(const double value) const noexcept
         return -1;
     }
 
-    // Clamp in floating point: converting an out-of-range quotient to int is
-    // undefined behavior.
-    if (rules == HistogramBinRules::ImageChannel)
-    {
-        return static_cast<int>(std::clamp(
-            (value - minimum) / width, 0.0, static_cast<double>(bins - 1)));
-    }
-
-    const double normalized = (value - minimum) / width;
+    // Clamp in floating point. For a wide domain the difference may
+    // overflow before division, although the in-domain quotient is finite.
+    double normalized = (value - minimum) / width;
     if (!std::isfinite(normalized))
     {
-        return -1;
+        if (value <= minimum) return 0;
+        if (value >= edge(bins)) return bins - 1;
+        normalized = value / width - minimum / width;
+        if (!std::isfinite(normalized)) return -1;
     }
-    return static_cast<int>(std::clamp(normalized, 0.0, static_cast<double>(bins - 1)));
+    const int estimate = static_cast<int>(std::clamp(
+        normalized, 0.0, static_cast<double>(bins - 1)));
+    // The published double edges, not a rounded quotient, own membership.
+    // Correct a rounded boundary only when the fast estimate disagrees.
+    if ((estimate == 0 || value >= edge(estimate))
+        && (estimate == bins - 1 || value < edge(estimate + 1)))
+        return estimate;
+
+    int first = 0, last = bins;
+    while (last - first > 1)
+    {
+        const int mid = first + (last - first) / 2;
+        if (value < edge(mid)) last = mid;
+        else first = mid;
+    }
+    return first;
 }
 
 bool centeredConstantWindow(const double value, double& minimum, double& maximum) noexcept
@@ -155,10 +167,25 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
 
     if (useDiscreteBins)
     {
-        bins = exactBinCount;
-        width = 1.0;
-        minimum -= 0.5;
-        discreteBins = true;
+        const double lower = minimum - 0.5;
+        const double upper = maximum + 0.5;
+        if (minimum - lower == 0.5 && upper - maximum == 0.5)
+        {
+            bins = exactBinCount;
+            width = 1.0;
+            minimum = lower;
+            discreteBins = true;
+        }
+        else
+        {
+            // Double has no half-code edges at this offset. Use one
+            // representable enclosing aggregate interval, not false unit
+            // bins. This also keeps a constant wide integer visible.
+            bins = 1;
+            minimum = std::nextafter(minimum, -std::numeric_limits<double>::infinity());
+            maximum = std::nextafter(maximum, std::numeric_limits<double>::infinity());
+            width = maximum - minimum;
+        }
     }
     else if (widthRequested && image)
     {
@@ -189,11 +216,14 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
         }
         minimum = alignedMinimum(minimum, width);
         const double distance = std::max(0.0, maximum - minimum);
-        const double requiredBinsReal = std::ceil(distance / width);
+        const double requiredBinsReal = std::ceil(std::isfinite(distance)
+            ? distance / width : maximum / width - minimum / width);
         bins = requiredBinsReal >= kMaximumHistogramBinsReal
             ? kMaximumHistogramBins
             : std::max(1, static_cast<int>(requiredBinsReal));
         maximum = minimum + static_cast<double>(bins) * width;
+        if (!std::isfinite(maximum))
+            maximum = std::fma(static_cast<double>(bins), width, minimum);
         if (maximum < input.observedMaximum)
         {
             if (bins < kMaximumHistogramBins)
@@ -211,36 +241,54 @@ HistogramBinPlan planHistogramBins(const HistogramBinPlanInput& input) noexcept
         {
             // At the bin-count ceiling, report the width the edges actually
             // use rather than the requested resolution.
-            width = (maximum - minimum) / static_cast<double>(bins);
+            const double span = maximum - minimum;
+            width = std::isfinite(span) ? span / static_cast<double>(bins)
+                : maximum / static_cast<double>(bins) - minimum / static_cast<double>(bins);
         }
     }
     else if (!image)
     {
         const double span = maximum - minimum;
-        if (!std::isfinite(span) || span <= 0.0 || nearlyEqualRangeBounds(minimum, maximum))
+        if (std::isfinite(span) && (span <= 0.0 || nearlyEqualRangeBounds(minimum, maximum)))
         {
             if (!centeredConstantWindow(minimum, minimum, maximum))
             {
                 return plan;
             }
         }
-        width = (maximum - minimum) / static_cast<double>(bins);
+        const double distance = maximum - minimum;
+        // Opposite finite extrema are not constant merely because their
+        // difference overflows. At least two range bins permit a finite
+        // width even when the entire observed span is wider than double.
+        width = std::isfinite(distance) ? distance / static_cast<double>(bins)
+            : maximum / static_cast<double>(bins) - minimum / static_cast<double>(bins);
     }
     else
     {
         width = (maximum - minimum + integralExtent) / static_cast<double>(bins);
     }
 
-    const double lastEdge = minimum + static_cast<double>(bins) * width;
-    if (!std::isfinite(minimum) || !std::isfinite(width) || width <= 0.0
-        || !std::isfinite(lastEdge) || !(lastEdge > minimum))
-    {
+    if (!std::isfinite(minimum) || !std::isfinite(width) || width <= 0.0)
         return plan;
-    }
-    plan.valid = true;
     plan.bins = bins;
     plan.minimum = minimum;
     plan.width = width;
+    // Round an observed-domain width outward if its final edge misses the
+    // actual maximum. An unrepresentable layout is refused below.
+    if (observedDomain && plan.edge(bins) < input.observedMaximum)
+        plan.width = std::nextafter(width, std::numeric_limits<double>::infinity());
+
+    double previous = minimum;
+    for (int bin = 1; bin <= bins; ++bin)
+    {
+        const double edge = plan.edge(bin);
+        if (!std::isfinite(edge) || !(edge > previous))
+            return HistogramBinPlan{false, input.rules};
+        previous = edge;
+    }
+    if (observedDomain && (minimum > input.observedMinimum || previous < input.observedMaximum))
+        return HistogramBinPlan{false, input.rules};
+    plan.valid = true;
     plan.discreteUnitBins = discreteBins;
     plan.observedDomain = observedDomain;
     return plan;

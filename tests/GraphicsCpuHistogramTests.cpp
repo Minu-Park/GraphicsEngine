@@ -72,9 +72,14 @@ void observedWideAndFloatHistograms()
     assert(exact.plan.observedDomain && exact.plan.discreteUnitBins);
     assert(exact.plan.bins == 2 && exact.binCounts == std::vector<std::uint64_t>({1, 1}));
     assert(exact.statistics.mean == 16777216.5 && exact.plan.binIndex(16777217.0) == 1);
-    const auto signedImage = image<std::int32_t>(GraphicsPixelFormat::Data32s, 2, 1, {-7, 8});
-    const auto signedResult = GraphicsCpu::histogramRectangle(signedImage, {}, codes).value();
-    assert(signedResult.plan.edge(0) == -7.5 && signedResult.binCounts[0] == 1 && signedResult.binCounts[15] == 1);
+    for (const auto& signedImage : {image<std::int8_t>(GraphicsPixelFormat::Data8s, 2, 1, {-7, 8}),
+                                   image<std::int16_t>(GraphicsPixelFormat::Data16s, 2, 1, {-7, 8}),
+                                   image<std::int32_t>(GraphicsPixelFormat::Data32s, 2, 1, {-7, 8})})
+    {
+        const auto signedResult = GraphicsCpu::histogramRectangle(signedImage, {}, codes).value();
+        assert(signedResult.plan.discreteUnitBins && signedResult.plan.edge(0) == -7.5);
+        assert(signedResult.binCounts.size() == 16 && signedResult.binCounts[0] == 1 && signedResult.binCounts[15] == 1);
+    }
 
     HistogramBinPlanInput floating;
     floating.mode = HistogramBinMode::FixedCount;
@@ -147,6 +152,82 @@ void rangeHistogramKeepsNanometrePitchAtOffset()
     assert(histogram.plan.edge(histogram.plan.bins) >= 1000.000001 - 1e-12);
     assert(histogram.binCounts == std::vector<std::uint64_t>({1, 1}));
 }
+// Values at and immediately above the exact-double integer boundary are
+// complete, native scalar measurements, not a test of Reader rounding.
+void imageHistogramAtWideExactOffsets()
+{
+    constexpr std::uint64_t offset = std::uint64_t{1} << 53;
+    for (const auto mode : {HistogramBinMode::Exact, HistogramBinMode::Automatic})
+    {
+        for (const auto& values : {std::vector<std::uint64_t>{offset, offset + 2},
+                                  std::vector<std::uint64_t>{offset, offset}})
+        {
+            const auto wide = image<std::uint64_t>(GraphicsPixelFormat::Data64, 2, 1, values);
+            HistogramBinPlanInput codes;
+            codes.domain = HistogramDomainRule::ObservedCodes;
+            codes.integralCodes = true;
+            codes.mode = mode;
+            const auto roi = GraphicsCpu::histogramRectangle(wide, {}, codes);
+            const auto full = GraphicsCpu::analyze(wide, mode);
+            assert(roi && full);
+            const auto& histogram = roi.value();
+            assert(histogram.plan.valid && histogram.plan.observedDomain && !histogram.plan.discreteUnitBins);
+            assert(histogram.statistics.total == 2 && histogram.statistics.count == 2);
+            assert(histogram.statistics.minimum == static_cast<double>(values.front()));
+            assert(histogram.statistics.maximum == static_cast<double>(values.back()));
+            for (int bin = 0; bin < histogram.plan.bins; ++bin)
+                assert(histogram.plan.edge(bin) < histogram.plan.edge(bin + 1));
+            assert(std::accumulate(histogram.binCounts.cbegin(), histogram.binCounts.cend(), std::uint64_t{0}) == 2);
+            for (const auto value : values)
+            {
+                const double code = static_cast<double>(value);
+                const auto bin = histogram.plan.binIndex(code);
+                assert(bin >= 0 && histogram.binCounts[bin] > 0);
+                assert(histogram.plan.edge(bin) <= code && code < histogram.plan.edge(bin + 1));
+            }
+            assert(full.value().count == 2 && full.value().histogram.valid);
+            assert(full.value().binCounts == histogram.binCounts);
+        }
+    }
+}
+
+void rangeHistogramCountsFiniteWideSpan()
+{
+    constexpr auto millimeters = GraphicsLengthUnit::Millimeter;
+    for (const auto& values : {std::vector<double>{-2.0, 0.0, 1.5, 2.0},
+                              std::vector<double>{-1e308, 0.0, 9e307, 1e308}})
+    {
+        RangeFrame range;
+        range.width = static_cast<int>(values.size());
+        range.height = 1;
+        range.lengthUnit = millimeters;
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+        GraphicsResourceSamples samples(builder, "wide-range", {}, range.width, range.height);
+        auto copied = builder.copy(values.data(), values.size());
+        assert(copied);
+        samples.add(copied.value(), GraphicsChannelRole::CoordinateC, range.z.samples);
+        builder.addRange("wide-range", std::move(range));
+        const auto frame = builder.publish();
+        assert(frame);
+        const auto handle = GraphicsRangeHandle(frame.value(), frame.value().ranges().front());
+        for (const auto mode : {HistogramBinMode::Automatic, HistogramBinMode::FixedCount, HistogramBinMode::Width})
+        {
+            const auto result = GraphicsCpu::histogramRectangle(GraphicsRangeReader(handle),
+                RangeFrameChannel::Range, millimeters, {}, mode, 4, values.back() / 2.0);
+            assert(result);
+            const auto& histogram = result.value();
+            assert(histogram.statistics.total == values.size() && histogram.statistics.count == values.size());
+            assert(histogram.statistics.minimum == values.front() && histogram.statistics.maximum == values.back());
+            assert(histogram.plan.valid && histogram.plan.bins == 4);
+            for (int b = 0; b < histogram.plan.bins; ++b)
+                assert(std::isfinite(histogram.plan.edge(b)) && histogram.plan.edge(b) < histogram.plan.edge(b + 1));
+            assert(std::isfinite(histogram.plan.edge(histogram.plan.bins)));
+            assert(histogram.plan.edge(0) <= values.front() && histogram.plan.edge(histogram.plan.bins) >= values.back());
+            assert(histogram.binCounts == std::vector<std::uint64_t>({1, 0, 1, 2}));
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -155,4 +236,6 @@ int main()
     observedWideAndFloatHistograms();
     calibratedDepthAndIndependentAuxiliaryMasks();
     rangeHistogramKeepsNanometrePitchAtOffset();
+    rangeHistogramCountsFiniteWideSpan();
+    imageHistogramAtWideExactOffsets();
 }
