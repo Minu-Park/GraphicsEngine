@@ -2617,9 +2617,9 @@ void PresentationSchedulerTests::capabilityBackingAccountingRetainsDistinctWrapp
     // Different domains, brokers, backings, generations and layout
     // witnesses must never coalesce. These are capability-boundary controls,
     // not a simulation of concurrently live generations of a real slot.
-    auto small = std::make_shared<const std::vector<std::uint8_t>>(64, 0);
+    auto smallOwner = std::make_shared<const std::vector<std::uint8_t>>(64, 0);
     const BrokerBackingIdentity base{123, 1, 1, 1, 64, 0, 64, 1};
-    auto original = fixtureBackingSpan(small, base, 0);
+    auto original = fixtureBackingSpan(smallOwner, base, 0);
     for (auto distinctKey : {BrokerBackingIdentity{124, 1, 1, 1, 64, 0, 64, 1},
                             BrokerBackingIdentity{123, 2, 1, 1, 64, 0, 64, 1},
                             BrokerBackingIdentity{123, 1, 2, 1, 64, 0, 64, 1},
