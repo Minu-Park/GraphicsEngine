@@ -8,9 +8,6 @@
 
 namespace GraphicsCpu {
 
-/** Below this number of samples the geometry of a Range is calculated on the calling thread alone. */
-inline constexpr std::size_t kParallelGeometrySamples = 65536U;
-
 namespace detail {
 using PartFunction = void (*)(void* body, std::ptrdiff_t begin, std::ptrdiff_t end);
 GRAPHICSENGINECPU_EXPORT void runParts(std::ptrdiff_t count, int threadLimit, PartFunction call, void* body);

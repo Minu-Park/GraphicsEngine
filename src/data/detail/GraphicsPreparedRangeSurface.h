@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -19,6 +20,9 @@ namespace GraphicsRangeGeometry::detail
 {
 using NativeRangeSurfaceGeometry = RangeSurfaceGeometryStorage<
     RangeSurfaceTopologyStorage<std::int64_t, std::int32_t, std::int64_t>>;
+
+/** A surface with fewer samples is calculated on the calling thread alone. */
+inline constexpr std::size_t kParallelSurfaceSamples = 65536U;
 
 // The renderer needs the original sample IDs and the same topology regardless
 // of how vertices are materialized. Building topology alone does not produce
@@ -35,7 +39,7 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
     const GraphicsRangeReader range(frameHandle);
     const int width = frame.width, height = frame.height;
     const auto samples = static_cast<std::size_t>(width) * height;
-    const int threads = samples >= GraphicsCpu::kParallelGeometrySamples ? 0 : 1;
+    const int threads = samples >= kParallelSurfaceSamples ? 0 : 1;
     const bool explicitCoordinates = range.hasPhysicalXY() && !range.hasEvenXY();
     auto topology = std::make_shared<Topology>();
     topology->width = width; topology->height = height;
@@ -146,7 +150,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     const GraphicsRangeReader source(frameHandle);
     const int width = frame.width;
     const auto samples = static_cast<std::size_t>(width) * frame.height;
-    const int threads = samples >= GraphicsCpu::kParallelGeometrySamples ? 0 : 1;
+    const int threads = samples >= kParallelSurfaceSamples ? 0 : 1;
     output.topology = std::move(topology);
     const auto points = output.topology->validIndices.size();
     output.xyz.resize(points * 3); output.heights.resize(points);

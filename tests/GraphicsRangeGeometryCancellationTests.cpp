@@ -7,13 +7,18 @@
 #include "data/GraphicsMeshProjection.h"
 #endif
 #include "GraphicsResourceFixture.h"
+#include "data/GraphicsWorkerPool.h"
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
 #include <cassert>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -23,8 +28,24 @@ std::atomic_bool stopSource{false};
 std::atomic_uint pulses{0};
 // Set only by the caller, before entering or after leaving the write phase.
 bool pulseEnabled = false;
+std::mutex writersMutex;
+std::condition_variable writerArrived;
+std::set<std::thread::id> writers;
 std::atomic_bool* projectionStop = nullptr;
 unsigned projectionPulses = 0;
+
+/**
+ * Keeps a thread in the write phase until a second one writes as well, so that the pulse always hits a parallel phase.
+ * A row stays with its thread until then, and there are more rows than one, so the second thread always finds work.
+ */
+void awaitSecondWriter()
+{
+    if (GraphicsCpu::workerPoolThreads() < 2) return;
+    std::unique_lock lock(writersMutex);
+    writers.insert(std::this_thread::get_id());
+    writerArrived.notify_all();
+    writerArrived.wait(lock, [] { return writers.size() >= 2U; });
+}
 
 class TrackingAllocator final : public GraphicsFrameAllocator
 {
@@ -114,7 +135,9 @@ namespace GraphicsRangeGeometry::detail
 bool testPointCloudWriteStop(
     ObservedCancellation& stop, const std::ptrdiff_t row) noexcept
 {
-    if (!pulseEnabled || row != 1) return stop.requested();
+    if (!pulseEnabled) return stop.requested();
+    awaitSecondWriter();
+    if (row != 1) return stop.requested();
     // The real stop check observes the pulse inside the write phase. Reset it
     // before the phase can end, without a timer or a race.
     stopSource.store(true, std::memory_order_relaxed);
@@ -152,11 +175,13 @@ int main()
         GraphicsFrameContext context(allocator);
         std::vector<std::size_t> rows{99};
         pulses.store(0, std::memory_order_relaxed);
+        writers.clear();
         pulseEnabled = true;
         const auto cancelled = GraphicsRangeGeometry::buildPointCloud(
             context, handle, false, &rows, &stopSource);
         pulseEnabled = false;
         assert(pulses.load(std::memory_order_relaxed) == 1);
+        assert(GraphicsCpu::workerPoolThreads() < 2 || writers.size() >= 2U);
         assert(!stopSource.load(std::memory_order_relaxed));
         assert(!cancelled && cancelled.error() == GraphicsFrameError::InvalidInput);
         assert(rows.empty());

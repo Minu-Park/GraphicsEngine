@@ -456,12 +456,6 @@ GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, co
 
 namespace
 {
-[[nodiscard]] int geometryThreads(const GraphicsRangeReader& range) noexcept
-{
-    const auto samples = static_cast<std::size_t>(range.width()) * static_cast<std::size_t>(range.height());
-    return samples >= GraphicsCpu::kParallelGeometrySamples ? 0 : 1;
-}
-
 std::optional<std::vector<std::size_t>> pointRowStarts(
     const GraphicsRangeReader& range, GraphicsRangeGeometry::detail::ObservedCancellation& stop)
 {
@@ -471,7 +465,7 @@ std::optional<std::vector<std::size_t>> pointRowStarts(
     std::vector<std::size_t> rows(height + 1U, 0U);
 
     range.visitPositions([&](const auto& positions) {
-        GraphicsCpu::parallelRows(height, geometryThreads(range), [&](const std::size_t y)
+        GraphicsCpu::parallelRows(height, 0, [&](const std::size_t y)
         {
             if (stop.requested()) return;
             std::size_t rowCount = 0U;
@@ -531,7 +525,7 @@ GraphicsResult<GraphicsPointCloudHandle> GraphicsRangeGeometry::buildPointCloud(
     if (stop.requested()) return GraphicsFrameError::InvalidInput;
 
     range.visitPositions([&](const auto& positions) {
-        GraphicsCpu::parallelRows(frame.height, geometryThreads(range), [&](const int y)
+        GraphicsCpu::parallelRows(frame.height, 0, [&](const int y)
         {
             if (GE_POINT_CLOUD_WRITE_STOP(stop, y)) return;
             points.writeRow(frame, range, positions, y, (*rows)[static_cast<std::size_t>(y)], stop);

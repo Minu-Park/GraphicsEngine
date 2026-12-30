@@ -30,4 +30,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(GraphicsEngineRangeGeometryCancellationTests PRIVATE GraphicsEngine::Contracts GraphicsEngine::Cpu)
     add_test(NAME GraphicsEngineRangeGeometryCancellationTests
         COMMAND GraphicsEngineRangeGeometryCancellationTests)
+    # The test waits for a second writer, so a write phase on one thread never ends.
+    set_tests_properties(GraphicsEngineRangeGeometryCancellationTests PROPERTIES TIMEOUT 180)
 endif()
