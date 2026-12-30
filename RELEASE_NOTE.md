@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.
+- A native TIFF save that would lose missing samples or cells whose coverage is Unavailable or Unknown is refused with a recommendation to save as GFD. The rendered/displayed image save keeps its existing preview.
+- A four-sample RGB TIFF is RGBA only when ExtraSamples declares associated or unassociated alpha; an unspecified fourth sample stays an unknown-role channel and is not used as opacity.
+- VTP import prefers an explicitly named typed RGB or RGBA array over unnamed byte-color detection; ordinary legacy byte RGB files still load.
+- Native image analysis keeps each channel's own number type, bit count, role, name and unit: RGB565p/BGR565p use 5/6/5 bits and 32/64/32 bins, mixed channel types keep their own domains, and single Confidence or DisparityError channels keep that identity.
+- Scalar-image Surface3D excludes cells whose coverage report marks them Unavailable or Unknown from geometry and picking, while an absent report and the 2D preview remain unchanged.
+- 3D Rainbow auxiliary scalar ranges are measured and applied in `double` with exact 64-bit integers, storing only the Float32 color-table position per vertex, so nearby Float64 values stay distinguishable under automatic, fixed and FirstFrame ranges.
+- Tilted VTI planes are refused with a GFD recommendation instead of loading as an axis-aligned Range; in-plane oriented and axis-aligned VTI files keep their coordinates.
+- A detailed readout of a stored `double` shows the shortest text that reads back as the same number. Detailed 3D readouts show stored integers with all their digits, also above 2^53, and a stored `double` with the same shortest text; stored `float`, calibrated values and compact labels keep their existing digits.
+- A Range with a negative uniform X or Y spacing keeps its pixel aspect ratio and can be saved as VTI and reopened with the same coordinates and signs. Orthogonal reflected affine grids in the XY plane are also offered for VTI.
+- An unknown or out-of-range channel role never counts as another role when an image's color channels are validated.
+- `GraphicsChannelReader::isComplete()` now agrees with reading every sample for big-endian words, reversed rows and row steps that are not a multiple of the word.
+- Saving a fixed-buffer frame now releases its device slot even when the selected image is registered to a Range or sits beside unrelated fixed data. The saved image keeps its registration, coverage and bytes, and a copy failure reports a failed save instead of holding the old buffer.
+- Analysis of the same image from the current view, live refresh and retained input now reports the same resource ID, canonical numeric source format, coverage and producer frame ID; an unknown producer stays unknown.
+- An image registered to a Range now takes the cohort group of its target Range for companion point clouds and surfaces across display modes and Leaf Save; an image without a target keeps its own group.
+
 - Native image analysis, display, previews, scalar surfaces and save operations now read the channels of the same retained frame. The image payload and file layouts are unchanged.
 
 - The frame headers can describe the samples of an original source component as channels and read their exact stored values through one reader, `GraphicsChannelReader`, for all published PFNC and GigE Vision formats whose arrangement is documented. A producer that calculates samples opens the received bytes with `readGraphicsSamples()`, without a copy.
@@ -9,7 +25,21 @@
 
 - A frame that a host still holds can be offered to a reader, for example a script, after its device released the buffers or its process ended. Such an offer was refused as `StaleBacking` before, so a script could fail once when it was applied to the image that was still shown after Live had stopped.
 
-- An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a `YCbCr601`, `YCbCr709` or `YCbCr2020` format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.
+- `publish()` refuses a text that is not UTF-8 or longer than 64 KiB, and more than 4096 resources of one kind, and names what is wrong. Such a frame was published before and could then not be handed to a script or another process.
+
+- Channels that a producer declares always count, also for a standard format. A frame with declared channels therefore keeps its meaning when a later version describes the format itself. `publish()` refused them for a known format before, so an old file could have become unreadable.
+
+- A frame of a later version that uses an enumerator this version does not know, for example a new storage kind or sample type, is no longer refused as a whole. The bytes stay, and only the channels concerned cannot be read. See [later versions](docs/architecture/frame-record.md#later-versions).
+
+- A plane of a multipart image that was not received is a part with zero bytes. It keeps its place among the others, and its samples are missing. `publish()` refused the whole component before, so the received planes were lost too.
+
+- A validity sample that is missing or not finite never makes a sample valid. NaN and infinity in a floating-point validity channel counted as valid before.
+
+- `publish()` refuses an image whose `significantBits` are more than its samples have, for example 16 for Mono8. A histogram of such an image had 65536 codes before.
+
+- The status bar tells when the colors of a YCbCr image are assumed, because neither the producer nor the name of the format states matrix or range. The frame does not contain the assumption.
+
+- An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a YCbCr format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.
 
 - A Range has any number of further measurements besides intensity and confidence, for example a reflectance, a width or a second echo. `RangeFrame::scalarFields` names them, and `addScalarField<T>()` adds one with a type, calibration, unit and validity of its own. The channel menu of the 2D view and the Rainbow field in the settings offer them by name; hover, statistics, histograms and profiles read their original numbers. Derived points keep them, and so do GFD, VTI and VTS files, including those in VTI and VTS files of other programs. The Rainbow field also offers the named fields of point clouds and surfaces. `RangeFrameChannel` is no longer a public type.
 

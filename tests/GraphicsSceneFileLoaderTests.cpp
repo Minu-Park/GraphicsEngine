@@ -90,6 +90,7 @@
 #include <vtkStreamingDemandDrivenPipeline.h>
 #include <vtkStructuredGridAlgorithm.h>
 #include <vtkXMLPolyDataReader.h>
+#include <vtkXMLPolyDataWriter.h>
 #include <vtkXMLStructuredGridReader.h>
 #include <vtkXMLStructuredGridWriter.h>
 #include <vtkStructuredGrid.h>
@@ -213,9 +214,10 @@ template<class T> QByteArray sampleBytes(const std::vector<T>& values)
 template<class Sample>
 bool writeColorTiff(const QString& path, std::array<Sample, 12> row,
                     std::optional<uint16_t> alphaKind, bool tiled, bool separate,
-                    uint16_t photometric = PHOTOMETRIC_RGB, uint16_t orientation = ORIENTATION_TOPLEFT)
+                    uint16_t photometric = PHOTOMETRIC_RGB, uint16_t orientation = ORIENTATION_TOPLEFT,
+                    bool fourthWithoutTag = false)
 {
-    const int channels = (photometric == PHOTOMETRIC_MINISBLACK ? 1 : 3) + (alphaKind ? 1 : 0);
+    const int channels = (photometric == PHOTOMETRIC_MINISBLACK ? 1 : 3) + ((alphaKind || fourthWithoutTag) ? 1 : 0);
     // Exercise host-endian decoding with a big-endian 16-bit fixture.
     const char* mode = sizeof(Sample) == 2 ? "wb" : "wl";
 #ifdef _WIN32
@@ -232,7 +234,7 @@ bool writeColorTiff(const QString& path, std::array<Sample, 12> row,
         || !TIFFSetField(handle, TIFFTAG_ORIENTATION, orientation)
         || !TIFFSetField(handle, TIFFTAG_PLANARCONFIG, separate ? PLANARCONFIG_SEPARATE : PLANARCONFIG_CONTIG)
         || !TIFFSetField(handle, TIFFTAG_COMPRESSION, COMPRESSION_NONE)
-        || (alphaKind && !TIFFSetField(handle, TIFFTAG_EXTRASAMPLES, 1, &*alphaKind)))
+        || (alphaKind && !TIFFSetField(handle, TIFFTAG_EXTRASAMPLES, static_cast<uint16_t>(1), &*alphaKind)))
         return false;
 
     if (tiled)
@@ -1180,6 +1182,8 @@ private slots:
     void arraysOfOtherProgramsAreScalarFields();
     void vtpRefusesNamesThatAreNotXml();
     void integersThatDoubleRoundsSurviveFiles();
+    void marksThatAreNotFiniteStayInvalidInFiles();
+    void partsThatWereNotReceivedSurviveAFile();
     void integersThatAFileCannotHoldAreRefused();
     void imagesOfWideIntegersKeepTheirNumbers();
     void coordinatesThatDoubleRoundsAreRefused();
@@ -1189,6 +1193,8 @@ private slots:
     void tiffAssociatedAlphaMatchesStraightColor();
     void tiffColorReadoutUsesSourceCodes_data();
     void tiffColorReadoutUsesSourceCodes();
+    void tiffUnspecifiedFourthSampleStaysUnknown_data();
+    void tiffUnspecifiedFourthSampleStaysUnknown();
     void unsupportedOrBrokenPageRejectsTheEntireFile();
     void scalarWindowsUseFullSourceAndHoverOriginalValues();
     void nativeTiffAndFrameRoundTripsKeepFloatBits();
@@ -1201,8 +1207,11 @@ private slots:
     void importsVtiExtentOrigin_data();
     void importsVtiExtentOrigin();
     void importsVtiInPlaneDirection();
+    void refusesTiltedVtiPlane();
     void savesOrthogonalAffineRangeAsVti_data();
     void savesOrthogonalAffineRangeAsVti();
+    void savesSignedSpacingRangeAsVti_data();
+    void savesSignedSpacingRangeAsVti();
     void rangeGeometryPreservesLengthUnit_data();
     void rangeGeometryPreservesLengthUnit();
     void affineRangeMeasurementIsTranslationInvariant();
@@ -1329,6 +1338,7 @@ private slots:
     void meshPointExportKeepsSeparateHeightMeasurements();
     void plyAndVtpExportSameDisplayGeometry();
     void typedPointColorsRoundTrip();
+    void vtpNamedTypedColorWinsOverByteVector();
     void unsupportedTypedPointColorsRecommendGfd();
     void rangeSurfaceExportsKeepAuxiliaryMeasurements_data();
     void rangeSurfaceExportsKeepAuxiliaryMeasurements();
@@ -1893,6 +1903,37 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     QCOMPARE(lastAuthored[1], 23.0);
 }
 
+void GraphicsSceneFileLoaderTests::refusesTiltedVtiPlane()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("tilted.vti"));
+    auto image = vtkSmartPointer<vtkImageData>::New();
+    image->SetExtent(0, 2, 0, 1, 0, 0);
+    image->SetOrigin(1.0, 2.0, 3.0);
+    image->SetSpacing(0.5, 0.25, 1.0);
+    // A 45-degree tilt about X: the row direction has a nonzero Z part.
+    const double c = std::sqrt(0.5);
+    image->SetDirectionMatrix(1.0, 0.0, 0.0,
+                              0.0, c, -c,
+                              0.0, c, c);
+    auto height = vtkSmartPointer<vtkFloatArray>::New();
+    height->SetName("Z");
+    for (int sample = 0; sample < 6; ++sample) height->InsertNextValue(float(sample));
+    image->GetPointData()->AddArray(height);
+    auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+    writer->SetFileName(QFile::encodeName(path).constData());
+    writer->SetInputData(image);
+    writer->SetDataModeToAscii();
+    QCOMPARE(writer->Write(), 1);
+
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY(!loaded.succeeded());
+    QVERIFY(!loaded.frame.hasRangeFrame());
+    QVERIFY2(loaded.diagnostic.contains(QStringLiteral("tilted")), qPrintable(loaded.diagnostic));
+    QVERIFY2(loaded.diagnostic.contains(QStringLiteral("GFD")), qPrintable(loaded.diagnostic));
+}
+
 void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti_data()
 {
     QTest::addColumn<bool>("quarterTurn");
@@ -2011,6 +2052,107 @@ void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti()
     request.destination = directory.filePath("selected.vti");
     request.selectedFilter = QStringLiteral("VTI (VTK XML ImageData) (*.vti)");
     checkFile(GraphicsSaveFormatPlan::execute(request));
+}
+
+void GraphicsSceneFileLoaderTests::savesSignedSpacingRangeAsVti_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<double>("xScale");
+    QTest::addColumn<double>("yScale");
+    QTest::addColumn<double>("xRowStep");
+    QTest::addColumn<double>("yColumnStep");
+    QTest::addColumn<int>("lengthUnit");
+    QTest::newRow("uniform-negative-x") << int(RangeFrameXYCoordinateMode::UniformPhysical)
+        << -0.25 << 1.5 << 0.0 << 0.0 << int(GraphicsLengthUnit::Micrometer);
+    QTest::newRow("uniform-negative-y") << int(RangeFrameXYCoordinateMode::UniformPhysical)
+        << 0.25 << -1.5 << 0.0 << 0.0 << int(GraphicsLengthUnit::Unspecified);
+    QTest::newRow("reflected-affine") << int(RangeFrameXYCoordinateMode::AffinePhysical)
+        << 150.0 << -900.0 << 1200.0 << 200.0 << int(GraphicsLengthUnit::Micrometer);
+}
+
+void GraphicsSceneFileLoaderTests::savesSignedSpacingRangeAsVti()
+{
+    QFETCH(int, mode);
+    QFETCH(double, xScale);
+    QFETCH(double, yScale);
+    QFETCH(double, xRowStep);
+    QFETCH(double, yColumnStep);
+    QFETCH(int, lengthUnit);
+    const auto unit = static_cast<GraphicsLengthUnit>(lengthUnit);
+    RangeSamples range;
+    range.width = 3; range.height = 2;
+    range.lengthUnit = unit;
+    range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(mode);
+    range.xOffset = 12.5; range.yOffset = -7.25;
+    range.xScale = xScale; range.yScale = yScale;
+    range.xRowStep = xRowStep; range.yColumnStep = yColumnStep;
+    range.zValues = {1, 2, 3, 4, 5, 6};
+    GraphicsFrameAssembler builder;
+    range.addTo(builder, "signed", "Range");
+    const auto published = std::move(builder).publish();
+    QVERIFY(published);
+    const GraphicsFrame frame = published.value();
+    const GraphicsRangeHandle original(frame, *frame.firstRange());
+    const GraphicsRangeReader originalReader(original);
+
+    GraphicsSaveFormatPlan::Request request;
+    request.snapshot.frame = std::make_shared<const GraphicsFrame>(frame);
+    request.snapshot.selected.rangeId = "signed";
+    request.plan = GraphicsSaveFormatPlan::prepare(GraphicsDisplayMode::Range2D,
+        GraphicsSaveFormatPlan::Action::FrameOrImage2D, request.snapshot);
+    QVERIFY(request.plan.offer.hasVti);
+    QVERIFY(request.plan.filters.contains(QStringLiteral("VTI (VTK XML ImageData) (*.vti)")));
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveVti(frame, directory.filePath(QStringLiteral("signed.vti")));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+
+    // Independent VTK world coordinates and signed column/row steps.
+    auto reader = vtkSmartPointer<vtkXMLImageDataReader>::New();
+    reader->SetFileName(QFile::encodeName(saved.filePath).constData());
+    reader->Update();
+    auto* image = reader->GetOutput();
+    QVERIFY(image && image->GetNumberOfPoints() == 6);
+    double originCorner[3]{}, columnCorner[3]{}, rowCorner[3]{};
+    image->GetPoint(0, originCorner);
+    image->GetPoint(1, columnCorner);
+    image->GetPoint(3, rowCorner);
+    for (std::size_t sample = 0; sample < 6U; ++sample)
+    {
+        double point[3]{};
+        image->GetPoint(vtkIdType(sample), point);
+        const int column = int(sample % 3U), row = int(sample / 3U);
+        const auto expected = xyOf(originalReader, sample, GraphicsLengthUnit::Millimeter);
+        QVERIFY(std::abs(point[0] - expected[0]) < 1.e-12);
+        QVERIFY(std::abs(point[1] - expected[1]) < 1.e-12);
+    }
+    const auto columnStep = originalReader.stepXY(1.0, 0.0, GraphicsLengthUnit::Millimeter);
+    const auto rowStep = originalReader.stepXY(0.0, 1.0, GraphicsLengthUnit::Millimeter);
+    QCOMPARE(std::signbit(columnCorner[0] - originCorner[0]), std::signbit(columnStep.x));
+    QCOMPARE(std::signbit(columnCorner[1] - originCorner[1]), std::signbit(columnStep.y));
+    QCOMPARE(std::signbit(rowCorner[0] - originCorner[0]), std::signbit(rowStep.x));
+    QCOMPARE(std::signbit(rowCorner[1] - originCorner[1]), std::signbit(rowStep.y));
+
+    // GE keeps the coordinates and the signs of the calibration after reopening.
+    auto context = GraphicsFrameContext::local();
+    const auto opened = configuredGraphicsViewerFileService()->load(saved.filePath, context);
+    QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(), std::size_t{1});
+    const auto root = opened.sources.front().root;
+    QVERIFY(root && root->hasRangeFrame());
+    const auto restored = rangeSamples(*root);
+    QCOMPARE(restored.xyCoordinateMode, static_cast<RangeFrameXYCoordinateMode>(mode));
+    QCOMPARE(restored.lengthUnit, unit);
+    QCOMPARE(restored.xOffset, range.xOffset);
+    QCOMPARE(restored.yOffset, range.yOffset);
+    QCOMPARE(restored.xScale, range.xScale);
+    QCOMPARE(restored.yScale, range.yScale);
+    QCOMPARE(restored.xRowStep, range.xRowStep);
+    QCOMPARE(restored.yColumnStep, range.yColumnStep);
+    const GraphicsRangeReader restoredReader(openedRange(*root));
+    for (std::size_t sample = 0; sample < 6U; ++sample)
+        QCOMPARE(xyOf(restoredReader, sample, unit), xyOf(originalReader, sample, unit));
 }
 
 void GraphicsSceneFileLoaderTests::rangeGeometryPreservesLengthUnit_data()
@@ -3056,10 +3198,10 @@ void GraphicsSceneFileLoaderTests::gfdHasNoFixedArraySizeLimit()
 
 void GraphicsSceneFileLoaderTests::gfdHasNoFixedItemCountLimit()
 {
-    // Above the former caps of 1024 sources, 64 scalar fields and 1 MiB strings.
+    // The file has no limit of its own. A text can be as long as a frame permits.
     constexpr int sourceCount = 1100;
     constexpr int fieldCount = 100;
-    const std::string longName(3U * 1024U * 1024U, 'n');
+    const std::string longName(65536U, 'n');
     GraphicsFrameAssembler builder;
     CloudSamples cloud = makePointCloud();
     for (int index = 0; index < fieldCount; ++index)
@@ -3712,7 +3854,8 @@ void GraphicsSceneFileLoaderTests::gfdStoresEveryFrameThatCanBePublished()
     if (field == QLatin1String("image color"))
         builder.content().images.back().payload.color.matrix = static_cast<GraphicsColorMatrix>(200);
     const auto published = std::move(builder).publish();
-    const bool valid = field == QLatin1String("none");
+    // What this version does not know about colors and fields does not change how samples are read.
+    const bool valid = QStringList{"none", "field domain", "field sample kind", "image color"}.contains(field);
     QCOMPARE(published.hasValue(), valid);
     QCOMPARE(published.reason().empty(), valid);
     if (!valid) return;
@@ -3722,7 +3865,13 @@ void GraphicsSceneFileLoaderTests::gfdStoresEveryFrameThatCanBePublished()
     const QString path = directory.filePath(QStringLiteral("scene.gfd"));
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), path);
     QVERIFY2(saved.success, qPrintable(saved.error));
-    QVERIFY(GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local()).succeeded());
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const RangeFrame& before = published.value().ranges()[0].payload;
+    const RangeFrame& after = loaded.frame.ranges()[0].payload;
+    QVERIFY(after.rangeField.domain == before.rangeField.domain);
+    QVERIFY(after.rangeField.sampleKind == before.rangeField.sampleKind);
+    QVERIFY(loaded.frame.images()[0].payload.color.matrix == published.value().images()[0].payload.color.matrix);
 }
 
 void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()
@@ -9633,6 +9782,88 @@ void GraphicsSceneFileLoaderTests::typedPointColorsRoundTrip()
            "double", GraphicsSampleType::Float);
 }
 
+void GraphicsSceneFileLoaderTests::vtpNamedTypedColorWinsOverByteVector()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto writeFile = [&directory](const QString& name, const bool named) {
+        auto poly = vtkSmartPointer<vtkPolyData>::New();
+        auto points = vtkSmartPointer<vtkPoints>::New();
+        for (int index = 0; index < 3; ++index) points->InsertNextPoint(double(index), 0.0, 1.0);
+        poly->SetPoints(points);
+        auto bytes = vtkSmartPointer<vtkUnsignedCharArray>::New();
+        bytes->SetName("Measurement");
+        bytes->SetNumberOfComponents(3);
+        bytes->SetNumberOfTuples(3);
+        for (int index = 0; index < 3; ++index) bytes->SetTuple3(index, 1, 2, 3);
+        poly->GetPointData()->AddArray(bytes);
+        auto quality = vtkSmartPointer<vtkUnsignedCharArray>::New();
+        quality->SetName("Quality");
+        quality->SetNumberOfComponents(1);
+        quality->SetNumberOfTuples(3);
+        for (int index = 0; index < 3; ++index) quality->SetTuple1(index, index + 10);
+        poly->GetPointData()->AddArray(quality);
+        if (named)
+        {
+            auto rgb = vtkSmartPointer<vtkUnsignedShortArray>::New();
+            rgb->SetName("RGB");
+            rgb->SetNumberOfComponents(3);
+            rgb->SetNumberOfTuples(3);
+            const std::array<std::array<std::uint16_t, 3>, 3> values{{
+                {{1000, 2000, 3000}}, {{4000, 5000, 6000}}, {{60000, 500, 65000}}}};
+            for (int index = 0; index < 3; ++index)
+                rgb->SetTuple3(index, values[static_cast<std::size_t>(index)][0],
+                               values[static_cast<std::size_t>(index)][1],
+                               values[static_cast<std::size_t>(index)][2]);
+            poly->GetPointData()->AddArray(rgb);
+        }
+        auto writer = vtkSmartPointer<vtkXMLPolyDataWriter>::New();
+        const QString path = directory.filePath(name);
+        writer->SetFileName(QFile::encodeName(path).constData());
+        writer->SetInputData(poly);
+        return writer->Write() != 0 ? path : QString();
+    };
+    const QString namedPath = writeFile(QStringLiteral("named.vtp"), true);
+    QVERIFY(!namedPath.isEmpty());
+    const auto named = GraphicsSceneFileLoader::load(namedPath, GraphicsFrameContext::local());
+    QVERIFY2(named.succeeded(), qPrintable(named.diagnostic));
+    QVERIFY(named.frame.firstPointCloud() != nullptr);
+    const auto& cloud = named.frame.firstPointCloud()->payload;
+    const auto red = named.frame.read(cloud.color.red);
+    const auto green = named.frame.read(cloud.color.green);
+    const auto blue = named.frame.read(cloud.color.blue);
+    QVERIFY(red && green && blue);
+    QCOMPARE(red.channel().type, GraphicsSampleType::Unsigned);
+    QCOMPARE(red.channel().bits, 16U);
+    QCOMPARE(red.value(0, 0).value(), 1000.0);
+    QCOMPARE(green.value(0, 0).value(), 2000.0);
+    QCOMPARE(blue.value(0, 0).value(), 3000.0);
+    QCOMPARE(red.value(2, 0).value(), 60000.0);
+    QCOMPARE(green.value(2, 0).value(), 500.0);
+    QCOMPARE(blue.value(2, 0).value(), 65000.0);
+    const auto namedSamples = cloudSamples(named.frame);
+    QCOMPARE(namedSamples.scalarFields.size(), std::size_t(1));
+    QCOMPARE(namedSamples.scalarFields.front().name, std::string("Quality"));
+    QCOMPARE(namedSamples.scalarFields.front().values.front(), 10.0F);
+
+    const QString legacyPath = writeFile(QStringLiteral("legacy.vtp"), false);
+    QVERIFY(!legacyPath.isEmpty());
+    const auto legacy = GraphicsSceneFileLoader::load(legacyPath, GraphicsFrameContext::local());
+    QVERIFY2(legacy.succeeded(), qPrintable(legacy.diagnostic));
+    QVERIFY(legacy.frame.firstPointCloud() != nullptr);
+    const auto& legacyCloud = legacy.frame.firstPointCloud()->payload;
+    const auto legacyRed = legacy.frame.read(legacyCloud.color.red);
+    const auto legacyGreen = legacy.frame.read(legacyCloud.color.green);
+    const auto legacyBlue = legacy.frame.read(legacyCloud.color.blue);
+    QVERIFY(legacyRed && legacyGreen && legacyBlue);
+    QCOMPARE(legacyRed.channel().type, GraphicsSampleType::Unsigned);
+    QCOMPARE(legacyRed.channel().bits, 8U);
+    QCOMPARE(legacyRed.value(0, 0).value(), 1.0);
+    QCOMPARE(legacyGreen.value(0, 0).value(), 2.0);
+    QCOMPARE(legacyBlue.value(0, 0).value(), 3.0);
+    QCOMPARE(cloudSamples(legacy.frame).scalarFields.size(), std::size_t(1));
+}
+
 void GraphicsSceneFileLoaderTests::unsupportedTypedPointColorsRecommendGfd()
 {
     QTemporaryDir directory;
@@ -10468,6 +10699,78 @@ void GraphicsSceneFileLoaderTests::arraysOfOtherProgramsAreScalarFields()
     QCOMPARE(loaded.frame.read(range.scalarFields[1].values).physical(0, 0), std::optional(-5.0));
 }
 
+void GraphicsSceneFileLoaderTests::marksThatAreNotFiniteStayInvalidInFiles()
+{
+    constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+    constexpr float kInfinity = std::numeric_limits<float>::infinity();
+    const std::array<std::uint16_t, 6> z{10, 20, 30, 40, 50, 60};
+    const std::array<float, 6> marks{1.0F, kNaN, kInfinity, 0.0F, -kInfinity, 0.5F};
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 3, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.addZ(z.data());
+    GraphicsFrameBuilder other;
+    other.addRange("marks", 3, 2).addZ(marks.data());
+    const auto kept = other.publish();
+    QVERIFY(kept);
+    const auto& component = kept.value().sourceComponents().front().payload;
+    const auto validity = builder.addSourceComponent("validity", component.layout,
+        {{component.partBytes.front().data(), component.partBytes.front().size()}});
+    range->z.validity = validity.channel(0U);
+    const auto published = builder.publish();
+    QVERIFY2(published, published.reason().c_str());
+    for (const auto& saved : {GraphicsSceneFileIO::saveVti(published.value(), directory.filePath("range.vti")),
+                              GraphicsSceneFileIO::saveVts(published.value(), directory.filePath("range.vts")),
+                              GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("range.gfd"))})
+    {
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto heights = loaded.frame.read(loaded.frame.firstRange()->payload.z);
+        QVERIFY(heights);
+        for (int index = 0; index < 6; ++index)
+        {
+            const bool valid = index == 0 || index == 5;
+            QCOMPARE(heights.physical(index % 3, index / 3), valid ? std::optional<double>(z[std::size_t(index)]) : std::nullopt);
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::partsThatWereNotReceivedSurviveAFile()
+{
+    using namespace GraphicsStandardRgbPlanarSourceFixture;
+    const auto planes = bytes();
+    GraphicsFrameBuilder builder;
+    builder.addImage("image", builder.addSourceComponent("original", layout(),
+        {{planes[0].data(), planes[0].size()}, {}, {planes[2].data(), planes[2].size()}}));
+    const auto published = builder.publish();
+    QVERIFY(published);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("planes.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& source = loaded.frame.sourceComponents().front().payload;
+    QCOMPARE(source.partBytes.size(), std::size_t(3));
+    QVERIFY(source.partBytes[1].empty());
+    QCOMPARE(source.layout.parts[1].format->code, planeCodes[1]);
+    QVERIFY(std::equal(planes[2].begin(), planes[2].end(), source.partBytes[2].data()));
+
+    // The image is shown with the planes that exist, and the readout does not invent a number.
+    const GraphicsImageHandle image = imageHandle(loaded.frame);
+    const GraphicsImageReader reader(image);
+    QVERIFY(reader.isValid());
+    QVERIFY(NativeImageConversion::displayableImage(image));
+    QCOMPARE(reader.stored(0U, 0, 0), double(colors[0][0][0]));
+    QVERIFY(std::isnan(reader.stored(1U, 0, 0)));
+    QCOMPARE(reader.stored(2U, 0, 0), double(colors[0][0][2]));
+    const QString hover = ImageHoverSampler::nativeHoverText(image, ImageDisplayPlan::resolve(image, {}), QPoint(0, 0));
+    QVERIFY2(hover.contains(QStringLiteral("--")), qPrintable(hover));
+}
+
 void GraphicsSceneFileLoaderTests::integersThatDoubleRoundsSurviveFiles()
 {
     constexpr auto kLargest = (std::numeric_limits<std::uint64_t>::max)();
@@ -11001,6 +11304,75 @@ void GraphicsSceneFileLoaderTests::tiffColorReadoutUsesSourceCodes()
     QCOMPARE(raster.pixelColor(1, 0).red(), wide ? 160 : 161);
     QCOMPARE(values(QPoint(0, 0)), expectedFirstLabel);
     QCOMPARE(values(QPoint(1, 0)), expectedSecondLabel);
+}
+
+void GraphicsSceneFileLoaderTests::tiffUnspecifiedFourthSampleStaysUnknown_data()
+{
+    QTest::addColumn<bool>("wide");
+    QTest::addColumn<bool>("tagged");
+    QTest::newRow("8-bit-no-tag") << false << false;
+    QTest::newRow("8-bit-unspecified") << false << true;
+    QTest::newRow("16-bit-no-tag") << true << false;
+    QTest::newRow("16-bit-unspecified") << true << true;
+}
+
+void GraphicsSceneFileLoaderTests::tiffUnspecifiedFourthSampleStaysUnknown()
+{
+    QFETCH(bool, wide);
+    QFETCH(bool, tagged);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("rgb-unknown.tiff"));
+    const std::optional<uint16_t> extra = tagged ? std::optional<uint16_t>(EXTRASAMPLE_UNSPECIFIED) : std::nullopt;
+    const bool fourthWithoutTag = !tagged;
+    const bool saved = wide
+        ? writeColorTiff<uint16_t>(path,
+              {40960, 8192, 16384, 0, 1000, 2000, 3000, 50000, 400, 500, 600, 65535}, extra,
+              false, false, PHOTOMETRIC_RGB, ORIENTATION_TOPLEFT, fourthWithoutTag)
+        : writeColorTiff<uint8_t>(path,
+              {10, 20, 30, 0, 40, 50, 60, 200, 70, 80, 90, 255}, extra,
+              false, false, PHOTOMETRIC_RGB, ORIENTATION_TOPLEFT, fourthWithoutTag);
+    QVERIFY(saved);
+    const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(loaded.frame.images().size(), std::size_t(1));
+    const GraphicsImageHandle image = imageHandle(loaded.frame);
+    const GraphicsImageReader reader(image);
+    QVERIFY(reader.isValid());
+    QCOMPARE(reader.info.family, GraphicsImagePixelFamily::Rgb);
+    QVERIFY(!reader.info.alpha);
+    QCOMPARE(reader.info.componentCount, 4);
+    QVERIFY(imageFormat(image) != GraphicsPixelFormat::RGBa8);
+    QVERIFY(imageFormat(image) != GraphicsPixelFormat::RGBa16);
+    QVERIFY(loaded.frame.sourceComponents().size() == std::size_t(1));
+    const auto& source = *loaded.frame.firstSourceComponent();
+    QCOMPARE(source.payload.layout.channels.size(), std::size_t(4));
+    QCOMPARE(source.payload.layout.channels[3].role, GraphicsChannelRole::Unknown);
+    QCOMPARE(int(source.payload.layout.channels[3].bits), wide ? 16 : 8);
+    const GraphicsChannelReader fourth = loaded.frame.read(GraphicsChannelRef{source.descriptor.id, 3U});
+    QVERIFY(fourth);
+    QCOMPARE(fourth.channel().role, GraphicsChannelRole::Unknown);
+    const std::array<double, 3> expectedFourth = wide
+        ? std::array<double, 3>{0.0, 50000.0, 65535.0}
+        : std::array<double, 3>{0.0, 200.0, 255.0};
+    for (int x = 0; x < 3; ++x) QCOMPARE(fourth.value(x, 0).value(), expectedFourth[static_cast<std::size_t>(x)]);
+    const auto plan = ImageDisplayPlan::resolve(image, {});
+    const QString firstHover = wide ? QStringLiteral("X0 Y0 | RGB 40960 8192 16384")
+                                    : QStringLiteral("X0 Y0 | RGB 10 20 30");
+    const QString secondHover = wide ? QStringLiteral("X1 Y0 | RGB 1000 2000 3000")
+                                     : QStringLiteral("X1 Y0 | RGB 40 50 60");
+    QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(0, 0)), firstHover);
+    QCOMPARE(ImageHoverSampler::nativeHoverText(image, plan, QPoint(1, 0)), secondHover);
+    QImage buffer;
+    const QImage display = NativeImageConversion::convertGraphicsImageToQImage(image, buffer, QSize(), 1);
+    QVERIFY(!display.isNull());
+    QCOMPARE(display.size(), QSize(3, 1));
+    QCOMPARE(display.pixelColor(0, 0), wide ? QColor(160, 32, 64) : QColor(10, 20, 30));
+    const QImage compatibility = GraphicsInputFileLoader::loadImage(path);
+    QVERIFY(!compatibility.isNull());
+    QCOMPARE(compatibility.size(), QSize(3, 1));
+    if (!wide) QCOMPARE(compatibility.pixelColor(1, 0), QColor(40, 50, 60));
+    else QCOMPARE(compatibility.format(), QImage::Format_RGBX64);
 }
 
 void GraphicsSceneFileLoaderTests::tiffMiniswhitePolarityIsNormalizedAtDecode()

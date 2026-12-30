@@ -31,6 +31,8 @@
  * Neither class throws for bad data. The first problem stops the work; problem() names it.
  */
 
+#include <GraphicsEngine/frame/GraphicsText.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -51,7 +53,8 @@ using FieldId = std::uint32_t;
 
 inline constexpr std::size_t kHeaderBytes = 8U;
 /** The limit of a text for which a format sets none of its own. */
-inline constexpr std::size_t kMaximumTextBytes = 65536U;
+using graphics_frame_detail::kMaximumTextBytes;
+using graphics_frame_detail::isUtf8;
 
 enum class Problem : std::uint8_t
 {
@@ -63,42 +66,6 @@ enum class Problem : std::uint8_t
     /** A text is not UTF-8. */
     NotUtf8
 };
-
-[[nodiscard]] inline bool isUtf8(const char* const text, const std::size_t size) noexcept
-{
-    const auto* const data = reinterpret_cast<const std::uint8_t*>(text);
-    const auto continues = [&](const std::size_t at, const std::uint8_t low = 0x80U, const std::uint8_t high = 0xBFU) {
-        return at < size && data[at] >= low && data[at] <= high;
-    };
-    std::size_t at = 0;
-    while (at < size)
-    {
-        const std::uint8_t first = data[at];
-        if (first < 0x80U) { ++at; continue; }
-        if (first >= 0xC2U && first <= 0xDFU)
-        {
-            if (!continues(at + 1U)) return false;
-            at += 2U;
-        }
-        else if (first >= 0xE0U && first <= 0xEFU)
-        {
-            // Overlong forms and the surrogates of UTF-16 are no characters.
-            const std::uint8_t low = first == 0xE0U ? 0xA0U : 0x80U;
-            const std::uint8_t high = first == 0xEDU ? 0x9FU : 0xBFU;
-            if (!continues(at + 1U, low, high) || !continues(at + 2U)) return false;
-            at += 3U;
-        }
-        else if (first >= 0xF0U && first <= 0xF4U)
-        {
-            const std::uint8_t low = first == 0xF0U ? 0x90U : 0x80U;
-            const std::uint8_t high = first == 0xF4U ? 0x8FU : 0xBFU;
-            if (!continues(at + 1U, low, high) || !continues(at + 2U) || !continues(at + 3U)) return false;
-            at += 4U;
-        }
-        else return false;
-    }
-    return true;
-}
 
 namespace detail
 {

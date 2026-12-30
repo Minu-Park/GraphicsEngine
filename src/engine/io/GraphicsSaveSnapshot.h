@@ -15,6 +15,7 @@
 
 #include <QImage>
 #include <QSize>
+#include <QString>
 
 #include <memory>
 #include <optional>
@@ -77,6 +78,8 @@ struct GraphicsSaveSnapshot
     GraphicsSceneSnapshot scene;
     GraphicsSaveSelection selected;
     GraphicsSaveImageSource image;
+    /** Why the captured data could not be detached from device memory; empty on success. */
+    QString captureError;
 
     [[nodiscard]] bool hasFrame() const noexcept;
     [[nodiscard]] bool hasScene() const noexcept { return !scene.sources.empty(); }

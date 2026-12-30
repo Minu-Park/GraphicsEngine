@@ -833,7 +833,7 @@ private slots:
     void measureCreditWaitAndLiveOfferBoundsForTheProposals();
     void transactionLimitsAreTheWireLimitsAndRefuseTypedNeverClamp();
     void foreignBrokerMaterializerIsRefusedWithoutTouchingEitherBroker();
-    void offerEncodeFailureRollsBackProvisionalMaterialization();
+    void failedBatchRollsBackProvisionalMaterialization();
     void foreignSessionWriterBackingIsRefusedEvenWithMatchingPublishedLeaseId();
     void frameSourceContextEnforcesBorrowAuthorityAndRejectsExternalAdmission();
     void fixedBufferSetRoundTripPressureAndRelease();
@@ -10967,7 +10967,7 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
     QCOMPARE(hostMany.images().size(), std::size_t{1024U});
     QCOMPARE(imageBytesRef(hostMany, 1023).data(), imageBytesRef(hostMany).data()); // one entry, 1024 aliases
 
-    // Strings: one id of kMaxStringBytes fits, one byte more is refused as an encode failure and consumes nothing.
+    // Strings: one id of kMaxStringBytes fits. No frame has a longer one, so none can fail here.
     // The longest id is the one of the component with the samples, which has a suffix.
     const std::size_t longestId = GraphicsFrameWire::kMaxStringBytes - graphics_frame_detail::kAddedSamples.size();
     const std::size_t creditsBefore = session.availableCredits();
@@ -10980,15 +10980,11 @@ void GraphicsFramePlaneTests::transactionLimitsAreTheWireLimitsAndRefuseTypedNev
         longId = std::move(built).value();
     }
     QCOMPARE(publishTxn(session, {&longId}), GraphicsPublishResult::Sent);
-    GraphicsFrame tooLong;
     {
         GraphicsFrameAssembler builder(*session.context());
         addMonoImage(builder, std::string(longestId + 1U, 'n'), input);
-        auto built = std::move(builder).publish();
-        QVERIFY(built.hasValue());
-        tooLong = std::move(built).value();
+        QCOMPARE(std::move(builder).publish().error(), GraphicsFrameError::InvalidInput);
     }
-    QCOMPARE(publishTxn(session, {&tooLong}), GraphicsPublishResult::EncodeFailed);
     QCOMPARE(session.availableCredits(), creditsBefore);
     qInfo().noquote() << QStringLiteral("[S4a-3 evidence] wire limits at the transaction boundary: %1 frames/batch, %2 route bytes, "
                                         "1024 images/frame (aliasing one entry), %3-byte string, %4 storage entries/message")
@@ -11026,7 +11022,7 @@ void GraphicsFramePlaneTests::foreignBrokerMaterializerIsRefusedWithoutTouchingE
     QCOMPARE(rigA.hostSession().liveOffers(), std::size_t{0U});
 }
 
-void GraphicsFramePlaneTests::offerEncodeFailureRollsBackProvisionalMaterialization()
+void GraphicsFramePlaneTests::failedBatchRollsBackProvisionalMaterialization()
 {
     TxnRig rig(1U);
     QVERIFY(rig.host != nullptr);
@@ -11038,30 +11034,17 @@ void GraphicsFramePlaneTests::offerEncodeFailureRollsBackProvisionalMaterializat
     QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
     QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
 
-    GraphicsFrame tooLong;
     {
-        GraphicsFrameAssembler builder(rig.hostProducer.context());
-        auto region = builder.reserve<std::uint8_t>(256U, 64U);
-        QVERIFY(region.hasValue());
-        std::fill(region.value().begin(), region.value().end(), std::uint8_t{0x66U});
-        addMonoImage(builder, std::string(GraphicsFrameWire::kMaxStringBytes + 1U, 'x'), builder.seal(std::move(region).value()));
-        auto built = std::move(builder).publish();
-        QVERIFY(built.hasValue());
-        tooLong = std::move(built).value();
-    }
-    QVERIFY(tooLong.isValid());
-
-    const GraphicsOfferResult singleRes = rig.hostSession().offerFrame(tooLong, {}, rig.materializer.get());
-    QCOMPARE(singleRes.status, GraphicsOfferStatus::InvalidFrame);
-    QCOMPARE(singleRes.offerId, GraphicsOfferId{0U});
-    QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
-
-    {
-        const GraphicsFrame batch[] = {cachedSource, tooLong};
+        // The first frame of the batch gets a representation. The second one is larger than the budget of the producer.
+        const GraphicsFrame fitting = makeFilledImageFrame(rig.hostProducer.context(), 0x66U, 256U);
+        const GraphicsFrame oversized = makeFilledImageFrame(GraphicsFrameContext::local(), 0x77U, 3U * 1024U * 1024U);
+        QVERIFY(fitting.isValid() && oversized.isValid());
+        const GraphicsFrame batch[] = {cachedSource, fitting, oversized};
         const GraphicsOfferResult batchRes = rig.hostSession().offerFrames(
-            Span<const GraphicsFrame>(batch, 2U), Span<const std::uint8_t>(), rig.materializer.get());
-        QCOMPARE(batchRes.status, GraphicsOfferStatus::InvalidFrame);
+            Span<const GraphicsFrame>(batch, 3U), Span<const std::uint8_t>(), rig.materializer.get());
+        QCOMPARE(batchRes.status, GraphicsOfferStatus::MaterializationCapacity);
         QCOMPARE(batchRes.offerId, GraphicsOfferId{0U});
+        QCOMPARE(rig.materializer->stats().materializedBackings, std::uint64_t{2U});
         QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{1U});
         QCOMPARE(rig.hostSession().liveOffers(), std::size_t{1U});
         QCOMPARE(rig.readerObserver.frameCount(), std::size_t{1U});
@@ -11069,7 +11052,6 @@ void GraphicsFramePlaneTests::offerEncodeFailureRollsBackProvisionalMaterializat
 
     rig.readerObserver.retained.clear();
     QVERIFY(waitUntil([&] { return rig.hostObserver.releasedOfferCount() == 1U; }));
-    tooLong = {};
     cachedSource = {};
     QCOMPARE(rig.materializer->trim(), std::size_t{1U});
     QCOMPARE(rig.materializer->stats().liveRepresentations, std::size_t{0U});

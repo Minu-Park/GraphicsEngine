@@ -7,8 +7,10 @@
 // tests, which supplies memory and inspects it, uses names of graphics_frame_detail.
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "GraphicsFixedSourceFixture.h"
+#include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "../src/data/GraphicsResourceHandle.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -681,7 +683,7 @@ void badDescriptionsAreRefused()
         assert(image);
         const auto result = builder.publish();
         assert(!result && result.error() == Error::InvalidInput);
-        assert(result.reason().find("a sample cannot have so many bits") != std::string::npos);
+        assert(result.reason().find("the sensor cannot deliver more bits than the samples have") != std::string::npos);
     }
 
     // Compressed samples need a non-empty encoded part.
@@ -696,7 +698,7 @@ void badDescriptionsAreRefused()
         (void)builder.addSourceComponent("original", layout, {{bytes.data(), 0U}});
         const auto result = builder.publish();
         assert(!result && result.error() == Error::InvalidInput && host.requests == 0);
-        assert(result.reason().find("a source part has no readable bytes") != std::string::npos);
+        assert(result.reason().find("no part of the source has readable bytes") != std::string::npos);
     }
 }
 
@@ -808,9 +810,6 @@ void errorsSayWhatIsWrong()
            }) == "range resource=range: the X/Y coordinate mode is unknown");
     assert(rejected([](auto&, Range& range) { range->xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY; })
            == "range resource=range: explicit X/Y coordinates are missing");
-    assert(rejected([](auto&, Range& range) {
-               range->intensityField.domain = static_cast<MeasurementValueDomain>(9);
-           }) == "range resource=range: a field descriptor has an unknown domain or sample kind");
     assert(rejected([](auto&, Range& range) { range.initialView() = InitialView3D{{0.0, nan, 1.0}}; })
            == "range resource=range has an initial view that is not finite");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
@@ -2432,6 +2431,99 @@ void receivedSamplesAreReadInPlace()
     assert(!readGraphicsSamples(layout, {}, 0U));
     assert(!readGraphicsSamples(layout, {{nullptr, 12U}}, 0U));
 }
+
+/** A plane that never arrived keeps its place, so the other planes keep their numbers and their meaning. */
+void aPartThatWasNotReceivedKeepsItsPlace()
+{
+    using namespace GraphicsStandardRgbPlanarSourceFixture;
+    const auto planes = bytes();
+    const auto check = [&](const GraphicsFrame& frame) {
+        const auto& source = frame.sourceComponents().front().payload;
+        assert(source.isValid() && source.partBytes.size() == 3U && source.partBytes[1U].empty());
+        assert(source.layout.parts[1U].format->code == planeCodes[1U]);
+        const auto& image = frame.images().front().payload;
+        for (std::size_t color = 0U; color < 3U; ++color)
+        {
+            const auto channel = frame.read(image.channels[color]);
+            assert(channel && channel.isComplete() == (color != 1U));
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                    if (color == 1U) assert(!channel.value(x, y));
+                    else assert(channel.value(x, y) == static_cast<double>(colors[y][x][color]));
+        }
+    };
+    const std::vector<GraphicsSamplePartSource> parts{
+        {planes[0].data(), planes[0].size()}, {}, {planes[2].data(), planes[2].size()}};
+    {
+        HostSource host;
+        GraphicsFrameBuilder builder(host);
+        builder.addImage("image", builder.addSourceComponent("original", layout(), parts));
+        const GraphicsFrame frame = published(builder);
+        assert(host.requests == 1);
+        check(frame);
+        // A frame that begins with this one keeps the gap too.
+        GraphicsFrameBuilder next(frame);
+        next.metadata().frameId = "next";
+        check(published(next));
+    }
+    {
+        // The received planes are used where they are.
+        GraphicsFrameBuilder builder;
+        std::uint8_t* const memory = builder.reserve(64U);
+        std::copy(planes[0].begin(), planes[0].end(), memory);
+        std::copy(planes[2].begin(), planes[2].end(), memory + 32U);
+        builder.addImage("image", builder.addSourceComponent("original", layout(),
+            {{memory, planes[0].size()}, {}, {memory + 32U, planes[2].size()}}));
+        const GraphicsFrame frame = published(builder);
+        check(frame);
+        assert(frame.sourceComponents().front().payload.partBytes[0U].data() == memory);
+    }
+    const auto received = readGraphicsSamples(layout(), parts, 2U);
+    assert(received && received.value(0, 0) == static_cast<double>(colors[0][0][2]));
+    const auto missing = readGraphicsSamples(layout(), parts, 1U);
+    assert(missing && !missing.isComplete() && !missing.value(0, 0));
+    assert(!readGraphicsSamples(layout(), {{}, {}, {}}, 0U));
+
+    const auto refused = [&](const std::vector<GraphicsSamplePartSource>& wrong, const std::string_view reason) {
+        GraphicsFrameBuilder builder;
+        (void)builder.addSourceComponent("original", layout(), wrong);
+        const auto result = builder.publish();
+        assert(!result && result.error() == Error::InvalidInput && result.reason().find(reason) != std::string::npos);
+    };
+    refused({{}, {}, {}}, "no part of the source has readable bytes");
+    refused({parts[0], {nullptr, 4U}, parts[2]}, "a source part has a size but no bytes");
+}
+
+/** The sensor cannot deliver more bits than the samples of the image have. */
+void significantBitsFitTheSamples()
+{
+    const std::array<std::uint8_t, 24> bytes{};
+    const auto accepts = [&](const Format format, const int bits) {
+        GraphicsFrameBuilder builder;
+        builder.addImage("image", {bytes.data(), 2, 2, format, 0, 0U, static_cast<std::uint8_t>(bits)});
+        const auto result = builder.publish();
+        assert(result || result.reason().find("the sensor cannot deliver more bits than the samples have") != std::string::npos);
+        return result.hasValue();
+    };
+    assert(accepts(Format::Mono8, 0) && accepts(Format::Mono8, 7) && accepts(Format::Mono8, 8) && !accepts(Format::Mono8, 9));
+    assert(accepts(Format::Mono16, 12) && accepts(Format::Mono16, 16) && !accepts(Format::Mono16, 17));
+    // Twelve bits in a word of sixteen.
+    assert(accepts(Format::Mono12, 12) && !accepts(Format::Mono12, 13));
+    assert(accepts(Format::RGB8, 8) && !accepts(Format::RGB8, 10));
+    // Green has a bit more than the others.
+    assert(accepts(Format::RGB565p, 6) && !accepts(Format::RGB565p, 7));
+    assert(accepts(Format::Data32f, 32) && !accepts(Format::Data32f, 33));
+
+    GraphicsFrameBuilder original;
+    original.addImage("image", {bytes.data(), 2, 2, Format::Mono16, 0, 0U, 12U});
+    const GraphicsFrame frame = published(original);
+    const auto bitsAfter = [&](auto sample) {
+        GraphicsFrameBuilder builder(frame);
+        (void)builder.edit<decltype(sample)>(frame.images().front().payload).data();
+        return published(builder).images().front().payload.significantBits;
+    };
+    assert(bitsAfter(std::uint16_t{}) == 12U && bitsAfter(float{}) == 12U);
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -2489,5 +2581,7 @@ int main(int argc, char** argv)
     canonicalSourceComponentKeepsPhysicalParts();
     opaqueSourceComponentRetainsIdentity();
     receivedSamplesAreReadInPlace();
+    aPartThatWasNotReceivedKeepsItsPlace();
+    significantBitsFitTheSamples();
     return 0;
 }

@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <string_view>
 
 /** @file GraphicsImageColor.h
  * @brief How luma and chroma of an image become red, green and blue.
@@ -13,16 +12,20 @@
 namespace graphics::detail {
 
 /**
- * What the producer reports, completed with what the name of a PFNC format says. Without either, the codes use the full
- * range and the BT.601 matrix, as PFNC 2.5 defines for its generic YCbCr formats (sections 3.1.2 and 8.2.1).
+ * The colors to show. What nobody stated is assumed to be as in the generic YCbCr formats of PFNC: the full range and the
+ * BT.601 matrix. Only the display assumes it; GraphicsImageReader::assumesColor() tells the readout.
  */
-[[nodiscard]] inline GraphicsColorDescription imageColor(const std::string_view formatName,
-                                                         const GraphicsColorDescription& reported) noexcept
+[[nodiscard]] inline GraphicsColorDescription shownColor(GraphicsColorDescription color) noexcept
 {
-    GraphicsColorDescription color = graphics_frame_detail::namedColor(formatName, reported);
     if (color.range == GraphicsColorRange::Unspecified) color.range = GraphicsColorRange::Full;
     if (color.matrix == GraphicsColorMatrix::Unspecified) color.matrix = GraphicsColorMatrix::Bt601;
     return color;
+}
+
+/** Whether this version can turn luma and chroma into red, green and blue; a later one can describe other colors. */
+[[nodiscard]] inline bool isKnownColor(const GraphicsColorDescription& color) noexcept
+{
+    return color.matrix <= GraphicsColorMatrix::Bt2020 && color.range <= GraphicsColorRange::Limited;
 }
 
 [[nodiscard]] inline bool isFullRangeBt601(const GraphicsColorDescription& color) noexcept

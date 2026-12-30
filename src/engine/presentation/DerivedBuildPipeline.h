@@ -120,8 +120,8 @@ struct DerivedBuildRequest
     DirectGeometry direct;
     std::shared_ptr<GraphicsViewerRangeTopology> topology;
     DerivedBuildKind kind = DerivedBuildKind::PointCloud;
-    /** Color settings at submit time; they only decide which scalar field the build packs. */
-    ColorMappingSettings colors;
+    /** Color settings and pinned range at submit time. They decide which scalar colors the build packs. */
+    ScalarColors colors;
     std::uint64_t conversionRevision = 0;
     /** Stamped by the pipeline at submit time from its generation counter. */
     std::uint64_t generation = 0;

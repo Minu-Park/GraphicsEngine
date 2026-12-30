@@ -4,7 +4,8 @@
 
 `GraphicsFrame::isValid()` and `validationFailureReason()` share an allocation-free
 rule evaluator returning an error enum and borrowed resource context. Only the
-rejection formatter constructs strings; valid admission copies no IDs. Duplicate
+rejection formatter constructs strings; valid admission copies no IDs. Every text must be UTF-8 and at most 64 KiB
+long, and a frame has at most 4096 resources of one kind and 65535 scalar fields in a resource. Duplicate
 IDs retain quadratic comparisons over normally small resource collections.
 `graphics_frame_detail::payloadProblem()` holds the rules of one payload and the text for
 each. A frame that passes can be written to a GFD file and to the frame wire, apart from the
@@ -23,7 +24,8 @@ include for the frame types. The rules that a producer sees are in [the API desi
 - `GraphicsFrameBuilder` is the public class. It calculates sizes and offsets and leaves
   storage and publication to `GraphicsFrameAssembler`, which places samples through
   `reserve<T>()`, `copy()`, `adopt()` and `borrow()`.
-- Names that no consumer needs are in the namespace `graphics_frame_detail`: the assembler,
+- Names that no consumer needs are in the namespaces `graphics_frame_detail`, `graphics_channel_table` and
+  `graphics_channel_detail`, which can change in any version: the assembler,
   allocations, contexts, content pools, write regions and layout planning. GraphicsEngine
   code and a host that supplies frame memory include `src/engine/GraphicsFrameInternals.h`,
   which brings them into the global namespace and is not installed.
@@ -50,7 +52,12 @@ include for the frame types. The rules that a producer sees are in [the API desi
   partly outside the buffer are an error.
 - A frame in a fixed buffer keeps a device buffer busy. Whatever keeps a frame without a
   bound, such as a viewer snapshot or Save, first copies it with `detachFixedBufferFrame()`;
-  display and frames in ordinary or elastic shared memory are not copied.
+  display and frames in ordinary or elastic shared memory are not copied. A Save snapshot
+  also detaches each selected image or Range into a frame with only that resource, its
+  source components and, for an image, its explicit registration target Range. Registration,
+  coverage and bytes stay the same, elastic and local samples stay shared, and a copy or
+  publication failure clears the handles and reports the failure instead of keeping the
+  device buffer.
 - A `GraphicsImage` holds no samples. Its `channels` refer to a source component of the same frame. `addImage()` with a
   `GraphicsImageSource` or a shape adds that component as `<image id>.samples`; `addImage()` with a component uses an
   original that the producer declared.
@@ -98,7 +105,7 @@ include for the frame types. The rules that a producer sees are in [the API desi
 
 A [`GraphicsImage`](../../include/GraphicsEngine/frame/GraphicsImage.h) has a size and names the channels that make up the
 picture: one channel, or red, green and blue with an optional alpha, or luma and both chroma channels. `publish()` refuses
-other combinations. What the numbers are and where they lie belongs to the source component, so an image of any format and
+other combinations.. What the numbers are and where they lie belongs to the source component, so an image of any format and
 an original of any format are the same thing, and nothing is stored twice.
 
 ```cpp
@@ -114,9 +121,13 @@ builder.addImage("image", original);                                            
 - `GraphicsImageSource::byteOrder` states the order of the bytes of samples in words. Unspecified means the order of this
   computer. The frame keeps the order of the source.
 - A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and Bayer.
-- `significantBits` tells that a sensor delivers fewer bits than its samples have, for example 12 in `Mono16`.
-- `color` describes matrix, range and position of chroma where the name of the format does not.
+- `significantBits` tells that a sensor delivers fewer bits than its samples have, for example 12 in `Mono16`. `publish()`
+  refuses more bits than the samples have. `edit()` keeps the statement, because its copy holds every stored value.
+- `color` describes matrix, range and position of chroma where the name of the format does not. A frame never says what a
+  view assumes without either.
 - Samples behind the readable bytes are missing, not zero. A shortened transfer can end anywhere, also before the last rows.
+- A part of a component that was not received at all has zero bytes: `{{y, yBytes}, {}}`. It keeps its place, so the numbers
+  of the other parts and of the channels do not change, and all its samples are missing. At least one part needs bytes.
 - Compressed JPEG samples are a component with an encoded part, and the image names its channel 0.
 
 Inside the engine, code keeps an image with its frame as a `GraphicsImageHandle` and opens a `GraphicsImageReader`
@@ -238,13 +249,17 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   deprecated identities.
 - For any other format the producer declares `layout.channels`, and
   `layout.mosaic` for a color filter. `publish()` refuses a declaration that is
-  not complete or that belongs to a standard format, and tells why. A channel
-  without a position is kept as known but unreadable. Frame records and GFD
-  files store declared channels with the layout.
+  not complete, and tells why. A channel without a position is kept as known but
+  unreadable. Frame records and GFD files store declared channels with the layout.
+- Declared channels always count, also for a standard format. A later version can
+  describe a format that a producer had to describe itself, and a stored frame must
+  keep its meaning. A producer leaves them out for a format that GraphicsEngine knows.
 - A missing fact, such as the distance between rows or the byte order of 16-bit
   words, is a `problem` with a text. It is never guessed.
 - A sample beyond the received bytes is missing: `value()` returns nothing and a
-  loop gets NaN. No read leaves the readable bytes of a part.
+  loop gets NaN. No read leaves the readable bytes of a part. `isComplete()` is true
+  exactly when every sample of the channel can be read from those bytes, also for
+  big-endian words and rows whose length is not a multiple of a word.
 - A reader keeps the memory of its frame. Use it within one operation.
 
 The channels describe positions inside line-padded, image-continuous and planar
@@ -273,7 +288,8 @@ z.physical(x, y);                   // value * scale + offset, nothing for an in
 
 - A value that is not finite, before or after the calibration, and a sample
   beyond the received bytes are invalid without a declaration. `validity` refers
-  to a channel of the same size in which zero marks an invalid sample.
+  to a channel of the same size in which zero marks an invalid sample. A mark
+  that is missing or not finite says nothing, so it marks an invalid sample too.
 - `visit()` gives a loop the calibrated values, with NaN for invalid samples.
   `visitAs<T...>()` does the same for a large loop, which is compiled only for
   the storage types T and once for all others.
@@ -343,6 +359,10 @@ From 1.0.0 the following stays within a major version:
 
 - Source that uses the public names keeps compiling. A new member of a structure is therefore appended.
 - An enumerator that a frame record or a GFD file stores keeps its value, and a new one is only appended.
+- A new way to store samples gets a new enumerator, for example of `GraphicsSampleStorageKind` or `GraphicsSampleType`,
+  and never only a new field. An older reader skips a field that it does not know, but it does not read samples whose
+  enumerator it does not know. See [later versions](frame-record.md#later-versions).
+- Declared channels of a source component keep their meaning when the table of standard formats grows.
 
 The headers need C++17 or newer, and files of different language modes can meet in one program. A header therefore has no
 `static const` object of a class type: use `graphics_frame_detail::defaultValue<T>()`, which explains why.
@@ -438,8 +458,8 @@ Without a report there is still none. An own report and the report of the
 original do not change. New samples of another size, such as a crop, have no
 report until the producer supplies one for the new grid.
 
-The copy has declared channels and no format name. Where that name says the matrix and the
-range of the colors, as `YCbCr709_422_8` does, the builder writes them to `GraphicsImage::color`,
+The copy has declared channels and no format name. The matrix and the range that the name of a
+YCbCr format means, as `YCbCr709_422_8` and also `YCbCr422_8` do, are written to `GraphicsImage::color`,
 so an edited image has the same colors. What the producer reported stays.
 
 [FrameRecord](frame-record.md) and [GFR3](../features/file-io.md) retain the

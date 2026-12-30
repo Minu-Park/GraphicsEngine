@@ -14,6 +14,7 @@
 #include "GraphicsRasterCoverage.h"
 #include "GraphicsSampleComponent.h"
 #include "GraphicsStandardChannels.h"
+#include "GraphicsText.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -95,10 +96,13 @@ struct GraphicsImageSource;
 
 namespace graphics_frame_detail
 {
+/** How many resources of one kind a frame can have, and how many sources one of them can be derived from. */
+inline constexpr std::size_t kMaximumResources = 4096U;
+
 inline GraphicsChannelReader readChannel(const GraphicsSampleComponent& component, const std::size_t channel)
 {
     const auto& layout = component.layout;
-    if (layout.channels.empty() || describedFormat(layout) != nullptr) return {component, graphicsChannelLayout(layout), channel};
+    if (layout.channels.empty()) return {component, graphicsChannelLayout(layout), channel};
     std::uint64_t width = 0U;
     std::uint64_t height = 0U;
     if (const char* const problem = componentSize(layout, width, height)) return GraphicsChannelReader(problem);
@@ -530,11 +534,16 @@ struct GraphicsFrameContent
         case ValidationError::InvalidRasterCoverage: message = " has an invalid raster coverage report: "; break;
         case ValidationError::PoseOnPixelGrid: message = " has a pose but no physical X/Y coordinates"; break;
         case ValidationError::InvalidFrameAttributes: message = "frame has invalid attributes"; break;
+        // The id is no part of the reason, because it is not a text.
+        case ValidationError::InvalidId: return std::string(failure.kind) + " resource: the id" + failure.problem;
+        case ValidationError::InvalidText: message = ": "; break;
+        case ValidationError::InvalidFrameText: return std::string("frame: ") + failure.subject + failure.problem;
+        case ValidationError::TooManyResources: return std::string("frame has too many ") + failure.kind + " resources";
         }
         const std::string id = failure.descriptor ? failure.descriptor->id : std::string();
         if (failure.kind)
             return std::string(failure.kind) + " resource" + (id.empty() ? "" : "=" + id)
-                + message + (failure.problem ? failure.problem : "");
+                + message + failure.subject + (failure.problem ? failure.problem : "");
         if (failure.imageRegistration)
             return "image resource=" + id + ": " + message
                 + (failure.includeTarget ? failure.descriptor->registeredResourceId : "");
@@ -547,7 +556,7 @@ private:
         None, EmptyId, InvalidPayload, InvalidView, DuplicateId, EmptyFrame, UnsupportedRegistration,
         UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
         InvalidSourceGrid, InvalidSourceReference, InvalidCapture, InvalidRasterCoverage, PoseOnPixelGrid,
-        InvalidFrameAttributes
+        InvalidFrameAttributes, InvalidId, InvalidText, InvalidFrameText, TooManyResources
     };
     struct ValidationFailure
     {
@@ -556,16 +565,85 @@ private:
         const char* kind = nullptr;
         bool imageRegistration = false;
         bool includeTarget = false;
-        /** The rule that an invalid payload or coverage report breaks. */
+        /** The rule that an invalid payload, coverage report or text breaks. */
         const char* problem = nullptr;
+        /** Which text is not valid. */
+        const char* subject = "";
     };
 
-    template <typename Payload>
-    [[nodiscard]] static const char* problemOf(const Payload& payload) noexcept
+    // Every text that a frame record or a file writes. The ids of source components that fields, channels and derived
+    // sources name are left out, because each of them must also be the id of a resource.
+    static void checkText(TextProblem& texts, const GraphicsAttributeList& attributes) noexcept
     {
-        if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
-            if (const char* const problem = channelDeclarationProblem(payload.layout)) return problem;
-        return payloadProblem(payload);
+        for (const GraphicsAttribute& attribute : attributes)
+        {
+            texts.check("the name of an attribute", attribute.name);
+            texts.check("the unit of an attribute", attribute.unit);
+            texts.check("the text of an attribute", attribute.text);
+        }
+    }
+    static void checkText(TextProblem& texts, const GraphicsFrameMetadata& metadata) noexcept
+    {
+        texts.check("the source name", metadata.sourceName);
+        texts.check("the cohort id", metadata.cohortId);
+        texts.check("the frame id", metadata.frameId);
+        checkText(texts, metadata.attributes);
+    }
+    static void checkText(TextProblem& texts, const GraphicsResourceDescriptor& descriptor) noexcept
+    {
+        texts.check("the display name", descriptor.displayName);
+        texts.check("the group id", descriptor.groupId);
+        texts.check("the id of the registered resource", descriptor.registeredResourceId);
+        texts.check("the id of the source grid", descriptor.sourceGridResourceId);
+        texts.check("the pose reference id", descriptor.capture.poseReferenceId);
+        texts.check("the camera vendor", descriptor.capture.camera.vendor);
+        texts.check("the camera model", descriptor.capture.camera.model);
+        texts.check("the camera serial number", descriptor.capture.camera.serialNumber);
+        checkText(texts, descriptor.capture.attributes);
+    }
+    static void checkText(TextProblem& texts, const MeasurementFieldDescriptor& field) noexcept
+    {
+        texts.check("the id of a field", field.id);
+        texts.check("the display name of a field", field.displayName);
+        texts.check("the unit of a field", field.unitSymbol);
+    }
+    static void checkText(TextProblem& texts, const std::vector<ScalarField>& fields) noexcept
+    {
+        for (const ScalarField& field : fields)
+        {
+            texts.check("the name of a scalar field", field.name);
+            checkText(texts, field.descriptor);
+        }
+    }
+    static void checkText(TextProblem& texts, const std::optional<GraphicsFormatIdentity>& format) noexcept
+    {
+        if (!format) return;
+        texts.check("the authority of a format", format->authority);
+        texts.check("the vendor of a format", format->vendorAuthority);
+    }
+    static void checkText(TextProblem&, const GraphicsImage&) noexcept {}
+    static void checkText(TextProblem& texts, const GraphicsPointSet& points) noexcept { checkText(texts, points.scalarFields); }
+    static void checkText(TextProblem& texts, const RangeFrame& range) noexcept
+    {
+        texts.check("the sensor type", range.sensorType);
+        texts.check("the frame id", range.frameId);
+        checkText(texts, range.rangeField);
+        checkText(texts, range.intensityField);
+        checkText(texts, range.confidenceField);
+        checkText(texts, range.scalarFields);
+    }
+    static void checkText(TextProblem& texts, const GraphicsSampleComponent& source) noexcept
+    {
+        checkText(texts, source.layout.format);
+        checkText(texts, source.layout.standardLayoutFormat);
+        texts.check("the name of a format", source.layout.reportedFormatName);
+        for (const auto& part : source.layout.parts)
+        {
+            checkText(texts, part.format);
+            checkText(texts, part.standardLayoutFormat);
+            checkText(texts, part.encoding);
+            texts.check("the name of a format", part.reportedFormatName);
+        }
     }
 
     /** Why a coverage report says nothing about the grid of its resource, or null. */
@@ -634,7 +712,10 @@ private:
             problem = referenceProblem(reference, width, height);
         });
         if constexpr (std::is_same_v<Payload, GraphicsImage>)
+        {
             if (problem == nullptr) problem = colorsProblem(payload);
+            if (problem == nullptr) problem = significantBitsProblem(payload);
+        }
         return problem;
     }
 
@@ -644,6 +725,9 @@ private:
         using Role = GraphicsChannelRole;
         // A single channel can hold anything.
         if (!image.channels[1U]) return nullptr;
+        // A picture of a later version is kept. Its channels can be read, but they do not show as colors.
+        for (const auto& reference : image.channels)
+            if (reference && channelRole(componentOf(reference)->layout, reference.channel) > Role::Index) return nullptr;
         const auto bit = [](const Role role) { return std::uint64_t{1} << static_cast<unsigned>(role); };
         std::uint64_t roles = 0U;
         std::size_t count = 0U;
@@ -658,6 +742,15 @@ private:
             || (count == 4U && roles == (rgb | bit(Role::Alpha))))
             return nullptr;
         return "an image has one channel, or red, green and blue with or without alpha, or luma and both chroma channels";
+    }
+
+    /** Why the bits that the sensor delivers contradict the channels of an image, or null. */
+    [[nodiscard]] const char* significantBitsProblem(const GraphicsImage& image) const noexcept
+    {
+        unsigned bits = 0U;
+        for (const auto& reference : image.channels)
+            if (reference) bits = (std::max)(bits, channelBits(componentOf(reference)->layout, reference.channel));
+        return bits == 0U || image.significantBits <= bits ? nullptr : kTooManySignificantBits;
     }
 
     /** Why the triangles of a surface cannot be used, or null. */
@@ -750,11 +843,21 @@ private:
             return found;
         };
         const auto inspect = [&](const auto& resources, const char* kind) -> ValidationFailure {
+            if (resources.size() > kMaximumResources) return {ValidationError::TooManyResources, nullptr, kind};
             for (const auto& resource : resources) {
                 const auto& descriptor = resource.descriptor;
                 if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
-                if (const char* const problem = problemOf(resource.payload))
+                TextProblem texts;
+                texts.check("the id", descriptor.id);
+                if (texts) return {ValidationError::InvalidId, &descriptor, kind, false, false, texts.problem};
+                checkText(texts, descriptor);
+                checkText(texts, resource.payload);
+                if (texts)
+                    return {ValidationError::InvalidText, &descriptor, kind, false, false, texts.problem, texts.subject};
+                if (const char* const problem = payloadProblem(resource.payload))
                     return {ValidationError::InvalidPayload, &descriptor, kind, false, false, problem};
+                if (descriptor.derivedFromSources.size() > kMaximumResources)
+                    return {ValidationError::InvalidPayload, &descriptor, kind, false, false, "it is derived from too many sources"};
                 if (resource.initialView && !isUsable(*resource.initialView))
                     return {ValidationError::InvalidView, &descriptor, kind};
                 if (!descriptor.capture.isValid()) return {ValidationError::InvalidCapture, &descriptor, kind};
@@ -772,6 +875,10 @@ private:
         failure = inspect(surfaces, "surface"); if (failure.code != ValidationError::None) return failure;
         failure = inspect(sourceComponents, "source-component"); if (failure.code != ValidationError::None) return failure;
         if (!hasResources()) return {ValidationError::EmptyFrame};
+        TextProblem texts;
+        checkText(texts, metadata);
+        if (texts)
+            return {ValidationError::InvalidFrameText, nullptr, nullptr, false, false, texts.problem, texts.subject};
         if (!metadata.attributes.isValid()) return {ValidationError::InvalidFrameAttributes};
         for (const auto& source : sourceComponents)
             if (!source.descriptor.derivedFromSources.empty())

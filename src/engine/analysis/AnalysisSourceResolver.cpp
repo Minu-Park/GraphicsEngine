@@ -97,14 +97,10 @@ std::optional<MeasurementSnapshot> AnalysisSourceResolver::capture(
         {
             return std::nullopt;
         }
-        const QString sourceFormat = frame.sensorType.empty()
-            ? QStringLiteral("RangeFrame")
-            : QString::fromStdString(frame.sensorType);
         return MeasurementSnapshot::fromRangeFrame(
             sourceId,
             m_context.generation,
             m_context.scene.rangeFrame,
-            sourceFormat,
             channel);
     }
 
@@ -115,13 +111,10 @@ std::optional<MeasurementSnapshot> AnalysisSourceResolver::capture(
 
     if (m_context.scene.nativeImage.isValid())
     {
-        auto snapshot = MeasurementSnapshot::fromGraphicsImage(
+        return MeasurementSnapshot::fromGraphicsImage(
             sourceId,
             m_context.generation,
-            m_context.scene.nativeImage,
-            m_context.imageSourceFormat);
-        snapshot.rasterCoverage = m_context.rasterCoverage;
-        return snapshot;
+            m_context.scene.nativeImage);
     }
 
     return std::nullopt;

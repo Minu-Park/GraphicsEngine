@@ -430,13 +430,13 @@ constexpr void forEachChannel(const Format& format, Visit&& visit)
     return count;
 }
 
-/** The role of a channel, or Unknown if there is no such channel. */
-[[nodiscard]] constexpr GraphicsChannelRole channelRole(const Format& format, const std::size_t channel) noexcept
+/** The letter of a channel, or '?' if there is no such channel. */
+[[nodiscard]] constexpr char channelSample(const Format& format, const std::size_t channel) noexcept
 {
     std::size_t next = 0U;
     char found = '?';
     forEachChannel(format, [&](const char sample) { if (next++ == channel) found = sample; });
-    return role(found);
+    return found;
 }
 
 /** Adds the channels of one plane. Their positions still lack what only the part knows. */
@@ -506,6 +506,9 @@ inline void addPlane(const Format& format, const std::string_view samples, const
     using ByteOrder = GraphicsSampleByteOrder;
     if (part.kind == GraphicsSampleStorageKind::Encoded || part.encoding) return "the samples are compressed";
     if (part.kind == GraphicsSampleStorageKind::Opaque) return "the storage of a part is not described";
+    if (part.kind > GraphicsSampleStorageKind::Opaque) return "this version does not know how the part is stored";
+    if (part.raster && part.raster->boundary > GraphicsSampleRowBoundary::ImageContinuous)
+        return "this version does not know how the rows of the part follow each other";
 
     if (format.packing == Packing::Words)
     {
@@ -556,19 +559,17 @@ inline void addPlane(const Format& format, const std::string_view samples, const
 
 namespace graphics_frame_detail
 {
-/** The standard format whose arrangement decides the channels of a component, or null if the declared ones count. */
+/**
+ * The standard format that describes the channels of a component, or null. Declared channels always count: a later version
+ * can describe a format that a producer had to describe itself, and a stored frame must keep its meaning.
+ */
 [[nodiscard]] inline const graphics_channel_table::Format* describedFormat(const GraphicsSampleComponentLayout& component) noexcept
 {
+    if (!component.channels.empty()) return nullptr;
     const auto* const registered = registeredSourceFormat(component);
     return registered != nullptr ? graphics_channel_table::find(*registered) : nullptr;
 }
 
-/** Why a producer cannot declare the channels of this component itself, or null. */
-[[nodiscard]] inline const char* channelDeclarationProblem(const GraphicsSampleComponentLayout& component) noexcept
-{
-    if (component.channels.empty() || component.parts.empty()) return nullptr;
-    return describedFormat(component) != nullptr ? "a standard format has its own channels" : nullptr;
-}
 } // namespace graphics_frame_detail
 
 namespace graphics_frame_detail
@@ -596,8 +597,8 @@ namespace graphics_frame_detail
 /**
  * @brief The channels of a source component, from the format and the layout that its producer reported.
  *
- * GraphicsEngine derives the channels of a standard format. Those of another format are the ones that the producer
- * declared. Nothing is guessed. If a fact is missing, `problem` names it, and the affected channels have no position.
+ * The channels that the producer declared count. Without them, GraphicsEngine derives those of a standard format. Nothing
+ * is guessed. If a fact is missing, `problem` names it, and the affected channels have no position.
  */
 [[nodiscard]] inline GraphicsChannelLayout graphicsChannelLayout(const GraphicsSampleComponentLayout& component)
 {
@@ -610,9 +611,7 @@ namespace graphics_frame_detail
         fail(problem);
     if (component.parts.empty()) return result;
 
-    const auto* registered = graphics_frame_detail::registeredSourceFormat(component);
-    const Format* format = graphics_frame_detail::describedFormat(component);
-    if (format == nullptr && !component.channels.empty())
+    if (!component.channels.empty())
     {
         result.channels = component.channels;
         result.mosaic = component.mosaic;
@@ -622,9 +621,17 @@ namespace graphics_frame_detail
         {
             if (!located) channel.position.reset();
             else if (!channel.position) fail("the position of the samples is not described");
+            else if (channel.position->part >= component.parts.size()) fail("the part of the channel is missing");
+            else if (const char* const problem = graphics_frame_detail::laterKindProblem(component, channel))
+            {
+                fail(problem);
+                channel.position.reset();
+            }
         }
         return result;
     }
+    const auto* registered = graphics_frame_detail::registeredSourceFormat(component);
+    const Format* format = graphics_frame_detail::describedFormat(component);
     if (format == nullptr)
     {
         fail(registered == nullptr ? "the format is not a known standard format"
@@ -691,8 +698,18 @@ namespace graphics_frame_detail
 [[nodiscard]] inline GraphicsChannelRole channelRole(const GraphicsSampleComponentLayout& component, const std::size_t channel) noexcept
 {
     const auto* const format = describedFormat(component);
-    if (format != nullptr) return graphics_channel_table::channelRole(*format, channel);
+    if (format != nullptr) return graphics_channel_table::role(graphics_channel_table::channelSample(*format, channel));
     return channel < component.channels.size() ? component.channels[channel].role : GraphicsChannelRole::Unknown;
+}
+
+/** Bits of a sample of an existing channel, or zero if they are not known, as before compressed samples are decoded. */
+[[nodiscard]] inline unsigned channelBits(const GraphicsSampleComponentLayout& component, const std::size_t channel) noexcept
+{
+    if (component.parts.front().kind == GraphicsSampleStorageKind::Encoded) return 0U;
+    const auto* const format = describedFormat(component);
+    if (format != nullptr)
+        return graphics_channel_table::sampleBits(*format, graphics_channel_table::channelSample(*format, channel));
+    return component.channels[channel].bits;
 }
 
 /**

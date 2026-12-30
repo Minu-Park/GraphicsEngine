@@ -111,6 +111,10 @@ inline GraphicsImageReader::GraphicsImageReader(const GraphicsImageHandle& sourc
     }
     count = references;
     info.type = channels[0].type;
+    // Several channels are a picture only if their colors are known. Each of them can still be read as a channel.
+    const bool rgb = find(Role::Red) && find(Role::Green) && find(Role::Blue);
+    const bool ycbcr = find(Role::Luma) && find(Role::ChromaBlue) && find(Role::ChromaRed);
+    if (count > 1U && !rgb && !(ycbcr && graphics::detail::isKnownColor(image.color))) return;
     if (count == 1 && channels[0].role == Role::Mosaic && info.type == GraphicsSampleType::Unsigned
         && layouts[0].mosaic)
         info.cfa = bayerPattern(*layouts[0].mosaic);
@@ -244,7 +248,7 @@ inline bool GraphicsImageReader::openRows(const GraphicsSampleComponent& source,
     else if (chroma)
     {
         if (bits != 8U || pixelStep != 16U || width % 2 != 0 || !placed(luma, 1U) || !placed(cb, 2U) || !placed(cr, 2U)
-            || !graphics::detail::isFullRangeBt601(graphics::detail::imageColor(name(), handle->color)))
+            || !graphics::detail::isFullRangeBt601(graphics::detail::shownColor(this->color())))
             return false;
         const std::uint64_t first = places[luma] == 0U ? 1U : 0U;
         if (places[luma] > 1U || places[cb] != first || places[cr] != first + 2U) return false;
@@ -303,18 +307,32 @@ inline bool GraphicsImageReader::openRows(const GraphicsSampleComponent& source,
     return true;
 }
 
-inline bool GraphicsImageReader::isStandardFormat() const noexcept
+inline const GraphicsRegisteredFormat* GraphicsImageReader::standardFormat() const noexcept
 {
-    return component != nullptr && graphics_frame_detail::registeredSourceFormat(component->layout) != nullptr;
+    return component != nullptr ? graphics_frame_detail::registeredSourceFormat(component->layout) : nullptr;
+}
+
+inline bool GraphicsImageReader::isStandardFormat() const noexcept { return standardFormat() != nullptr; }
+
+inline GraphicsColorDescription GraphicsImageReader::color() const noexcept
+{
+    if (!handle) return {};
+    const auto* const standard = standardFormat();
+    return standard != nullptr ? graphics_frame_detail::namedColor(standard->name, handle->color) : handle->color;
+}
+
+inline bool GraphicsImageReader::assumesColor() const noexcept
+{
+    if (count != 3U || !find(GraphicsChannelRole::Luma)) return false;
+    const auto stated = this->color();
+    return stated.matrix == GraphicsColorMatrix::Unspecified || stated.range == GraphicsColorRange::Unspecified;
 }
 
 inline std::string_view GraphicsImageReader::name() const noexcept
 {
     using namespace graphics_image_reader_detail;
     if (info.family == Family::Jpeg) return "JPEG";
-    if (component != nullptr)
-        if (const auto* const registered = graphics_frame_detail::registeredSourceFormat(component->layout))
-            return registered->name;
+    if (const auto* const standard = standardFormat()) return standard->name;
     if (count == 0) return "Unknown";
     switch (channels[0].role)
     {

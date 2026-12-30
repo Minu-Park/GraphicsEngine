@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -104,6 +105,10 @@ public:
     /** The name of a standard format, or what the samples are. */
     std::string_view name() const noexcept;
     bool isStandardFormat() const noexcept;
+    /** The colors of luma and chroma that the producer or the name of the format states. */
+    GraphicsColorDescription color() const noexcept;
+    /** Whether luma and chroma are shown with a matrix or a range that nobody stated. */
+    bool assumesColor() const noexcept;
 
     /** The same rows without their surroundings. The first pixel must begin at a byte. Nothing is copied. */
     GraphicsImageReader cropped(int x, int y, int columns, int rows) const
@@ -203,6 +208,7 @@ private:
         }
     };
     bool openRows(const GraphicsSampleComponent& component, const GraphicsChannelLayout& layout);
+    const GraphicsRegisteredFormat* standardFormat() const noexcept;
 
     GraphicsSpan<std::uint8_t> bytes;
     std::array<GraphicsImageChannel, 4> channels{};
@@ -213,3 +219,15 @@ private:
 };
 
 #include "detail/GraphicsImageReaderOpen.h"
+
+/** The standard name of the format of @p image, or what its samples are and how many bits each has. */
+[[nodiscard]] inline std::string graphicsImageFormatDescription(const GraphicsImageReader& image)
+{
+    std::string text(image.name());
+    if (!image.isStandardFormat() && image.info.componentBits != 0)
+    {
+        text += ' ';
+        text += std::to_string(image.info.componentBits);
+    }
+    return text;
+}

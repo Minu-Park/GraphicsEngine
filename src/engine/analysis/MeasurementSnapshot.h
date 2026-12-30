@@ -79,20 +79,22 @@ struct MeasurementSnapshot
      * @param sourceId Canonical source identity.
      * @param generation Monotonic accepted-payload generation.
      * @param image Native image payload and layout metadata.
-     * @param sourceFormat Optional producer pixel-format description.
-     * @return An owned native image snapshot.
+     * @return An owned native image snapshot; resource id, canonical numeric source format,
+     *         explicit raster coverage and producer frame id come from @p image and its frame.
      * @note The payload storage remains shared through the frame handle.
      */
     [[nodiscard]] static MeasurementSnapshot fromGraphicsImage(
         const QString& sourceId,
         std::uint64_t generation,
-        const GraphicsImageHandle& image,
-        const QString& sourceFormat = QString());
+        const GraphicsImageHandle& image);
 
-    /** @brief Retains an immutable range resource together with its frame, without copying sample arrays. */
+    /**
+     * @brief Retains an immutable range resource together with its frame, without copying sample arrays.
+     * @details Resource id, sensor format and producer frame id come from @p frame itself.
+     */
     [[nodiscard]] static MeasurementSnapshot fromRangeFrame(
         const QString& sourceId, std::uint64_t generation,
-        GraphicsRangeHandle frame, const QString& sourceFormat = QString(),
+        GraphicsRangeHandle frame,
         const std::optional<RangeFrameChannel>& rangeChannel = std::nullopt);
 
     /** @brief Retains exactly one named immutable resource; no implicit resource fallback or range copy. */

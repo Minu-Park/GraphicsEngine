@@ -1,4 +1,6 @@
 #include "GraphicsImageFixture.h"
+#include "GraphicsStandardC16DiagnosticSourceFixture.h"
+#include "GraphicsStandardConfidenceSourceFixture.h"
 #include "graphics/data/MeasurementIdentity.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
@@ -1980,7 +1982,6 @@ private slots:
             QStringLiteral("invalid-range"),
             1,
             publishedRange(frame),
-            QStringLiteral("RangeFrame"),
             RangeFrameChannel::Range);
 
         AnalysisRequest request;
@@ -2181,6 +2182,101 @@ private slots:
         QCOMPARE(result.statistics.at(0).mean, 1.0);
         QCOMPARE(result.statistics.at(1).mean, 32768.0);
         QCOMPARE(result.statistics.at(2).mean, 65535.0);
+    }
+
+    void nativePackedColorChannelsUseTheirOwnBits()
+    {
+        // RGB565p and BGR565p store R and B in 5 bits and G in 6 bits.
+        std::vector<std::uint8_t> bytes;
+        appendLittleEndian16(bytes, 0xFFFFU);
+        appendLittleEndian16(bytes, 0x1841U); // BGR order below: B=3, G=2, R=1.
+        const GraphicsImageHandle rgb = makeNativeImage(
+            GraphicsPixelFormat::RGB565p, 2, 1, 4, bytes);
+        QVERIFY(rgb.isValid());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Histogram;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        const AnalysisDataset histogram = AnalysisCalculator::fromGraphicsImage(rgb, request);
+        QCOMPARE(histogram.series.size(), 3);
+        const std::array<int, 3> bins{32, 64, 32};
+        const std::array<std::uint8_t, 3> bits{5, 6, 5};
+        const std::array<const char*, 3> ids{"image.r", "image.g", "image.b"};
+        for (int channel = 0; channel < 3; ++channel)
+        {
+            QCOMPARE(histogram.series[channel].binCounts.size(), bins[channel]);
+            QCOMPARE(histogram.series[channel].field.id, std::string(ids[channel]));
+            QCOMPARE(histogram.series[channel].field.bitsPerSample, bits[channel]);
+            QVERIFY(histogram.series[channel].hasDiscreteUnitBins);
+        }
+        QCOMPARE(histogram.series[0].binCounts[31], std::uint64_t(1));
+        QCOMPARE(histogram.series[0].binCounts[1], std::uint64_t(1));
+        QCOMPARE(histogram.series[1].binCounts[63], std::uint64_t(1));
+        QCOMPARE(histogram.series[1].binCounts[2], std::uint64_t(1));
+        QCOMPARE(histogram.series[2].binCounts[31], std::uint64_t(1));
+        QCOMPARE(histogram.series[2].binCounts[3], std::uint64_t(1));
+
+        // The same 16-bit sample in BGR order gives B=3, G=2, R=1 in the
+        // second pixel, but the field and bin sizes stay per component.
+        std::vector<std::uint8_t> bgrBytes;
+        appendLittleEndian16(bgrBytes, 0xFFFFU);
+        const std::uint32_t bgr = 3U | (2U << 5U) | (1U << 11U);
+        appendLittleEndian16(bgrBytes, static_cast<std::uint16_t>(bgr));
+        const GraphicsImageHandle bgrImage = makeNativeImage(
+            GraphicsPixelFormat::BGR565p, 2, 1, 4, bgrBytes);
+        QVERIFY(bgrImage.isValid());
+        const AnalysisDataset bgrHistogram = AnalysisCalculator::fromGraphicsImage(bgrImage, request);
+        QCOMPARE(bgrHistogram.series.size(), 3);
+        QCOMPARE(bgrHistogram.series[0].field.id, std::string("image.r"));
+        QCOMPARE(bgrHistogram.series[0].field.bitsPerSample, std::uint8_t(5));
+        QCOMPARE(bgrHistogram.series[0].binCounts.size(), 32);
+        QCOMPARE(bgrHistogram.series[0].binCounts[31], std::uint64_t(1));
+        QCOMPARE(bgrHistogram.series[0].binCounts[1], std::uint64_t(1));
+        QCOMPARE(bgrHistogram.series[1].field.bitsPerSample, std::uint8_t(6));
+        QCOMPARE(bgrHistogram.series[1].binCounts[2], std::uint64_t(1));
+        QCOMPARE(bgrHistogram.series[2].field.id, std::string("image.b"));
+        QCOMPARE(bgrHistogram.series[2].field.bitsPerSample, std::uint8_t(5));
+        QCOMPARE(bgrHistogram.series[2].binCounts[3], std::uint64_t(1));
+    }
+
+    void singleDiagnosticChannelKeepsItsMeaning()
+    {
+        using namespace GraphicsStandardConfidenceSourceFixture;
+        const auto& confidenceCase = cases[0];
+        auto confidenceBuilder = GraphicsFrameBuilder(GraphicsFrameContext::local());
+        const auto confidenceComponent = confidenceBuilder.addSourceComponent(
+            "confidence", layout(confidenceCase), {{confidenceCase.bytes.data(), confidenceCase.bytes.size()}});
+        confidenceBuilder.addImage("image", confidenceComponent);
+        const auto confidenceFrame = confidenceBuilder.publish();
+        QVERIFY(confidenceFrame);
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, GraphicsStandardConfidenceSourceFixture::width,
+            GraphicsStandardConfidenceSourceFixture::height));
+        const AnalysisDataset confidence = AnalysisCalculator::fromGraphicsImage(
+            GraphicsImageHandle(confidenceFrame.value(), confidenceFrame.value().images().front()), request);
+        QCOMPARE(confidence.statistics.size(), 1);
+        QCOMPARE(confidence.statistics.front().field.displayName, std::string("Confidence"));
+        QCOMPARE(confidence.statistics.front().field.id, std::string("image.confidence"));
+        QCOMPARE(confidence.statistics.front().field.bitsPerSample, std::uint8_t(8));
+        QCOMPARE(confidence.statistics.front().total, std::uint64_t(6));
+
+        using namespace GraphicsStandardC16DiagnosticSourceFixture;
+        auto disparityBuilder = GraphicsFrameBuilder(GraphicsFrameContext::local());
+        const auto disparityComponent = disparityBuilder.addSourceComponent(
+            "coordinate", layout(), {{bytes.data(), bytes.size()}});
+        const auto disparityImage = disparityBuilder.addImage("image", disparityComponent);
+        disparityImage.descriptor().capture.content = GraphicsContentKind::DisparityError;
+        const auto disparityFrame = disparityBuilder.publish();
+        QVERIFY(disparityFrame);
+        setRectangle(request.region, QRect(0, 0, GraphicsStandardC16DiagnosticSourceFixture::width,
+            GraphicsStandardC16DiagnosticSourceFixture::height));
+        const AnalysisDataset disparity = AnalysisCalculator::fromGraphicsImage(
+            GraphicsImageHandle(disparityFrame.value(), disparityFrame.value().images().front()), request);
+        QCOMPARE(disparity.statistics.size(), 1);
+        QCOMPARE(disparity.statistics.front().field.displayName, std::string("Disparity error code"));
+        QCOMPARE(disparity.statistics.front().field.id, std::string("image.disparity-error"));
+        QCOMPARE(disparity.statistics.front().field.bitsPerSample, std::uint8_t(16));
+        QCOMPARE(disparity.statistics.front().total, std::uint64_t(6));
     }
 
     void nativePackedColorKeepsComponentValues()

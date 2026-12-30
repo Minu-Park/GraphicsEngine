@@ -184,6 +184,130 @@ private slots:
             QVERIFY(refused.image.isNull() && refused.error.startsWith("Preview supports"));
         }
     }
+    void nativeTiffKeepsDeclaredIntegerContainer()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        using Type = GraphicsSampleType;
+        struct Case
+        {
+            unsigned bits;
+            Type type;
+        };
+        const std::array<Case, 8> cases{{
+            {8U, Type::Signed}, {16U, Type::Signed}, {33U, Type::Unsigned}, {40U, Type::Unsigned},
+            {53U, Type::Unsigned}, {33U, Type::Signed}, {40U, Type::Signed}, {53U, Type::Signed}}};
+        for (const Case& item : cases)
+        {
+            std::vector<std::uint64_t> stored;
+            const unsigned shift = item.bits - 1U;
+            if (item.type == Type::Unsigned)
+                stored = {0U, 1U, (std::uint64_t{1U} << item.bits) - 1U};
+            else
+                stored = {static_cast<std::uint64_t>(-(std::int64_t{1} << shift)), 1U,
+                          static_cast<std::uint64_t>((std::int64_t{1} << shift) - 1)};
+            ImageSamples image;
+            image.width = 3;
+            image.height = 1;
+            image.format = GraphicsPixelFormat::Unknown;
+            SampleArrangement arrangement;
+            arrangement.slotRoles = {GraphicsChannelRole::Mono};
+            arrangement.bits = item.bits;
+            arrangement.slotBits = 64U;
+            arrangement.type = item.type;
+            image.arrangement = arrangement;
+            image.bytes = bytesOf(stored);
+            const GraphicsImageHandle original = publishedImage(image);
+            QVERIFY(original);
+            const QString path = directory.filePath(
+                QStringLiteral("%1-%2.tif").arg(item.type == Type::Signed ? QStringLiteral("s") : QStringLiteral("u"))
+                    .arg(item.bits));
+            const auto saved = GraphicsImageFileWriter::saveImage(original, path);
+            QVERIFY2(saved.success, qPrintable(saved.error));
+            const auto reopened = GraphicsInputFileLoader::loadFrame(saved.filePath, GraphicsFrameContext::local());
+            QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
+            const GraphicsImageHandle imageAfter = imageHandle(reopened.frame);
+            const GraphicsPixelFormat expectedFormat = item.type == Type::Signed
+                ? (item.bits <= 8U ? GraphicsPixelFormat::Data8s
+                   : item.bits <= 16U ? GraphicsPixelFormat::Data16s : GraphicsPixelFormat::Data64s)
+                : (item.bits <= 8U ? GraphicsPixelFormat::Data8
+                   : item.bits <= 16U ? GraphicsPixelFormat::Data16
+                   : item.bits <= 32U ? GraphicsPixelFormat::Data32 : GraphicsPixelFormat::Data64);
+            QCOMPARE(imageFormat(imageAfter), expectedFormat);
+            const GraphicsChannelReader values = reopened.frame.read(imageAfter->channels.front());
+            QVERIFY(values);
+            QCOMPARE(values.channel().type, item.type);
+            QCOMPARE(values.channel().bits, item.bits <= 8U ? 8U : item.bits <= 16U ? 16U
+                                                : item.bits <= 32U ? 32U : 64U);
+            for (int x = 0; x < 3; ++x)
+            {
+                const auto expected = item.type == Type::Signed
+                    ? GraphicsNumber(static_cast<std::int64_t>(stored[static_cast<std::size_t>(x)]))
+                    : GraphicsNumber(stored[static_cast<std::size_t>(x)]);
+                QVERIFY(values.exactValue(x, 0) == expected);
+            }
+        }
+    }
+
+    void nativeTiffRefusesMissingAndUncoveredSamples()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto bytes = bytesOf<std::uint32_t>({7U, 0U, 9U, 11U});
+        const GraphicsImageHandle missing = publishedImage(ImageSamples{3, 2, GraphicsPixelFormat::Mono32, bytes});
+        QVERIFY(missing);
+        const QString missingPath = directory.filePath(QStringLiteral("missing.tif"));
+        const auto refused = GraphicsImageFileWriter::saveImage(missing, missingPath);
+        QVERIFY(!refused.success);
+        QVERIFY2(refused.error.contains(QStringLiteral("GFD")), qPrintable(refused.error));
+        QVERIFY(!QFileInfo::exists(missingPath));
+
+        const auto publishedWithCoverage = [](const GraphicsRasterCoverageReport& report)
+        {
+            ImageSamples image{2, 2, GraphicsPixelFormat::Mono32, bytesOf<std::uint32_t>({1U, 2U, 3U, 4U})};
+            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+            image.addTo(builder);
+            builder.content().images.front().descriptor.rasterCoverage = report;
+            auto published = std::move(builder).publish();
+            if (!published) return GraphicsImageHandle{};
+            return GraphicsImageHandle(published.value(), published.value().images().front());
+        };
+        using State = GraphicsRasterSampleCoverage;
+        const std::array<GraphicsRasterCoverageReport, 2> blocked{{
+            GraphicsRasterCoverageReport{std::nullopt,
+                std::vector<GraphicsRasterCoverageRegion>{{0U, 0U, 1U, 2U, State::Measured},
+                                                          {1U, 0U, 1U, 2U, State::Unavailable}}},
+            GraphicsRasterCoverageReport{std::nullopt,
+                std::vector<GraphicsRasterCoverageRegion>{{0U, 0U, 1U, 2U, State::Measured}}}}};
+        for (std::size_t index = 0; index < blocked.size(); ++index)
+        {
+            const GraphicsImageHandle image = publishedWithCoverage(blocked[index]);
+            QVERIFY(image);
+            const QString path = directory.filePath(QStringLiteral("covered-%1.tif").arg(index));
+            const auto result = GraphicsImageFileWriter::saveImage(image, path);
+            QVERIFY(!result.success);
+            QVERIFY2(result.error.contains(QStringLiteral("GFD")), qPrintable(result.error));
+            QVERIFY(!QFileInfo::exists(path));
+        }
+        const GraphicsRasterCoverageReport measured{std::nullopt,
+            std::vector<GraphicsRasterCoverageRegion>{{0U, 0U, 2U, 2U, State::Measured}}};
+        const GraphicsImageHandle covered = publishedWithCoverage(measured);
+        QVERIFY(covered);
+        const auto saved = GraphicsImageFileWriter::saveImage(covered, directory.filePath(QStringLiteral("measured.tif")));
+        QVERIFY2(saved.success, qPrintable(saved.error));
+
+        // A measured zero is an ordinary sample.
+        const GraphicsImageHandle withZero = publishedImage(
+            ImageSamples{2, 1, GraphicsPixelFormat::Mono32, bytesOf<std::uint32_t>({0U, 4294967295U})});
+        const auto zeroSaved = GraphicsImageFileWriter::saveImage(
+            withZero, directory.filePath(QStringLiteral("zero.tif")));
+        QVERIFY2(zeroSaved.success, qPrintable(zeroSaved.error));
+        const auto zeroLoaded = GraphicsInputFileLoader::loadFrame(zeroSaved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(zeroLoaded.succeeded(), qPrintable(zeroLoaded.diagnostic));
+        QCOMPARE(imageCodes(imageHandle(zeroLoaded.frame)),
+                 std::vector<double>({0.0, 4294967295.0}));
+    }
+
     void nativeTiffKeepsDoubles()
     {
         QTemporaryDir directory; QVERIFY(directory.isValid());

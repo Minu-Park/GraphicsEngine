@@ -26,6 +26,9 @@ struct GraphicsSaveSnapshot;
 /**
  * Detaches every fixed-buffer span held by @p snapshot (base frame, scene roots, active selection
  * payloads, and still-image save sources) once into local heap storage before a modal dialog or
- * background file write runs. Elastic and local-heap data stay shared without copying.
+ * background file write runs. Each still-image source keeps only its selected resource, the
+ * components it uses and a registration target range, sharing elastic and local samples without
+ * copying. Returns false when a copy or publication fails; the snapshot then keeps no frame or
+ * resource handle and names the failure in its capture error.
  */
-GRAPHICSENGINE_EXPORT void detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot);
+[[nodiscard]] GRAPHICSENGINE_EXPORT bool detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot);

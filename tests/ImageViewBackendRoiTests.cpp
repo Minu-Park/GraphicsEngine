@@ -3115,17 +3115,19 @@ private slots:
     void declaredMonoBitsIgnoreEightBitContainers_data()
     {
         QTest::addColumn<int>("format");
-        QTest::newRow("mono8") << static_cast<int>(GraphicsPixelFormat::Mono8);
-        QTest::newRow("mono32") << static_cast<int>(GraphicsPixelFormat::Mono32);
-        QTest::newRow("binary") << static_cast<int>(GraphicsPixelFormat::Mono1p);
+        QTest::addColumn<int>("significantBits");
+        QTest::newRow("mono8") << static_cast<int>(GraphicsPixelFormat::Mono8) << 6;
+        QTest::newRow("mono32") << static_cast<int>(GraphicsPixelFormat::Mono32) << 12;
+        QTest::newRow("binary") << static_cast<int>(GraphicsPixelFormat::Mono1p) << 1;
     }
 
-    // GE-28: these formats decode to Grayscale8. A declared 12-bit code must
-    // not enable the 16-bit Mono window, which would read each row as quint16
-    // and overrun the converted buffer.
+    // GE-28: these formats decode to Grayscale8. Declared bits must not enable
+    // the 16-bit Mono window, which would read each row as quint16 and overrun
+    // the converted buffer.
     void declaredMonoBitsIgnoreEightBitContainers()
     {
         QFETCH(int, format);
+        QFETCH(int, significantBits);
 
         for (const bool fit : {true, false})
         {
@@ -3135,8 +3137,10 @@ private slots:
             backend.widget()->setFitMode(fit);
             ImageSamples image = makeNativeImage(
                 static_cast<GraphicsPixelFormat>(format), 64, 48);
-            image.significantBits = 12U;
-            backend.setImage(publishedImage(image));
+            image.significantBits = static_cast<std::uint8_t>(significantBits);
+            const auto published = publishedImage(image);
+            QVERIFY(published);
+            backend.setImage(published);
 
             QTRY_VERIFY(!backend.widget()->image().isNull());
             const ImageColorView view = backend.colorView();
@@ -3176,8 +3180,10 @@ private slots:
         };
         QCOMPARE(windowBits(image), expectedBits);
 
+        // A format of fewer bits cannot hold 12 of them, so no such image is published.
         image.significantBits = 12U;
-        QCOMPARE(windowBits(image), expectedBits == 0 ? 0 : 12);
+        const bool holdsTwelve = expectedBits >= 12 || format == static_cast<int>(GraphicsPixelFormat::Mono32);
+        QCOMPARE(windowBits(image), !holdsTwelve ? -1 : expectedBits == 0 ? 0 : 12);
     }
 
     // GE-47: the backend owns the RangeFrame used for hover and redisplay, so
@@ -4765,6 +4771,13 @@ private slots:
         range.xRowStep = range.yColumnStep = 0.0;
         verifyAccepted(range, 2.0, unitless ? QStringLiteral("X1 Y2 | Intensity 28")
             : QString::fromUtf8("X1 µm Y2 µm | Intensity 28"));
+        // A reversed spacing keeps its magnitude for the aspect ratio.
+        range.xScale = -1.0; range.yScale = 2.0;
+        verifyAccepted(range, 2.0, unitless ? QStringLiteral("X-1 Y2 | Intensity 28")
+            : QString::fromUtf8("X-1 µm Y2 µm | Intensity 28"));
+        range.xScale = 1.0; range.yScale = -2.0;
+        verifyAccepted(range, 2.0, unitless ? QStringLiteral("X1 Y-2 | Intensity 28")
+            : QString::fromUtf8("X1 µm Y-2 µm | Intensity 28"));
     }
 
     void rangeTileHoverWaitsForAcceptedChannel()

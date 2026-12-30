@@ -15,6 +15,36 @@ namespace
 {
 int kindOf(const DataTabAnchorKind kind) noexcept { return static_cast<int>(kind); }
 
+/** The Range that an image descriptor explicitly names as its registration target, if present. */
+const GraphicsRangeResource* registeredRangeTarget(const GraphicsFrame& root,
+                                                   const GraphicsImageResource& image) noexcept
+{
+    if (image.descriptor.registeredResourceId.empty()) return nullptr;
+    const auto target = std::find_if(root.ranges().begin(), root.ranges().end(),
+        [&image](const GraphicsRangeResource& range) {
+            return range.descriptor.id == image.descriptor.registeredResourceId;
+        });
+    return target == root.ranges().end() ? nullptr : &*target;
+}
+
+const GraphicsImageResource* registeredImageForRange(const GraphicsFrame& root,
+                                                     const GraphicsRangeResource& range) noexcept
+{
+    const auto image = std::find_if(root.images().begin(), root.images().end(),
+        [&range](const GraphicsImageResource& resource) {
+            return !resource.descriptor.registeredResourceId.empty()
+                && resource.descriptor.registeredResourceId == range.descriptor.id;
+        });
+    return image == root.images().end() ? nullptr : &*image;
+}
+
+/** An explicit registration target decides the cohort group; otherwise the image uses its own. */
+std::string_view imageCohortGroup(const GraphicsFrame& root, const GraphicsImageResource& image) noexcept
+{
+    if (const auto* target = registeredRangeTarget(root, image)) return target->descriptor.groupId;
+    return image.descriptor.groupId;
+}
+
 /**
  * True when the user closed this tab and the commit was admitted no later than that. Such a
  * commit was accepted before the close, so it must not bring the tab back (#844).
@@ -112,50 +142,38 @@ TabCohort resolveTabCohort(const SourceSlot& slot, const PageEntry& tab)
     const GraphicsPointCloudResource* cloud = nullptr;
     const GraphicsSurfaceResource* surface = nullptr;
     std::string_view groupId;
-    const auto inheritGroup = [&groupId](const auto* resource)
-    {
-        if (resource != nullptr && groupId.empty())
-        {
-            groupId = resource->descriptor.groupId;
-        }
-    };
     switch (tab.anchorKind)
     {
     case DataTabAnchorKind::Image:
         image = findById(root.images());
-        inheritGroup(image);
-        if (image != nullptr && !image->descriptor.registeredResourceId.empty())
+        if (image != nullptr)
         {
-            const auto target = std::find_if(root.ranges().begin(), root.ranges().end(),
-                [&image](const auto& resource) { return resource.descriptor.id == image->descriptor.registeredResourceId; });
-            if (target != root.ranges().end())
+            if (const auto* target = registeredRangeTarget(root, *image))
             {
-                range = &*target;
-                inheritGroup(range);
+                range = target;
+                groupId = target->descriptor.groupId;
+            }
+            else
+            {
+                groupId = image->descriptor.groupId;
             }
         }
         break;
     case DataTabAnchorKind::Range:
         range = findById(root.ranges());
-        inheritGroup(range);
         if (range != nullptr)
         {
-            const auto registered = std::find_if(root.images().begin(), root.images().end(),
-                [&range](const auto& resource) { return resource.descriptor.registeredResourceId == range->descriptor.id; });
-            if (registered != root.images().end())
-            {
-                image = &*registered;
-                inheritGroup(image);
-            }
+            image = registeredImageForRange(root, *range);
+            groupId = range->descriptor.groupId;
         }
         break;
     case DataTabAnchorKind::PointCloud:
         cloud = findById(root.pointClouds());
-        inheritGroup(cloud);
+        if (cloud != nullptr) groupId = cloud->descriptor.groupId;
         break;
     case DataTabAnchorKind::Surface:
         surface = findById(root.surfaces());
-        inheritGroup(surface);
+        if (surface != nullptr) groupId = surface->descriptor.groupId;
         break;
     }
     const auto representative = [&slot, &groupId](DataTabAnchorKind kind) -> const std::string*
@@ -173,16 +191,26 @@ TabCohort resolveTabCohort(const SourceSlot& slot, const PageEntry& tab)
         }
         return nullptr;
     };
-    const auto chooseGroup = [&groupId](const auto& resources)
+    const auto chooseGroup = [&root, &groupId](const auto& resources)
         -> const typename std::decay_t<decltype(resources)>::value_type*
     {
         if (groupId.empty())
         {
             return nullptr;
         }
-        const auto it = std::find_if(resources.begin(), resources.end(),
-                                     [&groupId](const auto& resource) { return std::string_view(resource.descriptor.groupId) == groupId; });
-        return it == resources.end() ? nullptr : &*it;
+        using Resource = typename std::decay_t<decltype(resources)>::value_type;
+        for (const auto& resource : resources)
+        {
+            if constexpr (std::is_same_v<Resource, GraphicsImageResource>)
+            {
+                if (imageCohortGroup(root, resource) == groupId) return &resource;
+            }
+            else if (std::string_view(resource.descriptor.groupId) == groupId)
+            {
+                return &resource;
+            }
+        }
+        return nullptr;
     };
     if (cloud == nullptr && tab.anchorKind != DataTabAnchorKind::PointCloud)
     {
@@ -206,6 +234,10 @@ TabCohort resolveTabCohort(const SourceSlot& slot, const PageEntry& tab)
     if (range == nullptr) range = chooseGroup(root.ranges());
     if (cloud == nullptr) cloud = chooseGroup(root.pointClouds());
     if (surface == nullptr) surface = chooseGroup(root.surfaces());
+    if (tab.anchorKind != DataTabAnchorKind::Range && image != nullptr)
+    {
+        if (const auto* target = registeredRangeTarget(root, *image)) range = target;
+    }
     if (image != nullptr) cohort[0] = image->descriptor.id;
     if (range != nullptr) cohort[1] = range->descriptor.id;
     if (cloud != nullptr) cohort[2] = cloud->descriptor.id;
@@ -368,7 +400,12 @@ TabReconciliation reconcileTabs(SourceSlot& slot, const std::uint64_t admissionS
         switch (kind)
         {
         case DataTabAnchorKind::Image:
-            for (const auto& resource : root.images()) if (matches(resource)) return &resource.descriptor.groupId;
+            for (const auto& resource : root.images())
+            {
+                if (!matches(resource)) continue;
+                if (const auto* target = registeredRangeTarget(root, resource)) return &target->descriptor.groupId;
+                return &resource.descriptor.groupId;
+            }
             return nullptr;
         case DataTabAnchorKind::Range:
             for (const auto& resource : root.ranges()) if (matches(resource)) return &resource.descriptor.groupId;
@@ -385,7 +422,10 @@ TabReconciliation reconcileTabs(SourceSlot& slot, const std::uint64_t admissionS
 
     std::set<std::string> groupsWith2D;
     for (const auto& resource : root.images())
-        if (!resource.descriptor.groupId.empty()) groupsWith2D.insert(resource.descriptor.groupId);
+    {
+        const std::string_view group = imageCohortGroup(root, resource);
+        if (!group.empty()) groupsWith2D.insert(std::string(group));
+    }
     for (const auto& resource : root.ranges())
         if (!resource.descriptor.groupId.empty()) groupsWith2D.insert(resource.descriptor.groupId);
     std::map<std::pair<std::string, int>, std::size_t> kindCountInGroup;

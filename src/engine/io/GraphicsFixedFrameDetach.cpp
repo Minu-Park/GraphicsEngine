@@ -4,11 +4,14 @@
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 
+#include <QCoreApplication>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -156,21 +159,46 @@ private:
 
 /** Replaces a handle by one to a frame with only this resource and the components that it refers to. */
 template <typename Payload>
-void detach(GraphicsResourceHandle<Payload>& handle, graphics_frame_detail::GraphicsResourceList<Payload> graphics_frame_detail::GraphicsFrameContent::* const list,
-            LocalSpanCopies& copies)
+[[nodiscard]] bool detach(GraphicsResourceHandle<Payload>& handle,
+                          const GraphicsResourceHandle<Payload>& source,
+                          graphics_frame_detail::GraphicsResourceList<Payload> graphics_frame_detail::GraphicsFrameContent::* const list,
+                          LocalSpanCopies& copies)
 {
-    if (!handle) return;
+    handle = {};
+    if (!source) return true;
     GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
-    (assembler.content().*list).push_back(handle.resource());
-    for (const auto& source : handle.frame().sourceComponents())
-        if (refersToGraphicsSource(handle.resource(), source.descriptor.id))
-            assembler.content().sourceComponents.push_back(source);
-    if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return;
+    auto& content = assembler.content();
+    (content.*list).push_back(source.resource());
+    if constexpr (std::is_same_v<Payload, GraphicsImage>)
+    {
+        // An image that names a registration target publishes only with that range.
+        const std::string& targetId = source.descriptor().registeredResourceId;
+        if (!targetId.empty())
+        {
+            const auto target = std::find_if(source.frame().ranges().begin(), source.frame().ranges().end(),
+                [&targetId](const GraphicsRangeResource& range) { return range.descriptor.id == targetId; });
+            if (target == source.frame().ranges().end()) return false;
+            content.ranges.push_back(*target);
+        }
+    }
+    const auto uses = [&content](const GraphicsSampleComponentResource& component) {
+        for (const auto& image : content.images)
+            if (refersToGraphicsSource(image, component.descriptor.id)) return true;
+        for (const auto& range : content.ranges)
+            if (refersToGraphicsSource(range, component.descriptor.id)) return true;
+        return false;
+    };
+    for (const auto& component : source.frame().sourceComponents())
+        if (uses(component)) content.sourceComponents.push_back(component);
+    // Also succeeds without copies when every kept sample is local or shared elastic memory:
+    // only the selected resource and its target range stay in the snapshot.
+    if (copies.moveSpans(assembler) == LocalSpanCopies::Outcome::Failed) return false;
     auto published = std::move(assembler).publish();
-    if (!published) return;
+    if (!published) return false;
     const GraphicsFrame& frame = published.value();
     if constexpr (std::is_same_v<Payload, RangeFrame>) handle = {frame, frame.ranges().front()};
     else handle = {frame, frame.images().front()};
+    return true;
 }
 
 } // namespace
@@ -181,24 +209,53 @@ std::shared_ptr<const GraphicsFrame> detachFixedBufferFrame(const std::shared_pt
     return detachFrame(frame, copies);
 }
 
-void detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
+bool detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
 {
     // Keeps every fixed buffer until the end: a buffer that the device could fill again in between
     // must not be taken for one that was copied already.
     const GraphicsSaveSnapshot original = snapshot;
+    snapshot.captureError.clear();
     LocalSpanCopies copies;
-    // The frame is usually one of the scene roots; both stay the same frame.
-    const auto detachRoot = [&](std::shared_ptr<const GraphicsFrame>& root) {
-        if (auto detached = detachFrame(root, copies)) root = std::move(detached);
+    const auto fail = [&snapshot](const char* const reason) {
+        // Never leave a handle that still holds a device buffer after a reported failure.
+        snapshot.frame.reset();
+        for (auto& source : snapshot.scene.sources) source.root.reset();
+        snapshot.image.nativeImage.reset();
+        snapshot.image.rangeFrame.reset();
+        snapshot.captureError = QCoreApplication::translate("GraphicsEngine", reason);
+        return false;
     };
-    detachRoot(snapshot.frame);
-    for (auto& source : snapshot.scene.sources)
+    constexpr const char* kCopyFailure = "The data to save could not be copied out of the device buffer.";
+    // The frame is usually one of the scene roots; both stay the same frame.
+    std::shared_ptr<const GraphicsFrame> detachedFrame;
+    if (original.frame)
     {
-        if (source.root == original.frame)
-            source.root = snapshot.frame;
-        else
-            detachRoot(source.root);
+        detachedFrame = detachFrame(original.frame, copies);
+        if (!detachedFrame) return fail(kCopyFailure);
     }
-    detach(snapshot.image.nativeImage, &graphics_frame_detail::GraphicsFrameContent::images, copies);
-    detach(snapshot.image.rangeFrame, &graphics_frame_detail::GraphicsFrameContent::ranges, copies);
+    snapshot.frame = detachedFrame;
+    for (std::size_t index = 0U; index < snapshot.scene.sources.size(); ++index)
+    {
+        const std::shared_ptr<const GraphicsFrame>& originalRoot = original.scene.sources[index].root;
+        if (original.frame && originalRoot == original.frame)
+        {
+            snapshot.scene.sources[index].root = detachedFrame;
+            continue;
+        }
+        if (!originalRoot)
+        {
+            snapshot.scene.sources[index].root.reset();
+            continue;
+        }
+        auto detached = detachFrame(originalRoot, copies);
+        if (!detached) return fail(kCopyFailure);
+        snapshot.scene.sources[index].root = std::move(detached);
+    }
+    if (!detach(snapshot.image.nativeImage, original.image.nativeImage,
+                &graphics_frame_detail::GraphicsFrameContent::images, copies))
+        return fail(kCopyFailure);
+    if (!detach(snapshot.image.rangeFrame, original.image.rangeFrame,
+                &graphics_frame_detail::GraphicsFrameContent::ranges, copies))
+        return fail(kCopyFailure);
+    return true;
 }

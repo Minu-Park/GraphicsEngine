@@ -2,6 +2,7 @@
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardYcbcr420SourceFixture.h"
 #include "engine/backends/ImageChannelConversion.h"
+#include "engine/backends/NativeImageConversion.h"
 
 #include <QtTest/QtTest>
 
@@ -177,6 +178,83 @@ private slots:
         compareCopy(publishedImage(generic), Format::RGB8, {255, 255, 255, 255, 255, 255});
     }
 
+    void colorsOfALaterVersionAreNotGuessed()
+    {
+        using namespace GraphicsStandardYcbcr420SourceFixture;
+        const std::array<int, 2> strides{6, 8};
+        const auto parts = bytes(strides);
+        const auto refused = [&](const GraphicsColorDescription& color, const Role chroma) {
+            GraphicsSampleComponentLayout described = layout(strides);
+            described.channels = graphicsChannelLayout(described).channels;
+            described.channels[1].role = chroma;
+            GraphicsFrameBuilder builder;
+            const auto original = builder.addSourceComponent("original", described,
+                {{parts[0].data(), parts[0].size()}, {parts[1].data(), parts[1].size()}});
+            builder.addImage("image", original)->color = color;
+            const auto frame = builder.publish();
+            if (!frame) return false;
+            const auto image = imageHandle(frame.value());
+            // Each channel can still be read.
+            return !GraphicsImageReader(image).isValid() && frame.value().read(image->channels[0]).value(0, 0).has_value();
+        };
+        const auto matrix = static_cast<GraphicsColorMatrix>(200);
+        const auto range = static_cast<GraphicsColorRange>(200);
+        QVERIFY(!refused({}, Role::ChromaBlue));
+        QVERIFY(refused({matrix, GraphicsColorRange::Full, {}}, Role::ChromaBlue));
+        QVERIFY(refused({GraphicsColorMatrix::Bt601, range, {}}, Role::ChromaBlue));
+        QVERIFY(refused({}, static_cast<Role>(200)));
+        // Red, green and blue need no matrix.
+        ImageSamples rgb{1, 1, Format::RGB8, {1, 2, 3}};
+        rgb.color.matrix = matrix;
+        QCOMPARE(imageCodes(displayableImage(publishedImage(rgb))), Codes({1, 2, 3}));
+    }
+
+    void assumedColorsAreNamed()
+    {
+        using namespace GraphicsStandardYcbcr420SourceFixture;
+        const std::array<int, 2> strides{6, 8};
+        const auto parts = bytes(strides);
+        const auto custom = [&](const GraphicsColorDescription& color) {
+            GraphicsSampleComponentLayout described = layout(strides);
+            described.channels = graphicsChannelLayout(described).channels;
+            described.format.reset();
+            described.standardLayoutFormat.reset();
+            for (auto& part : described.parts) part.format.reset();
+            GraphicsFrameBuilder builder;
+            builder.addImage("image", builder.addSourceComponent("original", described,
+                {{parts[0].data(), parts[0].size()}, {parts[1].data(), parts[1].size()}}))->color = color;
+            return imageHandle(builder.publish().value());
+        };
+        const auto name = [](const GraphicsImageHandle& image) {
+            return NativeImageConversion::graphicsImageFormatName(GraphicsImageReader(image));
+        };
+        const GraphicsColorDescription full{GraphicsColorMatrix::Bt601, GraphicsColorRange::Full, {}};
+        const auto unreported = custom({});
+        QCOMPARE(name(unreported), QStringLiteral("YCbCr 8 (BT.601 full range assumed)"));
+        QCOMPARE(name(custom({full.matrix, {}, {}})), QStringLiteral("YCbCr 8 (full range assumed)"));
+        QCOMPARE(name(custom({{}, GraphicsColorRange::Limited, {}})), QStringLiteral("YCbCr 8 (BT.601 assumed)"));
+        QCOMPARE(name(custom(full)), QStringLiteral("YCbCr 8"));
+        QCOMPARE(imageCodes(displayableImage(unreported)), imageCodes(displayableImage(custom(full))));
+
+        // The frame does not say what only the display assumes, not even after an edit.
+        QVERIFY(unreported->color.matrix == GraphicsColorMatrix::Unspecified);
+        GraphicsFrameBuilder builder(unreported.frame());
+        (void)builder.edit<std::uint8_t>(unreported->channels[0U]).data();
+        const auto edited = imageHandle(builder.publish().value());
+        QVERIFY(edited->color.matrix == GraphicsColorMatrix::Unspecified && edited->color.range == GraphicsColorRange::Unspecified);
+        QVERIFY(GraphicsImageReader(edited).assumesColor());
+
+        // The names of PFNC state the colors.
+        const std::vector<std::uint8_t> pixels{235, 128, 235, 128};
+        for (const Format format : {Format::YCbCr422_8, Format::YCbCr709_422_8, Format::YUV422_8})
+        {
+            const GraphicsImageReader image(publishedImage({2, 1, format, pixels}));
+            QVERIFY(image.isValid() && !image.assumesColor());
+            QVERIFY(!NativeImageConversion::graphicsImageFormatName(image).contains(QStringLiteral("assumed")));
+        }
+        QVERIFY(!GraphicsImageReader(publishedImage({2, 1, Format::RGB8, {1, 2, 3, 4, 5, 6}})).assumesColor());
+    }
+
     void editedColorsKeepMatrixAndRange()
     {
         using Matrix = GraphicsColorMatrix;
@@ -198,8 +276,8 @@ private slots:
             Range range;
         } cases[]{{0x0210003EU, {}, Matrix::Bt601, Range::Limited}, {0x02100041U, {}, Matrix::Bt709, Range::Limited},
                   {0x021000FAU, {}, Matrix::Bt2020, Range::Limited}, {0x021000FAU, reported, Matrix::Bt601, Range::Limited},
-                  // The generic format says nothing that the copy would lose.
-                  {0x0210003BU, {}, Matrix::Unspecified, Range::Unspecified}};
+                  // A generic name has a meaning too.
+                  {0x0210003BU, {}, Matrix::Bt601, Range::Full}};
         const std::vector<std::uint8_t> bytes{63, 102, 80, 240, 16, 128, 235, 90};
         for (const auto& test : cases)
         {
@@ -208,7 +286,7 @@ private slots:
             const auto original = publishedImage(samples);
             QVERIFY(original);
             // The display reads the generic format directly, so its colors are given here: BT.601 with the full range.
-            const Codes colors = test.matrix == Matrix::Unspecified
+            const Codes colors = test.range == Range::Full
                 ? Codes{220, 0, 17, 237, 9, 34, 0, 43, 16, 182, 255, 235} : imageCodes(displayableImage(original));
             for (const int channel : {-1, 0, 1, 2})
             {

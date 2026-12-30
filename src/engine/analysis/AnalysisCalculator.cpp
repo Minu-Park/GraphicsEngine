@@ -48,6 +48,10 @@ struct SampleChannel
         RedOrBlue
     } kind = Kind::Component;
     MeasurementFieldDescriptor field;
+    // Number type and bit count of the stored channel. They come from the
+    // channel description, so mixed formats keep their own semantics.
+    GraphicsSampleType type = GraphicsSampleType::Unsigned;
+    int bits = 0;
 };
 
 struct StatisticsAccumulator : GraphicsCpu::detail::StatisticsAccumulator
@@ -283,8 +287,8 @@ struct NativeImageFormatInfo
                                    const NativeImageFormatInfo& info) noexcept
 {
     if ((info.monochrome || info.bayer || info.biColor)
-        && image.significantBits > 0U
-        && image.significantBits <= 32U)
+        && image.info.type != GraphicsSampleType::Float
+        && image.significantBits > 0U)
     {
         return image.significantBits;
     }
@@ -307,6 +311,71 @@ struct NativeImageFormatInfo
         static_cast<std::uint8_t>(std::clamp(bits, 0, 255))};
 }
 
+/** @brief Returns the content kind that the image resource reports, if any. */
+[[nodiscard]] GraphicsContentKind reportedContent(const GraphicsImageReader& image) noexcept
+{
+    return image.handle ? image.handle.descriptor().capture.content : GraphicsContentKind::Unspecified;
+}
+
+/** @brief Returns the content that describes the only measured channel, also from its role. */
+[[nodiscard]] GraphicsContentKind effectiveContent(const GraphicsImageReader& image) noexcept
+{
+    const auto reported = reportedContent(image);
+    if (reported != GraphicsContentKind::Unspecified) return reported;
+    if (image.channelCount() == 0U) return reported;
+    switch (image.channel(0U).role)
+    {
+    case GraphicsChannelRole::Confidence: return GraphicsContentKind::Confidence;
+    case GraphicsChannelRole::Intensity: return GraphicsContentKind::Intensity;
+    default: return reported;
+    }
+}
+
+/** @brief Describes a single measured channel whose content is not plain mono. */
+struct ContentChannelIdentity
+{
+    const char* id = nullptr;
+    const char* displayName = nullptr;
+    QString name;
+};
+
+[[nodiscard]] std::optional<ContentChannelIdentity> contentChannelIdentity(const GraphicsContentKind content)
+{
+    switch (content)
+    {
+    case GraphicsContentKind::Confidence: return ContentChannelIdentity{"image.confidence", "Confidence", QStringLiteral("Confidence")};
+    case GraphicsContentKind::Intensity: return ContentChannelIdentity{"image.intensity", "Intensity", QStringLiteral("Intensity")};
+    case GraphicsContentKind::DisparityError:
+        return ContentChannelIdentity{"image.disparity-error", "Disparity error code", QStringLiteral("Disparity error code")};
+    case GraphicsContentKind::Disparity:
+        return ContentChannelIdentity{"image.disparity", "Disparity code", QStringLiteral("Disparity code")};
+    case GraphicsContentKind::Range:
+        return ContentChannelIdentity{"image.range", "Range code", QStringLiteral("Range code")};
+    default: return std::nullopt;
+    }
+}
+
+/** @brief Creates one native channel from the descriptor of the channel that holds it. */
+[[nodiscard]] SampleChannel nativeChannel(
+    const GraphicsImageReader& image,
+    const std::size_t descriptor,
+    const int index,
+    const SampleChannel::Kind kind,
+    const std::string& id,
+    const std::string& displayName,
+    const QString& name,
+    const QColor& color,
+    const int bitsOverride = 0)
+{
+    const GraphicsImageChannel channel = descriptor < image.channelCount()
+        ? image.channel(descriptor) : GraphicsImageChannel{};
+    const int bits = bitsOverride > 0 ? bitsOverride : static_cast<int>(channel.bits);
+    SampleChannel result{name, color, index, kind, nativeImageField(id, displayName, bits)};
+    result.type = channel.type;
+    result.bits = bits;
+    return result;
+}
+
 /** @brief Creates measurable channels for a native image without display conversion. */
 [[nodiscard]] QVector<SampleChannel> channelsForNativeImage(
     const GraphicsImageReader& image,
@@ -314,10 +383,13 @@ struct NativeImageFormatInfo
 {
     const NativeImageFormatInfo info = nativeImageFormatInfo(image);
     const int bits = nativeSampleBits(image, info);
-    if (info.componentBits <= 0)
+    if (info.componentBits <= 0 || image.channelCount() == 0U)
     {
         return {};
     }
+    const auto descriptorFor = [&image](const GraphicsChannelRole role, const std::size_t fallback) {
+        return image.find(role).value_or(fallback);
+    };
 
     if (info.ycbcr)
     {
@@ -325,101 +397,102 @@ struct NativeImageFormatInfo
         QVector<SampleChannel> channels;
         if ((mask & 0x01U) != 0U)
         {
-            channels.push_back(
-                {QStringLiteral("Y"), QColor(80, 80, 80), 0, SampleChannel::Kind::Luma,
-                 nativeImageField("image.y", "Luma Y", bits)});
+            channels.push_back(nativeChannel(image, descriptorFor(GraphicsChannelRole::Luma, 0U), 0,
+                SampleChannel::Kind::Luma, "image.y", "Luma Y", QStringLiteral("Y"), QColor(80, 80, 80)));
         }
         if ((mask & 0x02U) != 0U)
         {
-            channels.push_back(
-                {QStringLiteral("Cb"), QColor(55, 95, 210), 0,
-                 SampleChannel::Kind::ChromaBlue,
-                 nativeImageField("image.cb", "Chroma Cb", bits)});
+            channels.push_back(nativeChannel(image, descriptorFor(GraphicsChannelRole::ChromaBlue, 1U), 0,
+                SampleChannel::Kind::ChromaBlue, "image.cb", "Chroma Cb", QStringLiteral("Cb"), QColor(55, 95, 210)));
         }
         if ((mask & 0x04U) != 0U)
         {
-            channels.push_back(
-                {QStringLiteral("Cr"), QColor(210, 55, 55), 0,
-                 SampleChannel::Kind::ChromaRed,
-                 nativeImageField("image.cr", "Chroma Cr", bits)});
+            channels.push_back(nativeChannel(image, descriptorFor(GraphicsChannelRole::ChromaRed, 2U), 0,
+                SampleChannel::Kind::ChromaRed, "image.cr", "Chroma Cr", QStringLiteral("Cr"), QColor(210, 55, 55)));
         }
         return channels;
     }
 
     if (info.monochrome)
     {
+        const auto identity = contentChannelIdentity(effectiveContent(image));
+        if (identity)
+        {
+            return {nativeChannel(image, 0U, 0, SampleChannel::Kind::Raw,
+                identity->id, identity->displayName, identity->name, QColor(40, 40, 40), bits)};
+        }
         const QString displayName = image.info.family == GraphicsImagePixelFamily::Binary
             ? QStringLiteral("Binary value")
             : QStringLiteral("Gray value");
-        return {{QStringLiteral("Gray"), QColor(40, 40, 40), 0,
-                 SampleChannel::Kind::Raw,
-                 nativeImageField("image.gray", displayName.toStdString(), bits)}};
+        return {nativeChannel(image, 0U, 0, SampleChannel::Kind::Raw,
+            "image.gray", displayName.toStdString(), QStringLiteral("Gray"), QColor(40, 40, 40), bits)};
     }
 
     if (info.bayer)
     {
-        return {{QStringLiteral("Raw"), QColor(40, 40, 40), 0,
-                 SampleChannel::Kind::Raw,
-                 nativeImageField("image.bayer", "Bayer value", bits)}};
+        return {nativeChannel(image, 0U, 0, SampleChannel::Kind::Raw,
+            "image.bayer", "Bayer value", QStringLiteral("Raw"), QColor(40, 40, 40), bits)};
     }
 
     if (info.biColor)
     {
         // Each pixel stores green, and red or blue in turn along the row.
-        return {{QStringLiteral("G"), QColor(55, 150, 80), 1,
-                 SampleChannel::Kind::Component,
-                 nativeImageField("image.g", "Green value", bits)},
-                {QStringLiteral("R/B"), QColor(150, 60, 150), 0,
-                 SampleChannel::Kind::RedOrBlue,
-                 nativeImageField("image.rb", "Red or blue value", bits)}};
+        return {nativeChannel(image, descriptorFor(GraphicsChannelRole::Green, 0U), 1,
+                    SampleChannel::Kind::Component, "image.g", "Green value",
+                    QStringLiteral("G"), QColor(55, 150, 80), bits),
+                nativeChannel(image, descriptorFor(GraphicsChannelRole::Mosaic, 1U), 0,
+                    SampleChannel::Kind::RedOrBlue, "image.rb", "Red or blue value",
+                    QStringLiteral("R/B"), QColor(150, 60, 150), bits)};
     }
 
     if (view.model == ColorLayerModel::Mono
         || view.model == ColorLayerModel::Grayscale)
     {
-        return {{QStringLiteral("Gray"), QColor(40, 40, 40), -1,
-                 SampleChannel::Kind::Gray,
-                 nativeImageField(
-                     "image.gray", "Gray value", bits, MeasurementValueDomain::Derived)}};
+        SampleChannel gray = nativeChannel(image, 0U, -1, SampleChannel::Kind::Gray,
+            "image.gray", "Gray value", QStringLiteral("Gray"), QColor(40, 40, 40), bits);
+        gray.field.domain = MeasurementValueDomain::Derived;
+        return {gray};
     }
 
     if (view.model == ColorLayerModel::Alpha && info.alpha)
     {
-        return {{QStringLiteral("A"), QColor(100, 100, 100), 3,
-                 SampleChannel::Kind::Component,
-                 nativeImageField("image.a", "Alpha value", bits)}};
+        return {nativeChannel(image, descriptorFor(GraphicsChannelRole::Alpha, 3U), 3,
+            SampleChannel::Kind::Component, "image.a", "Alpha value",
+            QStringLiteral("A"), QColor(100, 100, 100), bits)};
     }
 
     const quint8 mask = view.mask == 0U ? 0x07U : view.mask;
     QVector<SampleChannel> channels;
-    const auto addComponent = [&channels, bits](const QString& name,
-                                                 const QColor& color,
-                                                 const int index)
+    const auto addComponent = [&](const std::size_t descriptor,
+                                  const QString& name,
+                                  const QColor& color,
+                                  const int index)
     {
-        channels.push_back({name,
-                            color,
-                            index,
-                            SampleChannel::Kind::Component,
-                            nativeImageField(
-                                std::string("image.") + name.toLower().toStdString(),
-                                channelValueDisplayName({name, color, index}).toStdString(),
-                                bits)});
+        channels.push_back(nativeChannel(image, descriptor, index,
+            SampleChannel::Kind::Component,
+            std::string("image.") + name.toLower().toStdString(),
+            channelValueDisplayName({name, color, index}).toStdString(),
+            name, color));
     };
     if ((mask & 0x01U) != 0U)
     {
-        addComponent(QStringLiteral("R"), QColor(210, 55, 55), 0);
+        addComponent(descriptorFor(GraphicsChannelRole::Red, 0U),
+                     QStringLiteral("R"), QColor(210, 55, 55), 0);
     }
     if ((mask & 0x02U) != 0U)
     {
-        addComponent(QStringLiteral("G"), QColor(55, 150, 80), 1);
+        addComponent(descriptorFor(GraphicsChannelRole::Green, 1U),
+                     QStringLiteral("G"), QColor(55, 150, 80), 1);
     }
     if ((mask & 0x04U) != 0U)
     {
-        addComponent(QStringLiteral("B"), QColor(55, 95, 210), 2);
+        addComponent(descriptorFor(GraphicsChannelRole::Blue, 2U),
+                     QStringLiteral("B"), QColor(55, 95, 210), 2);
     }
     if ((mask & 0x08U) != 0U && info.alpha)
     {
-        addComponent(QStringLiteral("A"), QColor(100, 100, 100), 3);
+        addComponent(descriptorFor(GraphicsChannelRole::Alpha, 3U),
+                     QStringLiteral("A"), QColor(100, 100, 100), 3);
     }
     return channels;
 }
@@ -755,12 +828,14 @@ struct ImageAnalysisSource
         };
     }
 
-    /** @brief Reports whether channel values are read from float components. */
-    [[nodiscard]] bool hasFloatComponents() const noexcept
+    /** @brief Reports whether the values of one channel are floating-point numbers. */
+    [[nodiscard]] bool hasFloatChannel(const SampleChannel& channel) const noexcept
     {
-        const auto* image = std::get_if<QImage>(&payload);
-        return image != nullptr ? hasQImageFloatColorComponents(*image)
-            : std::get<GraphicsImageReader>(payload).info.type == GraphicsSampleType::Float;
+        if (const auto* image = std::get_if<QImage>(&payload))
+        {
+            return hasQImageFloatColorComponents(*image);
+        }
+        return channel.type == GraphicsSampleType::Float;
     }
 
     /** @brief Returns the exact representable range used to construct histogram bins. */
@@ -772,19 +847,21 @@ struct ImageAnalysisSource
             return fixedHistogramRange(*image, channel);
         }
 
-        const auto& image = std::get<GraphicsImageReader>(payload);
-        const auto& format = image.info;
-        const NativeImageFormatInfo info = nativeImageFormatInfo(image);
-        const int bits = nativeSampleBits(image, info);
-        if (format.type == GraphicsSampleType::Float) return {0.0,1.0};
-        if (format.type == GraphicsSampleType::Signed)
+        const int bits = channel.bits > 0 ? channel.bits : static_cast<int>(std::get<GraphicsImageReader>(payload).info.componentBits);
+        if (channel.type == GraphicsSampleType::Float) return {0.0,1.0};
+        if (channel.type == GraphicsSampleType::Signed)
         {
-            if (bits > 0 && bits < 32)
+            if (bits > 0 && bits <= 63)
             {
                 const double half = std::ldexp(1.0, bits - 1);
                 return {-half, half - 1.0};
             }
-            return {-2147483648.0, 2147483647.0};
+            if (bits == 64)
+            {
+                const double half = std::ldexp(1.0, 63);
+                return {-half, half};
+            }
+            return {0.0, 0.0};
         }
         return {0.0, bits > 0 ? std::ldexp(1.0, bits) - 1.0 : 0.0};
     }
@@ -810,11 +887,7 @@ struct ImageAnalysisSource
         return image != nullptr && isMonoImage(*image)
             && !hasQImageFloatColorComponents(*image);
     }
-    if (const auto* image = std::get_if<QImage>(&source.payload))
-    {
-        return !hasQImageFloatColorComponents(*image);
-    }
-    return !source.hasFloatComponents();
+    return !source.hasFloatChannel(channel);
 }
 
 /** @brief Returns a dense exact code count when the representable domain is bounded. */
@@ -843,8 +916,10 @@ struct ImageAnalysisSource
     }
     else
     {
-        const NativeImageFormatInfo info = nativeImageFormatInfo(std::get<GraphicsImageReader>(source.payload));
-        bits = nativeSampleBits(std::get<GraphicsImageReader>(source.payload), info);
+        // The axis of several channels is only labelled; each series keeps
+        // the bits and type of its own channel.
+        for (const SampleChannel& channel : source.channels)
+            bits = std::max(bits, channel.bits);
     }
     return nativeImageField(
         "image.component-value", "Component value", bits, MeasurementValueDomain::Derived);
@@ -861,6 +936,9 @@ struct ImageAnalysisSource
     for (SampleChannel& channel : source.channels)
     {
         channel.field = imageChannelField(image, channel);
+        channel.bits = channel.field.bitsPerSample;
+        channel.type = hasQImageFloatColorComponents(image)
+            ? GraphicsSampleType::Float : GraphicsSampleType::Unsigned;
     }
     return source;
 }
@@ -1129,7 +1207,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
         const int denseExactBinCount = integerChannel ? discreteImageBinCount(channel.field) : 0;
         const bool wideIntegerChannel = integerChannel && denseExactBinCount == 0;
         // Float components may lie outside the declared [0, 1] domain (D6).
-        const bool floatChannel = !integerChannel && source.hasFloatComponents();
+        const bool floatChannel = !integerChannel && source.hasFloatChannel(channel);
         HistogramBinPlanInput planInput;
         planInput.rules = HistogramBinRules::ImageChannel;
         planInput.domain = floatChannel

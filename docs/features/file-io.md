@@ -94,26 +94,31 @@ PLY uses the declared scalar types of named RGB vertex properties; VTP uses a
 named RGB array for colors wider than UInt8. GE preserves these explicit
 typed values, but other applications may expect conventional UInt8 RGB.
 Legacy UInt8 VTP color detection
-and mixed-type PLY byte-color import remain compatible. Alpha is not part of
-the geometry color field. Save refuses other direct color contracts with a GFD
+and mixed-type PLY byte-color import remain compatible. In VTP, an array named
+`RGB` or `RGBA` with a supported color type takes precedence over every other
+array; unnamed byte-color inference is used only when no such array exists.
+Alpha is not part of the geometry color field. Save refuses other direct color contracts with a GFD
 recommendation rather than silently quantizing them. Range-derived geometry
 continues to export display RGB8; use GFD for original Range color channels.
 VTI and VTS retain their existing RGB8 interchange behavior. An ASCII PLY number outside its declared integer type is
 refused. Use GFD or VTS to save and reopen affine Range calibration without losing
 its double origin and basis. VTI export also supports the existing uniform
-axis-aligned grids and positively oriented orthogonal affine grids in the
-XY plane. The Save offer and writer share this qualification. The affine
-writer uses the basis norms as positive spacing and the normalized declared
-directions; it does not orthogonalize or coerce a basis. Orthogonality uses
-a normalized dot-product tolerance of eight binary64 epsilons to admit
-normal arithmetic roundoff. Tilted, sheared or reflected grids are not added
-to VTI export by this change. VTI retains exact authored native calibration
+axis-aligned grids, including a reversed X or Y spacing, and orthogonal affine
+grids in the XY plane, including a reflected orientation. The Save offer and
+writer share this qualification. The writer uses the basis norms as positive
+spacing and the normalized declared directions, keeping the signs in the
+direction matrix; it does not orthogonalize or coerce a basis. Orthogonality
+uses a normalized dot-product tolerance of eight binary64 epsilons to admit
+normal arithmetic roundoff. A round trip keeps the coordinates and signs;
+tilted or sheared grids are refused. VTI retains exact authored native calibration
 metadata; its standard ImageData coordinates use the existing millimetre
 conversion for known length units and bare numbers for Unspecified. Import of an ordinary oriented VTI plane uses the
 actual world position of the first sample of the extent and its in-plane
 column/row basis, instead of rounding a regular grid into per-sample Float32
 XY. Explicit GE-authored XY metadata still takes precedence and ordinary
-axis-aligned VTI behavior stays unchanged. VTS writes Double world points
+axis-aligned VTI behavior stays unchanged. A VTI plane whose direction has a Z
+component is not silently treated as an axis-aligned Range; it is refused with
+a reason that recommends GFD. VTS writes Double world points
 and the affine calibration fields for reopening in GE. This is not a general
 tilted/irregular 3D surface or arbitrary precision guarantee.
 In VTS, a missing depth return does not erase separately known physical X/Y,
@@ -135,8 +140,8 @@ Every other array with one number for each sample, as other programs write them,
 two explicit contexts. General file input reads PNG as images and PGM/PNM as
 depth; explicit scene import reads PNG as depth when the VTK add-on is enabled.
 TIFF uses the native image
-decoder in both contexts. It reads and writes single numbers of 32 and 64 bits as
-unsigned and signed integers and as floating-point numbers. General-file dialog image and scene/range groups are
+decoder in both contexts. It reads 8, 16, 32 and 64-bit unsigned integers, 8, 16,
+32 and 64-bit signed integers, and 32 and 64-bit floating-point numbers. General-file dialog image and scene/range groups are
 derived from that context's routes, so choosing a filter does not imply a change
 in raster meaning. Format recognition is suffix-based and does not guarantee
 successful decoding or runtime plugin availability. Payload parsing and import
@@ -243,7 +248,7 @@ with an explicit report (including explicit Unknown) uses GFR3. An image that re
 the report of the original. An image with samples of its own can have its own report. Neither format
 infers coverage from sample values, original byte length or padding.
 
-The container has no fixed limit on array bytes, points, vertices, triangles, grid samples, scalar fields, strings, resources or sources; a frame that fits in memory can be saved and loaded again. Array and string sizes are stored as `uint64`, list counts as `uint32`. Stored counts are untrusted: the reader proves that the unread bytes can hold an array or string before allocating it, and lists grow only as their items are read, so a damaged count fails without a large allocation. Counts must also agree within a resource on both sides: a RangeFrame's per-sample channels hold at most one element per grid sample and its `rgb` three, a point cloud's or surface's `rgb` holds at most three elements per point or vertex, and `scalars` and each scalar field at most one. Raw transfers are split into parts of at most 1 GiB because `QDataStream` takes an `int` length before Qt 6.7; the split does not change the file. Each point-cloud and surface record stores its coordinate unit as one byte before its arrays, and every `GraphicsLengthUnit` value including `Unspecified` round-trips; out-of-range unit bytes are refused. Loading a file refuses bytes left after the declared sources; `readGraphicsFrame()` leaves them in the device. The values of a record follow [the rules of publishing](../architecture/frame.md#validation-and-frame-content), also for VTI/VTS fields and CSV spacing, so every published frame can be saved and every saved frame loads. Header image dimensions that contradict a format-stated payload size are refused, while PGM bytes and self-consistent changes remain loadable. Strings are stored as their bytes; producers use UTF-8, which neither side checks. The file has no checksum: damage to a length, count or enumerator is usually refused, but a changed sample or text loads as it is.
+The container has no fixed limit on array bytes, points, vertices, triangles, grid samples, scalar fields, strings, resources or sources of its own; every frame that was published can be saved and loaded again. Array and string sizes are stored as `uint64`, list counts as `uint32`. Stored counts are untrusted: the reader proves that the unread bytes can hold an array or string before allocating it, and lists grow only as their items are read, so a damaged count fails without a large allocation. Counts must also agree within a resource on both sides: a RangeFrame's per-sample channels hold at most one element per grid sample and its `rgb` three, a point cloud's or surface's `rgb` holds at most three elements per point or vertex, and `scalars` and each scalar field at most one. Raw transfers are split into parts of at most 1 GiB because `QDataStream` takes an `int` length before Qt 6.7; the split does not change the file. Each point-cloud and surface record stores its coordinate unit as one byte before its arrays, and every `GraphicsLengthUnit` value including `Unspecified` round-trips; out-of-range unit bytes are refused. Loading a file refuses bytes left after the declared sources; `readGraphicsFrame()` leaves them in the device. The values of a record follow [the rules of publishing](../architecture/frame.md#validation-and-frame-content), also for VTI/VTS fields and CSV spacing, so every published frame can be saved and every saved frame loads. Header image dimensions that contradict a format-stated payload size are refused, while PGM bytes and self-consistent changes remain loadable. Strings are stored as their bytes. Publishing checks that they are UTF-8 and at most 64 KiB long. The file has no checksum: damage to a length, count or enumerator is usually refused, but a changed sample or text loads as it is.
 
 Geometry file import uses `GeometryRangeBuilder::restoreGrid` after decoding, checking grid geometry first and reserving the samples directly in the caller's `GraphicsFrameAssembler` before writing them so capacity, allocation, and disconnect errors propagate without building or admitting a temporary `Local` vector. A complete regular XY grid with one finite height per node restores a `RangeFrame`. It has the numbers of the points as they are stored: Z, the colors and every scalar field with its type, calibration, invalid value, validity and descriptor. `Intensity` and `Confidence` become the fields of the Range with these names, a `Height` that repeats Z is left out, and so is a field with different values for several points at one node. The coordinates form a grid if they differ from equal steps by no more than the rounding of Float32 and a thousandth of a step. The Range is uniform only if equal steps give each coordinate within the rounding of its stored type. Otherwise it has explicit X and Y with the original numbers, so it can be saved as VTS but not as VTI. A triangle mesh must also tile every grid cell with a pair of triangles. The Range and original Surface or Point Cloud share a group, so both views remain available. XYZ input accepts three space-delimited coordinates per nonempty line and skips lines beginning with `#`. A VTP coordinate unit is retained when declared. Original geometry is the only resource for arbitrary geometry imports. The separate `GeometryRangeBuilder::project` command accepts a `GraphicsFrameAssembler&`, projection plane, viewing side and positive spacing in source units, reserving the heights directly in the storage of that assembler; `GeometryRangeBuilder::projectIntoFrame` takes the destination `GraphicsFrameContext&`. It uses the closest intersection for a mesh and the nearest depth among points assigned to a grid cell for a point cloud. Empty cells are NaN. A projection has heights only, because several points can belong to one cell. Restored and projected Ranges name the components of the points in `derivedFromSources`. Requested grids above two million samples are refused.
 
@@ -300,24 +305,33 @@ appearance.
 For 8- and 16-bit RGB+A TIFF pages, the native decoder converts explicitly
 associated alpha (premultiplied RGB) to straight RGBA at the original bit depth
 before publishing the frame. Fully transparent associated pixels have no
-recoverable RGB; unassociated samples are left unchanged. The Viewer and the
-singular QImage reader see the same straight-alpha source. This also applies to
+recoverable RGB; unassociated samples are left unchanged. A fourth RGB sample is
+alpha only when the ExtraSamples tag declares associated or unassociated alpha.
+A missing tag or an unspecified fourth sample keeps RGB and the fourth sample as
+a channel of unknown role; it is not opacity and does not affect the color. The
+Viewer and the singular QImage reader see the same straight-alpha source. This also applies to
 8-bit contiguous MINISBLACK Gray+A strips and tiles with explicitly declared
 alpha. The native scanline and tile reader expands the stored gray sample into
 RGB, preserves alpha, and straightens associated colors. It does not depend
 on libtiff's RGBA convenience reader for these pages.
 
 The save snapshot keeps the image and its frame in a `GraphicsImageHandle`.
-The native writer opens a `GraphicsImageReader` and uses the channel type for
-unsigned, signed and floating-point TIFF samples. Display windows live in copied display options and do not
-modify samples. Cropped native tiles use the full source window. The image
-writer has an explicit native scalar TIFF path; regular preview conversion
-remains separate. No presentation queue or OpenMP budget is changed.
+The native writer reads the scalar channel with `GraphicsChannelReader`. An
+integer channel is written as an integer TIFF in the smallest 8, 16, 32 or
+64-bit container that holds its declared bits, signed or unsigned as declared;
+values stay exact, and a declared width between those containers is widened to
+the container width, which is the width a reopened file reports. Floating-point
+channels keep 32 or 64 bits. The native save refuses missing samples and any
+coverage report that leaves a cell Unavailable or Unknown, with a reason that
+recommends GFD. The rendered image save keeps its existing display conversion.
+Display windows live in copied display options and do not modify samples.
+Cropped native tiles use the full source window. No presentation queue or OpenMP
+budget is changed.
 
 | Entry/action | Export or analysis contract |
 | --- | --- |
 | `GraphicsEngine::saveCurrentData()` image formats in 2D | Active source at full source resolution, current scalar window and color view; excludes viewport zoom, overlays and ROI decoration. Range uses its resolved display mapping. |
-| `GraphicsEngine::saveCurrentImage()` wide native scalar TIFF | Exact original uint32/int32/float32/float64 samples and type; display window is ignored. Other formats are not offered for this numeric action. |
+| `GraphicsEngine::saveCurrentImage()` wide native scalar TIFF | Exact original scalar samples and declared integer type in its smallest 8, 16, 32 or 64-bit integer TIFF container (widened between containers), or 32/64-bit floating-point type; missing samples or non-Measured coverage refuse with a GFD recommendation; display window is ignored. Other formats are not offered for this numeric action. |
 | `GraphicsEngine::saveCurrentImage()` other images | Full-resolution rendered source with current color view. |
 | `saveCurrentData()` `.gfd`, PLY/VTP/VTI/VTS | Native frame/selected geometry according to each format; no scalar display-window mutation. |
 | Numerical analysis and hover | Native image/Range payload and field validity; original precision, independent of scalar display window. |
@@ -328,7 +342,7 @@ supplies the QImage or Range2D raster used by the rendered export path. A TIFF c
 ordinary `saveCurrentData()` image-format list is a rendered raster; the explicitly
 native TIFF action above is numeric. 3D image export is unavailable; Save does not capture the viewport.
 
-Save captures an immutable `GraphicsSaveSnapshot` before the dialog: the whole scene (`scene`, every populated source root in descriptor order, shared and never deep-copied), the active range, point-cloud and surface aliases and views, and, only in a 2D display mode, the 2D backend's source image (a native image, a `QImage` or a shared RangeFrame) with the current display mappings. In Surface3D and PointCloud3D, and for a scene with only 3D data, no image is captured and no image format is offered; Save never captures the rendered viewport. `materializeFrame` returns the shared frame directly when no override is present, and both `materializeFrame` and `materializeSelection` retain existing sample allocations by reference without copying sample bytes even across viewer and backend teardown. `prepare` computes the format offer, default extension and filters from the scene, the source format and the writer capabilities without rendering. `execute` resolves the destination and only then materializes active overrides for the chosen format and renders 2D image pixels. A `.gfd` save writes the captured scene directly, so it does not pay the rendered conversion; selected geometry and a changed active payload are copied only when that format is actually chosen. The selection and roots are pinned at the click: a selection or content change while the dialog is open does not change the saved data.
+Save captures an immutable `GraphicsSaveSnapshot` before the dialog: the whole scene (`scene`, every populated source root in descriptor order, shared and never deep-copied), the active range, point-cloud and surface aliases and views, and, only in a 2D display mode, the 2D backend's source image (a native image, a `QImage` or a shared RangeFrame) with the current display mappings. In Surface3D and PointCloud3D, and for a scene with only 3D data, no image is captured and no image format is offered; Save never captures the rendered viewport. A fixed-buffer save snapshot detaches the scene roots and each selected image or Range before the dialog or asynchronous write. The selected handle keeps only that resource, its components and an image's explicit registration target Range, copies fixed spans once and keeps local and elastic samples shared. If detaching or publishing fails, the snapshot keeps no handle that holds a device buffer and reports the save failure. `materializeFrame` returns the shared frame directly when no override is present, and both `materializeFrame` and `materializeSelection` retain existing sample allocations by reference without copying sample bytes even across viewer and backend teardown. `prepare` computes the format offer, default extension and filters from the scene, the source format and the writer capabilities without rendering. `execute` resolves the destination and only then materializes active overrides for the chosen format and renders 2D image pixels. A `.gfd` save writes the captured scene directly, so it does not pay the rendered conversion; selected geometry and a changed active payload are copied only when that format is actually chosen. The selection and roots are pinned at the click: a selection or content change while the dialog is open does not change the saved data.
 
 `graphicsSaveScratchTotals()` counts the justified Local scratch in `GraphicsSaveSnapshot` materialize, the range-derived point cloud and surface in `GraphicsSceneFileIO`, and the geometry preview grid. It counts new allocations only, so a frame that already owns its samples contributes zero copies. On the 2×2 uniform-range fixture the complete `.gfd` path records 0 calls (file 487 bytes); a view override calls `materializeFrame` once and still copies 0 bytes (file 547 bytes). PLY derives one 48-byte point cloud (file 299 bytes). VTP derives a surface of 3 allocations and 88 bytes (file 3009 bytes). VTI and VTS materialize the selection with 0 sample copies (files 3740 and 3970 bytes). A 2×2 PNG uses none of this scratch (file 100 bytes). A unit-spacing preview of four points copies 2 allocations and 20 bytes. A retained managed root still saves after the engine is destroyed. Export draws on no producer budget: materializing a view override or deriving export geometry uses Local scratch. Loading a saved file through a producer whose budget is too small returns `Capacity` and publishes no frame, and a save that fails leaves an existing destination unchanged.
 

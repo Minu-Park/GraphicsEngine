@@ -162,7 +162,6 @@ private slots:
             QStringLiteral("heliotis"),
             9,
             publishedRange(frame),
-            QStringLiteral("RangeFrame"),
             RangeFrameChannel::Range);
 
         QVERIFY(snapshot.isValid());
@@ -331,7 +330,6 @@ private slots:
             QStringLiteral("range"),
             6,
             publishedRange(frame),
-            QStringLiteral("RangeFrame"),
             RangeFrameChannel::Range);
         const AnalysisResult result = AnalysisResultFactory::fromDataset(
             data, request, snapshot);
@@ -389,7 +387,6 @@ private slots:
             QStringLiteral("range"),
             12,
             publishedRange(frame),
-            QStringLiteral("RangeFrame"),
             RangeFrameChannel::Confidence);
 
         const AnalysisResult result = AnalysisResultFactory::fromDataset(

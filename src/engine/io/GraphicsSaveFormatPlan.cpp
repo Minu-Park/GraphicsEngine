@@ -137,8 +137,8 @@ Prepared prepare(const GraphicsDisplayMode mode,
         if (const int bits = snapshot.image.wideScalarBits())
         {
             prepared.defaultExtension = QStringLiteral("tif");
-            prepared.filters = {bits == 64 ? translateFilter("TIFF (native 64-bit) (*.tif *.tiff)")
-                                           : translateFilter("TIFF (native 32-bit) (*.tif *.tiff)")};
+            prepared.filters = {QCoreApplication::translate(
+                "GraphicsEngine", "TIFF (native %1-bit) (*.tif *.tiff)").arg(bits)};
         }
         else
         {

@@ -637,13 +637,17 @@ public:
             failResource("source-component", id, "the source parts and readable spans do not agree");
             return SourceComponent(*this, index);
         }
+        if (std::all_of(parts, parts + partCount, [](const GraphicsSamplePartSource& part) { return part.bytes == 0U; }))
+            failResource("source-component", id, graphics_frame_detail::kNoReceivedBytes);
         resource.partBytes.resize(partCount);
         for (std::size_t part = 0U; part < partCount && m_error == GraphicsFrameError::None; ++part)
         {
             const auto& source = parts[part];
-            if (!source.data || source.bytes == 0U)
+            // The part keeps its place among the others, and its samples are missing.
+            if (source.bytes == 0U) continue;
+            if (!source.data)
             {
-                failResource("source-component", id, "a source part has no readable bytes");
+                failResource("source-component", id, "a source part has a size but no bytes");
                 break;
             }
             if (placeInput(source.data, source.bytes, 1U, resource.partBytes[part], "source-component", id))
@@ -1567,8 +1571,15 @@ private:
     GraphicsSampleComponent component;
     component.layout = layout;
     component.partBytes.reserve(parts.size());
+    bool received = false;
     for (const auto& part : parts)
     {
+        received = received || part.bytes != 0U;
+        if (part.bytes == 0U)
+        {
+            component.partBytes.emplace_back();
+            continue;
+        }
         // The caller owns the bytes. A span needs an owner nevertheless.
         const std::shared_ptr<const void> bytes(part.data, [](const void*) {});
         auto span = assembler.borrow(bytes, static_cast<const std::uint8_t*>(part.data), part.bytes,
@@ -1576,6 +1587,7 @@ private:
         if (!span) return {};
         component.partBytes.push_back(std::move(span).value());
     }
+    if (!received) return {};
     return GraphicsChannelReader(component, graphicsChannelLayout(layout), channel);
 }
 

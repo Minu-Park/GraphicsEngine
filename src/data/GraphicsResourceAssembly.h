@@ -118,15 +118,49 @@ struct GraphicsStoredImage
     int height = 0;
     std::size_t stride = 0U;
     GraphicsPixelFormat format = GraphicsPixelFormat::Unknown;
+    /** RGB followed by a fourth sample of unknown role, not alpha. */
+    bool rgbWithUnknown = false;
 
     [[nodiscard]] explicit operator bool() const noexcept { return !samples.empty(); }
 };
+
+/** Adds RGB pixels whose fourth sample is kept as a channel of unknown role. */
+template <typename Sample>
+inline void addGraphicsRgbWithUnknown(GraphicsFrameAssembler& builder, const std::string_view id,
+                                      const GraphicsStoredImage& stored, const std::string_view displayName,
+                                      const std::string_view groupId)
+{
+    using namespace graphics_frame_detail;
+    GraphicsImage image;
+    image.width = stored.width;
+    image.height = stored.height;
+    const std::size_t index = appendAddedSamples(builder.content(), id, groupId);
+    auto& component = builder.content().sourceComponents[index];
+    const std::size_t part = declareNumbers<Sample>(component, stored.width, stored.height, 4U);
+    GraphicsChannelRef unused;
+    declareNumber<Sample>(component, part, 0U, 4U, GraphicsChannelRole::Red, image.channels[0]);
+    declareNumber<Sample>(component, part, 1U, 4U, GraphicsChannelRole::Green, image.channels[1]);
+    declareNumber<Sample>(component, part, 2U, 4U, GraphicsChannelRole::Blue, image.channels[2]);
+    declareNumber<Sample>(component, part, 3U, 4U, GraphicsChannelRole::Unknown, unused);
+    component.payload.partBytes[part] = stored.samples;
+    builder.addImage(id, std::move(image), displayName, groupId);
+}
 
 /** Adds an image whose numbers have the byte order of this computer. */
 inline void addGraphicsImage(GraphicsFrameAssembler& builder, const std::string_view id, const GraphicsStoredImage& stored,
                              const std::string_view displayName, const std::string_view groupId = {})
 {
     using namespace graphics_frame_detail;
+    if (stored.rgbWithUnknown && stored.format == GraphicsPixelFormat::RGB8)
+    {
+        addGraphicsRgbWithUnknown<std::uint8_t>(builder, id, stored, displayName, groupId);
+        return;
+    }
+    if (stored.rgbWithUnknown && stored.format == GraphicsPixelFormat::RGB16)
+    {
+        addGraphicsRgbWithUnknown<std::uint16_t>(builder, id, stored, displayName, groupId);
+        return;
+    }
     GraphicsImage image;
     image.width = stored.width;
     image.height = stored.height;

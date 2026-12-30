@@ -10,6 +10,7 @@
 #include "engine/backends/NativePixelDecoding.h"
 
 #include <QBitArray>
+#include <QCoreApplication>
 #include <QThread>
 
 #include <algorithm>
@@ -1133,10 +1134,13 @@ QImage convertNativeTile(
 
 QString graphicsImageFormatName(const GraphicsImageReader& image)
 {
-    const auto name = image.name();
-    const QString text = QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size()));
-    if (image.isStandardFormat() || image.info.componentBits == 0) return text;
-    return text + QLatin1Char(' ') + QString::number(image.info.componentBits);
+    const QString text = QString::fromStdString(graphicsImageFormatDescription(image));
+    if (!image.assumesColor()) return text;
+    const auto stated = image.color();
+    const char* const assumed = stated.range != GraphicsColorRange::Unspecified ? QT_TRANSLATE_NOOP("GraphicsEngine", "%1 (BT.601 assumed)")
+        : stated.matrix != GraphicsColorMatrix::Unspecified ? QT_TRANSLATE_NOOP("GraphicsEngine", "%1 (full range assumed)")
+                                                             : QT_TRANSLATE_NOOP("GraphicsEngine", "%1 (BT.601 full range assumed)");
+    return QCoreApplication::translate("GraphicsEngine", assumed).arg(text);
 }
 
 }
