@@ -1320,6 +1320,8 @@ private slots:
     void meshSavedAsPointsKeepsItsUnit();
     void meshPointExportKeepsSeparateHeightMeasurements();
     void plyAndVtpExportSameDisplayGeometry();
+    void typedPointColorsRoundTrip();
+    void unsupportedTypedPointColorsRecommendGfd();
     void rangeSurfaceExportsKeepAuxiliaryMeasurements_data();
     void rangeSurfaceExportsKeepAuxiliaryMeasurements();
     void plyRangeExportRetainsPointFallback_data();
@@ -9520,6 +9522,172 @@ void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
 
 // W1.6: PLY and VTP select the same display-mode geometry. Before this, PLY
 // always preferred a surface even when PointCloud3D showed the point cloud.
+void GraphicsSceneFileLoaderTests::typedPointColorsRoundTrip()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<float, 9> xyz{1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, 9.f, 9.f};
+    const auto verify = [&](const auto& rgb, const char* property, const GraphicsSampleType type) {
+        using T = typename std::decay_t<decltype(rgb)>::value_type;
+        for (const bool surface : {false, true})
+        {
+            GraphicsFrameBuilder builder;
+            const std::array<std::uint32_t, 3> triangles{0, 1, 2};
+            if (surface)
+            {
+                const auto mesh = builder.addSurface("surface", 3U, 1U);
+                mesh.addXyz(xyz.data());
+                mesh.addColor(rgb.data());
+                mesh.addTriangles(triangles.data());
+            }
+            else
+            {
+                const auto cloud = builder.addPointCloud("cloud", 3U);
+                cloud.addXyz(xyz.data());
+                cloud.addColor(rgb.data());
+            }
+            const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
+            const auto published = builder.publish();
+            QVERIFY(published);
+            const auto ply = GraphicsSceneFileIO::savePly(published.value(), directory.filePath("typed.ply"),
+                                                         mode);
+            QVERIFY2(ply.success, qPrintable(ply.error));
+            QFile file(ply.filePath);
+            // The ASCII writer uses text mode, so Windows writes CRLF.
+            // Read in text mode and compare complete header property lines.
+            QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QByteArray contents = file.readAll();
+            file.close();
+            const auto headerEnd = contents.indexOf("end_header\n");
+            QVERIFY(headerEnd >= 0);
+            const auto header = contents.left(headerEnd).split('\n');
+            for (const char* channel : {"red", "green", "blue"})
+                QVERIFY(header.contains(QByteArray("property ") + property + ' ' + channel));
+            const auto vtp = GraphicsSceneFileIO::saveVtp(published.value(), directory.filePath("typed.vtp"),
+                                                         mode);
+            QVERIFY2(vtp.success, qPrintable(vtp.error));
+            const auto gfd = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("typed.gfd"));
+            QVERIFY2(gfd.success, qPrintable(gfd.error));
+            for (const auto& path : {ply.filePath, vtp.filePath, gfd.filePath})
+            {
+                const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+                QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+                if (path != gfd.filePath)
+                    QCOMPARE(loaded.kind, surface ? GraphicsSceneFileKind::SurfaceMesh : GraphicsSceneFileKind::PointCloud);
+                QVERIFY(surface ? loaded.frame.firstSurface() != nullptr : loaded.frame.firstPointCloud() != nullptr);
+                const auto& color = surface ? loaded.frame.firstSurface()->payload.color
+                                            : loaded.frame.firstPointCloud()->payload.color;
+                const std::array<GraphicsChannelRef, 3> refs{color.red, color.green, color.blue};
+                for (std::size_t channel = 0; channel < 3; ++channel)
+                {
+                    const auto reader = loaded.frame.read(refs[channel]);
+                    QVERIFY(reader);
+                    QCOMPARE(reader.channel().type, type);
+                    QCOMPARE(static_cast<unsigned int>(reader.channel().bits), static_cast<unsigned int>(sizeof(T) * 8));
+                    for (int point = 0; point < 3; ++point)
+                    {
+                        const auto value = reader.value(point, 0);
+                        QVERIFY(value);
+                        QVERIFY(*value == static_cast<double>(rgb[static_cast<std::size_t>(point) * 3 + channel]));
+                    }
+                }
+            }
+        }
+    };
+    verify(std::array<std::uint8_t, 9>{1, 2, 3, 4, 5, 6, 7, 8, 9}, "uchar", GraphicsSampleType::Unsigned);
+    verify(std::array<std::uint16_t, 9>{32768, 32769, 32770, 400, 401, 402, 60000, 60001, 60002},
+           "ushort", GraphicsSampleType::Unsigned);
+    verify(std::array<std::uint32_t, 9>{16777216, 16777217, 16777218, 400, 401, 402, 60000, 60001, 60002},
+           "uint", GraphicsSampleType::Unsigned);
+    verify(std::array<float, 9>{0.5f, 0.50000006f, 0.50000012f, 0.1f, 0.2f, 0.3f, 0.4f, 0.6f, 0.7f},
+           "float", GraphicsSampleType::Float);
+    verify(std::array<double, 9>{0.5, 0.5000000000000001, 0.5000000000000002, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7},
+           "double", GraphicsSampleType::Float);
+}
+
+void GraphicsSceneFileLoaderTests::unsupportedTypedPointColorsRecommendGfd()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    // Ordinary PFNC RGB12: three 12-bit codes in 16-bit little-endian words.
+    // PLY/VTP RGB arrays cannot describe the 12-bit precision; exporting as
+    // UInt16 or RGB8 would lose the source color interpretation.
+    const std::array<std::uint8_t, 18> rgb{
+        0x00, 0x08, 0x01, 0x08, 0x02, 0x08,
+        0x00, 0x01, 0x01, 0x01, 0x02, 0x01,
+        0x00, 0x0F, 0x01, 0x0F, 0x02, 0x0F};
+    const std::array<float, 9> xyz{1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f, 9.f, 9.f};
+    const std::array<std::uint32_t, 3> triangles{0, 1, 2};
+    GraphicsSampleComponentLayout layout;
+    layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x0230001AU, std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{3, 1};
+    layout.parts.resize(1U);
+    auto& part = layout.parts[0];
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, rgb.size() * 8U};
+    part.byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    part.bitOrder = GraphicsSampleBitOrder::NotApplicable;
+
+    for (const bool surface : {false, true})
+    {
+        GraphicsFrameBuilder builder;
+        const auto source = builder.addSourceComponent("color", layout, {{rgb.data(), rgb.size()}});
+        const GraphicsColorField color{source.channel(0U), source.channel(1U), source.channel(2U)};
+        if (surface)
+        {
+            const auto mesh = builder.addSurface("surface", 3U, 1U);
+            mesh.addXyz(xyz.data());
+            mesh.addTriangles(triangles.data());
+            mesh->color = color;
+        }
+        else
+        {
+            const auto cloud = builder.addPointCloud("cloud", 3U);
+            cloud.addXyz(xyz.data());
+            cloud->color = color;
+        }
+        const auto published = builder.publish();
+        QVERIFY(published);
+        const auto red = published.value().read(color.red);
+        QVERIFY(red && red.isComplete());
+        QCOMPARE(static_cast<unsigned int>(red.channel().bits), 12U);
+        QVERIFY(red.value(0, 0) == 2048.0);
+
+        const auto mode = surface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
+        const auto plyPath = directory.filePath("unsupported.ply");
+        const auto vtpPath = directory.filePath("unsupported.vtp");
+        const auto ply = GraphicsSceneFileIO::savePly(published.value(), plyPath, mode);
+        QVERIFY(!ply.success);
+        QCOMPARE(ply.error, QStringLiteral("Point color type cannot be preserved in PLY. Save as GFD instead."));
+        QVERIFY(!QFile::exists(plyPath));
+        const auto vtp = GraphicsSceneFileIO::saveVtp(published.value(), vtpPath, mode);
+        QVERIFY(!vtp.success);
+        QCOMPARE(vtp.error, QStringLiteral("Point color type cannot be preserved in VTP. Save as GFD instead."));
+        QVERIFY(!QFile::exists(vtpPath));
+
+        const auto gfd = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("native.gfd"));
+        QVERIFY2(gfd.success, qPrintable(gfd.error));
+        const auto loaded = GraphicsSceneFileLoader::load(gfd.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QVERIFY(surface ? loaded.frame.firstSurface() != nullptr : loaded.frame.firstPointCloud() != nullptr);
+        const auto& restored = surface ? loaded.frame.firstSurface()->payload.color
+                                       : loaded.frame.firstPointCloud()->payload.color;
+        const std::array<GraphicsChannelRef, 3> refs{restored.red, restored.green, restored.blue};
+        const std::array<int, 3> bases{2048, 256, 3840};
+        for (std::size_t channel = 0; channel < refs.size(); ++channel)
+        {
+            const auto reader = loaded.frame.read(refs[channel]);
+            QVERIFY(reader && reader.isComplete());
+            QCOMPARE(reader.channel().type, GraphicsSampleType::Unsigned);
+            QCOMPARE(static_cast<unsigned int>(reader.channel().bits), 12U);
+            for (int point = 0; point < 3; ++point)
+                QVERIFY(reader.value(point, 0) == static_cast<double>(bases[static_cast<std::size_t>(point)] + channel));
+        }
+    }
+}
+
 void GraphicsSceneFileLoaderTests::plyAndVtpExportSameDisplayGeometry()
 {
     QTemporaryDir directory;
