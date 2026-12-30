@@ -148,7 +148,12 @@ UI slack is 25% of that time (rounded up), with a minimum of 2 ms. This is sched
 headroom, not an input-latency guarantee. Turning off all Live outputs resumes the
 ordinary presentation path. `setLiveAnalysisMaxHz()` optionally caps this complete
 cycle: 0 (the default) uses adaptive pacing only; 1..1000 Hz adds a minimum cycle
-period. It does not impose a default 30 Hz analysis limit or change monitor pacing.
+period. A capped cycle uses the monotonic elapsed time from the start of that
+cycle as the duration authority: a resume-timer notification before the
+minimum period rearms the remaining whole milliseconds (rounded up), without
+starting a new cycle. Adaptive-only mode and explicit resume/retirement paths
+are unchanged. It does not impose a default 30 Hz analysis limit or change
+monitor pacing.
 
 Explicit GUI setters and GUI `setFrame()` calls retain synchronous,
 immediate behavior and supersede any obsolete worker batch. Explicit Refresh,

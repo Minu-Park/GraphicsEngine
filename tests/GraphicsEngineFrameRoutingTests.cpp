@@ -4200,6 +4200,8 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
             << "cycleMaxUs" << cycleTiming.maxUs << "maxHz" << engine.liveAnalysisMaxHz()
             << "lastCostUs" << engine.m_livePresentationCycle.lastCostUs()
             << "resumeDelayMs" << engine.m_livePresentationCycle.resumeDelayMs()
+            << "earlyResumeWakes" << engine.m_livePresentationCycle.diagnosticEarlyResumeWakes()
+            << "earlyResumeMaxNs" << engine.m_livePresentationCycle.diagnosticEarlyResumeMaxNs()
             << "coalesced" << engine.presentationStats().coalesced;
     QVERIFY(engine.m_diagnosticLiveAnalysis.count <= upperBound);
     QVERIFY(engine.m_diagnosticLiveAnalysis.count > 0);
