@@ -603,7 +603,7 @@ struct ExportGeometry
             const bool isExact = valuesFitDouble(field.values, values);
             fitPly = fitPly && isExact;
             fitVtp = fitVtp && (isExact || type == VTK_TYPE_INT64 || type == VTK_TYPE_UINT64);
-            fields.push_back({field.name.empty() ? field.descriptor.id : field.name, std::move(values), type});
+            fields.push_back({field.name, std::move(values), type});
         }
     }
 
@@ -1075,14 +1075,9 @@ GraphicsFileSaveResult writePly(const ExportGeometry& geometry, const QString& f
     if (!geometry.points) return failure(QStringLiteral("No exportable 3D geometry is available."));
     if (geometry.colorDeclared && geometry.colorType == VTK_VOID)
         return failure(QStringLiteral("Point color type cannot be preserved in PLY. Save as GFD instead."));
-    for (auto field = geometry.fields.begin(); field != geometry.fields.end(); ++field)
-    {
-        if (!acceptsPlyScalarName(field->name, QString::fromStdString(field->name))
-            || std::any_of(geometry.fields.begin(), field, [&](const auto& other) { return other.name == field->name; }))
-        {
+    for (const ExportField& field : geometry.fields)
+        if (!acceptsPlyScalarName(field.name, QString::fromStdString(field.name)))
             return failure(QStringLiteral("A scalar field name cannot be preserved in PLY. Save as GFD instead."));
-        }
-    }
 
     if (!geometry.fitPly)
         return failure(QStringLiteral("PLY cannot hold all 64-bit integers of this data. Save as GFD instead."));
@@ -1208,16 +1203,10 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
         return failure(QStringLiteral("Point color type cannot be preserved in VTP. Save as GFD instead."));
 
     // VTK replaces an array with the same name, so a measurement would be lost without a word.
-    std::vector<ExportField>& fields = exported->fields;
-    for (auto field = fields.begin(); field != fields.end(); ++field)
-    {
-        if (field->name.empty()) field->name = "ScalarField";
-        if ((source.color() && field->name == "RGB") || !std::all_of(field->name.begin(), field->name.end(), isVtkArrayCharacter)
-            || std::any_of(fields.begin(), field, [&](const auto& other) { return other.name == field->name; }))
-        {
+    for (const ExportField& field : exported->fields)
+        if ((source.color() && field.name == "RGB")
+            || !std::all_of(field.name.begin(), field.name.end(), isVtkArrayCharacter))
             return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
-        }
-    }
 
     if (!exported->fitVtp)
         return failure(QStringLiteral("These 64-bit integers cannot be preserved in VTP. Save as GFD instead."));
@@ -1264,7 +1253,7 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
             }
         polyData->GetPointData()->AddArray(array);
     }
-    for (const ExportField& field : fields) addField(polyData->GetPointData(), field, pointCount);
+    for (const ExportField& field : exported->fields) addField(polyData->GetPointData(), field, pointCount);
     addVtkStringField(polyData->GetFieldData(), kVtkFormatField, exported->triangles ? "SurfaceMesh" : "PointCloud");
     if (source.lengthUnit() != GraphicsLengthUnit::Unspecified)
         addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(source.lengthUnit()));

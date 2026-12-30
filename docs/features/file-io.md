@@ -56,11 +56,10 @@ such type and writes them as `double`. If that would round one, or if one of the
 integers in a VTP field is invalid and another needs its 64 bits, the save fails with a
 GFD recommendation. Points derived from a Range follow the same rules, because their Intensity,
 Confidence and scalar fields have the stored type, calibration, invalid value and validity of the
-Range. PLY names must be distinct single
+Range. PLY names must be single
 property tokens and must not collide with the reader's built-in vertex
 attributes. A name that the format cannot represent, which for VTP is one with `<`, `>`, `&` or a quotation
-mark, a second field with the same name, or a VTP field named `RGB` next to colors causes the save to fail
-with a GFD recommendation rather than silently omitting the field. Neither
+mark, or a VTP field named `RGB` next to colors causes the save to fail with a GFD recommendation rather than silently omitting the field. Neither
 format retains the full GE measurement descriptors.
 A physical Range exported as a mesh has its calibrated `Height` and
 the same independent Intensity, Confidence and named point fields as a point-cloud

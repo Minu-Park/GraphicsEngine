@@ -1355,6 +1355,7 @@ private slots:
     void managedContextLoadsAllSupportedFormatsAndReleasesAccounting();
     void normalImageDecodeAllocatesOnceInDestinationContext();
     void admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback();
+    void vtpArraysGetNamesOfTheirOwn();
     void optionalChannelsDistinguishAbsenceFromAdmissionFailure();
     void derivedBuildersReserveDirectlyInManagedContextWithoutCopies();
     void derivedBuildersRefuseBudgetDisconnectAndAllocationWithoutFallback();
@@ -12661,6 +12662,37 @@ void GraphicsSceneFileLoaderTests::admissionFailuresPropagateTypedErrorsWithoutU
             QCOMPARE(res.frameError, GraphicsFrameError::Allocation);
         }
     }
+}
+
+void GraphicsSceneFileLoaderTests::vtpArraysGetNamesOfTheirOwn()
+{
+    auto poly = vtkSmartPointer<vtkPolyData>::New();
+    auto points = vtkSmartPointer<vtkPoints>::New();
+    for (int index = 0; index < 2; ++index) points->InsertNextPoint(double(index), 0.0, 1.0);
+    poly->SetPoints(points);
+    // The array without a name is the second one, so its replacement name is already taken by the first.
+    for (const char* const name : {"scalar_1", static_cast<const char*>(nullptr), "Width"})
+    {
+        auto array = vtkSmartPointer<vtkFloatArray>::New();
+        array->SetName(name);
+        const float first = float(10 * poly->GetPointData()->GetNumberOfArrays());
+        array->InsertNextValue(first);
+        array->InsertNextValue(first + 1.0F);
+        poly->GetPointData()->AddArray(array);
+    }
+    GraphicsFrameAssembler builder;
+    QCOMPARE(VtkPolyDataGeometry::addPointCloud(builder, "cloud", "", "", poly, GraphicsLengthUnit::Unspecified),
+             GraphicsFrameError::NoError);
+    const auto frame = std::move(builder).publish();
+    QVERIFY2(frame, frame.reason().c_str());
+    const auto fields = cloudSamples(frame.value()).scalarFields;
+    QCOMPARE(fields.size(), std::size_t{3});
+    QCOMPARE(fields[0].name, std::string("scalar_1"));
+    QCOMPARE(fields[1].name, std::string("scalar_1_"));
+    QCOMPARE(fields[2].name, std::string("Width"));
+    QVERIFY(fields[0].values == (std::vector<float>{0.0F, 1.0F}));
+    QVERIFY(fields[1].values == (std::vector<float>{10.0F, 11.0F}));
+    QVERIFY(fields[2].values == (std::vector<float>{20.0F, 21.0F}));
 }
 
 void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissionFailure()
