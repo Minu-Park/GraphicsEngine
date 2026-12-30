@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- All parallel loops of GraphicsEngine use a worker pool whose idle threads sleep: the geometry of organized Ranges (surfaces, point clouds and their row index), and image and range conversion. Grids below 65,536 samples stay on the calling thread, and the headless profile uses the pool too. GraphicsEngine no longer needs an OpenMP runtime.
+- All parallel loops of GraphicsEngine use a worker pool whose idle threads sleep: the geometry of organized Ranges (surfaces, point clouds and their row index), and image and range conversion. A surface with fewer than 65,536 samples stays on the calling thread. The headless profile uses the pool too. GraphicsEngine no longer needs an OpenMP runtime.
 - Presentation admission counts separate host-local views of one broker backing only once while retaining each view’s own lifetime, so a reference-only frame no longer adds duplicate pending bytes.
 - A completed source commit that a synchronous display callback clears or replaces no longer reinstates the old frame's presentation byte accounting. Applied outcomes remain counted, and current retained bytes reflect the actual source root.
 - Fixed-buffer publication accepts atomic batches using more than sixteen distinct granted slots, within the existing frame and storage-reference limits.
