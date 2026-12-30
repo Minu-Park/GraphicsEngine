@@ -215,6 +215,52 @@ void invalidIntegersAreComparedExactly()
     checkPhysical(frame.read(field), {18446744073709551616.0, 1.0, 5.0});
 }
 
+/** A scale and an offset apply to the stored integer, not to the double that is nearest to it. */
+void calibrationReadsTheExactInteger()
+{
+    constexpr auto kLargest = (std::numeric_limits<std::uint64_t>::max)();
+    constexpr auto kLeast = (std::numeric_limits<std::int64_t>::min)();
+    constexpr double kTwoTo53 = 9007199254740992.0;
+    Producer producer;
+    producer.add<std::int64_t>("signed", 4, 1, {9007199254740993, -9007199254740993, kLeast, kLeast + 1});
+    producer.add<std::uint64_t>("unsigned", 4, 1, {9007199254740993U, kLargest, kLargest - 1U, 0U});
+    producer.add<std::uint8_t>("valid", 4, 1, {1U, 0U, 1U, 1U}, GraphicsChannelRole::Validity);
+    producer.add<std::uint16_t>("words", 4, 1, {1U, 0U, 256U, 1U}, GraphicsChannelRole::Validity);
+    const GraphicsFrame frame = producer.publish();
+
+    GraphicsField field;
+    field.samples = {"signed", 0U};
+    field.offset = -kTwoTo53;
+    checkPhysical(frame.read(field), {1.0, -2.0 * kTwoTo53, -9232379236109516800.0, -9232379236109516800.0});
+    field.offset = 9223372036854775808.0;
+    checkPhysical(frame.read(field), {9232379236109516801.0, 9214364837600034815.0, 0.0, 1.0});
+    field.offset = kTwoTo53;
+    field.invalidValue = kLeast;
+    for (const char* const valid : {"valid", "words"})
+    {
+        field.validity = {valid, 0U};
+        checkPhysical(frame.read(field), {2.0 * kTwoTo53, kNaN, kNaN, -9214364837600034816.0});
+    }
+
+    field = {};
+    field.samples = {"unsigned", 0U};
+    field.offset = -18446744073709551616.0;
+    checkPhysical(frame.read(field), {-18437736874454810624.0, -1.0, -2.0, -18446744073709551616.0});
+    // Half a unit of 2^53 + 1 is a double again.
+    field.scale = 0.5;
+    field.offset = -kTwoTo53 / 2.0;
+    field.invalidValue = kLargest;
+    checkPhysical(frame.read(field), {0.5, kNaN, 9218868437227405311.0, -kTwoTo53 / 2.0});
+    // The product has a rounding error of its own, which is larger than this result.
+    field.scale = 0.001;
+    field.offset = -18446744073709551.0;
+    field.invalidValue.reset();
+    assert(std::abs(*frame.read(field).physical(1, 0) + 0.001) < 1.0e-12);
+    // A result that is no finite number stays invalid.
+    field.scale = 1.0e300;
+    checkPhysical(frame.read(field), {kNaN, kNaN, kNaN, field.offset});
+}
+
 void valuesThatAreNotFiniteAreInvalid()
 {
     Producer producer;
@@ -489,6 +535,7 @@ int main()
     largeNumbersStayDistinct();
     numbersKeepTheirValue();
     invalidIntegersAreComparedExactly();
+    calibrationReadsTheExactInteger();
     valuesThatAreNotFiniteAreInvalid();
     validityChannelDecides();
     unreadableFieldsTellWhy();

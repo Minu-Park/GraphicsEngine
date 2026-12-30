@@ -224,6 +224,8 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   larger one becomes the nearest `double`; `exactValue()` returns it as a
   `GraphicsNumber`, and `readRow<std::int64_t>()`, `readRow<std::uint64_t>()` and `view()`
   do not round either. `hasWideIntegers()` tells that a channel has such samples.
+  `GraphicsFieldReader::physical()` and its loops apply the scale and the offset of a field to
+  the integer itself, so 2^53 + 1 with the offset -2^53 is 1.
 - `readRow()` converts a row and refuses a type that cannot hold every value,
   unless the caller allows the loss. `view<T>()` gives the samples themselves if
   the memory already holds aligned numbers of that type. `visit()` compiles a
@@ -430,6 +432,10 @@ from the original to the image, whether it is Complete, a list of regions or all
 Without a report there is still none. An own report and the report of the
 original do not change. New samples of another size, such as a crop, have no
 report until the producer supplies one for the new grid.
+
+The copy has declared channels and no format name. Where that name says the matrix and the
+range of the colors, as `YCbCr709_422_8` does, the builder writes them to `GraphicsImage::color`,
+so an edited image has the same colors. What the producer reported stays.
 
 [FrameRecord](frame-record.md) and [GFR3](../features/file-io.md) retain the
 same metadata without changing the original sample arrays. The data-only

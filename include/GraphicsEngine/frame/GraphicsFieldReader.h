@@ -21,6 +21,33 @@ namespace graphics_channel_detail
 /** Like std::isfinite(), which is a function call for each sample with some compilers. */
 [[nodiscard]] inline bool isFinite(const double value) noexcept { return value - value == 0.0; }
 
+/**
+ * `stored * scale + offset` for an integer that `double` can round. The parts that the operations round away are added
+ * at the end, so that a large offset does not leave a wrong small number.
+ */
+[[nodiscard]] inline double calibrateExactly(const GraphicsNumber& stored, const double scale, const double offset) noexcept
+{
+    const double nearest = stored.toDouble();
+    double rest = 0.0;
+    if (const auto integer = stored.as<std::uint64_t>())
+    {
+        const std::uint64_t low = *integer & 0xFFFFFFFFU;
+        rest = static_cast<double>(low) - (nearest - static_cast<double>(*integer - low));
+    }
+    else if (const auto negative = stored.as<std::int64_t>())
+    {
+        const std::int64_t low = *negative % 0x100000000;
+        rest = static_cast<double>(low) - (nearest - static_cast<double>(*negative - low));
+    }
+    // Not `nearest * scale`: a compiler may join that with the sums below, whose rounding errors would then be unknown.
+    const double product = std::fma(nearest, scale, 0.0);
+    const double productRest = std::fma(nearest, scale, -product) + rest * scale;
+    const double sum = product + offset;
+    const double added = sum - product;
+    const double sumRest = (product - (sum - added)) + (offset - added);
+    return sum + (sumRest + productRest);
+}
+
 /** Calibrated samples; an invalid one is NaN. */
 template <typename Samples>
 struct CalibratedSamples
@@ -75,7 +102,11 @@ public:
         , m_problem(m_samples.problem())
     {
         if (m_problem != nullptr) return;
-        if (m_samples.hasWideIntegers()) m_wideInvalid = field.invalidValue;
+        if (m_samples.hasWideIntegers())
+        {
+            m_wideInvalid = field.invalidValue;
+            m_calibratesExactly = m_scale != 1.0 || m_offset != 0.0;
+        }
         if (!std::isfinite(m_scale) || !std::isfinite(m_offset)) m_problem = "the scale and the offset must be finite";
         else if (static_cast<bool>(field.validity) != m_validity.has_value()) m_problem = "the validity channel was not opened";
         else if (!m_validity) return;
@@ -105,7 +136,10 @@ public:
         return m_problem == nullptr ? m_samples.value(column, row) : std::nullopt;
     }
 
-    /** The calibrated value. Nothing for an invalid or missing sample. */
+    /**
+     * The calibrated value. Nothing for an invalid or missing sample. An integer of more than 53 bits is calibrated
+     * before it is rounded, so the difference to a large offset is right.
+     */
     [[nodiscard]] std::optional<double> physical(const int column, const int row) const noexcept
     {
         const auto stored = value(column, row);
@@ -120,7 +154,9 @@ public:
             const auto valid = m_validity->value(column, row);
             if (!valid || *valid == 0.0) return std::nullopt;
         }
-        const double calibrated = *stored * m_scale + m_offset;
+        const double calibrated = m_calibratesExactly
+            ? graphics_channel_detail::calibrateExactly(*m_samples.exactValue(column, row), m_scale, m_offset)
+            : *stored * m_scale + m_offset;
         return graphics_channel_detail::isFinite(calibrated) ? std::optional<double>(calibrated) : std::nullopt;
     }
 
@@ -172,9 +208,12 @@ private:
 
     /**
      * Whether CalibratedSamples can read the field. Validity that is not one byte for each sample, and an invalid value
-     * among integers that `double` rounds, are rare and are examined sample by sample.
+     * or a calibration of integers that `double` rounds, are rare and are examined sample by sample.
      */
-    [[nodiscard]] bool hasLoop() const noexcept { return (!m_validity || m_mask.data != nullptr) && !m_wideInvalid; }
+    [[nodiscard]] bool hasLoop() const noexcept
+    {
+        return (!m_validity || m_mask.data != nullptr) && !m_wideInvalid && !m_calibratesExactly;
+    }
 
     template <typename Samples, typename Body>
     void calibrate(const Samples& samples, Body& body) const
@@ -194,5 +233,7 @@ private:
     double m_invalid = std::numeric_limits<double>::quiet_NaN();
     /** The invalid value if the samples are integers that `double` can round. */
     std::optional<GraphicsNumber> m_wideInvalid;
+    /** Whether the samples are such integers and have a scale or an offset. */
+    bool m_calibratesExactly = false;
     const char* m_problem = "no field was opened";
 };

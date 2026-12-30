@@ -67,7 +67,10 @@ export. Missing auxiliary observations become NaN without removing valid
 geometry; complete original field descriptors and masks remain in GFD.
 GFD remains the native format for complete resource metadata.
 
-Coordinates are written with every digit that they have. PLY declares `float`
+Coordinates are written with every digit that they have. PLY, VTP and VTS have no integers of
+64 bits for them. If `double` would round X, Y or Z, the save fails with a GFD recommendation. The
+heights of a Range in a VTS file are not affected, because their stored samples have an array of
+their own. PLY declares `float`
 properties with nine significant digits if `float` holds every coordinate, and
 otherwise `double` with 17; VTP follows the same rule, and VTS stores Float64
 points. A 1 nm pitch therefore survives far from the origin. The VTI origin

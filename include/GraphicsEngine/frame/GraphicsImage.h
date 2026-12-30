@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 /** How luma and chroma are calculated from red, green and blue. */
 enum class GraphicsColorMatrix : std::uint8_t
@@ -43,7 +44,10 @@ enum class GraphicsChromaPosition : std::uint8_t
     Centered
 };
 
-/** What a producer reports about the colors of luma and chroma. Leave out what the name of a standard format says. */
+/**
+ * What a producer reports about the colors of luma and chroma. Leave out what the name of a standard format says.
+ * GraphicsFrameBuilder::edit() adds it, because an edited copy has no such name.
+ */
 struct GraphicsColorDescription
 {
     GraphicsColorMatrix matrix = GraphicsColorMatrix::Unspecified;
@@ -85,6 +89,21 @@ namespace graphics_frame_detail
         || image.color.chromaPosition > GraphicsChromaPosition::Centered)
         return "the description of the colors is unknown";
     return image.significantBits <= 64U ? nullptr : "a sample cannot have so many bits";
+}
+
+/** @p reported, completed with the matrix and the range that the name of a PFNC format says. */
+[[nodiscard]] inline GraphicsColorDescription namedColor(const std::string_view formatName,
+                                                         const GraphicsColorDescription& reported) noexcept
+{
+    const auto starts = [&](const std::string_view text) { return formatName.substr(0U, text.size()) == text; };
+    const GraphicsColorMatrix matrix = starts("YCbCr601") ? GraphicsColorMatrix::Bt601
+        : starts("YCbCr709") ? GraphicsColorMatrix::Bt709
+        : starts("YCbCr2020") ? GraphicsColorMatrix::Bt2020 : GraphicsColorMatrix::Unspecified;
+    GraphicsColorDescription color = reported;
+    if (matrix == GraphicsColorMatrix::Unspecified) return color;
+    if (color.matrix == GraphicsColorMatrix::Unspecified) color.matrix = matrix;
+    if (color.range == GraphicsColorRange::Unspecified) color.range = GraphicsColorRange::Limited;
+    return color;
 }
 } // namespace graphics_frame_detail
 

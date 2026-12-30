@@ -19,14 +19,9 @@ namespace graphics::detail {
 [[nodiscard]] inline GraphicsColorDescription imageColor(const std::string_view formatName,
                                                          const GraphicsColorDescription& reported) noexcept
 {
-    using Matrix = GraphicsColorMatrix;
-    using Range = GraphicsColorRange;
-    const auto starts = [&](const std::string_view text) { return formatName.substr(0U, text.size()) == text; };
-    const Matrix named = starts("YCbCr601") ? Matrix::Bt601 : starts("YCbCr709") ? Matrix::Bt709
-        : starts("YCbCr2020") ? Matrix::Bt2020 : Matrix::Unspecified;
-    GraphicsColorDescription color = reported;
-    if (color.range == Range::Unspecified) color.range = named != Matrix::Unspecified ? Range::Limited : Range::Full;
-    if (color.matrix == Matrix::Unspecified) color.matrix = named != Matrix::Unspecified ? named : Matrix::Bt601;
+    GraphicsColorDescription color = graphics_frame_detail::namedColor(formatName, reported);
+    if (color.range == GraphicsColorRange::Unspecified) color.range = GraphicsColorRange::Full;
+    if (color.matrix == GraphicsColorMatrix::Unspecified) color.matrix = GraphicsColorMatrix::Bt601;
     return color;
 }
 

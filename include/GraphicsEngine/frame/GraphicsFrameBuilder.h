@@ -705,8 +705,8 @@ public:
     /**
      * Replaces the samples of one channel of the frame that the builder began with by a copy, which the result writes.
      * Everything that refers to the channel refers to the copy afterwards and names the original in
-     * `derivedFromSources`. The original samples and all other channels stay where they are. An image keeps the raster
-     * coverage that applied to it, because the grid does not change.
+     * `derivedFromSources`. The original samples and all other channels stay where they are. An image keeps its colors and
+     * the raster coverage that applied to it.
      *
      * The copy holds the stored numbers, without the calibration of a field. T is the type of its samples and must be
      * able to hold every number of the channel. Missing samples need float or double, where they become NaN. Like
@@ -954,15 +954,15 @@ private:
     }
 
     /**
-     * Gives every image that uses one of the channels the report that applies to it, before a copy with the same grid
-     * takes their place. The copy has no report of its own: which pixels were measured does not depend on their values.
+     * Gives every image that uses one of the channels what only the originals say about it, before a copy with the same
+     * grid takes their place: the colors that the name of the format means, and the coverage report that applies.
+     * Neither depends on the values of the pixels.
      */
-    void keepRasterCoverage(const GraphicsChannelRef* const edited, const std::size_t count)
+    void keepImageMeaning(const GraphicsChannelRef* const edited, const std::size_t count)
     {
         auto& content = m_assembler.content();
         for (auto& image : content.images)
         {
-            if (image.descriptor.rasterCoverage) continue;
             const auto& channels = image.payload.channels;
             const bool changes = std::any_of(edited, edited + count, [&](const GraphicsChannelRef& reference) {
                 return std::any_of(channels.begin(), channels.end(), [&](const GraphicsChannelRef& channel) {
@@ -970,6 +970,13 @@ private:
                 });
             });
             if (!changes) continue;
+            for (const auto& component : content.sourceComponents)
+            {
+                if (component.descriptor.id != channels[0U].componentId) continue;
+                if (const auto* const format = graphics_frame_detail::registeredSourceFormat(component.payload.layout))
+                    image.payload.color = graphics_frame_detail::namedColor(format->name, image.payload.color);
+            }
+            if (image.descriptor.rasterCoverage) continue;
             if (const auto applies = graphics_frame_detail::rasterCoverage(image, content.sourceComponents))
                 image.descriptor.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, applies->report->coverage};
         }
@@ -1061,7 +1068,7 @@ private:
         const std::size_t part = graphics_frame_detail::declareCopiedPart<T>(component, width, height, channels.data(),
                                                                              copies.data(), count);
         component.payload.layout.mosaic = std::move(mosaic);
-        keepRasterCoverage(originals.data(), count);
+        keepImageMeaning(originals.data(), count);
         for (std::size_t i = 0U; i < count; ++i)
         {
             const bool images = redirect<GraphicsImage>(originals[i], copies[i]);
