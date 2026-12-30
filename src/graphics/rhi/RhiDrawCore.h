@@ -27,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+class GraphicsRhiDrawCoreTests;
 class QRhi;
 class QRhiBuffer;
 class QRhiCommandBuffer;
@@ -264,6 +265,7 @@ public:
     void visitRetained(const std::function<void(const DrawPayload&, const ScalarChannel*)>&) const;
 
 private:
+    friend class ::GraphicsRhiDrawCoreTests;
     // One geometry, the view it is drawn with and its GPU copy.
     struct Scene
     {
