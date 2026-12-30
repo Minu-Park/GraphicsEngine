@@ -53,6 +53,8 @@ struct LiveAnalysisBinding
     QString fieldId;
     QVector<QString> fieldIds;
     QPointer<PlotViewWidget> plot;
+    /** Exact retained result this plot represents between Live recalculations. */
+    QUuid plotResultId;
     int statisticsRow = -1;
     QUuid statisticsEntryId;
     std::uint64_t sourceEpoch = 0;
@@ -102,6 +104,7 @@ public:
     struct Transferred
     {
         QUuid bindingId;
+        QUuid plotResultId;
         bool live = false;
         bool statistics = false;
         AnalysisMode mode = AnalysisMode::Histogram;

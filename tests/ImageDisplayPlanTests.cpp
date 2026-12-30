@@ -1237,6 +1237,38 @@ private slots:
         QVERIFY(std::equal(before.begin(), before.end(), stored.begin()));
     }
 
+    void extremeFiniteScalarWindow()
+    {
+        const auto image = publishedImage(paddedImage(GraphicsPixelFormat::Data64f, 4, 1, 35,
+            std::vector<double>{-1e308, 0.0, 1e308, std::numeric_limits<double>::quiet_NaN()}));
+        QVERIFY(image);
+        const GraphicsImageReader reader(displayableImage(image));
+        for (const bool autoRange : {true, false}) {
+            ImageColorView view;
+            view.scalarAutoRange = autoRange;
+            view.scalarMinimum = -1e308;
+            view.scalarMaximum = 1e308;
+            const auto plan = resolve(reader, view);
+            QCOMPARE(plan.decoder, Decoder::WideScalar);
+            QImage buffer;
+            const auto display = convertGraphicsImageToQImage(reader, plan, buffer, {}, 1, view);
+            QCOMPARE(display.pixelColor(0, 0), QColor(0, 0, 0));
+            QCOMPARE(display.pixelColor(1, 0), QColor(128, 128, 128));
+            QCOMPARE(display.pixelColor(2, 0), QColor(255, 255, 255));
+            QCOMPARE(display.pixelColor(3, 0), QColor(0, 0, 0));
+        }
+        const auto constant = publishedImage(paddedImage(GraphicsPixelFormat::Data64f, 2, 1, 19,
+            std::vector<double>{1e308, 1e308}));
+        const GraphicsImageReader constantReader(displayableImage(constant));
+        const ImageColorView autoView;
+        const auto constantPlan = resolve(constantReader, autoView);
+        QImage buffer;
+        const auto constantDisplay = convertGraphicsImageToQImage(
+            constantReader, constantPlan, buffer, {}, 1, autoView);
+        QCOMPARE(constantDisplay.pixelColor(0, 0), QColor(127, 127, 127));
+        QCOMPARE(constantDisplay.pixelColor(1, 0), QColor(127, 127, 127));
+    }
+
     /** A stored double is shown as the shortest text that reads back to the same number; float is unchanged. */
     void storedDoubleReadoutIsShortest()
     {

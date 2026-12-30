@@ -16,7 +16,7 @@
 class GraphicsInputFileLoader
 {
 public:
-    /** @brief Reports suffixes routed to original-image decoders by general file input. */
+    /** @brief Reports paths routed to original-image decoders by general file input (including color PNM by content). */
     [[nodiscard]] static bool isImageFile(const QString& filePath);
     /** @brief Loads all image pages atomically into @p context, preserving scalar types and resource identity. */
     [[nodiscard]] static GraphicsFrameFileLoadResult loadFrame(

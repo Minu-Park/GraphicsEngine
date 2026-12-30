@@ -27,17 +27,15 @@ struct RangeSummary
     std::uint64_t sampleCount = 0;
     /** Source locations behind every point in the interval, valid or not. */
     std::uint64_t totalSampleCount = 0;
-    /** Compensated weighted sum of the ordinates. */
+    /** Compensated weighted sum, or NaN when it cannot be represented. */
     long double sum = 0.0L;
+    /** The finite mean remains available even if its unnormalized sum cannot fit. */
+    std::optional<double> weightedMean;
 
     /** @brief Returns the arithmetic or source-weighted mean of the selected values. */
     [[nodiscard]] std::optional<double> mean() const
     {
-        if (sampleCount == 0U)
-        {
-            return std::nullopt;
-        }
-        return static_cast<double>(sum / static_cast<long double>(sampleCount));
+        return weightedMean;
     }
 };
 

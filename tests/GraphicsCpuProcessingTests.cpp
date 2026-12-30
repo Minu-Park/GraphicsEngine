@@ -378,6 +378,17 @@ void measureNativeScalarRectangles()
         {-2.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), 5.0f});
     const auto partial = GraphicsCpu::measureRectangle(floating, {}).value();
     assert(partial.total == 4 && partial.count == 2 && partial.mean == 1.5 && partial.stddev == 3.5);
+    const double large = 1e308;
+    for (const double magnitude : {large, 1e-300, std::numeric_limits<double>::max()}) {
+        const auto measured = image<double>(GraphicsPixelFormat::Data64f, 2, 1, 16,
+            {-magnitude, magnitude});
+        const auto stats = GraphicsCpu::measureRectangle(measured, {}).value();
+        assert(stats.count == 2 && stats.total == 2 && stats.mean == 0);
+        assert(std::isfinite(stats.stddev) && std::abs(stats.stddev / magnitude - 1) < 1e-14);
+    }
+    const auto sameSign = image<double>(GraphicsPixelFormat::Data64f, 2, 1, 16, {large, large});
+    const auto sameSignStats = GraphicsCpu::measureRectangle(sameSign, {}).value();
+    assert(sameSignStats.count == 2 && sameSignStats.mean == large && sameSignStats.stddev == 0);
     const auto invalidOnly = GraphicsCpu::measureRectangle(floating, {1, 0, 0.5, 0.5, 0}).value();
     assert(invalidOnly.total == 1 && invalidOnly.count == 0 && invalidOnly.mean == 0);
 

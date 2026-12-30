@@ -3761,6 +3761,7 @@ private slots:
     void singleResourceDisplayOptionsAndRegisteredMono16Fit();
     void displayOptionsFollowThreeDimensionalAnchorGridClaim();
     void f2aTotalStickyMaterializationCohortRevocationAndAnchorPinning();
+    void registrationChangesReconcileWarmSourceTopology();
     void f2bTabStripVisibilityZeroHeightAnd3DActiveTab();
     void f2bGridTwoPassDeduplicationAndDynamicFallback();
     void f2bGridLayoutPreferenceVsEffectivePresentationAndSelection();
@@ -3769,6 +3770,7 @@ private slots:
     void f2cPerJobUnitFreshnessPairedFailurePathsAndRetiredHistoryScope();
     void f2cSeparatedLiveCalculationVsRegistrationGatedMultiTargetBarrier();
     void f3Lossless2D3DAndInactiveReleasedTabTransferAndAttachBack();
+    void independentPlotResultsSurviveTabTransfer();
     void f3StalePreTransferFencingAnalysisIsolationAndDetachedCloseFallback();
     void f3CrossHostVisibilityIndependenceAndMultiHostLiveBarrier();
     void f3InTransitReservationAndLatestRevisionRefresh();
@@ -8295,18 +8297,26 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
                 QWidget* viewport = imageView->viewport();
                 QTest::mouseMove(engine.windowHandle(), viewport->mapTo(&engine, QPoint(1, 1)));
                 QTest::mouseMove(engine.windowHandle(), viewport->mapTo(&engine, viewport->rect().center()));
-                QTest::qWait(120);
-                QCoreApplication::processEvents();
                 return;
             }
         }
         QFAIL("Named preview source page was not found");
     };
+    // Hover readout is throttled and may be published by its single-shot timer.
+    // Await the result of the original synthetic moves, not an elapsed sleep
+    // or another move. Every pixel of the fixture has this exact source color.
+    const auto expectedHover = [](int index)
+    {
+        const QColor color = QColor::fromHsv(index * 80, 255, 255);
+        return QStringLiteral(" | RGB %1 %2 %3").arg(color.red()).arg(color.green()).arg(color.blue());
+    };
     moveOverSource(pageOf(engine, "input-2"));
+    QVERIFY2(QTest::qWaitFor([&] { return pointerStatus->toolTip().endsWith(expectedHover(1)); }, 2000),
+        qPrintable(QStringLiteral("Tab hover must report the second source: %1").arg(pointerStatus->toolTip())));
     const QString input2Hover = pointerStatus->toolTip();
-    QVERIFY2(!input2Hover.isEmpty(), "Tab hover must report the second source");
     moveOverSource(pageOf(engine, "input-3"));
-    QVERIFY2(!pointerStatus->toolTip().isEmpty(), "Tab hover must report the third source");
+    QVERIFY2(QTest::qWaitFor([&] { return pointerStatus->toolTip().endsWith(expectedHover(2)); }, 2000),
+        qPrintable(QStringLiteral("Tab hover must report the third source: %1").arg(pointerStatus->toolTip())));
     QVERIFY(pointerStatus->toolTip() != input2Hover);
     QVERIFY2(pointerStatus->isVisible(), "Tab hover must remain visible at the default session width");
 
@@ -11257,6 +11267,69 @@ void GraphicsEngineFrameRoutingTests::displayOptionsFollowThreeDimensionalAnchor
     options.rainbowManualRanges.height = {0.0, 200.0};
     viewer.setDisplayOptions(options);
     QCOMPARE(companion->saveImageSource().rangeOptions.rainbowRanges.height.maximum, 200.0);
+}
+
+void GraphicsEngineFrameRoutingTests::registrationChangesReconcileWarmSourceTopology()
+{
+    const auto frame = [](const std::string& target) {
+        return buildFrame([&](GraphicsFrameAssembler& builder) {
+            QImage image(4, 4, QImage::Format_Grayscale8);
+            image.fill(17);
+            addQImage(builder, "image", image, "Image", "a");
+            builder.addRange("range.b", f2aRange(builder, 10.0F, true), "Range B", "b");
+            builder.addRange("range.c", f2aRange(builder, 20.0F, true), "Range C", "c");
+            builder.addPointCloud("cloud", makeCloud(builder), "Cloud", "a");
+            if (!target.empty())
+            {
+                auto& descriptor = builder.content().images.front().descriptor;
+                descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+                descriptor.registeredResourceId = target;
+            }
+        });
+    };
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    f2aShownViewer(viewer);
+    QVERIFY(viewer.setFrame(frame({})).admitted());
+    const auto page = [&](const QString& id) { return pageOf(viewer, {}, id); };
+    const QString imageTab = page("image");
+    const QString rangeBTab = page("range.b");
+    const QString rangeCTab = page("range.c");
+    QVERIFY(!imageTab.isEmpty() && !rangeBTab.isEmpty() && !rangeCTab.isEmpty());
+    QVERIFY(page("cloud").isEmpty());
+    QCOMPARE(viewer.attachedTabCount(), 3);
+    QVERIFY(selectResourceById(viewer, QStringLiteral("image")));
+    auto settings = viewer.displayOptions();
+    settings.fitOnUpdate = false;
+    viewer.setDisplayOptions(settings);
+    QVERIFY(viewer.setSourceLayout(GraphicsSourceLayout::Grid));
+
+    QVERIFY(viewer.setFrame(frame("range.b")).admitted());
+    const QString cloudTab = page("cloud");
+    QVERIFY(!cloudTab.isEmpty()); // formerly a representative, now needs its own tab
+    QCOMPARE(viewer.attachedTabCount(), 4);
+    QCOMPARE(page("image"), imageTab);
+    QCOMPARE(page("range.b"), rangeBTab);
+    QCOMPARE(page("range.c"), rangeCTab);
+    const auto& slot = viewer.m_sourceState.sourceSlots.front();
+    const auto entry = [&]() { return graphics::source::findTabEntry(slot, imageTab); };
+    QVERIFY(entry());
+    QCOMPARE(entry()->rangeResourceId, std::string("range.b"));
+    QVERIFY(entry()->pointCloudResourceId.empty());
+    QVERIFY(!entry()->visualOptions.fitOnUpdate);
+
+    QVERIFY(viewer.setFrame(frame("range.c")).admitted());
+    QCOMPARE(page("cloud"), cloudTab);
+    QCOMPARE(entry()->rangeResourceId, std::string("range.c"));
+    QVERIFY(entry()->pointCloudResourceId.empty());
+    QVERIFY(viewer.setFrame(frame({})).admitted());
+    QCOMPARE(page("cloud"), cloudTab); // independent tabs remain sticky
+    QVERIFY(entry()->rangeResourceId.empty());
+    QCOMPARE(entry()->pointCloudResourceId, std::string("cloud"));
+    QCOMPARE(page("image"), imageTab);
+    QVERIFY(!entry()->visualOptions.fitOnUpdate);
+    const auto* pages = slot.pages.data();
+    QVERIFY(viewer.setFrame(frame({})).admitted());
+    QCOMPARE(slot.pages.data(), pages); // the unchanged topology reuses its entries
 }
 
 void GraphicsEngineFrameRoutingTests::f2aTotalStickyMaterializationCohortRevocationAndAnchorPinning()
@@ -16201,6 +16274,97 @@ GraphicsFrame f3RangeImageFrame(const float base, const int gray)
 }
 
 } // namespace
+
+void GraphicsEngineFrameRoutingTests::independentPlotResultsSurviveTabTransfer()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    f2aShownViewer(viewer);
+    GraphicsViewer detached(GraphicsFrameContext::local());
+    f2aShownViewer(detached);
+    QVERIFY(viewer.setFrame(f3RangeImageFrame(10.0F, 20)).admitted());
+    QVERIFY(selectResourceById(viewer, QStringLiteral("image.b")));
+    const QString tabId = pageOf(viewer, {}, QStringLiteral("image.b"));
+    QVERIFY(!tabId.isEmpty());
+    auto histogram = f2cHistogramRequest(false, 4);
+    histogram.histogramBinMode = HistogramBinMode::FixedCount;
+    histogram.bins = 32;
+    const auto h1 = viewer.requestAnalysis(histogram, true);
+    histogram.bins = 128;
+    const auto h2 = viewer.requestAnalysis(histogram, true);
+    AnalysisRequest line;
+    line.mode = AnalysisMode::LineProfile;
+    line.sourceKind = AnalysisSourceKind::Image;
+    line.region.shape = AnalysisRegionShape::Line;
+    line.region.line = QLine(0, 0, 3, 3);
+    const auto l1 = viewer.requestAnalysis(line, true);
+    const auto l2 = viewer.requestAnalysis(line, true);
+    QVERIFY(h1 && h1->isReady() && h2 && h2->isReady() && l1 && l1->isReady() && l2 && l2->isReady());
+    const std::array<AnalysisResultPtr, 4> records{h1, h2, l1, l2};
+    QTRY_COMPARE(viewer.m_liveAnalysisBindings.size(), 4);
+    std::array<QUuid, 4> bindingIds;
+    for (std::size_t i = 0; i < records.size(); ++i)
+    {
+        auto* plot = viewer.m_analysisPanelManager->plotForResult(records[i]->resultId);
+        QVERIFY(plot);
+        const auto* binding = viewer.m_liveAnalysisBindings.findPlot(plot);
+        QVERIFY(binding);
+        bindingIds[i] = binding->bindingId;
+    }
+    // Normal Live refresh clears the displayed immutable result ID. The binding must still
+    // remember its own original request record rather than stealing H2's ID.
+    QVERIFY(viewer.setLiveAnalysisBinding(bindingIds[0], true));
+    QVERIFY(viewer.m_liveAnalysisBindings.find(bindingIds[0])->plot->analysisResultId().isNull());
+    auto transfer = viewer.takeDataTab(tabId);
+    QVERIFY(transfer.has_value());
+    QCOMPARE(transfer->openAnalysisResultIds.size(), 4);
+    for (const auto& record : records)
+        QVERIFY(transfer->openAnalysisResultIds.contains(record->resultId));
+    QVERIFY(detached.attachDataTab(std::move(*transfer)));
+    QTRY_COMPARE(detached.m_liveAnalysisBindings.size(), 4);
+    for (std::size_t i = 0; i < records.size(); ++i)
+    {
+        const auto* binding = detached.m_liveAnalysisBindings.find(bindingIds[i]);
+        QVERIFY(binding && binding->plot);
+        QCOMPARE(binding->live, i == 0);
+        QCOMPARE(binding->request.mode, records[i]->request.mode);
+        QCOMPARE(binding->request.bins, records[i]->request.bins);
+        QCOMPARE(binding->plot->analysisData().series.front().y, records[i]->dataset->series.front().y);
+        QCOMPARE(detached.analysisResult(records[i]->resultId).get(), records[i].get());
+        if (i != 0)
+            QCOMPARE(detached.m_analysisPanelManager->plotForResult(records[i]->resultId), binding->plot.data());
+    }
+    auto back = detached.takeDataTab(tabId);
+    QVERIFY(back.has_value());
+    QCOMPARE(back->openAnalysisResultIds.size(), 4);
+    for (const auto& record : records)
+        QVERIFY(back->openAnalysisResultIds.contains(record->resultId));
+    QVERIFY(viewer.attachDataTab(std::move(*back)));
+    QTRY_COMPARE(viewer.m_liveAnalysisBindings.size(), 4);
+    for (std::size_t i = 0; i < records.size(); ++i)
+    {
+        const auto* binding = viewer.m_liveAnalysisBindings.find(bindingIds[i]);
+        QVERIFY(binding && binding->plot);
+        QCOMPARE(binding->live, i == 0);
+        QCOMPARE(binding->request.bins, records[i]->request.bins);
+        if (i != 0)
+            QCOMPARE(viewer.m_analysisPanelManager->plotForResult(records[i]->resultId), binding->plot.data());
+    }
+    // One ordinary independent result remains transferable with the same identity.
+    viewer.clearAnalysisResults();
+    QTRY_VERIFY(viewer.m_liveAnalysisBindings.isEmpty());
+    const auto single = viewer.requestAnalysis(histogram, true);
+    QVERIFY(single && single->isReady());
+    QTRY_VERIFY(viewer.m_analysisPanelManager->plotForResult(single->resultId));
+    auto singleTransfer = viewer.takeDataTab(tabId);
+    QVERIFY(singleTransfer.has_value());
+    QCOMPARE(singleTransfer->openAnalysisResultIds, QVector<QUuid>({single->resultId}));
+    QVERIFY(detached.attachDataTab(std::move(*singleTransfer)));
+    QVERIFY(detached.m_analysisPanelManager->plotForResult(single->resultId));
+    auto singleBack = detached.takeDataTab(tabId);
+    QVERIFY(singleBack.has_value());
+    QVERIFY(viewer.attachDataTab(std::move(*singleBack)));
+    QVERIFY(viewer.m_analysisPanelManager->plotForResult(single->resultId));
+}
 
 void GraphicsEngineFrameRoutingTests::f3Lossless2D3DAndInactiveReleasedTabTransferAndAttachBack()
 {

@@ -240,11 +240,25 @@ bool writeColorTiff(const QString& path, std::array<Sample, 12> row,
     if (tiled)
     {
         std::array<Sample, 16U * 16U * 4U> tile{};
-        std::copy_n(row.begin(), 3 * channels, tile.begin());
         if (!TIFFSetField(handle, TIFFTAG_TILEWIDTH, 16U)
-            || !TIFFSetField(handle, TIFFTAG_TILELENGTH, 16U)
-            || TIFFWriteEncodedTile(handle, 0, tile.data(), 16U * 16U * channels * sizeof(Sample)) < 0)
+            || !TIFFSetField(handle, TIFFTAG_TILELENGTH, 16U))
             return false;
+        if (separate)
+        {
+            for (uint16_t channel = 0; channel < channels; ++channel)
+            {
+                for (int x = 0; x < 3; ++x) tile[x] = row[x * channels + channel];
+                if (TIFFWriteEncodedTile(handle, TIFFComputeTile(handle, 0, 0, 0, channel), tile.data(),
+                                         16U * 16U * sizeof(Sample)) < 0)
+                    return false;
+            }
+        }
+        else
+        {
+            std::copy_n(row.begin(), 3 * channels, tile.begin());
+            if (TIFFWriteEncodedTile(handle, 0, tile.data(), 16U * 16U * channels * sizeof(Sample)) < 0)
+                return false;
+        }
     }
     else
     {
@@ -1178,10 +1192,13 @@ private slots:
     void rangeScalarFieldsSurviveFiles();
     void eachPartOfAFieldDescriptionIsRead();
     void pointFilesOfARangeHaveTheTypesOfItsFields();
+    void geometryFilesKeepHeightWhenAliasIdentityIsLost();
     void gridOfPointsBecomesACompleteRange();
     void arraysOfOtherProgramsAreScalarFields();
     void vtpRefusesNamesThatAreNotXml();
     void integersThatDoubleRoundsSurviveFiles();
+    void storedRangeIntegersKeepTheirType_data();
+    void storedRangeIntegersKeepTheirType();
     void marksThatAreNotFiniteStayInvalidInFiles();
     void partsThatWereNotReceivedSurviveAFile();
     void integersThatAFileCannotHoldAreRefused();
@@ -1189,6 +1206,9 @@ private slots:
     void coordinatesThatDoubleRoundsAreRefused();
     void coverageOfAnEditedImageSurvivesAFile();
     void tiffMiniswhitePolarityIsNormalizedAtDecode();
+    void pngNativeColorDepthSurvivesFileOpen_data();
+    void pngNativeColorDepthSurvivesFileOpen();
+    void pnmColorSaveOpensWithoutChangingDepthImport();
     void tiffAssociatedAlphaMatchesStraightColor_data();
     void tiffAssociatedAlphaMatchesStraightColor();
     void tiffColorReadoutUsesSourceCodes_data();
@@ -10530,6 +10550,80 @@ void GraphicsSceneFileLoaderTests::pointFilesOfARangeHaveTheTypesOfItsFields()
     }
 }
 
+void GraphicsSceneFileLoaderTests::geometryFilesKeepHeightWhenAliasIdentityIsLost()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<double, 4> z{10., 20., 30., 40.};
+    const std::array<double, 12> xyz{0., 0., 10., 1., 0., 20., 0., 1., 30., 1., 1., 40.};
+    const std::array<std::uint32_t, 6> triangles{0, 1, 3, 0, 3, 2};
+    for (const bool fromRange : {false, true})
+    {
+        GraphicsFrameBuilder builder;
+        if (fromRange)
+        {
+            const auto range = builder.addRange("range", 2, 2);
+            range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range->lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.addZ(z.data());
+        }
+        else
+        {
+            const auto surface = builder.addSurface("surface", 4, 2);
+            surface->lengthUnit = GraphicsLengthUnit::Millimeter;
+            surface.addXyz(xyz.data());
+            surface.addTriangles(triangles.data());
+            // A separate measured array can legitimately coincide with the Z coordinates.
+            surface.addScalarField("Height", z.data(), {"vendor.height", "Independent height", "mm",
+                MeasurementValueDomain::Native, MeasurementSampleKind::Point, 64});
+        }
+        const auto published = builder.publish();
+        QVERIFY(published);
+        for (const bool ply : {false, true})
+        {
+            const auto path = directory.filePath(ply ? QStringLiteral("height.ply") : QStringLiteral("height.vtp"));
+            const auto saved = ply
+                ? GraphicsSceneFileIO::savePly(published.value(), path, GraphicsDisplayMode::Surface3D)
+                : GraphicsSceneFileIO::saveVtp(published.value(), path, GraphicsDisplayMode::Surface3D);
+            QVERIFY2(saved.success, qPrintable(saved.error));
+            const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            QVERIFY(loaded.frame.firstSurface() && loaded.frame.firstRange());
+            const auto& surface = loaded.frame.firstSurface()->payload;
+            QCOMPARE(surface.scalarFields.size(), std::size_t(1));
+            const auto& height = surface.scalarFields.front();
+            QCOMPARE(height.name, std::string("Height"));
+            // PLY/VTP store a named point array, but not its former alias identity.
+            QVERIFY(height.values.samples != surface.z.samples);
+            QCOMPARE(height.descriptor.id, std::string("geometry.Height"));
+            QCOMPARE(height.descriptor.domain, MeasurementValueDomain::Decoded);
+            const auto& range = loaded.frame.firstRange()->payload;
+            QCOMPARE(range.width, 2);
+            QCOMPARE(range.height, 2);
+            QCOMPARE(range.scalarFields.size(), std::size_t(1));
+            const auto& restored = range.scalarFields.front();
+            QCOMPARE(restored.name, std::string("Height_"));
+            QCOMPARE(restored.descriptor.id, height.descriptor.id);
+            QCOMPARE(restored.descriptor.displayName, height.descriptor.displayName);
+            QCOMPARE(restored.descriptor.unitSymbol, height.descriptor.unitSymbol);
+            QCOMPARE(restored.descriptor.domain, height.descriptor.domain);
+            QCOMPARE(restored.descriptor.bitsPerSample, height.descriptor.bitsPerSample);
+            QCOMPARE(restored.descriptor.sampleKind, MeasurementSampleKind::GridSample);
+            const auto original = loaded.frame.read(height.values);
+            const auto copied = loaded.frame.read(restored.values);
+            const auto heights = loaded.frame.read(range.z);
+            QCOMPARE(copied.samples().channel().type, original.samples().channel().type);
+            QCOMPARE(copied.samples().channel().bits, original.samples().channel().bits);
+            for (int i = 0; i < 4; ++i)
+            {
+                QCOMPARE(heights.physical(i % 2, i / 2), std::optional(z[static_cast<std::size_t>(i)]));
+                QCOMPARE(copied.physical(i % 2, i / 2), heights.physical(i % 2, i / 2));
+                QVERIFY(copied.samples().exactValue(i % 2, i / 2) == original.samples().exactValue(i, 0));
+            }
+        }
+    }
+}
+
 void GraphicsSceneFileLoaderTests::gridOfPointsBecomesACompleteRange()
 {
     QTemporaryDir directory;
@@ -10725,6 +10819,173 @@ void GraphicsSceneFileLoaderTests::partsThatWereNotReceivedSurviveAFile()
     QCOMPARE(reader.stored(2U, 0, 0), double(colors[0][0][2]));
     const QString hover = ImageHoverSampler::nativeHoverText(image, ImageDisplayPlan::resolve(image, {}), QPoint(0, 0));
     QVERIFY2(hover.contains(QStringLiteral("--")), qPrintable(hover));
+}
+
+void GraphicsSceneFileLoaderTests::storedRangeIntegersKeepTheirType_data()
+{
+    QTest::addColumn<QString>("extension");
+    QTest::addColumn<int>("bits");
+    QTest::addColumn<bool>("signedSamples");
+    QTest::addColumn<bool>("partial");
+    QTest::addColumn<bool>("explicitDescriptor");
+    QTest::addColumn<bool>("withValidity");
+    for (const QString& extension : {QStringLiteral("vti"), QStringLiteral("vts")})
+    {
+        for (const int bits : {8, 10, 12, 16, 32, 33, 53})
+            for (const bool signedSamples : {false, true})
+                QTest::newRow(qPrintable(QString("%1-%2%3").arg(extension, signedSamples ? "i" : "u").arg(bits)))
+                    << extension << bits << signedSamples << (bits <= 32) << (bits == 53) << signedSamples;
+        QTest::newRow(qPrintable(extension + "-u33-partial")) << extension << 33 << false << true << false << false;
+        QTest::newRow(qPrintable(extension + "-i33-partial")) << extension << 33 << true << true << true << true;
+        QTest::newRow(qPrintable(extension + "-u16-with-validity")) << extension << 16 << false << true << false << true;
+        QTest::newRow(qPrintable(extension + "-u16-complete")) << extension << 16 << false << false << false << false;
+    }
+}
+
+void GraphicsSceneFileLoaderTests::storedRangeIntegersKeepTheirType()
+{
+    QFETCH(QString, extension);
+    QFETCH(int, bits);
+    QFETCH(bool, signedSamples);
+    QFETCH(bool, partial);
+    QFETCH(bool, explicitDescriptor);
+    QFETCH(bool, withValidity);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<float, 4> z{1, 2, 3, 4};
+    const std::array<double, 4> control{1.25, 0.0, std::numeric_limits<double>::quiet_NaN(), 3.5};
+    const std::array<std::uint8_t, 4> validity{1, 0, 1, 1};
+    // Measured zero, an observed but independently invalid code, and a large valid code.
+    const std::int64_t largest = (std::int64_t{1} << (bits - (signedSamples ? 1 : 0))) - 1;
+    const std::array<std::int64_t, 4> values{0, signedSamples ? -2 : 2,
+        signedSamples ? -largest : largest, largest};
+    const int containerBits = bits <= 8 ? 8 : bits <= 16 ? 16 : bits <= 32 ? 32 : 64;
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 2, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.addZ(z.data());
+    range.addConfidence(control.data());
+
+    GraphicsSampleComponentLayout layout;
+    layout.extent = GraphicsSampleExtent{2U, 2U};
+    layout.parts.resize(1U);
+    auto& channel = layout.channels.emplace_back();
+    channel.type = signedSamples ? GraphicsSampleType::Signed : GraphicsSampleType::Unsigned;
+    channel.bits = static_cast<std::uint8_t>(bits);
+    channel.position.emplace();
+    channel.position->groupStepBits = static_cast<std::uint64_t>(containerBits);
+    channel.position->rowStepBits = containerBits * 2;
+    channel.position->wordBits = static_cast<std::uint8_t>(containerBits);
+    channel.position->byteOrder = graphics_channel_detail::littleEndianHost()
+        ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+    // The producer's received bytes stay alive through publish().
+    std::array<std::uint8_t, sizeof(std::uint64_t) * 4U> bytes{};
+    const auto add = [&](auto zero) {
+        using Sample = decltype(zero);
+        std::array<Sample, 4> stored{};
+        std::transform(values.begin(), values.end(), stored.begin(), [](const auto value) { return static_cast<Sample>(value); });
+        const std::size_t receivedBytes = (partial ? 3U : 4U) * sizeof(Sample);
+        std::memcpy(bytes.data(), stored.data(), receivedBytes);
+        return builder.addSourceComponent("width", layout, {{bytes.data(), receivedBytes}}).channel(0U);
+    };
+    ScalarField& field = range->scalarFields.emplace_back();
+    field.name = "Width";
+    // An explicitly declared precision may differ from the channel's significant bits.
+    field.descriptor = {"native.width", "Width", "", MeasurementValueDomain::Native,
+                        MeasurementSampleKind::GridSample, static_cast<std::uint8_t>(explicitDescriptor ? bits - 1 : 0)};
+    if (signedSamples)
+        field.values.samples = containerBits == 8 ? add(std::int8_t{}) : containerBits == 16 ? add(std::int16_t{})
+            : containerBits == 32 ? add(std::int32_t{}) : add(std::int64_t{});
+    else
+        field.values.samples = containerBits == 8 ? add(std::uint8_t{}) : containerBits == 16 ? add(std::uint16_t{})
+            : containerBits == 32 ? add(std::uint32_t{}) : add(std::uint64_t{});
+    if (withValidity) range.addValidity(field.values, validity.data());
+    range->intensity = field.values;
+    range->intensityField = {"native.intensity", "Intensity", "", MeasurementValueDomain::Native,
+                            MeasurementSampleKind::GridSample, 0};
+    const auto published = builder.publish();
+    QVERIFY2(published, published.reason().c_str());
+    const GraphicsFrame& original = published.value();
+    const ScalarField& originalField = original.firstRange()->payload.scalarFields.front();
+    const auto before = original.read(originalField.values);
+    QVERIFY2(before.samples(), before.samples().problem());
+    QCOMPARE(before.samples().channel().bits, static_cast<std::uint8_t>(bits));
+    QCOMPARE(before.samples().isComplete(), !partial);
+    for (int index = 0; index < (partial ? 3 : 4); ++index)
+        QVERIFY(before.samples().exactValue(index % 2, index / 2) == GraphicsNumber(values[std::size_t(index)]));
+
+    const QString path = directory.filePath("range." + extension);
+    const auto saved = extension == "vti" ? GraphicsSceneFileIO::saveVti(original, path)
+                                         : GraphicsSceneFileIO::saveVts(original, path);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const RangeFrame& reopened = loaded.frame.firstRange()->payload;
+    QCOMPARE(reopened.scalarFields.size(), std::size_t{1});
+    const ScalarField& afterField = reopened.scalarFields.front();
+    QCOMPARE(afterField.name, originalField.name);
+    const auto after = loaded.frame.read(afterField.values);
+    QVERIFY(after.samples());
+    QCOMPARE(after.samples().channel().type, before.samples().channel().type);
+    QCOMPARE(int(after.samples().channel().bits), bits);
+    QCOMPARE(int(after.samples().channel().position->wordBits), containerBits);
+    QCOMPARE(afterField.descriptor.bitsPerSample, originalField.descriptor.bitsPerSample);
+    QVERIFY(sameMeasurementNumericIdentity(measurementFieldIdentity(original, originalField.values, originalField.descriptor),
+        measurementFieldIdentity(loaded.frame, afterField.values, afterField.descriptor)));
+    const auto intensity = loaded.frame.read(reopened.intensity);
+    QCOMPARE(int(intensity.samples().channel().bits), bits);
+    QCOMPARE(int(intensity.samples().channel().position->wordBits), containerBits);
+    QCOMPARE(reopened.intensityField.bitsPerSample, original.firstRange()->payload.intensityField.bitsPerSample);
+    QVERIFY(sameMeasurementNumericIdentity(
+        measurementFieldIdentity(original, original.firstRange()->payload.intensity, original.firstRange()->payload.intensityField),
+        measurementFieldIdentity(loaded.frame, reopened.intensity, reopened.intensityField)));
+    if (bits > 32)
+    {
+        std::array<double, 2> beforeRow{}, afterRow{};
+        QVERIFY(before.samples().readRow(0, 0, beforeRow.data(), 2));
+        QVERIFY(after.samples().readRow(0, 0, afterRow.data(), 2));
+        QCOMPARE(beforeRow, afterRow);
+        QVERIFY(before.samples().readRow(1, 0, beforeRow.data(), 2));
+        QVERIFY(after.samples().readRow(1, 0, afterRow.data(), 2));
+        if (partial)
+        {
+            QCOMPARE(afterRow[0], beforeRow[0]);
+            QVERIFY(std::isnan(beforeRow[1]));
+            QCOMPARE(afterRow[1], 0.0); // VTK placeholder, masked out below.
+        }
+        else QCOMPARE(beforeRow, afterRow);
+    }
+
+    int beforeValid = 0, afterValid = 0;
+    for (int index = 0; index < 4; ++index)
+    {
+        const int x = index % 2, y = index / 2;
+        const auto expected = before.physical(x, y);
+        const auto actual = after.physical(x, y);
+        QCOMPARE(actual, expected);
+        QCOMPARE(intensity.physical(x, y), expected);
+        if (expected) ++beforeValid;
+        if (actual) ++afterValid;
+        if (!partial || index != 3)
+        {
+            QVERIFY(before.samples().exactValue(x, y) == GraphicsNumber(values[std::size_t(index)]));
+            QVERIFY(after.samples().exactValue(x, y) == before.samples().exactValue(x, y));
+        }
+    }
+    QCOMPARE(beforeValid, (partial ? 3 : 4) - (withValidity ? 1 : 0));
+    QCOMPARE(afterValid, beforeValid);
+    QVERIFY(after.physical(0, 0) == 0.0);
+    if (partial)
+    {
+        QVERIFY(!before.samples().exactValue(1, 1));
+        QVERIFY(after.samples().exactValue(1, 1) == GraphicsNumber(0));
+        QVERIFY(!after.physical(1, 1));
+    }
+    const auto floating = loaded.frame.read(reopened.confidence);
+    QCOMPARE(floating.samples().channel().type, GraphicsSampleType::Float);
+    QCOMPARE(int(floating.samples().channel().bits), 64);
+    QVERIFY(floating.physical(0, 0) == 1.25 && !floating.physical(0, 1));
+    QVERIFY(floating.physical(1, 0) == 0.0 && floating.physical(1, 1) == 3.5);
 }
 
 void GraphicsSceneFileLoaderTests::integersThatDoubleRoundsSurviveFiles()
@@ -11036,6 +11297,151 @@ void GraphicsSceneFileLoaderTests::coverageOfAnEditedImageSurvivesAFile()
     QCOMPARE(graphicsImageScalarAt(imageHandle(loaded.frame),0,0),9.0);
 }
 
+void GraphicsSceneFileLoaderTests::pngNativeColorDepthSurvivesFileOpen_data()
+{
+    QTest::addColumn<QImage::Format>("format");
+    QTest::newRow("rgb16") << QImage::Format_RGBX64;
+    QTest::newRow("rgba16") << QImage::Format_RGBA64;
+    QTest::newRow("rgb8") << QImage::Format_RGB888;
+    QTest::newRow("rgba8") << QImage::Format_RGBA8888;
+    QTest::newRow("mono8") << QImage::Format_Grayscale8;
+    QTest::newRow("mono16") << QImage::Format_Grayscale16;
+}
+
+void GraphicsSceneFileLoaderTests::pngNativeColorDepthSurvivesFileOpen()
+{
+    QFETCH(QImage::Format, format);
+    const bool wide = format == QImage::Format_RGBX64 || format == QImage::Format_RGBA64
+        || format == QImage::Format_Grayscale16;
+    const bool mono = format == QImage::Format_Grayscale8 || format == QImage::Format_Grayscale16;
+    const bool alpha = format == QImage::Format_RGBA64 || format == QImage::Format_RGBA8888;
+    const int componentBits = wide ? 16 : 8;
+    const std::array<std::array<unsigned, 4>, 2> values = wide
+        ? std::array<std::array<unsigned, 4>, 2>{{{0x1234, 0x3456, 0x789a, 0x4123}, {0x1235, 0x3457, 0x789b, 0x4124}}}
+        : std::array<std::array<unsigned, 4>, 2>{{{17, 34, 51, 85}, {18, 35, 52, 86}}};
+    QImage image(2, 1, format);
+    for (int x = 0; x < 2; ++x)
+    {
+        const auto& value = values[x];
+        if (mono && wide) reinterpret_cast<std::uint16_t*>(image.scanLine(0))[x] = static_cast<std::uint16_t>(value[0]);
+        else if (mono) image.scanLine(0)[x] = static_cast<unsigned char>(value[0]);
+        else if (wide) reinterpret_cast<QRgba64*>(image.scanLine(0))[x] = QRgba64::fromRgba64(value[0], value[1],
+            value[2], alpha ? value[3] : 65535);
+        else image.setPixelColor(x, 0, QColor(value[0], value[1], value[2], alpha ? value[3] : 255));
+    }
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("native.png"));
+    QVERIFY(image.save(path, "PNG"));
+    const auto check = [&](const GraphicsFrame& frame) {
+        QVERIFY(frame.firstImage());
+        const auto handle = imageHandle(frame);
+        const GraphicsImageReader reader(handle);
+        QCOMPARE(reader.info.componentBits, componentBits);
+        if (wide && !mono) QCOMPARE(imageFormat(handle), alpha ? GraphicsPixelFormat::RGBa16 : GraphicsPixelFormat::RGB16);
+        if (mono) QCOMPARE(imageFormat(handle), wide ? GraphicsPixelFormat::Mono16 : GraphicsPixelFormat::Mono8);
+        if (alpha) QVERIFY(reader.info.alpha);
+        if (wide && !alpha && !mono) QVERIFY(!reader.info.alpha && !handle->channels[3]);
+        const int channelCount = mono ? 1 : alpha ? 4 : 3;
+        for (int channel = 0; channel < channelCount; ++channel)
+        {
+            const auto samples = frame.read(handle->channels[channel]);
+            QCOMPARE(samples.channel().type, GraphicsSampleType::Unsigned);
+            QCOMPARE(samples.channel().bits, static_cast<std::uint16_t>(componentBits));
+            for (int x = 0; x < 2; ++x)
+                QVERIFY(samples.exactValue(x, 0) == GraphicsNumber(values[x][channel]));
+        }
+    };
+    auto context = GraphicsFrameContext::local();
+    const auto scene = configuredGraphicsViewerFileService()->load(path, context);
+    QVERIFY2(scene.succeeded(), qPrintable(scene.diagnostic));
+    QCOMPARE(scene.sources.size(), std::size_t(1));
+    const auto& frame = *scene.sources.front().root;
+    check(frame);
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath(QStringLiteral("native.gfd")));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto reopened = GraphicsSceneFileLoader::load(saved.filePath, context);
+    QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
+    check(reopened.frame);
+    if (format == QImage::Format_RGBA64)
+    {
+        const auto premultiplied = image.convertToFormat(QImage::Format_RGBA64_Premultiplied);
+        const auto straight = premultiplied.convertToFormat(QImage::Format_RGBA64);
+        GraphicsFrameAssembler builder(context);
+        auto native = graphicsImageFromQImage(builder, premultiplied);
+        QVERIFY(native);
+        addGraphicsImage(builder, "image", std::move(native).value(), "Image");
+        const auto published = std::move(builder).publish();
+        QVERIFY(published);
+        const auto handle = imageHandle(published.value());
+        QCOMPARE(imageFormat(handle), GraphicsPixelFormat::RGBa16);
+        for (int x = 0; x < 2; ++x)
+        {
+            const QRgba64 expected = reinterpret_cast<const QRgba64*>(straight.constScanLine(0))[x];
+            const std::array<std::uint16_t, 4> expectedCodes{expected.red(), expected.green(), expected.blue(), expected.alpha()};
+            for (int c = 0; c < 4; ++c)
+                QVERIFY(published.value().read(handle->channels[c]).exactValue(x, 0) == GraphicsNumber(expectedCodes[c]));
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::pnmColorSaveOpensWithoutChangingDepthImport()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto binaryPath = directory.filePath(QStringLiteral("color.pnm"));
+    const auto asciiPath = directory.filePath(QStringLiteral("ascii.pnm"));
+    const auto depthPath = directory.filePath(QStringLiteral("depth.pnm"));
+    const auto wideAsciiPath = directory.filePath(QStringLiteral("wide-ascii.pnm"));
+    const auto wideBinaryPath = directory.filePath(QStringLiteral("wide-binary.pnm"));
+    const auto otherMaxPath = directory.filePath(QStringLiteral("other-max.pnm"));
+    QImage image(2, 1, QImage::Format_RGB888);
+    image.setPixelColor(0, 0, QColor(17, 34, 51));
+    image.setPixelColor(1, 0, QColor(128, 63, 4));
+    const auto saved = GraphicsImageFileWriter::saveImage(image, binaryPath);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(write(asciiPath, QByteArray("P3\n2 1\n255\n17 34 51 128 63 4\n")));
+    QVERIFY(write(depthPath, QByteArray("P5\n2 1\n255\n") + QByteArray::fromHex("113f")));
+    QVERIFY(write(wideAsciiPath, QByteArray("P3\n2 1\n65535\n4660 13398 30874 4661 13399 30875\n")));
+    QVERIFY(write(wideBinaryPath, QByteArray("P6\n2 1\n65535\n") + QByteArray::fromHex("12343456789a12353457789b")));
+    QVERIFY(write(otherMaxPath, QByteArray("P3\n2 1\n100\n17 34 51 95 63 4\n")));
+    auto context = GraphicsFrameContext::local();
+    const auto* service = configuredGraphicsViewerFileService();
+    for (const auto& path : {saved.filePath, asciiPath})
+    {
+        const auto scene = service->load(path, context);
+        QVERIFY2(scene.succeeded(), qPrintable(scene.diagnostic));
+        QCOMPARE(scene.sources.size(), std::size_t(1));
+        const auto& frame = *scene.sources.front().root;
+        QVERIFY(frame.firstImage() && !frame.firstRange());
+        const auto handle = imageHandle(frame);
+        QImage buffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(handle, buffer, QSize{}, 1);
+        QCOMPARE(raster.pixelColor(0, 0), image.pixelColor(0, 0));
+        QCOMPARE(raster.pixelColor(1, 0), image.pixelColor(1, 0));
+        // Explicit scene/depth import still refuses color PNM.
+        QVERIFY(!GraphicsSceneFileLoader::load(path, context).succeeded());
+    }
+    for (const auto& path : {wideAsciiPath, wideBinaryPath, otherMaxPath})
+    {
+        const auto scene = service->load(path, context);
+        QVERIFY(!scene.succeeded());
+        QVERIFY2(scene.diagnostic.contains(QStringLiteral("maxval 255")), qPrintable(scene.diagnostic));
+        QVERIFY(scene.diagnostic.contains(QStringLiteral("No lossy conversion")));
+    }
+    const auto depth = service->load(depthPath, context);
+    QVERIFY2(depth.succeeded(), qPrintable(depth.diagnostic));
+    const auto& frame = *depth.sources.front().root;
+    QVERIFY(frame.firstRange() && !frame.firstImage());
+    const auto z = frame.read(frame.firstRange()->payload.z);
+    QCOMPARE(z.samples().exactValue(0, 0), std::optional(GraphicsNumber(17)));
+    QCOMPARE(z.samples().exactValue(1, 0), std::optional(GraphicsNumber(63)));
+}
+
 void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor_data()
 {
     QTest::addColumn<bool>("wide");
@@ -11050,6 +11456,10 @@ void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor_data(
     QTest::newRow("rgba16-tile-big-endian") << true << true << false << false << false;
     QTest::newRow("gray8-strip") << false << false << false << true << false;
     QTest::newRow("gray8-tile") << false << true << false << true << false;
+    QTest::newRow("gray8-separate-strip") << false << false << true << true << false;
+    QTest::newRow("gray8-separate-tile") << false << true << true << true << false;
+    QTest::newRow("gray8-separate-strip-right-to-left") << false << false << true << true << true;
+    QTest::newRow("gray8-separate-tile-right-to-left") << false << true << true << true << true;
     QTest::newRow("gray8-strip-right-to-left") << false << false << false << true << true;
     QTest::newRow("gray8-tile-right-to-left") << false << true << false << true << true;
 }
