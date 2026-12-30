@@ -83,6 +83,8 @@ public:
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept;
     void setPointCloudRenderOptions(const PointCloudRenderOptions& options);
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept;
+    /** The range of the first frame for the scalar colors of the next one, see ge::rhi::DrawCore. */
+    [[nodiscard]] std::optional<ScalarRange> pinnedScalarRange(bool surface) const;
     void setInitialViewHint(std::optional<InitialView3D> view);
     [[nodiscard]] std::optional<InitialView3D> establishedView() const;
     [[nodiscard]] InitialView3D currentCameraView() const;

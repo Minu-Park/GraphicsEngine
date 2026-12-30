@@ -6,6 +6,10 @@
 - A native TIFF save that would lose missing samples or cells whose coverage is Unavailable or Unknown is refused with a recommendation to save as GFD. The rendered/displayed image save keeps its existing preview.
 - A four-sample RGB TIFF is RGBA only when ExtraSamples declares associated or unassociated alpha; an unspecified fourth sample stays an unknown-role channel and is not used as opacity.
 - VTP import prefers an explicitly named typed RGB or RGBA array over unnamed byte-color detection; ordinary legacy byte RGB files still load.
+- Native image analysis keeps each channel's own number type, bit count, role, name and unit: RGB565p/BGR565p use 5/6/5 bits and 32/64/32 bins, mixed channel types keep their own domains, and single Confidence or DisparityError channels keep that identity.
+- Scalar-image Surface3D excludes cells whose coverage report marks them Unavailable or Unknown from geometry and picking, while an absent report and the 2D preview remain unchanged.
+- 3D Rainbow auxiliary scalar ranges are measured and applied in `double` with exact 64-bit integers, storing only the Float32 color-table position per vertex, so nearby Float64 values stay distinguishable under automatic, fixed and FirstFrame ranges.
+- Tilted VTI planes are refused with a GFD recommendation instead of loading as an axis-aligned Range; in-plane oriented and axis-aligned VTI files keep their coordinates.
 - Native image analysis, display, previews, scalar surfaces and save operations now read the channels of the same retained frame. The image payload and file layouts are unchanged.
 
 - The frame headers can describe the samples of an original source component as channels and read their exact stored values through one reader, `GraphicsChannelReader`, for all published PFNC and GigE Vision formats whose arrangement is documented. A producer that calculates samples opens the received bytes with `readGraphicsSamples()`, without a copy.

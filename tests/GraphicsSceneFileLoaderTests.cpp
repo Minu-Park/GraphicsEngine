@@ -1207,6 +1207,7 @@ private slots:
     void importsVtiExtentOrigin_data();
     void importsVtiExtentOrigin();
     void importsVtiInPlaneDirection();
+    void refusesTiltedVtiPlane();
     void savesOrthogonalAffineRangeAsVti_data();
     void savesOrthogonalAffineRangeAsVti();
     void rangeGeometryPreservesLengthUnit_data();
@@ -1898,6 +1899,37 @@ void GraphicsSceneFileLoaderTests::importsVtiInPlaneDirection()
     const auto lastAuthored = xyOf(openedRange(authored.frame), 5U, GraphicsLengthUnit::Unspecified);
     QCOMPARE(lastAuthored[0], 14.0);
     QCOMPARE(lastAuthored[1], 23.0);
+}
+
+void GraphicsSceneFileLoaderTests::refusesTiltedVtiPlane()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath(QStringLiteral("tilted.vti"));
+    auto image = vtkSmartPointer<vtkImageData>::New();
+    image->SetExtent(0, 2, 0, 1, 0, 0);
+    image->SetOrigin(1.0, 2.0, 3.0);
+    image->SetSpacing(0.5, 0.25, 1.0);
+    // A 45-degree tilt about X: the row direction has a nonzero Z part.
+    const double c = std::sqrt(0.5);
+    image->SetDirectionMatrix(1.0, 0.0, 0.0,
+                              0.0, c, -c,
+                              0.0, c, c);
+    auto height = vtkSmartPointer<vtkFloatArray>::New();
+    height->SetName("Z");
+    for (int sample = 0; sample < 6; ++sample) height->InsertNextValue(float(sample));
+    image->GetPointData()->AddArray(height);
+    auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+    writer->SetFileName(QFile::encodeName(path).constData());
+    writer->SetInputData(image);
+    writer->SetDataModeToAscii();
+    QCOMPARE(writer->Write(), 1);
+
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY(!loaded.succeeded());
+    QVERIFY(!loaded.frame.hasRangeFrame());
+    QVERIFY2(loaded.diagnostic.contains(QStringLiteral("tilted")), qPrintable(loaded.diagnostic));
+    QVERIFY2(loaded.diagnostic.contains(QStringLiteral("GFD")), qPrintable(loaded.diagnostic));
 }
 
 void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti_data()

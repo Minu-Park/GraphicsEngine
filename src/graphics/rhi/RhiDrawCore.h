@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -89,15 +90,15 @@ struct GeometryVertexSource
 
 using InspectionSource = std::variant<OrganizedSource, ScalarImageSource, GeometryVertexSource>;
 
-/** One measured value per vertex, for the Rainbow colors. */
+/** The colors of one scalar field for a range of its values. Another range needs other positions. */
 struct ScalarChannel
 {
     ScalarFieldChoice source;
+    // Position in the Rainbow color table for each vertex, in [0, 1].
+    // invalidScalar marks a sample that is not a finite measurement.
     std::vector<float> values;
-    // Of the finite values; without one the channel has no range.
-    bool hasRange = false;
-    double minimum = 0.0;
-    double maximum = 0.0;
+    ScalarRange originalRange; // Of the values; FirstFrame pins it.
+    ScalarRange displayRange;  // From the first to the last color.
 };
 
 struct DrawPayload
@@ -200,11 +201,11 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
     const std::atomic<bool>* cancelled = nullptr);
 
 /**
- * Adds the scalar channel that `settings` show for this payload, if any. DrawCore
+ * Adds the scalar channel that `colors` show for this payload, if any. DrawCore
  * does the same for a payload that lacks it; a worker does it earlier. False
  * only when cancelled.
  */
-bool selectScalars(DrawPayload&, const ColorMappingSettings& settings, const std::atomic<bool>* cancelled = nullptr);
+bool selectScalars(DrawPayload&, const ScalarColors& colors, const std::atomic<bool>* cancelled = nullptr);
 
 inline const QColor clearColor{22, 26, 33};
 
@@ -222,6 +223,9 @@ public:
     // wireframe need a device with line polygons; without it the fill is drawn.
     void setSurfaceOptions(const SurfaceRenderOptions&);
     void setPointCloudOptions(const PointCloudRenderOptions&);
+    // The first range of the scalar field that the settings show with FirstFrame.
+    // A worker that packs the next frame needs it.
+    [[nodiscard]] std::optional<ScalarRange> pinnedScalarRange(bool surface) const;
     bool setCamera(const GraphicsCameraState&);
     void setScreenProjection(GraphicsScreenProjection::Transform);
     // Geometry above uploadPieceBytes reaches the GPU over several draws. Until
@@ -348,8 +352,8 @@ private:
     QRhi* m_rhi = nullptr;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_cloudOptions;
-    PinnedRainbowRanges m_surfacePins;
-    PinnedRainbowRanges m_cloudPins;
+    std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange> m_surfacePins;
+    std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange> m_cloudPins;
     std::size_t m_geometryUploads = 0;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;

@@ -115,7 +115,9 @@ conversion for known length units and bare numbers for Unspecified. Import of an
 actual world position of the first sample of the extent and its in-plane
 column/row basis, instead of rounding a regular grid into per-sample Float32
 XY. Explicit GE-authored XY metadata still takes precedence and ordinary
-axis-aligned VTI behavior stays unchanged. VTS writes Double world points
+axis-aligned VTI behavior stays unchanged. A VTI plane whose direction has a Z
+component is not silently treated as an axis-aligned Range; it is refused with
+a reason that recommends GFD. VTS writes Double world points
 and the affine calibration fields for reopening in GE. This is not a general
 tilted/irregular 3D surface or arbitrary precision guarantee.
 In VTS, a missing depth return does not erase separately known physical X/Y,

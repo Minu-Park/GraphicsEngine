@@ -1376,6 +1376,15 @@ GraphicsFrameFileLoadResult loadVti(const QString& filePath, GraphicsFrameContex
                            QStringLiteral("Only a single 2D VTI plane is supported."),
                            GraphicsSceneFileKind::DepthRaster);
     }
+    const auto* direction = image->GetDirectionMatrix();
+    // A plane whose column or row direction leaves the XY plane cannot be
+    // represented as an axis-aligned Range; never round it into one.
+    if (direction && (direction->GetElement(2, 0) != 0.0 || direction->GetElement(2, 1) != 0.0))
+    {
+        return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedTopology,
+                           QStringLiteral("A tilted VTI plane is not an axis-aligned Range. Save or convert it as GFD."),
+                           GraphicsSceneFileKind::DepthRaster);
+    }
     double origin[3]{};
     double spacing[3]{};
     image->GetOrigin(origin);
@@ -1387,12 +1396,10 @@ GraphicsFrameFileLoadResult loadVti(const QString& filePath, GraphicsFrameContex
     const double firstX = origin[0] + static_cast<double>(extent[0]) * spacing[0];
     const double firstY = origin[1] + static_cast<double>(extent[2]) * spacing[1];
     std::optional<AffineGridXY> affine;
-    const auto* direction = image->GetDirectionMatrix();
     // Do not change the existing axis-aligned path. For an oriented grid lying
     // in the XY plane, VTK's first point includes extent and direction; its
     // columns give the basis, not the diagonal entries of the spacing alone.
-    if (direction && direction->GetElement(2, 0) == 0.0 && direction->GetElement(2, 1) == 0.0
-        && (direction->GetElement(0, 0) != 1.0 || direction->GetElement(1, 1) != 1.0
+    if (direction && (direction->GetElement(0, 0) != 1.0 || direction->GetElement(1, 1) != 1.0
             || direction->GetElement(0, 1) != 0.0 || direction->GetElement(1, 0) != 0.0))
     {
         double first[3]{};
