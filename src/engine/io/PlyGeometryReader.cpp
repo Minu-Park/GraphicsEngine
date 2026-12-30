@@ -442,7 +442,8 @@ struct PlyVertexTargets
     bool hasTexcoords = false;
     std::vector<int> roles;
     std::vector<vtkSmartPointer<vtkDataArray>> scalarArrays;
-    vtkSmartPointer<vtkUnsignedCharArray> colorArray;
+    vtkSmartPointer<vtkDataArray> colorArray;
+    bool typedColor = false;
     vtkSmartPointer<vtkFloatArray> normalArray;
     vtkSmartPointer<vtkFloatArray> texcoordArray;
 };
@@ -856,8 +857,18 @@ bool readPlyGeometry(const QString& filePath, GraphicsSceneFileError& error,
     points->SetNumberOfPoints(vertexCount);
     if (hasRgb)
     {
-        targets.colorArray = vtkSmartPointer<vtkUnsignedCharArray>::New();
-        targets.colorArray->SetNumberOfComponents(hasAlpha ? 4 : 3);
+        const auto propertyType = [&](const char* name) {
+            const auto found = std::find_if(vertexElement.properties.begin(), vertexElement.properties.end(),
+                [&](const PlyProperty& property) { return property.name == name; });
+            return found == vertexElement.properties.end() ? PlyType::Invalid : found->scalarType;
+        };
+        const PlyType colorType = propertyType(redName);
+        targets.typedColor = colorType == propertyType(greenName) && colorType == propertyType(blueName)
+            && (colorType == PlyType::UInt16 || colorType == PlyType::UInt32
+                || colorType == PlyType::Float32 || colorType == PlyType::Float64);
+        targets.colorArray = vtkSmartPointer<vtkDataArray>::Take(vtkDataArray::CreateDataArray(
+            targets.typedColor ? plyArrayType(colorType) : VTK_UNSIGNED_CHAR));
+        targets.colorArray->SetNumberOfComponents(hasAlpha && !targets.typedColor ? 4 : 3);
         targets.colorArray->SetNumberOfTuples(vertexCount);
     }
     if (targets.hasNormals)
@@ -994,7 +1005,11 @@ bool readPlyGeometry(const QString& filePath, GraphicsSceneFileError& error,
                 points->SetPoint(static_cast<vtkIdType>(record), x, y, z);
                 if (targets.colorArray)
                 {
-                    if (hasAlpha)
+                    if (targets.typedColor)
+                    {
+                        targets.colorArray->SetTuple3(static_cast<vtkIdType>(record), color[0], color[1], color[2]);
+                    }
+                    else if (hasAlpha)
                     {
                         targets.colorArray->SetTuple4(static_cast<vtkIdType>(record),
                             plyColorByte(color[0]), plyColorByte(color[1]),
@@ -1116,7 +1131,7 @@ bool readPlyGeometry(const QString& filePath, GraphicsSceneFileError& error,
     vtkPointData* const pointData = output->GetPointData();
     if (targets.colorArray)
     {
-        targets.colorArray->SetName(hasAlpha ? "RGBA" : "RGB");
+        targets.colorArray->SetName(targets.colorArray->GetNumberOfComponents() == 4 ? "RGBA" : "RGB");
         pointData->AddArray(targets.colorArray);
     }
     if (targets.normalArray)

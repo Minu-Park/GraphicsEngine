@@ -19,19 +19,27 @@
 #include <limits>
 #include <exception>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace
 {
-/** The bytes that a file gives as colors of its points, or null. */
+/** Recognizes legacy byte colors and explicitly named homogeneous typed RGB arrays. */
 vtkDataArray* pointColors(vtkPointData* const pointData, const vtkIdType pointCount)
 {
     for (int index = 0; index < pointData->GetNumberOfArrays(); ++index)
     {
         vtkDataArray* const array = pointData->GetArray(index);
         if (array && array->GetNumberOfTuples() == pointCount && array->GetNumberOfComponents() >= 3
-            && array->GetNumberOfComponents() <= 4 && array->GetDataType() == VTK_UNSIGNED_CHAR)
-            return array;
+            && array->GetNumberOfComponents() <= 4)
+        {
+            const int type = array->GetDataType();
+            if (type == VTK_UNSIGNED_CHAR) return array;
+            const std::string_view name = array->GetName() ? array->GetName() : "";
+            if ((name == "RGB" || name == "RGBA")
+                && (type == VTK_UNSIGNED_SHORT || type == VTK_UNSIGNED_INT || type == VTK_FLOAT || type == VTK_DOUBLE))
+                return array;
+        }
     }
     return nullptr;
 }

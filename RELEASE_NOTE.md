@@ -29,7 +29,7 @@
 
 - Geometry derived from a Range keeps Float64 coordinates where Float32 would round them, so a nanometre survives far from the origin in the cloud, the mesh and their exports.
 
-- PLY and VTP keep the types of coordinates, colors and scalar fields in both directions. Saving refuses a second field with the same name instead of losing one, and an ASCII PLY number outside its declared integer type is refused.
+- PLY and VTP keep the types of coordinates, complete homogeneous UInt8/16/32 and Float32/64 point colors, and scalar fields in both directions. Range-derived geometry retains display RGB8; unsupported direct color contracts recommend GFD. Saving refuses a second field with the same name instead of losing one, and an ASCII PLY number outside its declared integer type is refused.
 
 - The hover text of a point or a mesh shows every scalar field with its name. A mesh showed its first field as `S`.
 
