@@ -52,6 +52,7 @@
 - `publish()` refuses an image whose `significantBits` are more than its samples have, for example 16 for Mono8. A histogram of such an image had 65536 codes before.
 
 - Results of two scalar fields with the same name are compared only if their numbers mean the same: unsigned with unsigned of the same bit count, and codes not with calibrated values. A field without a description was compared by its name alone before. Values with a unit or a calibration stay comparable.
+- Line Profile Inspect and comparisons keep the selected sample position even when a channel is unavailable; the readout and delta show n/a instead of borrowing a neighboring ordinate. Projection axis switches immediately restore the comparison readout of previously selected intervals.
 
 - `publish()` refuses point clouds and surfaces with two scalar fields of the same name or one without a name, as it does for a Range. Only the first of two such fields could be shown before.
 

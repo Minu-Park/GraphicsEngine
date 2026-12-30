@@ -1,4 +1,6 @@
 #include "graphics/plot/PlotViewWidget.h"
+#include "GraphicsStandardRgbPlanarSourceFixture.h"
+#include "engine/analysis/AnalysisCalculator.h"
 #include "TestHangLimit.h"
 
 #include <QApplication>
@@ -567,6 +569,127 @@ private slots:
         QVERIFY(widget.setInteractionState(state)); QCOMPARE(widget.interactionState().xField.id, std::string("axis-y"));
         widget.setProjectionAxis(Qt::Horizontal); QCOMPARE(widget.interactionState().pinnedX, std::optional<double>(0));
         widget.clearInteractionState(); widget.setProjectionAxis(Qt::Vertical); QVERIFY(!widget.interactionState().pinnedX);
+    }
+
+    void lineInspectionKeepsUnavailableOriginalChannelAtSelectedX_data()
+    {
+        QTest::addColumn<bool>("partial");
+        QTest::newRow("partially-received-green") << true;
+        QTest::newRow("complete-rgb") << false;
+    }
+
+    void lineInspectionKeepsUnavailableOriginalChannelAtSelectedX()
+    {
+        QFETCH(bool, partial);
+        namespace rgb = GraphicsStandardRgbPlanarSourceFixture;
+        auto original = rgb::bytes();
+        if (partial) original[1].resize(1U); // A normal producer received only the first green sample.
+        const auto layout = rgb::layout();
+        std::array<GraphicsSamplePartSource, 3> parts{};
+        for (std::size_t i = 0; i < parts.size(); ++i) parts[i] = {original[i].data(), original[i].size()};
+        GraphicsFrameBuilder builder;
+        const auto source = builder.addSourceComponent("planes", layout, parts.data(), parts.size());
+        builder.addImage("image", source);
+        const auto published = builder.publish();
+        QVERIFY(published);
+        const GraphicsImageHandle image(published.value(), published.value().images().front());
+        AnalysisRequest request;
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 2, 0);
+        const auto profile = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(profile.series.size(), 3);
+        for (const auto& series : profile.series) QCOMPARE(series.x, QVector<double>({0, 1, 2}));
+        QCOMPARE(profile.series[0].y[1], double(rgb::colors[0][1][0]));
+        QCOMPARE(profile.series[2].y[1], double(rgb::colors[0][1][2]));
+        if (partial) QVERIFY(std::isnan(profile.series[1].y[1]));
+        else QCOMPARE(profile.series[1].y[1], double(rgb::colors[0][1][1]));
+
+        PlotViewWidget widget;
+        widget.setAnalysisDataset(profile);
+        PlotInteractionState state;
+        state.pinnedX = 0.;
+        state.liveX = 1.;
+        QVERIFY(widget.setInteractionState(state));
+        const auto inspection = widget.interactionState();
+        QCOMPARE(inspection.pinnedX, std::optional(0.));
+        QCOMPARE(inspection.liveX, std::optional(1.));
+        QCOMPARE(inspection.pinnedValues.size(), 3);
+        QCOMPARE(inspection.liveValues.size(), 3);
+        for (int channel = 0; channel < 3; ++channel)
+        {
+            QCOMPARE(inspection.pinnedValues[channel].x, std::optional(0.));
+            QCOMPARE(inspection.pinnedValues[channel].y, std::optional(double(rgb::colors[0][0][channel])));
+            QCOMPARE(inspection.liveValues[channel].x, std::optional(1.));
+            const auto annotation = widget.inspectYAnnotation(widget.m_data.series[channel], 1.);
+            if (partial && channel == 1)
+            {
+                QVERIFY(!inspection.liveValues[channel].y);
+                QCOMPARE(inspection.liveValues[channel].sampleCount, std::uint64_t(0));
+                QVERIFY2(annotation.endsWith(QStringLiteral("n/a")), qPrintable(annotation));
+            }
+            else
+            {
+                QCOMPARE(inspection.liveValues[channel].y, std::optional(double(rgb::colors[0][1][channel])));
+                QVERIFY(!annotation.contains(QStringLiteral("n/a")));
+            }
+        }
+        const auto lines = widget.inspectComparisonDeltaLines();
+        QCOMPARE(readoutText(widget), lines.join(QLatin1Char('\n')));
+        const int green = lines.indexOf(profile.series[1].name);
+        QVERIFY(green >= 0 && green + 1 < lines.size());
+        QCOMPARE(lines[green + 1].endsWith(QStringLiteral("n/a")), partial);
+    }
+
+    void projectionAxisRestoresCompletedComparisonReadout()
+    {
+        PlotViewWidget widget;
+        AnalysisDataset data;
+        data.mode = AnalysisMode::ProjectionProfile;
+        AnalysisSeries x;
+        x.role = AnalysisSeriesRole::ProjectionX;
+        x.x = {0, 1, 2, 3};
+        x.y = {1, 3, 5, 7};
+        AnalysisSeries y;
+        y.role = AnalysisSeriesRole::ProjectionY;
+        y.x = {0, 2, 4, 6};
+        y.y = {10, 20, 40, 80};
+        data.series = {x, y};
+        widget.setAnalysisDataset(data);
+        PlotInteractionState state;
+        state.axis = AnalysisSeriesRole::ProjectionX;
+        state.mode = PlotInteractionMode::IntervalCompare;
+        state.intervals = {{0, 1}, {2, 3}};
+        QVERIFY(widget.setInteractionState(state));
+        const auto xReadout = readoutText(widget);
+        QVERIFY(xReadout.contains(QStringLiteral("Delta (B - A)")));
+        QCOMPARE(xReadout, widget.rangeComparisonDeltaLines().join(QLatin1Char('\n')));
+        QCOMPARE(widget.interactionState().intervalValues[0].mean, std::optional(2.));
+        QCOMPARE(widget.interactionState().intervalValues[1].mean, std::optional(6.));
+
+        // Real axis controls; no hover/mouse movement is needed to recompute completed comparisons.
+        widget.m_projectionAxisYButton->click();
+        QVERIFY(widget.interactionState().intervals.empty());
+        QVERIFY(readoutText(widget).isEmpty());
+        widget.m_projectionAxisXButton->click();
+        QCOMPARE(widget.interactionState().intervals, state.intervals);
+        QCOMPARE(readoutText(widget), xReadout);
+
+        const auto xIntervals = state.intervals;
+        state.axis = AnalysisSeriesRole::ProjectionY;
+        state.intervals = {{0, 2}, {4, 6}};
+        QVERIFY(widget.setInteractionState(state));
+        const auto yReadout = readoutText(widget);
+        QVERIFY(yReadout.contains(QStringLiteral("Delta (B - A)")));
+        QVERIFY(yReadout != xReadout);
+        QCOMPARE(widget.interactionState().intervalValues[0].mean, std::optional(15.));
+        QCOMPARE(widget.interactionState().intervalValues[1].mean, std::optional(60.));
+        widget.m_projectionAxisXButton->click();
+        QCOMPARE(widget.interactionState().intervals, xIntervals);
+        QCOMPARE(readoutText(widget), xReadout);
+        widget.m_projectionAxisYButton->click();
+        QCOMPARE(widget.interactionState().intervals, state.intervals);
+        QCOMPARE(readoutText(widget), yReadout);
     }
 
     void liveToggleUsesAnalysisBand()
