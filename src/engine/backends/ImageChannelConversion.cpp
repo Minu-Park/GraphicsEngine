@@ -198,7 +198,7 @@ struct ByteScale
             }
         });
     };
-    const auto color = imageColor(source.name(), source.handle->color);
+    const auto color = shownColor(source.color());
     // The usual colors look the same as in 4:2:2 images, which the display converts itself.
     if (isFullRangeBt601(color))
         return write([](const int y, const int blue, const int red) { return ycbcrToRgb(y, blue, red); });

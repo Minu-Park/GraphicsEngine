@@ -69,7 +69,10 @@ struct GraphicsImage
     int height = 0;
     std::array<GraphicsChannelRef, 4> channels;
     GraphicsColorDescription color;
-    /** Bits that the sensor delivers, if the format has more: 12 for a 12-bit sensor whose samples come as Mono16. Zero if unknown. */
+    /**
+     * Bits that the sensor delivers, if the format has more: 12 for a 12-bit sensor whose samples come as Mono16. Zero if
+     * unknown. They cannot be more than the format has.
+     */
     std::uint8_t significantBits = 0U;
 
     /** Whether size and channels are complete. The frame also checks that the channels exist. */
@@ -78,6 +81,8 @@ struct GraphicsImage
 
 namespace graphics_frame_detail
 {
+inline constexpr const char* kTooManySignificantBits = "the sensor cannot deliver more bits than the samples have";
+
 /** Why a frame cannot hold @p image, or null. The frame also checks the channels that it names. */
 [[nodiscard]] inline const char* payloadProblem(const GraphicsImage& image) noexcept
 {
@@ -85,21 +90,26 @@ namespace graphics_frame_detail
     if (!image.channels.front()) return "there are no samples";
     for (std::size_t i = 1U; i < image.channels.size(); ++i)
         if (image.channels[i] && !image.channels[i - 1U]) return "there is a gap between the channels";
-    return image.significantBits <= 64U ? nullptr : "a sample cannot have so many bits";
+    return image.significantBits <= 64U ? nullptr : kTooManySignificantBits;
 }
 
-/** @p reported, completed with the matrix and the range that the name of a PFNC format says. */
+/**
+ * @p reported, completed with the matrix and the range that the name of a PFNC format says. A name without a number means
+ * BT.601 with the full range (PFNC 2.5, sections 3.1.2 and 8.2.1). Other formats do not change it.
+ */
 [[nodiscard]] inline GraphicsColorDescription namedColor(const std::string_view formatName,
                                                          const GraphicsColorDescription& reported) noexcept
 {
     const auto starts = [&](const std::string_view text) { return formatName.substr(0U, text.size()) == text; };
-    const GraphicsColorMatrix matrix = starts("YCbCr601") ? GraphicsColorMatrix::Bt601
-        : starts("YCbCr709") ? GraphicsColorMatrix::Bt709
-        : starts("YCbCr2020") ? GraphicsColorMatrix::Bt2020 : GraphicsColorMatrix::Unspecified;
+    if (!starts("YCbCr") && !starts("YUV")) return reported;
+    const bool bt601 = starts("YCbCr601");
+    const bool bt709 = starts("YCbCr709");
+    const bool bt2020 = starts("YCbCr2020");
     GraphicsColorDescription color = reported;
-    if (matrix == GraphicsColorMatrix::Unspecified) return color;
-    if (color.matrix == GraphicsColorMatrix::Unspecified) color.matrix = matrix;
-    if (color.range == GraphicsColorRange::Unspecified) color.range = GraphicsColorRange::Limited;
+    if (color.matrix == GraphicsColorMatrix::Unspecified)
+        color.matrix = bt709 ? GraphicsColorMatrix::Bt709 : bt2020 ? GraphicsColorMatrix::Bt2020 : GraphicsColorMatrix::Bt601;
+    if (color.range == GraphicsColorRange::Unspecified)
+        color.range = bt601 || bt709 || bt2020 ? GraphicsColorRange::Limited : GraphicsColorRange::Full;
     return color;
 }
 } // namespace graphics_frame_detail

@@ -637,13 +637,17 @@ public:
             failResource("source-component", id, "the source parts and readable spans do not agree");
             return SourceComponent(*this, index);
         }
+        if (std::all_of(parts, parts + partCount, [](const GraphicsSamplePartSource& part) { return part.bytes == 0U; }))
+            failResource("source-component", id, graphics_frame_detail::kNoReceivedBytes);
         resource.partBytes.resize(partCount);
         for (std::size_t part = 0U; part < partCount && m_error == GraphicsFrameError::None; ++part)
         {
             const auto& source = parts[part];
-            if (!source.data || source.bytes == 0U)
+            // The part keeps its place among the others, and its samples are missing.
+            if (source.bytes == 0U) continue;
+            if (!source.data)
             {
-                failResource("source-component", id, "a source part has no readable bytes");
+                failResource("source-component", id, "a source part has a size but no bytes");
                 break;
             }
             if (placeInput(source.data, source.bytes, 1U, resource.partBytes[part], "source-component", id))
@@ -958,7 +962,7 @@ private:
      * grid takes their place: the colors that the name of the format means, and the coverage report that applies.
      * Neither depends on the values of the pixels.
      */
-    void keepImageMeaning(const GraphicsChannelRef* const edited, const std::size_t count)
+    void keepImageMeaning(const GraphicsChannelRef* const edited, const std::size_t count, const std::size_t copyBits)
     {
         auto& content = m_assembler.content();
         for (auto& image : content.images)
@@ -970,6 +974,8 @@ private:
                 });
             });
             if (!changes) continue;
+            // The bits of the sensor no longer describe samples that cannot hold them.
+            if (image.payload.significantBits > copyBits) image.payload.significantBits = 0U;
             for (const auto& component : content.sourceComponents)
             {
                 if (component.descriptor.id != channels[0U].componentId) continue;
@@ -1068,7 +1074,7 @@ private:
         const std::size_t part = graphics_frame_detail::declareCopiedPart<T>(component, width, height, channels.data(),
                                                                              copies.data(), count);
         component.payload.layout.mosaic = std::move(mosaic);
-        keepImageMeaning(originals.data(), count);
+        keepImageMeaning(originals.data(), count, sizeof(T) * 8U);
         for (std::size_t i = 0U; i < count; ++i)
         {
             const bool images = redirect<GraphicsImage>(originals[i], copies[i]);
@@ -1567,8 +1573,15 @@ private:
     GraphicsSampleComponent component;
     component.layout = layout;
     component.partBytes.reserve(parts.size());
+    bool received = false;
     for (const auto& part : parts)
     {
+        received = received || part.bytes != 0U;
+        if (part.bytes == 0U)
+        {
+            component.partBytes.emplace_back();
+            continue;
+        }
         // The caller owns the bytes. A span needs an owner nevertheless.
         const std::shared_ptr<const void> bytes(part.data, [](const void*) {});
         auto span = assembler.borrow(bytes, static_cast<const std::uint8_t*>(part.data), part.bytes,
@@ -1576,6 +1589,7 @@ private:
         if (!span) return {};
         component.partBytes.push_back(std::move(span).value());
     }
+    if (!received) return {};
     return GraphicsChannelReader(component, graphicsChannelLayout(layout), channel);
 }
 

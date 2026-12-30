@@ -41,7 +41,7 @@ struct GraphicsField
     double offset = 0.0;
     /** Stored value that marks an invalid sample, compared exactly. */
     std::optional<GraphicsNumber> invalidValue;
-    /** Zero marks an invalid sample. For a rule that `invalidValue` cannot express. */
+    /** Zero marks an invalid sample, and so does a mark that is missing or not finite. For a rule that `invalidValue` cannot express. */
     GraphicsChannelRef validity;
 
     [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(samples); }

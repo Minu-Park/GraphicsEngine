@@ -30,6 +30,7 @@ the data contract. This page does not say what a camera can deliver.
   the other byte order, samples in planes and an image with missing samples are shown through a copy.
 - The colors of YCbCr follow the name of the format: BT.601 with the full range for the plain names, and matrix and range
   of BT.601, BT.709 or BT.2020 for the others. `GraphicsImage::color` states what a name does not say.
+  Only for a format without a standard name can both be missing; the status bar then marks the colors as assumed.
 - A mosaic of 2x2 colors is interpolated. Others, with white or 4x4 cells, are shown as single numbers.
 - Coordinates and confidence are shown as stored numbers. Neither the identity nor the image says what unit they have or
   which number means that a measurement is missing. A `RangeFrame` says that.

@@ -2030,6 +2030,27 @@ void laterDescriptionsCrossARecord()
     assert(frame.read(GraphicsChannelRef{"role", 0U}).value(0, 0) == 42.0);
 }
 
+/** A part that was not received has no samples in the record and keeps its place. */
+void absentPartsCrossARecord()
+{
+    const Storage storage;
+    GraphicsFrameAssembler builder;
+    addStoredMonoImage(builder, "i", storage.put<std::uint8_t>(0U, 0U, {42}));
+    GraphicsSampleComponent planes = builder.content().sourceComponents[0].payload;
+    planes.layout.format.reset();
+    planes.layout.standardLayoutFormat.reset();
+    planes.layout.parts.resize(3U, planes.layout.parts[0]);
+    planes.partBytes = {{}, {}, planes.partBytes[0]};
+    builder.content().sourceComponents.push_back({named("planes"), planes, std::nullopt});
+    const auto published = builder.publish();
+    assert(published);
+    const Bytes bytes = write(published.value(), storage);
+    const auto restored = read(bytes, storage);
+    assert(restored && write(restored.value(), storage) == bytes);
+    const auto& parts = restored.value().sourceComponents()[1].payload.partBytes;
+    assert(parts.size() == 3U && parts[0].empty() && parts[1].empty() && parts[2].size() == 1U && parts[2][0] == 42U);
+}
+
 /** A steady stream reuses the storage of earlier frames, and the size of the samples plays no role. */
 void steadyStreamAllocatesNothing()
 {
@@ -2311,6 +2332,7 @@ int main(int argc, char** argv)
     refusalsOfTheStorageArePassedOn();
     everyTextIsCheckedWhenPublishing();
     laterDescriptionsCrossARecord();
+    absentPartsCrossARecord();
     steadyStreamAllocatesNothing();
     oneBlockHoldsTheArraysOfAFrame();
     samplesMoveIntoOneBlock();

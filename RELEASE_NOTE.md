@@ -15,7 +15,15 @@
 
 - A frame of a later version that uses an enumerator this version does not know, for example a new storage kind or sample type, is no longer refused as a whole. The bytes stay, and only the channels concerned cannot be read. See [later versions](docs/architecture/frame-record.md#later-versions).
 
-- An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a `YCbCr601`, `YCbCr709` or `YCbCr2020` format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.
+- A plane of a multipart image that was not received is a part with zero bytes. It keeps its place among the others, and its samples are missing. `publish()` refused the whole component before, so the received planes were lost too.
+
+- A validity sample that is missing or not finite never makes a sample valid. NaN and infinity in a floating-point validity channel counted as valid before.
+
+- `publish()` refuses an image whose `significantBits` are more than its samples have, for example 16 for Mono8. A histogram of such an image had 65536 codes before.
+
+- The status bar tells when the colors of a YCbCr image are assumed, because neither the producer nor the name of the format states matrix or range. The frame does not contain the assumption.
+
+- An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a YCbCr format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.
 
 - A Range has any number of further measurements besides intensity and confidence, for example a reflectance, a width or a second echo. `RangeFrame::scalarFields` names them, and `addScalarField<T>()` adds one with a type, calibration, unit and validity of its own. The channel menu of the 2D view and the Rainbow field in the settings offer them by name; hover, statistics, histograms and profiles read their original numbers. Derived points keep them, and so do GFD, VTI and VTS files, including those in VTI and VTS files of other programs. The Rainbow field also offers the named fields of point clouds and surfaces. `RangeFrameChannel` is no longer a public type.
 

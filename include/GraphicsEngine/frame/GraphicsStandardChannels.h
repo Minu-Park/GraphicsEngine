@@ -430,13 +430,13 @@ constexpr void forEachChannel(const Format& format, Visit&& visit)
     return count;
 }
 
-/** The role of a channel, or Unknown if there is no such channel. */
-[[nodiscard]] constexpr GraphicsChannelRole channelRole(const Format& format, const std::size_t channel) noexcept
+/** The letter of a channel, or '?' if there is no such channel. */
+[[nodiscard]] constexpr char channelSample(const Format& format, const std::size_t channel) noexcept
 {
     std::size_t next = 0U;
     char found = '?';
     forEachChannel(format, [&](const char sample) { if (next++ == channel) found = sample; });
-    return role(found);
+    return found;
 }
 
 /** Adds the channels of one plane. Their positions still lack what only the part knows. */
@@ -698,8 +698,18 @@ namespace graphics_frame_detail
 [[nodiscard]] inline GraphicsChannelRole channelRole(const GraphicsSampleComponentLayout& component, const std::size_t channel) noexcept
 {
     const auto* const format = describedFormat(component);
-    if (format != nullptr) return graphics_channel_table::channelRole(*format, channel);
+    if (format != nullptr) return graphics_channel_table::role(graphics_channel_table::channelSample(*format, channel));
     return channel < component.channels.size() ? component.channels[channel].role : GraphicsChannelRole::Unknown;
+}
+
+/** Bits of a sample of an existing channel, or zero if they are not known, as before compressed samples are decoded. */
+[[nodiscard]] inline unsigned channelBits(const GraphicsSampleComponentLayout& component, const std::size_t channel) noexcept
+{
+    if (component.parts.front().kind == GraphicsSampleStorageKind::Encoded) return 0U;
+    const auto* const format = describedFormat(component);
+    if (format != nullptr)
+        return graphics_channel_table::sampleBits(*format, graphics_channel_table::channelSample(*format, channel));
+    return component.channels[channel].bits;
 }
 
 /**

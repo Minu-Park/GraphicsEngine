@@ -712,7 +712,10 @@ private:
             problem = referenceProblem(reference, width, height);
         });
         if constexpr (std::is_same_v<Payload, GraphicsImage>)
+        {
             if (problem == nullptr) problem = colorsProblem(payload);
+            if (problem == nullptr) problem = significantBitsProblem(payload);
+        }
         return problem;
     }
 
@@ -739,6 +742,15 @@ private:
             || (count == 4U && roles == (rgb | bit(Role::Alpha))))
             return nullptr;
         return "an image has one channel, or red, green and blue with or without alpha, or luma and both chroma channels";
+    }
+
+    /** Why the bits that the sensor delivers contradict the channels of an image, or null. */
+    [[nodiscard]] const char* significantBitsProblem(const GraphicsImage& image) const noexcept
+    {
+        unsigned bits = 0U;
+        for (const auto& reference : image.channels)
+            if (reference) bits = (std::max)(bits, channelBits(componentOf(reference)->layout, reference.channel));
+        return bits == 0U || image.significantBits <= bits ? nullptr : kTooManySignificantBits;
     }
 
     /** Why the triangles of a surface cannot be used, or null. */

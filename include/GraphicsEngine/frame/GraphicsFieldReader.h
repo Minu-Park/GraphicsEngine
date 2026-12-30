@@ -48,6 +48,13 @@ namespace graphics_channel_detail
     return sum + (sumRest + productRest);
 }
 
+/** Whether a validity channel marks a sample as valid. Only a finite number other than zero does. */
+[[nodiscard]] inline bool isMarkedValid(const GraphicsChannelReader& validity, const int column, const int row) noexcept
+{
+    const auto mark = validity.value(column, row);
+    return mark && *mark != 0.0 && isFinite(*mark);
+}
+
 /** Calibrated samples; an invalid one is NaN. */
 template <typename Samples>
 struct CalibratedSamples
@@ -149,11 +156,7 @@ public:
         {
             if (m_mask(column, row) == 0U) return std::nullopt;
         }
-        else if (m_validity)
-        {
-            const auto valid = m_validity->value(column, row);
-            if (!valid || *valid == 0.0) return std::nullopt;
-        }
+        else if (m_validity && !graphics_channel_detail::isMarkedValid(*m_validity, column, row)) return std::nullopt;
         const double calibrated = m_calibratesExactly
             ? graphics_channel_detail::calibrateExactly(*m_samples.exactValue(column, row), m_scale, m_offset)
             : *stored * m_scale + m_offset;

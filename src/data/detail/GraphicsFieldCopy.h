@@ -187,7 +187,7 @@ private:
     [[nodiscard]] bool isMarkedValid(const int column, const int row) const noexcept
     {
         if (m_hasGaps && !m_reader.samples().value(column, row)) return false;
-        return !m_validity || m_validity.value(column, row).value_or(0.0) != 0.0;
+        return !m_validity || graphics_channel_detail::isMarkedValid(m_validity, column, row);
     }
 
     GraphicsField m_field;

@@ -13,7 +13,7 @@
 #include <limits>
 #include <vector>
 
-/** Existing source bytes of one ordered part, readable until the builder publishes. */
+/** Existing source bytes of one ordered part, readable until the builder publishes. Zero bytes if nothing of it was received. */
 struct GraphicsSamplePartSource
 {
     const void* data = nullptr;
@@ -26,6 +26,8 @@ struct GraphicsSamplePartSource
  * The part at each index owns the byte span at the same index. The span size is
  * the readable extent; no separate descriptor length or inferred pixel count
  * authorizes access beyond it. No decoding or normalization is performed here.
+ * The span of a part that was not received is empty, and all its samples are missing.
+ * At least one part has bytes.
  */
 struct GraphicsSampleComponent
 {
@@ -140,16 +142,18 @@ namespace graphics_frame_detail
     return declaredChannelProblem(layout);
 }
 
+inline constexpr const char* kNoReceivedBytes = "no part of the source has readable bytes";
+
 [[nodiscard]] inline const char* payloadProblem(const GraphicsSampleComponent& source) noexcept
 {
     if (const char* problem = sourceLayoutProblem(source.layout)) return problem;
     if (source.layout.parts.size() != source.partBytes.size())
         return "the source parts and readable spans do not agree";
+    bool received = false;
     for (std::size_t i = 0U; i < source.layout.parts.size(); ++i)
     {
         const auto& part = source.layout.parts[i];
-        const auto& bytes = source.partBytes[i];
-        if (bytes.empty()) return "a source part has no readable bytes";
+        received = received || !source.partBytes[i].empty();
         if (part.kind == GraphicsSampleStorageKind::Raster && part.raster
             && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded && part.raster->rowStrideBits && part.extent && part.extent->height)
         {
@@ -157,7 +161,7 @@ namespace graphics_frame_detail
             if (!part.rowStartBit(*part.extent->height - 1U)) return "the declared rows are too far apart";
         }
     }
-    return nullptr;
+    return received ? nullptr : kNoReceivedBytes;
 }
 } // namespace graphics_frame_detail
 

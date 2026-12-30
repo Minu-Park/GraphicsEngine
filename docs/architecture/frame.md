@@ -116,9 +116,13 @@ builder.addImage("image", original);                                            
 - `GraphicsImageSource::byteOrder` states the order of the bytes of samples in words. Unspecified means the order of this
   computer. The frame keeps the order of the source.
 - A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and Bayer.
-- `significantBits` tells that a sensor delivers fewer bits than its samples have, for example 12 in `Mono16`.
-- `color` describes matrix, range and position of chroma where the name of the format does not.
+- `significantBits` tells that a sensor delivers fewer bits than its samples have, for example 12 in `Mono16`. `publish()`
+  refuses more bits than the samples have. A copy by `edit()` in a smaller type has no such statement.
+- `color` describes matrix, range and position of chroma where the name of the format does not. A frame never says what a
+  view assumes without either.
 - Samples behind the readable bytes are missing, not zero. A shortened transfer can end anywhere, also before the last rows.
+- A part of a component that was not received at all has zero bytes: `{{y, yBytes}, {}}`. It keeps its place, so the numbers
+  of the other parts and of the channels do not change, and all its samples are missing. At least one part needs bytes.
 - Compressed JPEG samples are a component with an encoded part, and the image names its channel 0.
 
 Inside the engine, code keeps an image with its frame as a `GraphicsImageHandle` and opens a `GraphicsImageReader`
@@ -277,7 +281,8 @@ z.physical(x, y);                   // value * scale + offset, nothing for an in
 
 - A value that is not finite, before or after the calibration, and a sample
   beyond the received bytes are invalid without a declaration. `validity` refers
-  to a channel of the same size in which zero marks an invalid sample.
+  to a channel of the same size in which zero marks an invalid sample. A mark
+  that is missing or not finite says nothing, so it marks an invalid sample too.
 - `visit()` gives a loop the calibrated values, with NaN for invalid samples.
   `visitAs<T...>()` does the same for a large loop, which is compiled only for
   the storage types T and once for all others.
@@ -446,8 +451,8 @@ Without a report there is still none. An own report and the report of the
 original do not change. New samples of another size, such as a crop, have no
 report until the producer supplies one for the new grid.
 
-The copy has declared channels and no format name. Where that name says the matrix and the
-range of the colors, as `YCbCr709_422_8` does, the builder writes them to `GraphicsImage::color`,
+The copy has declared channels and no format name. The matrix and the range that the name of a
+YCbCr format means, as `YCbCr709_422_8` and also `YCbCr422_8` do, are written to `GraphicsImage::color`,
 so an edited image has the same colors. What the producer reported stays.
 
 [FrameRecord](frame-record.md) and [GFR3](../features/file-io.md) retain the

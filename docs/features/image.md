@@ -21,7 +21,8 @@ a byte, declared vendor formats, and images with missing samples.
 `displayableImage()` in `ImageChannelConversion` copies such an image once, when the backend installs it, into an
 arrangement that the kernels read. Numbers and filter samples keep their value, and colors become 8-bit
 RGB. The scalar window is evaluated from these numbers in double precision, and only the shade has 8 bits, so two
-`double` samples that are the same as `float` keep their contrast. YCbCr uses matrix and range of `GraphicsImage::color` or of the name of the format. Only the display uses the copy.
+`double` samples that are the same as `float` keep their contrast. YCbCr uses matrix and range of `GraphicsImage::color` or of the name of the format. If neither states them, the
+display assumes BT.601 with the full range, and the status bar says so, for example `YCbCr 8 (BT.601 full range assumed)`. Only the display uses the copy.
 Readouts and analysis open the original, so they show its numbers, and a missing sample is shown as missing. A GFD file
 stores the original; an exported image file is written from what the display reads, except for integers of more than 53
 bits, which a TIFF file gets from the original. A

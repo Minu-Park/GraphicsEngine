@@ -1180,6 +1180,8 @@ private slots:
     void arraysOfOtherProgramsAreScalarFields();
     void vtpRefusesNamesThatAreNotXml();
     void integersThatDoubleRoundsSurviveFiles();
+    void marksThatAreNotFiniteStayInvalidInFiles();
+    void partsThatWereNotReceivedSurviveAFile();
     void integersThatAFileCannotHoldAreRefused();
     void imagesOfWideIntegersKeepTheirNumbers();
     void coordinatesThatDoubleRoundsAreRefused();
@@ -10473,6 +10475,78 @@ void GraphicsSceneFileLoaderTests::arraysOfOtherProgramsAreScalarFields()
     QCOMPARE(range.scalarFields[0].name, std::string("Height_"));
     QCOMPARE(range.scalarFields[1].name, std::string("temperature"));
     QCOMPARE(loaded.frame.read(range.scalarFields[1].values).physical(0, 0), std::optional(-5.0));
+}
+
+void GraphicsSceneFileLoaderTests::marksThatAreNotFiniteStayInvalidInFiles()
+{
+    constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+    constexpr float kInfinity = std::numeric_limits<float>::infinity();
+    const std::array<std::uint16_t, 6> z{10, 20, 30, 40, 50, 60};
+    const std::array<float, 6> marks{1.0F, kNaN, kInfinity, 0.0F, -kInfinity, 0.5F};
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 3, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.addZ(z.data());
+    GraphicsFrameBuilder other;
+    other.addRange("marks", 3, 2).addZ(marks.data());
+    const auto kept = other.publish();
+    QVERIFY(kept);
+    const auto& component = kept.value().sourceComponents().front().payload;
+    const auto validity = builder.addSourceComponent("validity", component.layout,
+        {{component.partBytes.front().data(), component.partBytes.front().size()}});
+    range->z.validity = validity.channel(0U);
+    const auto published = builder.publish();
+    QVERIFY2(published, published.reason().c_str());
+    for (const auto& saved : {GraphicsSceneFileIO::saveVti(published.value(), directory.filePath("range.vti")),
+                              GraphicsSceneFileIO::saveVts(published.value(), directory.filePath("range.vts")),
+                              GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("range.gfd"))})
+    {
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const auto heights = loaded.frame.read(loaded.frame.firstRange()->payload.z);
+        QVERIFY(heights);
+        for (int index = 0; index < 6; ++index)
+        {
+            const bool valid = index == 0 || index == 5;
+            QCOMPARE(heights.physical(index % 3, index / 3), valid ? std::optional<double>(z[std::size_t(index)]) : std::nullopt);
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::partsThatWereNotReceivedSurviveAFile()
+{
+    using namespace GraphicsStandardRgbPlanarSourceFixture;
+    const auto planes = bytes();
+    GraphicsFrameBuilder builder;
+    builder.addImage("image", builder.addSourceComponent("original", layout(),
+        {{planes[0].data(), planes[0].size()}, {}, {planes[2].data(), planes[2].size()}}));
+    const auto published = builder.publish();
+    QVERIFY(published);
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("planes.gfd"));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& source = loaded.frame.sourceComponents().front().payload;
+    QCOMPARE(source.partBytes.size(), std::size_t(3));
+    QVERIFY(source.partBytes[1].empty());
+    QCOMPARE(source.layout.parts[1].format->code, planeCodes[1]);
+    QVERIFY(std::equal(planes[2].begin(), planes[2].end(), source.partBytes[2].data()));
+
+    // The image is shown with the planes that exist, and the readout does not invent a number.
+    const GraphicsImageHandle image = imageHandle(loaded.frame);
+    const GraphicsImageReader reader(image);
+    QVERIFY(reader.isValid());
+    QVERIFY(NativeImageConversion::displayableImage(image));
+    QCOMPARE(reader.stored(0U, 0, 0), double(colors[0][0][0]));
+    QVERIFY(std::isnan(reader.stored(1U, 0, 0)));
+    QCOMPARE(reader.stored(2U, 0, 0), double(colors[0][0][2]));
+    const QString hover = ImageHoverSampler::nativeHoverText(image, ImageDisplayPlan::resolve(image, {}), QPoint(0, 0));
+    QVERIFY2(hover.contains(QStringLiteral("--")), qPrintable(hover));
 }
 
 void GraphicsSceneFileLoaderTests::integersThatDoubleRoundsSurviveFiles()

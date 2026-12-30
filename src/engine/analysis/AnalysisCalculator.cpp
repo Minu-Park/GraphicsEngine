@@ -283,8 +283,8 @@ struct NativeImageFormatInfo
                                    const NativeImageFormatInfo& info) noexcept
 {
     if ((info.monochrome || info.bayer || info.biColor)
-        && image.significantBits > 0U
-        && image.significantBits <= 32U)
+        && image.info.type != GraphicsSampleType::Float
+        && image.significantBits > 0U)
     {
         return image.significantBits;
     }

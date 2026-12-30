@@ -287,6 +287,8 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
 - **Calculate from what arrived.** A producer that computes samples, such as depth from disparity, opens the channels of
   the received bytes with `readGraphicsSamples(layout, parts, channel)`. It takes what `addSourceComponent()` takes and
   copies nothing, so the bytes must stay readable while the reader is used.
+- **Keep what is missing.** A plane that did not arrive is a part with zero bytes, `{}`, among the other parts. Do not
+  leave it out, which would give the next planes other numbers, and do not fill it, which would invent measurements.
 
 Write regions, sealing, allocators, contexts, pools and layout planning are not public.
 Their types are in the namespace `graphics_frame_detail`, which has no compatibility

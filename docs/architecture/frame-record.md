@@ -66,7 +66,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Reported region | 1 column, 2 row, 3 width, 4 height (logical pixels), 5 state (0 Unknown, 1 Measured, 2 Unavailable) |
 | Derived source reference | 1 source component resource ID, 2 ordered part index (optional number; absent means entire component) |
 | Source component | 16 source layout, 17 source part samples record (list, one per ordered part) |
-| Source part samples | 1 samples (bytes) |
+| Source part samples | 1 samples (bytes); absent for a part that was not received |
 | Source layout | 1 schema (1), 2 reported format identity (optional), 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list), 7 documented standard physical format (optional), 8 declared channel (list), 9 declared mosaic pattern (optional) |
 | Channel | 1 role, 2 sample type, 3 bits, 4 columns per sample, 5 rows per sample, 6 sample position (optional) |
 | Sample position | 1 part index, 2 first bit, 3 group step in bits, 4 columns of a group, 5 row step in bits (signed), 6 word bits, 7 byte order, 8 bit order, 9 bit range (list): 1 first bit, 2 bits, 10 a group of columns continues in the next row |

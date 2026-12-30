@@ -355,7 +355,7 @@ void addValidity(vtkPointData* pointData, const char* name, const GraphicsChanne
     for (int y = 0; y < samples.height(); ++y)
         for (int x = 0; x < samples.width(); ++x)
         {
-            const bool valid = !validity || validity.value(x, y).value_or(0.0) != 0.0;
+            const bool valid = !validity || graphics_channel_detail::isMarkedValid(validity, x, y);
             array->SetValue(index++, valid && (!canMiss || samples.exactValue(x, y)) ? 1U : 0U);
         }
     pointData->AddArray(array);

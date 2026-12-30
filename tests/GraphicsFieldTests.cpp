@@ -321,6 +321,24 @@ void validityChannelDecides()
     checkUnreadable(frame.read(field), "the frame has no such source component");
 }
 
+/** A mark that is not a number says nothing, so it does not make a sample valid. */
+void marksThatAreNotFiniteAreNotValid()
+{
+    Producer producer;
+    producer.add<std::uint16_t>("z", 3, 2, {10, 20, 30, 40, 50, 60});
+    producer.add<float>("floats", 3, 2, {1.0F, static_cast<float>(kNaN), static_cast<float>(kInfinity),
+                                         static_cast<float>(-kInfinity), 0.0F, -0.5F}, GraphicsChannelRole::Validity);
+    producer.add<double>("doubles", 3, 2, {1.0, kNaN, kInfinity, -kInfinity, 0.0, -0.5}, GraphicsChannelRole::Validity);
+    const GraphicsFrame frame = producer.publish();
+    GraphicsField field;
+    field.samples = {"z", 0U};
+    for (const char* const id : {"floats", "doubles"})
+    {
+        field.validity = GraphicsChannelRef{id, 0U};
+        checkPhysical(frame.read(field), {10.0, kNaN, kNaN, kNaN, kNaN, 60.0});
+    }
+}
+
 void unreadableFieldsTellWhy()
 {
     checkUnreadable(GraphicsFieldReader{}, "no field was opened");
@@ -601,6 +619,7 @@ int main()
     calibrationReadsTheExactInteger();
     valuesThatAreNotFiniteAreInvalid();
     validityChannelDecides();
+    marksThatAreNotFiniteAreNotValid();
     unreadableFieldsTellWhy();
     channelsOfOneComponentAreIndependent();
     refusedDeclarations();
