@@ -28,6 +28,10 @@ public:
         using Family = GraphicsImagePixelFamily;
         if (!image.isValid())
             return;
+        // A standalone measured Luma channel is scalar, not an
+        // implicit set of Y/Cb/Cr channels.
+        if (channel == Channel::Luma && image.channelCount() == 1 && image.channel(0).role == GraphicsChannelRole::Luma)
+            channel = Channel::Raw;
 
         if (image.info.family == Family::Channels) {
             openChannels(image, channel);
@@ -115,6 +119,24 @@ private:
             const auto index = image.find(role);
             return index ? &image.samples(*index) : nullptr;
         };
+        if (image.info.biColor())
+        {
+            // Generic channels keep separate subsampled R/B readers, but
+            // only the color at a pixel's own phase is a measurement.
+            if (channel == Channel::Green)
+            {
+                channels_[0] = open(Role::Green);
+                if (channels_[0]) sample_ = channelValue;
+            }
+            else if (channel == Channel::RedOrBlue)
+            {
+                channels_[0] = open(Role::Red);
+                channels_[1] = open(Role::Blue);
+                redFirst_ = biColorComponentLayout(image.info.cfa).redFirst;
+                if (channels_[0] && channels_[1]) sample_ = channelAlternating;
+            }
+            return;
+        }
         const bool single = image.channelCount() == 1;
         switch (channel) {
         case Channel::Raw: channels_[0] = single ? &image.samples(0) : nullptr; break;
@@ -146,6 +168,12 @@ private:
     [[nodiscard]] static double channelValue(const AnalysisPixelReader& reader, int x, int y) noexcept
     {
         return valueOf(*reader.channels_[0], x, y);
+    }
+
+    [[nodiscard]] static double channelAlternating(const AnalysisPixelReader& reader, int x, int y) noexcept
+    {
+        const bool red = ((x & 1) == 0) == reader.redFirst_;
+        return valueOf(*reader.channels_[red ? 0U : 1U], x, y);
     }
 
     [[nodiscard]] static double channelLuma(const AnalysisPixelReader& reader, int x, int y) noexcept
@@ -197,6 +225,7 @@ private:
     int components_ = 0;
     ImageSampleOrder packing_ = ImageSampleOrder::Packed;
     bool cbFirst_ = false;
+    bool redFirst_ = false;
 };
 
 } // namespace

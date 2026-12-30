@@ -4,6 +4,8 @@
 
 - Restoring a Range from regular points preserves independent Height measurements, even when they share Z samples or have coincident values. A Range-derived Surface reopened from PLY/VTP also retains the file’s separate Height array as `Height_`, because those formats do not preserve its Z-alias identity. An unreceived integer RGB suffix remains missing, and an interior integer color gap keeps the original geometry without synthesizing a Range with false colors.
 
+- Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
+
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.
 - A native TIFF save that would lose missing samples or cells whose coverage is Unavailable or Unknown is refused with a recommendation to save as GFD. The rendered/displayed image save keeps its existing preview.
 - A four-sample RGB TIFF is RGBA only when ExtraSamples declares associated or unassociated alpha; an unspecified fourth sample stays an unknown-role channel and is not used as opacity.
