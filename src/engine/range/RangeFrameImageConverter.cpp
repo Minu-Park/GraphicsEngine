@@ -1,8 +1,8 @@
 #include "RangeFrameImageConverter.h"
 #include "data/GraphicsRangeReader.h"
+#include "data/GraphicsWorkerPool.h"
 
 #include <QSize>
-#include <omp.h>
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +13,7 @@
 
 namespace
 {
-constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
+constexpr std::size_t kRangeParallelPixelThreshold = 512U * 1024U;
 
 [[nodiscard]] bool shouldParallelizeRows(const int width, const int height) noexcept
 {
@@ -24,7 +24,7 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
 
     const std::size_t unsignedWidth = static_cast<std::size_t>(width);
     const std::size_t requiredRows =
-        (kRangeOpenMpPixelThreshold + unsignedWidth - 1U) / unsignedWidth;
+        (kRangeParallelPixelThreshold + unsignedWidth - 1U) / unsignedWidth;
     return static_cast<std::size_t>(height) >= requiredRows;
 }
 
@@ -60,8 +60,7 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
 
 /**
  * Min/max over the valid samples of a width x height grid; an invalid one is NaN. Contiguous row partitions are scanned
- * in parallel into per-worker partials and combined serially, which avoids
- * OpenMP min/max reductions (not available in MSVC's OpenMP 2.0).
+ * in parallel into per-worker partials and combined serially.
  */
 template <typename Values>
 [[nodiscard]] bool hasFiniteRange(const Values& values,
@@ -81,15 +80,14 @@ template <typename Values>
         return false;
     }
 
-    // One contiguous partition per existing runtime worker bounds scratch by
-    // thread count rather than source height, including very tall narrow grids.
+    // One contiguous partition per worker pool thread bounds scratch by thread
+    // count rather than source height, including very tall narrow grids.
     const int partitions = shouldParallelizeRows(width, height)
-        ? std::min(height, omp_get_max_threads()) : 1;
+        ? std::min(height, GraphicsCpu::workerPoolThreads()) : 1;
     rowMin.resize(static_cast<std::size_t>(partitions));
     rowMax.resize(static_cast<std::size_t>(partitions));
     rowFound.resize(static_cast<std::size_t>(partitions));
-#pragma omp parallel for schedule(static) if(partitions > 1)
-    for (int partition = 0; partition < partitions; ++partition)
+    GraphicsCpu::parallelRows(partitions, partitions > 1 ? 0 : 1, [&](const int partition)
     {
         double minimum = std::numeric_limits<double>::max();
         double maximum = std::numeric_limits<double>::lowest();
@@ -112,7 +110,7 @@ template <typename Values>
         rowMin[static_cast<std::size_t>(partition)] = minimum;
         rowMax[static_cast<std::size_t>(partition)] = maximum;
         rowFound[static_cast<std::size_t>(partition)] = found ? 1U : 0U;
-    }
+    });
 
     bool foundValue = false;
     for (std::size_t y = 0; y < rowFound.size(); ++y)
@@ -194,11 +192,11 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
         : requestedRect.intersected(QRect(0, 0, frame.width, frame.height));
     if (!sourceRect.isValid()) return {};
     const QSize outputSize = requestedSize.isValid() ? requestedSize.boundedTo(sourceRect.size()) : sourceRect.size();
-    const auto sourceX = [&](const int x) {
+    const auto sourceX = [=](const int x) {
         return sourceRect.x() + static_cast<int>(static_cast<qint64>(x)
             * sourceRect.width() / outputSize.width());
     };
-    const auto sourceY = [&](const int y) {
+    const auto sourceY = [=](const int y) {
         return sourceRect.y() + static_cast<int>(static_cast<qint64>(y)
             * sourceRect.height() / outputSize.height());
     };
@@ -206,7 +204,7 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
     if (buffer.isNull()) return {};
     m_resolvedOptions = displayOpts;
     // Resolve the writable pointer once; scanLine() on a QImage is non-const
-    // and must not run concurrently inside the OpenMP rows.
+    // and must not run concurrently inside the parallel rows.
     uchar* const pixels = buffer.bits();
     const qsizetype stride = buffer.bytesPerLine();
     const RgbBytes invalidColor = colorToBytes(kInvalidDataColor);
@@ -214,8 +212,8 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
     if (resolved == ResolvedColorSource::Unavailable
         || (resolved != ResolvedColorSource::Rgb && !range.field(mapped)))
     {
-#pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
-        for (int y = 0; y < outputSize.height(); ++y)
+        GraphicsCpu::parallelRows(outputSize.height(),
+            shouldParallelizeRows(outputSize.width(), outputSize.height()) ? 0 : 1, [=](const int y)
         {
             uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
             for (int x = 0; x < outputSize.width(); ++x)
@@ -224,14 +222,14 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
                 line[static_cast<qsizetype>(x) * 3 + 1] = invalidColor[1];
                 line[static_cast<qsizetype>(x) * 3 + 2] = invalidColor[2];
             }
-        }
+        });
         return buffer;
     }
 
     if (resolved == ResolvedColorSource::Rgb && rgbAvailable)
     {
-#pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
-        for (int y = 0; y < outputSize.height(); ++y)
+        GraphicsCpu::parallelRows(outputSize.height(),
+            shouldParallelizeRows(outputSize.width(), outputSize.height()) ? 0 : 1, [=, &range](const int y)
         {
             uchar* line = pixels + static_cast<qsizetype>(y) * stride;
             const int row = sourceY(y);
@@ -242,7 +240,7 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
                 line[1] = color ? color.green : invalidColor[1];
                 line[2] = color ? color.blue : invalidColor[2];
             }
-        }
+        });
         return buffer;
     }
 
@@ -303,14 +301,12 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
     const double rangeSpan = displayMax - displayMin;
 
     // normalized * (size - 1) maps [0, 1] onto the table; +0.5 picks the nearest entry.
-    const std::vector<RgbBytes>& lut = rainbowLut();
+    const RgbBytes* const lut = rainbowLut().data();
     const double lutScale = static_cast<double>(kRainbowLutSize - 1) / rangeSpan;
     const double lutMax = static_cast<double>(kRainbowLutSize - 1);
     range.visit(mapped, GraphicsLengthUnit::Millimeter, [&](const auto& values) {
-        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
-        [[maybe_unused]] const bool parallel = shouldParallelizeRows(outputSize.width(), outputSize.height());
-#pragma omp parallel for if(parallel)
-        for (int y = 0; y < outputSize.height(); ++y)
+        GraphicsCpu::parallelRows(outputSize.height(),
+            shouldParallelizeRows(outputSize.width(), outputSize.height()) ? 0 : 1, [=](const int y)
         {
             uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
             const int row = sourceY(y);
@@ -329,7 +325,7 @@ QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
                 line[static_cast<qsizetype>(x) * 3 + 1] = color[1];
                 line[static_cast<qsizetype>(x) * 3 + 2] = color[2];
             }
-        }
+        });
     });
     return buffer;
 }

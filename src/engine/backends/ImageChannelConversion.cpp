@@ -1,6 +1,7 @@
 #include "engine/backends/ImageChannelConversion.h"
 
 #include "data/GraphicsImageReader.h"
+#include "data/GraphicsWorkerPool.h"
 #include "data/detail/ColorDecodeRows.h"
 #include "data/detail/GraphicsImageColor.h"
 #include "data/detail/GraphicsImageOutput.h"
@@ -12,7 +13,6 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
-#include <omp.h>
 #include <vector>
 
 namespace
@@ -37,25 +37,26 @@ template <typename ConvertRow>
     const int height = source.height;
     const std::size_t count = channels.size();
     const auto pixels = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    const int threads = pixels >= kStandardOpenMpPixelThreshold ? (std::max)(1, omp_get_max_threads()) : 1;
+    const int threadLimit = pixels >= kStandardParallelPixelThreshold ? 0 : 1;
     auto image = GraphicsCpu::detail::writeImage(GraphicsFrameContext::local(), "image", width, height, format,
         significantBits, [&](std::uint8_t* const first, const std::size_t stride) {
-        std::vector<double> rows(static_cast<std::size_t>(threads) * count * static_cast<std::size_t>(width));
-#pragma omp parallel for schedule(static) num_threads(threads) if(threads > 1)
-        for (int y = 0; y < height; ++y)
-        {
-            double* row = rows.data() + static_cast<std::size_t>(omp_get_thread_num()) * count * static_cast<std::size_t>(width);
-            Samples samples{};
-            std::size_t next = 0;
-            for (const std::size_t channel : channels)
+        GraphicsCpu::parallelParts(height, threadLimit, [&](const std::ptrdiff_t begin, const std::ptrdiff_t end) {
+            std::vector<double> rows(count * static_cast<std::size_t>(width));
+            for (int y = static_cast<int>(begin); y < static_cast<int>(end); ++y)
             {
-                // The display is content with the nearest double of a 64-bit integer.
-                (void)source.samples(channel).readRow(y, 0, row, width, GraphicsSampleConversion::AllowLoss);
-                samples[next++] = row;
-                row += width;
+                double* row = rows.data();
+                Samples samples{};
+                std::size_t next = 0;
+                for (const std::size_t channel : channels)
+                {
+                    // The display is content with the nearest double of a 64-bit integer.
+                    (void)source.samples(channel).readRow(y, 0, row, width, GraphicsSampleConversion::AllowLoss);
+                    samples[next++] = row;
+                    row += width;
+                }
+                convertRow(samples, first + static_cast<std::size_t>(y) * stride);
             }
-            convertRow(samples, first + static_cast<std::size_t>(y) * stride);
-        }
+        });
     });
     return image ? std::move(image).value() : GraphicsImageHandle{};
 }

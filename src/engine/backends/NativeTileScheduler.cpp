@@ -19,8 +19,8 @@ namespace
 {
 /** One conversion at a time; the pending slot holds the next. */
 constexpr int kNativeTileConcurrentJobs = 1;
-/** 0 lets the one tile conversion use the default OpenMP team. */
-constexpr int kNativeTileOpenMpThreadLimit = 0;
+/** 0 lets the one tile conversion use the worker pool without a thread limit. */
+constexpr int kNativeTileThreadLimit = 0;
 
 [[nodiscard]] bool sameScale(const QRect& leftRect, const QSize& leftSize,
                              const QRect& rightRect, const QSize& rightSize)
@@ -197,7 +197,7 @@ void NativeTileScheduler::start(Job job)
                 job.request.sourceRect,
                 job.request.presentationSize,
                 job.request.colorView,
-                kNativeTileOpenMpThreadLimit);
+                kNativeTileThreadLimit);
             const auto conversionFinished = std::chrono::steady_clock::now();
             if (diagnostics->enabled.load(std::memory_order_acquire))
             {

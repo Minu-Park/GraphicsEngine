@@ -11,7 +11,7 @@ same machine and platform only; the tool warns when their metadata differs.
 
 The per-stage metric pools every run from every report on one side.
 - Metric: per-run p95 by default; --metric p99 or max judges the tail, where
-  scheduler stalls (for example a preempted OpenMP chunk) show first.
+  scheduler stalls (for example a preempted worker chunk) show first.
 - Center: the median of the pooled per-run metric values.
 - REGRESSION: the candidate center is more than 5% slower, and every
   candidate run is slower than every baseline run (the ranges do not overlap).
@@ -36,9 +36,17 @@ import statistics
 import sys
 
 METRIC_FIELDS = {"p95": "p95Ms", "p99": "p99Ms", "max": "maxMs"}
-META_FIELDS = ("os", "cpuArchitecture", "buildType", "qpaPlatform", "ompMaxThreads", "openmpThreads")
-PLATFORM_FIELDS = ("compiler", "openmpLibrary", "openmpSpec", "cpuModel", "coreClasses",
-                   "threadQos", "acPower", "openmpEnvironment")
+META_FIELDS = ("os", "cpuArchitecture", "buildType", "qpaPlatform")
+THREAD_FIELDS = ("workerThreads", "ompMaxThreads", "openmpThreads")
+PLATFORM_FIELDS = ("compiler", "cpuModel", "coreClasses", "threadQos", "acPower")
+
+
+def thread_count(meta):
+    """Returns the report's thread count from the current or a legacy field."""
+    for field in THREAD_FIELDS:
+        if field in meta:
+            return meta[field]
+    return None
 
 
 def ingress_stages(report):
@@ -101,10 +109,13 @@ def warn_on_metadata(metas):
         values = {json.dumps(meta.get(field), sort_keys=True) for meta in metas}
         if len(values) > 1:
             print(f"warning: {field} differs across reports: {sorted(values)}")
+    values = {json.dumps(thread_count(meta), sort_keys=True) for meta in metas}
+    if len(values) > 1:
+        print(f"warning: workerThreads differs across reports: {sorted(values)}")
     platforms = [meta.get("platform") for meta in metas]
     if any(platform is None for platform in platforms):
         if any(platform is not None for platform in platforms):
-            print("warning: some reports predate platform metadata; OpenMP runtime cannot be compared")
+            print("warning: some reports predate platform metadata; platform cannot be compared")
         return
     for field in PLATFORM_FIELDS:
         values = {json.dumps(platform.get(field), sort_keys=True) for platform in platforms}

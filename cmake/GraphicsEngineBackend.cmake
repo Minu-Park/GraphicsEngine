@@ -27,6 +27,8 @@ target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsImageReader.h src/data
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuUnpack.cpp src/data/GraphicsCpuUnpack.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuBayer.cpp src/data/GraphicsCpuBayer.h)
 target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsCpuColorDecode.cpp src/data/GraphicsCpuColorDecode.h)
+# The one worker pool of the process.
+target_sources(GraphicsEngineCpu PRIVATE src/data/GraphicsWorkerPool.cpp src/data/GraphicsWorkerPool.h)
 if(NOT GRAPHICSENGINE_BUILD_SHARED)
     target_compile_definitions(GraphicsEngineCpu PUBLIC GRAPHICSENGINECPU_STATIC_DEFINE)
     # Static CPU can be linked by a shared consumer.
@@ -39,7 +41,7 @@ target_compile_features(GraphicsEngineCpu PUBLIC cxx_std_17)
 target_include_directories(GraphicsEngineCpu PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_BINARY_DIR}/cpu")
-target_link_libraries(GraphicsEngineCpu PUBLIC GraphicsEngine::Contracts)
+target_link_libraries(GraphicsEngineCpu PUBLIC GraphicsEngine::Contracts PRIVATE Threads::Threads)
 graphicsengine_assert_no_qt_or_vtk(GraphicsEngineCpu)
 
 set(_ge_backend_sources
@@ -101,6 +103,11 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(GraphicsEngineCpuProcessingTests PRIVATE GraphicsEngine::Cpu GraphicsEngine::Engine)
     add_test(NAME GraphicsEngineCpuProcessingTests COMMAND GraphicsEngineCpuProcessingTests)
     target_sources(GraphicsEngineCpuProcessingTests PRIVATE tests/GraphicsCpuColorDecodeTests.cpp)
+
+    add_executable(GraphicsEngineWorkerPoolTests tests/GraphicsWorkerPoolTests.cpp)
+    set_target_properties(GraphicsEngineWorkerPoolTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    target_link_libraries(GraphicsEngineWorkerPoolTests PRIVATE GraphicsEngine::Cpu Threads::Threads)
+    add_test(NAME GraphicsEngineWorkerPoolTests COMMAND GraphicsEngineWorkerPoolTests)
 
     add_executable(GraphicsEngineCpuRangeProfileTests tests/GraphicsCpuRangeProfileTests.cpp)
     set_target_properties(GraphicsEngineCpuRangeProfileTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)

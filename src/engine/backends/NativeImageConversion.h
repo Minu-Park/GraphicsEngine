@@ -48,7 +48,7 @@ struct BayerOutputLayout
  * @param conversionBuffer Reused output storage for formats that need one.
  * @param presentationSize Output size for a downsampled decode; invalid keeps
  *        the frame size. Mono8, Mono16, RGB8, and BGR8 ignore it.
- * @param maxWorkerThreads OpenMP team limit; 0 uses the default team.
+ * @param maxWorkerThreads worker thread limit; 0 uses the pool without a limit.
  * @param rgbMask RGB channels written by color decoders; dropped channels are zero.
  */
 [[nodiscard]] QImage convertGraphicsImageToQImage(

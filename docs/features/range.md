@@ -7,11 +7,11 @@ manual zoom. The worker scans the complete immutable Range source for FrameAuto
 or an unobserved FirstFrame range, then converts only the visible source extent
 at no more than one raster sample per source sample. Height and raw auxiliary
 values are read directly; no full-grid float plane is synthesized. Per-worker
-min/max scratch is O(runtime OpenMP thread count); RGB storage is
+min/max scratch is O(worker pool thread count); RGB storage is
 O(output tile pixels), with two alternating converter buffers. FrameAuto ranges are cached by immutable
-source revision and options so panning does not rescan the grid. Existing OpenMP
-scan/output regions cover the same samples and keep their runtime thread budget
-on the single active conversion; no new OpenMP region or frame queue is added. Invalidation
+source revision and options so panning does not rescan the grid. The scan and output loops
+cover the same samples and keep their worker thread limit
+on the single active conversion; no frame queue is added. Invalidation
 and destruction request cooperative cancellation of Range scans, including
 very wide rows. Raster and raw-label snapshots commit together. Completion waits
 for conversion and the current view's paint, so an exact-target observation cannot

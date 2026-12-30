@@ -47,7 +47,7 @@ without a Viewer, through the same code.
 | Target | Contents | Dependencies |
 | --- | --- | --- |
 | `GraphicsEngine::Contracts` | GF types, frame builder and context. Headers only | C++ standard library |
-| `GraphicsEngine::Engine` | GE, GFD files, analysis calculation | Contracts, threads, OS primitives; OpenMP privately |
+| `GraphicsEngine::Engine` | GE, GFD files, analysis calculation | Contracts, threads, OS primitives |
 | `GraphicsEngine::Bridge` | `GraphicsBridge` and its protocol | Engine |
 | `GraphicsEngine::Formats` | Conversion between GFs and foreign formats: PNG, JPEG, BMP, WebP, TIFF, PGM/PNM, XYZ, range CSV; STL, PLY, OBJ, VTP, VTI, VTS with VTK | Engine; Qt Gui, libtiff and optionally VTK, all private |
 | `GraphicsEngine::Viewer` | GV and its panels | Engine, Formats, Qt Widgets, optionally VTK |
