@@ -182,6 +182,38 @@ struct ByteScale
                        [&convert](const Samples& rows, std::uint8_t* const output) { convert(rows, output, 3U); });
 }
 
+/** Interpolate the other color from received neighbors, as the direct
+ * BiColor decoder does. Generic rows expose duplicated group codes; select
+ * only the color measured at each pixel's own phase. */
+[[nodiscard]] GraphicsImageHandle convertBiColor(const GraphicsImageReader& source,
+                                                const std::size_t red, const std::size_t green,
+                                                const std::size_t blue)
+{
+    const int width = source.width;
+    const auto phase = GraphicsCpu::detail::biColorComponentLayout(source.info.cfa);
+    const ByteScale scale(source.channel(red));
+    return convertRows(source, Format::RGB8, 0U, {red, green, blue}, [width, phase, scale](const Samples& rows, std::uint8_t* out) {
+        for (int x = 0; x < width; ++x, out += 3)
+        {
+            const bool isRed = phase.isRed(static_cast<std::size_t>(x));
+            const auto own = rows[isRed ? 0U : 2U][x];
+            const auto g = rows[1][x];
+            const auto* otherCodes = rows[isRed ? 2U : 0U];
+            int sum = 0, received = 0;
+            for (const int neighbor : {x - 1, x + 1})
+                if (neighbor >= 0 && neighbor < width && std::isfinite(otherCodes[neighbor]))
+                {
+                    sum += scale(otherCodes[neighbor]);
+                    ++received;
+                }
+            const int other = width == 1 ? scale(g) : received != 0 ? sum / received : 0;
+            out[0] = static_cast<std::uint8_t>(isRed ? scale(own) : other);
+            out[1] = static_cast<std::uint8_t>(scale(g));
+            out[2] = static_cast<std::uint8_t>(isRed ? other : scale(own));
+        }
+    });
+}
+
 [[nodiscard]] GraphicsImageHandle convertYcbcr(const GraphicsImageReader& source, const std::size_t luma,
                                                const std::size_t cb, const std::size_t cr)
 {
@@ -210,12 +242,16 @@ GraphicsImageHandle NativeImageConversion::displayableImage(const GraphicsImageH
 {
     const GraphicsImageReader source(image);
     if (!source.isValid() || source.info.family != GraphicsImagePixelFamily::Channels) return image;
-    if (source.info.cfa != GraphicsImageCfaPattern::None) return convertMosaic(source);
+    if (source.info.cfa != GraphicsImageCfaPattern::None && !source.info.biColor()) return convertMosaic(source);
 
     const auto red = source.find(Role::Red);
     const auto green = source.find(Role::Green);
     const auto blue = source.find(Role::Blue);
-    if (red && green && blue) return convertRgb(source, {*red, *green, *blue}, source.find(Role::Alpha));
+    if (red && green && blue)
+    {
+        if (source.info.biColor()) return convertBiColor(source, *red, *green, *blue);
+        return convertRgb(source, {*red, *green, *blue}, source.find(Role::Alpha));
+    }
     const auto luma = source.find(Role::Luma);
     const auto cb = source.find(Role::ChromaBlue);
     const auto cr = source.find(Role::ChromaRed);

@@ -11,6 +11,9 @@
 #include "engine/analysis/AnalysisResultFactory.h"
 #include "engine/analysis/AnalysisCalculator.h"
 #include "engine/backends/ImageDisplayTransform.h"
+#include "engine/backends/ImageChannelConversion.h"
+#include "engine/backends/ImageHoverSampler.h"
+#include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/NativePixelDecoding.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -2620,6 +2623,237 @@ private slots:
         QVERIFY(heightSeries.binEdges.front() <= z.front() && heightSeries.binEdges.back() >= z.back());
         QVERIFY(std::adjacent_find(heightSeries.binEdges.cbegin(), heightSeries.binEdges.cend(),
             [](double low, double high) { return !std::isfinite(high) || !(low < high); }) == heightSeries.binEdges.cend());
+    }
+
+    void singleLumaAnalysisKeepsItsActualChannel_data()
+    {
+        QTest::addColumn<bool>("bigEndian");
+        QTest::addColumn<bool>("luma");
+        QTest::newRow("luma-direct") << false << true;
+        QTest::newRow("luma-generic") << true << true;
+        QTest::newRow("mono-direct") << false << false;
+        QTest::newRow("mono-generic") << true << false;
+    }
+
+    void singleLumaAnalysisKeepsItsActualChannel()
+    {
+        QFETCH(bool, bigEndian);
+        QFETCH(bool, luma);
+        using Role = GraphicsChannelRole;
+        ImageSamples source;
+        source.width = 2;
+        source.height = 1;
+        source.stride = 4;
+        source.arrangement = SampleArrangement{{luma ? Role::Luma : Role::Mono}, 16};
+        source.bytes = bigEndian ? std::vector<std::uint8_t>{0, 10, 0, 20}
+                                 : std::vector<std::uint8_t>{10, 0, 20, 0};
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+        source.addTo(builder);
+        builder.content().sourceComponents.front().payload.layout.channels.front().position->byteOrder =
+            bigEndian ? GraphicsSampleByteOrder::BigEndian : GraphicsSampleByteOrder::LittleEndian;
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        const auto image = GraphicsImageHandle(frame.value(), frame.value().images().front());
+        const GraphicsImageReader reader(image);
+        QVERIFY(reader.isValid() && reader.info.scalar);
+        QCOMPARE(reader.channelCount(), std::size_t(1));
+        const QString label = luma ? QStringLiteral("Luma Y") : QStringLiteral("Mono");
+        const std::string id = luma ? "image.y" : "image.gray";
+        const auto plan = ImageDisplayPlan::resolve(reader, {});
+        AnalysisRequest request;
+        setRectangle(request.region, QRect(0, 0, 2, 1));
+        request.mode = AnalysisMode::Measure;
+        const auto measured = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(measured.statistics.size(), 1);
+        QCOMPARE(measured.statistics.front().field.id, id);
+        QCOMPARE(measured.statistics.front().count, std::uint64_t(2));
+        QCOMPARE(measured.statistics.front().minimum, 10.0);
+        QCOMPARE(measured.statistics.front().maximum, 20.0);
+        QCOMPARE(measured.statistics.front().mean, 15.0);
+        request.mode = AnalysisMode::Histogram;
+        const auto histogram = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(histogram.series.size(), 1);
+        QCOMPARE(histogram.series.front().field.id, id);
+        QCOMPARE(histogram.series.front().binCounts[10], std::uint64_t(1));
+        QCOMPARE(histogram.series.front().binCounts[20], std::uint64_t(1));
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 1, 0);
+        const auto profile = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(profile.series.size(), 1);
+        QCOMPARE(profile.series.front().field.id, id);
+        QCOMPARE(profile.series.front().y, QVector<double>({10.0, 20.0}));
+        QVERIFY(ImageHoverSampler::nativeHoverText(reader, plan, QPoint(0, 0))
+            .startsWith(QStringLiteral("X0 Y0 | %1 10").arg(label)));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(1, 0)), QStringLiteral("20"));
+    }
+
+    void continuousChannelIgnoresUnusedRowStep_data()
+    {
+        QTest::addColumn<bool>("continuous");
+        QTest::addColumn<int>("rowStep");
+        QTest::newRow("continuous-zero") << true << 0;
+        QTest::newRow("continuous-nonzero") << true << 24;
+        QTest::newRow("line-padded-control") << false << 24;
+    }
+
+    void continuousChannelIgnoresUnusedRowStep()
+    {
+        QFETCH(bool, continuous);
+        QFETCH(int, rowStep);
+        ImageSamples source;
+        source.width = 2;
+        source.height = 2;
+        source.stride = 3;
+        source.arrangement = SampleArrangement{{GraphicsChannelRole::Mono}, 8};
+        source.bytes = {1, 2, 3, 4, 5};
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+        source.addTo(builder);
+        auto& layout = builder.content().sourceComponents.front().payload.layout;
+        auto& position = *layout.channels.front().position;
+        position.continuousRows = continuous;
+        position.rowStepBits = rowStep;
+        if (continuous)
+            layout.parts.front().raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::ImageContinuous, std::nullopt};
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        const auto image = GraphicsImageHandle(frame.value(), frame.value().images().front());
+        const GraphicsImageReader reader(image);
+        QVERIFY(reader.isValid());
+        const GraphicsImageReader display(NativeImageConversion::displayableImage(image));
+        QImage buffer;
+        const auto raster = NativeImageConversion::convertGraphicsImageToQImage(display, buffer, {}, 1);
+        QCOMPARE(raster.size(), QSize(2, 2));
+        const std::array<int, 4> expected = continuous ? std::array<int, 4>{1, 2, 3, 4}
+                                                      : std::array<int, 4>{1, 2, 4, 5};
+        const auto plan = ImageDisplayPlan::resolve(reader, {});
+        for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 2; ++x)
+            {
+                QCOMPARE(reader.stored(0, x, y), double(expected[y * 2 + x]));
+                QCOMPARE(raster.pixelColor(x, y).red(), expected[y * 2 + x]);
+                QCOMPARE(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(x, y)),
+                         QString::number(expected[y * 2 + x]));
+            }
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        const auto measured = AnalysisCalculator::fromGraphicsImage(image, request);
+        QCOMPARE(measured.statistics.size(), 1);
+        QCOMPARE(measured.statistics.front().count, std::uint64_t(4));
+        QCOMPARE(measured.statistics.front().mean, continuous ? 2.5 : 3.0);
+    }
+
+    void biColorReceivedSamplesKeepMeasurementAndPresentation_data()
+    {
+        QTest::addColumn<int>("bits");
+        QTest::addColumn<bool>("redFirst");
+        QTest::addColumn<bool>("packed");
+        for (const int bits : {8, 10, 12})
+            for (const bool redFirst : {true, false})
+                for (const bool packed : {true, false})
+                {
+                    if (bits == 8 && !packed) continue;
+                    QTest::newRow(qPrintable(QStringLiteral("%1-%2-%3").arg(redFirst ? "RGBG" : "BGRG")
+                        .arg(bits).arg(packed ? "packed" : "word"))) << bits << redFirst << packed;
+                }
+    }
+
+    void biColorReceivedSamplesKeepMeasurementAndPresentation()
+    {
+        QFETCH(int, bits);
+        QFETCH(bool, redFirst);
+        QFETCH(bool, packed);
+        using Format = GraphicsPixelFormat;
+        constexpr int width = 4, height = 2;
+        const int stored = packed ? bits : 16;
+        const int active = width * 2 * stored / 8, stride = active + 2;
+        const Format format = bits == 8 ? (redFirst ? Format::BiColorRGBG8 : Format::BiColorBGRG8)
+            : bits == 10 ? (packed ? (redFirst ? Format::BiColorRGBG10p : Format::BiColorBGRG10p)
+                                    : (redFirst ? Format::BiColorRGBG10 : Format::BiColorBGRG10))
+                         : (packed ? (redFirst ? Format::BiColorRGBG12p : Format::BiColorBGRG12p)
+                                    : (redFirst ? Format::BiColorRGBG12 : Format::BiColorBGRG12));
+        const std::array<unsigned, width> alternating{20, 40, 100, 120};
+        const auto code = [&](int x, bool green) { return (green ? 10U : alternating[x]) << (bits - 8); };
+        std::vector<std::uint8_t> full(stride * height, 0);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                for (int component = 0; component < 2; ++component)
+                    for (int bit = 0; bit < bits; ++bit)
+                        if (code(x, component == 1) & (1U << bit))
+                        {
+                            const int first = (2 * x + component) * stored + bit;
+                            full[y * stride + first / 8] |= std::uint8_t(1U << (first % 8));
+                        }
+        auto received = full;
+        // A valid device observation retains a complete first row and the
+        // received samples of the second; its final green code did not arrive.
+        received.resize(stride + active - 1);
+        const auto complete = makeNativeImage(format, width, height, stride, full);
+        const auto partial = makeNativeImage(format, width, height, stride, received);
+        QVERIFY(complete.isValid() && partial.isValid());
+        const GraphicsImageReader direct(complete), generic(partial);
+        QVERIFY(direct.isValid() && generic.isValid());
+        QCOMPARE(direct.info.family, GraphicsImagePixelFamily::BiColor);
+        QCOMPARE(generic.info.family, GraphicsImagePixelFamily::Channels);
+        const auto directPlan = ImageDisplayPlan::resolve(direct, {});
+        const auto genericPlan = ImageDisplayPlan::resolve(generic, {});
+        QImage directBuffer, genericBuffer;
+        const auto directRaster = NativeImageConversion::convertGraphicsImageToQImage(direct, directBuffer, {}, 1);
+        const GraphicsImageReader displayed(NativeImageConversion::displayableImage(partial));
+        const auto genericRaster = NativeImageConversion::convertGraphicsImageToQImage(displayed, genericBuffer, {}, 1);
+        QCOMPARE(directRaster.pixelColor(1, 0), redFirst ? QColor(60, 10, 40) : QColor(40, 10, 60));
+        QCOMPARE(genericRaster.size(), directRaster.size());
+        for (int x = 0; x < width; ++x)
+            QCOMPARE(genericRaster.pixelColor(x, 0), directRaster.pixelColor(x, 0));
+        for (int x = 0; x < width; ++x)
+        {
+            const QPoint pixel(x, 0);
+            QCOMPARE(ImageHoverSampler::nativeHoverText(generic, genericPlan, pixel),
+                     ImageHoverSampler::nativeHoverText(direct, directPlan, pixel));
+            QCOMPARE(ImageHoverSampler::nativePixelValueText(generic, genericPlan, pixel),
+                     ImageHoverSampler::nativePixelValueText(direct, directPlan, pixel));
+        }
+        QCOMPARE(ImageHoverSampler::nativeHoverText(generic, genericPlan, QPoint(3, 1)),
+            QStringLiteral("X3 Y1 | Raw G -- %1 %2").arg(redFirst ? QStringLiteral("B") : QStringLiteral("R"))
+                .arg(code(3, false)));
+        AnalysisRequest request;
+        setRectangle(request.region, QRect(0, 0, width, height));
+        request.mode = AnalysisMode::Measure;
+        const auto completeMeasure = AnalysisCalculator::fromGraphicsImage(complete, request);
+        const auto partialMeasure = AnalysisCalculator::fromGraphicsImage(partial, request);
+        QCOMPARE(completeMeasure.statistics.size(), 2);
+        QCOMPARE(partialMeasure.statistics.size(), 2);
+        for (int channel = 0; channel < 2; ++channel)
+        {
+            QCOMPARE(partialMeasure.statistics[channel].field.id, completeMeasure.statistics[channel].field.id);
+            QCOMPARE(completeMeasure.statistics[channel].count, std::uint64_t(8));
+        }
+        QCOMPARE(partialMeasure.statistics[0].count, std::uint64_t(7));
+        QCOMPARE(partialMeasure.statistics[1].count, std::uint64_t(8));
+        request.mode = AnalysisMode::Histogram;
+        const auto completeHistogram = AnalysisCalculator::fromGraphicsImage(complete, request);
+        const auto partialHistogram = AnalysisCalculator::fromGraphicsImage(partial, request);
+        QCOMPARE(completeHistogram.series.size(), 2);
+        QCOMPARE(partialHistogram.series.size(), 2);
+        for (int channel = 0; channel < 2; ++channel)
+        {
+            QCOMPARE(partialHistogram.series[channel].field.id, completeHistogram.series[channel].field.id);
+            auto expectedCounts = completeHistogram.series[channel].binCounts;
+            if (channel == 0) --expectedCounts[code(3, true)];
+            QCOMPARE(partialHistogram.series[channel].binCounts, expectedCounts);
+        }
+        request.mode = AnalysisMode::LineProfile;
+        request.region.shape = AnalysisRegionShape::Line;
+        request.region.line = QLine(0, 0, 3, 0);
+        const auto completeProfile = AnalysisCalculator::fromGraphicsImage(complete, request);
+        const auto partialProfile = AnalysisCalculator::fromGraphicsImage(partial, request);
+        QCOMPARE(partialProfile.series.size(), 2);
+        for (int channel = 0; channel < 2; ++channel)
+            QCOMPARE(partialProfile.series[channel].y, completeProfile.series[channel].y);
+        const auto& retained = partial.frame().sourceComponents().front().payload.partBytes.front();
+        QCOMPARE(retained.size(), received.size());
+        QVERIFY(std::equal(received.cbegin(), received.cend(), retained.begin()));
     }
 
     void lineHistogramAndStatisticsUseSampledLineValues()

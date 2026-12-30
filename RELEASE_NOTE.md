@@ -4,6 +4,8 @@
 
 - Histogram bins stay distinct at wide integer offsets, and finite Range samples are not lost when the observed span exceeds the double range.
 
+- Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
+
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.
 - A native TIFF save that would lose missing samples or cells whose coverage is Unavailable or Unknown is refused with a recommendation to save as GFD. The rendered/displayed image save keeps its existing preview.
 - A four-sample RGB TIFF is RGBA only when ExtraSamples declares associated or unassociated alpha; an unspecified fourth sample stays an unknown-role channel and is not used as opacity.
