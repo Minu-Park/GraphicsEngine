@@ -42,8 +42,9 @@ enum class HistogramBinRules : std::uint8_t
     /**
      * RangeFrame fields: at least two bins; nearly constant data (fuzzy
      * comparison) gets a centered window in count modes only; a Width
-     * request adds a bin until the observed maximum is covered; only
-     * non-finite observations are skipped by a valid layout.
+     * request adds a bin until the observed maximum is covered. Finite
+     * observations in a valid layout are counted even if subtraction overflows;
+     * an overflowing quotient outside the planned domain is skipped.
      * Constant Width data also gets a window when the requested step cannot
      * be represented at its offset.
      */
@@ -102,7 +103,8 @@ struct HistogramBinPlan
 
     /**
      * @brief Returns the bin that counts @p value, or -1 for an invalid layout or skipped value.
-     * @note Values outside the domain are clamped into the first or last bin.
+     * @note Out-of-domain values clamp to the first or last bin, except a
+     * RangeField value whose normalized quotient overflows.
      */
     [[nodiscard]] GRAPHICSENGINECPU_EXPORT int binIndex(double value) const noexcept;
 };

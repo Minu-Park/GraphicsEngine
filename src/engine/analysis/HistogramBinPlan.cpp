@@ -44,8 +44,14 @@ int HistogramBinPlan::binIndex(const double value) const noexcept
     double normalized = (value - minimum) / width;
     if (!std::isfinite(normalized))
     {
+        const double maximum = edge(bins);
+        // Range fields keep their established skip rule for a value whose
+        // quotient overflows outside the planned domain. An observed value
+        // inside a representable wide layout is different: only the
+        // intermediate subtraction overflowed, and it still belongs to a bin.
+        if (rules == HistogramBinRules::RangeField && (value < minimum || value > maximum)) return -1;
         if (value <= minimum) return 0;
-        if (value >= edge(bins)) return bins - 1;
+        if (value >= maximum) return bins - 1;
         normalized = value / width - minimum / width;
         if (!std::isfinite(normalized)) return -1;
     }

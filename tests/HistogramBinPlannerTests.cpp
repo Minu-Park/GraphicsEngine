@@ -438,6 +438,21 @@ private slots:
         skipped.rules = HistogramBinRules::RangeField;
         QCOMPARE(skipped.binIndex(std::numeric_limits<double>::max()), -1);
 
+        // Distinguish an overflowing quotient outside a valid planned Range
+        // from finite observations inside a representable wide domain.
+        range.mode = HistogramBinMode::FixedCount;
+        range.requestedBins = 4;
+        range.observedMinimum = -1.0e308;
+        range.observedMaximum = 1.0e308;
+        const auto wide = planHistogramBins(range);
+        QVERIFY(wide.valid && wide.observedDomain && wide.bins == 4);
+        QCOMPARE(wide.binIndex(range.observedMinimum), 0);
+        QCOMPARE(wide.binIndex(0.0), 2);
+        QCOMPARE(wide.binIndex(9.0e307), 3); // (value - minimum) overflows inside the domain
+        QCOMPARE(wide.binIndex(range.observedMaximum), 3);
+        QCOMPARE(wide.binIndex(std::numeric_limits<double>::max()), -1); // outside the domain
+        QCOMPARE(wide.binIndex(-1.01e308), 0); // finite quotient still clamps
+
         // A nearly constant RangeFrame field gets a centered window.
         range.mode = HistogramBinMode::FixedCount;
         range.requestedBins = 4;
