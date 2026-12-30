@@ -17,6 +17,9 @@
 
 namespace
 {
+#ifdef GRAPHICSENGINE_TESTING
+thread_local GraphicsFrameContext* g_saveCopyContext = nullptr;
+#endif
 
 /**
  * Local copies of the fixed-buffer spans of one snapshot. A snapshot names the same samples in
@@ -138,10 +141,11 @@ private:
 
 /** The frame with local copies, the frame itself without fixed buffers, or null without memory. */
 [[nodiscard]] std::shared_ptr<const GraphicsFrame> detachFrame(const std::shared_ptr<const GraphicsFrame>& frame,
-                                                               LocalSpanCopies& copies)
+                                                               LocalSpanCopies& copies,
+                                                               GraphicsFrameContext& copyContext)
 {
     if (!frame || !frame->isValid()) return frame;
-    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
+    GraphicsFrameAssembler assembler(copyContext);
     assembler.revise(*frame);
     switch (copies.moveSpans(assembler))
     {
@@ -162,11 +166,11 @@ template <typename Payload>
 [[nodiscard]] bool detach(GraphicsResourceHandle<Payload>& handle,
                           const GraphicsResourceHandle<Payload>& source,
                           graphics_frame_detail::GraphicsResourceList<Payload> graphics_frame_detail::GraphicsFrameContent::* const list,
-                          LocalSpanCopies& copies)
+                          LocalSpanCopies& copies, GraphicsFrameContext& copyContext)
 {
     handle = {};
     if (!source) return true;
-    GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
+    GraphicsFrameAssembler assembler(copyContext);
     auto& content = assembler.content();
     (content.*list).push_back(source.resource());
     if constexpr (std::is_same_v<Payload, GraphicsImage>)
@@ -203,10 +207,22 @@ template <typename Payload>
 
 } // namespace
 
+#ifdef GRAPHICSENGINE_TESTING
+graphics_fixed_detach_testing::ScopedSaveCopyContext::ScopedSaveCopyContext(GraphicsFrameContext& context) noexcept
+    : m_previous(std::exchange(g_saveCopyContext, &context))
+{
+}
+
+graphics_fixed_detach_testing::ScopedSaveCopyContext::~ScopedSaveCopyContext()
+{
+    g_saveCopyContext = m_previous;
+}
+#endif
+
 std::shared_ptr<const GraphicsFrame> detachFixedBufferFrame(const std::shared_ptr<const GraphicsFrame>& frame)
 {
     LocalSpanCopies copies;
-    return detachFrame(frame, copies);
+    return detachFrame(frame, copies, GraphicsFrameContext::local());
 }
 
 bool detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
@@ -216,6 +232,11 @@ bool detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
     const GraphicsSaveSnapshot original = snapshot;
     snapshot.captureError.clear();
     LocalSpanCopies copies;
+#ifdef GRAPHICSENGINE_TESTING
+    auto& copyContext = g_saveCopyContext != nullptr ? *g_saveCopyContext : GraphicsFrameContext::local();
+#else
+    auto& copyContext = GraphicsFrameContext::local();
+#endif
     const auto fail = [&snapshot](const char* const reason) {
         // Never leave a handle that still holds a device buffer after a reported failure.
         snapshot.frame.reset();
@@ -230,7 +251,7 @@ bool detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
     std::shared_ptr<const GraphicsFrame> detachedFrame;
     if (original.frame)
     {
-        detachedFrame = detachFrame(original.frame, copies);
+        detachedFrame = detachFrame(original.frame, copies, copyContext);
         if (!detachedFrame) return fail(kCopyFailure);
     }
     snapshot.frame = detachedFrame;
@@ -247,15 +268,15 @@ bool detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
             snapshot.scene.sources[index].root.reset();
             continue;
         }
-        auto detached = detachFrame(originalRoot, copies);
+        auto detached = detachFrame(originalRoot, copies, copyContext);
         if (!detached) return fail(kCopyFailure);
         snapshot.scene.sources[index].root = std::move(detached);
     }
     if (!detach(snapshot.image.nativeImage, original.image.nativeImage,
-                &graphics_frame_detail::GraphicsFrameContent::images, copies))
+                &graphics_frame_detail::GraphicsFrameContent::images, copies, copyContext))
         return fail(kCopyFailure);
     if (!detach(snapshot.image.rangeFrame, original.image.rangeFrame,
-                &graphics_frame_detail::GraphicsFrameContent::ranges, copies))
+                &graphics_frame_detail::GraphicsFrameContent::ranges, copies, copyContext))
         return fail(kCopyFailure);
     return true;
 }
