@@ -3746,6 +3746,8 @@ private slots:
     void declaredStorageAccountsCapacityAndOverflow();
     void sourceSnapshotsPreserveInactiveDataAndSourceLocalIdentity();
     void sourceReregistrationAndImageOnlyTransitionDiscardOldGeometry();
+    void reentrantModeFallbackKeepsCurrentAccounting_data();
+    void reentrantModeFallbackKeepsCurrentAccounting();
     void publicPageStateAndCommandsFollowModeFilter();
     void destroyingEngineReleasesBlockedProducers_data();
     void destroyingEngineReleasesBlockedProducers();
@@ -4968,6 +4970,85 @@ void GraphicsEngineFrameRoutingTests::sourceReregistrationAndImageOnlyTransition
     QVERIFY(!engine.currentFrameView().hasValidRangeFrame());
     QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Image2D);
     QVERIFY(!modes.isEmpty());
+}
+
+void GraphicsEngineFrameRoutingTests::reentrantModeFallbackKeepsCurrentAccounting_data()
+{
+    QTest::addColumn<bool>("replace");
+    QTest::newRow("clear") << false;
+    QTest::newRow("newer-image") << true;
+}
+
+void GraphicsEngineFrameRoutingTests::reentrantModeFallbackKeepsCurrentAccounting()
+{
+    QFETCH(bool, replace);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    QVERIFY(engine.setSources({{0U, "a", "A"}}));
+    QVERIFY(setFrameForSource(engine, "a", "A", frameForMask(2)));
+    QVERIFY(selectResourceById(engine, "range"));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+    const auto before = engine.presentationStats();
+    QVERIFY(before.retainedBytes > 0U);
+
+    QImage newerImage(128, 96, QImage::Format_RGB888);
+    newerImage.fill(Qt::green);
+    const GraphicsFrame newer = singleImageFrame("image", newerImage, "Image", {}, 42U);
+    const GraphicsFrame outer = frameForMask(1);
+    const auto outerAllocation = outer.firstSourceComponent()->payload.partBytes.front().allocation();
+    const auto ordinaryReferences = outerAllocation->referenceCount();
+    const std::uint64_t newerBytes = GraphicsFrameAccounting::measure(newer).backingBytes;
+    QVERIFY(newerBytes > GraphicsFrameAccounting::measure(outer).backingBytes);
+    int callbacks = 0;
+    std::vector<GraphicsFrameOutcome> innerOutcomes, outerOutcomes;
+    QObject::connect(&engine, &GraphicsViewer::displayModeChanged, &engine,
+        [&](const GraphicsDisplayMode mode) {
+            if (mode != GraphicsDisplayMode::Image2D || callbacks != 0) return;
+            ++callbacks;
+            // This is a synchronous application response to a normal mode change.
+            if (replace)
+            {
+                GraphicsSubmitOptions inner;
+                inner.source = *engine.sourceBinding("a");
+                inner.onOutcome = [&](const GraphicsFrameEvent& event) { innerOutcomes.push_back(event.outcome); };
+                QVERIFY(engine.setFrame(newer, std::move(inner)).admitted());
+            }
+            else engine.clearData();
+        });
+    GraphicsSubmitOptions options;
+    options.source = *engine.sourceBinding("a");
+    options.onOutcome = [&](const GraphicsFrameEvent& event) { outerOutcomes.push_back(event.outcome); };
+    QVERIFY(engine.setFrame(outer, std::move(options)).admitted());
+    QCOMPARE(callbacks, 1);
+    QCOMPARE(outerOutcomes.size(), std::size_t(1));
+    QCOMPARE(outerOutcomes.front(), GraphicsFrameOutcome::Applied);
+    const auto root = rootOfSource(engine, "a");
+    if (replace)
+    {
+        QVERIFY(root && root->firstImage());
+        QCOMPARE(root->metadata().frameIndex, std::uint64_t(42));
+        QCOMPARE(root->firstImage()->payload.width, 128);
+        QCOMPARE(innerOutcomes.size(), std::size_t(1));
+        QCOMPARE(innerOutcomes.front(), GraphicsFrameOutcome::Applied);
+    }
+    else
+    {
+        QVERIFY(!root);
+        QVERIFY(!engine.currentFrameView().hasValidImage());
+    }
+    const auto after = engine.presentationStats();
+    QCOMPARE(after.presented, before.presented + (replace ? 2U : 1U));
+    QCOMPARE(after.queueDepth, std::uint64_t(0));
+    QCOMPARE(after.pendingBytes, std::uint64_t(0));
+    const auto expected = replace ? newerBytes : std::uint64_t(0);
+    QCOMPARE(after.retainedBytes, expected);
+    QCOMPARE(after.physicalBytes, expected);
+    QCOMPARE(outerAllocation->referenceCount(), ordinaryReferences);
+    const auto countSource = [](const GraphicsPresentationStats& statistics) {
+        const auto source = std::find_if(statistics.perSource.begin(), statistics.perSource.end(),
+            [](const auto& item) { return item.sourceId == "a"; });
+        return source == statistics.perSource.end() ? std::uint64_t(0) : source->presented;
+    };
+    QCOMPARE(countSource(after), countSource(before) + (replace ? 2U : 1U));
 }
 
 void GraphicsEngineFrameRoutingTests::publicPageStateAndCommandsFollowModeFilter()
