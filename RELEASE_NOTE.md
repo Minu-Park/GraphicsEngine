@@ -64,6 +64,7 @@
 - An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a YCbCr format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.
 
 - A Range has any number of further measurements besides intensity and confidence, for example a reflectance, a width or a second echo. `RangeFrame::scalarFields` names them, and `addScalarField<T>()` adds one with a type, calibration, unit and validity of its own. The channel menu of the 2D view and the Rainbow field in the settings offer them by name; hover, statistics, histograms and profiles read their original numbers. Derived points keep them, and so do GFD, VTI and VTS files, including those in VTI and VTS files of other programs. The Rainbow field also offers the named fields of point clouds and surfaces. `RangeFrameChannel` is no longer a public type.
+- VTI and VTS preserve signed and unsigned Range fields, including incomplete integer channels and complete 33–53-bit channels. Their arrays use the smallest exact integer container, widened containers retain the original significant bits separately from the measurement descriptor, and missing integer samples have invalid marks rather than changing the field to Float64.
 
 - A VTP file is no longer written with a scalar field name that contains `<`, `>`, `&` or a quotation mark. VTK does not escape them, so the file could not be opened. Saving recommends GFD instead.
 
