@@ -4,6 +4,7 @@
 
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/GraphicsImageReader.h"
 #include "engine/GraphicsViewer.h"
 
 #include <QCloseEvent>
@@ -361,7 +362,7 @@ private:
             _imageAnalysis.clear();
             return;
         }
-        const auto result = GraphicsCpu::analyze(root->images().front().payload);
+        const auto result = GraphicsCpu::analyze(GraphicsImageReader(GraphicsImageHandle(*root, root->images().front())));
         if (!result || result.value().count == 0U) {
             _imageAnalysis = QStringLiteral("No finite image samples");
             return;

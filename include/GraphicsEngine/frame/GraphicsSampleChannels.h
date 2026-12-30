@@ -50,7 +50,9 @@ enum class GraphicsChannelRole : std::uint8_t
     CoordinateC,
     Intensity,
     Confidence,
-    Validity
+    Validity,
+    /** Which point a corner of a triangle is. */
+    Index
 };
 
 /** How the bits of one sample form a number. */
@@ -79,10 +81,12 @@ struct GraphicsBitRange
  *
  *     firstBit + r * rowStepBits + (c / groupColumns) * groupStepBits + bitRanges[(c % groupColumns) * n].firstBit
  *
- * where n is the number of ranges of one sample, `bitRanges.size() / groupColumns`.
+ * where n is the number of ranges of one sample, `bitRanges.size() / groupColumns`. Without ranges the last term is 0.
+ * With `continuousRows`, r is 0 and c counts all pixels of the image one row after the other, in samples of this channel.
  *
  * With LeastSignificantFirst, bit 0 is the least significant bit of a word of `wordBits`, and `byteOrder` orders the
- * bytes inside each word. With MostSignificantFirst, bit 0 is the most significant bit of the first byte, and the
+ * bytes inside each word. The words follow each other from the start of each row, or from the start of the part if
+ * `rowStepBits` is not a multiple of 8. With MostSignificantFirst, bit 0 is the most significant bit of the first byte, and the
  * first bit of a range is its most significant one.
  */
 struct GraphicsSamplePosition
@@ -94,7 +98,10 @@ struct GraphicsSamplePosition
     std::uint64_t groupStepBits = 0U;
     /** Number of columns after which the arrangement repeats; 1 for ordinary formats. */
     std::uint32_t groupColumns = 1U;
-    /** The ranges of each column of a group, one column after the other. Within a sample the low part comes first. */
+    /**
+     * The ranges of each column of a group, one column after the other. Within a sample the low part comes first.
+     * Empty for ordinary samples, whose bits follow each other from the start of their group of one column.
+     */
     std::vector<GraphicsBitRange> bitRanges;
     /** Distance between two rows. Negative for an image stored from the bottom up; need not be a multiple of 8. */
     std::int64_t rowStepBits = 0;
@@ -102,6 +109,8 @@ struct GraphicsSamplePosition
     std::uint8_t wordBits = 8U;
     GraphicsSampleByteOrder byteOrder = GraphicsSampleByteOrder::LittleEndian;
     GraphicsSampleBitOrder bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+    /** Whether a group of columns that a row does not fill continues in the next row. Then `rowStepBits` is not used. */
+    bool continuousRows = false;
 };
 
 /** One kind of number in a source component. */
@@ -179,8 +188,9 @@ inline constexpr std::size_t kMaximumMosaicColors = 4096U;
 
     if (channel.columnsPerSample == 0U || channel.rowsPerSample == 0U || position.groupColumns == 0U
         || channel.columnsPerSample > kMaximumCount || channel.rowsPerSample > kMaximumCount
-        || position.groupColumns > kMaximumCount || position.bitRanges.empty()
-        || position.bitRanges.size() % position.groupColumns != 0U)
+        || position.groupColumns > kMaximumCount || (position.bitRanges.empty() && position.groupColumns != 1U)
+        || position.bitRanges.size() % position.groupColumns != 0U
+        || (position.continuousRows && channel.rowsPerSample != 1U))
         return "the arrangement of the samples is not valid";
     const std::size_t rangesPerSample = position.bitRanges.size() / position.groupColumns;
     for (std::size_t first = 0U; first < position.bitRanges.size(); first += rangesPerSample)

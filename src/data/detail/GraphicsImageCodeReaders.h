@@ -8,6 +8,32 @@
 #include <cstdint>
 #include <type_traits>
 
+/** How samples of 10, 12 and 14 bits lie in memory; others fill their bytes and use Packed. */
+enum class ImageSampleOrder
+{
+    /** One after the other without gaps, lowest bit first. */
+    Packed,
+    /** In the low or in the high bits of each little-endian 16-bit word. */
+    LowBits,
+    HighBits,
+    /** Two samples in three bytes: the high bits of the first, the low bits of both, the high bits of the second. */
+    PackedPairs
+};
+
+/** The colors of a filter: the top-left 2x2 cell of Bayer, or the first two pixels of a BiColor row. */
+enum class GraphicsImageCfaPattern : std::uint8_t
+{
+    None,
+    GR,
+    RG,
+    GB,
+    BG,
+    RGBG,
+    GRGB,
+    BGRG,
+    GBGR
+};
+
 namespace GraphicsCpu::detail {
 namespace {
 
@@ -57,7 +83,7 @@ template<int Bits>
 }
 
 /** Reads component `index` of a row whose sample width and packing are known when the code is compiled. */
-template<int Bits, GraphicsImagePacking Packing>
+template<int Bits, ImageSampleOrder Packing>
 struct ComponentReader
 {
     [[nodiscard]] std::uint32_t operator()(const std::uint8_t* row, const std::size_t index) const noexcept
@@ -66,11 +92,11 @@ struct ComponentReader
             return row[index];
         else if constexpr (Bits == 16)
             return readLittleEndian16(row + index * 2U);
-        else if constexpr (Packing == GraphicsImagePacking::LowBits)
+        else if constexpr (Packing == ImageSampleOrder::LowBits)
             return readLittleEndian16(row + index * 2U) & ((1U << Bits) - 1U);
-        else if constexpr (Packing == GraphicsImagePacking::HighBits)
+        else if constexpr (Packing == ImageSampleOrder::HighBits)
             return static_cast<std::uint32_t>(readLittleEndian16(row + index * 2U) >> (16 - Bits));
-        else if constexpr (Packing == GraphicsImagePacking::PackedPairs)
+        else if constexpr (Packing == ImageSampleOrder::PackedPairs)
             return readPairedBits(row, index, Bits);
         else
             return packedMonoCode<Bits>(row, index);
@@ -82,9 +108,9 @@ struct ComponentReader
  * chooses the reader once, outside its loop.
  */
 template<class Visit>
-decltype(auto) withComponentReader(const int bitCount, const GraphicsImagePacking packing, Visit&& visit)
+decltype(auto) withComponentReader(const int bitCount, const ImageSampleOrder packing, Visit&& visit)
 {
-    using Packing = GraphicsImagePacking;
+    using Packing = ImageSampleOrder;
     const auto words = [&](auto bits) -> decltype(auto) {
         constexpr int kBits = decltype(bits)::value;
         switch (packing)
@@ -108,7 +134,7 @@ decltype(auto) withComponentReader(const int bitCount, const GraphicsImagePackin
 
 [[nodiscard]] inline std::uint32_t readComponent(
     const std::uint8_t* row, const std::size_t index, const int bitCount,
-    const GraphicsImagePacking packing) noexcept
+    const ImageSampleOrder packing) noexcept
 {
     if (bitCount < 8)
         return readPackedBits(row, index * static_cast<std::size_t>(bitCount), bitCount);
@@ -124,7 +150,7 @@ decltype(auto) withComponentReader(const int bitCount, const GraphicsImagePackin
 
 [[nodiscard]] inline std::uint16_t readMonoCode(
     const std::uint8_t* row, const int x, const int componentBits,
-    const GraphicsImagePacking packing) noexcept
+    const ImageSampleOrder packing) noexcept
 {
     return static_cast<std::uint16_t>(readComponent(row, static_cast<std::size_t>(x),
                                                     componentBits, packing));
@@ -170,7 +196,7 @@ struct BiColorCodes
 
 [[nodiscard]] inline BiColorCodes readBiColorCodes(
     const std::uint8_t* row, const std::size_t x, const int bits,
-    const GraphicsImagePacking packing, const GraphicsImageCfaPattern phase) noexcept
+    const ImageSampleOrder packing, const GraphicsImageCfaPattern phase) noexcept
 {
     const auto layout = biColorComponentLayout(phase);
     const auto value = [&](const bool green) {
@@ -186,7 +212,7 @@ struct RgbCodes
 
 [[nodiscard]] inline RgbCodes readRgbCodes(
     const std::uint8_t* row, const std::size_t x, const int componentBits, const int componentCount,
-    const bool bgr, const bool alpha, const GraphicsImagePacking packing) noexcept
+    const bool bgr, const bool alpha, const ImageSampleOrder packing) noexcept
 {
     const auto offset = x * static_cast<std::size_t>(componentCount);
     const auto value = [&](const std::size_t channel) {

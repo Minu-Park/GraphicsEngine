@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GraphicsImageFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -26,18 +27,18 @@ inline GraphicsFrame makeSparseLargeBayerFrame(GraphicsFrameContext& context)
     original[0] = 0x3dU;
     original[kLargeBayerBytes / 2U] = 0x67U;
     original[kLargeBayerBytes - 1U] = 0x98U;
-    GraphicsImage image;
-    image.width = kLargeBayerWidth;
-    image.height = kLargeBayerHeight;
-    image.stride = kLargeBayerWidth;
-    image.bitsPerPixel = 8;
-    image.pixelFormat = GraphicsImagePixelFormat::BayerRG8;
-    image.pixels = builder.seal(std::move(region).value());
-    builder.addImage("img", image);
+    ImageSamples{kLargeBayerWidth, kLargeBayerHeight, GraphicsPixelFormat::BayerRG8}
+        .addTo(builder, builder.seal(std::move(region).value()), "img");
     auto frame = std::move(builder).publish();
     // Publication must carry the exact writable grant, not a copy into another allocation.
-    if (!frame || frame.value().images()[0].payload.pixels.data() != original) return {};
+    if (!frame || imageBytes(frame.value()).data() != original) return {};
     return std::move(frame).value();
+}
+
+/** Adds a one-row Mono8 image over an existing span, sharing its allocation. */
+inline void addMonoImage(GraphicsFrameAssembler& builder, const std::string& id, const GraphicsSpan<std::uint8_t>& pixels)
+{
+    ImageSamples{static_cast<int>(pixels.size()), 1, GraphicsPixelFormat::Mono8}.addTo(builder, pixels, id);
 }
 
 /** Builds one-row Mono8 image frames of @p bytes samples each, all @p fill, in @p context. Invalid when reserve() fails. */
@@ -53,14 +54,7 @@ inline GraphicsFrame makeFilledImageFrame(
         auto region = builder.reserve<std::uint8_t>(bytes, 64U);
         if (!region) return {};
         std::fill(region.value().begin(), region.value().end(), fill);
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(region).value());
-        image.width = static_cast<int>(bytes);
-        image.height = 1;
-        image.stride = static_cast<int>(bytes);
-        image.bitsPerPixel = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(images == 1U ? "img" : "img" + std::to_string(index), image);
+        addMonoImage(builder, images == 1U ? "img" : "img" + std::to_string(index), builder.seal(std::move(region).value()));
     }
     auto frame = std::move(builder).publish();
     if (!frame) return {};
@@ -84,30 +78,10 @@ inline GraphicsFrame makeAliasedImageFrame(GraphicsFrameContext& context)
     for (const auto& part : parts) {
         auto sliced = GraphicsFrameAssembler::slice<std::uint8_t>(whole, part.offset, 256U);
         if (!sliced) return {};
-        GraphicsImage image;
-        image.pixels = std::move(sliced).value();
-        image.width = 256;
-        image.height = 1;
-        image.stride = 256;
-        image.bitsPerPixel = 8;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(part.name, image);
+        addMonoImage(builder, part.name, sliced.value());
     }
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};
-}
-
-/** A one-row Mono8 image over an existing span, sharing its allocation. */
-inline GraphicsImage monoImage(const GraphicsSpan<std::uint8_t>& pixels)
-{
-    GraphicsImage image;
-    image.pixels = pixels;
-    image.width = static_cast<int>(pixels.size());
-    image.height = 1;
-    image.stride = static_cast<int>(pixels.size());
-    image.bitsPerPixel = 8;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    return image;
 }
 
 /**
@@ -120,13 +94,13 @@ inline GraphicsFrame makeReferencingFrame(
     GraphicsFrameAssembler builder(context);
     std::size_t index = 0;
     for (const GraphicsSpan<std::uint8_t>& span : referenced) {
-        builder.addImage("ref" + std::to_string(index++), monoImage(span));
+        addMonoImage(builder, "ref" + std::to_string(index++), span);
     }
     if (newFill >= 0) {
         auto region = builder.reserve<std::uint8_t>(256U, 64U);
         if (!region) return {};
         std::fill(region.value().begin(), region.value().end(), static_cast<std::uint8_t>(newFill));
-        builder.addImage("new", monoImage(builder.seal(std::move(region).value())));
+        addMonoImage(builder, "new", builder.seal(std::move(region).value()));
     }
     auto frame = std::move(builder).publish();
     return frame ? std::move(frame).value() : GraphicsFrame{};

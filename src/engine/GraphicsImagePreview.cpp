@@ -22,7 +22,7 @@ bool exceedsPreviewBound(const QRect& rect) {
 }
 }
 
-GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& source, const QRect& rect, int maximumDimension) {
+GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImageReader& source, const QRect& rect, int maximumDimension) {
     GraphicsImagePreview result; result.sourceRect = rect;
     if (!source.isValid() || !validPreviewExtent(rect, source.width, source.height, maximumDimension)) {
         result.error = "Invalid native image, crop, or preview dimension."; return result;
@@ -30,11 +30,8 @@ GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& source, const
     if (exceedsPreviewBound(rect)) {
         result.error = "Preview crop exceeds the 64 MiB conversion bound."; return result;
     }
-    switch (source.pixelFormat) {
-    case GraphicsImagePixelFormat::Mono8: case GraphicsImagePixelFormat::Mono16:
-    case GraphicsImagePixelFormat::RGB24: case GraphicsImagePixelFormat::BGR24:
-    case GraphicsImagePixelFormat::RGBA32: break;
-    default: result.error = "Preview supports unpacked Mono8/Mono16/RGB24/BGR24/RGBA32; use native scene export for other formats."; return result;
+    if (!source.info.raster() && !source.info.rgba32()) {
+        result.error = "Preview supports unpacked Mono8/Mono16/RGB8/BGR8/RGBa8; use native scene export for other formats."; return result;
     }
     QImage storage;
     const auto decoded = NativeImageConversion::convertGraphicsImageToQImage(source, storage, {}, 1);
@@ -48,7 +45,7 @@ GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& source, const
 
 namespace {
 /** Number of valid heights; counting ends at `enough`. */
-std::size_t validHeights(const RangeFrame& frame, std::size_t enough = (std::numeric_limits<std::size_t>::max)()) {
+std::size_t validHeights(const GraphicsRangeHandle& frame, std::size_t enough = (std::numeric_limits<std::size_t>::max)()) {
     const GraphicsRangeReader range(frame);
     std::size_t result = 0U;
     range.visit(RangeFrameChannel::Range, range.lengthUnit(), [&](const auto& heights) {
@@ -64,10 +61,10 @@ std::size_t validHeights(const RangeFrame& frame, std::size_t enough = (std::num
 }
 }
 
-GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& source, const QRect& rect, int maximumDimension) {
+GraphicsImagePreview makeGraphicsRangePreview(const GraphicsRangeHandle& source, const QRect& rect, int maximumDimension) {
     GraphicsImagePreview result;
     result.sourceRect = rect;
-    if (!source.isValid() || !validPreviewExtent(rect, source.width, source.height, maximumDimension)) {
+    if (!source || !source->isValid() || !validPreviewExtent(rect, source->width, source->height, maximumDimension)) {
         result.error = "Invalid native range, crop, or preview dimension.";
         return result;
     }
@@ -85,7 +82,7 @@ GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& source, const QR
     if (result.image.isNull()) { result.error = "The owning range converter could not produce a preview."; return result; }
     for (int channel = 0; channel < 3; ++channel) result.invalidColor[channel] = qRound(kInvalidDataColor[channel] * 255.0);
     // The converter maps physical Z in millimeters unless the unit is unspecified (unitless).
-    result.zUnit = source.lengthUnit == GraphicsLengthUnit::Unspecified ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Millimeter;
+    result.zUnit = source->lengthUnit == GraphicsLengthUnit::Unspecified ? GraphicsLengthUnit::Unspecified : GraphicsLengthUnit::Millimeter;
     if (validHeights(source, 1U) != 0U) {
         const auto resolved = converter.resolvedOptions();
         const auto& displayed = resolved.rainbowRanges.at(rainbowRangeKeyFor(resolved.scalarSource));
@@ -111,14 +108,14 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
     auto& error = result.preview.error;
     projection.plane = options.plane;
     projection.side = options.side;
-    projection.unit = geometry.coordinateUnit;
     if (options.maximumDimension < 0 || options.maximumDimension > 2048) {
         result.failure = GraphicsGeometryPreviewError::InvalidArgument; error = "Invalid preview dimension."; return result;
     }
     if (!geometry.isValid()) {
         result.failure = GraphicsGeometryPreviewError::EmptyGeometry; error = "The geometry is empty or inconsistent."; return result;
     }
-    const auto bounds = GeometryRangeBuilder::projectionBounds(geometry.xyz);
+    projection.unit = geometry->lengthUnit;
+    const auto bounds = GeometryRangeBuilder::projectionBounds(GraphicsPointReader(geometry));
     if (!bounds) { result.failure = GraphicsGeometryPreviewError::NonFinite; error = "The geometry has non-finite coordinates."; return result; }
     projection.low = bounds->low;
     projection.high = bounds->high;
@@ -161,23 +158,30 @@ GraphicsGeometryPreview previewGeometry(const Geometry& geometry, const Graphics
         result.failure = GraphicsGeometryPreviewError::NoCoverage;
         error = "No projected cell is covered by the geometry (degenerate or empty projection)."; return result;
     }
-    noteGraphicsSaveScratchPreview(range.value());
-    const RangeFrame& projected = range.value();
-    projection.width = projected.width;
-    projection.height = projected.height;
+    addGraphicsRange(builder, "range", std::move(range).value(), {});
+    auto published = std::move(builder).publish();
+    if (!published) {
+        result.failure = GraphicsGeometryPreviewError::Conversion;
+        error = "The owning range converter could not produce a preview.";
+        return result;
+    }
+    noteGraphicsSaveScratchPreview(published.value());
+    const GraphicsRangeHandle projected(published.value(), published.value().ranges().front());
+    projection.width = projected->width;
+    projection.height = projected->height;
     projection.validCells = validHeights(projected);
-    result.preview = makeGraphicsRangePreview(projected, QRect(0, 0, projected.width, projected.height), options.maximumDimension);
+    result.preview = makeGraphicsRangePreview(projected, QRect(0, 0, projected->width, projected->height), options.maximumDimension);
     if (result.preview.image.isNull()) result.failure = GraphicsGeometryPreviewError::Conversion;
     return result;
 }
 }
 
-GraphicsGeometryPreview makeGraphicsGeometryPreview(const SurfaceMeshData& mesh,
+GraphicsGeometryPreview makeGraphicsGeometryPreview(const GraphicsSurfaceHandle& mesh,
     const GraphicsGeometryPreviewOptions& options, const std::atomic_bool* cancelled) {
     return previewGeometry(mesh, options, cancelled);
 }
 
-GraphicsGeometryPreview makeGraphicsGeometryPreview(const PointCloudData& cloud,
+GraphicsGeometryPreview makeGraphicsGeometryPreview(const GraphicsPointCloudHandle& cloud,
     const GraphicsGeometryPreviewOptions& options, const std::atomic_bool* cancelled) {
     return previewGeometry(cloud, options, cancelled);
 }

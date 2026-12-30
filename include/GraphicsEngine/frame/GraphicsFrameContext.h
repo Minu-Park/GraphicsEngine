@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <utility>
 
 namespace graphics_frame_detail
@@ -285,7 +286,7 @@ struct GraphicsFrameContextAccess;
 
 /**
  * Memory for frames, supplied by a host. A producer passes it to GraphicsFrameBuilder,
- * which asks once for each frame.
+ * which asks once for each frame unless the source allows more.
  */
 class GraphicsFrameContextSource
 {
@@ -306,6 +307,20 @@ private:
     {
         return graphics_frame_detail::GraphicsFrameContext::local().withContentPool(contentPool());
     }
+    /**
+     * Memory for samples that were added after the producer began to write. A host whose memory is reserved once for
+     * each frame refuses it, which is the default.
+     */
+    [[nodiscard]] virtual GraphicsResult<graphics_frame_detail::GraphicsFrameContext> beginMoreMemory(
+        std::size_t /*sampleBytes*/) noexcept
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+    /**
+     * Learns the first error of a builder as soon as it happens. A source for producers that cannot check for errors
+     * may throw; the exception leaves the function of the builder that failed.
+     */
+    virtual void onFrameError(GraphicsFrameError /*error*/, const std::string& /*reason*/) {}
     /**
      * Pool for the content of a frame that is described before beginFrame() is called. A
      * source that lets more than a few frames exist at once returns its own.
@@ -335,6 +350,16 @@ struct GraphicsFrameContextAccess final
         GraphicsFrameContextSource& source, const std::size_t sampleBytes) noexcept
     {
         return source.beginFallbackFrame(sampleBytes);
+    }
+    [[nodiscard]] static GraphicsResult<GraphicsFrameContext> beginMoreMemory(
+        GraphicsFrameContextSource& source, const std::size_t sampleBytes) noexcept
+    {
+        return source.beginMoreMemory(sampleBytes);
+    }
+    static void reportError(GraphicsFrameContextSource& source, const GraphicsFrameError error,
+                            const std::string& reason)
+    {
+        source.onFrameError(error, reason);
     }
     [[nodiscard]] static std::shared_ptr<GraphicsFrameContentPool> contentPool(
         const GraphicsFrameContextSource& source) noexcept

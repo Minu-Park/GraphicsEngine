@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "GraphicsEngineCpuExport.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -19,7 +21,7 @@ namespace GraphicsCpu {
 enum class AnalysisPixelChannel { Raw, Red, Green, Blue, Alpha, Luma, ChromaBlue, ChromaRed, RedOrBlue };
 
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<double> sampleAnalysisPixel(
-    const GraphicsImage& image, int x, int y, AnalysisPixelChannel channel) noexcept;
+    const GraphicsImageReader& image, int x, int y, AnalysisPixelChannel channel) noexcept;
 
 struct ImageAnalysis
 {
@@ -33,7 +35,7 @@ struct ImageAnalysis
 // Analyze stored scalar values, not display colors or row padding. Infinity and NaN
 // count as observations but not finite measurements. An all-invalid image has no bins.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<ImageAnalysis> analyze(
-    const GraphicsImage& image, HistogramBinMode mode = HistogramBinMode::Automatic,
+    const GraphicsImageReader& image, HistogramBinMode mode = HistogramBinMode::Automatic,
     int bins = 256, double binWidth = 0.0);
 
 // A clockwise, source-pixel rectangle sampled at integer pixel centers.
@@ -53,11 +55,10 @@ struct SampleStatistics
     double minimum = 0, maximum = 0, mean = 0, stddev = 0;
 };
 
-// Measure one native scalar plane (Mono8, Mono16 little-endian, Mono32,
-// Mono32Signed or Mono32Float). Selected pixels contribute to total; only
+// Measure one image of single numbers. Selected pixels contribute to total; only
 // finite values contribute to count and population statistics.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<SampleStatistics> measureRectangle(
-    const GraphicsImage& image, const RectangleRoi& roi) noexcept;
+    const GraphicsImageReader& image, const RectangleRoi& roi) noexcept;
 
 // Range is calibrated in the requested unit; the two auxiliary fields
 // count native values with their own independent validity masks. A missing
@@ -75,9 +76,9 @@ struct ImagePlacement { ImageRect source; int x = 0, y = 0; };
 // unpacked scalar formats and bit interpretation are required. Uncovered pixels are
 // zero, the second image wins overlap, and no conversion, resizing or clipping occurs.
 // The returned tightly packed image owns one newly published allocation in context.
-[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImage> compose(
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImageHandle> compose(
     GraphicsFrameContext& context, int width, int height,
-    const GraphicsImage& first, ImagePlacement firstPlacement,
-    const GraphicsImage& second, ImagePlacement secondPlacement);
+    const GraphicsImageReader& first, ImagePlacement firstPlacement,
+    const GraphicsImageReader& second, ImagePlacement secondPlacement);
 
 } // namespace GraphicsCpu

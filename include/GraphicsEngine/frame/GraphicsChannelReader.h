@@ -176,6 +176,13 @@ struct SplitSamples
 };
 } // namespace graphics_channel_detail
 
+class GraphicsChannelReader;
+namespace graphics_frame_detail
+{
+/** Opens a channel of a component. A channel that the producer declared is read in place, so nothing is allocated. */
+[[nodiscard]] inline GraphicsChannelReader readChannel(const GraphicsSampleComponent& component, std::size_t channel);
+} // namespace graphics_frame_detail
+
 /** Samples in memory that already are numbers of type T. Valid while the reader exists. */
 template <typename T>
 struct GraphicsChannelView
@@ -217,8 +224,10 @@ public:
     GraphicsChannelReader(const GraphicsSampleComponent& component, const GraphicsChannelLayout& layout,
                           const std::size_t channel)
     {
-        m_problem = open(component, layout, channel);
-        if (m_problem != nullptr) m_width = m_height = 0;
+        if (channel < layout.channels.size() && layout.channels[channel].position)
+            openChannel(component, layout.width, layout.height, layout.channels[channel]);
+        else if (layout.problem != nullptr) m_problem = layout.problem;
+        else m_problem = channel < layout.channels.size() ? kNoPosition : kNoChannel;
     }
 
     /** Whether the channel can be read. */
@@ -317,14 +326,14 @@ public:
             const auto& position = *m_channel.position;
             const unsigned columnShift = shiftOf(m_channel.columnsPerSample);
             body(GroupSamples{m_bytes.data(), lastLoad, static_cast<std::int64_t>(position.firstBit), m_rowStepBits,
-                              static_cast<std::int64_t>(position.groupStepBits), position.bitRanges.data(),
+                              static_cast<std::int64_t>(position.groupStepBits), ranges(),
                               (std::uint64_t{1U} << m_channel.bits) - 1U, shiftOf(m_channel.rowsPerSample), columnShift,
                               columnShift + shiftOf(position.groupColumns), position.groupColumns - 1U});
         }
         else if (m_loop == Loop::Split)
         {
             const auto& position = *m_channel.position;
-            const auto* ranges = position.bitRanges.data();
+            const auto* const ranges = this->ranges();
             body(SplitSamples{m_bytes.data(), lastLoad, static_cast<std::int64_t>(position.firstBit), m_rowStepBits,
                               static_cast<std::int64_t>(position.groupStepBits), ranges,
                               (std::uint64_t{1U} << ranges[0].bits) - 1U, (std::uint64_t{1U} << ranges[1].bits) - 1U,
@@ -340,6 +349,10 @@ public:
 
 private:
     friend class GraphicsFrame;
+    friend GraphicsChannelReader graphics_frame_detail::readChannel(const GraphicsSampleComponent&, std::size_t);
+
+    static constexpr const char* kNoChannel = "the component has no such channel";
+    static constexpr const char* kNoPosition = "the position of the samples is not described";
 
     explicit GraphicsChannelReader(const char* const problem) noexcept
         : m_problem(problem)
@@ -451,33 +464,39 @@ private:
         return m_bytes.data() + static_cast<std::ptrdiff_t>(m_firstBit / 8 + row * (m_rowStepBits / 8));
     }
 
-    [[nodiscard]] const char* open(const GraphicsSampleComponent& component, const GraphicsChannelLayout& layout,
-                                   const std::size_t index)
+    void openChannel(const GraphicsSampleComponent& component, const std::uint64_t width, const std::uint64_t height,
+                     const GraphicsChannel& channel)
+    {
+        m_channel = channel;
+        m_problem = m_channel.position ? open(component, width, height) : kNoPosition;
+        if (m_problem != nullptr) m_width = m_height = 0;
+    }
+
+    [[nodiscard]] const char* open(const GraphicsSampleComponent& component, const std::uint64_t width,
+                                   const std::uint64_t height)
     {
         using ByteOrder = GraphicsSampleByteOrder;
-        if (index >= layout.channels.size())
-            return layout.problem != nullptr ? layout.problem : "the component has no such channel";
-        m_channel = layout.channels[index];
-        if (!m_channel.position)
-            return layout.problem != nullptr ? layout.problem : "the position of the samples is not described";
         const auto& position = *m_channel.position;
-        if (layout.width == 0U || layout.height == 0U || layout.width > kMaximumSize || layout.height > kMaximumSize)
+        if (width == 0U || height == 0U || width > kMaximumSize || height > kMaximumSize)
             return "the size of the component is not supported";
         if (position.part >= component.partBytes.size()) return "the part of the channel is missing";
         m_bytes = component.partBytes[position.part];
         if (m_bytes.size() > static_cast<std::size_t>(kMaximumBit / 8)) return "the part is too large";
 
         if (const char* const problem = graphics_frame_detail::channelProblem(m_channel, position)) return problem;
-        m_rangesPerSample = position.bitRanges.size() / position.groupColumns;
+        m_wholeSample = {0U, m_channel.bits};
+        m_rangesPerSample = rangeCount() / position.groupColumns;
         const bool most = position.bitOrder == GraphicsSampleBitOrder::MostSignificantFirst;
         const unsigned word = position.wordBits;
         m_swap = word != 8U && position.byteOrder == ByteOrder::BigEndian ? word / 8U - 1U : 0U;
 
-        m_width = static_cast<int>(layout.width);
-        m_height = static_cast<int>(layout.height);
-        m_rowStepBits = position.rowStepBits;
-        const auto lastRow = static_cast<std::int64_t>((layout.height - 1U) / m_channel.rowsPerSample);
-        const auto lastColumn = (layout.width - 1U) / m_channel.columnsPerSample;
+        m_width = static_cast<int>(width);
+        m_height = static_cast<int>(height);
+        // Rows that continue in the middle of a group are one long row.
+        const bool continuous = position.continuousRows;
+        m_rowStepBits = continuous ? 0 : position.rowStepBits;
+        const auto lastRow = continuous ? std::int64_t{0} : static_cast<std::int64_t>((height - 1U) / m_channel.rowsPerSample);
+        const auto lastColumn = ((continuous ? width * height : width) - 1U) / m_channel.columnsPerSample;
         const std::uint64_t lastGroup = lastColumn / position.groupColumns;
         const auto within = [](const std::uint64_t count, const std::uint64_t step) {
             return count == 0U || step <= static_cast<std::uint64_t>(kMaximumBit) / count;
@@ -495,9 +514,9 @@ private:
             const auto first = static_cast<std::int64_t>(position.firstBit + group * position.groupStepBits);
             for (std::size_t i = 0U; i < columns * m_rangesPerSample; ++i)
             {
-                const std::int64_t begin = first + position.bitRanges[i].firstBit;
+                const std::int64_t begin = first + ranges()[i].firstBit;
                 least = begin < least ? begin : least;
-                end = begin + position.bitRanges[i].bits > end ? begin + position.bitRanges[i].bits : end;
+                end = begin + ranges()[i].bits > end ? begin + ranges()[i].bits : end;
             }
         };
         const auto lastColumns = static_cast<std::size_t>(lastColumn % position.groupColumns) + 1U;
@@ -508,17 +527,30 @@ private:
             include(lastGroup, lastColumns);
         }
         const std::int64_t rows = lastRow * m_rowStepBits;
+        const std::int64_t unit = m_swap != 0U ? word : 1;
+        const auto endOfWord = [unit](const std::int64_t bit) { return (bit + unit - 1) / unit * unit; };
+        const std::int64_t below = rows > 0 ? rows : 0;
         least += rows < 0 ? rows : 0;
-        end += rows > 0 ? rows : 0;
-        const std::int64_t unit = word;
-        const std::int64_t endOfWord = m_swap != 0U ? (end + unit - 1) / unit * unit : end;
-        m_complete = least >= 0 && endOfWord <= static_cast<std::int64_t>(m_bytes.size()) * 8;
+        end = rowsBeginAtBytes() ? endOfWord(end) + below : endOfWord(end + below);
+        m_complete = least >= 0 && end <= static_cast<std::int64_t>(m_bytes.size()) * 8;
 
-        m_firstBit = static_cast<std::int64_t>(position.firstBit) + position.bitRanges.front().firstBit;
+        m_firstBit = static_cast<std::int64_t>(position.firstBit) + ranges()[0].firstBit;
         m_columnStepBits = static_cast<std::int64_t>(position.groupStepBits / position.groupColumns);
         const std::int64_t firstGroup = static_cast<std::int64_t>(position.firstBit) + (rows < 0 ? rows : 0);
         chooseLoop(most, firstGroup >= 0);
         return nullptr;
+    }
+
+    /** The ranges of the columns of a group. Ordinary samples have one that the layout does not list. */
+    [[nodiscard]] const GraphicsBitRange* ranges() const noexcept
+    {
+        const auto& listed = m_channel.position->bitRanges;
+        return listed.empty() ? &m_wholeSample : listed.data();
+    }
+    [[nodiscard]] std::size_t rangeCount() const noexcept
+    {
+        const std::size_t listed = m_channel.position->bitRanges.size();
+        return listed == 0U ? 1U : listed;
     }
 
     /** Whether the samples have one range each and the same distance everywhere, also across groups of columns. */
@@ -529,8 +561,8 @@ private:
             || position.groupStepBits % position.groupColumns != 0U)
             return false;
         const std::uint64_t step = position.groupStepBits / position.groupColumns;
-        for (std::size_t i = 1U; i < position.bitRanges.size(); ++i)
-            if (position.bitRanges[i].firstBit != position.bitRanges[0].firstBit + i * step) return false;
+        for (std::size_t i = 1U; i < rangeCount(); ++i)
+            if (ranges()[i].firstBit != ranges()[0].firstBit + i * step) return false;
         return true;
     }
 
@@ -538,9 +570,9 @@ private:
     [[nodiscard]] bool isSplit() const noexcept
     {
         constexpr std::uint64_t kLoadedBits = 57U; // Eight bytes from the byte of any bit.
-        const auto& ranges = m_channel.position->bitRanges;
+        const auto* const ranges = this->ranges();
         if (m_rangesPerSample != 2U || m_channel.columnsPerSample != 1U || m_channel.rowsPerSample != 1U) return false;
-        for (std::size_t i = 0U; i < ranges.size(); ++i)
+        for (std::size_t i = 0U; i < rangeCount(); ++i)
         {
             const std::uint64_t end = std::uint64_t{ranges[i].firstBit} + ranges[i].bits;
             if (ranges[i].bits != ranges[i % 2U].bits || end > kLoadedBits) return false;
@@ -550,7 +582,7 @@ private:
 
     void chooseLoop(const bool mostSignificantFirst, const bool groupsBeginInside) noexcept
     {
-        if (!m_complete || mostSignificantFirst) return;
+        if (!m_complete || mostSignificantFirst || m_channel.position->continuousRows) return;
         const unsigned bits = m_channel.bits;
         const bool even = isEven();
         const bool little = graphics_channel_detail::littleEndianHost();
@@ -587,15 +619,22 @@ private:
         m_columnStepBytes = static_cast<std::ptrdiff_t>(m_columnStepBits / 8);
     }
 
+    /** Then the words, whose bytes can be in the other order, are counted from the start of their row. */
+    [[nodiscard]] bool rowsBeginAtBytes() const noexcept { return m_rowStepBits % 8 == 0; }
+
     /** Collects the bits of one sample. Returns false if one of them is beyond the readable bytes. */
     [[nodiscard]] bool read(const int column, const int row, std::uint64_t& code) const noexcept
     {
         const auto& position = *m_channel.position;
-        const auto index = static_cast<std::uint32_t>(column) / m_channel.columnsPerSample;
-        const std::int64_t first = static_cast<std::int64_t>(position.firstBit)
-            + static_cast<std::int64_t>(static_cast<std::uint32_t>(row) / m_channel.rowsPerSample) * m_rowStepBits
+        const std::uint64_t pixel = position.continuousRows
+            ? static_cast<std::uint64_t>(row) * static_cast<std::uint64_t>(m_width) + static_cast<std::uint64_t>(column)
+            : static_cast<std::uint64_t>(column);
+        const std::uint64_t index = pixel / m_channel.columnsPerSample;
+        const std::int64_t rowBit = static_cast<std::int64_t>(static_cast<std::uint32_t>(row) / m_channel.rowsPerSample) * m_rowStepBits;
+        const std::int64_t rowByte = rowsBeginAtBytes() ? rowBit / 8 : 0;
+        const std::int64_t first = static_cast<std::int64_t>(position.firstBit) + (rowBit - rowByte * 8)
             + static_cast<std::int64_t>(index / position.groupColumns * position.groupStepBits);
-        const auto* range = position.bitRanges.data() + std::size_t{index % position.groupColumns} * m_rangesPerSample;
+        const auto* range = ranges() + static_cast<std::size_t>(index % position.groupColumns) * m_rangesPerSample;
         const bool most = position.bitOrder == GraphicsSampleBitOrder::MostSignificantFirst;
         code = 0U;
         unsigned done = 0U;
@@ -607,12 +646,12 @@ private:
             for (unsigned taken = 0U; taken < range->bits;)
             {
                 const auto bit = static_cast<std::uint64_t>(begin) + taken;
-                const auto byte = static_cast<std::size_t>(bit / 8U) ^ m_swap;
-                if (byte >= m_bytes.size()) return false;
+                const auto byte = rowByte + static_cast<std::int64_t>(bit / 8U ^ m_swap);
+                if (byte < 0 || byte >= static_cast<std::int64_t>(m_bytes.size())) return false;
                 const auto offset = static_cast<unsigned>(bit % 8U);
                 const unsigned left = range->bits - taken;
                 const unsigned count = left < 8U - offset ? left : 8U - offset;
-                const unsigned value = m_bytes[byte];
+                const unsigned value = m_bytes[static_cast<std::size_t>(byte)];
                 if (most) part = part << count | graphics_channel_detail::lowBits(value >> (8U - offset - count), count);
                 else part |= graphics_channel_detail::lowBits(value >> offset, count) << taken;
                 taken += count;
@@ -629,6 +668,7 @@ private:
     std::int64_t m_firstBit = 0;
     std::int64_t m_rowStepBits = 0;
     std::int64_t m_columnStepBits = 0;
+    GraphicsBitRange m_wholeSample{};
     std::size_t m_rangesPerSample = 0U;
     std::size_t m_swap = 0U;
     int m_width = 0;

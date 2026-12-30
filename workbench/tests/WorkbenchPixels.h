@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../WorkbenchAdapter.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
@@ -141,10 +142,10 @@ inline bool matchesSurfaceReadout(RhiViewerWidget& view, QString& text, const Gr
         || other.metadata().frameIndex != (next ? 0U : 4U))
         return false;
     {
-        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(builder, range);
-        const auto triangles = mesh ? mesh.value().triangles.size() / 3U : 0U;
-        const auto points = mesh ? mesh.value().xyz.size() / 3U : 0U;
+        const auto mesh = RangeFrameGeometryBuilder::buildSurfaceMesh(
+            GraphicsFrameContext::local(), GraphicsRangeHandle(current, current.ranges().front()));
+        const auto triangles = mesh ? mesh.value()->triangleCount : 0U;
+        const auto points = mesh ? mesh.value()->pointCount : 0U;
         if (!mesh || points != 3529U || triangles != 6788U) {
             qInfo() << "CPU range surface counts:" << points << triangles;
             return false;
@@ -188,24 +189,27 @@ inline bool matchesSurfaceReadout(RhiViewerWidget& view, QString& text, const Gr
         if (unit == GraphicsLengthUnit::Unspecified) return false;
         // Use the committed RangeFrame's calibrated accessors (in the shown
         // unit), not the renderer's coordinate helper under test.
-        const double expectedX = range.physicalXAt(sample, column, unit);
-        const double expectedY = range.physicalYAt(sample, row, unit);
-        const double expectedZ = range.physicalZAt(sample, unit);
-        const double otherZ = otherRange.physicalZAt(sample, unit);
-        if (!readoutMatches(xyMatch.captured(1), expectedX)
-            || !readoutMatches(xyMatch.captured(2), expectedY)
-            || !readoutMatches(zMatch.captured(1), expectedZ))
+        const GraphicsRangeHandle rangeHandle(current, current.ranges().front());
+        const GraphicsRangeHandle otherHandle(other, other.ranges().front());
+        const GraphicsRangeReader rangeReader(rangeHandle);
+        const GraphicsRangeReader otherReader(otherHandle);
+        const GraphicsRangeXY expectedXY = rangeReader.physicalXY(column, row, unit);
+        const std::optional<double> expectedZ = rangeReader.value(RangeFrameChannel::Range, column, row, unit);
+        const std::optional<double> otherZ = otherReader.value(RangeFrameChannel::Range, column, row, unit);
+        if (!expectedXY || !expectedZ
+            || !readoutMatches(xyMatch.captured(1), expectedXY.x)
+            || !readoutMatches(xyMatch.captured(2), expectedXY.y)
+            || !readoutMatches(zMatch.captured(1), *expectedZ))
         {
             qInfo() << "Surface readout mismatch" << (next ? "next" : "initial")
-                    << text << "expected" << expectedX << expectedY << expectedZ;
+                    << text << "expected" << expectedXY.x << expectedXY.y << expectedZ.value_or(-1.0);
             return false;
         }
-        if (!otherRange.rangeSampleIsValid(sample)
-            || std::abs(otherZ - expectedZ) <= 0.5 * std::pow(10.0, -3) + 1e-9
-            || readoutMatches(zMatch.captured(1), otherZ))
+        if (!otherZ || std::abs(*otherZ - *expectedZ) <= 0.5 * std::pow(10.0, -3) + 1e-9
+            || readoutMatches(zMatch.captured(1), *otherZ))
         {
             qInfo() << "Surface readout matches the other revision" << (next ? "next" : "initial")
-                    << text << "other Z" << otherZ;
+                    << text << "other Z" << otherZ.value_or(-1.0);
             return false;
         }
         if (!samples.insert(sample).second) return false;

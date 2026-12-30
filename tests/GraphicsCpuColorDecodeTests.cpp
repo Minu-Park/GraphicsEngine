@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 
+#include "GraphicsImageFixture.h"
 #include "data/GraphicsCpuColorDecode.h"
 #include "GraphicsStandardRgbPlanarSourceFixture.h"
 #include "GraphicsStandardRgbAlignedSourceFixture.h"
@@ -21,28 +22,9 @@
 
 namespace {
 using GraphicsCpu::ColorDecodeOptions;
-using Format = GraphicsImagePixelFormat;
-using Alignment = GraphicsImagePacking;
-
-GraphicsImage sourceImage(const std::vector<std::uint8_t>& bytes, int width, int height,
-                          int stride, Format format, Alignment alignment = Alignment::Packed)
-{
-    GraphicsFrameAssembler builder;
-    auto pixels = builder.adopt(std::vector<std::uint8_t>(bytes));
-    assert(pixels);
-    GraphicsImage image;
-    image.pixels = std::move(pixels).value();
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.pixelFormat = format;
-    image.packing = alignment;
-    image.frameSequence = 374;
-    builder.addImage("sensor", std::move(image));
-    auto frame = std::move(builder).publish();
-    assert(frame);
-    return frame.value().images().front().payload;
-}
+using Format = GraphicsPixelFormat;
+using Role = GraphicsChannelRole;
+enum class Alignment { Packed, LowBits, HighBits };
 
 void bicolorCases()
 {
@@ -51,11 +33,18 @@ void bicolorCases()
         {10, 21, 52, 83, 31, 42, 63, 74},
         {91, 103, 112, 125, 130, 141, 152, 163},
         {170, 181, 192, 203, 214, 225, 236, 247}}};
-    constexpr Format formats[][3]{
-        {Format::BiColorRGBG8, Format::BiColorRGBG10, Format::BiColorRGBG12},
-        {Format::BiColorGRGB8, Format::BiColorGRGB10, Format::BiColorGRGB12},
-        {Format::BiColorBGRG8, Format::BiColorBGRG10, Format::BiColorBGRG12},
-        {Format::BiColorGBGR8, Format::BiColorGBGR10, Format::BiColorGBGR12},
+    // The samples of two pixels. Only the orders that begin with red or blue have standard names.
+    const std::vector<Role> orders[]{
+        {Role::Red, Role::Green, Role::Blue, Role::Green}, {Role::Green, Role::Red, Role::Green, Role::Blue},
+        {Role::Blue, Role::Green, Role::Red, Role::Green}, {Role::Green, Role::Blue, Role::Green, Role::Red},
+    };
+    constexpr Format packed[][3]{
+        {Format::BiColorRGBG8, Format::BiColorRGBG10p, Format::BiColorRGBG12p}, {},
+        {Format::BiColorBGRG8, Format::BiColorBGRG10p, Format::BiColorBGRG12p}, {},
+    };
+    constexpr Format words[][3]{
+        {Format::Unknown, Format::BiColorRGBG10, Format::BiColorRGBG12}, {},
+        {Format::Unknown, Format::BiColorBGRG10, Format::BiColorBGRG12}, {},
     };
     // Fixed full-frame reference pixels, cropped at an odd X and resampled
     // 3x2 -> 2x3. The left column takes a color from the pixel outside of the crop.
@@ -105,7 +94,18 @@ void bicolorCases()
                             }
                         }
                     }
-                    const auto source = sourceImage(bytes, 4, 3, stride, formats[phase][depth], alignment);
+                    ImageSamples samples{4, 3, alignment == Alignment::Packed ? packed[phase][depth]
+                        : alignment == Alignment::LowBits ? words[phase][depth] : Format::Unknown, bytes, stride};
+                    if (samples.format == Format::Unknown)
+                    {
+                        auto& rows = samples.arrangement.emplace();
+                        rows.slotRoles = orders[phase];
+                        rows.bits = static_cast<unsigned>(bits);
+                        rows.slotBits = useWords ? 16U : 0U;
+                        rows.highBits = alignment == Alignment::HighBits;
+                        rows.columns = 2U;
+                    }
+                    const auto source = publishedImage(samples);
                     ColorDecodeOptions options;
                     options.region = GraphicsCpu::ImageRect{1, 0, 3, 2};
                     options.outputWidth = 2;
@@ -115,14 +115,14 @@ void bicolorCases()
                         options.rgbMask = mask;
                         const auto decoded = GraphicsCpu::decodeBiColor(context, source, options);
                         assert(decoded);
-                        const auto& image = decoded.value();
+                        const GraphicsImageReader image(decoded.value());
                         assert(image.isValid() && image.width == 2 && image.height == 3 && image.stride == 6);
-                        assert(image.pixelFormat == Format::RGB24 && image.bitsPerPixel == 24);
-                        assert(image.frameSequence == 374 && image.pixels.allocation() != source.pixels.allocation());
+                        assert(imageFormat(decoded.value()) == Format::RGB8);
+                        assert(imageBytes(decoded.value()).allocation() != imageBytes(source).allocation());
                         for (unsigned i = 0; i < 18; ++i)
                             assert(image.data()[i] == ((mask & (1U << (i % 3))) ? expected[phase][i] : 0));
                     }
-                    assert(std::equal(bytes.begin(), bytes.end(), source.data()));
+                    assert(std::equal(bytes.begin(), bytes.end(), imageBytes(source).data()));
 
                     // Analysis reads both stored codes of a pixel, and no color that the pixel does not have.
                     using Channel = GraphicsCpu::AnalysisPixelChannel;
@@ -143,10 +143,11 @@ void bicolorCases()
         }
     }
 
-    const auto tiny = sourceImage({197, 90}, 1, 1, 2, Format::BiColorRGBG8);
-    const auto decoded = GraphicsCpu::decodeBiColor(context, tiny);
-    assert(decoded && decoded.value().data()[0] == 197 && decoded.value().data()[1] == 90
-        && decoded.value().data()[2] == 90);
+    ImageSamples tiny{1, 1, Format::Unknown, {197, 90}};
+    tiny.arrangement = SampleArrangement{orders[0]};
+    tiny.arrangement->columns = 2U;
+    const auto decoded = GraphicsCpu::decodeBiColor(context, publishedImage(tiny));
+    assert(decoded && imageCodes(decoded.value()) == (std::vector<double>{197, 90, 90}));
 }
 
 void ycbcrCases()
@@ -172,8 +173,8 @@ void ycbcrCases()
                     std::swap(bytes[i], bytes[i + 1]);
             }
         }
-        const auto source = sourceImage(bytes, 4, 2, 11,
-            cbFirst ? Format::YCbCr422_8_CbYCrY : Format::YCbCr422_8);
+        const ImageSamples samples{4, 2, cbFirst ? Format::YCbCr422_8_CbYCrY : Format::YCbCr422_8, bytes, 11};
+        const auto source = publishedImage(samples);
         ColorDecodeOptions options;
         options.region = GraphicsCpu::ImageRect{1, 0, 3, 2};
         options.outputWidth = 5;
@@ -183,10 +184,10 @@ void ycbcrCases()
             options.rgbMask = mask;
             const auto decoded = GraphicsCpu::decodeYcbcr422(context, source, options);
             assert(decoded);
-            const auto& image = decoded.value();
+            const GraphicsImageReader image(decoded.value());
             assert(image.isValid() && image.width == 5 && image.height == 3 && image.stride == 20);
-            assert(image.frameSequence == 374 && image.pixelFormat == Format::RGBA32 && image.bitsPerPixel == 32);
-            assert(image.pixels.allocation() != source.pixels.allocation());
+            assert(imageFormat(decoded.value()) == Format::RGBa8);
+            assert(imageBytes(decoded.value()).allocation() != imageBytes(source).allocation());
             for (int y = 0; y < 3; ++y)
             {
                 for (int x = 0; x < 5; ++x)
@@ -199,13 +200,14 @@ void ycbcrCases()
                 }
             }
         }
-        assert(std::equal(bytes.begin(), bytes.end(), source.data()));
-        auto odd = source;
+        assert(std::equal(bytes.begin(), bytes.end(), imageBytes(source).data()));
+        auto odd = samples;
         odd.width = 3;
-        assert(GraphicsCpu::decodeYcbcr422(context, odd).error() == GraphicsFrameError::InvalidInput);
-        auto shortStride = source;
+        assert(!publishedImage(odd));
+        auto shortStride = samples;
         shortStride.stride = 7;
-        assert(GraphicsCpu::decodeYcbcr422(context, shortStride).error() == GraphicsFrameError::InvalidInput);
+        assert(!publishedImage(shortStride));
+        assert(GraphicsCpu::decodeYcbcr422(context, GraphicsImageHandle()).error() == GraphicsFrameError::InvalidInput);
         options.region = GraphicsCpu::ImageRect{3, 0, 2, 2};
         assert(GraphicsCpu::decodeYcbcr422(context, source, options).error() == GraphicsFrameError::InvalidInput);
         options.region.reset();
@@ -217,294 +219,143 @@ void ycbcrCases()
         assert(GraphicsCpu::decodeBiColor(context, source).error() == GraphicsFrameError::InvalidInput);
     }
 }
+
+/** Adds an image of all channels of a source component, and checks that it refers to the original samples. */
+template <std::size_t Parts>
+GraphicsFrame imageOfOriginal(GraphicsFrameContext& context, const GraphicsSampleComponentLayout& layout,
+                              const std::array<std::vector<std::uint8_t>, Parts>& raw)
+{
+    std::array<GraphicsSamplePartSource, Parts> parts{};
+    std::size_t rawBytes = 0U;
+    for (std::size_t i = 0U; i < Parts; ++i)
+    {
+        parts[i] = {raw[i].data(), raw[i].size()};
+        rawBytes += raw[i].size();
+    }
+    GraphicsFrameBuilder builder(context);
+    builder.addImage("view", builder.addSourceComponent("original", layout, parts.data(), parts.size()));
+    auto published = builder.publish();
+    assert(published);
+    GraphicsFrame frame = std::move(published).value();
+    assert(frame.sourceComponents().size() == 1U && frame.images().size() == 1U);
+    const auto& original = frame.firstSourceComponent()->payload;
+    assert(original.layout.format == layout.format && original.partBytes.size() == Parts);
+    for (std::size_t i = 0U; i < Parts; ++i)
+        assert(std::equal(raw[i].begin(), raw[i].end(), original.partBytes[i].begin(), original.partBytes[i].end()));
+    const auto& image = frame.images().front().payload;
+    for (std::uint32_t i = 0U; i < 3U; ++i)
+        assert(image.channels[i].componentId == "original" && image.channels[i].channel == i);
+    assert(!image.channels[3]);
+    // Nothing exists besides the original samples.
+    std::size_t spans = 0U, readable = 0U;
+    auto count = [&](const auto& span, std::size_t, std::size_t) {
+        if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
+    };
+    graphics_frame_detail::forEachSpan(frame, count);
+    assert(spans == Parts && readable == rawBytes);
+    return frame;
+}
+
+constexpr GraphicsCpu::AnalysisPixelChannel rgbChannels[]{GraphicsCpu::AnalysisPixelChannel::Red,
+    GraphicsCpu::AnalysisPixelChannel::Green, GraphicsCpu::AnalysisPixelChannel::Blue};
 } // namespace
 
 void testCpuRgbPlanarSource()
 {
     using namespace GraphicsStandardRgbPlanarSourceFixture;
-    using Channel = GraphicsCpu::AnalysisPixelChannel;
-    GraphicsEngine engine({4096});
-    auto producer = engine.registerProducer({"RGB planar fixture"}).value();
-
-    // Full original planes from a benign normal acquisition, with distinct
-    // row padding. The projection never changes or claims an alias of them.
-    for (bool next : {false, true})
-    {
-        const auto raw = bytes(next);
-        const auto original = sourceFrame(producer.context(), raw, next);
-        assert(original && !original.value().hasImage());
-        const auto& before = *original.value().firstSourceComponent();
-
-        const auto projected = GraphicsCpu::deriveRgbPlanarView(
-            producer.context(), original.value(), "rgb-source", "rgb-view");
-        assert(projected && !original.value().hasImage());
-        const auto& after = *projected.value().firstSourceComponent();
-        const auto& output = *projected.value().firstImage();
-
-        assert(projected.value().sourceComponents().size() == 1U);
-        assert(projected.value().images().size() == 1U);
-        assert(output.descriptor.id == "rgb-view" && output.descriptor.sampleAliases.empty());
-        assert(output.descriptor.derivedFromSources.size() == 1U);
-        const auto& reference = output.descriptor.derivedFromSources.front();
-        assert(reference.sourceComponentId == "rgb-source" && !reference.partIndex);
-        assert(after.descriptor.id == before.descriptor.id);
-        assert(projected.value().metadata().frameIndex == original.value().metadata().frameIndex);
-        assert(output.descriptor.groupId == before.descriptor.groupId);
-        assert(output.descriptor.capture.attributes.size() == before.descriptor.capture.attributes.size());
-        assert(after.payload.layout.format == before.payload.layout.format);
-        for (std::size_t part = 0U; part < raw.size(); ++part)
+    auto context = GraphicsFrameContext::local();
+    // Full original planes with distinct row padding. The plane identities are optional: the format names the planes.
+    for (const bool next : {false, true})
+        for (const bool planeIdentities : {true, false})
         {
-            assert(after.payload.layout.parts[part].format == before.payload.layout.parts[part].format);
-            const auto& originalSpan = before.payload.partBytes[part];
-            const auto& retainedSpan = after.payload.partBytes[part];
-            assert(retainedSpan.data() == originalSpan.data());
-            assert(retainedSpan.size() == raw[part].size());
-            assert(std::equal(raw[part].begin(), raw[part].end(), retainedSpan.begin()));
-            assert(output.payload.pixels.allocation() != retainedSpan.allocation());
+            const auto raw = bytes(next);
+            auto declared = layout();
+            if (!planeIdentities)
+                for (auto& part : declared.parts) part.format.reset();
+            const auto frame = imageOfOriginal(context, declared, raw);
+            const auto image = imageHandle(frame);
+            const auto codes = interleavedCodes(raw);
+            assert(imageCodes(image) == std::vector<double>(codes.begin(), codes.end()));
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x)
+                {
+                    for (std::size_t p = 0U; p < 3U; ++p)
+                        assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, rgbChannels[p])
+                               == raw[p][std::size_t(y * strides[p] + x)]);
+                    assert(!GraphicsCpu::sampleAnalysisPixel(image, x, y, GraphicsCpu::AnalysisPixelChannel::Alpha));
+                }
         }
-        const auto& image = output.payload;
-        const auto expected = interleavedCodes(raw);
-        assert(image.isValid() && image.pixelFormat == GraphicsImagePixelFormat::RGB24);
-        assert(image.width == width && image.height == height && image.stride == width * 3);
-        assert(image.pixels.size() == 18U);
-        assert(std::equal(expected.begin(), expected.end(), image.pixels.begin()));
-        for (int y = 0; y < height; ++y)
-            for (int x = 0; x < width; ++x)
-            {
-                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Red)
-                       == raw[0][std::size_t(y * strides[0] + x)]);
-                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Green)
-                       == raw[1][std::size_t(y * strides[1] + x)]);
-                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Blue)
-                       == raw[2][std::size_t(y * strides[2] + x)]);
-                assert(!GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Alpha));
-            }
-        std::size_t spans = 0U, bytes = 0U;
-        auto count = [&](const auto& span, std::size_t, std::size_t) {
-            if (!span.empty()) { ++spans; bytes += span.sizeBytes(); }
-        };
-        graphics_frame_detail::forEachSpan(projected.value(), count);
-        assert(spans == 4U && bytes == 48U);
-    }
-    // Valid planar source with no separately reported/documented plane
-    // identities remains intact but is outside this narrow interpretation.
-    const auto unknown = sourceFrame(producer.context(), bytes(), false, false);
-    assert(unknown && !unknown.value().hasImage());
-    assert(!GraphicsCpu::deriveRgbPlanarView(producer.context(), unknown.value(), "rgb-source", "rgb-view"));
-    assert(!unknown.value().hasImage() && unknown.value().firstSourceComponent()->payload.isValid());
 }
 
 void testCpuRgbWordPlanarSource()
 {
     using namespace GraphicsStandardRgbPlanarSourceFixture;
-    using Channel = GraphicsCpu::AnalysisPixelChannel;
-    constexpr Channel channels[]{Channel::Red, Channel::Green, Channel::Blue};
-    GraphicsEngine engine({4096});
-    auto producer = engine.registerProducer({"RGB word planar fixture"}).value();
-
+    auto context = GraphicsFrameContext::local();
     for (const auto& spec : wordCases)
     {
-        for (bool next : {false, true})
-        {
-            const auto raw = wordBytes(spec, next);
-            const auto source = sourceFrame(producer.context(), raw, wordLayout(spec), next);
-            assert(source && !source.value().hasImage());
-            const auto projected = GraphicsCpu::deriveRgbPlanarView(producer.context(), source.value(),
-                "rgb-source", "rgb-view");
-            assert(projected && !source.value().hasImage());
-            const auto& before = *source.value().firstSourceComponent();
-            const auto& retained = *projected.value().firstSourceComponent();
-            const auto& result = *projected.value().firstImage();
-            assert(result.descriptor.sampleAliases.empty() && result.descriptor.derivedFromSources.size() == 1U);
-            assert(result.descriptor.derivedFromSources[0].sourceComponentId == before.descriptor.id
-                   && !result.descriptor.derivedFromSources[0].partIndex);
-            assert(retained.payload.layout.format == before.payload.layout.format);
-            assert(projected.value().metadata().frameIndex == source.value().metadata().frameIndex);
-            for (std::size_t p = 0; p < raw.size(); ++p)
+        for (const auto order : {GraphicsSampleByteOrder::LittleEndian, GraphicsSampleByteOrder::BigEndian})
+            for (const bool next : {false, true})
             {
-                const auto& a = before.payload.partBytes[p];
-                const auto& b = retained.payload.partBytes[p];
-                assert(a.data() == b.data() && b.size() == raw[p].size());
-                assert(std::equal(raw[p].begin(), raw[p].end(), b.begin()));
-                assert(retained.payload.layout.parts[p].format == before.payload.layout.parts[p].format);
-                assert(retained.payload.layout.parts[p].byteOrder == GraphicsSampleByteOrder::LittleEndian);
-                assert(b.allocation() != result.payload.pixels.allocation());
+                const auto frame = imageOfOriginal(context, wordLayout(spec, order), wordBytes(spec, next, order));
+                const auto image = imageHandle(frame);
+                assert(frame.firstSourceComponent()->payload.layout.parts[0].byteOrder == order);
+                for (int y = 0; y < height; ++y)
+                    for (int x = 0; x < width; ++x)
+                    {
+                        for (std::size_t p = 0U; p < 3U; ++p)
+                            assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, rgbChannels[p]) == wordCode(spec, x, y, p, next));
+                        assert(!GraphicsCpu::sampleAnalysisPixel(image, x, y, GraphicsCpu::AnalysisPixelChannel::Alpha));
+                    }
             }
-            const auto& image = result.payload;
-            assert(image.isValid() && image.pixelFormat == spec.output && image.packing == spec.packing);
-            assert(image.width == width && image.height == height && image.stride == width * 6);
-            const auto expected = interleavedCodes(raw, wordStrides, 2);
-            assert(image.pixels.size() == expected.size() && image.pixels.size() == 36U);
-            assert(std::equal(expected.begin(), expected.end(), image.pixels.begin()));
-            for (int y = 0; y < height; ++y)
-                for (int x = 0; x < width; ++x)
-                {
-                    for (std::size_t p = 0; p < 3U; ++p)
-                        assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, channels[p]) == wordCode(spec, x, y, p, next));
-                    assert(!GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Alpha));
-                }
-            std::size_t spans = 0U, readable = 0U;
-            auto count = [&](const auto& span, std::size_t, std::size_t) {
-                if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
-            };
-            graphics_frame_detail::forEachSpan(projected.value(), count);
-            assert(spans == 4U && readable == 86U); // 50 original + 36 newly derived bytes
-        }
-        // Both are legitimate source records. The standard ID alone does
-        // not establish transport byte order for a multi-byte word.
-        for (const auto order : {GraphicsSampleByteOrder::BigEndian, GraphicsSampleByteOrder::Unspecified})
-        {
-            const auto raw = wordBytes(spec, false, order);
-            const auto source = sourceFrame(producer.context(), raw, wordLayout(spec, order));
-            assert(source && !GraphicsCpu::deriveRgbPlanarView(producer.context(), source.value(),
-                "rgb-source", "rgb-view"));
-            assert(!source.value().hasImage());
-            for (std::size_t p = 0; p < raw.size(); ++p)
-                assert(std::equal(raw[p].begin(), raw[p].end(),
-                    source.value().firstSourceComponent()->payload.partBytes[p].begin()));
-        }
+        // The standard ID alone does not tell the byte order of a word. The samples stay, but nothing can read them.
+        const auto raw = wordBytes(spec);
+        const auto unknown = sourceFrame(context, raw, wordLayout(spec, GraphicsSampleByteOrder::Unspecified));
+        assert(unknown && !unknown.value().hasImage());
+        assert(!unknown.value().read(GraphicsChannelRef{"rgb-source", 0U}));
+        for (std::size_t p = 0U; p < raw.size(); ++p)
+            assert(std::equal(raw[p].begin(), raw[p].end(),
+                unknown.value().firstSourceComponent()->payload.partBytes[p].begin()));
     }
 }
 
 void testCpuBgrAlignedSource()
 {
     using namespace GraphicsStandardRgbAlignedSourceFixture;
-    using C = GraphicsCpu::AnalysisPixelChannel;
-    GraphicsEngine engine({4096});
-    auto producer = engine.registerProducer({"BGR aligned fixture"}).value();
-    auto& context = producer.context();
+    auto context = GraphicsFrameContext::local();
     const auto raw = bytes(true);
-    GraphicsFrameBuilder builder(context);
-    builder.metadata().frameIndex = 41U;
-    auto original = builder.addSourceComponent("aligned-bgr", layout(bgrCode),
-        {{raw.data(), raw.size()}}, "BGR aligned", "capture");
-    original.capture().attributes.setReal("ExposureTime", 32.5, "us");
-    const auto source = builder.publish();
-    assert(source && !source.value().hasImage());
-    const auto& before = *source.value().firstSourceComponent();
-    assert(graphicsSourceCanAliasImage(before.payload.layout, 0U, raw.size()));
-
-    // The exact BGR8a32 layout now supports a native, opaque BGRX view.
-    // Explicitly requesting BGR24 below must still produce a separate raster.
-    GraphicsFrameBuilder direct(context);
-    direct.addSourceComponent("aligned-bgr", layout(bgrCode), {{raw.data(), raw.size()}});
-    direct.addSourceImageView("bgr-view", "aligned-bgr", 0U);
-    const auto aliased = direct.publish();
-    assert(aliased && aliased.value().sourceComponents().size() == 1U && aliased.value().images().size() == 1U);
-    const auto& aliasSource = *aliased.value().firstSourceComponent();
-    const auto& aliasOutput = *aliased.value().firstImage();
-    const auto& native = aliasOutput.payload;
-    assert(native.pixelFormat == GraphicsImagePixelFormat::BGRX32 && native.stride == stride);
-    assert(native.data() == aliasSource.payload.partBytes[0].data() && native.pixels.size() == raw.size());
-    assert(std::equal(raw.begin(), raw.end(), native.pixels.begin()));
-    assert(aliasOutput.descriptor.sampleAliases.size() == 1U && aliasOutput.descriptor.derivedFromSources.empty());
-    assert(aliasOutput.descriptor.sampleAliases.front().sourceComponentId == aliasSource.descriptor.id);
+    const auto frame = imageOfOriginal(context, layout(bgrCode), std::array{raw});
+    const auto image = imageHandle(frame);
+    // The display reads these rows directly.
+    const GraphicsImageReader reader(image);
+    assert(reader.data() == frame.firstSourceComponent()->payload.partBytes[0].data());
+    assert(reader.stride == stride && reader.storedBits == 32 && reader.info.bgr && !reader.info.alpha);
     for (int y = 0; y < height; ++y)
         for (int x = 0; x < width; ++x)
         {
-            assert(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Red) == colors[y][x][0]);
-            assert(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Green) == colors[y][x][1]);
-            assert(GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Blue) == colors[y][x][2]);
-            assert(!GraphicsCpu::sampleAnalysisPixel(native, x, y, C::Alpha));
+            for (std::size_t c = 0U; c < 3U; ++c)
+                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, rgbChannels[c]) == colors[y][x][c]);
+            assert(!GraphicsCpu::sampleAnalysisPixel(image, x, y, GraphicsCpu::AnalysisPixelChannel::Alpha));
         }
-
-    const auto derived = GraphicsCpu::deriveBgrAlignedView(context, source.value(), "aligned-bgr", "bgr-view");
-    assert(derived && !source.value().hasImage());
-    assert(derived.value().sourceComponents().size() == 1U && derived.value().images().size() == 1U);
-    const auto& after = *derived.value().firstSourceComponent();
-    const auto& output = *derived.value().firstImage();
-    assert(after.payload.layout.format == before.payload.layout.format);
-    assert(after.payload.partBytes[0].data() == before.payload.partBytes[0].data());
-    assert(std::equal(raw.begin(), raw.end(), after.payload.partBytes[0].begin()));
-    assert(output.descriptor.sampleAliases.empty() && output.descriptor.derivedFromSources.size() == 1U);
-    assert(output.descriptor.derivedFromSources.front().sourceComponentId == before.descriptor.id);
-    assert(!output.descriptor.derivedFromSources.front().partIndex);
-    assert(output.descriptor.groupId == before.descriptor.groupId);
-    assert(output.descriptor.capture.attributes.size() == before.descriptor.capture.attributes.size());
-    assert(derived.value().metadata().frameIndex == source.value().metadata().frameIndex);
-    const auto& image = output.payload;
-    assert(image.isValid() && image.pixelFormat == GraphicsImagePixelFormat::BGR24);
-    assert(image.width == width && image.height == height && image.stride == width * 3);
-    assert(image.pixels.size() == std::size_t(width * height * 3));
-    assert(image.data() != after.payload.partBytes[0].data());
-    for (int y = 0; y < height; ++y)
-        for (int x = 0; x < width; ++x)
-        {
-            const auto* stored = image.data() + y * image.stride + x * 3;
-            const auto* originalPixel = raw.data() + y * stride + x * 4;
-            assert(std::equal(stored, stored + 3, originalPixel));
-            assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Red) == colors[y][x][0]);
-            assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Green) == colors[y][x][1]);
-            assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Blue) == colors[y][x][2]);
-            assert(!GraphicsCpu::sampleAnalysisPixel(image, x, y, C::Alpha));
-        }
-    std::size_t spans = 0U, readable = 0U;
-    auto count = [&](const auto& span, std::size_t, std::size_t) {
-        if (!span.empty()) { ++spans; readable += span.sizeBytes(); }
-    };
-    graphics_frame_detail::forEachSpan(derived.value(), count);
-    assert(spans == 2U && readable == 48U);
 }
 
 void testCpuYcbcr420Source()
 {
     using namespace GraphicsStandardYcbcr420SourceFixture;
-    GraphicsEngine engine({4096});
-    auto producer = engine.registerProducer({"Dart E semiplanar fixture"}).value();
-    auto& context = producer.context();
+    using Channel = GraphicsCpu::AnalysisPixelChannel;
+    auto context = GraphicsFrameContext::local();
     for (const auto& strides : {std::array<int,2>{4,4}, std::array<int,2>{6,8}})
-        for (const bool completeReport : {false, true})
-        {
-            const auto originalBytes = bytes(strides);
-            const auto declared = layout(strides);
-            const auto source = sourceFrame(context, originalBytes, declared, completeReport);
-            assert(source && !source.value().hasImage());
-            const auto& before = *source.value().firstSourceComponent();
-            assert(GraphicsCpu::canDeriveYcbcr420View(before.payload));
-            const auto derived = GraphicsCpu::deriveYcbcr420View(context, source.value(), before.descriptor.id, "view");
-            assert(derived && !source.value().hasImage());
-            assert(derived.value().sourceComponents().size() == 1U && derived.value().images().size() == 1U);
-            const auto& after = *derived.value().firstSourceComponent();
-            const auto& output = *derived.value().firstImage();
-            assert(after.payload.layout.format == declared.format && after.payload.partBytes.size() == 2U);
-            for (std::size_t p = 0; p < originalBytes.size(); ++p)
+    {
+        const auto frame = imageOfOriginal(context, layout(strides), bytes(strides));
+        const auto image = imageHandle(frame);
+        // Every pixel has its own luma and the chroma that it shares.
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
             {
-                assert(after.payload.layout.parts[p].extent->width == declared.parts[p].extent->width);
-                assert(after.payload.layout.parts[p].extent->height == declared.parts[p].extent->height);
-                assert(after.payload.layout.parts[p].raster->rowStrideBits == declared.parts[p].raster->rowStrideBits);
-                assert(after.payload.partBytes[p].allocation() == before.payload.partBytes[p].allocation());
-                assert(after.payload.partBytes[p].data() == before.payload.partBytes[p].data());
-                assert(after.payload.partBytes[p].size() == originalBytes[p].size());
-                assert(std::equal(originalBytes[p].begin(), originalBytes[p].end(), after.payload.partBytes[p].begin()));
-                assert(output.payload.data() != after.payload.partBytes[p].data());
+                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::Luma) == luma[y][x]);
+                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::ChromaBlue) == chroma[y / 2][x / 2 * 2]);
+                assert(GraphicsCpu::sampleAnalysisPixel(image, x, y, Channel::ChromaRed) == chroma[y / 2][x / 2 * 2 + 1]);
             }
-            assert(output.descriptor.sampleAliases.empty() && output.descriptor.derivedFromSources.size() == 1U);
-            assert(output.descriptor.derivedFromSources.front().sourceComponentId == before.descriptor.id);
-            assert(!output.descriptor.derivedFromSources.front().partIndex);
-            assert(output.descriptor.groupId == before.descriptor.groupId);
-            assert(output.descriptor.capture.attributes.size() == before.descriptor.capture.attributes.size());
-            assert(derived.value().metadata().frameIndex == source.value().metadata().frameIndex);
-            assert(output.descriptor.rasterCoverage.has_value() == completeReport);
-            if (completeReport)
-                assert(std::holds_alternative<GraphicsCompleteRasterCoverage>(output.descriptor.rasterCoverage->coverage));
-            const auto& image = output.payload;
-            assert(image.isValid() && image.pixelFormat == GraphicsImagePixelFormat::YCbCr422_8);
-            assert(image.width == width && image.height == height && image.stride == width * 2);
-            assert(image.pixels.size() == derivedCodes.size());
-            assert(std::equal(derivedCodes.begin(), derivedCodes.end(), image.pixels.begin()));
-            // The existing full-range typed presenter converts the derived
-            // exact code pairs, including distinct chroma groups in the grid.
-            const auto color = GraphicsCpu::decodeYcbcr422(context, image);
-            assert(color && color.value().pixelFormat == GraphicsImagePixelFormat::RGBA32);
-            for (int y = 0; y < height; ++y)
-                for (int x = 0; x < width; ++x)
-                {
-                    const auto i = std::size_t(y * color.value().stride + x * 4);
-                    for (std::size_t c = 0; c < 3; ++c)
-                        assert(color.value().pixels.at(i + c) == rgb[y][x][c]);
-                    assert(color.value().pixels.at(i + 3) == 255U);
-                }
-        }
+    }
 }
 
 void testCpuColorDecode()

@@ -6,10 +6,10 @@
 #ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
 #include "data/GraphicsMeshProjection.h"
 #endif
+#include "GraphicsResourceFixture.h"
 #include "data/detail/GraphicsObservedCancellation.h"
 #include "engine/GraphicsFrameInternals.h"
 
-#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -49,21 +49,13 @@ public:
     GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t bytes, std::size_t alignment) noexcept override
     {
         auto allocation = GraphicsFrameContext::local().allocate(bytes, alignment);
-        if (allocation && count < regions.size()) regions[count++] = allocation.value().backing->life();
+        if (allocation && count++ == 0U) heights = allocation.value().backing->life();
         return allocation;
     }
 
-    std::array<GraphicsAllocationLifeRef, 2> regions{};
+    GraphicsAllocationLifeRef heights;
     std::size_t count = 0;
 };
-
-template <typename T>
-GraphicsSpan<T> samples(GraphicsFrameAssembler& source, std::vector<T> values)
-{
-    auto adopted = source.adopt(std::move(values));
-    assert(adopted);
-    return std::move(adopted).value();
-}
 
 template <typename Project>
 void rejectsCancellationAfterRaster(Project project, std::size_t sampleIndex)
@@ -79,30 +71,29 @@ void rejectsCancellationAfterRaster(Project project, std::size_t sampleIndex)
     projectionStop = nullptr;
     assert(projectionPulses == 1 && stop.load(std::memory_order_relaxed));
     assert(!stopped && stopped.error() == GraphicsFrameError::InvalidInput);
-    assert(output.openWriteRegions() == 0 && allocator->count == 2);
-    for (const auto& region : allocator->regions) assert(region && !region.alive());
+    assert(output.openWriteRegions() == 0 && allocator->count == 1);
+    assert(allocator->heights && !allocator->heights.alive());
 
     stop.store(false, std::memory_order_relaxed);
     auto retry = project(output, &stop);
     assert(retry && output.openWriteRegions() == 0);
-    auto& range = retry.value();
-    assert(range.isValid() && sampleIndex < range.zValues.size());
-    assert(range.validMask[sampleIndex] && range.zValues[sampleIndex] == 7);
-    output.addRange("retry", std::move(range));
+    auto& grid = retry.value();
+    assert(sampleIndex < grid.size() && grid.height(sampleIndex) == 7);
+    addGraphicsRange(output, "retry", std::move(grid), {});
     const auto published = std::move(output).publish();
     assert(published && published.value().ranges().size() == 1);
 }
 
 void rejectsLatePointProjection()
 {
-    GraphicsFrameAssembler source;
     constexpr unsigned pointCount = 4097;
     std::vector<float> xyz(3 * pointCount);
     // The last point is the only point in the second block and writes the last row.
     xyz[xyz.size() - 2] = 1;
     xyz.back() = 7;
-    PointCloudData cloud;
-    cloud.xyz = samples(source, std::move(xyz));
+    CloudSamples samples;
+    samples.xyz = std::move(xyz);
+    const auto cloud = publishedPoints(samples);
     rejectsCancellationAfterRaster([&](auto& output, const auto* stop) {
         return GraphicsRangeGeometry::project(output, cloud, {}, stop);
     }, 1);
@@ -111,10 +102,10 @@ void rejectsLatePointProjection()
 #ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
 void rejectsLateMeshProjection()
 {
-    GraphicsFrameAssembler source;
-    SurfaceMeshData mesh;
-    mesh.xyz = samples<float>(source, {0, 0, 7, 2, 0, 7, 2, 2, 7, 0, 2, 7});
-    mesh.triangles = samples<std::uint32_t>(source, {0, 1, 2, 0, 2, 3});
+    SurfaceSamples samples;
+    samples.xyz = {0, 0, 7, 2, 0, 7, 2, 2, 7, 0, 2, 7};
+    samples.triangles = {0, 1, 2, 0, 2, 3};
+    const auto mesh = publishedPoints(samples);
     rejectsCancellationAfterRaster([&](auto& output, const auto* stop) {
         return GraphicsMeshProjection::project(output, mesh, {}, stop);
     }, 4);
@@ -163,44 +154,31 @@ int main()
 #endif
     for (const bool dense : {true, false})
     {
-        GraphicsFrameAssembler source;
-        RangeFrame frame;
+        RangeSamples frame(2, 4, {1, 2, 3, 4, 5, 6, 7, 8});
         frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-        frame.width = 2;
-        frame.height = 4;
-        auto z = source.adopt(std::vector<float>{1, 2, 3, 4, 5, 6, 7, 8});
-        assert(z);
-        frame.zValues = std::move(z).value();
-        if (!dense)
-        {
-            auto mask = source.adopt(std::vector<std::uint8_t>{0, 1, 1, 1, 1, 1, 1, 1});
-            assert(mask);
-            frame.validMask = std::move(mask).value();
-        }
+        if (!dense) frame.validMask = {0, 1, 1, 1, 1, 1, 1, 1};
 
+        const auto handle = publishedRange(frame);
         const auto allocator = std::make_shared<TrackingAllocator>();
         GraphicsFrameContext context(allocator);
-        GraphicsFrameAssembler output(context);
         std::vector<std::size_t> rows{99};
         pulses.store(0, std::memory_order_relaxed);
         pulseEnabled = true;
         const auto cancelled = GraphicsRangeGeometry::buildPointCloud(
-            output, frame, false, &rows, &stopSource);
+            context, handle, false, &rows, &stopSource);
         pulseEnabled = false;
         assert(pulses.load(std::memory_order_relaxed) == 1);
         assert(!stopSource.load(std::memory_order_relaxed));
         assert(!cancelled && cancelled.error() == GraphicsFrameError::InvalidInput);
-        assert(rows.empty() && output.openWriteRegions() == 0);
+        assert(rows.empty());
         assert(allocator->last && !allocator->last.alive());
 
         // A new call with the reset flag is not poisoned and can publish.
-        auto retry = GraphicsRangeGeometry::buildPointCloud(output, frame, false, &rows, &stopSource);
+        auto retry = GraphicsRangeGeometry::buildPointCloud(context, handle, false, &rows, &stopSource);
         const auto expected = dense ? std::vector<std::size_t>{0, 2, 4, 6, 8}
                                     : std::vector<std::size_t>{0, 1, 3, 5, 7};
-        assert(retry && rows == expected && output.openWriteRegions() == 0);
-        assert(retry.value().xyz.size() == expected.back() * 3U);
-        output.addPointCloud("retry", std::move(retry).value());
-        const auto published = std::move(output).publish();
-        assert(published && published.value().pointClouds().size() == 1);
+        assert(retry && rows == expected);
+        assert(retry.value().isValid() && retry.value()->pointCount == expected.back());
+        assert(retry.value().frame().pointClouds().size() == 1);
     }
 }

@@ -32,23 +32,21 @@ struct Case
     const char* name;
     std::uint32_t code;
     int depthIndex;
-    GraphicsImagePixelFormat wordView;
     std::array<char, 4> tile;
 };
-using Format = GraphicsImagePixelFormat;
 inline const Case cases[]{
-    {"BayerGR10p", 0x010A0056U, 0, Format::BayerGR10, {'G', 'R', 'B', 'G'}},
-    {"BayerRG10p", 0x010A0058U, 0, Format::BayerRG10, {'R', 'G', 'G', 'B'}},
-    {"BayerGB10p", 0x010A0054U, 0, Format::BayerGB10, {'G', 'B', 'R', 'G'}},
-    {"BayerBG10p", 0x010A0052U, 0, Format::BayerBG10, {'B', 'G', 'G', 'R'}},
-    {"BayerGR12p", 0x010C0057U, 1, Format::BayerGR12, {'G', 'R', 'B', 'G'}},
-    {"BayerRG12p", 0x010C0059U, 1, Format::BayerRG12, {'R', 'G', 'G', 'B'}},
-    {"BayerGB12p", 0x010C0055U, 1, Format::BayerGB12, {'G', 'B', 'R', 'G'}},
-    {"BayerBG12p", 0x010C0053U, 1, Format::BayerBG12, {'B', 'G', 'G', 'R'}},
-    {"BayerGR14p", 0x010E0105U, 2, Format::BayerGR14, {'G', 'R', 'B', 'G'}},
-    {"BayerRG14p", 0x010E0106U, 2, Format::BayerRG14, {'R', 'G', 'G', 'B'}},
-    {"BayerGB14p", 0x010E0107U, 2, Format::BayerGB14, {'G', 'B', 'R', 'G'}},
-    {"BayerBG14p", 0x010E0108U, 2, Format::BayerBG14, {'B', 'G', 'G', 'R'}},
+    {"BayerGR10p", 0x010A0056U, 0, {'G', 'R', 'B', 'G'}},
+    {"BayerRG10p", 0x010A0058U, 0, {'R', 'G', 'G', 'B'}},
+    {"BayerGB10p", 0x010A0054U, 0, {'G', 'B', 'R', 'G'}},
+    {"BayerBG10p", 0x010A0052U, 0, {'B', 'G', 'G', 'R'}},
+    {"BayerGR12p", 0x010C0057U, 1, {'G', 'R', 'B', 'G'}},
+    {"BayerRG12p", 0x010C0059U, 1, {'R', 'G', 'G', 'B'}},
+    {"BayerGB12p", 0x010C0055U, 1, {'G', 'B', 'R', 'G'}},
+    {"BayerBG12p", 0x010C0053U, 1, {'B', 'G', 'G', 'R'}},
+    {"BayerGR14p", 0x010E0105U, 2, {'G', 'R', 'B', 'G'}},
+    {"BayerRG14p", 0x010E0106U, 2, {'R', 'G', 'G', 'B'}},
+    {"BayerGB14p", 0x010E0107U, 2, {'G', 'B', 'R', 'G'}},
+    {"BayerBG14p", 0x010E0108U, 2, {'B', 'G', 'G', 'R'}},
 };
 
 inline GraphicsSampleComponentLayout layout(const Case& spec)

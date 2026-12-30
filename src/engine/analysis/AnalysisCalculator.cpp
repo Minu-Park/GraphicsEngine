@@ -275,31 +275,33 @@ struct NativeImageFormatInfo
 
 /** @brief Describes the component layout needed to read one native pixel format. */
 [[nodiscard]] NativeImageFormatInfo nativeImageFormatInfo(
-    const GraphicsImagePixelFormat format) noexcept
+    const GraphicsImageReader& image) noexcept
 {
-    const GraphicsImagePixelFormatInfo& info = graphicsImagePixelFormatInfo(format);
+    const GraphicsImageLayout& info = image.info;
+    const bool channels = info.family == GraphicsImagePixelFamily::Channels;
     NativeImageFormatInfo layout;
     layout.componentBits = info.componentBits;
     layout.componentCount = info.componentCount;
     layout.bgr = info.bgr;
     layout.alpha = info.alpha;
     layout.monochrome = info.family == GraphicsImagePixelFamily::Mono
-        || info.family == GraphicsImagePixelFamily::Binary;
-    layout.bayer = info.family == GraphicsImagePixelFamily::Bayer;
+        || info.family == GraphicsImagePixelFamily::Binary || (channels && info.scalar);
+    layout.bayer = info.family == GraphicsImagePixelFamily::Bayer || (channels && info.cfa != GraphicsImageCfaPattern::None);
     layout.biColor = info.family == GraphicsImagePixelFamily::BiColor;
-    layout.ycbcr = info.family == GraphicsImagePixelFamily::YCbCr422;
+    layout.ycbcr = info.family == GraphicsImagePixelFamily::YCbCr422
+        || (channels && image.find(GraphicsChannelRole::Luma).has_value());
     return layout;
 }
 
 /** @brief Resolves the source component bit depth, including widened mono storage. */
-[[nodiscard]] int nativeSampleBits(const GraphicsImage& image,
+[[nodiscard]] int nativeSampleBits(const GraphicsImageReader& image,
                                    const NativeImageFormatInfo& info) noexcept
 {
     if ((info.monochrome || info.bayer || info.biColor)
-        && image.declaredMonoSourceBits > 0U
-        && image.declaredMonoSourceBits <= 32U)
+        && image.significantBits > 0U
+        && image.significantBits <= 32U)
     {
-        return image.declaredMonoSourceBits;
+        return image.significantBits;
     }
     return info.componentBits;
 }
@@ -322,10 +324,10 @@ struct NativeImageFormatInfo
 
 /** @brief Creates measurable channels for a native image without display conversion. */
 [[nodiscard]] QVector<SampleChannel> channelsForNativeImage(
-    const GraphicsImage& image,
+    const GraphicsImageReader& image,
     const ImageColorView& view)
 {
-    const NativeImageFormatInfo info = nativeImageFormatInfo(image.pixelFormat);
+    const NativeImageFormatInfo info = nativeImageFormatInfo(image);
     const int bits = nativeSampleBits(image, info);
     if (info.componentBits <= 0)
     {
@@ -361,7 +363,7 @@ struct NativeImageFormatInfo
 
     if (info.monochrome)
     {
-        const QString displayName = image.pixelFormat == GraphicsImagePixelFormat::Binary
+        const QString displayName = image.info.family == GraphicsImagePixelFamily::Binary
             ? QStringLiteral("Binary value")
             : QStringLiteral("Gray value");
         return {{QStringLiteral("Gray"), QColor(40, 40, 40), 0,
@@ -732,7 +734,7 @@ using GraphicsCpu::detail::bt601Luma;
 
 struct ImageAnalysisSource
 {
-    std::variant<QImage, GraphicsImage> payload;
+    std::variant<QImage, GraphicsImageReader> payload;
     QVector<SampleChannel> channels;
     std::optional<GraphicsRasterCoverageView> coverage;
 
@@ -747,7 +749,7 @@ struct ImageAnalysisSource
         {
             return !image->isNull();
         }
-        return std::get<GraphicsImage>(payload).isValid();
+        return std::get<GraphicsImageReader>(payload).isValid();
     }
 
     /** @brief Returns the source width in pixels. */
@@ -757,7 +759,7 @@ struct ImageAnalysisSource
         {
             return image->width();
         }
-        return std::get<GraphicsImage>(payload).width;
+        return std::get<GraphicsImageReader>(payload).width;
     }
 
     /** @brief Returns the source height in pixels. */
@@ -767,7 +769,7 @@ struct ImageAnalysisSource
         {
             return image->height();
         }
-        return std::get<GraphicsImage>(payload).height;
+        return std::get<GraphicsImageReader>(payload).height;
     }
 
     // Line and ROI visitors supply in-bounds coordinates. Bind the native
@@ -778,7 +780,7 @@ struct ImageAnalysisSource
         GraphicsCpu::detail::AnalysisPixelReader native;
         if (!decoded) {
             if (const auto sample = nativeChannel(channel))
-                native = GraphicsCpu::detail::AnalysisPixelReader(std::get<GraphicsImage>(payload), *sample);
+                native = GraphicsCpu::detail::AnalysisPixelReader(std::get<GraphicsImageReader>(payload), *sample);
         }
         return [decoded, native, &channel, coverage = coverage](int x, int y) {
             const double value = decoded ? ::valueAt(*decoded, x, y, channel) : native.sampleInBounds(x, y);
@@ -795,7 +797,7 @@ struct ImageAnalysisSource
     {
         const auto* image = std::get_if<QImage>(&payload);
         return image != nullptr ? hasQImageFloatColorComponents(*image)
-            : std::get<GraphicsImage>(payload).pixelFormat == GraphicsImagePixelFormat::Mono32Float;
+            : std::get<GraphicsImageReader>(payload).info.type == GraphicsSampleType::Float;
     }
 
     /** @brief Returns the exact representable range used to construct histogram bins. */
@@ -807,11 +809,12 @@ struct ImageAnalysisSource
             return fixedHistogramRange(*image, channel);
         }
 
-        const auto format = std::get<GraphicsImage>(payload).pixelFormat;
-        const NativeImageFormatInfo info = nativeImageFormatInfo(format);
-        const int bits = nativeSampleBits(std::get<GraphicsImage>(payload), info);
-        if (format == GraphicsImagePixelFormat::Mono32Float) return {0.0,1.0};
-        if (format == GraphicsImagePixelFormat::Mono32Signed)
+        const auto& image = std::get<GraphicsImageReader>(payload);
+        const auto& format = image.info;
+        const NativeImageFormatInfo info = nativeImageFormatInfo(image);
+        const int bits = nativeSampleBits(image, info);
+        if (format.type == GraphicsSampleType::Float) return {0.0,1.0};
+        if (format.type == GraphicsSampleType::Signed)
         {
             if (bits > 0 && bits < 32)
             {
@@ -877,9 +880,8 @@ struct ImageAnalysisSource
     }
     else
     {
-        const NativeImageFormatInfo info = nativeImageFormatInfo(
-            std::get<GraphicsImage>(source.payload).pixelFormat);
-        bits = nativeSampleBits(std::get<GraphicsImage>(source.payload), info);
+        const NativeImageFormatInfo info = nativeImageFormatInfo(std::get<GraphicsImageReader>(source.payload));
+        bits = nativeSampleBits(std::get<GraphicsImageReader>(source.payload), info);
     }
     return nativeImageField(
         "image.component-value", "Component value", bits, MeasurementValueDomain::Derived);
@@ -902,17 +904,17 @@ struct ImageAnalysisSource
 
 /** @brief Wraps a native payload, decoding only compressed JPEG input when required. */
 [[nodiscard]] ImageAnalysisSource makeImageAnalysisSource(
-    const GraphicsImage& image,
+    const GraphicsImageReader& image,
     const ImageColorView& view)
 {
-    if (image.pixelFormat == GraphicsImagePixelFormat::Jpeg
+    if (image.info.family == GraphicsImagePixelFamily::Jpeg
         && image.data() != nullptr
-        && !image.pixels.empty()
-        && image.pixels.size() <= static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        && image.size() != 0
+        && image.size() <= static_cast<std::size_t>((std::numeric_limits<int>::max)()))
     {
         const QImage decoded = QImage::fromData(
             reinterpret_cast<const uchar*>(image.data()),
-            static_cast<int>(image.pixels.size()),
+            static_cast<int>(image.size()),
             "JPEG");
         if (!decoded.isNull())
         {
@@ -979,8 +981,8 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
         data.yField = imageAggregateField(source);
     }
     data.yLabel = QString::fromStdString(data.yField.displayName);
-    if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
-        !source.coverage && image && graphicsImageHasScalar(image->pixelFormat) && channels.size() == 1
+    if (const auto* image = std::get_if<GraphicsImageReader>(&source.payload);
+        !source.coverage && image && graphicsImageHasScalar(image->info) && channels.size() == 1
         && channels.front().kind == SampleChannel::Kind::Raw)
     {
         if (const auto profile = GraphicsCpu::profileImageLine(*image, requested))
@@ -1023,11 +1025,12 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildLineProfile(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildLineProfile(const GraphicsRangeHandle& frameHandle,
                                          const RangeFrameChannel channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
@@ -1042,7 +1045,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     data.region = request.region;
 
     const auto& line = request.region.line;
-    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(frame), channel, outputUnit,
+    const auto profile = GraphicsCpu::profileRangeLine(GraphicsRangeReader(frameHandle), channel, outputUnit,
         {line.x1(), line.y1(), line.x2(), line.y2()});
     if (!profile)
     {
@@ -1181,8 +1184,8 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
         if (!source.coverage && request.region.shape == AnalysisRegionShape::Rectangle
             && channel.kind == SampleChannel::Kind::Raw)
         {
-            if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
-                image && graphicsImageHasScalar(image->pixelFormat))
+            if (const auto* image = std::get_if<GraphicsImageReader>(&source.payload);
+                image && graphicsImageHasScalar(image->info))
             {
                 const auto result = GraphicsCpu::histogramRectangle(*image, rectangleRoi(request.region), planInput);
                 if (result) appendCpuHistogram(data, result.value(), channel.name, channel.color, channel.field, integerChannel);
@@ -1201,11 +1204,12 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildHistogram(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildHistogram(const GraphicsRangeHandle& frameHandle,
                                           const RangeFrameChannel channel,
                                           const AnalysisRequest& request,
                                           const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Histogram");
@@ -1231,7 +1235,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
         width = convertGraphicsLength(width, *request.histogramBinUnit, outputUnit);
     }
 
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(frameHandle);
     if (request.region.shape == AnalysisRegionShape::Rectangle
         && (channel == RangeFrameChannel::Range || channel == RangeFrameChannel::Intensity
             || channel == RangeFrameChannel::Confidence))
@@ -1294,12 +1298,12 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     if (!source.isValid()) return data;
 
     const auto roi = rectangleRoi(request.region);
-    const auto* native = std::get_if<GraphicsImage>(&source.payload);
+    const auto* native = std::get_if<GraphicsImageReader>(&source.payload);
     for (const auto& channel : source.channels)
     {
         // Channels and decoding remain a presentation/source decision.
         const auto readPixel = source.pixelReader(channel);
-        const auto projection = !source.coverage && native && graphicsImageHasScalar(native->pixelFormat)
+        const auto projection = !source.coverage && native && graphicsImageHasScalar(native->info)
             && channel.kind == SampleChannel::Kind::Raw
             ? GraphicsCpu::projectRectangle(*native, roi)
             : std::optional(GraphicsCpu::detail::projectRectangleSamples(
@@ -1324,11 +1328,12 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildProjectionProfile(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildProjectionProfile(const GraphicsRangeHandle& frameHandle,
                                                        const RangeFrameChannel channel,
                                                        const AnalysisRequest& request,
                                                        const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Projection");
@@ -1342,7 +1347,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     }
     data.region = request.region;
 
-    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(frame), channel, outputUnit, rectangleRoi(request.region));
+    const auto projection = GraphicsCpu::projectRectangle(GraphicsRangeReader(frameHandle), channel, outputUnit, rectangleRoi(request.region));
     if (!projection || projection->total == 0) return data;
 
     data.hasExactSourceSampleCounts = true;
@@ -1375,8 +1380,8 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     if (!source.coverage && request.region.shape == AnalysisRegionShape::Rectangle && channels.size() == 1
         && channels.front().kind == SampleChannel::Kind::Raw)
     {
-        if (const auto* image = std::get_if<GraphicsImage>(&source.payload);
-            image && graphicsImageHasScalar(image->pixelFormat))
+        if (const auto* image = std::get_if<GraphicsImageReader>(&source.payload);
+            image && graphicsImageHasScalar(image->info))
         {
             const auto measured = GraphicsCpu::measureRectangle(*image, rectangleRoi(request.region));
             if (measured)
@@ -1402,18 +1407,19 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     return data;
 }
 
-[[nodiscard]] AnalysisDataset buildMeasure(const RangeFrame& frame,
+[[nodiscard]] AnalysisDataset buildMeasure(const GraphicsRangeHandle& frameHandle,
                                          const RangeFrameChannel channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
+    const RangeFrame& frame = *frameHandle;
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Measure");
     data.region = request.region;
 
     const MeasurementFieldDescriptor field = rangeFieldDescriptor(frame, channel, outputUnit);
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(frameHandle);
     const auto statistics = [&]
     {
         if (request.region.shape == AnalysisRegionShape::Rectangle)
@@ -1522,7 +1528,7 @@ AnalysisDataset AnalysisCalculator::fromImage(const QImage& image, const Analysi
     return calculateImage(image, request);
 }
 
-AnalysisDataset AnalysisCalculator::fromGraphicsImage(const GraphicsImage& image, const AnalysisRequest& request)
+AnalysisDataset AnalysisCalculator::fromGraphicsImage(const GraphicsImageReader& image, const AnalysisRequest& request)
 {
     return calculateImage(image, request);
 }
@@ -1530,13 +1536,13 @@ AnalysisDataset AnalysisCalculator::fromSnapshotImage(
     const MeasurementSnapshot& snapshot, const AnalysisRequest& request)
 {
     if (snapshot.kind == MeasurementSnapshotKind::Image && snapshot.nativeImage)
-        return calculateImage(*snapshot.nativeImage, request, snapshot.imageRasterCoverage());
+        return calculateImage(snapshot.nativeImage, request, snapshot.imageRasterCoverage());
     AnalysisDataset data;
     data.mode = request.mode;
     return data;
 }
 
-AnalysisDataset AnalysisCalculator::fromRangeFrame(const RangeFrame& frame,
+AnalysisDataset AnalysisCalculator::fromRangeFrame(const GraphicsRangeHandle& frame,
                                            const RangeFrameChannel channel,
                                            const AnalysisRequest& request,
                                            const GraphicsLengthDisplayUnit displayUnit)
@@ -1547,14 +1553,14 @@ AnalysisDataset AnalysisCalculator::fromRangeFrame(const RangeFrame& frame,
         data.mode = request.mode;
         return data;
     }
-    if (!frame.isValid())
+    if (!frame || !frame->isValid())
     {
         AnalysisDataset data;
         data.mode = request.mode;
         return data;
     }
 
-    const GraphicsLengthUnit outputUnit = resolveGraphicsLengthUnit(displayUnit, frame.lengthUnit);
+    const GraphicsLengthUnit outputUnit = resolveGraphicsLengthUnit(displayUnit, frame->lengthUnit);
     return dispatchAnalysis(request,
         [&] { return buildLineProfile(frame, channel, request, outputUnit); },
         [&] { return buildHistogram(frame, channel, request, outputUnit); },

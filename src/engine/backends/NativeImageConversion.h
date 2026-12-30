@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file NativeImageConversion.h
  * @brief Converts native GraphicsImage payloads into displayable QImages.
@@ -45,12 +47,12 @@ struct BayerOutputLayout
  * @param frame Native payload; an invalid frame yields a null image.
  * @param conversionBuffer Reused output storage for formats that need one.
  * @param presentationSize Output size for a downsampled decode; invalid keeps
- *        the frame size. Mono8, Mono16, RGB24, and BGR24 ignore it.
+ *        the frame size. Mono8, Mono16, RGB8, and BGR8 ignore it.
  * @param maxWorkerThreads OpenMP team limit; 0 uses the default team.
  * @param rgbMask RGB channels written by color decoders; dropped channels are zero.
  */
 [[nodiscard]] QImage convertGraphicsImageToQImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     QImage& conversionBuffer,
     const QSize& presentationSize,
     int maxWorkerThreads = 0,
@@ -59,7 +61,7 @@ struct BayerOutputLayout
 
 /** @brief Decodes a frame using a plan resolved for that output size and RGB mask. */
 [[nodiscard]] QImage convertGraphicsImageToQImage(
-    const GraphicsImage& frame,
+    const GraphicsImageReader& frame,
     const ImageDisplayPlan::Plan& plan,
     QImage& conversionBuffer,
     const QSize& presentationSize,
@@ -68,7 +70,7 @@ struct BayerOutputLayout
 
 /** @brief Reads native codes in a normalized source rect directly into the 8-bit window. */
 [[nodiscard]] QImage convertNativeMonoWindow(
-    const GraphicsImage& source, const ImageDisplayPlan::Plan& plan,
+    const GraphicsImageReader& source, const ImageDisplayPlan::Plan& plan,
     const QRect& rect, const QSize& presentationSize, int maxWorkerThreads,
     ImageBufferPair* buffers = nullptr);
 
@@ -82,11 +84,11 @@ struct BayerOutputLayout
  *         format has no tile path or the request misses the frame.
  */
 [[nodiscard]] QRect normalizedNativeTileRect(
-    const GraphicsImage& source, const ImageDisplayPlan::Plan& plan, QRect rect);
+    const GraphicsImageReader& source, const ImageDisplayPlan::Plan& plan, QRect rect);
 
-/** @brief Copies the rows and bytes of @p sourceRect into a standalone native image. */
-[[nodiscard]] std::optional<GraphicsImage> copyNativeTileSource(
-    const GraphicsImage& source,
+/** @brief The part of @p source that the aligned @p sourceRect covers. Its samples stay in place. */
+[[nodiscard]] std::optional<GraphicsImageReader> croppedNativeSource(
+    const GraphicsImageReader& source,
     const ImageDisplayPlan::Plan& plan,
     const QRect& sourceRect);
 
@@ -96,7 +98,7 @@ struct BayerOutputLayout
  *          adjacent tiles meet without a seam.
  */
 [[nodiscard]] QImage convertBayerTile(
-    const GraphicsImage& source,
+    const GraphicsImageReader& source,
     const ImageDisplayPlan::Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
@@ -105,13 +107,13 @@ struct BayerOutputLayout
 
 /** @brief Converts and transforms a native tile using the captured source plan. */
 [[nodiscard]] QImage convertNativeTile(
-    const GraphicsImage& source,
+    const GraphicsImageReader& source,
     const ImageDisplayPlan::Plan& plan,
     const QRect& sourceRect,
     const QSize& presentationSize,
     const ImageColorView& colorView,
     int maxWorkerThreads);
 
-/** @brief Names the format and packing of @p image, for example "Mono 12 Packed". */
-[[nodiscard]] QString graphicsImageFormatName(const GraphicsImage& image);
+/** @brief The standard name of the format of @p image, for example "Mono12p", or what its samples are and their bits. */
+[[nodiscard]] QString graphicsImageFormatName(const GraphicsImageReader& image);
 }

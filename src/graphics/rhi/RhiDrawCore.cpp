@@ -80,8 +80,14 @@ struct Vec3
 Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
 Vec3 vec3(const std::array<double, 3>& v) { return {v[0], v[1], v[2]}; }
 
-template<class PositionAt, class ColorAt>
-std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, bool hasRgb, ColorAt colorAt,
+template<class Colors>
+GraphicsColorBytes colorBytes(const Colors& colors, std::size_t point)
+{
+    return {colors[point * 3U], colors[point * 3U + 1U], colors[point * 3U + 2U], true};
+}
+
+template<bool HasRgb, class PositionAt, class ColorAt>
+std::optional<DrawPayload> packVerticesAs(std::size_t count, PositionAt positionAt, ColorAt colorAt,
     const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled)
 {
     if (!count || count > kMaximumDrawVertices)
@@ -92,7 +98,7 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
 
     DrawPayload out;
     out.vertices.resize(count);
-    out.hasRgb = hasRgb;
+    out.hasRgb = HasRgb;
     const Vec3 zero = vec3(origin);
     constexpr double infinity = std::numeric_limits<double>::infinity();
     std::array<double, 3> minimum{infinity, infinity, infinity}, maximum{-infinity, -infinity, -infinity};
@@ -115,7 +121,12 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
         for (std::size_t axis = 0; axis < 3; ++axis) {
             minimum[axis] = std::min(minimum[axis], double(vertex.position[axis]));
             maximum[axis] = std::max(maximum[axis], double(vertex.position[axis]));
-            if (out.hasRgb) vertex.color[axis] = colorAt(i, axis);
+        }
+        if constexpr (HasRgb) {
+            const GraphicsColorBytes color = colorAt(i);
+            vertex.color[0] = color.red;
+            vertex.color[1] = color.green;
+            vertex.color[2] = color.blue;
         }
     }
     if (!(minimum[0] <= maximum[0])) return std::nullopt; // No valid position.
@@ -124,28 +135,40 @@ std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt
     return out;
 }
 
+// A loop of its own for vertices without colors: with the color code in it, compilers keep the
+// position of the next sample in memory, and packing takes twice as long.
+template<class PositionAt, class ColorAt>
+std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, bool hasRgb, ColorAt colorAt,
+    const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled)
+{
+    return hasRgb ? packVerticesAs<true>(count, positionAt, colorAt, origin, invalid, cancelled)
+                  : packVerticesAs<false>(count, positionAt, colorAt, origin, invalid, cancelled);
+}
+
 template<class PositionAt, class Colors>
 std::optional<DrawPayload> packVertices(std::size_t count, PositionAt positionAt, const Colors& colors,
     const std::array<double, 3>& origin, InvalidPosition invalid, const std::atomic<bool>* cancelled = nullptr)
 {
     if (!colors.empty() && colors.size() != count * 3U) return std::nullopt;
-    return packVertices(count, positionAt, !colors.empty(), [&colors](std::size_t point, std::size_t axis) {
-        return colors[point * 3U + axis];
+    return packVertices(count, positionAt, !colors.empty(), [&colors](std::size_t point) {
+        return colorBytes(colors, point);
     }, origin, invalid, cancelled);
 }
 
-template<class Coordinates, class Colors>
-std::optional<DrawPayload> packVertexSpan(const Coordinates& xyz, const Colors& colors,
-    GraphicsLengthUnit coordinateUnit, const std::array<double, 3>& origin,
-    const std::atomic<bool>* cancelled = nullptr)
+std::optional<DrawPayload> packPoints(const GraphicsPointReader& points, const std::array<double, 3>& origin,
+                                      const std::atomic<bool>* cancelled)
 {
-    return packVertices(xyz.size() / 3U, [&](std::size_t point) {
-        const auto base = point * 3U;
-        const auto mm = [&](auto axis) {
-            return convertGraphicsLength(xyz[base + axis],coordinateUnit,GraphicsLengthUnit::Millimeter);
-        };
-        return Vec3{mm(0),mm(1),mm(2)};
-    },colors,origin,InvalidPosition::Keep,cancelled);
+    std::optional<DrawPayload> result;
+    const double toMillimeters = convertGraphicsLength(1.0, points.lengthUnit(), GraphicsLengthUnit::Millimeter);
+    points.visitPositions([&](const auto& positions) {
+        result = packVertices(points.count(), [positions, toMillimeters](std::size_t point) {
+            const auto position = positions(point);
+            return Vec3{position.x * toMillimeters, position.y * toMillimeters, position.z * toMillimeters};
+        }, bool(points.color()), [&points](std::size_t point) {
+            return points.color().at(static_cast<int>(point), 0);
+        }, origin, InvalidPosition::Keep, cancelled);
+    });
+    return result;
 }
 
 std::array<double, 3> renderOrigin(const DrawPayload& payload)
@@ -386,38 +409,30 @@ std::optional<std::size_t> pickVisiblePoint(const DrawPayload& draw, const QMatr
     return picked;
 }
 
-// The first finite position, in millimetres; not finite if there is none.
-std::array<double, 3> geometryOrigin(const GraphicsSpan<float>& xyz, GraphicsLengthUnit unit)
+// A valid position in millimetres.
+std::array<double, 3> millimeters(const GraphicsPointPosition& position, GraphicsLengthUnit unit)
 {
-    std::array<double, 3> origin{std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0};
-    for (std::size_t base = 0; base + 2U < xyz.size(); base += 3U) {
-        if (!std::isfinite(xyz[base]) || !std::isfinite(xyz[base + 1U]) || !std::isfinite(xyz[base + 2U])) continue;
-        for (std::size_t axis = 0; axis < 3U; ++axis)
-            origin[axis] = convertGraphicsLength(xyz[base + axis], unit, GraphicsLengthUnit::Millimeter);
-        break;
-    }
-    return origin;
+    const auto mm = [unit](double value) { return convertGraphicsLength(value, unit, GraphicsLengthUnit::Millimeter); };
+    return {mm(position.x), mm(position.y), mm(position.z)};
 }
 
-// Coloring and direct vertex inspection resolve the same original span.
-// A primary mesh scalar takes precedence over named fields for Scalar.
-struct GeometryScalarSelection
+// The first valid position, in millimetres; not finite if there is none.
+std::array<double, 3> geometryOrigin(const GraphicsPointReader& points)
 {
-    const GraphicsSpan<float>* values = nullptr;
-    const ScalarField* named = nullptr;
-};
+    for (std::size_t point = 0; point < points.count(); ++point)
+        if (const auto position = points.position(point)) return millimeters(position, points.lengthUnit());
+    return {std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0};
+}
 
-GeometryScalarSelection geometryScalars(const GeometryVertexSource& geometry, ScalarFieldSource source)
+// The field that coloring and direct vertex inspection show, or null. Scalar is the first one.
+const ScalarField* geometryScalar(const GeometryVertexSource& geometry, ScalarFieldSource source)
 {
-    const auto count = geometry.xyz.size() / 3U;
-    if (source == ScalarFieldSource::Height) return {};
-    if (source == ScalarFieldSource::Scalar && !geometry.scalar.empty() && geometry.scalar.size() == count)
-        return {&geometry.scalar, nullptr};
+    if (source == ScalarFieldSource::Height) return nullptr;
     const char* name = source == ScalarFieldSource::Intensity ? "Intensity"
         : source == ScalarFieldSource::Confidence ? "Confidence" : nullptr;
-    for (const auto& field : geometry.scalarFields)
-        if ((!name || field.name == name) && field.isValidFor(count)) return {&field.values, &field};
-    return {};
+    for (const auto& field : geometry.points().scalarFields)
+        if (!name || field.name == name) return &field;
+    return nullptr;
 }
 
 // The range channel that `source` shows on organized geometry. An organized
@@ -443,7 +458,7 @@ bool hasScalarSource(const DrawPayload& payload, ScalarFieldSource source)
 {
     if (!payload.source) return false;
     if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source))
-        return geometryScalars(*geometry, source).values != nullptr;
+        return geometryScalar(*geometry, source) != nullptr;
     if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
         return rangeChannel(*organized, source).has_value();
     return true;
@@ -543,6 +558,12 @@ bool fillCloudScalars(const GraphicsRangeReader& range, const Values& values, co
     return complete;
 }
 
+template<class Values, class Fill>
+bool fillPointScalars(const Values& values, const Fill& fill)
+{
+    return fill([&](std::size_t point) { return static_cast<float>(values(static_cast<int>(point), 0)); });
+}
+
 // No value when cancelled. The payload must have values for `source`.
 std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarFieldSource source,
                                          const std::atomic<bool>* cancelled)
@@ -565,11 +586,11 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarField
     };
     bool complete = false;
     if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
-        const auto& values = *geometryScalars(*geometry, source).values;
-        complete = fill([&](std::size_t vertex) { return values[vertex]; });
+        geometry->frame().read(geometryScalar(*geometry, source)->values).visitAs<float, std::uint16_t>(
+            [&](const auto& values) { complete = fillPointScalars(values, fill); });
     } else {
         const auto& organized = std::get<OrganizedSource>(*payload.source);
-        const GraphicsRangeReader range(*organized.range);
+        const GraphicsRangeReader range(organized.range);
         const auto field = rangeChannel(organized, source) == ScalarFieldSource::Intensity
             ? RangeFrameChannel::Intensity : RangeFrameChannel::Confidence;
         const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity);
@@ -589,15 +610,15 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarField
 
 } // namespace
 
-std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, std::uint64_t revision,
+std::optional<DrawPayload> makeDrawPayload(const GraphicsPointCloudHandle& cloud, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
-    if (!points.isValid()) return std::nullopt;
-    const auto origin = revision ? geometryOrigin(points.xyz, points.coordinateUnit) : std::array<double, 3>{};
+    const GraphicsPointReader points(cloud);
+    if (!points) return std::nullopt;
+    const auto origin = revision ? geometryOrigin(points) : std::array<double, 3>{};
     if (!validOrigin(origin)) return std::nullopt;
-    auto out = packVertexSpan(points.xyz, points.rgb, points.coordinateUnit, origin, cancelled);
-    if (out && revision) out->source = GeometryVertexSource{
-        points.xyz, points.rgb, {}, points.scalarFields, points.coordinateUnit, revision, origin};
+    auto out = packPoints(points, origin, cancelled);
+    if (out && revision) out->source = GeometryVertexSource{cloud, revision, origin};
     return out;
 }
 
@@ -631,8 +652,7 @@ std::array<double, 3> organizedPackingOrigin(const GraphicsRangeReader& range, c
     return range.hasEvenXY() ? std::array<double, 3>{0.0, 0.0, renderOrigin[2]} : renderOrigin;
 }
 
-std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
-    const GraphicsSpan<std::uint8_t>* compactColors, const std::atomic<bool>* cancelled)
+std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source, const std::atomic<bool>* cancelled)
 {
     using namespace GraphicsRangeGeometry::detail;
     const auto* rows = std::get_if<OrganizedSource::RowStarts>(&source.identity);
@@ -641,12 +661,11 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
     const auto count = rows->back();
     if (!hasPointRowStarts(*source.range, *rows, count))
         return std::nullopt;
-    const auto& frame = *source.range;
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(source.range);
     if (!range.hasPhysicalXY()) return std::nullopt;
     // Original row-order samples supply both the position and RGB. Compact
     // coordinates and scalar arrays are unnecessary for the renderer.
-    const bool hasRgb = compactColors ? !compactColors->empty() : !frame.rgb.empty();
+    const bool hasRgb = bool(range.color());
     std::optional<DrawPayload> result;
     range.visitPositions([&](const auto& positions) {
         CloudSamples samples(range, positions);
@@ -659,9 +678,8 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
         result = packVertices(count, [&](std::size_t point) {
             const auto position = point == 0 ? first : samples.next();
             return pack(position, samples.column(), samples.row());
-        }, hasRgb, [&](std::size_t point, std::size_t axis) {
-            return compactColors ? (*compactColors)[point * 3U + axis]
-                : frame.rgb[samples.sample() * 3U + axis];
+        }, hasRgb, [&](std::size_t) {
+            return range.color().at(samples.column(), samples.row());
         }, organizedPackingOrigin(range, source.renderOrigin), InvalidPosition::Refuse, cancelled);
     });
     if (!result) return std::nullopt;
@@ -670,39 +688,32 @@ std::optional<DrawPayload> packOrganizedPoints(OrganizedSource source,
 }
 }
 
-std::optional<DrawPayload> makeDrawPayload(const PointCloudData& points, OrganizedSource source,
-    const std::atomic<bool>* cancelled)
-{
-    const auto* rows = std::get_if<OrganizedSource::RowStarts>(&source.identity);
-    if (!points.isValid() || !rows || rows->empty() || rows->back() != points.xyz.size() / 3U)
-        return std::nullopt;
-    return packOrganizedPoints(std::move(source), &points.rgb, cancelled);
-}
-
 std::optional<DrawPayload> makeDrawPayload(OrganizedSource source, const std::atomic<bool>* cancelled)
 {
-    return packOrganizedPoints(std::move(source), nullptr, cancelled);
+    return packOrganizedPoints(std::move(source), cancelled);
 }
 
-std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uint64_t revision,
+std::optional<DrawPayload> makeDrawPayload(const GraphicsSurfaceHandle& mesh, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
-    if (!mesh.isValid() || mesh.triangles.size() > kMaximumDrawIndices)
+    const GraphicsPointReader points(mesh);
+    const GraphicsTriangleReader triangles(mesh);
+    if (!points || !triangles || triangles.count() > kMaximumDrawIndices / 3U)
         return std::nullopt;
-    const auto origin = revision ? geometryOrigin(mesh.xyz, mesh.coordinateUnit) : std::array<double, 3>{};
+    const auto origin = revision ? geometryOrigin(points) : std::array<double, 3>{};
     if (!validOrigin(origin)) return std::nullopt;
-    auto out = packVertexSpan(mesh.xyz, mesh.rgb, mesh.coordinateUnit, origin, cancelled);
+    auto out = packPoints(points, origin, cancelled);
     if (!out) return std::nullopt;
-    out->indices.reserve(mesh.triangles.size());
-    for (std::size_t i = 0; i < mesh.triangles.size(); i += 3U) {
+    out->indices.reserve(triangles.count() * 3U);
+    for (std::size_t triangle = 0; triangle < triangles.count(); ++triangle) {
         // A triangle needs three valid corners.
-        const auto valid = [&](std::size_t corner) { return out->vertices[mesh.triangles[i + corner]].color[3] != 0; };
-        if (!valid(0) || !valid(1) || !valid(2)) continue;
-        for (std::size_t corner = 0; corner < 3U; ++corner) out->indices.push_back(mesh.triangles[i + corner]);
+        const auto corners = triangles[triangle];
+        const auto valid = [&](std::uint32_t corner) { return out->vertices[corner].color[3] != 0; };
+        if (!valid(corners[0]) || !valid(corners[1]) || !valid(corners[2])) continue;
+        out->indices.insert(out->indices.end(), corners.begin(), corners.end());
     }
     if (out->indices.empty()) return std::nullopt;
-    if (revision) out->source = GeometryVertexSource{
-        mesh.xyz, mesh.rgb, mesh.scalars, mesh.scalarFields, mesh.coordinateUnit, revision, origin};
+    if (revision) out->source = GeometryVertexSource{mesh, revision, origin};
     if (!accumulateSurfaceNormals(*out, cancelled)) return std::nullopt;
     return out;
 }
@@ -710,7 +721,7 @@ std::optional<DrawPayload> makeDrawPayload(const SurfaceMeshData& mesh, std::uin
 namespace
 {
 std::optional<DrawPayload> packOrganizedSurface(
-    OrganizedSource::SurfaceTopology topology, std::shared_ptr<const RangeFrame> range,
+    OrganizedSource::SurfaceTopology topology, GraphicsRangeHandle range,
     std::uint64_t revision, const std::vector<std::uint8_t>* compactColors,
     const std::atomic<bool>* cancelled)
 {
@@ -733,7 +744,7 @@ std::optional<DrawPayload> packOrganizedSurface(
             return std::nullopt;
     }
     const auto first = topology->validIndices.front();
-    const GraphicsRangeReader reader(*range);
+    const GraphicsRangeReader reader(range);
     const auto width = static_cast<std::size_t>(range->width);
     const auto origin = reader.position(static_cast<int>(first % width), static_cast<int>(first / width));
     if (!origin || !validOrigin(origin.xyz())) return std::nullopt;
@@ -742,7 +753,7 @@ std::optional<DrawPayload> packOrganizedSurface(
     if (compactColors && !compactColors->empty() && compactColors->size() != count * 3U)
         return std::nullopt;
     const bool hasRgb = compactColors ? !compactColors->empty()
-        : !range->rgb.empty();
+        : bool(reader.color());
     std::optional<DrawPayload> out;
     const OrganizedPacking pack(reader, first);
     reader.visitPositions([&](const auto& positions) {
@@ -750,9 +761,9 @@ std::optional<DrawPayload> packOrganizedSurface(
         out = packVertices(count, [&](std::size_t point) {
             samples.moveTo(topology->validIndices[point]);
             return pack(positions(samples.column(), samples.row()), samples.column(), samples.row());
-        }, hasRgb, [&](std::size_t point, std::size_t axis) {
-            return compactColors ? (*compactColors)[point * 3U + axis]
-                : range->rgb[topology->validIndices[point] * 3U + axis];
+        }, hasRgb, [&](std::size_t point) {
+            return compactColors ? colorBytes(*compactColors, point)
+                : reader.color().at(samples.column(), samples.row());
         }, organizedPackingOrigin(reader, origin.xyz()), InvalidPosition::Refuse, cancelled);
     });
     if (!out) return std::nullopt;
@@ -779,7 +790,7 @@ std::optional<DrawPayload> packOrganizedSurface(
 }
 
 std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
-    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+    GraphicsRangeHandle range, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
     if (!prepared.topology || prepared.topology->validIndices.size() != prepared.xyz.size() / 3U)
@@ -788,18 +799,19 @@ std::optional<DrawPayload> makeDrawPayload(const NativeRangeSurface& prepared,
 }
 
 std::optional<DrawPayload> makeDrawPayload(OrganizedSource::SurfaceTopology topology,
-    std::shared_ptr<const RangeFrame> range, std::uint64_t revision,
+    GraphicsRangeHandle range, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
     return packOrganizedSurface(std::move(topology), std::move(range), revision, nullptr, cancelled);
 }
 
-std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint64_t revision,
+std::optional<DrawPayload> makeScalarImagePayload(GraphicsImageHandle handle, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
     const auto stopped = [cancelled] {
         return cancelled && cancelled->load(std::memory_order_relaxed);
     };
+    const GraphicsImageReader image(handle);
     auto topology = GraphicsGeometryDetail::prepareScalarImageSurface(image, cancelled);
     if (!revision || !topology || topology->samples.empty()
         || topology->samples.size() > kMaximumDrawVertices)
@@ -844,7 +856,7 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImage image, std::uint
     });
 
     if (!accumulateSurfaceNormals(out, cancelled)) return std::nullopt;
-    out.source = ScalarImageSource{std::move(image),std::move(*topology),revision,origin};
+    out.source = ScalarImageSource{std::move(handle),std::move(*topology),revision,origin};
     return out;
 }
 
@@ -1403,7 +1415,7 @@ std::optional<QPointF> DrawCore::submittedMarkerPosition(const InspectionSample&
         const auto& source = std::get<OrganizedSource>(*draw.payload->source);
         // The organized draw packs exactly these original calibrated values
         // relative to the same origin. No inverse row scan or second ID map.
-        const GraphicsRangeReader reader(*source.range);
+        const GraphicsRangeReader reader(source.range);
         const GraphicsRangePosition position{range->position[0], range->position[1], range->position[2]};
         const auto packed = OrganizedPacking(reader, source.renderOriginSample)(position, range->anchor.column, range->anchor.row);
         local = relative({packed.x, packed.y, packed.z}, organizedPackingOrigin(reader, source.renderOrigin));
@@ -1434,15 +1446,12 @@ std::optional<PickedRangeSample> readRangePick(const OrganizedSource& source, co
     const auto position = reader.position(column, row);
     if (!position) return std::nullopt;
     PickedRangeSample result{source.revision, sample, position.xyz(), !reader.hasPhysicalXY(), range.lengthUnit,
-        *reader.field(RangeFrameChannel::Range).value(column, row), std::nullopt,
+        *reader.field(RangeFrameChannel::Range).value(column, row), range.z.scale != 1.0 || range.z.offset != 0.0,
         reader.value(RangeFrameChannel::Intensity, column, row, range.lengthUnit),
         reader.value(RangeFrameChannel::Confidence, column, row, range.lengthUnit), std::nullopt,
         {source.inspectionResource, column, row}};
-    if (!range.rangeRaw.empty()) result.rawSensorDepth = range.rangeRaw[sample];
-    if (!range.rgb.empty()) {
-        const auto base = sample * 3U;
-        result.rgb = std::array<std::uint8_t, 3>{range.rgb[base], range.rgb[base + 1U], range.rgb[base + 2U]};
-    }
+    if (const GraphicsColorBytes color = reader.color() ? reader.color().at(column, row) : GraphicsColorBytes{})
+        result.rgb = std::array<std::uint8_t, 3>{color.red, color.green, color.blue};
     return result;
 }
 }
@@ -1452,7 +1461,7 @@ RangePickUpdate DrawCore::followRangePick(const RangePickAnchor& anchor) const
     if (!m_submitted || anchor.resource.isEmpty()) return {};
     const auto* source = std::get_if<OrganizedSource>(&*m_submitted->payload->source);
     if (!source || source->inspectionResource != anchor.resource) return {};
-    const GraphicsRangeReader range(*source->range);
+    const GraphicsRangeReader range(source->range);
     if (anchor.column < 0 || anchor.row < 0 || anchor.column >= range.width() || anchor.row >= range.height())
         return {true, std::nullopt};
     const auto sample = static_cast<std::size_t>(anchor.row) * range.width() + anchor.column;
@@ -1469,33 +1478,18 @@ bool DrawCore::updatePointScalar(PickedGeometryVertex& pick) const
 {
     if (!m_submitted) return false;
     const auto* source = std::get_if<GeometryVertexSource>(&*m_submitted->payload->source);
-    if (!source || source->revision != pick.revision || pick.vertex >= source->xyz.size() / 3U) return false;
+    if (!source || source->revision != pick.revision || pick.vertex >= source->points().pointCount) return false;
 
-    QString name;
-    std::optional<float> value;
-    if (!source->scalar.empty()) value = source->scalar[pick.vertex];
-    std::optional<float> legacy;
-    if (m_submitted->scalarSource) {
-        const auto selected = geometryScalars(*source, *m_submitted->scalarSource);
-        if (selected.named) {
-            const float original = (*selected.values)[pick.vertex];
-            if (!std::isnan(original)) {
-                legacy = value; // Keep the independent primary S alongside a named measurement.
-                name = QString::fromStdString(selected.named->name);
-                value = original;
-            }
-        }
-    }
-    // Repeated missing measurements have the same readout even though NaN is
-    // not numerically equal to itself. Presence and every actual value remain distinct.
-    const auto sameReadoutValue = [](const std::optional<float>& a, const std::optional<float>& b) {
-        return a == b || (a && b && std::isnan(*a) && std::isnan(*b));
-    };
-    if (name == pick.scalarName && sameReadoutValue(value, pick.scalar)
-        && sameReadoutValue(legacy, pick.legacyScalar)) return false;
-    pick.scalarName = std::move(name);
-    pick.scalar = value;
-    pick.legacyScalar = legacy;
+    // The first field describes the point whatever the colors show.
+    const auto* const shown = m_submitted->scalarSource ? geometryScalar(*source, *m_submitted->scalarSource) : nullptr;
+    const auto* const first = geometryScalar(*source, ScalarFieldSource::Scalar);
+    std::vector<PickedScalar> scalars;
+    for (const auto* const field : {first, shown == first ? nullptr : shown})
+        if (field)
+            if (const auto value = source->frame().read(field->values).physical(static_cast<int>(pick.vertex), 0))
+                scalars.push_back({QString::fromStdString(field->name), *value});
+    if (scalars == pick.scalars) return false;
+    pick.scalars = std::move(scalars);
     return true;
 }
 
@@ -1528,19 +1522,16 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
         const auto vertex = mesh ? pickSurface()
                                  : pickVisiblePoint(payload, draw.projection, draw.pixels, x, y, draw.pointSize, draw.roundPoints);
         if (!vertex) return std::nullopt;
-        PickedGeometryVertex result{source->revision, *vertex, {},
-            source->coordinateUnit, std::nullopt, std::nullopt, {}, std::nullopt};
-        const auto first = 3U * (*vertex);
-        for (std::size_t axis = 0; axis < 3U; ++axis)
-            result.position[axis] = convertGraphicsLength(source->xyz[first + axis],
-                source->coordinateUnit, GraphicsLengthUnit::Millimeter);
+        const GraphicsPointReader points(source->frame(), source->points());
+        PickedGeometryVertex result{source->revision, *vertex, millimeters(points.position(*vertex), points.lengthUnit()),
+            points.lengthUnit(), std::nullopt, {}};
         updatePointScalar(result);
-        if (!source->rgb.empty()) result.rgb = std::array<std::uint8_t, 3>{
-            source->rgb[first], source->rgb[first + 1U], source->rgb[first + 2U]};
+        if (const GraphicsColorBytes color = points.color() ? points.color().at(static_cast<int>(*vertex), 0) : GraphicsColorBytes{})
+            result.rgb = std::array<std::uint8_t, 3>{color.red, color.green, color.blue};
         return result;
     }
     const auto& source = std::get<OrganizedSource>(*payload.source);
-    const GraphicsRangeReader range(*source.range);
+    const GraphicsRangeReader range(source.range);
     std::optional<std::size_t> sample;
     if (const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&source.identity)) {
         const auto vertex = pickSurface();

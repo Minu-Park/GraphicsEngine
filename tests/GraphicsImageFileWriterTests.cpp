@@ -1,3 +1,4 @@
+#include "GraphicsImageFixture.h"
 #include "engine/io/GraphicsImageFileWriter.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsInputFileLoader.h"
@@ -61,6 +62,17 @@ QImage makeGray16Image()
     return image;
 }
 
+GraphicsImageHandle storedImageHandle(const GraphicsStoredImage& stored)
+{
+    ImageSamples samples;
+    samples.width = stored.width;
+    samples.height = stored.height;
+    samples.format = stored.format;
+    samples.stride = static_cast<int>(stored.stride);
+    samples.bytes.assign(stored.samples.begin(), stored.samples.end());
+    return publishedImage(samples);
+}
+
 void compareGray16Images(const QImage& expected, const QImage& actual)
 {
     QCOMPARE(actual.size(), expected.size());
@@ -93,7 +105,7 @@ private slots:
             }
             GraphicsFrameAssembler adapterBuilder(GraphicsFrameContext::local());
             const auto image = graphicsImageFromQImage(adapterBuilder, source).value();
-            const auto original = makeGraphicsImagePreview(image, source.rect());
+            const auto original = makeGraphicsImagePreview(storedImageHandle(image), source.rect());
             QVERIFY2(original.error.isEmpty(), qPrintable(original.error));
             QCOMPARE(original.image.size(), source.size());
             QCOMPARE(original.image, source);
@@ -102,16 +114,16 @@ private slots:
             const QImage reopened(path);
             QCOMPARE(reopened.depth(), source.depth());
             QCOMPARE(reopened.convertToFormat(format), source);
-            const auto scaled = makeGraphicsImagePreview(image, source.rect(), 1024);
+            const auto scaled = makeGraphicsImagePreview(storedImageHandle(image), source.rect(), 1024);
             QCOMPARE(scaled.image.size(), QSize(1024, 819));
             const QRect rect(13, 17, 127, 63);
-            QCOMPARE(makeGraphicsImagePreview(image, rect).image, source.copy(rect));
+            QCOMPARE(makeGraphicsImagePreview(storedImageHandle(image), rect).image, source.copy(rect));
         }
         GraphicsFrameAssembler previewBuilder(GraphicsFrameContext::local());
         QImage wide(3001, 64, QImage::Format_Grayscale8); wide.fill(71);
-        QCOMPARE(makeGraphicsImagePreview(graphicsImageFromQImage(previewBuilder, wide).value(), wide.rect()).image, wide);
+        QCOMPARE(makeGraphicsImagePreview(storedImageHandle(graphicsImageFromQImage(previewBuilder, wide).value()), wide.rect()).image, wide);
         QImage oversized(4097, 4096, QImage::Format_Grayscale8); oversized.fill(0);
-        const auto rejected = makeGraphicsImagePreview(graphicsImageFromQImage(previewBuilder, oversized).value(), oversized.rect());
+        const auto rejected = makeGraphicsImagePreview(storedImageHandle(graphicsImageFromQImage(previewBuilder, oversized).value()), oversized.rect());
         QVERIFY(rejected.image.isNull()); QVERIFY(rejected.error.contains("64 MiB"));
     }
     void advertisedImageAliasesMatchConcreteWriters()
@@ -231,28 +243,22 @@ private slots:
         QVERIFY2(decodedResult.success, qPrintable(decodedResult.error));
         compareGray16Images(decoded, GraphicsInputFileLoader::loadImage(decodedPath));
 
-        auto samples = std::make_shared<std::array<std::uint32_t, 4>>(
-            std::array<std::uint32_t, 4>{0U, 16777217U, 4294967294U, 4294967295U});
-        GraphicsFrameAssembler builder;
-        GraphicsImage image;
-        image.pixels = builder.borrow<std::uint8_t>(
-            samples,
-            reinterpret_cast<const std::uint8_t*>(samples->data()),
-            samples->size() * sizeof(std::uint32_t),
-            GraphicsBorrow::Immutable).value();
-        image.width = image.height = 2;
-        image.stride = 2 * sizeof(std::uint32_t);
-        image.pixelFormat = GraphicsImagePixelFormat::Mono32;
+        const std::array<std::uint32_t, 4> samples{0U, 16777217U, 4294967294U, 4294967295U};
+        ImageSamples native;
+        native.width = native.height = 2;
+        native.stride = 2 * sizeof(std::uint32_t);
+        native.format = GraphicsPixelFormat::Mono32;
+        native.bytes = bytesOf(std::vector<std::uint32_t>(samples.begin(), samples.end()));
         const QString nativePath = QDir(folder).filePath(QStringLiteral("native"));
-        const auto nativeResult = GraphicsImageFileWriter::saveImage(image, nativePath);
+        const auto nativeResult = GraphicsImageFileWriter::saveImage(publishedImage(native), nativePath);
         QVERIFY2(nativeResult.success, qPrintable(nativeResult.error));
         QVERIFY(nativeResult.filePath.endsWith(QStringLiteral(".tif")));
         const auto loaded = GraphicsInputFileLoader::loadFrame(nativeResult.filePath, GraphicsFrameContext::local());
         QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
         QCOMPARE(loaded.frame.images().size(), std::size_t(1));
+        const GraphicsImageReader reader(GraphicsImageHandle(loaded.frame, loaded.frame.images().front()));
         for (int index = 0; index < 4; ++index)
-            QCOMPARE(graphicsImageScalarAt(loaded.frame.images().front().payload, index % 2, index / 2),
-                     double((*samples)[index]));
+            QCOMPARE(graphicsImageScalarAt(reader, index % 2, index / 2), double(samples[index]));
         QCOMPARE(QDir(folder).entryList(QDir::Files).size(), qsizetype(2));
     }
 

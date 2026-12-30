@@ -151,19 +151,14 @@ Prepared prepare(const GraphicsDisplayMode mode,
 
     prepared.offer.hasGraphicsFrame = snapshot.hasFrame() || snapshot.hasScene();
 #if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
-    const bool hasRange = snapshot.selected.range != nullptr
-        && snapshot.selected.range->isValid();
-    const bool hasRangeExport = hasRange
-        && snapshot.selected.range->canDerivePointCloud();
-    prepared.offer.hasPly = (snapshot.selected.surface != nullptr
-                             && snapshot.selected.surface->isValid())
-        || (snapshot.selected.pointCloud != nullptr
-            && snapshot.selected.pointCloud->isValid())
+    const GraphicsRangeHandle range = snapshot.selectedRange();
+    const bool hasRangeExport = range && range->canDerivePointCloud();
+    prepared.offer.hasPly = snapshot.selectedSurface().isValid() || snapshot.selectedPointCloud().isValid()
         || hasRangeExport;
     prepared.offer.hasVtp = prepared.offer.hasPly;
     prepared.offer.hasVts = hasRangeExport;
     prepared.offer.hasVti = hasRangeExport
-        && GraphicsSceneFileIO::supportsVtiGrid(*snapshot.selected.range);
+        && GraphicsSceneFileIO::supportsVtiGrid(*range);
 #endif
     const QStringList imageFilters = hasImage
         ? GraphicsImageFileWriter::saveFileFilterEntries(snapshot.image.isGrayscale())
@@ -214,12 +209,12 @@ GraphicsFileSaveResult execute(const Request& request)
         }
         if (snapshot.image.isWideScalar())
         {
-            if (!snapshot.image.nativeImage.has_value())
+            if (!snapshot.image.nativeImage)
             {
                 result.error = translateFilter("The selected format is not available for the current data.");
                 return result;
             }
-            return GraphicsImageFileWriter::saveImage(*snapshot.image.nativeImage, destination);
+            return GraphicsImageFileWriter::saveImage(snapshot.image.nativeImage, destination);
         }
         if (!GraphicsImageFileWriter::isSupportedExtension(extension))
         {

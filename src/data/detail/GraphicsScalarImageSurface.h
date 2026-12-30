@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "engine/GraphicsImageScalar.h"
 
@@ -33,7 +35,7 @@ struct ScalarImageSurface
     std::vector<std::size_t> samples;
 
     [[nodiscard]] std::optional<ScalarSurfacePixel> pixel(
-        const GraphicsImage& source, const std::size_t point) const noexcept
+        const GraphicsImageReader& source, const std::size_t point) const noexcept
     {
         if (source.width != width || source.height != height || point >= samples.size())
             return std::nullopt;
@@ -61,7 +63,7 @@ struct ScalarImageSurface
 
 template<class Index = std::int64_t>
 [[nodiscard]] std::optional<ScalarImageSurface<Index>> prepareScalarImageSurface(
-    const GraphicsImage& image, const std::atomic<bool>* cancelled = nullptr)
+    const GraphicsImageReader& image, const std::atomic<bool>* cancelled = nullptr)
 {
     if (!graphicsImageCanFormSurface(image)) return std::nullopt;
 

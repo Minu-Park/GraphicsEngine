@@ -1,11 +1,14 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file NativeTileScheduler.h
  * @brief Schedules native viewport-tile conversions for the 2D backend.
  */
 
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsResourceHandle.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
 #include "engine/backends/ImageDisplayPlan.h"
 #include "engine/backends/ImageHoverSampler.h"
@@ -51,13 +54,15 @@ public:
     struct Request
     {
         /** Native source; shares the caller's pixel storage. */
-        GraphicsImage source;
+        /** What is converted, and the image whose values the pixel labels show. */
+        GraphicsImageHandle source;
+        GraphicsImageHandle original;
         /** Shared immutable report metadata of the same source's displayed
          * raster and captured labels; owns no frame or pixel storage.
          */
         ImageHoverSampler::RasterCoverageSnapshotPtr rasterCoverage;
         /** Organized source alternative; source measurements remain immutable. */
-        std::shared_ptr<const RangeFrame> rangeSource;
+        GraphicsRangeHandle rangeSource;
         RangeFrameChannel rangeChannel = RangeFrameChannel::Range;
         RangeImageDisplayOptions rangeOptions;
         std::uint64_t rangeEpoch = 0;

@@ -1,4 +1,6 @@
 #include "GraphicsImageFileWriter.h"
+
+#include "engine/backends/ImageChannelConversion.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/GraphicsImageScalar.h"
@@ -508,18 +510,20 @@ QString joinFilters(const QStringList& filters)
 
 namespace GraphicsImageFileWriter
 {
-GraphicsFileSaveResult saveImage(const GraphicsImage& image,const QString& filePath)
+GraphicsFileSaveResult saveImage(const GraphicsImageHandle& source,const QString& filePath)
 {
+    // The copy of a wide number keeps its value.
+    const GraphicsImageReader image(NativeImageConversion::displayableImage(source));
     GraphicsSaveProfiler::StageTimer totalStage("writer.native.total");
     GraphicsFileSaveResult result;
     result.filePath = GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("tif"));
     const QString suffix=QFileInfo(result.filePath).suffix().toLower();
-    if(!image.isValid() || !graphicsImageHasWideScalar(image.pixelFormat) || (suffix!="tif" && suffix!="tiff")) {
+    if(!image.isValid() || !graphicsImageHasWideScalar(image.info) || (suffix!="tif" && suffix!="tiff")) {
         result.error=QStringLiteral("Native 32-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
     }
 #ifdef GRAPHICSENGINE_HAS_TIFF
-    const uint16_t sampleFormat = image.pixelFormat == GraphicsImagePixelFormat::Mono32Float
-        ? SAMPLEFORMAT_IEEEFP : (image.pixelFormat == GraphicsImagePixelFormat::Mono32Signed
+    const uint16_t sampleFormat = image.info.type == GraphicsSampleType::Float
+        ? SAMPLEFORMAT_IEEEFP : (image.info.type == GraphicsSampleType::Signed
             ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
     const TiffLayout layout{image.width, image.height, 1, 32, sampleFormat,
                             PHOTOMETRIC_MINISBLACK, COMPRESSION_NONE};

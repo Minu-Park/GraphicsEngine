@@ -173,16 +173,6 @@ void describeCapture(Io& io, Capture& capture)
     describeAttributes(io, 13U, capture.attributes);
 }
 
-template <typename Io, typename Aliases>
-void describeSampleAliases(Io& io, const FieldId id, Aliases& aliases)
-{
-    io.list(id, aliases, 16U, [&io](auto& alias) {
-        io.value(1U, alias.sample);
-        io.text(2U, alias.sourceComponentId);
-        io.value(3U, alias.partIndex);
-    });
-}
-
 template <typename Io, typename References>
 void describeDerivedSources(Io& io, const FieldId id, References& sources)
 {
@@ -247,26 +237,10 @@ void describeResource(Io& io, Resource& resource)
         io.value(3U, view.distanceScale);
         io.value(4U, view.parallelProjection);
     });
-    describeSampleAliases(io, 9U, descriptor.sampleAliases);
-    describeDerivedSources(io, 10U, descriptor.derivedFromSources);
-    io.optional(11U, descriptor.rasterCoverage, [&io](auto& coverage) {
+    describeDerivedSources(io, 9U, descriptor.derivedFromSources);
+    io.optional(10U, descriptor.rasterCoverage, [&io](auto& coverage) {
         if (!describeRasterCoverageReport(io, coverage)) io.invalidLayout();
     });
-}
-
-template <typename Io, typename Image>
-void describeImage(Io& io, Image& image, const bool aliased)
-{
-    io.value(16U, image.width);
-    io.value(17U, image.height);
-    io.value(18U, image.stride);
-    io.value(19U, image.pixelFormat);
-    io.value(20U, image.packing);
-    io.value(21U, image.bitsPerPixel);
-    io.value(22U, image.declaredMonoSourceBits);
-    io.value(23U, image.sourceFormat);
-    io.value(24U, image.frameSequence);
-    if (!aliased) io.samples(25U, image.pixels);
 }
 
 // Source layout: one descriptor encoding for frame records, files and other consumers.
@@ -355,6 +329,7 @@ void describeSamplePosition(Io& io, Position& position)
         io.value(1U, range.firstBit);
         io.value(2U, range.bits);
     });
+    io.value(10U, position.continuousRows);
 }
 
 template <typename Io, typename Channel>
@@ -396,15 +371,13 @@ template <typename Io, typename Layout>
     return version == 1U && !graphics_frame_detail::sourceLayoutProblem(layout);
 }
 
-template <typename Io, typename Source, typename Images, typename Ranges>
-void describeSourceComponent(Io& io, Source& resource, const Images& images, const Ranges& ranges)
+template <typename Io, typename Source>
+void describeSourceComponent(Io& io, Source& source)
 {
-    auto& source = resource.payload;
     io.record(16U, [&] { if (!describeSourceLayout(io, source.layout)) io.invalidLayout(); });
-    std::size_t index = 0U;
+    // A producer may place a part anywhere.
     io.list(17U, source.partBytes, GraphicsSampleComponent::kMaximumParts, [&](auto& part) {
-        const auto alignment = graphics_frame_detail::sourcePartAlignment(resource, index++, images, ranges);
-        io.samples(1U, part, alignment);
+        io.samples(1U, part, alignof(std::uint8_t));
     });
 }
 
@@ -421,54 +394,90 @@ void describeField(Io& io, const FieldId id, Field& field)
     });
 }
 
+template <typename Io, typename Reference>
+void describeChannelRef(Io& io, const FieldId id, Reference& reference)
+{
+    io.record(id, [&] {
+        io.text(1U, reference.componentId);
+        io.value(2U, reference.channel);
+    });
+}
+
+template <typename Io, typename Field>
+void describeCalibratedField(Io& io, const FieldId id, Field& field)
+{
+    io.record(id, [&] {
+        describeChannelRef(io, 1U, field.samples);
+        io.value(2U, field.scale);
+        io.value(3U, field.offset);
+        describeOptionalNumber(io, 4U, field.invalidValue);
+        describeChannelRef(io, 5U, field.validity);
+    });
+}
+
+template <typename Io, typename Image>
+void describeImage(Io& io, Image& image)
+{
+    io.value(16U, image.width);
+    io.value(17U, image.height);
+    for (std::size_t i = 0U; i < image.channels.size(); ++i)
+        describeChannelRef(io, static_cast<FieldId>(18U + i), image.channels[i]);
+    io.record(22U, [&] {
+        io.value(1U, image.color.matrix);
+        io.value(2U, image.color.range);
+        io.value(3U, image.color.chromaPosition);
+    });
+    io.value(23U, image.significantBits);
+}
+
+template <typename Io, typename Color>
+void describeColorRefs(Io& io, const FieldId first, Color& color)
+{
+    describeChannelRef(io, first, color.red);
+    describeChannelRef(io, static_cast<FieldId>(first + 1U), color.green);
+    describeChannelRef(io, static_cast<FieldId>(first + 2U), color.blue);
+}
+
 template <typename Io, typename Range>
-void describeRange(Io& io, Range& range, const bool aliasedZ)
+void describeRange(Io& io, Range& range)
 {
     io.value(16U, range.width);
     io.value(17U, range.height);
     io.value(18U, range.lengthUnit);
-    io.value(19U, range.xyCoordinateMode);
-    io.value(20U, range.xScale);
-    io.value(21U, range.yScale);
-    io.value(22U, range.zScale);
+    describeCalibratedField(io, 19U, range.z);
+    io.value(20U, range.xyCoordinateMode);
+    io.value(21U, range.xScale);
+    io.value(22U, range.yScale);
     io.value(23U, range.xOffset);
     io.value(24U, range.yOffset);
-    io.value(25U, range.zOffset);
-    io.value(26U, range.rangeBits);
-    io.value(27U, range.intensityBits);
-    io.value(28U, range.confidenceBits);
-    describeField(io, 29U, range.rangeField);
-    describeField(io, 30U, range.intensityField);
-    describeField(io, 31U, range.confidenceField);
-    io.text(32U, range.sensorType);
-    io.text(33U, range.frameId);
-    if (!aliasedZ) io.samples(34U, range.zValues);
-    io.samples(35U, range.xValues);
-    io.samples(36U, range.yValues);
-    io.samples(37U, range.validMask);
-    io.samples(38U, range.intensityValidMask);
-    io.samples(39U, range.confidenceValidMask);
-    io.samples(40U, range.intensity);
-    io.samples(41U, range.confidence);
-    io.samples(42U, range.rangeRaw);
-    io.samples(43U, range.intensityRaw);
-    io.samples(44U, range.confidenceRaw);
-    io.samples(45U, range.rgb);
-    io.value(46U, range.xRowStep);
-    io.value(47U, range.yColumnStep);
+    io.value(25U, range.xRowStep);
+    io.value(26U, range.yColumnStep);
+    describeCalibratedField(io, 27U, range.x);
+    describeCalibratedField(io, 28U, range.y);
+    describeCalibratedField(io, 29U, range.intensity);
+    describeCalibratedField(io, 30U, range.confidence);
+    describeColorRefs(io, 31U, range.color);
+    describeField(io, 34U, range.rangeField);
+    describeField(io, 35U, range.intensityField);
+    describeField(io, 36U, range.confidenceField);
+    io.text(37U, range.sensorType);
+    io.text(38U, range.frameId);
 }
 
 /** The fields that point clouds and surfaces share. */
-template <typename Io, typename Geometry>
-void describePoints(Io& io, Geometry& geometry)
+template <typename Io, typename Points>
+void describePoints(Io& io, Points& points)
 {
-    io.value(16U, geometry.coordinateUnit);
-    io.samples(17U, geometry.xyz);
-    io.samples(18U, geometry.rgb);
-    io.list(19U, geometry.scalarFields, kMaximumScalarFields, [&io](auto& field) {
+    io.value(16U, points.pointCount);
+    io.value(17U, points.lengthUnit);
+    describeCalibratedField(io, 18U, points.x);
+    describeCalibratedField(io, 19U, points.y);
+    describeCalibratedField(io, 20U, points.z);
+    describeColorRefs(io, 21U, points.color);
+    io.list(24U, points.scalarFields, kMaximumScalarFields, [&io](auto& field) {
         io.text(1U, field.name);
-        describeField(io, 2U, field.descriptor);
-        io.samples(3U, field.values);
+        describeCalibratedField(io, 2U, field.values);
+        describeField(io, 3U, field.descriptor);
     });
 }
 
@@ -476,8 +485,18 @@ template <typename Io, typename Surface>
 void describeSurface(Io& io, Surface& surface)
 {
     describePoints(io, surface);
-    io.samples(20U, surface.triangles);
-    io.samples(21U, surface.scalars);
+    io.value(25U, surface.triangleCount);
+    describeChannelRef(io, 26U, surface.triangles);
+}
+
+template <typename Io, typename Payload>
+void describePayload(Io& io, Payload& payload)
+{
+    using Plain = std::remove_const_t<Payload>;
+    if constexpr (std::is_same_v<Plain, GraphicsImage>) describeImage(io, payload);
+    else if constexpr (std::is_same_v<Plain, RangeFrame>) describeRange(io, payload);
+    else if constexpr (std::is_same_v<Plain, SurfaceMeshData>) describeSurface(io, payload);
+    else describePoints(io, payload);
 }
 
 template <typename Io, typename Resources, typename Describe>
@@ -502,17 +521,11 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
     describeAttributes(io, 5U, metadata.attributes);
     io.value(6U, origin.loaded);
     io.value(7U, origin.component);
-    describeResources(io, 16U, images, [&io](auto& image) {
-        describeImage(io, image.payload,
-            graphics_frame_detail::hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels));
-    });
-    describeResources(io, 17U, ranges, [&io](auto& range) {
-        describeRange(io, range.payload,
-            graphics_frame_detail::hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ));
-    });
-    describeResources(io, 18U, clouds, [&io](auto& cloud) { describePoints(io, cloud.payload); });
-    describeResources(io, 19U, surfaces, [&io](auto& surface) { describeSurface(io, surface.payload); });
-    describeResources(io, 20U, sources, [&](auto& source) { describeSourceComponent(io, source, images, ranges); });
+    describeResources(io, 16U, images, [&io](auto& image) { describePayload(io, image.payload); });
+    describeResources(io, 17U, ranges, [&io](auto& range) { describePayload(io, range.payload); });
+    describeResources(io, 18U, clouds, [&io](auto& cloud) { describePayload(io, cloud.payload); });
+    describeResources(io, 19U, surfaces, [&io](auto& surface) { describePayload(io, surface.payload); });
+    describeResources(io, 20U, sources, [&io](auto& source) { describeSourceComponent(io, source.payload); });
 }
 
 /** Fills @p content; the reason is empty when the text of the error says enough. */
@@ -529,8 +542,7 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
         return {errorOf(problem), textOf(problem)};
     }
     constexpr auto known = static_cast<unsigned>(GraphicsFrameComponent::All);
-    if ((static_cast<unsigned>(content.fileOrigin.component) & ~known) != 0U
-        || !GraphicsFrameAssembler::resolveSourceAliases(content))
+    if ((static_cast<unsigned>(content.fileOrigin.component) & ~known) != 0U)
         return {GraphicsFrameError::InvalidInput, textOf(Problem::Damaged)};
     return {GraphicsFrameError::None, ""};
 }
@@ -593,26 +605,55 @@ GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
     return layout;
 }
 
-GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
-    const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output)
+template <typename Payload>
+GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const Payload& payload, std::vector<std::uint8_t>& output)
 {
     TaggedRecord::RecordWriter writer(output);
-    describeSampleAliases(writer, 1U, descriptor.sampleAliases);
-    describeDerivedSources(writer, 2U, descriptor.derivedFromSources);
+    describePayload(writer, payload);
     if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
     return writer.size();
 }
 
-GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
+template <typename Payload>
+GraphicsResult<Payload> readGraphicsPayloadRecord(const void* const data, const std::size_t size)
+{
+    TaggedRecord::RecordReader reader(data, size);
+    Payload payload;
+    describePayload(reader, payload);
+    if (const Problem problem = reader.finish(); problem != Problem::None)
+        return {errorOf(problem), textOf(problem)};
+    if (const char* const problem = graphics_frame_detail::payloadProblem(payload))
+        return {GraphicsFrameError::InvalidInput, problem};
+    return payload;
+}
+
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const GraphicsImage&, std::vector<std::uint8_t>&);
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const RangeFrame&, std::vector<std::uint8_t>&);
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const PointCloudData&, std::vector<std::uint8_t>&);
+template GraphicsResult<std::size_t> writeGraphicsPayloadRecord(const SurfaceMeshData&, std::vector<std::uint8_t>&);
+template GraphicsResult<GraphicsImage> readGraphicsPayloadRecord(const void*, std::size_t);
+template GraphicsResult<RangeFrame> readGraphicsPayloadRecord(const void*, std::size_t);
+template GraphicsResult<PointCloudData> readGraphicsPayloadRecord(const void*, std::size_t);
+template GraphicsResult<SurfaceMeshData> readGraphicsPayloadRecord(const void*, std::size_t);
+
+GraphicsResult<std::size_t> writeGraphicsSourceReferencesRecord(
+    const std::vector<GraphicsSourceReference>& references, std::vector<std::uint8_t>& output)
+{
+    TaggedRecord::RecordWriter writer(output);
+    describeDerivedSources(writer, 1U, references);
+    if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
+    return writer.size();
+}
+
+GraphicsResult<std::vector<GraphicsSourceReference>> readGraphicsSourceReferencesRecord(
     const void* const data, const std::size_t size)
 {
     TaggedRecord::RecordReader reader(data, size);
-    GraphicsSourceRelationsRecord relations;
-    describeSampleAliases(reader, 1U, relations.sampleAliases);
-    describeDerivedSources(reader, 2U, relations.derivedFromSources);
+    std::vector<GraphicsSourceReference> references;
+    describeDerivedSources(reader, 1U, references);
     if (const Problem problem = reader.finish(); problem != Problem::None)
         return {errorOf(problem), textOf(problem)};
-    return relations;
+    return references;
 }
 
 GraphicsResult<std::size_t> writeGraphicsRasterCoverageRecord(

@@ -1,4 +1,7 @@
+#include "GraphicsImageFixture.h"
 #include "TestHangLimit.h"
+#include "GraphicsResourceFixture.h"
+#include "data/GraphicsRangeReader.h"
 #include "engine/io/GraphicsSaveCoordinator.h"
 #include "engine/io/GraphicsFixedFrameDetach.h"
 #include "backend/GraphicsEngine.h"
@@ -57,7 +60,7 @@ GraphicsSaveFormatPlan::Request imageRequest(const QImage& image, const QString&
     return request;
 }
 
-GraphicsSaveFormatPlan::Request nativeImageRequest(const GraphicsImage& image, const QString& path)
+GraphicsSaveFormatPlan::Request nativeImageRequest(const GraphicsImageHandle& image, const QString& path)
 {
     GraphicsSaveSnapshot snapshot;
     snapshot.image.kind = GraphicsSaveImageKind::NativeImage;
@@ -79,8 +82,6 @@ GraphicsSaveFormatPlan::Request selectionRequest(const GraphicsFrame& frame,
     GraphicsSaveSnapshot snapshot;
     snapshot.frame = owned;
     snapshot.selected.rangeId = "range";
-    snapshot.selected.range = std::shared_ptr<const RangeFrame>(
-        owned, &owned->ranges().front().payload);
     snapshot.selected.rangeView = owned->ranges().front().initialView;
 
     GraphicsSaveFormatPlan::Request request;
@@ -96,12 +97,24 @@ GraphicsSaveFormatPlan::Request selectionRequest(const GraphicsFrame& frame,
 GraphicsFrame makeRangeFrame()
 {
     GraphicsFrameAssembler builder;
-    RangeFrame range;
+    RangeSamples range;
+    range.width = 2;
+    range.height = 2;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-    range.width = range.height = 2;
-    range.zValues = builder.adopt(std::vector<float>{1.F, 2.F, 3.F, 4.F}).value();
-    builder.content().ranges.push_back({{"range"}, range, {}});
+    range.zValues = {1.F, 2.F, 3.F, 4.F};
+    range.addTo(builder, "range");
     return std::move(builder).publish().value();
+}
+
+std::vector<float> readZ(const GraphicsFrame& frame)
+{
+    const GraphicsRangeReader reader(GraphicsRangeHandle(frame, frame.ranges().front()));
+    std::vector<float> values;
+    for (int y = 0; y < reader.height(); ++y)
+        for (int x = 0; x < reader.width(); ++x)
+            values.push_back(static_cast<float>(*reader.field(RangeFrameChannel::Range).value(x, y)));
+    return values;
 }
 
 GraphicsSaveFormatPlan::Request graphicsFrameRequest(const GraphicsFrame& frame,
@@ -264,20 +277,23 @@ void GraphicsSaveCoordinatorTests::releasesSourceOwnerOnTheOwningThread()
             releaseThread.store(QThread::currentThread(), std::memory_order_release);
         });
     GraphicsFrameAssembler builder;
-    GraphicsImage image;
-    image.pixels = builder.borrow<std::uint8_t>(
-        std::move(trackedOwner), owner->data(), 4U, GraphicsBorrow::Immutable).value();
-    image.width = 2;
-    image.height = 2;
-    image.stride = 2;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    ImageSamples samples;
+    samples.width = 2;
+    samples.height = 2;
+    samples.format = GraphicsPixelFormat::Mono8;
+    samples.stride = 2;
+    samples.addTo(builder, builder.borrow<std::uint8_t>(
+        std::move(trackedOwner), owner->data(), 4U, GraphicsBorrow::Immutable).value(), "image");
+    GraphicsFrame frame = std::move(builder).publish().value();
+    GraphicsImageHandle image(frame, frame.images().front());
 
     GraphicsSaveCoordinator coordinator;
     QSignalSpy finished(&coordinator, &GraphicsSaveCoordinator::finished);
     const auto submission = coordinator.submit(
         nativeImageRequest(image, directory.filePath(QStringLiteral("owner.png"))));
     QCOMPARE(submission.status, GraphicsSaveCoordinator::SubmitStatus::Accepted);
-    image = {};
+    image.reset();
+    frame = {};
     QVERIFY(waitForFinished(finished));
     QCOMPARE(finished.constFirst().at(2).toBool(), true);
     QCOMPARE(releaseThread.load(std::memory_order_acquire), QThread::currentThread());
@@ -350,9 +366,7 @@ void GraphicsSaveCoordinatorTests::graphicsFrameRunsInWorkerWithoutRenderedConve
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
-    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
-    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
-             std::vector<float>({1.F, 2.F, 3.F, 4.F}));
+    QCOMPARE(readZ(loaded.frame), std::vector<float>({1.F, 2.F, 3.F, 4.F}));
 }
 
 void GraphicsSaveCoordinatorTests::sceneWriterRunsInWorkerWithoutRenderedConversion()
@@ -384,9 +398,7 @@ void GraphicsSaveCoordinatorTests::sceneWriterRunsInWorkerWithoutRenderedConvers
     const auto loaded = GraphicsSceneFileIO::loadVti(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
     QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
-    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
-    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
-             std::vector<float>({1.F, 2.F, 3.F, 4.F}));
+    QCOMPARE(readZ(loaded.frame), std::vector<float>({1.F, 2.F, 3.F, 4.F}));
 }
 
 void GraphicsSaveCoordinatorTests::reportsWriterFailureWithoutEmittingSuccess()
@@ -445,13 +457,13 @@ void GraphicsSaveCoordinatorTests::managedSnapshotExecutesAndReleasesAfterEngine
         QVERIFY(producerRes.hasValue());
         GraphicsProducer producer = std::move(producerRes).value();
         GraphicsFrameAssembler builder(producer.context());
-        RangeFrame range;
-        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        RangeSamples range;
         range.width = 2;
         range.height = 2;
-        const std::array<float, 4> zVals{11.0F, 22.0F, 33.0F, 44.0F};
-        range.zValues = builder.copy<float>(zVals.data(), zVals.size()).value();
-        builder.addRange("range", std::move(range), "Range");
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.zValues = {11.0F, 22.0F, 33.0F, 44.0F};
+        range.addTo(builder, "range", "Range");
         request = graphicsFrameRequest(std::move(builder).publish().value(), path);
     }
 
@@ -465,9 +477,7 @@ void GraphicsSaveCoordinatorTests::managedSnapshotExecutesAndReleasesAfterEngine
 
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
-    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
-             std::vector<float>({11.0F, 22.0F, 33.0F, 44.0F}));
+    QCOMPARE(readZ(loaded.frame), std::vector<float>({11.0F, 22.0F, 33.0F, 44.0F}));
 }
 
 void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeepFiles()
@@ -484,23 +494,26 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
         QVERIFY(producerRes.hasValue());
         GraphicsProducer producer = std::move(producerRes).value();
         GraphicsFrameAssembler builder(producer.context());
-        RangeFrame range;
-        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        RangeSamples range;
         range.width = 2;
         range.height = 2;
-        const std::array<float, 4> zVals{5.F, 6.F, 7.F, 8.F};
-        range.zValues = builder.copy<float>(zVals.data(), zVals.size()).value();
-        builder.addRange("range", std::move(range), "Range");
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.zValues = {5.F, 6.F, 7.F, 8.F};
+        range.addTo(builder, "range", "Range");
         GraphicsFrame published = std::move(builder).publish().value();
-        retainedSamples = published.ranges().front().payload.zValues.data();
-        QCOMPARE(published.ranges().front().payload.zValues.allocation()->origin(),
+        retainedSamples = reinterpret_cast<const float*>(
+            samplesOf(published, published.ranges().front().payload.z.samples).data());
+        QCOMPARE(samplesOf(published, published.ranges().front().payload.z.samples).allocation()->origin(),
                  GraphicsAllocationOrigin::Managed);
 
         request = graphicsFrameRequest(std::move(published), path);
     }
 
-    QCOMPARE(request->snapshot.frame->ranges().front().payload.zValues.data(), retainedSamples);
-    QCOMPARE(request->snapshot.frame->ranges().front().payload.zValues.allocation()->origin(),
+    QCOMPARE(reinterpret_cast<const float*>(samplesOf(*request->snapshot.frame,
+                 request->snapshot.frame->ranges().front().payload.z.samples).data()), retainedSamples);
+    QCOMPARE(samplesOf(*request->snapshot.frame,
+                 request->snapshot.frame->ranges().front().payload.z.samples).allocation()->origin(),
              GraphicsAllocationOrigin::Managed);
 
     GraphicsSaveCoordinator coordinator;
@@ -514,9 +527,7 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
 
     const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    const auto& loadedZ = loaded.frame.ranges().front().payload.zValues;
-    QCOMPARE(std::vector<float>(loadedZ.begin(), loadedZ.end()),
-             std::vector<float>({5.F, 6.F, 7.F, 8.F}));
+    QCOMPARE(readZ(loaded.frame), std::vector<float>({5.F, 6.F, 7.F, 8.F}));
 
     QFile original(path);
     QVERIFY(original.open(QIODevice::ReadOnly));
@@ -548,12 +559,12 @@ void GraphicsSaveCoordinatorTests::retainedExportSurvivesTeardownAndRefusalsKeep
     QCOMPARE(kept.write("KEEP"), qint64(4));
     kept.close();
     GraphicsFrameAssembler localBuilder;
-    RangeFrame keptRange;
+    RangeSamples keptRange;
+    keptRange.width = keptRange.height = 1;
+    keptRange.lengthUnit = GraphicsLengthUnit::Millimeter;
     keptRange.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-    keptRange.width = 1;
-    keptRange.height = 1;
-    keptRange.zValues = localBuilder.adopt(std::vector<float>{1.F}).value();
-    localBuilder.addRange("range", std::move(keptRange), "Range");
+    keptRange.zValues = {1.F};
+    keptRange.addTo(localBuilder, "range", "Range");
     const auto root = std::make_shared<const GraphicsFrame>(std::move(localBuilder).publish().value());
     const std::vector<GraphicsSceneFileSource> duplicate{
         {GraphicsSourceDescriptor{0U, "same", "Same"}, root},
@@ -595,26 +606,26 @@ void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAnd
     QVERIFY(broker.releaseLease(slot0.leaseId, slot0.generation, peer, epoch).hasValue());
 
     // Build a frame referencing the fixed-buffer backing and populate all save-snapshot fields.
+    ImageSamples fixedSamples;
+    fixedSamples.width = 4;
+    fixedSamples.height = 4;
+    fixedSamples.format = GraphicsPixelFormat::Mono8;
+    fixedSamples.stride = 4;
     GraphicsSaveSnapshot fixedSnapshot;
     {
+        const auto fixedImported = GraphicsSharedAllocation::importReadOnlyBytes(reader0, 0U, 16U, 64U).value();
         GraphicsFrameAssembler assembler;
-        GraphicsImage img;
-        img.width = 4;
-        img.height = 4;
-        img.stride = 4;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        img.pixels = GraphicsSharedAllocation::importReadOnlyBytes(reader0, 0U, 16U, 64U).value();
-        assembler.addImage("image", img, "Image");
+        fixedSamples.addTo(assembler, fixedImported, "image", "Image");
         const auto frame = std::make_shared<const GraphicsFrame>(std::move(assembler).publish().value());
         fixedSnapshot.frame = frame;
         GraphicsSourceSnapshot source;
         source.root = frame;
         fixedSnapshot.scene.sources.push_back(source);
         fixedSnapshot.image.kind = GraphicsSaveImageKind::NativeImage;
-        fixedSnapshot.image.nativeImage = frame->firstImage()->payload;
+        fixedSnapshot.image.nativeImage = {*frame, *frame->firstImage()};
         // Another frame of the scene that shows the same samples.
         GraphicsFrameAssembler derived;
-        derived.addImage("derived", img, "Derived");
+        fixedSamples.addTo(derived, fixedImported, "derived", "Derived");
         source.root = std::make_shared<const GraphicsFrame>(std::move(derived).publish().value());
         fixedSnapshot.scene.sources.push_back(source);
     }
@@ -625,15 +636,15 @@ void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAnd
     detachFixedBufferSaveSnapshot(fixedSnapshot);
     QCOMPARE(returned->size(), std::size_t{1U});
     QCOMPARE((*returned)[0].slotIndex, std::uint32_t{0U});
-    QCOMPARE(fixedSnapshot.frame->firstImage()->payload.pixels.allocation()->origin(),
+    QCOMPARE(imageBytes(*fixedSnapshot.frame, 0).allocation()->origin(),
              GraphicsAllocationOrigin::LocalHeap);
-    QCOMPARE(fixedSnapshot.frame->firstImage()->payload.data()[0], std::uint8_t{0x5A});
+    QCOMPARE(imageBytes(*fixedSnapshot.frame, 0).data()[0], std::uint8_t{0x5A});
     // The snapshot names the samples four times; they were copied once.
-    const std::uint8_t* const copied = fixedSnapshot.frame->firstImage()->payload.data();
+    const std::uint8_t* const copied = imageBytes(*fixedSnapshot.frame, 0).data();
     QCOMPARE(copied[15], std::uint8_t{0x5A});
     QCOMPARE(fixedSnapshot.scene.sources[0].root, fixedSnapshot.frame);
-    QCOMPARE(fixedSnapshot.scene.sources[1].root->firstImage()->payload.data(), copied);
-    QCOMPARE(fixedSnapshot.image.nativeImage->data(), copied);
+    QCOMPARE(imageBytes(*fixedSnapshot.scene.sources[1].root, 0).data(), copied);
+    QCOMPARE(imageBytes(fixedSnapshot.image.nativeImage).data(), copied);
 
     // Elastic shared frame must stay shared without copying.
     const GraphicsWriterGrant elastic = broker.grantWriter(peer, epoch, kSlotBytes, 64U).value();
@@ -646,26 +657,26 @@ void GraphicsSaveCoordinatorTests::fixedBufferSaveSnapshotDetachesBeforeWriteAnd
     QVERIFY(broker.releaseLease(elastic.leaseId, elastic.generation, peer, epoch).hasValue());
 
     const std::uint8_t* elasticPtr = nullptr;
+    ImageSamples elasticSamples;
+    elasticSamples.width = 4;
+    elasticSamples.height = 4;
+    elasticSamples.format = GraphicsPixelFormat::Mono8;
+    elasticSamples.stride = 4;
     GraphicsSaveSnapshot elasticSnapshot;
     {
+        const auto elasticImported = GraphicsSharedAllocation::importReadOnlyBytes(elasticReader, 0U, 16U, 64U).value();
         GraphicsFrameAssembler assembler;
-        GraphicsImage img;
-        img.width = 4;
-        img.height = 4;
-        img.stride = 4;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        img.pixels = GraphicsSharedAllocation::importReadOnlyBytes(elasticReader, 0U, 16U, 64U).value();
-        assembler.addImage("image", img, "Image");
+        elasticSamples.addTo(assembler, elasticImported, "image", "Image");
         const auto frame = std::make_shared<const GraphicsFrame>(std::move(assembler).publish().value());
-        elasticPtr = frame->firstImage()->payload.data();
+        elasticPtr = imageBytes(*frame, 0).data();
         elasticSnapshot.frame = frame;
         elasticSnapshot.image.kind = GraphicsSaveImageKind::NativeImage;
-        elasticSnapshot.image.nativeImage = frame->firstImage()->payload;
+        elasticSnapshot.image.nativeImage = {*frame, *frame->firstImage()};
     }
     elasticReader = {};
     detachFixedBufferSaveSnapshot(elasticSnapshot);
-    QCOMPARE(elasticSnapshot.frame->firstImage()->payload.data(), elasticPtr);
-    QCOMPARE(elasticSnapshot.image.nativeImage->data(), elasticPtr);
+    QCOMPARE(imageBytes(*elasticSnapshot.frame, 0).data(), elasticPtr);
+    QCOMPARE(imageBytes(elasticSnapshot.image.nativeImage).data(), elasticPtr);
 
     QVERIFY(broker.releaseLease(setRes.value().grants[1].grant.leaseId,
                                 setRes.value().grants[1].grant.generation, peer, epoch).hasValue());

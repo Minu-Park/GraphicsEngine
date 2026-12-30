@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "data/GraphicsCpuProcessing.h"
 
 #include <cstdint>
@@ -19,7 +21,7 @@ struct BayerDecodeOptions
 };
 
 /**
- * Decode the declared Bayer CFA (RG, GR, GB or BG) to retained RGB24 in the caller's context.
+ * Decode the declared Bayer CFA (RG, GR, GB or BG) to retained RGB8 in the caller's context.
  * Bayer8/16 and Bayer10/12/14 packed or word-aligned encodings are accepted. Packed fields
  * are LSB-first. Words are little-endian with the declared significance. For 10/12/14-bit
  * data, use declared word alignment only if a row fits all its words; a shorter valid
@@ -30,10 +32,10 @@ struct BayerDecodeOptions
  * At scale >= 0.5 in both axes, interpolate within the source using its original CFA phase,
  * including neighbors outside the requested rectangle. Below that threshold on either axis,
  * use the legacy 2x2 cell preview. Input is not altered, the allocation is independent, and
- * invalid requests publish nothing. The result uses a tight RGB24 row stride.
+ * invalid requests publish nothing. The result uses a tight RGB8 row stride.
  */
-[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImage> demosaicBayer(
-    GraphicsFrameContext& context, const GraphicsImage& source,
+[[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<GraphicsImageHandle> demosaicBayer(
+    GraphicsFrameContext& context, const GraphicsImageReader& source,
     BayerDecodeOptions options = {});
 
 } // namespace GraphicsCpu

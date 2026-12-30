@@ -10,10 +10,12 @@ namespace GraphicsSceneFileLoaderDetail
 using GraphicsFileIO::kImportedGeometryGroup;
 using GraphicsFileIO::setFileMetadata;
 
-GraphicsFrameFileLoadResult finishPointCloudLoad(
-    GraphicsFrameAssembler& builder,
-    const QString& path,
-    PointCloudData cloud);
+/**
+ * Publishes the point cloud or surface of a file, the only resource of `builder`. If its points form a regular grid,
+ * the frame also gets the Range that has these heights.
+ */
+GraphicsFrameFileLoadResult finishGeometryLoad(
+    GraphicsFrameContext& context, GraphicsFrameAssembler& builder, const QString& path);
 
 bool validDepthImportOptions(const DepthRasterImportOptions& options);
 
@@ -25,52 +27,37 @@ GraphicsFrameFileLoadResult unaddressableDepthRaster();
 
 GraphicsFrameFileLoadResult depthPayloadIncomplete(const QString& diagnostic);
 
-bool reserveDepthBuffers(
-    GraphicsFrameAssembler& builder,
-    const std::size_t sampleCount,
-    const bool retainRaw,
-    GraphicsWriteRegion<float>& zRegion,
-    GraphicsWriteRegion<std::uint8_t>& maskRegion,
-    GraphicsWriteRegion<std::uint16_t>& rawRegion,
-    GraphicsFrameError& frameError,
-    QString& diagnostic);
+/** The samples of a depth raster as the file stores them, in one or two bytes each. */
+class DepthRasterSamples final
+{
+public:
+    /** Tells why there is no memory, or None. */
+    [[nodiscard]] GraphicsFrameError reserve(GraphicsFrameAssembler& builder, std::size_t count, bool twoBytes);
 
-void writeDepthSample(
-    const std::size_t index,
-    const double raw,
-    const DepthRasterImportOptions& options,
-    const bool retainRaw,
-    float* const zData,
-    std::uint8_t* const maskData,
-    std::uint16_t* const rawData) noexcept;
+    void set(const std::size_t index, const std::uint16_t code) noexcept
+    {
+        if (m_words.isOpen()) m_words[index] = code;
+        else m_bytes[index] = static_cast<std::uint8_t>(code);
+    }
 
+private:
+    friend GraphicsFrameFileLoadResult finishDepthRaster(GraphicsFrameAssembler&, const QString&, int, int, std::uint8_t,
+                                                         const DepthRasterImportOptions&, DepthRasterSamples&&);
+    GraphicsWriteRegion<std::uint8_t> m_bytes;
+    GraphicsWriteRegion<std::uint16_t> m_words;
+};
+
+GraphicsFrameFileLoadResult depthStorageRefused(GraphicsFrameError error);
+
+/** Publishes the samples as a Range, with the import options as its calibration. */
 GraphicsFrameFileLoadResult finishDepthRaster(
     GraphicsFrameAssembler& builder,
     const QString& filePath,
-    const int width,
-    const int height,
-    const std::uint8_t rangeBits,
-    const bool retainRaw,
+    int width,
+    int height,
+    std::uint8_t significantBits,
     const DepthRasterImportOptions& options,
-    GraphicsWriteRegion<float>&& zRegion,
-    GraphicsWriteRegion<std::uint8_t>&& maskRegion,
-    GraphicsWriteRegion<std::uint16_t>&& rawRegion);
-
-template <typename Geometry>
-GraphicsFrameError tryAddOrganizedRange(
-    GraphicsFrameAssembler& builder,
-    const Geometry& geometry)
-{
-    auto range = GeometryRangeBuilder::restoreGrid(builder, geometry);
-    if (!range)
-    {
-        return range.error() == GraphicsFrameError::InvalidInput
-            ? GraphicsFrameError::None
-            : range.error();
-    }
-    builder.addRange("range", std::move(range).value(), "Range", kImportedGeometryGroup);
-    return GraphicsFrameError::None;
-}
+    DepthRasterSamples&& samples);
 
 GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameContext& context);
 

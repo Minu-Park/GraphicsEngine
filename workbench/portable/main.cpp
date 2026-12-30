@@ -3,6 +3,7 @@
 #include "WorkbenchFixtures.h"
 #include "backend/GraphicsEngine.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/GraphicsImageReader.h"
 
 #include <charconv>
 #include <filesystem>
@@ -73,7 +74,8 @@ int main(int argc, char** argv)
     if (!rawRaster || !rangeRaster || !composed) return 1;
     const auto sourceComposition = makeFixtureRenderSource(FixtureKind::Image, generation, std::move(composed).value());
     if (!sourceComposition) return 1;
-    auto metrics = GraphicsCpu::analyze(sourceComposition->images().front().payload);
+    auto metrics = GraphicsCpu::analyze(GraphicsImageReader(
+        GraphicsImageHandle(sourceComposition->frame(), sourceComposition->images().front())));
     if (!metrics) return 1;
     auto composedRaster = renderImage(*sourceComposition, kImageResourceId);
     if (!composedRaster || !save(original, rawRaster.value()) || !save(points, rangeRaster.value())

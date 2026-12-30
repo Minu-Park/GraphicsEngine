@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "RhiDrawCore.h"
 #include "data/GraphicsReferencePlane.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
@@ -36,17 +38,14 @@ class RhiViewerWidget final : public QRhiWidget
 public:
     explicit RhiViewerWidget(QWidget* parent = nullptr);
 
-    void setScalarImage(const GraphicsImage&, std::uint64_t revision);
-    bool setPreparedRange(OrganizedSource::SurfaceTopology, std::shared_ptr<const RangeFrame>,
+    void setScalarImage(const GraphicsImageHandle&, std::uint64_t revision);
+    bool setPreparedRange(OrganizedSource::SurfaceTopology, GraphicsRangeHandle,
                           std::uint64_t revision);
     /** Installs a payload packed off the GUI thread; stamps the inspection
      *  revision and resource here, then presents it without copying vertices. */
     bool installPreparedDrawPayload(std::optional<DrawPayload> payload, std::uint64_t revision);
-    void setRangeFrame(RangeFrame&&, std::uint64_t revision);
-    void setPointCloud(PointCloudData&&, std::uint64_t revision);
-    void setPointCloud(PointCloudData&&, std::shared_ptr<const RangeFrame>,
-                       std::vector<std::size_t>, std::uint64_t revision);
-    void setSurfaceMesh(SurfaceMeshData&&, std::uint64_t revision);
+    void setPointCloud(const GraphicsPointCloudHandle&, std::uint64_t revision);
+    void setSurfaceMesh(const GraphicsSurfaceHandle&, std::uint64_t revision);
     void clearData();
     [[nodiscard]] bool hasTriangles() const noexcept { return m_hasTriangles; }
 

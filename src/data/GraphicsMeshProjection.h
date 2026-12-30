@@ -19,15 +19,15 @@ namespace GraphicsMeshProjection
  * - Samples outside this tolerance are excluded; depth updates are
  *   order-independent (max/min Z-buffer).
  *
- * Depth and validity use the caller's GraphicsFrameAssembler reservations;
- * missed cells are NaN/zero. No coverage (or non-finite coordinates / invalid
+ * Depth uses the caller's GraphicsFrameAssembler reservation;
+ * missed cells are NaN. No coverage (or non-finite coordinates / invalid
  * triangle indices) returns InvalidInput. A cancellation observed during
  * rasterization or by the final pre-seal check returns the same error without
  * transferring output samples.
  * The mesh's coordinate unit is preserved and its backing is not retained.
  */
-[[nodiscard]] GraphicsResult<RangeFrame> project(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh,
+[[nodiscard]] GraphicsResult<GraphicsHeightGrid> project(
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh,
     const GraphicsRangeGeometry::ProjectionOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 }

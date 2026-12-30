@@ -2,6 +2,7 @@
 
 #include "WorkbenchFixtures.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "data/GraphicsImageReader.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -33,8 +34,10 @@ namespace ge::workbench {
     }
     auto right = makeSyntheticFrame(FixtureKind::Image, sequence + 1U, context);
     if (!right) return right.error();
-    const auto& a = left.images().front().payload;
-    const auto& b = right.value().images().front().payload;
+    const GraphicsImageHandle aHandle(left, left.images().front());
+    const GraphicsImageHandle bHandle(right.value(), right.value().images().front());
+    const GraphicsImageReader a(aHandle);
+    const GraphicsImageReader b(bHandle);
     if (a.width > (std::numeric_limits<int>::max)() - b.width)
         return GraphicsFrameError::Capacity;
 
@@ -42,13 +45,16 @@ namespace ge::workbench {
         a, {{0, 0, a.width, a.height}, 0, 0},
         b, {{0, 0, b.width, b.height}, a.width, 0});
     if (!image) return image.error();
-    image.value().frameSequence = sequence + 1U;
+    GraphicsFrameAssembler builder(context);
+    builder.revise(image.value().frame());
+    auto& content = builder.content();
+    if (content.images.empty()) return GraphicsFrameError::InvalidInput;
+    content.images.front().descriptor.id = std::string(kImageResourceId);
+    content.images.front().descriptor.displayName = "Image Composite";
     auto metadata = current.metadata();
     metadata.frameId = kCompositeFrameId;
     metadata.frameIndex = sequence + 1U;
-    GraphicsFrameAssembler builder(context);
     builder.metadata() = metadata;
-    builder.addImage(kImageResourceId, std::move(image).value(), "Image Composite");
     return std::move(builder).publish();
 }
 

@@ -5,8 +5,11 @@
  * @brief A Range opened for one operation: its fields, and where its samples are in X and Y.
  */
 
+#include "GraphicsResourceHandle.h"
+
 #include <GraphicsEngine/GraphicsFrame.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -15,13 +18,6 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
-
-// Loops over all samples of a Range call these functions, and MSVC does not always inline them there by itself.
-#if defined(_MSC_VER)
-#define GRAPHICSENGINE_SAMPLE_INLINE __forceinline
-#else
-#define GRAPHICSENGINE_SAMPLE_INLINE inline __attribute__((always_inline))
-#endif
 
 /**
  * X and Y, or a distance in X and Y.
@@ -50,6 +46,67 @@ struct GraphicsRangePosition
     [[nodiscard]] std::array<double, 3> xyz() const noexcept { return {x, y, height}; }
 };
 
+/** The color of a sample as a screen shows it: black, and false, if a part of it is missing. */
+struct GraphicsColorBytes
+{
+    std::uint8_t red = 0U;
+    std::uint8_t green = 0U;
+    std::uint8_t blue = 0U;
+    bool valid = false;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return valid; }
+};
+
+/** Three channels opened as colors. Integers use the whole range of their bits, and floating-point colors 0 to 1. */
+class GraphicsColorReader final
+{
+public:
+    GraphicsColorReader() noexcept = default;
+    GraphicsColorReader(const GraphicsFrame& frame, const GraphicsColorField& field)
+        : m_parts{frame.read(field.red), frame.read(field.green), frame.read(field.blue)}
+    {
+        for (std::size_t part = 0U; part < m_parts.size(); ++part)
+        {
+            const auto& channel = m_parts[part].channel();
+            m_scales[part] = channel.type == GraphicsSampleType::Float
+                ? 255.0 : 255.0 / static_cast<double>((std::uint64_t{1U} << std::min<unsigned>(channel.bits, 53U)) - 1U);
+        }
+        const auto red = m_parts[0].view<std::uint8_t>();
+        const auto green = m_parts[1].view<std::uint8_t>();
+        const auto blue = m_parts[2].view<std::uint8_t>();
+        if (red && green && blue) m_bytes = {*red, *green, *blue};
+    }
+
+    /** Whether the colors can be read. */
+    [[nodiscard]] explicit operator bool() const noexcept { return m_parts[0] && m_parts[1] && m_parts[2]; }
+
+    [[nodiscard]] GRAPHICSENGINE_SAMPLE_INLINE GraphicsColorBytes at(const int column, const int row) const noexcept
+    {
+        if (m_bytes[2].data != nullptr)
+            return {m_bytes[0](column, row), m_bytes[1](column, row), m_bytes[2](column, row), true};
+        return converted(column, row);
+    }
+
+private:
+    [[nodiscard]] GraphicsColorBytes converted(const int column, const int row) const noexcept
+    {
+        std::array<std::uint8_t, 3> bytes{};
+        for (std::size_t part = 0U; part < m_parts.size(); ++part)
+        {
+            const double value = m_parts[part].value(column, row).value_or(std::numeric_limits<double>::quiet_NaN())
+                * m_scales[part];
+            if (value != value) return {};
+            bytes[part] = static_cast<std::uint8_t>((value < 0.0 ? 0.0 : value > 255.0 ? 255.0 : value) + 0.5);
+        }
+        return {bytes[0], bytes[1], bytes[2], true};
+    }
+
+    std::array<GraphicsChannelReader, 3> m_parts;
+    std::array<double, 3> m_scales{};
+    /** The channels directly, if all of them are bytes. */
+    std::array<GraphicsChannelView<std::uint8_t>, 3> m_bytes{};
+};
+
 /**
  * @brief The values of a Range, whatever their storage is.
  *
@@ -61,23 +118,38 @@ class GraphicsRangeReader final
 public:
     GraphicsRangeReader() noexcept = default;
 
-    explicit GraphicsRangeReader(const RangeFrame& range)
-        : m_problem(graphics_frame_detail::payloadProblem(range))
+    /** Reads the Range of a handle with the samples of its frame. */
+    explicit GraphicsRangeReader(const GraphicsRangeHandle& handle)
     {
+        if (!handle) return;
+        const RangeFrame& range = *handle;
+        const GraphicsFrame& frame = handle.frame();
+        const auto open = [&frame](const GraphicsField& field) {
+            return field ? frame.read(field) : GraphicsFieldReader();
+        };
+        m_z = open(range.z);
+        m_x = open(range.x);
+        m_y = open(range.y);
+        m_problem = graphics_frame_detail::payloadProblem(range);
+        if (m_problem == nullptr) m_problem = m_z.problem();
+        if (m_problem == nullptr && range.x) m_problem = m_x.problem();
+        if (m_problem == nullptr && range.y) m_problem = m_y.problem();
         if (m_problem != nullptr) return;
         m_width = range.width;
         m_height = range.height;
         m_unit = range.lengthUnit;
         m_physicalXY = range.hasPhysicalXY();
-        m_z = open(range.zValues, range.validMask, range.zScale, range.zOffset);
-        m_x = open(range.xValues, {});
-        m_y = open(range.yValues, {});
+        // Only numbers without calibration and validity are X and Y directly.
+        const auto numbers = [](const GraphicsField& field, const GraphicsFieldReader& reader) {
+            const bool plain = field.scale == 1.0 && field.offset == 0.0 && !field.invalidValue && !field.validity;
+            return (plain ? reader.samples().view<float>() : std::nullopt).value_or(GraphicsChannelView<float>{});
+        };
         m_grid = {range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY,
                   range.xOffset, range.yOffset, range.xScale, range.yColumnStep, range.xRowStep, range.yScale,
-                  m_x.samples().view<float>().value_or(GraphicsChannelView<float>{}),
-                  m_y.samples().view<float>().value_or(GraphicsChannelView<float>{})};
-        m_intensity = openAuxiliary(range.intensity, range.intensityRaw, range.intensityValidMask);
-        m_confidence = openAuxiliary(range.confidence, range.confidenceRaw, range.confidenceValidMask);
+                  numbers(range.x, m_x), numbers(range.y, m_y)};
+        m_intensity = open(range.intensity);
+        m_confidence = open(range.confidence);
+        if (range.color) m_color = GraphicsColorReader(frame, range.color);
     }
 
     /** Whether the Range can be read. */
@@ -96,6 +168,9 @@ public:
             : channel == RangeFrameChannel::Confidence ? m_confidence
                                                        : m_z;
     }
+
+    /** The colors. They cannot be read if the Range has none. */
+    [[nodiscard]] const GraphicsColorReader& color() const noexcept { return m_color; }
 
     /** The value of one sample; heights are in `unit`. Nothing for an invalid sample and outside the Range. */
     [[nodiscard]] std::optional<double> value(const RangeFrameChannel channel, const int column, const int row,
@@ -190,7 +265,7 @@ private:
         double columnY = 0.0;
         double rowX = 0.0;
         double rowY = 1.0;
-        /** X and Y of each sample directly, if they are plain numbers. Two field readers for each one are slow. */
+        /** X and Y of each sample directly, if they are plain numbers. Two field readers for each sample are slow. */
         GraphicsChannelView<float> xFloats;
         GraphicsChannelView<float> yFloats;
     };
@@ -253,52 +328,6 @@ private:
         return {m_x.physical(column, row).value_or(kNone), m_y.physical(column, row).value_or(kNone)};
     }
 
-    /** Opens samples of a Range that still holds them itself, row by row. */
-    template <typename T>
-    [[nodiscard]] GraphicsChannelReader openSamples(const GraphicsSpan<T>& samples) const
-    {
-        constexpr auto kBits = static_cast<std::uint8_t>(sizeof(T) * 8U);
-        GraphicsSampleComponent component;
-        component.partBytes.push_back(graphics_frame_detail::GraphicsFrameAssembler::asBytes(samples));
-        GraphicsChannelLayout layout;
-        layout.width = static_cast<std::uint64_t>(m_width);
-        layout.height = static_cast<std::uint64_t>(m_height);
-        GraphicsChannel channel;
-        channel.type = std::is_floating_point_v<T> ? GraphicsSampleType::Float : GraphicsSampleType::Unsigned;
-        channel.bits = kBits;
-        GraphicsSamplePosition position;
-        position.groupStepBits = kBits;
-        position.bitRanges = {{0U, kBits}};
-        position.rowStepBits = std::int64_t{m_width} * kBits;
-        position.wordBits = kBits;
-        position.byteOrder = graphics_channel_detail::littleEndianHost() ? GraphicsSampleByteOrder::LittleEndian
-                                                                         : GraphicsSampleByteOrder::BigEndian;
-        channel.position = std::move(position);
-        layout.channels.push_back(std::move(channel));
-        return {component, layout, 0U};
-    }
-
-    template <typename T>
-    [[nodiscard]] GraphicsFieldReader open(const GraphicsSpan<T>& samples, const GraphicsSpan<std::uint8_t>& mask,
-                                           const double scale = 1.0, const double offset = 0.0) const
-    {
-        if (samples.empty()) return {};
-        GraphicsField field;
-        field.scale = scale;
-        field.offset = offset;
-        if (mask.empty()) return {openSamples(samples), field};
-        field.validity.emplace();
-        return {openSamples(samples), field, openSamples(mask)};
-    }
-
-    /** A Range can hold an auxiliary field as numbers, as codes, or both; the numbers come first. */
-    [[nodiscard]] GraphicsFieldReader openAuxiliary(const GraphicsSpan<float>& numbers,
-                                                    const GraphicsSpan<std::uint16_t>& codes,
-                                                    const GraphicsSpan<std::uint8_t>& mask) const
-    {
-        return numbers.empty() ? open(codes, mask) : open(numbers, mask);
-    }
-
     const char* m_problem = "no Range was opened";
     int m_width = 0;
     int m_height = 0;
@@ -310,4 +339,5 @@ private:
     GraphicsFieldReader m_y;
     GraphicsFieldReader m_intensity;
     GraphicsFieldReader m_confidence;
+    GraphicsColorReader m_color;
 };

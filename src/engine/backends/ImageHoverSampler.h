@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file ImageHoverSampler.h
  * @brief Pointer readouts for native images and RangeFrame pages.
@@ -58,7 +60,7 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * grid (if reported). Unavailable/unknown cells have distinct nonnumeric
  * labels; absent or measured coverage retains the existing formatting.
  */
-[[nodiscard]] QString nativePixelValueText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
+[[nodiscard]] QString nativePixelValueText(const GraphicsImageReader& image, const ImageDisplayPlan::Plan& plan,
                                           const QPoint& pixel,
                                           const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
 /** @brief Formats a valid range field in the selected unit, or an em dash for missing data. */
@@ -74,19 +76,19 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * grid. It does not change numerical validity or the existing encoded readout.
  * @return Empty text for an invalid image or a pixel outside it.
  */
-[[nodiscard]] QString nativeHoverText(const GraphicsImage& image, const ImageDisplayPlan::Plan& plan,
+[[nodiscard]] QString nativeHoverText(const GraphicsImageReader& image, const ImageDisplayPlan::Plan& plan,
                                       const QPoint& pixel, const QImage& jpegRaster = {},
                                       const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt,
                                       GraphicsContentKind content = GraphicsContentKind::Unspecified);
 
 /**
  * @brief Formats the readout of one RangeFrame sample.
- * @param frame Displayed frame, or null.
+ * @param frame Displayed range handle; empty for none.
  * @param channel Displayed channel.
  * @param lengthDisplayUnit Unit preference for physical coordinates and range values.
  * @param pixel Grid sample under the pointer.
  */
-[[nodiscard]] QString rangeHoverText(const RangeFrame* frame,
+[[nodiscard]] QString rangeHoverText(const GraphicsRangeHandle& frame,
                                      RangeFrameChannel channel,
                                      GraphicsLengthDisplayUnit lengthDisplayUnit,
                                      const QPoint& pixel);
@@ -95,10 +97,10 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * @brief Returns the valid value of @p channel at @p pixel.
  * @return No value outside the frame or for a masked or non-finite sample.
  */
-[[nodiscard]] std::optional<double> rangeChannelValueAt(const RangeFrame* frame,
+[[nodiscard]] std::optional<double> rangeChannelValueAt(const GraphicsRangeHandle& frame,
                                                         RangeFrameChannel channel,
                                                         const QPoint& pixel);
 
 /** @brief Returns the producer's field name for @p channel, or the channel's default name. */
-[[nodiscard]] QString rangeChannelName(const RangeFrame* frame, RangeFrameChannel channel);
+[[nodiscard]] QString rangeChannelName(const GraphicsRangeHandle& frame, RangeFrameChannel channel);
 }

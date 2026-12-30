@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file GraphicsSceneTypes.h
  * @brief Defines the public scene contract and display option types for GraphicsEngine.
@@ -9,6 +11,7 @@
  */
 
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsResourceHandle.h"
 #include "GraphicsImageScalar.h"
 #include "GraphicsPresentationConfig.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
@@ -107,35 +110,35 @@ struct ImageColorView
 /** @brief Transient active-resource references derived from the accepted frame. */
 struct GraphicsFrameView
 {
-    std::optional<GraphicsImage> nativeImage;
+    GraphicsImageHandle nativeImage;
     /** Aliases the active range resource inside the engine's current frame; never a copy. */
-    std::shared_ptr<const RangeFrame> rangeFrame;
+    GraphicsRangeHandle rangeFrame;
 
 
     [[nodiscard]] bool hasValidImage() const noexcept
     {
-        return nativeImage.has_value() && nativeImage->isValid();
+        return nativeImage.isValid();
     }
 
     [[nodiscard]] bool hasValidRangeFrame() const noexcept
     {
-        return rangeFrame != nullptr && rangeFrame->isValid();
+        return rangeFrame && rangeFrame->isValid();
     }
 
     /** @brief Offers a pixel-grid surface without changing the image resource kind. */
     [[nodiscard]] bool canDeriveImageSurface() const noexcept
     {
-        return nativeImage.has_value() && graphicsImageCanFormSurface(*nativeImage);
+        return nativeImage && graphicsImageCanFormSurface(nativeImage);
     }
 
     [[nodiscard]] bool canDeriveSurface() const noexcept
     {
-        return rangeFrame != nullptr && rangeFrame->canDeriveSurface();
+        return rangeFrame && rangeFrame->canDeriveSurface();
     }
 
     [[nodiscard]] bool canDerivePointCloud() const noexcept
     {
-        return rangeFrame != nullptr && rangeFrame->canDerivePointCloud();
+        return rangeFrame && rangeFrame->canDerivePointCloud();
     }
 
     [[nodiscard]] bool hasRangeChannel(const RangeFrameChannel channel) const noexcept

@@ -109,7 +109,7 @@ or joined in a later version.
 Data that already exists becomes a frame in one call, which copies it once:
 
 ```cpp
-auto frame = GraphicsFrame::fromImage({pixels, width, height, GraphicsImagePixelFormat::Mono8});
+auto frame = GraphicsFrame::fromImage({pixels, width, height, GraphicsPixelFormat::Mono8});
 auto frame = GraphicsFrame::fromRange(z, width, height);
 auto frame = GraphicsFrame::fromPointCloud(xyz, pointCount);
 auto frame = GraphicsFrame::fromSurface(xyz, pointCount, triangles, triangleCount);
@@ -121,108 +121,112 @@ samples into their final place without a copy:
 ```cpp
 GraphicsFrameBuilder builder;             // a plugin passes the source that its host gave it
 
-builder.addImage("image", {pixels, width, height, GraphicsImagePixelFormat::Mono8, stride, bytes});
-auto range = builder.addRange("range", width, height, GraphicsRangeChannel::ValidMask);
-range->zScale = 0.01;
+builder.addImage("image", {pixels, width, height, GraphicsPixelFormat::Mono8, stride, bytes});
+auto range = builder.addRange("range", width, height);
+range->lengthUnit = GraphicsLengthUnit::Millimeter;
+range->z.scale = 0.01;                    // a stored code of 100 is 1 mm
+range->z.invalidValue = 0;
+auto codes = range.addZ<std::uint16_t>(); // stored as the device delivers them
 range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
 builder.metadata().frameId = "1042";      // describes the whole frame
 if (range)                                // false when the memory was refused
-    decode(packet, range.z(), range.validMask());
+    decode(packet, codes.data());
 
 auto frame = builder.publish();           // the frame, or the first error
 if (!frame)
     log(frame.reason());                  // "range resource=range: scales and offsets must be finite"
 ```
 
+`addIntensity<T>()`, `addConfidence<T>()`, `addColor<T>()`, `addX<T>()` and `addY<T>()` add what else was measured,
+and `addValidity(range->z)` a byte for each sample when no stored value can mark an invalid one. With a pointer, for
+example `range.addZ(heights)`, the calls use numbers that exist already.
+
 An image that the producer fills needs only its shape:
 
 ```cpp
-auto image = builder.addImage("image", width, height, GraphicsImagePixelFormat::Mono8);
+auto image = builder.addImage("image", width, height, GraphicsPixelFormat::Mono8);
 if (image)
-    camera.read(image.data(), image->pixels.size());
+    for (int y = 0; y < height; ++y) camera.readLine(image.row(y));  // rows are image.stride() bytes apart
 ```
+
+A builder can also begin with an existing frame. It shares all samples of that frame, and copies only the channels
+that are edited:
+
+```cpp
+GraphicsFrameBuilder builder(frame);
+auto z = builder.edit<float>(frame.firstRange()->payload.z);  // a copy of the stored numbers
+z.row(10)[5] = 0.0F;
+auto edited = builder.publish();                              // `frame` has not changed
+```
+
+The type must be able to hold every stored number of the channel, so nothing is rounded. The original samples stay in
+the new frame, and the edited resource names them in `derivedFromSources`.
 
 A source component preserves the actual reported encoding identity, when available, and every declared
 readable part (including reported row padding). A source with an unrecognized or unreported encoding
-can retain its bytes without a typed interpretation. For an exact supported image or
-coordinate layout, an interpreted resource can reference that source without
-allocating its samples again:
+can retain its bytes without a meaning. An image, a Range, a point cloud or a surface refers to the samples of a
+described component, and nothing is stored twice:
 
 ```cpp
-builder.addSourceComponent("original", layout, {{data, readableBytes}});
-if (graphicsSourceCanAliasImage(layout, 0U, readableBytes))
-    builder.addSourceImageView("image", "original", 0U);
-// Alternatively: addSourceRangeView() for a dense native-endian Coord3D_C32f
-// source, with writable mask and other requested Range channels as needed.
-auto frame = builder.publish(); // use the typed sample alias after publication
+auto original = builder.addSourceComponent("original", layout, {{data, readableBytes}});
+builder.addImage("image", original);      // one channel, or the channels of one color
+auto frame = builder.publish();
 ```
 
-The layout queries `graphicsSourceCanAliasImage()` and `graphicsSourceCanAliasRangeZ()`
-test the existing typed interpretation without committing memory or promising
-direct placement. The original layout and bytes stay available through
-`frame.sourceComponents()`.
+A Range refers to the channels of an original in every documented layout:
+
+```cpp
+auto range = builder.addRange("range", width, height);
+range->z.samples = original.channel(0U);  // the first channel of the format
+range->z.scale = 0.001;
+```
+
+The original layout and bytes stay available through `frame.sourceComponents()`.
 The component and part `format` fields are optional actual source reports
 (zero is a real reported value). If a producer has documentation proving the
 same physical bytes use a particular standard layout despite a different or
 missing report, it may declare the canonical PFNC or GigE Vision key in
 `standardLayoutFormat`. Keep a reported vendor identity intact. Do not infer a
-standard interpretation solely from the type or byte count; without exact
-known consistent layout the bytes remain available as an original source
-without a typed alias. For a single JPEG encoded part, use the GenTL
-payload type (`GraphicsFormatAuthority::GenTLPayloadType`, code 5) or part data
-type (`GraphicsFormatAuthority::GenTLPartDataType`, code 10) as the actual
-encoding identity. Preserve a separate reported logical pixel format when
-known. A typed JPEG view requires the actual positive width and height and
-uses the existing JPEG decoder from the original compressed span. Missing
-geometry is preserved as raw-only; the source layout does not have a raster
-row stride.
-A source alias has no writable image data or Range Z accessor. Its typed span
-is resolved by publication after the final physical source placement, not
-while declaring resources. Unsupported source interpretations retain raw data
-without claiming a typed view. When a supported view needs conversion, keep the
-original component and declare the typed resource's provenance instead:
+standard interpretation solely from the type or byte count. A producer that knows the arrangement of a format without a
+standard identity declares `layout.channels`; otherwise the bytes stay in the frame without a meaning.
+
+For a compressed JPEG image, the only part has the kind `Encoded` and the GenTL payload type
+(`GraphicsFormatAuthority::GenTLPayloadType`, code 5) or part data type (`GraphicsFormatAuthority::GenTLPartDataType`,
+code 10). Set the size of the component, and add an image of it like any other. The bytes stay compressed.
+
+When a producer calculates new samples, for example a corrected image, and keeps the original too, it names the origin:
 
 ```cpp
-converted.descriptor().derivedFromSources.push_back({"original", 0U});
+corrected.descriptor().derivedFromSources.push_back({"original", 0U});  // without 0U the whole component
 ```
 
-The converted samples keep their actual layout; this is not a zero-copy alias.
-An absent part index refers to the entire original component.
+Aligned samples in a fixed buffer are used in place, and several resources can share them. No byte that the source
+delivered changes at publication. Samples of an image behind its last delivered byte are missing. Which samples were
+measured is a different question, and a raster coverage report answers it; the builder never derives one from the number of bytes.
 
-A producer that explicitly supplies an existing typed image through `addImage()`
-and keeps its complete original through `addSourceComponent()` may use the same
-fixed-buffer bytes for both, in either declaration order. The original's declared
-readable bytes, including row padding and an unused tail, stay unchanged at
-publication; padding that no resource holds is cleared. An image with fewer bytes
-than its rows need gets zeros for the missing samples. When those lie in bytes that
-another resource holds, the image becomes a separate copy and the original stays as
-delivered. State which samples were measured with a raster coverage report; the
-builder never derives one from the byte count. This physical sharing is not an
-exact standard sample alias and does not add a new standardized color interpretation.
-Use the existing `derivedFromSources` relationship for producer-supplied provenance.
-The two resources remain distinct sample records for traversal and copying unless
-the exact typed alias contract applies.
-
-For a directly supplied point cloud, declare any additional measured fields before obtaining its samples:
+The points of a cloud or a surface work the same way. `addPointCloud()` and `addSurface()` take the number of points,
+and each call adds what was measured, in the type of the device:
 
 ```cpp
 auto cloud = builder.addPointCloud("points", pointCount);
-MeasurementFieldDescriptor intensity{"geometry.intensity", "Intensity", "ADU",
-    MeasurementValueDomain::Native, MeasurementSampleKind::Point, 16};
-if (cloud.addScalarField("Intensity", intensity) && cloud)
-    decodeCloud(packet, cloud.xyz(), cloud.scalarValues("Intensity"));
+cloud->lengthUnit = GraphicsLengthUnit::Millimeter;
+auto xyz = cloud.addXyz<float>();
+auto intensity = cloud.addScalarField<std::uint16_t>("Intensity",
+    {"geometry.intensity", "Intensity", "ADU", MeasurementValueDomain::Native, MeasurementSampleKind::Point, 16});
+if (cloud)
+    decodeCloud(packet, xyz.data(), intensity.data());
 ```
 
-Each named field has one writable Float32 sample per point and shares the planned frame allocation.
-The builder requires non-empty, unique field names within this cloud; the descriptor follows the
-existing optional frame-field metadata contract. Declare all fields before accessing any samples.
-`scalarValues(name)` is null for a missing field, a refused or already published frame.
+Each scalar field has a name of its own within its resource. Its description follows the existing optional
+frame-field metadata contract, and `cloud->scalarFields.back().values` takes a scale and an offset. A surface also has
+`addTriangles()`. A device that delivers X, Y and Z as an original component needs no samples at all; `cloud->x`,
+`cloud->y` and `cloud->z` refer to its channels, like the fields of a Range.
 
 - **Add, then fill.** `add*()` states the shape. The first access to samples, or
   `publish()`, obtains the memory for everything added so far in one block. A device
   plugin therefore no longer calculates sizes and offsets.
 - **`add*()` returns the resource.** It gives write access to the samples and, with `->`,
-  to the same members that a reader sees. A channel that was not requested is null.
+  to the same members that a reader sees. A field without samples is empty.
 - **`metadata()` returns the metadata of the whole frame.** It can be filled in several
   steps: a host may set the source name before a producer sets the frame number.
   `frameIndex` is optional, so a counter that starts at 0 differs from no counter.
@@ -258,20 +262,27 @@ existing optional frame-field metadata contract. Declare all fields before acces
   uniform X/Y scales of zero, explicit X/Y without coordinates, and unknown enumerators.
 - **The builder is done after `publish()`.** Its resources and metadata can still be used
   without harm, but have no effect. Keep the frame while using what it returns: `images()`,
-  `metadata()` and a resource refer to it. A span such as `pixels` keeps its samples alive
+  `metadata()` and a resource refer to it. A `GraphicsChannelReader` keeps its samples alive
   by itself.
 - **Memory first, description later.** A device that writes into its destination before
   the layout is known calls `builder.reserve(bytes)` and later adds an image source that
-  points into that memory. It is used in place when it needs no conversion.
-- **Rows are `stride` bytes apart.** Copied rows have no padding, but an image that is used
-  in place keeps the stride of its source. A reader never derives the row distance from
-  the width. For a `Mono8` image:
+  points into that memory. It is used in place when it is aligned.
+- **Read through channels.** An image tells which channels it has, and a reader gives their numbers, whatever the format,
+  the packing and the row padding are:
 
   ```cpp
   const GraphicsImage& image = frame.value().firstImage()->payload;
+  const GraphicsChannelReader gray = frame.value().read(image.channels[0]);
+  std::vector<double> row(image.width);
   for (int y = 0; y < image.height; ++y)
-      process(image.pixels.data() + static_cast<std::size_t>(y) * image.stride, image.width);
+      if (gray.readRow(y, 0, row.data(), image.width)) process(row);
   ```
+
+  `view<T>()` gives the samples themselves when they are aligned numbers of type T, with the distance between their rows.
+  Do not calculate that distance from the width.
+- **Calculate from what arrived.** A producer that computes samples, such as depth from disparity, opens the channels of
+  the received bytes with `readGraphicsSamples(layout, parts, channel)`. It takes what `addSourceComponent()` takes and
+  copies nothing, so the bytes must stay readable while the reader is used.
 
 Write regions, sealing, allocators, contexts, pools and layout planning are not public.
 Their types are in the namespace `graphics_frame_detail`, which has no compatibility

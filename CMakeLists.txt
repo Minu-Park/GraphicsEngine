@@ -73,6 +73,7 @@ endif()
 # Every header of the frame types. A consumer includes GraphicsFrame.h, which reaches the others.
 set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/GraphicsFrame.h
+    include/GraphicsEngine/frame/GraphicsAddedSamples.h
     include/GraphicsEngine/frame/GraphicsAllocation.h
     include/GraphicsEngine/frame/GraphicsCaptureInfo.h
     include/GraphicsEngine/frame/GraphicsChannelReader.h
@@ -86,14 +87,14 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsFrameContext.h
     include/GraphicsEngine/frame/GraphicsFrameTypes.h
     include/GraphicsEngine/frame/GraphicsImage.h
+    include/GraphicsEngine/frame/GraphicsPixelFormat.h
     include/GraphicsEngine/frame/GraphicsImageSource.h
-    include/GraphicsEngine/frame/GraphicsRangeLayout.h
     include/GraphicsEngine/frame/GraphicsSampleChannels.h
     include/GraphicsEngine/frame/GraphicsSampleComponent.h
     include/GraphicsEngine/frame/GraphicsRasterCoverage.h
     include/GraphicsEngine/frame/GraphicsSampleLayout.h
     include/GraphicsEngine/frame/GraphicsSourceDescriptor.h
-    include/GraphicsEngine/frame/GraphicsSourceView.h
+    include/GraphicsEngine/frame/GraphicsSourceFormat.h
     include/GraphicsEngine/frame/GraphicsSpan.h
     include/GraphicsEngine/frame/GraphicsStandardChannels.h
     include/GraphicsEngine/frame/GraphicsWriteLayout.h
@@ -198,6 +199,7 @@ include(cmake/GraphicsEngineInstall.cmake)
 add_library(GraphicsEngineFrameRecord STATIC
     src/framerecord/GraphicsFrameRecord.cpp
     src/framerecord/GraphicsFrameRecord.h
+    src/framerecord/GraphicsSampleBlock.h
     src/framerecord/TaggedRecord.h)
 add_library(GraphicsEngine::FrameRecord ALIAS GraphicsEngineFrameRecord)
 if(GRAPHICSENGINE_BUILD_SHARED AND UNIX AND NOT APPLE)
@@ -272,6 +274,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_executable(GraphicsEngineFrameCreationTests tests/GraphicsFrameCreationTests.cpp)
     target_link_libraries(GraphicsEngineFrameCreationTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
     add_test(NAME GraphicsEngineFrameCreationTests COMMAND GraphicsEngineFrameCreationTests)
+    add_executable(GraphicsEngineFrameEditingTests tests/GraphicsFrameEditingTests.cpp)
+    target_link_libraries(GraphicsEngineFrameEditingTests PRIVATE GraphicsEngine::Contracts)
+    set_target_properties(GraphicsEngineFrameEditingTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
+    add_test(NAME GraphicsEngineFrameEditingTests COMMAND GraphicsEngineFrameEditingTests)
     add_executable(GraphicsEngineSampleChannelTests tests/GraphicsSampleChannelTests.cpp)
     target_link_libraries(GraphicsEngineSampleChannelTests PRIVATE GraphicsEngine::Contracts)
     set_target_properties(GraphicsEngineSampleChannelTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
@@ -639,6 +645,8 @@ add_library(GraphicsEngineImageRaster OBJECT
     src/engine/backends/ImageDisplayPlan.h
     src/engine/backends/ImageDisplayTransform.cpp
     src/engine/backends/ImageDisplayTransform.h
+    src/engine/backends/ImageChannelConversion.cpp
+    src/engine/backends/ImageChannelConversion.h
     src/engine/backends/NativeImageConversion.cpp
     src/engine/backends/NativeImageConversion.h
     src/engine/backends/ImageHoverSampler.cpp
@@ -681,7 +689,6 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/GraphicsDiagnosticBuffers.h
     src/engine/GraphicsFileDialog.cpp
     src/engine/GraphicsFileDialog.h
-    src/engine/GraphicsImageWriter.h
     src/engine/GraphicsImageQtAdapter.cpp
     src/engine/GraphicsImageQtAdapter.h
     src/engine/GraphicsPresentation.h
@@ -759,7 +766,6 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
     src/graphics/data/GraphicsLengthDisplayUnit.h
-    src/graphics/data/GraphicsRangeFrameWriter.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h
@@ -1061,27 +1067,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     target_link_libraries(GraphicsEngineImageValidationTests PRIVATE GraphicsEngine::Contracts Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineImageValidationTests)
 
-    qt_add_executable(GraphicsEngineImageWriterTests
-        tests/GraphicsImageWriterTests.cpp
-    )
-    target_include_directories(GraphicsEngineImageWriterTests
-        PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(GraphicsEngineImageWriterTests PRIVATE GraphicsEngine::Contracts Qt6::Test)
-    graphicsengine_add_qtest(GraphicsEngineImageWriterTests)
-
-    qt_add_executable(GraphicsEngineRangeFrameWriterTests
-        tests/GraphicsRangeFrameWriterTests.cpp
-    )
-    target_include_directories(GraphicsEngineRangeFrameWriterTests
-        PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_compile_definitions(GraphicsEngineRangeFrameWriterTests PRIVATE GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/writer-frames.gfd")
-    target_link_libraries(GraphicsEngineRangeFrameWriterTests PRIVATE GraphicsEngine::Viewer Qt6::Test)
-    graphicsengine_add_qtest(GraphicsEngineRangeFrameWriterTests)
-
     qt_add_executable(GraphicsEngineImageQtAdapterTests
         tests/GraphicsImageQtAdapterTests.cpp
     )
@@ -1093,8 +1078,6 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     )
     graphicsengine_add_qtest(GraphicsEngineImageQtAdapterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageValidationTests)
-    graphicsengine_set_test_runtime(GraphicsEngineImageWriterTests)
-    graphicsengine_set_test_runtime(GraphicsEngineRangeFrameWriterTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageQtAdapterTests)
 
     qt_add_executable(GraphicsEngineImageFileWriterTests
@@ -1292,6 +1275,14 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE GraphicsEngineImageRaster GraphicsEngine::Presentation GraphicsEngine::Cpu Qt6::Gui Qt6::Test)
     graphicsengine_add_qtest(GraphicsEngineImageDisplayPlanTests)
     graphicsengine_set_test_runtime(GraphicsEngineImageDisplayPlanTests NO_VTK)
+
+    qt_add_executable(GraphicsEngineImageChannelConversionTests tests/ImageChannelConversionTests.cpp)
+    set_target_properties(GraphicsEngineImageChannelConversionTests PROPERTIES WIN32_EXECUTABLE FALSE)
+    target_include_directories(GraphicsEngineImageChannelConversionTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(GraphicsEngineImageChannelConversionTests
+        PRIVATE GraphicsEngineImageRaster GraphicsEngine::Presentation GraphicsEngine::Cpu Qt6::Gui Qt6::Test)
+    graphicsengine_add_qtest(GraphicsEngineImageChannelConversionTests)
+    graphicsengine_set_test_runtime(GraphicsEngineImageChannelConversionTests NO_VTK)
 
     qt_add_executable(GraphicsEngineRenderOptionsTests
         tests/GraphicsRenderOptionsTests.cpp

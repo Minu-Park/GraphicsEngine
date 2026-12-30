@@ -5,6 +5,8 @@
 
 #include <GraphicsEngine/GraphicsFrame.h>
 
+#include "GraphicsImageFixture.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsSceneTypes.h"
@@ -320,27 +322,23 @@ int main()
 
     GraphicsFrameAssembler builder;
     auto imageBytes = std::make_shared<std::vector<std::uint8_t>>(4U, std::uint8_t{1});
-    GraphicsImage image;
-    image.pixels = builder.borrow(imageBytes, imageBytes->data(), imageBytes->size(), GraphicsBorrow::Immutable).value();
-    image.width = 2;
-    image.height = 2;
-    image.stride = 2;
-    image.bitsPerPixel = 8;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    const GraphicsSpan<std::uint8_t> borrowedImage =
+        builder.borrow(imageBytes, imageBytes->data(), imageBytes->size(), GraphicsBorrow::Immutable).value();
+    ImageSamples{2, 2, GraphicsPixelFormat::Mono8}.addTo(builder, borrowedImage, "image", "Image", "primary");
     RangeFrame validRange;
     validRange.width = 2;
     validRange.height = 2;
-    validRange.zValues = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}).value();
-
-    builder.addImage("image", image, "Image", "primary")
-        .addRange("range", validRange, "Range", "primary");
+    const auto heights = builder.adopt(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}).value();
+    GraphicsResourceSamples(builder, "range", "primary", 2, 2)
+        .add(heights, GraphicsChannelRole::CoordinateC, validRange.z.samples);
+    builder.addRange("range", validRange, "Range", "primary");
     builder.content().images.front().descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
     builder.content().images.front().descriptor.registeredResourceId = "range";
     const GraphicsFrameContent registered = builder.content();
     assert(registered.isValid());
     const GraphicsFrame published = std::move(builder).publish().value();
     const auto accounting = GraphicsFrameAccounting::measure(published);
-    if (!accounting.valid || accounting.backingBytes < image.pixels.size() + validRange.zValues.sizeBytes()) return 1;
+    if (!accounting.valid || accounting.backingBytes < borrowedImage.size() + heights.sizeBytes()) return 1;
 
     GraphicsFrameContent dangling = registered;
     dangling.images.front().descriptor.registeredResourceId = "missing";
@@ -377,7 +375,7 @@ int main()
     invalid.images.front().descriptor.id.clear();
     reject(invalid, "image resource has an empty id");
     invalid = registered; invalid.images.front().payload = {};
-    reject(invalid, "image resource=image: the pixel format is unknown");
+    reject(invalid, "image resource=image: width and height must be positive");
     invalid = registered; invalid.images.front().descriptor.registeredResourceId.clear();
     reject(invalid, "image resource=image: registration target missing");
     invalid = registered; invalid.images.front().descriptor.registeredResourceId = "image";
@@ -458,8 +456,8 @@ int main()
 }
 
 
-// Appending an image format does not renumber already persisted image IDs.
-static_assert(static_cast<int>(GraphicsImagePixelFormat::Jpeg) == 68);
-static_assert(static_cast<int>(GraphicsImagePixelFormat::Mono32Signed) == 69);
-static_assert(static_cast<int>(GraphicsImagePixelFormat::Mono32Float) == 70);
-static_assert(static_cast<int>(GraphicsImagePixelFormat::BGRX32) == 71);
+// Persisted format identities are the official PFNC and GigE Vision codes.
+static_assert(static_cast<std::uint32_t>(GraphicsPixelFormat::Mono8) == 0x01080001U);
+static_assert(static_cast<std::uint32_t>(GraphicsPixelFormat::Data32s) == 0x0120011BU);
+static_assert(static_cast<std::uint32_t>(GraphicsPixelFormat::Mono32f) == 0x0120012FU);
+static_assert(static_cast<std::uint32_t>(GraphicsPixelFormat::Mono12p) == 0x010C0047U);

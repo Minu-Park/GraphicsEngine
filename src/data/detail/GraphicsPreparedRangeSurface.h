@@ -24,13 +24,14 @@ using NativeRangeSurfaceGeometry = RangeSurfaceGeometryStorage<
 // duplicate compact measurement or coordinate arrays.
 template<class Topology = NativeRangeSurfaceGeometry::Topology>
 [[nodiscard]] std::shared_ptr<Topology> prepareRangeSurfaceTopology(
-    const RangeFrame& frame, std::shared_ptr<Topology> previous = {},
+    const GraphicsRangeHandle& frameHandle, std::shared_ptr<Topology> previous = {},
     const std::atomic<bool>* cancelled = nullptr)
 {
     using PointId = typename Topology::PointId;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
-    if (stopped() || !frame.canDeriveSurface()) return {};
-    const GraphicsRangeReader range(frame);
+    if (stopped() || !frameHandle || !frameHandle->canDeriveSurface()) return {};
+    const RangeFrame& frame = *frameHandle;
+    const GraphicsRangeReader range(frameHandle);
     const int width = frame.width, height = frame.height;
     const auto samples = static_cast<std::size_t>(width) * height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
@@ -142,14 +143,15 @@ inline void readSamples(const GraphicsFieldReader& field, const int* columns, co
 // Range and does not need these arrays.
 template<class Geometry = NativeRangeSurfaceGeometry>
 [[nodiscard]] std::optional<Geometry> prepareRangeSurface(
-    const RangeFrame& frame, std::shared_ptr<typename Geometry::Topology> previous = {},
+    const GraphicsRangeHandle& frameHandle, std::shared_ptr<typename Geometry::Topology> previous = {},
     const std::atomic<bool>* cancelled = nullptr, Geometry output = {})
 {
     using Range = typename Geometry::Range;
     const auto stopped = [cancelled] { return cancelled && cancelled->load(std::memory_order_relaxed); };
-    auto topology = prepareRangeSurfaceTopology(frame, std::move(previous), cancelled);
+    auto topology = prepareRangeSurfaceTopology(frameHandle, std::move(previous), cancelled);
     if (!topology || stopped()) return std::nullopt;
-    const GraphicsRangeReader source(frame);
+    const RangeFrame& frame = *frameHandle;
+    const GraphicsRangeReader source(frameHandle);
     const int width = frame.width;
     const auto samples = static_cast<std::size_t>(width) * frame.height;
     [[maybe_unused]] const bool parallel = samples >= 65536U;
@@ -158,7 +160,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     output.xyz.resize(points * 3); output.heights.resize(points);
     const bool intensity = bool(source.field(RangeFrameChannel::Intensity));
     const bool confidence = bool(source.field(RangeFrameChannel::Confidence));
-    const bool rgb = frame.rgb.size() == samples * 3;
+    const bool rgb = bool(source.color());
     output.intensity.resize(intensity ? points : 0); output.confidence.resize(confidence ? points : 0);
     output.rgb.resize(rgb ? points * 3 : 0);
     // Same row-major points and fields as the synchronous renderer, with fewer
@@ -188,8 +190,11 @@ template<class Geometry = NativeRangeSurfaceGeometry>
                 readSamples(source.field(RangeFrameChannel::Confidence), columns.data(), rows.data(), count,
                             output.confidence.data() + block);
             if (rgb)
-                for (std::ptrdiff_t i = 0; i < count; ++i)
-                    std::copy_n(frame.rgb.data() + indices[i] * 3, 3, output.rgb.data() + (block + i) * 3);
+                for (std::ptrdiff_t i = 0; i < count; ++i) {
+                    const GraphicsColorBytes color = source.color().at(columns[i], rows[i]);
+                    auto* const target = output.rgb.data() + (block + i) * 3;
+                    target[0] = color.red; target[1] = color.green; target[2] = color.blue;
+                }
         }
     });
     if (stopped()) return std::nullopt;

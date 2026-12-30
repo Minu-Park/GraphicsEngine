@@ -41,17 +41,6 @@ inline State expectedCoverage(const Case& spec, int x, int y)
         return State::Measured;
     return y == 0 ? State::Unavailable : State::Unknown;
 }
-inline GraphicsImagePixelFormat pixelFormat(const Case& spec)
-{
-    const auto* word = wordCase(spec);
-    return isAligned(spec) ? GraphicsImagePixelFormat::BGR24
-        : word ? word->output : GraphicsImagePixelFormat::RGB24;
-}
-inline auto packing(const Case& spec)
-{
-    const auto* word = wordCase(spec);
-    return word ? word->packing : GraphicsImagePacking::Packed;
-}
 inline std::uint16_t code(const Case& spec, int x, int y, std::size_t channel)
 {
     const auto* word = wordCase(spec);

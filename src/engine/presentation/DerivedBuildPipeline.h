@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file DerivedBuildPipeline.h
  * @brief GUI-thread lifecycle owner of one range-derived geometry build for GraphicsViewer.
@@ -30,6 +32,7 @@
  * settles exactly once and at most one build runs.
  */
 
+#include "data/GraphicsResourceHandle.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -68,8 +71,7 @@ enum class DerivedBuildKind
 /** Immutable geometry that a frame supplies directly; empty for a range-derived build. */
 struct DirectGeometry
 {
-    std::variant<std::monostate, std::shared_ptr<const PointCloudData>, std::shared_ptr<const SurfaceMeshData>,
-                 std::shared_ptr<const GraphicsImage>> value;
+    std::variant<std::monostate, GraphicsPointCloudHandle, GraphicsSurfaceHandle, GraphicsImageHandle> value;
 
     [[nodiscard]] bool isEmpty() const noexcept { return value.index() == 0; }
     /** True for the same resource of the same frame, not for equal samples. */
@@ -113,7 +115,7 @@ struct DerivedBuildFence
 /** One derived geometry request; shared source and topology are immutable. */
 struct DerivedBuildRequest
 {
-    std::shared_ptr<const RangeFrame> source;
+    GraphicsRangeHandle source;
     /** Set instead of `source` for the Direct kinds. */
     DirectGeometry direct;
     std::shared_ptr<GraphicsViewerRangeTopology> topology;
@@ -147,7 +149,7 @@ struct DerivedBuildResult
     /** Worker-packed RHI payload. */
     std::shared_ptr<GraphicsViewerPreparedDrawPayload> drawPayload;
     std::vector<std::size_t> rowPointStarts;
-    std::shared_ptr<const RangeFrame> source;
+    GraphicsRangeHandle source;
     DirectGeometry direct;
     DerivedBuildKind kind = DerivedBuildKind::PointCloud;
     std::uint64_t generation = 0;
@@ -290,10 +292,10 @@ public:
     [[nodiscard]] QThreadPool& poolForTest() noexcept { return m_pool; }
     /** Test-only: stop flag of the running build, or null when none runs. */
     [[nodiscard]] std::shared_ptr<std::atomic<bool>> cancellationForTest() const { return m_stop; }
-    /** Test-only: source of the pending request, or null when none waits. */
-    [[nodiscard]] std::shared_ptr<const RangeFrame> pendingSourceForTest() const
+    /** Test-only: source of the pending request, or empty when none waits. */
+    [[nodiscard]] GraphicsRangeHandle pendingSourceForTest() const
     {
-        return m_pending ? m_pending->source : nullptr;
+        return m_pending ? m_pending->source : GraphicsRangeHandle();
     }
 #endif
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file GraphicsImageFileWriter.h
  * @brief Writes the full-resolution 2D image representation used by GraphicsViewer.
@@ -65,5 +67,5 @@ namespace GraphicsImageFileWriter
  */
 [[nodiscard]] GraphicsFileSaveResult saveImage(const QImage& image, const QString& filePath);
 /** @brief Saves a native 32-bit scalar as TIFF without display conversion; other destinations are rejected. */
-[[nodiscard]] GraphicsFileSaveResult saveImage(const GraphicsImage& image, const QString& filePath);
+[[nodiscard]] GraphicsFileSaveResult saveImage(const GraphicsImageHandle& image, const QString& filePath);
 }

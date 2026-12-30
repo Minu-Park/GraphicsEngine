@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "GraphicsCpuProcessing.h"
 
 #include <optional>
@@ -22,6 +24,6 @@ struct ImageLineProfile
 // values remain in order, including NaN and infinities; only finite values
 // contribute to population statistics. Other formats/layouts return null.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT std::optional<ImageLineProfile> profileImageLine(
-    const GraphicsImage& image, PixelLine requested);
+    const GraphicsImageReader& image, PixelLine requested);
 
 } // namespace GraphicsCpu

@@ -26,23 +26,15 @@ constexpr double kBoundsPadSamples = 1.0e-9;
 {
     return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 }
-}
 
-GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
-    GraphicsFrameAssembler& builder, const SurfaceMeshData& mesh,
-    const GraphicsRangeGeometry::ProjectionOptions& options, const std::atomic_bool* cancelled)
+/** Whether a triangle covers a cell. Stops without a complete raster when it is cancelled. */
+template <typename Height, typename Positions>
+bool coverCells(const GraphicsRangeGeometry::detail::ProjectionRaster<Height>& raster, const Positions& positions,
+                const GraphicsTriangleReader& triangles, const RangeFrame& range,
+                const GraphicsRangeGeometry::detail::ProjectionLayout& layout,
+                const GraphicsRangeGeometry::ProjectionOptions& options, const std::atomic_bool* const cancelled)
 {
-    if (stopRequested(cancelled) || !mesh.isValid()) return GraphicsFrameError::InvalidInput;
-    const auto layout = GraphicsRangeGeometry::detail::describeProjection(mesh.xyz, options);
-    if (!layout || stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
-
-    auto rasterRes = GraphicsRangeGeometry::detail::projectionRaster(
-        builder, *layout, options.spacing, mesh.coordinateUnit);
-    if (!rasterRes) return rasterRes.error();
-    auto raster = std::move(rasterRes).value();
-    auto& range = raster.range;
-
-    const auto [u, v, depth] = layout->axes;
+    const auto [u, v, depth] = layout.axes;
     const bool positive = options.side == GraphicsRangeGeometry::ProjectionSide::Positive;
     const double xOffset = range.xOffset;
     const double yOffset = range.yOffset;
@@ -50,36 +42,19 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
     const double invSpacing = 1.0 / spacing;
     const int width = range.width;
     const int height = range.height;
-    const std::size_t vertexCount = mesh.xyz.size() / 3U;
 
     bool any = false;
-    for (std::size_t base = 0; base < mesh.triangles.size(); base += 3U)
+    for (std::size_t triangle = 0; triangle < triangles.count(); ++triangle)
     {
-        if (base % 12288U == 0U && stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+        if (triangle % 4096U == 0U && stopRequested(cancelled)) return false;
 
-        const std::uint32_t i0 = mesh.triangles[base];
-        const std::uint32_t i1 = mesh.triangles[base + 1U];
-        const std::uint32_t i2 = mesh.triangles[base + 2U];
-        if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
-        {
-            return GraphicsFrameError::InvalidInput;
-        }
-
-        const std::size_t o0 = static_cast<std::size_t>(i0) * 3U;
-        const std::size_t o1 = static_cast<std::size_t>(i1) * 3U;
-        const std::size_t o2 = static_cast<std::size_t>(i2) * 3U;
-
-        double x0 = mesh.xyz[o0 + u];
-        double y0 = mesh.xyz[o0 + v];
-        double z0 = mesh.xyz[o0 + depth];
-
-        double x1 = mesh.xyz[o1 + u];
-        double y1 = mesh.xyz[o1 + v];
-        double z1 = mesh.xyz[o1 + depth];
-
-        double x2 = mesh.xyz[o2 + u];
-        double y2 = mesh.xyz[o2 + v];
-        double z2 = mesh.xyz[o2 + depth];
+        const auto corners = triangles[triangle];
+        const auto first = positions(corners[0]).xyz();
+        const auto second = positions(corners[1]).xyz();
+        const auto third = positions(corners[2]).xyz();
+        double x0 = first[u], y0 = first[v], z0 = first[depth];
+        double x1 = second[u], y1 = second[v], z1 = second[depth];
+        double x2 = third[u], y2 = third[v], z2 = third[depth];
 
         double area2 = edgeFunction(x0, y0, x1, y1, x2, y2);
         if (!std::isfinite(area2) || area2 == 0.0) continue;
@@ -113,7 +88,7 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
 
         for (int row = rowMin; row <= rowMax; ++row)
         {
-            if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+            if (stopRequested(cancelled)) return false;
             const double py = yOffset + static_cast<double>(row) * spacing;
             const std::size_t rowOffset = static_cast<std::size_t>(row) * static_cast<std::size_t>(width);
 
@@ -134,25 +109,49 @@ GraphicsResult<RangeFrame> GraphicsMeshProjection::project(
                 const double weightSum = cw0 + cw1 + cw2;
                 if (weightSum <= 0.0 || !std::isfinite(weightSum)) continue;
 
-                const float z = static_cast<float>((cw0 * z0 + cw1 * z1 + cw2 * z2) / weightSum);
+                const auto z = static_cast<Height>((cw0 * z0 + cw1 * z1 + cw2 * z2) / weightSum);
                 if (!std::isfinite(z)) continue;
 
-                const std::size_t index = rowOffset + static_cast<std::size_t>(col);
-                if (!raster.validMask[index] || (positive ? z > raster.zValues[index] : z < raster.zValues[index]))
-                {
-                    raster.zValues[index] = z;
-                    raster.validMask[index] = 1;
-                    any = true;
-                }
+                raster.add(rowOffset + static_cast<std::size_t>(col), z, positive);
+                any = true;
             }
         }
     }
 
+    return any;
+}
+
+template <typename Height>
+GraphicsResult<GraphicsHeightGrid> projectTriangles(
+    GraphicsFrameAssembler& builder, const GraphicsPointReader& points, const GraphicsTriangleReader& triangles,
+    const GraphicsRangeGeometry::detail::ProjectionLayout& layout,
+    const GraphicsRangeGeometry::ProjectionOptions& options, const std::atomic_bool* const cancelled)
+{
+    auto range = GraphicsRangeGeometry::detail::projectionRange(layout, options.spacing, points.lengthUnit());
+    auto raster = GraphicsRangeGeometry::detail::ProjectionRaster<Height>::reserve(builder, range);
+    if (!raster) return raster.error();
+    bool any = false;
+    points.visitPositions([&](const auto& positions) {
+        any = coverCells(raster.value(), positions, triangles, range, layout, options, cancelled);
+    });
 #ifdef GRAPHICSENGINE_TEST_PROJECTION_CANCEL
     GraphicsRangeGeometry::detail::testBeforeProjectionSeal(cancelled);
 #endif
     if (!any || stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
-    range.zValues = builder.seal(std::move(raster.zValues));
-    range.validMask = builder.seal(std::move(raster.validMask));
-    return range;
+    return GraphicsHeightGrid{std::move(range), builder.seal(std::move(raster).value().heights)};
+}
+}
+
+GraphicsResult<GraphicsHeightGrid> GraphicsMeshProjection::project(
+    GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh,
+    const GraphicsRangeGeometry::ProjectionOptions& options, const std::atomic_bool* cancelled)
+{
+    if (stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+    const GraphicsPointReader points(mesh);
+    const GraphicsTriangleReader triangles(mesh);
+    if (!triangles) return GraphicsFrameError::InvalidInput;
+    const auto layout = GraphicsRangeGeometry::detail::describeProjection(points, options);
+    if (!layout || stopRequested(cancelled)) return GraphicsFrameError::InvalidInput;
+    return points.fitFloat() ? projectTriangles<float>(builder, points, triangles, *layout, options, cancelled)
+                             : projectTriangles<double>(builder, points, triangles, *layout, options, cancelled);
 }

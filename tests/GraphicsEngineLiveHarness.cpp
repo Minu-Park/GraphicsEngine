@@ -7,6 +7,7 @@
  * fairness scenario intentionally floods one source instead.
  */
 
+#include "GraphicsImageFixture.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -56,33 +57,33 @@ constexpr int kFormatHeight = 2160;
 struct FormatScenario
 {
     const char* label;
-    GraphicsImagePixelFormat format;
+    GraphicsPixelFormat format;
     /** Producer-declared mono code width; 0 leaves the format default. */
     std::uint8_t declaredMonoBits = 0U;
 };
 
 constexpr FormatScenario kFormatScenarios[] = {
-    {"Mono8 (direct)", GraphicsImagePixelFormat::Mono8},
-    {"Mono10 packed", GraphicsImagePixelFormat::Mono10},
-    {"Mono12 packed", GraphicsImagePixelFormat::Mono12},
-    {"Mono16 (direct)", GraphicsImagePixelFormat::Mono16},
-    {"Mono32", GraphicsImagePixelFormat::Mono32},
+    {"Mono8", GraphicsPixelFormat::Mono8},
+    {"Mono10p", GraphicsPixelFormat::Mono10p},
+    {"Mono12p", GraphicsPixelFormat::Mono12p},
+    {"Mono16", GraphicsPixelFormat::Mono16},
+    {"Mono32", GraphicsPixelFormat::Mono32},
     // GE-28: an 8-bit display container must ignore a wider declared code
     // width; a 16-bit container keeps its Mono window.
-    {"Mono8 + declared 12 bit", GraphicsImagePixelFormat::Mono8, 12U},
-    {"Mono32 + declared 12 bit", GraphicsImagePixelFormat::Mono32, 12U},
-    {"Mono16 + declared 12 bit", GraphicsImagePixelFormat::Mono16, 12U},
-    {"RGB24 (direct)", GraphicsImagePixelFormat::RGB24},
-    {"RGBA32", GraphicsImagePixelFormat::RGBA32},
-    {"RGB10 packed", GraphicsImagePixelFormat::RGB10},
-    {"RGB48", GraphicsImagePixelFormat::RGB48},
-    {"BGRA64", GraphicsImagePixelFormat::BGRA64},
-    {"YCbCr 4:2:2", GraphicsImagePixelFormat::YCbCr422_8},
-    {"Bayer RG8", GraphicsImagePixelFormat::BayerRG8},
-    {"Bayer RG12", GraphicsImagePixelFormat::BayerRG12},
-    {"Bayer RG16", GraphicsImagePixelFormat::BayerRG16},
-    {"BiColor RGBG8", GraphicsImagePixelFormat::BiColorRGBG8},
-    {"BiColor RGBG12", GraphicsImagePixelFormat::BiColorRGBG12},
+    {"Mono8 + declared 12 bit", GraphicsPixelFormat::Mono8, 12U},
+    {"Mono32 + declared 12 bit", GraphicsPixelFormat::Mono32, 12U},
+    {"Mono16 + declared 12 bit", GraphicsPixelFormat::Mono16, 12U},
+    {"RGB8", GraphicsPixelFormat::RGB8},
+    {"RGBa8", GraphicsPixelFormat::RGBa8},
+    {"RGB10p", GraphicsPixelFormat::RGB10p},
+    {"RGB16", GraphicsPixelFormat::RGB16},
+    {"BGRa16", GraphicsPixelFormat::BGRa16},
+    {"YCbCr422_8", GraphicsPixelFormat::YCbCr422_8},
+    {"BayerRG8", GraphicsPixelFormat::BayerRG8},
+    {"BayerRG12p", GraphicsPixelFormat::BayerRG12p},
+    {"BayerRG16", GraphicsPixelFormat::BayerRG16},
+    {"BiColorRGBG8", GraphicsPixelFormat::BiColorRGBG8},
+    {"BiColorRGBG12p", GraphicsPixelFormat::BiColorRGBG12p},
 };
 
 enum class Scenario
@@ -123,6 +124,7 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
     RangeFrame frame;
     frame.width = kLargeRangeWidth;
     frame.height = kLargeRangeHeight;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
@@ -146,8 +148,12 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
             intensityData[index] = static_cast<float>((x / 16 + y / 16) % 256);
         }
     }
-    frame.zValues = builder.seal(std::move(zRegion));
-    frame.intensity = builder.seal(std::move(intensityRegion));
+    GraphicsResourceSamples samples(
+        builder, "live.range." + std::to_string(builder.content().sourceComponents.size()), {},
+        kLargeRangeWidth, kLargeRangeHeight);
+    samples.add(builder.seal(std::move(zRegion)), GraphicsChannelRole::CoordinateC, frame.z.samples);
+    samples.add(builder.seal(std::move(intensityRegion)), GraphicsChannelRole::Intensity,
+                frame.intensity.samples);
     return frame;
 }
 
@@ -161,6 +167,7 @@ RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int sourceIndex
     RangeFrame frame;
     frame.width = kRangeWidth;
     frame.height = kRangeHeight;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     const std::size_t count = static_cast<std::size_t>(kRangeWidth) * kRangeHeight;
     auto zRegion = builder.reserve<float>(count).value();
     auto intensityRegion = builder.reserve<float>(count).value();
@@ -194,18 +201,27 @@ RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int sourceIndex
             }
         }
     }
-    frame.zValues = builder.seal(std::move(zRegion));
-    frame.intensity = builder.seal(std::move(intensityRegion));
-    frame.confidence = builder.seal(std::move(confidenceRegion));
-    frame.intensityValidMask = builder.seal(std::move(intensityMaskRegion));
-    frame.confidenceValidMask = builder.seal(std::move(confidenceMaskRegion));
+    GraphicsResourceSamples samples(
+        builder, "live.range." + std::to_string(builder.content().sourceComponents.size()), {},
+        kRangeWidth, kRangeHeight);
+    samples.add(builder.seal(std::move(zRegion)), GraphicsChannelRole::CoordinateC, frame.z.samples);
+    samples.add(builder.seal(std::move(intensityRegion)), GraphicsChannelRole::Intensity,
+                frame.intensity.samples);
+    samples.add(builder.seal(std::move(confidenceRegion)), GraphicsChannelRole::Confidence,
+                frame.confidence.samples);
+    samples.add(builder.seal(std::move(intensityMaskRegion)), GraphicsChannelRole::Validity,
+                frame.intensity.validity);
+    samples.add(builder.seal(std::move(confidenceMaskRegion)), GraphicsChannelRole::Validity,
+                frame.confidence.validity);
     return frame;
 }
 
 PointCloudData makePointCloud(GraphicsFrameAssembler& builder, const double zOffset, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
-    const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.pointCount = static_cast<std::size_t>(kCloudSide) * kCloudSide;
+    const std::size_t count = cloud.pointCount * 3U;
     auto xyzRegion = builder.reserve<float>(count).value();
     float* out = xyzRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.1;
@@ -219,7 +235,13 @@ PointCloudData makePointCloud(GraphicsFrameAssembler& builder, const double zOff
                 zOffset + 20.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06));
         }
     }
-    cloud.xyz = builder.seal(std::move(xyzRegion));
+    GraphicsResourceSamples(builder,
+                            "live.cloud." + std::to_string(builder.content().sourceComponents.size()), {},
+                            static_cast<int>(cloud.pointCount), 1)
+        .add(builder.seal(std::move(xyzRegion)),
+             {{GraphicsChannelRole::CoordinateA, &cloud.x.samples},
+              {GraphicsChannelRole::CoordinateB, &cloud.y.samples},
+              {GraphicsChannelRole::CoordinateC, &cloud.z.samples}});
     return cloud;
 }
 
@@ -231,7 +253,9 @@ PointCloudData makePointCloud(GraphicsFrameAssembler& builder, const double zOff
 PointCloudData makeOffsetOriginCloud(GraphicsFrameAssembler& builder, const std::uint64_t frameIndex)
 {
     PointCloudData cloud;
-    const std::size_t count = static_cast<std::size_t>(kCloudSide) * kCloudSide * 3U;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.pointCount = static_cast<std::size_t>(kCloudSide) * kCloudSide;
+    const std::size_t count = cloud.pointCount * 3U;
     auto xyzRegion = builder.reserve<float>(count).value();
     float* out = xyzRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.05;
@@ -244,33 +268,36 @@ PointCloudData makeOffsetOriginCloud(GraphicsFrameAssembler& builder, const std:
             *out++ = static_cast<float>(2.0 * std::sin(x * 0.06 + phase) * std::cos(y * 0.06));
         }
     }
-    cloud.xyz = builder.seal(std::move(xyzRegion));
+    GraphicsResourceSamples(builder,
+                            "live.cloud." + std::to_string(builder.content().sourceComponents.size()), {},
+                            static_cast<int>(cloud.pointCount), 1)
+        .add(builder.seal(std::move(xyzRegion)),
+             {{GraphicsChannelRole::CoordinateA, &cloud.x.samples},
+              {GraphicsChannelRole::CoordinateB, &cloud.y.samples},
+              {GraphicsChannelRole::CoordinateC, &cloud.z.samples}});
     return cloud;
 }
 
 template <typename Writer>
-GraphicsImage buildImage(GraphicsFrameAssembler& builder,
-                         const GraphicsImagePixelFormat format,
-                         const int width,
-                         const int height,
-                         Writer&& writer,
-                         const std::uint8_t declaredMonoBits = 0U)
+ImageSamples buildImage(GraphicsFrameAssembler&, const GraphicsPixelFormat format, const int width,
+                        const int height, Writer&& writer, const std::uint8_t declaredMonoBits = 0U)
 {
-    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(
-        format, GraphicsImagePacking::Packed, width));
-    const auto size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
-    const auto bits = graphicsImagePixelFormatInfo(format).componentBits;
-    const std::size_t align = bits == 32 ? alignof(std::uint32_t) : (bits == 16 ? alignof(std::uint16_t) : 1);
-    auto region = builder.reserve<std::uint8_t>(size, align).value();
-    writer(region.data(), stride);
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
+    using namespace graphics_frame_detail;
+    StandardImagePlan plan;
+    const char* const problem = planStandardImage(format, width, height, 0, plan);
+    if (problem != nullptr)
+    {
+        qFatal("Live harness cannot build format %u: %s", static_cast<unsigned>(format), problem);
+    }
+    const int stride = static_cast<int>(plan.rowBytes);
+    ImageSamples image;
     image.width = width;
     image.height = height;
+    image.format = format;
     image.stride = stride;
-    image.pixelFormat = format;
-    image.bitsPerPixel = GraphicsImageValidation::packedBitsPerPixel(format);
-    image.declaredMonoSourceBits = declaredMonoBits;
+    image.significantBits = declaredMonoBits;
+    image.bytes.resize(static_cast<std::size_t>(stride) * static_cast<std::size_t>(height));
+    writer(image.bytes.data(), stride);
     return image;
 }
 
@@ -343,18 +370,18 @@ void paintPackedOrWide(
     }
 }
 
-void paintFormat(const GraphicsImagePixelFormat format, std::uint8_t* bytes,
+void paintFormat(const GraphicsPixelFormat format, std::uint8_t* bytes,
                  const int width, const int height, const int stride, const std::uint64_t index)
 {
     switch (format)
     {
-    case GraphicsImagePixelFormat::Mono8:
+    case GraphicsPixelFormat::Mono8:
         paintMono(bytes, width, height, stride, index);
         return;
-    case GraphicsImagePixelFormat::RGB24:
+    case GraphicsPixelFormat::RGB8:
         paintRgb(bytes, width, height, stride, index);
         return;
-    case GraphicsImagePixelFormat::BayerRG16:
+    case GraphicsPixelFormat::BayerRG16:
         paintBayer(bytes, width, height, index);
         return;
     default:
@@ -392,7 +419,7 @@ public:
         {
             m_formatCombo->addItem(QString::fromLatin1(kFormatScenarios[index].label), index);
         }
-        m_formatCombo->setCurrentText(QStringLiteral("Bayer RG16"));
+        m_formatCombo->setCurrentText(QStringLiteral("BayerRG16"));
         m_formatButton = new QPushButton(QStringLiteral("Selected format stream"), panel);
         m_multiButton = new QPushButton(QStringLiteral("Three 2D sources"), panel);
         m_rangeButton = new QPushButton(QStringLiteral("Growing range sources"), panel);
@@ -713,13 +740,13 @@ private:
         while (!m_stop.load())
         {
             GraphicsFrameAssembler builder;
-            auto image = buildImage(builder, GraphicsImagePixelFormat::Mono8, 640, 360,
+            auto image = buildImage(builder, GraphicsPixelFormat::Mono8, 640, 360,
                 [index](std::uint8_t* bytes, const int stride) {
-                    paintFormat(GraphicsImagePixelFormat::Mono8, bytes, 640, 360, stride, index);
+                    paintFormat(GraphicsPixelFormat::Mono8, bytes, 640, 360, stride, index);
                 });
             builder.content().metadata.frameIndex = ++index;
             builder.content().metadata.frameId = std::to_string(index);
-            builder.addImage("image", std::move(image), "Mono8 measurement");
+            image.addTo(builder, "image", "Mono8 measurement");
             m_submitted.fetch_add(1);
             if (!submitPaced(std::move(builder).publish().value(), "measurement", true)) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -822,11 +849,11 @@ private:
             if (now >= nextSlow)
             {
                 GraphicsFrameAssembler builder;
-                GraphicsImage slow = buildImage(builder, GraphicsImagePixelFormat::Mono8, width, height,
+                ImageSamples slow = buildImage(builder, GraphicsPixelFormat::Mono8, width, height,
                     [slowIndex](std::uint8_t* bytes, const int stride) {
                         paintMono(bytes, width, height, stride, slowIndex * 10U);
                     });
-                builder.addImage("image", std::move(slow), "Slow");
+                slow.addTo(builder, "image", "Slow");
                 ++slowIndex;
                 m_slowSubmitted.fetch_add(1);
                 m_submitted.fetch_add(1);
@@ -836,11 +863,11 @@ private:
             }
 
             GraphicsFrameAssembler builder;
-            GraphicsImage fast = buildImage(builder, GraphicsImagePixelFormat::RGB24, width, height,
+            ImageSamples fast = buildImage(builder, GraphicsPixelFormat::RGB8, width, height,
                 [fastIndex](std::uint8_t* bytes, const int stride) {
                     paintRgb(bytes, width, height, stride, fastIndex);
                 });
-            builder.addImage("image", std::move(fast), "Fast");
+            fast.addTo(builder, "image", "Fast");
             ++fastIndex;
             m_submitted.fetch_add(1);
             (void)submitPaced(std::move(builder).publish().value(), "fast", false,
@@ -849,13 +876,13 @@ private:
         }
     }
 
-    void runFormat(const GraphicsImagePixelFormat format, const QString& title)
+    void runFormat(const GraphicsPixelFormat format, const QString& title)
     {
         std::uint64_t index = 0;
         while (!m_stop.load())
         {
             GraphicsFrameAssembler builder;
-            GraphicsImage image = buildImage(builder, format, kFormatWidth, kFormatHeight,
+            ImageSamples image = buildImage(builder, format, kFormatWidth, kFormatHeight,
                 [format, index](std::uint8_t* bytes, const int stride) {
                     paintFormat(format, bytes, kFormatWidth, kFormatHeight, stride, index);
                 },
@@ -863,8 +890,7 @@ private:
 
             builder.content().metadata.frameIndex = index + 1U;
             builder.content().metadata.sourceName = "format";
-            builder.addImage(
-                "format", std::move(image), title.toStdString(), "format");
+            image.addTo(builder, "format", title.toStdString(), "format");
             m_submitted.fetch_add(1);
             if (!submitPaced(std::move(builder).publish().value(), "format", true))
             {
@@ -893,11 +919,11 @@ private:
         auto nextBayer = clock::now();
 
         auto publish = [&](const char* sourceId, GraphicsFrameAssembler& builder,
-                           GraphicsImage image, const char* title)
+                           ImageSamples image, const char* title)
         {
             builder.content().metadata.frameIndex = ++sequence;
             builder.content().metadata.sourceName = sourceId;
-            builder.addImage("image", std::move(image), title);
+            image.addTo(builder, "image", title);
             m_submitted.fetch_add(1);
             return submitPaced(std::move(builder).publish().value(), sourceId, true);
         };
@@ -908,7 +934,7 @@ private:
             if (now >= nextRgb)
             {
                 GraphicsFrameAssembler builder;
-                GraphicsImage rgb = buildImage(builder, GraphicsImagePixelFormat::RGB24, rgbWidth, rgbHeight,
+                ImageSamples rgb = buildImage(builder, GraphicsPixelFormat::RGB8, rgbWidth, rgbHeight,
                     [rgbIndex](std::uint8_t* bytes, const int stride) {
                         paintRgb(bytes, rgbWidth, rgbHeight, stride, rgbIndex);
                     });
@@ -922,7 +948,7 @@ private:
             if (now >= nextMono)
             {
                 GraphicsFrameAssembler builder;
-                GraphicsImage mono = buildImage(builder, GraphicsImagePixelFormat::Mono8, monoWidth, monoHeight,
+                ImageSamples mono = buildImage(builder, GraphicsPixelFormat::Mono8, monoWidth, monoHeight,
                     [monoIndex](std::uint8_t* bytes, const int stride) {
                         paintMono(bytes, monoWidth, monoHeight, stride, monoIndex);
                     });
@@ -936,7 +962,7 @@ private:
             if (now >= nextBayer)
             {
                 GraphicsFrameAssembler builder;
-                GraphicsImage bayer = buildImage(builder, GraphicsImagePixelFormat::BayerRG8, bayerWidth, bayerHeight,
+                ImageSamples bayer = buildImage(builder, GraphicsPixelFormat::BayerRG8, bayerWidth, bayerHeight,
                     [bayerIndex](std::uint8_t* bytes, const int stride) {
                         const int bar = static_cast<int>((bayerIndex * 8U) % static_cast<std::uint64_t>(bayerWidth));
                         for (int y = 0; y < bayerHeight; ++y)
@@ -1052,9 +1078,9 @@ private:
     std::atomic<int> m_rangeSourceCount{0};
     int m_cloudRun = 0;
     Scenario m_scenario = Scenario::None;
-    GraphicsImagePixelFormat m_format = GraphicsImagePixelFormat::BayerRG16;
+    GraphicsPixelFormat m_format = GraphicsPixelFormat::BayerRG16;
     std::uint8_t m_declaredMonoBits = 0U;
-    QString m_formatName = QStringLiteral("Bayer RG16");
+    QString m_formatName = QStringLiteral("BayerRG16");
 };
 
 int main(int argc, char* argv[])

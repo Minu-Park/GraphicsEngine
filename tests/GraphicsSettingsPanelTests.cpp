@@ -1,4 +1,5 @@
 #include "QtTestHangLimit.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/settings/GraphicsFrameBufferBar.h"
@@ -59,7 +60,7 @@ GraphicsFrame makeSingleImageFrame(const std::string& id, const int gray)
     GraphicsFrameAssembler builder;
     QImage image(4, 4, QImage::Format_Grayscale8);
     image.fill(static_cast<uchar>(gray));
-    builder.addImage(id, graphicsImageFromQImage(builder, image).value(), "Image", "");
+    addGraphicsImage(builder, id, graphicsImageFromQImage(builder, image).value(), "Image", "");
     return std::move(builder).publish().value();
 }
 
@@ -68,26 +69,20 @@ GraphicsFrame makeRangeImageFrame()
     GraphicsFrameAssembler builder;
     QImage image(4, 4, QImage::Format_Grayscale8);
     image.fill(20);
-    builder.addImage("image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
-    RangeFrame range;
+    addGraphicsImage(builder, "image.b", graphicsImageFromQImage(builder, image).value(), "Image", "");
+    RangeSamples range;
     range.width = 4;
     range.height = 4;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 0.1;
     range.yScale = 0.1;
-    auto z = builder.reserve<float>(16).value();
     for (std::size_t i = 0; i < 16; ++i)
     {
-        z.data()[i] = 10.0F + static_cast<float>(i);
+        range.zValues.push_back(10.0F + static_cast<float>(i));
+        range.intensityValues.push_back(20.0F + static_cast<float>(i));
     }
-    range.zValues = builder.seal(std::move(z));
-    auto intensity = builder.reserve<float>(16).value();
-    for (std::size_t i = 0; i < 16; ++i)
-    {
-        intensity.data()[i] = 20.0F + static_cast<float>(i);
-    }
-    range.intensity = builder.seal(std::move(intensity));
-    builder.addRange("range.a", std::move(range), "Range", "");
+    range.addTo(builder, "range.a", "Range", "");
     return std::move(builder).publish().value();
 }
 

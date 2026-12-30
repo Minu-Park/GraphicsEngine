@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 
+#include "GraphicsImageFixture.h"
 #include "data/GraphicsCpuImageProfile.h"
 #include "data/detail/GraphicsLineSampling.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -17,36 +18,18 @@ namespace {
 
 using GraphicsCpu::PixelLine;
 using GraphicsCpu::profileImageLine;
-using Format = GraphicsImagePixelFormat;
-
-GraphicsImage image(Format format, int width, int height, int stride, const std::vector<std::uint8_t>& bytes)
-{
-    GraphicsFrameAssembler builder;
-    auto reservation = builder.reserve<std::uint8_t>(bytes.size());
-    assert(reservation);
-    std::memcpy(reservation.value().data(), bytes.data(), bytes.size());
-    GraphicsImage result;
-    result.width = width;
-    result.height = height;
-    result.stride = stride;
-    result.pixelFormat = format;
-    result.pixels = builder.seal(std::move(reservation).value());
-    return result;
-}
+using Format = GraphicsPixelFormat;
 
 template<class T>
-GraphicsImage padded(Format format, int width, int height, int stride, const std::vector<T>& values)
+GraphicsImageHandle padded(Format format, int width, int height, int stride, const std::vector<T>& values)
 {
     assert(values.size() == static_cast<std::size_t>(width * height));
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(height * stride), 0xFE);
-    for (int y = 0; y < height; ++y)
-        std::memcpy(bytes.data() + y * stride, values.data() + y * width, width * sizeof(T));
-    return image(format, width, height, stride, bytes);
+    return publishedImage(paddedImage(format, width, height, stride, values));
 }
 
 void roundedReversedAndClampedPath()
 {
-    const auto frame = padded<std::int32_t>(Format::Mono32Signed, 5, 3, 23,
+    const auto frame = padded<std::int32_t>(Format::Data32s, 5, 3, 23,
         {-2147483647 - 1, 1, 2, 3, 4, 5, -16777217, 16777217, 8, 9, 10, 11, 12, -73, 2147483647});
     const auto forward = profileImageLine(frame, {0, 0, 4, 2});
     const auto reverse = profileImageLine(frame, {9, 6, -9, -6});
@@ -78,7 +61,7 @@ void defaultAndCollapsedPaths()
     assert(collapsed->values == center->values && collapsed->distance == std::vector<double>({0., 1., 2.}));
     // A line-selected ROI (not the profile) clamps once and visits just that
     // one endpoint. It must never inherit the profile's second null fallback.
-    const auto roiPath = GraphicsCpu::detail::sampledLine({11, 0, 12, 0}, frame.width, frame.height);
+    const auto roiPath = GraphicsCpu::detail::sampledLine({11, 0, 12, 0}, frame->width, frame->height);
     assert(roiPath.count == 1 && roiPath.line.x1 == 2 && roiPath.line.y1 == 0);
     const auto singleton = profileImageLine(padded<std::uint8_t>(Format::Mono8, 1, 3, 2, {7, 8, 9}), {});
     assert(singleton && singleton->values == std::vector<double>({8.}) && singleton->distance == std::vector<double>({0.}));
@@ -86,8 +69,7 @@ void defaultAndCollapsedPaths()
 
 void scalarStorageAndNonfiniteValues()
 {
-    auto le = image(Format::Mono16, 2, 2, 5, {0x02, 0x01, 0x00, 0xF0, 0xEE, 0xAA, 0xBB, 0x0C, 0xAD, 0xEE});
-    le.declaredMonoSourceBits = 12;
+    const auto le = publishedImage({2, 2, Format::Mono16, {0x02, 0x01, 0x00, 0xF0, 0xEE, 0xAA, 0xBB, 0x0C, 0xAD, 0xEE}, 5, 12});
     const auto words = profileImageLine(le, {0, 0, 1, 1});
     assert(words && words->values == std::vector<double>({258., 44300.})); // whole 0xAD0C word
     const auto wide = profileImageLine(padded<std::uint32_t>(Format::Mono32, 2, 1, 9,
@@ -95,19 +77,18 @@ void scalarStorageAndNonfiniteValues()
     assert(wide && wide->values == std::vector<double>({16777217., 4294967295.}));
     const auto nan = std::numeric_limits<float>::quiet_NaN();
     const auto inf = std::numeric_limits<float>::infinity();
-    const auto floats = profileImageLine(padded<float>(Format::Mono32Float, 5, 1, 23, {-3.5f, nan, inf, -inf, 2.5f}), {});
+    const auto floats = profileImageLine(padded<float>(Format::Mono32f, 5, 1, 23, {-3.5f, nan, inf, -inf, 2.5f}), {});
     assert(floats && floats->distance == std::vector<double>({0., 1., 2., 3., 4.}));
     assert(floats->values[0] == -3.5 && std::isnan(floats->values[1]) && floats->values[2] == inf
         && floats->values[3] == -inf && floats->values[4] == 2.5);
     assert(floats->statistics.count == 2 && floats->statistics.total == 5
         && floats->statistics.mean == -.5 && floats->statistics.stddev == 3.);
-    const auto invalid = profileImageLine(padded<float>(Format::Mono32Float, 3, 1, 13, {nan, inf, -inf}), {});
+    const auto invalid = profileImageLine(padded<float>(Format::Mono32f, 3, 1, 13, {nan, inf, -inf}), {});
     assert(invalid && std::isnan(invalid->values[0]) && invalid->values[1] == inf
         && invalid->values[2] == -inf && invalid->statistics.count == 0 && invalid->statistics.total == 3
         && invalid->statistics.minimum == 0 && invalid->statistics.maximum == 0);
-    le.stride = 1;
-    assert(!profileImageLine(le, {}));
-    assert(!profileImageLine(image(Format::BayerRG8, 2, 2, 2, {1, 2, 3, 4}), {}));
+    assert(!profileImageLine(GraphicsImageHandle(), {}));
+    assert(!profileImageLine(publishedImage({2, 2, Format::BayerRG8, {1, 2, 3, 4}}), {}));
 }
 
 } // namespace

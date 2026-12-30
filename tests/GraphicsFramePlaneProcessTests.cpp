@@ -188,7 +188,7 @@ void GraphicsFramePlaneProcessTests::killedProducerRetainedFrameSurvives()
     QTRY_VERIFY_WITH_TIMEOUT(accepted.session->isEpochDead(), graphics_test::hangLimitMs);
     {
         std::lock_guard<std::mutex> lock(mutex);
-        const auto& pixels = retained.images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(retained);
         QCOMPARE(pixels.size(), std::size_t{256});
         QCOMPARE(pixels[0], std::uint8_t{0x5a});
         QCOMPARE(pixels[255], std::uint8_t{0x5a});
@@ -262,20 +262,21 @@ void GraphicsFramePlaneProcessTests::retained127MpBayerSurvivesCleanProducerExit
         const auto& image = retained.images()[0].payload;
         QCOMPARE(image.width, FramePlaneTest::kLargeBayerWidth);
         QCOMPARE(image.height, FramePlaneTest::kLargeBayerHeight);
-        QCOMPARE(image.stride, FramePlaneTest::kLargeBayerWidth);
-        QCOMPARE(image.pixelFormat, GraphicsImagePixelFormat::BayerRG8);
-        QCOMPARE(image.bitsPerPixel, 8);
-        QCOMPARE(image.pixels.size(), bytes);
+        const auto& samples = imageBytesRef(retained);
+        QCOMPARE(retained.firstSourceComponent()->payload.layout.parts[0].raster->rowStrideBits.value(),
+                 std::uint64_t{8U} * FramePlaneTest::kLargeBayerWidth);
+        QCOMPARE(imageFormat(imageHandle(retained)), GraphicsPixelFormat::BayerRG8);
+        QCOMPARE(samples.size(), bytes);
         // The producer grant is Managed; the host retains the broker's read-only shared view.
-        const auto* shared = dynamic_cast<const GraphicsSharedAllocation*>(image.pixels.allocation().get());
+        const auto* shared = dynamic_cast<const GraphicsSharedAllocation*>(samples.allocation().get());
         QVERIFY(shared);
         QVERIFY(shared->isReadOnlyView());
         QCOMPARE(shared->provenance().kind, GraphicsSharedProvenance::Kind::BrokerLocalView);
         QCOMPARE(shared->origin(), GraphicsAllocationOrigin::Borrowed);
         QCOMPARE(shared->state(), GraphicsAllocationState::Published);
-        QCOMPARE(image.pixels[0], std::uint8_t{0x3dU});
-        QCOMPARE(image.pixels[bytes / 2U], std::uint8_t{0x67U});
-        QCOMPARE(image.pixels[bytes - 1U], std::uint8_t{0x98U});
+        QCOMPARE(samples[0], std::uint8_t{0x3dU});
+        QCOMPARE(samples[bytes / 2U], std::uint8_t{0x67U});
+        QCOMPARE(samples[bytes - 1U], std::uint8_t{0x98U});
         hostViewLife = shared->life();
         QVERIFY(hostViewLife.alive());
         QCOMPARE(engine.stats().publishedBytes, credit);
@@ -380,9 +381,9 @@ struct OfferProbeRig
                 // A stream of results must not pin one credit per result: validate each as it arrives and keep it only on request.
                 bool complete = false;
                 if (frame.images().size() == 2U) {
-                    const auto& first = frame.images()[0].payload.pixels;
+                    const auto& first = imageBytesRef(frame);
                     const auto identity = broker.identifyLocalView(*first.allocation().get());
-                    complete = first[0] == 0x11U && frame.images()[1].payload.pixels.size() == 256U && identity.hasValue()
+                    complete = first[0] == 0x11U && imageBytesRef(frame, 1).size() == 256U && identity.hasValue()
                         && identity.value().allocationId == expectedBacking.load() && route.size() == 1U;
                 }
                 (complete ? completeResults : partialResults).fetch_add(1U);
@@ -680,7 +681,7 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
         QCOMPARE(reportLines.back(), expected);
     };
     const auto identityOf = [&](const GraphicsFrame& result) {
-        const auto identity = rig.broker.identifyLocalView(*result.images()[0].payload.pixels.allocation().get());
+        const auto identity = rig.broker.identifyLocalView(*imageBytesRef(result).allocation().get());
         return identity.hasValue() ? identity.value() : GraphicsBrokerBackingIdentity{};
     };
 
@@ -690,12 +691,12 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{1U}, graphics_test::hangLimitMs);
     GraphicsFrame passed = rig.receivedFrame(0U);
     QCOMPARE(passed.images().size(), std::size_t{2U});
-    QCOMPARE(passed.images()[0].payload.pixels[0], std::uint8_t{0x11U});
-    QCOMPARE(passed.images()[1].payload.pixels[0], std::uint8_t{0x22U});
+    QCOMPARE(imageBytesRef(passed)[0], std::uint8_t{0x11U});
+    QCOMPARE(imageBytesRef(passed, 1)[0], std::uint8_t{0x22U});
     QCOMPARE(identityOf(passed).allocationId, backing);
     QCOMPARE(rig.receivedRoute(0U), std::vector<std::uint8_t>{0xAAU});
     // Both images are ranges of one backing: the alias survives the transaction.
-    QCOMPARE(passed.images()[0].payload.pixels.allocation().get(), passed.images()[1].payload.pixels.allocation().get());
+    QCOMPARE(imageBytesRef(passed).allocation().get(), imageBytesRef(passed, 1).allocation().get());
 
     // Mixed: the offered image as it is plus one new image the worker wrote on a granted credit.
     rig.send("MIX 0 77");
@@ -703,10 +704,10 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{2U}, graphics_test::hangLimitMs);
     GraphicsFrame mixed = rig.receivedFrame(1U);
     QCOMPARE(mixed.images().size(), std::size_t{2U});
-    QCOMPARE(mixed.images()[0].payload.pixels[0], std::uint8_t{0x11U});
-    QCOMPARE(mixed.images()[1].payload.pixels[0], std::uint8_t{77U});
+    QCOMPARE(imageBytesRef(mixed)[0], std::uint8_t{0x11U});
+    QCOMPARE(imageBytesRef(mixed, 1)[0], std::uint8_t{77U});
     QCOMPARE(identityOf(mixed).allocationId, backing);
-    const auto writerIdentity = rig.broker.identifyLocalView(*mixed.images()[1].payload.pixels.allocation().get());
+    const auto writerIdentity = rig.broker.identifyLocalView(*imageBytesRef(mixed, 1).allocation().get());
     QVERIFY(writerIdentity.hasValue());
     QVERIFY(writerIdentity.value().allocationId != backing);
 
@@ -719,7 +720,7 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     QTRY_COMPARE_WITH_TIMEOUT(rig.receivedFrameCount(), std::size_t{4U}, graphics_test::hangLimitMs);
     GraphicsFrame published = rig.receivedFrame(2U);
     GraphicsFrame republished = rig.receivedFrame(3U);
-    QCOMPARE(republished.images()[0].payload.pixels[0], std::uint8_t{51U});
+    QCOMPARE(imageBytesRef(republished)[0], std::uint8_t{51U});
     QCOMPARE(identityOf(republished).allocationId, identityOf(published).allocationId);
 
     const GraphicsFramePlaneStats stats = session.stats();
@@ -735,7 +736,7 @@ void GraphicsFramePlaneProcessTests::workerTransactionsReachTheHostFromARealProc
     QVERIFY(rig.process.waitForFinished(graphics_test::hangLimitMs));
     QTRY_VERIFY_WITH_TIMEOUT(session.isEpochDead(), graphics_test::hangLimitMs);
     QTRY_COMPARE_WITH_TIMEOUT(rig.broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
-    QCOMPARE(passed.images()[0].payload.pixels[0], std::uint8_t{0x11U}); // still readable after the worker is gone
+    QCOMPARE(imageBytesRef(passed)[0], std::uint8_t{0x11U}); // still readable after the worker is gone
     passed = {};
     mixed = {};
     published = {};
@@ -838,7 +839,7 @@ void GraphicsFramePlaneProcessTests::runWorkerScenario(const bool paired, const 
     GraphicsFramePlaneHostCallbacks callbacks;
     callbacks.onFrame = [&](GraphicsPeerId peerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
         if (peerId == outputPeerId) {
-            lastOutput.store(batch[0].images()[0].payload.pixels[0], std::memory_order_relaxed);
+            lastOutput.store(imageBytesRef(batch[0])[0], std::memory_order_relaxed);
             outputAtNs.store(steadyNs(), std::memory_order_release);
             outputs.fetch_add(1U, std::memory_order_release);
         } else if (peerId == kDeviceId) {
@@ -1076,7 +1077,7 @@ void GraphicsFramePlaneProcessTests::exerciseReaders(bool fault)
     QTRY_COMPARE_WITH_TIMEOUT(broker.quarantinedBackingCount(), std::size_t{0}, graphics_test::hangLimitMs);
     {
         std::lock_guard<std::mutex> lock(mutex);
-        QCOMPARE(retained.images()[0].payload.pixels[0], std::uint8_t{0x5a});
+        QCOMPARE(imageBytesRef(retained)[0], std::uint8_t{0x5a});
     }
 }
 
@@ -1309,7 +1310,7 @@ void GraphicsFramePlaneProcessTests::quarantinedBackingNotRegrantedUntilExitProo
     GraphicsFramePlaneHostCallbacks callbacks;
     callbacks.onFrame = [&](GraphicsPeerId, GraphicsConnectionEpoch, GraphicsFrameBatchView batch) {
         const GraphicsFrame& frame = batch[0];
-        const std::uint8_t fill = frame.images()[0].payload.pixels[0];
+        const std::uint8_t fill = imageBytesRef(frame)[0];
         std::lock_guard<std::mutex> lock(mutex);
         observedFills.push_back(fill);
         if (retainOnHost) retained.push_back(frame);
@@ -1507,7 +1508,7 @@ void GraphicsFramePlaneProcessTests::fanOutDeliversToHealthyReadersWhenOneReader
     std::vector<HostFrameInfo> hostFrames;
     GraphicsFramePlaneHostCallbacks callbacks;
     callbacks.onFrame = [&](const GraphicsPeerId peerId, const GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch) {
-        const auto& pixels = batch[0].images()[0].payload.pixels;
+        const auto& pixels = imageBytesRef(batch[0]);
         HostFrameInfo info{
             peerId, epoch, pixels[0], pixels[pixels.size() - 1U], pixels.size(), pixels.allocation()->generation()};
         std::lock_guard<std::mutex> lock(mutex);

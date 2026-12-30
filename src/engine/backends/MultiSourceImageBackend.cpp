@@ -338,12 +338,12 @@ void MultiSourceImageBackend::whenPresented(std::function<void()> completion)
     }
 }
 
-void MultiSourceImageBackend::setImage(const GraphicsImage& image, const QString& sourcePixelText)
+void MultiSourceImageBackend::setImage(const GraphicsImageHandle& image, const QString& sourcePixelText)
 {
     setImage(image, kDefaultSourceId, tr("Default"), sourcePixelText);
 }
 
-void MultiSourceImageBackend::setImage(const GraphicsImage& image,
+void MultiSourceImageBackend::setImage(const GraphicsImageHandle& image,
                                        const QString& sourceId,
                                        const QString& sourceTitle,
                                        const QString& sourcePixelText,
@@ -363,7 +363,7 @@ void MultiSourceImageBackend::setImage(const GraphicsImage& image,
         if (valid) backend->reserveTarget();
         else backend->cancelTargetObservations();
     }
-    entry.latestNativeImage = valid ? std::optional<GraphicsImage>(image) : std::nullopt;
+    entry.latestNativeImage = valid ? image : GraphicsImageHandle{};
     entry.latestRasterCoverage = valid ? std::move(rasterCoverage) : nullptr;
     entry.latestImageContent = valid ? content : GraphicsContentKind::Unspecified;
     entry.latestRangeFrame.reset();
@@ -970,13 +970,13 @@ std::vector<Graphics2DPageState> MultiSourceImageBackend::pageStates() const
                 continue;
             }
             result.push_back({entry->id == kDefaultSourceId ? std::string() : entry->id.toStdString(),
-                              entry->title.toStdString(), entry->latestRangeFrame != nullptr});
+                              entry->title.toStdString(), bool(entry->latestRangeFrame)});
         }
         return result;
     }
     for (const auto* entry : displayableSources())
         result.push_back({entry->id == kDefaultSourceId ? std::string() : entry->id.toStdString(),
-                          entry->title.toStdString(), entry->latestRangeFrame != nullptr});
+                          entry->title.toStdString(), bool(entry->latestRangeFrame)});
     return result;
 }
 
@@ -2103,8 +2103,8 @@ void MultiSourceImageBackend::resetUnupdatedDefaultPage(std::vector<RetiredPage>
 {
     SourceEntry& defaultEntry = m_sources.front();
     if (m_updatedSourceIds.contains(defaultEntry.id)
-        || (!defaultEntry.latestNativeImage.has_value()
-            && defaultEntry.latestRangeFrame == nullptr))
+        || (!defaultEntry.latestNativeImage
+            && !defaultEntry.latestRangeFrame))
     {
         return;
     }
@@ -2138,28 +2138,19 @@ void MultiSourceImageBackend::resolveUpdatedActiveSource()
     }
 }
 
-void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame, const RangeFrameChannel channel)
+void MultiSourceImageBackend::setRangeFrame(GraphicsRangeHandle frame, const RangeFrameChannel channel)
 {
-    setRangeFrame(frame, channel, kDefaultSourceId, tr("Default"));
+    setRangeFrame(std::move(frame), channel, kDefaultSourceId, tr("Default"));
 }
 
-void MultiSourceImageBackend::setRangeFrame(const RangeFrame& frame,
-                                            const RangeFrameChannel channel,
-                                            const QString& sourceId,
-                                            const QString& sourceTitle)
-{
-    setRangeFrame(frame.isValid() ? std::make_shared<const RangeFrame>(frame) : nullptr,
-                  channel, sourceId, sourceTitle);
-}
-
-void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sharedFrame,
+void MultiSourceImageBackend::setRangeFrame(GraphicsRangeHandle sharedFrame,
                                             const RangeFrameChannel channel,
                                             const QString& sourceId,
                                             const QString& sourceTitle)
 {
     SourceEntry& entry = ensureSource(sourceId, sourceTitle);
     const bool wasDisplayable = isDisplayable(entry);
-    const bool valid = sharedFrame != nullptr && sharedFrame->isValid();
+    const bool valid = sharedFrame && sharedFrame->isValid();
     notePendingPayloadDropped(
         entry,
         valid ? graphics::PresentationPaintCounters::ContributionOutcome::Superseded
@@ -2172,7 +2163,7 @@ void MultiSourceImageBackend::setRangeFrame(std::shared_ptr<const RangeFrame> sh
     entry.latestNativeImage.reset();
     entry.latestRasterCoverage.reset();
     entry.latestImageContent = GraphicsContentKind::Unspecified;
-    entry.latestRangeFrame = valid ? std::move(sharedFrame) : nullptr;
+    entry.latestRangeFrame = valid ? std::move(sharedFrame) : GraphicsRangeHandle();
     entry.latestRangeChannel = channel;
     entry.latestSourcePixelText.clear();
     entry.presentationDirty = true;
@@ -2246,7 +2237,7 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
     bool visibleRangeChanged = false;
     for (SourceEntry& entry : m_sources)
     {
-        if (entry.latestRangeFrame == nullptr || !entry.latestRangeFrame->isValid())
+        if (!entry.latestRangeFrame || !entry.latestRangeFrame->isValid())
         {
             continue;
         }
@@ -2264,7 +2255,7 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
 void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel, const QString& sourceId)
 {
     SourceEntry* entry = source(sourceId);
-    if (entry == nullptr || entry->latestRangeFrame == nullptr || !entry->latestRangeFrame->isValid())
+    if (entry == nullptr || !entry->latestRangeFrame || !entry->latestRangeFrame->isValid())
     {
         return;
     }
@@ -2522,7 +2513,7 @@ QImage MultiSourceImageBackend::renderedSourceImage()
     return backend != nullptr ? backend->renderedSourceImage() : QImage();
 }
 
-std::optional<GraphicsImage> MultiSourceImageBackend::analysisSourceNativeImage() const
+GraphicsImageHandle MultiSourceImageBackend::analysisSourceNativeImage() const
 {
     return activeEntry()->latestNativeImage;
 }
@@ -2921,8 +2912,8 @@ QVector<const MultiSourceImageBackend::SourceEntry*> MultiSourceImageBackend::di
 
 bool MultiSourceImageBackend::hasValidPayload(const SourceEntry& entry) const
 {
-    return (entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid())
-        || (entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid());
+    return (entry.latestNativeImage.isValid())
+        || (bool(entry.latestRangeFrame) && entry.latestRangeFrame->isValid());
 }
 
 bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
@@ -2934,8 +2925,8 @@ bool MultiSourceImageBackend::isDisplayable(const SourceEntry& entry) const
     if (m_rangeSourcesVisible.has_value())
     {
         if (*m_rangeSourcesVisible)
-            return entry.latestRangeFrame != nullptr && entry.latestRangeFrame->isValid();
-        return entry.latestNativeImage.has_value() && entry.latestNativeImage->isValid();
+            return bool(entry.latestRangeFrame) && entry.latestRangeFrame->isValid();
+        return entry.latestNativeImage.isValid();
     }
 
     const ImageViewBackend* const backend = entry.liveBackend();
@@ -2990,12 +2981,12 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     const QString entryId = entry.id;
     const std::uint64_t expectedEntryGeneration = entry.entryGeneration;
     const std::uint64_t expectedPayloadGeneration = entry.payloadGeneration;
-    const std::optional<GraphicsImage> nativeImage = entry.latestNativeImage;
+    const GraphicsImageHandle nativeImage = entry.latestNativeImage;
     const auto rasterCoverage = entry.latestRasterCoverage;
     const auto imageContent = entry.latestImageContent;
     const QString sourcePixelText = entry.latestSourcePixelText;
     const std::optional<ImageColorView> colorView = entry.colorView;
-    const std::shared_ptr<const RangeFrame> rangeFrame = entry.latestRangeFrame;
+    const GraphicsRangeHandle rangeFrame = entry.latestRangeFrame;
     const RangeFrameChannel rangeChannel = entry.latestRangeChannel;
     const std::size_t sourceSlotIndex = entry.sourceSlotIndex;
     // Detach this payload's deferred completions before any callback runs, so
@@ -3012,11 +3003,11 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
     }
 
     backend->setSourceSlotIndex(sourceSlotIndex);
-    if (nativeImage.has_value() && nativeImage->isValid())
+    if (nativeImage.isValid())
     {
         if (backendGuard != nullptr)
         {
-            backendGuard->setImage(*nativeImage, sourcePixelText, rasterCoverage, imageContent);
+            backendGuard->setImage(nativeImage, sourcePixelText, rasterCoverage, imageContent);
         }
         if (colorView.has_value() && backendGuard != nullptr)
         {
@@ -3038,7 +3029,7 @@ bool MultiSourceImageBackend::applyLatestPayload(SourceEntry& entry, const bool 
             }
         }
     }
-    else if (rangeFrame != nullptr && rangeFrame->isValid())
+    else if (rangeFrame && rangeFrame->isValid())
     {
         if (backendGuard != nullptr)
         {
@@ -3223,7 +3214,7 @@ void MultiSourceImageBackend::presentPendingImages()
         // replace only the existing latest payload slot, not the converting revision.
         // Empty input is a clear and must invalidate immediately.
         if (backend != nullptr && backend->conversionBusy()
-            && (entry->latestNativeImage.has_value() || entry->latestRangeFrame != nullptr))
+            && (entry->latestNativeImage || bool(entry->latestRangeFrame)))
         {
             // Viewport requests must not occupy the next conversion forever.
             // The next source reads the current viewport when it is selected.

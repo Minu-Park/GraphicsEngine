@@ -9,25 +9,17 @@ namespace ImageDisplayPlan
 {
 namespace
 {
-using Format = GraphicsImagePixelFormat;
 using Family = GraphicsImagePixelFamily;
 using namespace NativePixelDecoding;
 
-/** Rows are already a QImage format, so they are shown without conversion or tiles. */
-constexpr bool rowsAreQImageFormat(const Format format) noexcept
-{
-    return format == Format::Mono8 || format == Format::Mono16
-        || format == Format::RGB24 || format == Format::BGR24;
-}
-
-MonoRows packedMonoRows(const GraphicsImagePacking packing)
+MonoRows packedMonoRows(const ImageSampleOrder packing)
 {
     switch (packing)
     {
-    case GraphicsImagePacking::Packed: break;
-    case GraphicsImagePacking::LowBits: return MonoRows::LowBits;
-    case GraphicsImagePacking::HighBits: return MonoRows::HighBits;
-    case GraphicsImagePacking::PackedPairs: return MonoRows::PackedPairs;
+    case ImageSampleOrder::Packed: break;
+    case ImageSampleOrder::LowBits: return MonoRows::LowBits;
+    case ImageSampleOrder::HighBits: return MonoRows::HighBits;
+    case ImageSampleOrder::PackedPairs: return MonoRows::PackedPairs;
     }
     return MonoRows::Packed;
 }
@@ -124,12 +116,12 @@ void resolveRaster(Plan& plan, const quint8 declaredBits, ImageColorView view)
     plan.view = view;
 }
 
-quint8 nativeWindowBits(const GraphicsImage& source, const GraphicsImagePixelFormatInfo& info) noexcept
+quint8 nativeWindowBits(const GraphicsImageReader& source, const GraphicsImageLayout& info) noexcept
 {
     if (info.family != Family::Mono || info.componentBits <= 8U || info.componentBits > 16U)
         return 0U;
-    return source.declaredMonoSourceBits > 0U && source.declaredMonoSourceBits <= 16U
-        ? source.declaredMonoSourceBits : info.componentBits;
+    return source.significantBits > 0U && source.significantBits <= 16U
+        ? source.significantBits : info.componentBits;
 }
 
 ImageColorView nativeSourceView(ImageColorView view, const quint8 windowBits)
@@ -149,24 +141,23 @@ ImageColorView nativeSourceView(ImageColorView view, const quint8 windowBits)
     return view;
 }
 
-Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
+Plan resolveNative(const GraphicsImageReader& source, ImageColorView& view,
                    const QSize& presentationSize, const ImageColorView* scalarWindow)
 {
-    const auto format = source.pixelFormat;
-    const auto& info = graphicsImagePixelFormatInfo(format);
+    const auto& info = source.info;
     Plan plan;
     plan.componentBits = info.componentBits;
     plan.componentCount = info.componentCount;
     plan.bgr = info.bgr;
     plan.alpha = info.alpha;
     plan.cbFirst = info.cbFirst;
-    plan.rgba32 = format == Format::RGBA32;
-    plan.floatingScalar = format == Format::Mono32Float;
+    plan.rgba32 = info.rgba32();
+    plan.floatingScalar = info.type == GraphicsSampleType::Float;
 
     switch (info.family)
     {
     case Family::Mono:
-        if (rowsAreQImageFormat(format))
+        if (info.raster())
         {
             plan.decoder = Decoder::SourceView;
             plan.hover = Hover::Scalar;
@@ -199,7 +190,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         // count and omit X padding. RGBX does not need a converted readout.
         if (info.componentBits == 8) plan.hover = Hover::PackedRgb8;
         if (info.componentBits > 8 && info.componentBits <= 16) plan.hover = Hover::RgbFullDepth;
-        if (rowsAreQImageFormat(format))
+        if (info.raster())
         {
             plan.decoder = Decoder::SourceView;
             plan.sampleFormat = info.bgr ? QImage::Format_BGR888 : QImage::Format_RGB888;
@@ -236,11 +227,11 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         break;
     }
 
-    if (!rowsAreQImageFormat(format) && info.componentBits != 0U)
+    if (!info.raster() && info.componentBits != 0U)
     {
         const bool phaseSensitive = plan.decoder == Decoder::Bayer || plan.decoder == Decoder::BiColor;
         const bool ycbcr422 = plan.decoder == Decoder::YCbCr422;
-        const int storedBits = GraphicsImageValidation::storedBitsPerPixel(format, source.packing);
+        const int storedBits = source.storedBits;
         plan.tile = {info.componentBits, info.componentCount, phaseSensitive, ycbcr422, storedBits};
         const int byteAlignment = 8 / std::gcd(storedBits, 8);
         plan.tileAlignment = phaseSensitive || ycbcr422 ? std::lcm(byteAlignment, 2) : byteAlignment;
@@ -254,9 +245,9 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         view.scalarMinimum = scalarWindow->scalarMinimum;
         view.scalarMaximum = scalarWindow->scalarMaximum;
     }
-    if ((format == Format::Mono16 || format == Format::Mono32)
-        && source.declaredMonoSourceBits < info.componentBits)
-        plan.declaredMonoStatusBits = source.declaredMonoSourceBits;
+    if ((info.mono(16) || (info.mono(32) && info.type == GraphicsSampleType::Unsigned))
+        && source.significantBits < info.componentBits)
+        plan.declaredMonoStatusBits = source.significantBits;
     resolveRaster(plan, windowBits, view);
     const quint8 rgbMask = static_cast<quint8>(view.mask & kRgbChannelMask);
     const bool allChannels = view.model == ColorLayerModel::Source
@@ -267,7 +258,7 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
         && (plan.decoder == Decoder::SourceView || plan.decoder == Decoder::Rgba32View);
     if (plan.decoder == Decoder::Bayer && info.componentBits == 8U && allChannels)
         plan.profile = &ImageRenderingPolicy::kBayer8;
-    if (format == Format::Mono12 && source.packing == GraphicsImagePacking::Packed
+    if (info.mono(12) && source.packing == ImageSampleOrder::Packed
         && view.model == ColorLayerModel::Mono && view.monoWindowBits == 8U)
         plan.profile = &ImageRenderingPolicy::kMono12Packed;
 
@@ -279,13 +270,13 @@ Plan resolveNative(const GraphicsImage& source, ImageColorView& view,
 }
 }
 
-Plan resolve(const GraphicsImage& source, const ImageColorView& view, const QSize& presentationSize)
+Plan resolve(const GraphicsImageReader& source, const ImageColorView& view, const QSize& presentationSize)
 {
     ImageColorView requestedView = view;
     return resolveNative(source, requestedView, presentationSize, nullptr);
 }
 
-Plan resolveNewSource(const GraphicsImage& source, ImageColorView& view,
+Plan resolveNewSource(const GraphicsImageReader& source, ImageColorView& view,
                        const ImageColorView& scalarWindow)
 {
     return resolveNative(source, view, {}, &scalarWindow);
@@ -315,7 +306,7 @@ Plan resolveRange(const ImageColorView& view)
     return plan;
 }
 
-Plan forNativeDecode(Plan plan, const GraphicsImage& source,
+Plan forNativeDecode(Plan plan, const GraphicsImageReader& source,
                      const QSize& presentationSize, const quint8 rgbMask)
 {
     plan.rgbMask = rgbMask;

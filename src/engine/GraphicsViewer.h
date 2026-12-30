@@ -1338,7 +1338,7 @@ private:
     [[nodiscard]] const std::optional<InitialView3D>& pointCloudHintForActiveResource() const noexcept;
     /** @brief Returns the explicitly linked original grid of direct geometry. */
     template<class Resource>
-    [[nodiscard]] const RangeFrame* sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const;
+    [[nodiscard]] GraphicsRangeHandle sourceGridForResource(GraphicsResourceView<Resource> resources, const QString& activeId) const;
     /** @brief Returns the image page key, distinct from source-local resource identity. */
     [[nodiscard]] QString activeImagePageId() const;
     /** Page ID of the active range resource, or empty when none is installed. */
@@ -1383,7 +1383,7 @@ private:
      * (or a shared empty frame) and is never null, so mirrors alias resources instead of
      * copying payloads. `syncActiveViewProjection()` and `clearActiveViewProjection()` own
      * root, slot and cohort selection projection; derived-geometry completion and primary
-     * commit/reset paths update derived counts and transient live-mesh/pixel-text mirrors.
+     * commit/reset paths update derived counts and the transient pixel-text mirror.
      * Once an active source is selected, an inactive source commit leaves it untouched.
      */
     struct ActiveViewProjection
@@ -1397,17 +1397,16 @@ private:
         QString activeRangeResourceId;
         QString activePointCloudResourceId;
         QString activeSurfaceResourceId;
-        /** Alias of the active point-cloud resource in `root`. */
-        std::shared_ptr<const PointCloudData> pointCloudData;
-        /** Alias of the active surface resource in `root`. */
-        std::shared_ptr<const SurfaceMeshData> surfaceMeshData;
+        /** The active point cloud of `root`. */
+        GraphicsPointCloudHandle pointCloud;
+        /** The active surface of `root`. */
+        GraphicsSurfaceHandle surfaceMesh;
         std::optional<InitialView3D> rangeInitialView;
         std::optional<InitialView3D> surfaceInitialView;
         std::optional<InitialView3D> pointCloudInitialView;
         std::size_t pointCloudPointCount = 0;
         std::size_t surfaceMeshPointCount = 0;
         std::size_t surfaceMeshTriangleCount = 0;
-        bool hasLiveSurfaceMeshData = false;
         QString imageSourcePixelText;
     };
 
@@ -1600,7 +1599,7 @@ private:
     std::unique_ptr<graphics::presentation::DerivedBuildPipeline> m_derivedBuildPipeline;
     std::shared_ptr<GraphicsViewerRangeTopology> m_cachedSurfaceTopology;
     /** Source grid of the derived geometry currently in the 3D view, or null. */
-    std::shared_ptr<const RangeFrame> m_displayedDerivedSource;
+    GraphicsRangeHandle m_displayedDerivedSource;
     bool m_derivedBuildTaskActive = false;
     /** A view reset or tab camera restore made while a build was in flight; it also applies to the result. */
     struct DerivedViewReset

@@ -44,9 +44,9 @@ using GraphicsRasterCoverage = std::variant<std::vector<GraphicsRasterCoverageRe
  * component, an optional ordered part index identifies that part's declared
  * grid (zero is a real index). Without a part index, the value applies to the
  * owning component's declared grid, or the standalone / independently derived
- * image's own grid. Exact image aliases refer to the original coverage report
- * rather than storing a second report. Dimensions and source identity remain
- * on the owning resource; they are not repeated in this value.
+ * image's own grid. An image without a report uses the one of the component with
+ * its samples. Dimensions and source identity remain on the owning resource;
+ * they are not repeated in this value.
  */
 struct GraphicsRasterCoverageReport
 {

@@ -113,12 +113,12 @@ std::optional<MeasurementSnapshot> AnalysisSourceResolver::capture(
         return std::nullopt;
     }
 
-    if (m_context.scene.nativeImage.has_value() && m_context.scene.nativeImage->isValid())
+    if (m_context.scene.nativeImage.isValid())
     {
         auto snapshot = MeasurementSnapshot::fromGraphicsImage(
             sourceId,
             m_context.generation,
-            *m_context.scene.nativeImage,
+            m_context.scene.nativeImage,
             m_context.imageSourceFormat);
         snapshot.rasterCoverage = m_context.rasterCoverage;
         return snapshot;

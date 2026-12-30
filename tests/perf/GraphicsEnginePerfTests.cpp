@@ -14,6 +14,7 @@
  * behavior-neutral changes.
  */
 
+#include "../GraphicsImageFixture.h"
 #include "engine/GraphicsViewer.h"
 #include "PerfPresentation.h"
 #include "engine/GraphicsFileDialog.h"
@@ -25,6 +26,7 @@
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/backends/ImageViewBackend.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
+#include "../GraphicsResourceFixture.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "graphics/image/ImageViewWidget.h"
@@ -477,17 +479,18 @@ std::uint64_t hashDrawPayload(const ge::rhi::DrawPayload& payload)
  * are NaN; Intensity carries a 2% field mask. Confidence is included only for
  * frames of at most 4 MP to bound the 12 MP working set.
  */
-RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t nanSeed, const double phase)
+RangeFrame makeRangeFrame(GraphicsFrameAssembler& builder, const int width, const int height,
+                          const std::uint64_t nanSeed, const double phase)
 {
     RangeFrame frame;
     frame.width = width;
     frame.height = height;
+    frame.lengthUnit = GraphicsLengthUnit::Millimeter;
     frame.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     frame.xScale = 0.01;
     frame.yScale = 0.01;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     const bool withConfidence = count <= 4'000'000U;
-    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto zRes = builder.reserve<float>(count);
     auto iRes = builder.reserve<float>(count);
     auto mRes = builder.reserve<std::uint8_t>(count);
@@ -520,44 +523,50 @@ RangeFrame makeRangeFrame(const int width, const int height, const std::uint64_t
             }
         }
     }
-    frame.zValues = builder.seal(std::move(zWrite));
-    frame.intensity = builder.seal(std::move(iWrite));
-    frame.intensityValidMask = builder.seal(std::move(mWrite));
+    GraphicsResourceSamples samples(builder, "range", {}, width, height);
+    samples.add(builder.seal(std::move(zWrite)), GraphicsChannelRole::CoordinateC, frame.z.samples);
+    samples.add(builder.seal(std::move(iWrite)), GraphicsChannelRole::Intensity, frame.intensity.samples);
+    samples.add(builder.seal(std::move(mWrite)), GraphicsChannelRole::Validity, frame.intensity.validity);
     if (cWrite)
     {
-        frame.confidence = builder.seal(std::move(*cWrite));
+        samples.add(builder.seal(std::move(*cWrite)), GraphicsChannelRole::Confidence,
+                    frame.confidence.samples);
     }
     return frame;
 }
 
-GraphicsImage makeImage(const GraphicsImagePixelFormat format, const int width, const int height, const std::uint64_t seed)
+GraphicsFrame makeRangeFrameFixture(const int width, const int height, const std::uint64_t nanSeed,
+                                    const double phase)
 {
-    const int stride = static_cast<int>(GraphicsImageValidation::minimumRowBytes(
-        format, GraphicsImagePacking::Packed, width));
-    const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
-    const std::uint8_t bpp = GraphicsImageValidation::packedBitsPerPixel(format);
-    const std::size_t alignment = bpp >= 32U ? alignof(std::uint32_t) : (bpp >= 16U ? alignof(std::uint16_t) : 1U);
     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-    auto regionRes = builder.reserve<std::uint8_t>(size, alignment);
-    if (!regionRes) return {};
-    GraphicsWriteRegion<std::uint8_t> region = std::move(regionRes).value();
+    builder.addRange("range", makeRangeFrame(builder, width, height, nanSeed, phase), "Range");
+    auto published = std::move(builder).publish();
+    return published ? std::move(published).value() : GraphicsFrame{};
+}
+
+ImageSamples makeImage(const GraphicsPixelFormat format, const int width, const int height, const std::uint64_t seed)
+{
+    using namespace graphics_frame_detail;
+    StandardImagePlan plan;
+    if (planStandardImage(format, width, height, 0, plan) != nullptr) return {};
+    const int stride = static_cast<int>(plan.rowBytes);
+    const std::size_t size = static_cast<std::size_t>(stride) * static_cast<std::size_t>(height);
+    ImageSamples image;
+    image.width = width;
+    image.height = height;
+    image.format = format;
+    image.stride = stride;
+    image.bytes.resize(size);
     Lcg random(seed);
     // Smooth gradient plus noise keeps decoded images non-trivial but deterministic.
     for (int y = 0; y < height; ++y)
     {
-        std::uint8_t* row = region.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+        std::uint8_t* row = image.bytes.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
         for (int x = 0; x < stride; ++x)
         {
             row[x] = static_cast<std::uint8_t>(((x * 7) ^ (y * 3)) + (random.next() & 0x0FU));
         }
     }
-    GraphicsImage image;
-    image.pixels = builder.seal(std::move(region));
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.pixelFormat = format;
-    image.bitsPerPixel = bpp;
     return image;
 }
 
@@ -804,16 +813,19 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
     }
     const bool heavy = static_cast<qint64>(width) * height > 4'000'000;
     // A and B share the invalid pattern (stable topology); C changes it.
-    const RangeFrame frameA = makeRangeFrame(width, height, 11U, 0.0);
-    const RangeFrame frameB = makeRangeFrame(width, height, 11U, 0.7);
-    const RangeFrame frameC = makeRangeFrame(width, height, 23U, 0.3);
+    const GraphicsFrame frameA = makeRangeFrameFixture(width, height, 11U, 0.0);
+    const GraphicsFrame frameB = makeRangeFrameFixture(width, height, 11U, 0.7);
+    const GraphicsFrame frameC = makeRangeFrameFixture(width, height, 23U, 0.3);
+    const GraphicsRangeHandle handleA(frameA, frameA.ranges().front());
+    const GraphicsRangeHandle handleB(frameB, frameB.ranges().front());
+    const GraphicsRangeHandle handleC(frameC, frameC.ranges().front());
 
     {
         RangeFrameImageConverter converter;
         QImage displayed; // Retained like the displayed image, so buffer reuse is realistic.
         runner.run({workload, names[0], heavy, {},
-                    [&](const int i) { displayed = converter.convert(i % 2 == 0 ? frameA : frameB, RangeFrameChannel::Range); },
-                    [&]() { return hashImage(converter.convert(frameA, RangeFrameChannel::Range)); },
+                    [&](const int i) { displayed = converter.convert(i % 2 == 0 ? handleA : handleB, RangeFrameChannel::Range); },
+                    [&]() { return hashImage(converter.convert(handleA, RangeFrameChannel::Range)); },
                     QStringLiteral("RangeFrameImageConverter::convert, Range channel, result retained between iterations")});
     }
     {
@@ -822,11 +834,11 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         runner.run({workload, names[1], heavy, {},
                     [&](const int i) {
                         auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(
-                            i % 2 == 0 ? frameA : frameB, topology);
+                            i % 2 == 0 ? handleA : handleB, topology);
                         if (prepared) topology = std::move(prepared->topology);
                     },
                     [&]() {
-                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frameA);
+                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handleA);
                         return prepared ? hashNativeSurface(*prepared) : 0U;
                     },
                     QStringLiteral("prepareRangeSurface, same invalid pattern; topology retained")});
@@ -837,11 +849,11 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         runner.run({workload, names[2], heavy, {},
                     [&](const int i) {
                         auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(
-                            i % 2 == 0 ? frameA : frameC, topology);
+                            i % 2 == 0 ? handleA : handleC, topology);
                         if (prepared) topology = std::move(prepared->topology);
                     },
                     [&]() {
-                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(frameC);
+                        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(handleC);
                         return prepared ? hashNativeSurface(*prepared) : 0U;
                     },
                     QStringLiteral("prepareRangeSurface, alternating invalid pattern; topology rebuilt")});
@@ -855,9 +867,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
-        seedBuilder.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seedBuilder).publish().value());
+        engine.setFrame(frameA);
         engine.setDisplayMode(mode);
         pumpEvents(50);
         GraphicsFrame next;
@@ -865,7 +875,7 @@ void runRangeWorkload(Runner& runner, const QString& workload, const int width, 
                     [&](const int i)
                     {
                         GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
-                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        nextBuilder.revise(i % 2 == 0 ? frameA : frameB);
                         next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
@@ -891,50 +901,50 @@ void runPointCloudWorkload(Runner& runner)
     {
         return;
     }
-    const RangeFrame frameA = makeRangeFrame(4000, 3000, 11U, 0.0);
-    const RangeFrame frameB = makeRangeFrame(4000, 3000, 11U, 0.7);
-    PointCloudData built;
+    const GraphicsFrame frameA = makeRangeFrameFixture(4000, 3000, 11U, 0.0);
+    const GraphicsFrame frameB = makeRangeFrameFixture(4000, 3000, 11U, 0.7);
+    const GraphicsRangeHandle handleA(frameA, frameA.ranges().front());
+    const GraphicsRangeHandle handleB(frameB, frameB.ranges().front());
+    GraphicsPointCloudHandle built;
     runner.run({workload, names[0], true, {},
                 [&](const int i) {
-                    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
                     built = RangeFrameGeometryBuilder::buildPointCloud(
-                        builder, i % 2 == 0 ? frameA : frameB).value();
+                        GraphicsFrameContext::local(), i % 2 == 0 ? handleA : handleB).value();
                 },
                 [&]()
                 {
-                    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-                    const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, frameA).value();
-                    return fnv1a(cloud.xyz.data(), cloud.xyz.size() * sizeof(float));
+                    const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                        GraphicsFrameContext::local(), handleA).value();
+                    const CloudSamples samples = pointSamples(cloud);
+                    return fnv1a(samples.xyz.data(), samples.xyz.size() * sizeof(float));
                 },
                 QStringLiteral("RangeFrameGeometryBuilder::buildPointCloud")});
     {
-        GraphicsFrameAssembler builderA(GraphicsFrameContext::local());
         std::vector<std::size_t> rowsA;
-        const PointCloudData cloudA = RangeFrameGeometryBuilder::buildPointCloud(
-            builderA, frameA, true, &rowsA).value();
-        GraphicsFrameAssembler builderB(GraphicsFrameContext::local());
+        const auto cloudA = RangeFrameGeometryBuilder::buildPointCloud(
+            GraphicsFrameContext::local(), handleA, true, &rowsA).value();
         std::vector<std::size_t> rowsB;
-        const PointCloudData cloudB = RangeFrameGeometryBuilder::buildPointCloud(
-            builderB, frameB, true, &rowsB).value();
-        const auto sourceA = std::make_shared<const RangeFrame>(frameA);
-        const auto sourceB = std::make_shared<const RangeFrame>(frameB);
-        PointCloudData next;
-        std::shared_ptr<const RangeFrame> nextSource;
+        const auto cloudB = RangeFrameGeometryBuilder::buildPointCloud(
+            GraphicsFrameContext::local(), handleB, true, &rowsB).value();
+        (void)cloudA;
+        (void)cloudB;
+        const GraphicsRangeHandle sourceA = handleA;
+        const GraphicsRangeHandle sourceB = handleB;
+        GraphicsRangeHandle nextSource;
         std::vector<std::size_t> nextRows;
         std::optional<ge::rhi::DrawPayload> lastPayload;
         runner.run({workload, names[1], true,
                     [&](const int i) {
-                        next = i % 2 == 0 ? cloudA : cloudB;
                         nextSource = i % 2 == 0 ? sourceA : sourceB;
                         nextRows = i % 2 == 0 ? rowsA : rowsB;
                     },
                     [&](const int) {
-                        lastPayload = ge::rhi::makeDrawPayload(next,
+                        lastPayload = ge::rhi::makeDrawPayload(
                             ge::rhi::OrganizedSource{nextSource, std::move(nextRows), 1, {}, {}});
                     },
                     [&]() {
                         std::vector<std::size_t> rows = rowsA;
-                        const auto payload = ge::rhi::makeDrawPayload(cloudA,
+                        const auto payload = ge::rhi::makeDrawPayload(
                             ge::rhi::OrganizedSource{sourceA, std::move(rows), 1, {}, {}});
                         return payload ? hashDrawPayload(*payload) : 0U;
                     },
@@ -945,9 +955,7 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
-        seedBuilder.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seedBuilder).publish().value());
+        engine.setFrame(frameA);
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
@@ -965,7 +973,7 @@ void runPointCloudWorkload(Runner& runner)
                             return;
                         }
                         GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
-                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        nextBuilder.revise(i % 2 == 0 ? frameA : frameB);
                         next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int) { engine.setFrame(std::move(next)); },
@@ -979,9 +987,7 @@ void runPointCloudWorkload(Runner& runner)
         GraphicsViewer engine(GraphicsFrameContext::local());
         engine.resize(1280, 800);
         engine.show();
-        GraphicsFrameAssembler seedBuilder(GraphicsFrameContext::local());
-        seedBuilder.addRange("range", frameA, "Range");
-        engine.setFrame(std::move(seedBuilder).publish().value());
+        engine.setFrame(frameA);
         engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
         (void)waitForEnginePresentation(engine);
         GraphicsFrame next;
@@ -990,7 +996,7 @@ void runPointCloudWorkload(Runner& runner)
                     [&](const int i)
                     {
                         GraphicsFrameAssembler nextBuilder(GraphicsFrameContext::local());
-                        nextBuilder.addRange("range", i % 2 == 0 ? frameA : frameB, "Range");
+                        nextBuilder.revise(i % 2 == 0 ? frameA : frameB);
                         next = std::move(nextBuilder).publish().value();
                     },
                     [&](const int i)
@@ -1015,16 +1021,16 @@ void runPointCloudWorkload(Runner& runner)
 struct FormatCase
 {
     const char* name;
-    GraphicsImagePixelFormat format;
+    GraphicsPixelFormat format;
 };
 
 constexpr FormatCase kFormats[] = {
-    {"mono8", GraphicsImagePixelFormat::Mono8},
-    {"mono12packed", GraphicsImagePixelFormat::Mono12},
-    {"rgb24", GraphicsImagePixelFormat::RGB24},
-    {"ycbcr422", GraphicsImagePixelFormat::YCbCr422_8},
-    {"bayerrg12", GraphicsImagePixelFormat::BayerRG12},
-    {"rgb48", GraphicsImagePixelFormat::RGB48},
+    {"mono8", GraphicsPixelFormat::Mono8},
+    {"mono12packed", GraphicsPixelFormat::Mono12p},
+    {"rgb24", GraphicsPixelFormat::RGB8},
+    {"ycbcr422", GraphicsPixelFormat::YCbCr422_8},
+    {"bayerrg12", GraphicsPixelFormat::BayerRG12p},
+    {"rgb48", GraphicsPixelFormat::RGB16},
 };
 
 enum class ViewMode
@@ -1048,11 +1054,11 @@ void configureView(ImageViewBackend& backend, const ViewMode mode)
 /** Two alternating frames so every iteration presents a changed image. */
 struct ImagePair
 {
-    GraphicsImage a;
-    GraphicsImage b;
+    ImageSamples a;
+    ImageSamples b;
 };
 
-ImagePair makeImagePair(const GraphicsImagePixelFormat format, const int width, const int height)
+ImagePair makeImagePair(const GraphicsPixelFormat format, const int width, const int height)
 {
     return {makeImage(format, width, height, 3U), makeImage(format, width, height, 5U)};
 }
@@ -1080,10 +1086,12 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
         return;
     }
     const ImagePair& pair = images();
+    const auto sourceA = publishedImage(pair.a);
+    const auto sourceB = publishedImage(pair.b);
     ImageViewBackend backend;
     backend.resize(view.viewport);
     backend.show();
-    backend.setImage(pair.a);
+    backend.setImage(sourceA);
     configureView(backend, view.mode);
     if (view.colorView.has_value())
     {
@@ -1097,7 +1105,7 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
     runner.run({workload, name, heavy, {},
                 [&](const int i)
                 {
-                    backend.setImage(i % 2 == 0 ? pair.a : pair.b);
+                    backend.setImage(i % 2 == 0 ? sourceA : sourceB);
                     if (!waitForPresentation(backend))
                     {
                         timedOut = true;
@@ -1107,7 +1115,7 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
                 },
                 [&]()
                 {
-                    backend.setImage(pair.a);
+                    backend.setImage(sourceA);
                     (void)waitForPresentation(backend);
                     return hashImage(backend.widget()->image());
                 },
@@ -1116,7 +1124,7 @@ void runImageStage(Runner& runner, const QString& workload, const QString& name,
 }
 
 void runImageStage(Runner& runner, const QString& workload, const QString& name,
-                   const GraphicsImagePixelFormat format, const ViewMode mode, const QString& note,
+                   const GraphicsPixelFormat format, const ViewMode mode, const QString& note,
                    const std::optional<ImageColorView> colorView = std::nullopt)
 {
     std::optional<ImagePair> images;
@@ -1150,11 +1158,11 @@ void runImageWorkload(Runner& runner)
     redOnly.mask = 0x01U;
     const QString transformNote = QStringLiteral(
         "ImageViewBackend::setImage at 100%; full-frame ImageDisplayTransform on a direct format");
-    runImageStage(runner, workload, QStringLiteral("mono16.window.zoom100"), GraphicsImagePixelFormat::Mono16,
+    runImageStage(runner, workload, QStringLiteral("mono16.window.zoom100"), GraphicsPixelFormat::Mono16,
                   ViewMode::Zoom100, transformNote + QStringLiteral(" (default MSB Mono window)"));
-    runImageStage(runner, workload, QStringLiteral("rgb24.maskR.zoom100"), GraphicsImagePixelFormat::RGB24,
+    runImageStage(runner, workload, QStringLiteral("rgb24.maskR.zoom100"), GraphicsPixelFormat::RGB8,
                   ViewMode::Zoom100, transformNote + QStringLiteral(" (R channel only)"), redOnly);
-    runImageStage(runner, workload, QStringLiteral("bgr24.maskR.zoom100"), GraphicsImagePixelFormat::BGR24,
+    runImageStage(runner, workload, QStringLiteral("bgr24.maskR.zoom100"), GraphicsPixelFormat::BGR8,
                   ViewMode::Zoom100, transformNote + QStringLiteral(" (R channel only)"), redOnly);
 }
 
@@ -1174,12 +1182,12 @@ void runLargeImageWorkload(Runner& runner)
     std::optional<ImagePair> mono;
     const auto bayerImages = [&]() -> const ImagePair&
     {
-        if (!bayer) bayer = makeImagePair(GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight);
+        if (!bayer) bayer = makeImagePair(GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight);
         return *bayer;
     };
     const auto monoImages = [&]() -> const ImagePair&
     {
-        if (!mono) mono = makeImagePair(GraphicsImagePixelFormat::Mono8, kLargeImageWidth, kLargeImageHeight);
+        if (!mono) mono = makeImagePair(GraphicsPixelFormat::Mono8, kLargeImageWidth, kLargeImageHeight);
         return *mono;
     };
     struct LargeStage
@@ -1301,10 +1309,12 @@ std::uint64_t hashFile(const QString& path)
     return hash;
 }
 
-GraphicsDisplayOptions saveDisplayOptions(const GraphicsImagePixelFormat format)
+GraphicsDisplayOptions saveDisplayOptions(const GraphicsPixelFormat format)
 {
     GraphicsDisplayOptions options;
-    if (graphicsImageHasWideScalar(format))
+    const auto* const registered = graphics_frame_detail::registeredFormat(format);
+    const auto* const described = registered != nullptr ? graphics_channel_table::find(*registered) : nullptr;
+    if (described != nullptr && described->bits == 32U)
     {
         options.imageScalarAutoRange = false;
         options.imageScalarMinimum = -50.0;
@@ -1329,7 +1339,7 @@ struct SaveCase
 {
     const char* name;
     SaveSource source = SaveSource::Image;
-    GraphicsImagePixelFormat format;
+    GraphicsPixelFormat format;
     int width;
     int height;
     const char* extension;
@@ -1348,37 +1358,37 @@ void runSaveWorkload(Runner& runner)
     const QString workload = QStringLiteral("W9.save");
     const SaveCase cases[] = {
         {"small.mono8.640x480.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false},
+         GraphicsPixelFormat::Mono8, 640, 480, "png", false},
         {"small.mono8.640x480.png.engine.unicode", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false, false, false,
+         GraphicsPixelFormat::Mono8, 640, 480, "png", false, false, false,
          "저장-유니코드-경로.png"},
         {"small.mono8.640x480.png.engine.overwrite", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 640, 480, "png", false, false, true},
+         GraphicsPixelFormat::Mono8, 640, 480, "png", false, false, true},
         {"large.mono8.4096x4096.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 4096, 4096, "png", false},
+         GraphicsPixelFormat::Mono8, 4096, 4096, "png", false},
         {"large.mono8.4096x4096.tiff.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono8, 4096, 4096, "tiff", false},
+         GraphicsPixelFormat::Mono8, 4096, 4096, "tiff", false},
         {"large.mono16.4096x4096.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono16, 4096, 4096, "png", false},
+         GraphicsPixelFormat::Mono16, 4096, 4096, "png", false},
         {"127mp.bayerrg8.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", false},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", false},
         {"127mp.bayerrg8.png.engine.live", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight,
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight,
          "png", false, true},
         {"127mp.bayerrg8.png.image", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", true},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "png", true},
         {"127mp.bayerrg8.tiff.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "tiff", false},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "tiff", false},
         {"127mp.bayerrg8.gfd.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "gfd", false},
+         GraphicsPixelFormat::BayerRG8, kLargeImageWidth, kLargeImageHeight, "gfd", false},
         {"range12mp.png.engine", SaveSource::Range2D,
-         GraphicsImagePixelFormat::Mono8, 4000, 3000, "png"},
+         GraphicsPixelFormat::Mono8, 4000, 3000, "png"},
         {"range12mp.vti.engine", SaveSource::Range2D,
-         GraphicsImagePixelFormat::Mono8, 4000, 3000, "vti"},
+         GraphicsPixelFormat::Mono8, 4000, 3000, "vti"},
         {"wide.mono32float.1024x1024.png.engine", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono32Float, 1024, 1024, "png", false},
+         GraphicsPixelFormat::Mono32f, 1024, 1024, "png", false},
         {"wide.mono32float.1024x1024.tiff.image", SaveSource::Image,
-         GraphicsImagePixelFormat::Mono32Float, 1024, 1024, "tif", true},
+         GraphicsPixelFormat::Mono32f, 1024, 1024, "tif", true},
     };
 
     QTemporaryDir saveDirectory;
@@ -1422,8 +1432,8 @@ void runSaveWorkload(Runner& runner)
     });
     const auto resetProfiler = qScopeGuard([] { GraphicsSaveProfiler::setSink({}); });
 
-    std::optional<GraphicsImage> cachedImage;
-    GraphicsImagePixelFormat cachedFormat = GraphicsImagePixelFormat::Unknown;
+    std::optional<ImageSamples> cachedImage;
+    GraphicsPixelFormat cachedFormat = GraphicsPixelFormat::Unknown;
     QSize cachedSize;
     QString reference127mpPngHash;
     int sequence = 0;
@@ -1435,16 +1445,17 @@ void runSaveWorkload(Runner& runner)
         }
         const bool rangeSource = saveCase.source == SaveSource::Range2D;
         std::size_t sourceBytes = 0;
-        GraphicsImage source;
-        RangeFrame range;
+        ImageSamples source;
+        GraphicsFrame rangeFrame;
         if (rangeSource)
         {
-            range = makeRangeFrame(saveCase.width, saveCase.height,
-                                   31U + static_cast<std::uint64_t>(sequence), 0.0);
-            sourceBytes = range.zValues.size() * sizeof(float)
-                + range.intensity.size() * sizeof(float)
-                + range.intensityValidMask.size() * sizeof(std::uint8_t)
-                + range.confidence.size() * sizeof(float);
+            rangeFrame = makeRangeFrameFixture(saveCase.width, saveCase.height,
+                                               31U + static_cast<std::uint64_t>(sequence), 0.0);
+            const auto& range = rangeFrame.ranges().front().payload;
+            sourceBytes = samplesOf(rangeFrame, range.z.samples).size()
+                + samplesOf(rangeFrame, range.intensity.samples).size()
+                + samplesOf(rangeFrame, range.intensity.validity).size()
+                + (range.confidence ? samplesOf(rangeFrame, range.confidence.samples).size() : 0U);
         }
         else
         {
@@ -1457,21 +1468,21 @@ void runSaveWorkload(Runner& runner)
                 cachedSize = QSize(saveCase.width, saveCase.height);
             }
             source = *cachedImage;
-            sourceBytes = source.pixels.size();
+            sourceBytes = source.bytes.size();
         }
         const GraphicsDisplayOptions options = saveDisplayOptions(saveCase.format);
         GraphicsViewer engine(GraphicsFrameContext::local());
         {
-            GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
             if (rangeSource)
             {
-                frameBuilder.addRange("range", std::move(range), "Range");
+                engine.setFrame(std::move(rangeFrame));
             }
             else
             {
-                frameBuilder.addImage("image", source);
+                GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
+                source.addTo(frameBuilder, "image");
+                engine.setFrame(std::move(frameBuilder).publish().value());
             }
-            engine.setFrame(std::move(frameBuilder).publish().value());
             engine.setDisplayMode(rangeSource
                 ? GraphicsDisplayMode::Range2D : GraphicsDisplayMode::Image2D);
             engine.setDisplayOptions(options);
@@ -1505,7 +1516,7 @@ void runSaveWorkload(Runner& runner)
             const std::lock_guard lock(reportsMutex);
             reports.clear();
         }
-        GraphicsImage liveImage;
+        ImageSamples liveImage;
         std::uint64_t livePresentedBefore = 0;
         std::uint64_t liveCoalescedBefore = 0;
         if (saveCase.livePump)
@@ -1515,7 +1526,7 @@ void runSaveWorkload(Runner& runner)
             engine.resize(1280, 800);
             engine.show();
             pumpEvents(100);
-            liveImage = makeImage(GraphicsImagePixelFormat::Mono8, 4096, 4096, 97U);
+            liveImage = makeImage(GraphicsPixelFormat::Mono8, 4096, 4096, 97U);
             const GraphicsPresentationStats stats = engine.presentationStats();
             livePresentedBefore = stats.presented;
             liveCoalescedBefore = stats.coalesced;
@@ -1537,7 +1548,7 @@ void runSaveWorkload(Runner& runner)
                 while (!liveStop.load(std::memory_order_acquire))
                 {
                     GraphicsFrameAssembler liveBuilder(GraphicsFrameContext::local());
-                    liveBuilder.addImage("live", liveImage);
+                    liveImage.addTo(liveBuilder, "live");
                     ++liveSequence;
                     const GraphicsSubmitResult result =
                         engine.setFrame(std::move(liveBuilder).publish().value());
@@ -1704,11 +1715,11 @@ void runSaveWorkload(Runner& runner)
         }
         const QString formatName = saveCase.source == SaveSource::Range2D
             ? QStringLiteral("Range2D")
-            : (saveCase.format == GraphicsImagePixelFormat::BayerRG8
+            : (saveCase.format == GraphicsPixelFormat::BayerRG8
                 ? QStringLiteral("BayerRG8")
-                : (saveCase.format == GraphicsImagePixelFormat::Mono32Float
+                : (saveCase.format == GraphicsPixelFormat::Mono32f
                     ? QStringLiteral("Mono32Float")
-                    : (saveCase.format == GraphicsImagePixelFormat::Mono16
+                    : (saveCase.format == GraphicsPixelFormat::Mono16
                         ? QStringLiteral("Mono16") : QStringLiteral("Mono8"))));
         stage[QStringLiteral("format")] = QStringLiteral("%1x%2 %3 -> %4")
             .arg(saveCase.width).arg(saveCase.height)
@@ -1717,7 +1728,7 @@ void runSaveWorkload(Runner& runner)
         {
             stage[QStringLiteral("livePump")] = true;
             stage[QStringLiteral("liveFrame")] = QStringLiteral("4096x4096 Mono8");
-            stage[QStringLiteral("liveFrameBytes")] = static_cast<double>(liveImage.pixels.size());
+            stage[QStringLiteral("liveFrameBytes")] = static_cast<double>(liveImage.bytes.size());
             stage[QStringLiteral("liveTargetHz")] = 10;
             stage[QStringLiteral("liveSubmitted")] =
                 static_cast<double>(liveSubmitted.load());
@@ -1790,7 +1801,8 @@ void runConcurrentWorkload(Runner& runner)
     {
         return;
     }
-    const RangeFrame range = makeRangeFrame(4000, 3000, 11U, 0.0);
+    const GraphicsFrame range = makeRangeFrameFixture(4000, 3000, 11U, 0.0);
+    const GraphicsRangeHandle handle(range, range.ranges().front());
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> cloudBuilds{0};
     std::atomic<std::uint64_t> rangeConversions{0};
@@ -1798,8 +1810,8 @@ void runConcurrentWorkload(Runner& runner)
     {
         while (!stop.load())
         {
-            GraphicsFrameAssembler builder(GraphicsFrameContext::local());
-            const PointCloudData cloud = RangeFrameGeometryBuilder::buildPointCloud(builder, range).value();
+            const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(
+                GraphicsFrameContext::local(), handle).value();
             (void)cloud;
             cloudBuilds.fetch_add(1);
         }
@@ -1809,14 +1821,14 @@ void runConcurrentWorkload(Runner& runner)
         RangeFrameImageConverter converter;
         while (!stop.load())
         {
-            const QImage image = converter.convert(range, RangeFrameChannel::Range);
+            const QImage image = converter.convert(handle, RangeFrameChannel::Range);
             (void)image;
             rangeConversions.fetch_add(1);
         }
     });
     QElapsedTimer elapsed;
     elapsed.start();
-    runImageStage(runner, workload, name, GraphicsImagePixelFormat::BayerRG12, ViewMode::Zoom200,
+    runImageStage(runner, workload, name, GraphicsPixelFormat::BayerRG12p, ViewMode::Zoom200,
                   QStringLiteral("Compare with W3.image.4k/bayerrg12.zoom200 and W2 build p50; background threads run 12 MP cloud builds and Range2D conversions. Allocation and CPU figures include the background threads."));
     const double seconds = static_cast<double>(elapsed.elapsed()) / 1000.0;
     stop.store(true);
@@ -1845,8 +1857,8 @@ void runSourceCacheWorkload(Runner& runner)
         engine.show();
         if (!engine.setSources({{0U, "s0", "S0"}, {1U, "s1", "S1"}, {2U, "s2", "S2"}})) continue;
         GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
-        frameBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, 1920, 1080, 7U), "Image");
-        if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(1920, 1080, 11U, 0.0), "Range");
+        makeImage(GraphicsPixelFormat::RGB8, 1920, 1080, 7U).addTo(frameBuilder, "image", "Image");
+        if (kind == 1) frameBuilder.addRange("range", makeRangeFrame(frameBuilder, 1920, 1080, 11U, 0.0), "Range");
         const GraphicsFrame frame = std::move(frameBuilder).publish().value();
         for (int source = 0; source < 3; ++source)
         {
@@ -1865,8 +1877,14 @@ void runSourceCacheWorkload(Runner& runner)
                         const auto activeSnapshot = engine.activeSourceSnapshot();
                         if (!activeSnapshot) return std::uint64_t{0};
                         const auto& current = *activeSnapshot->root;
-                        return kind == 0 ? fnv1a(current.images().front().payload.data(), current.images().front().payload.pixels.size())
-                            : fnv1a(current.ranges().front().payload.zValues.data(), current.ranges().front().payload.zValues.size() * sizeof(float));
+                        return kind == 0 ? [&] {
+                                const auto bytes = imageBytes(current, 0U);
+                                return fnv1a(bytes.data(), bytes.size());
+                            }()
+                            : [&] {
+                                const auto bytes = samplesOf(current, current.ranges().front().payload.z.samples);
+                                return fnv1a(bytes.data(), bytes.size());
+                            }();
                     },
                     QStringLiteral("GUI-thread source-cache replacement; three registered 2 MP sources; excludes deferred paint and input allocation.")});
         pumpEvents(50);
@@ -1882,8 +1900,8 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
     if (!runner.selected(workload, stage)) return;
 
     GraphicsFrameAssembler fixtureBuilder(GraphicsFrameContext::local());
-    fixtureBuilder.addImage("image", makeImage(GraphicsImagePixelFormat::RGB24, width, height, 17U), "Image");
-    fixtureBuilder.addRange("range", makeRangeFrame(width, height, 11U, 0.0), "Range");
+    makeImage(GraphicsPixelFormat::RGB8, width, height, 17U).addTo(fixtureBuilder, "image", "Image");
+    fixtureBuilder.addRange("range", makeRangeFrame(fixtureBuilder, width, height, 11U, 0.0), "Range");
     auto fixturePublished = std::move(fixtureBuilder).publish();
     if (!fixturePublished)
     {
@@ -1975,7 +1993,7 @@ void runSceneMemoryWorkload(Runner& runner, const int width, const int height)
         geometry[surface ? 1 : 3] = widget->hasTriangles() ? 1U : 0U;
     }
     GraphicsFrameAssembler replacementBuilder(GraphicsFrameContext::local());
-    replacementBuilder.addRange("range", makeRangeFrame(32, 24, 13U, 0.4), "Range");
+    replacementBuilder.addRange("range", makeRangeFrame(replacementBuilder, 32, 24, 13U, 0.4), "Range");
     engine.setFrame(std::move(replacementBuilder).publish().value());
     if (!checkpoint(QStringLiteral("replacement"), 32U * 24U * (sizeof(float) * 3U + 1U), true)) return;
     auto* replacementWidget = engine.findChild<ge::rhi::RhiViewerWidget*>();
@@ -2041,9 +2059,9 @@ void runIngressWorkload(Runner& runner)
         std::fprintf(stderr, "[perf] setSources failed\n");
         return;
     }
-    const GraphicsImage images[] = {
-        makeImage(GraphicsImagePixelFormat::RGB24, 1280, 720, 7U),
-        makeImage(GraphicsImagePixelFormat::RGB24, 1280, 720, 9U)};
+    const ImageSamples images[] = {
+        makeImage(GraphicsPixelFormat::RGB8, 1280, 720, 7U),
+        makeImage(GraphicsPixelFormat::RGB8, 1280, 720, 9U)};
     std::atomic<std::uint64_t> perSource[3]{};
     std::atomic<bool> stop{false};
     engine.resetPresentationStats();
@@ -2059,7 +2077,7 @@ void runIngressWorkload(Runner& runner)
             {
                 ++sequence;
                 GraphicsFrameAssembler frameBuilder(GraphicsFrameContext::local());
-                frameBuilder.addImage("image", images[sequence % 2], "Image");
+                images[sequence % 2].addTo(frameBuilder, "image", "Image");
                 GraphicsSubmitOptions submit;
                 submit.source = bindings[source];
                 submit.onOutcome = [&perSource, source](const GraphicsFrameEvent& event)

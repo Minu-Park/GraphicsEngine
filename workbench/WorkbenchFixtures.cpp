@@ -1,5 +1,6 @@
 #include "WorkbenchFixtures.h"
 
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -13,13 +14,18 @@ GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision, GraphicsFrameCon
 {
     constexpr int width = 161, height = 97, stride = 168;
     const auto phase = static_cast<int>(revision % 8);
-    GraphicsFrameAssembler builder(context);
-    auto pixels = builder.reserve<std::uint8_t>(stride * height);
-    if (!pixels) return pixels.error();
+    GraphicsFrameBuilder builder(context);
+    auto image = builder.addImage(kImageResourceId, width, height, GraphicsPixelFormat::Mono8,
+                                  "Padded Mono8", {}, stride);
+    std::uint8_t* const pixels = image.data();
+    if (pixels == nullptr)
+    {
+        return builder.publish();
+    }
 
     for (int y = 0; y < height; ++y)
     {
-        auto* row = pixels.value().data() + y * stride;
+        auto* row = pixels + static_cast<std::size_t>(y) * image.stride();
         for (int x = 0; x < width; ++x)
         {
             const bool marker = x >= 14 + 3 * phase && x < 50 + 3 * phase && y >= 10 && y < 38;
@@ -29,17 +35,8 @@ GraphicsResult<GraphicsFrame> makeImage(std::uint64_t revision, GraphicsFrameCon
         std::fill(row + width, row + stride, 0xcd);
     }
 
-    GraphicsImage image;
-    image.width = width;
-    image.height = height;
-    image.stride = stride;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    image.bitsPerPixel = 8;
-    image.frameSequence = revision;
-    image.pixels = builder.seal(std::move(pixels).value());
     builder.metadata() = {"Synthetic workbench", "workbench", kImageResourceId, revision};
-    builder.addImage(kImageResourceId, std::move(image), "Padded Mono8");
-    return std::move(builder).publish();
+    return builder.publish();
 }
 
 GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision, GraphicsFrameContext& context)
@@ -70,12 +67,13 @@ GraphicsResult<GraphicsFrame> makeRange(std::uint64_t revision, GraphicsFrameCon
     range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
     range.xScale = 250.0;
     range.yScale = 500.0;
-    range.zScale = 125.0;
+    range.z.scale = 125.0;
+    range.z.offset = -500.0;
     range.xOffset = -1000.0;
     range.yOffset = 2000.0;
-    range.zOffset = -500.0;
-    range.zValues = builder.seal(std::move(z).value());
-    range.validMask = builder.seal(std::move(mask).value());
+    GraphicsResourceSamples samples(builder, kRangeResourceId, {}, width, height);
+    samples.add(builder.seal(std::move(z).value()), GraphicsChannelRole::CoordinateC, range.z.samples);
+    samples.add(builder.seal(std::move(mask).value()), GraphicsChannelRole::Validity, range.z.validity);
     builder.metadata() = {"Synthetic workbench", "workbench", kRangeResourceId, revision};
     builder.addRange(kRangeResourceId, std::move(range), "Calibrated height map");
     return std::move(builder).publish();

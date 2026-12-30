@@ -1,12 +1,16 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "data/GraphicsCpuProcessing.h"
 #include "data/detail/GraphicsAnalysisLuma.h"
 #include "data/detail/GraphicsImageCodeReaders.h"
 #include "engine/GraphicsImageScalar.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 namespace GraphicsCpu::detail {
@@ -18,28 +22,32 @@ class AnalysisPixelReader
 {
 public:
     AnalysisPixelReader() = default;
-    AnalysisPixelReader(const GraphicsImage& image, AnalysisPixelChannel channel) noexcept
+    AnalysisPixelReader(const GraphicsImageReader& image, AnalysisPixelChannel channel) noexcept
     {
         using Channel = AnalysisPixelChannel;
         using Family = GraphicsImagePixelFamily;
         if (!image.isValid())
             return;
 
+        if (image.info.family == Family::Channels) {
+            openChannels(image, channel);
+            return;
+        }
         data_ = image.data();
         stride_ = static_cast<std::size_t>(image.stride);
-        if (graphicsImageHasWideScalar(image.pixelFormat)) {
+        if (image.info.mono(32)) {
             if (channel == Channel::Raw) {
-                switch (image.pixelFormat) {
-                case GraphicsImagePixelFormat::Mono32: sample_ = nativeWord<std::uint32_t>; break;
-                case GraphicsImagePixelFormat::Mono32Signed: sample_ = nativeWord<std::int32_t>; break;
-                case GraphicsImagePixelFormat::Mono32Float: sample_ = nativeWord<float>; break;
+                switch (image.info.type) {
+                case GraphicsSampleType::Unsigned: sample_ = nativeWord<std::uint32_t>; break;
+                case GraphicsSampleType::Signed: sample_ = nativeWord<std::int32_t>; break;
+                case GraphicsSampleType::Float: sample_ = nativeWord<float>; break;
                 default: break;
                 }
             }
             return;
         }
 
-        const auto info = graphicsImagePixelFormatInfo(image.pixelFormat);
+        const auto info = image.info;
         if (info.family == Family::YCbCr422) {
             cbFirst_ = info.cbFirst;
             switch (channel) {
@@ -90,51 +98,100 @@ public:
 
     [[nodiscard]] double sampleInBounds(int x, int y) const noexcept
     {
-        return sample_ ? sample_(*this, data_ + static_cast<std::size_t>(y) * stride_, static_cast<std::size_t>(x))
-                       : std::numeric_limits<double>::quiet_NaN();
+        return sample_ ? sample_(*this, x, y) : std::numeric_limits<double>::quiet_NaN();
     }
 
 private:
-    template<typename T>
-    [[nodiscard]] static double nativeWord(const AnalysisPixelReader&, const std::uint8_t* row, std::size_t x) noexcept
+    /** Chooses channels that have readers of their own. */
+    void openChannels(const GraphicsImageReader& image, const AnalysisPixelChannel channel) noexcept
     {
-        return GraphicsImageScalarDetail::readWideWord<T>(row + x * sizeof(T));
+        using Channel = AnalysisPixelChannel;
+        using Role = GraphicsChannelRole;
+        const auto open = [&](const Role role) {
+            const auto index = image.find(role);
+            return index ? &image.samples(*index) : nullptr;
+        };
+        const bool single = image.channelCount() == 1;
+        switch (channel) {
+        case Channel::Raw: channels_[0] = single ? &image.samples(0) : nullptr; break;
+        case Channel::Red: channels_[0] = single ? nullptr : open(Role::Red); break;
+        case Channel::Green: channels_[0] = single ? nullptr : open(Role::Green); break;
+        case Channel::Blue: channels_[0] = single ? nullptr : open(Role::Blue); break;
+        case Channel::Alpha: channels_[0] = single ? nullptr : open(Role::Alpha); break;
+        case Channel::ChromaBlue: channels_[0] = single ? nullptr : open(Role::ChromaBlue); break;
+        case Channel::ChromaRed: channels_[0] = single ? nullptr : open(Role::ChromaRed); break;
+        case Channel::Luma:
+            if (single) break;
+            channels_ = {open(Role::Red), open(Role::Green), open(Role::Blue)};
+            if (channels_[0] && channels_[1] && channels_[2]) {
+                sample_ = channelLuma;
+                return;
+            }
+            channels_[0] = open(Role::Luma);
+            break;
+        default: break;
+        }
+        if (channels_[0]) sample_ = channelValue;
+    }
+
+    [[nodiscard]] static double valueOf(const GraphicsChannelReader& samples, int x, int y) noexcept
+    {
+        return samples.value(x, y).value_or(std::numeric_limits<double>::quiet_NaN());
+    }
+
+    [[nodiscard]] static double channelValue(const AnalysisPixelReader& reader, int x, int y) noexcept
+    {
+        return valueOf(*reader.channels_[0], x, y);
+    }
+
+    [[nodiscard]] static double channelLuma(const AnalysisPixelReader& reader, int x, int y) noexcept
+    {
+        return bt601Luma(valueOf(*reader.channels_[0], x, y), valueOf(*reader.channels_[1], x, y),
+                         valueOf(*reader.channels_[2], x, y));
+    }
+
+    [[nodiscard]] const std::uint8_t* row(int y) const noexcept { return data_ + static_cast<std::size_t>(y) * stride_; }
+
+    template<typename T>
+    [[nodiscard]] static double nativeWord(const AnalysisPixelReader& reader, int x, int y) noexcept
+    {
+        T value;
+        std::memcpy(&value, reader.row(y) + static_cast<std::size_t>(x) * sizeof(T), sizeof(T));
+        return static_cast<double>(value);
     }
 
     template<int Ycbcr422Codes::*Component>
-    [[nodiscard]] static double ycbcrCode(const AnalysisPixelReader& reader, const std::uint8_t* row,
-                                          std::size_t x) noexcept
+    [[nodiscard]] static double ycbcrCode(const AnalysisPixelReader& reader, int x, int y) noexcept
     {
         // The same original per-pair reader used by native conversion and hover;
         // choose the measured channel once, outside each analysis pixel loop.
-        return readYcbcr422Codes(row, x, reader.cbFirst_).*Component;
+        return readYcbcr422Codes(reader.row(y), static_cast<std::size_t>(x), reader.cbFirst_).*Component;
     }
 
     template<int Bits>
-    [[nodiscard]] static double componentCode(const AnalysisPixelReader& reader, const std::uint8_t* row,
-                                               std::size_t x) noexcept
+    [[nodiscard]] static double componentCode(const AnalysisPixelReader& reader, int x, int y) noexcept
     {
-        return readComponent(row, x * reader.components_ + reader.component_, Bits ? Bits : reader.bits_,
+        return readComponent(reader.row(y), static_cast<std::size_t>(x) * reader.components_ + reader.component_, Bits ? Bits : reader.bits_,
                              reader.packing_);
     }
 
     template<int Bits>
-    [[nodiscard]] static double rgbLuma(const AnalysisPixelReader& reader, const std::uint8_t* row,
-                                       std::size_t x) noexcept
+    [[nodiscard]] static double rgbLuma(const AnalysisPixelReader& reader, int x, int y) noexcept
     {
-        const auto rgb = readRgbCodes(row, x, Bits ? Bits : reader.bits_, reader.components_,
+        const auto rgb = readRgbCodes(reader.row(y), static_cast<std::size_t>(x), Bits ? Bits : reader.bits_, reader.components_,
                                       reader.component_ != 0, false, reader.packing_);
         return bt601Luma(rgb.red, rgb.green, rgb.blue);
     }
 
-    using Sample = double (*)(const AnalysisPixelReader&, const std::uint8_t*, std::size_t) noexcept;
+    using Sample = double (*)(const AnalysisPixelReader&, int, int) noexcept;
+    std::array<const GraphicsChannelReader*, 3> channels_{};
     const std::uint8_t* data_ = nullptr;
     Sample sample_ = nullptr;
     std::size_t stride_ = 0;
     std::size_t component_ = 0;
     int bits_ = 0;
     int components_ = 0;
-    GraphicsImagePacking packing_ = GraphicsImagePacking::Packed;
+    ImageSampleOrder packing_ = ImageSampleOrder::Packed;
     bool cbFirst_ = false;
 };
 

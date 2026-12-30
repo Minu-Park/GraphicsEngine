@@ -174,6 +174,7 @@ void NativeTileScheduler::start(Job job)
         {
             if (beforeConversion) beforeConversion();
             const auto conversionStarted = std::chrono::steady_clock::now();
+            const GraphicsImageReader image(job.request.source);
             if (job.request.plan.decoder == ImageDisplayPlan::Decoder::Range)
             {
                 result.convertedRange = true;
@@ -182,7 +183,7 @@ void NativeTileScheduler::start(Job job)
                     rangeState->converter.resetPinnedRange();
                     rangeState->epoch = job.request.rangeEpoch;
                 }
-                result.image = rangeState->converter.convert(*job.request.rangeSource,
+                result.image = rangeState->converter.convert(job.request.rangeSource,
                     job.request.rangeChannel, job.request.rangeOptions, job.request.sourceRect,
                     job.request.presentationSize, job.request.sourceSerial, cancellation.get());
                 result.rangeOptions = rangeState->converter.resolvedOptions();
@@ -191,7 +192,7 @@ void NativeTileScheduler::start(Job job)
                 result.image = transform.displayImage();
             }
             else result.image = NativeImageConversion::convertNativeTile(
-                job.request.source,
+                image,
                 job.request.plan,
                 job.request.sourceRect,
                 job.request.presentationSize,
@@ -212,7 +213,8 @@ void NativeTileScheduler::start(Job job)
                 const auto coverage = ImageHoverSampler::rasterCoverageView(job.request.rasterCoverage);
                 const bool showsRange = job.request.plan.hover == ImageDisplayPlan::Hover::Range;
                 const auto range = showsRange && job.request.rangeSource
-                    ? GraphicsRangeReader(*job.request.rangeSource) : GraphicsRangeReader();
+                    ? GraphicsRangeReader(job.request.rangeSource) : GraphicsRangeReader();
+                const GraphicsImageReader original(job.request.original);
                 QStringList values;
                 values.reserve(rect.width() * rect.height());
                 for (int y = rect.top(); y <= rect.bottom(); ++y)
@@ -220,7 +222,7 @@ void NativeTileScheduler::start(Job job)
                         values.push_back(showsRange
                             ? ImageHoverSampler::rangePixelValueText(range,
                                 job.request.rangeChannel, job.request.lengthUnit, QPoint(x, y))
-                            : ImageHoverSampler::nativePixelValueText(job.request.source, job.request.plan,
+                            : ImageHoverSampler::nativePixelValueText(original, job.request.plan,
                                 QPoint(x, y), coverage));
                 result.pixelValues = [rect, values = std::move(values)](const QPoint& pixel)
                 {
@@ -244,6 +246,7 @@ void NativeTileScheduler::start(Job job)
         }
         // The result keeps no reference to the source frame's storage.
         job.request.source = {};
+        job.request.original = {};
         job.request.rangeSource.reset();
         result.rasterCoverage = std::move(job.request.rasterCoverage);
         result.job = std::move(job);

@@ -173,8 +173,8 @@ int runDualFault(const std::string& token)
         std::lock_guard<std::mutex> lock(mutex);
         readFrame = offered;
     }
-    const auto& readPixels = readFrame.images()[0].payload.pixels;
-    const auto& ownPixels = own.images()[0].payload.pixels;
+    const auto& readPixels = imageBytesRef(readFrame);
+    const auto& ownPixels = imageBytesRef(own);
     std::printf("OFFERED first=%u own=%u distinct=%d generationRead=%u generationOwn=%u protectionRead=%lu protectionOwn=%lu\n",
         unsigned(readPixels[0]), unsigned(ownPixels[0]), readPixels.data() != ownPixels.data() ? 1 : 0,
         unsigned(readPixels.allocation()->generation()), unsigned(ownPixels.allocation()->generation()),
@@ -207,7 +207,7 @@ int runWorker(const std::string& readToken, const std::string* const produceToke
     options.onFrame = [&](GraphicsFrameBatchView batch) {
         GraphicsFramePlanePeerSession* const writer = producing.load(std::memory_order_acquire);
         if (writer == nullptr) return;
-        const std::uint8_t next = static_cast<std::uint8_t>(batch[0].images()[0].payload.pixels[0] + 1U);
+        const std::uint8_t next = static_cast<std::uint8_t>(imageBytesRef(batch[0])[0] + 1U);
         GraphicsFrame output = FramePlaneTest::makeFilledImageFrame(*writer->context(), next);
         if (!output.isValid() || writer->publish(output) != GraphicsPublishResult::Sent) {
             noCredit.fetch_add(1U, std::memory_order_relaxed);
@@ -293,7 +293,7 @@ int runOfferProbe(const std::string& token)
             std::string firstBytes;
             std::string checks;
             for (std::size_t i = 0; i < images.size(); ++i) {
-                const auto& pixels = images[i].payload.pixels;
+                const auto& pixels = imageBytesRef(frame, i);
                 char buffer[16];
                 std::snprintf(buffer, sizeof(buffer), "%s%02x", i == 0U ? "" : ",", static_cast<unsigned>(pixels[0]));
                 firstBytes += buffer;
@@ -301,8 +301,8 @@ int runOfferProbe(const std::string& token)
                     static_cast<int>(session->checkBorrowedSpan(pixels.allocation(), pixels.data(), pixels.size())));
                 checks += buffer;
             }
-            const auto& first = images[0].payload.pixels;
-            const auto& last = images[images.size() - 1U].payload.pixels;
+            const auto& first = imageBytesRef(frame, 0U);
+            const auto& last = imageBytesRef(frame, images.size() - 1U);
             const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(first.allocation().get());
             const GraphicsSharedProvenance provenance = shared != nullptr ? shared->provenance() : GraphicsSharedProvenance{};
             const int gap = static_cast<int>(session->checkBorrowedSpan(first.allocation(), first.data() + first.size(), 8U));
@@ -378,7 +378,7 @@ int runTxnWorker(const std::string& token)
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (index >= held.size()) return GraphicsFrame{};
-            input = held[index].images()[0].payload.pixels;
+            input = imageBytesRef(held[index]);
         }
         return FramePlaneTest::makeReferencingFrame(*session.context(), {input}, fill);
     };
@@ -417,7 +417,7 @@ int runTxnWorker(const std::string& token)
         } else if (std::sscanf(line, "PUBREF %u", &index) == 1) {
             if (index < published.size()) {
                 const GraphicsFrame frame = FramePlaneTest::makeReferencingFrame(
-                    *session.context(), {published[index].images()[0].payload.pixels}, -1);
+                    *session.context(), {imageBytesRef(published[index])}, -1);
                 (void)publishOne("PUBREF", frame, 0x77U);
             }
         } else if (std::sscanf(line, "STORM %u %u", &index, &count) == 2) {
@@ -590,7 +590,7 @@ int main(int argc, char** argv)
         GraphicsPeerOptions options;
         options.onFrame = [&](GraphicsFrameBatchView batch) {
             held = batch[0];
-            const auto& pixels = held.images()[0].payload.pixels;
+            const auto& pixels = imageBytesRef(held);
             if (readerFault) {
                 volatile auto* writable = const_cast<volatile std::uint8_t*>(pixels.data());
                 *writable = 0x12;

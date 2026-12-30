@@ -38,21 +38,6 @@ struct GraphicsSampleComponent
     [[nodiscard]] bool isValid() const noexcept;
 };
 
-/** Which sample array in an interpreted resource uses an original byte part directly. */
-enum class GraphicsAliasedSample : std::uint8_t
-{
-    ImagePixels = 1U,
-    RangeZ = 2U
-};
-
-/** A logical sample view of a source part in the same frame, not a second physical sample array. */
-struct GraphicsSampleAlias
-{
-    GraphicsAliasedSample sample = GraphicsAliasedSample::ImagePixels;
-    std::string sourceComponentId;
-    std::uint32_t partIndex = 0U;
-};
-
 /**
  * Provenance of interpreted or converted samples, without claiming that they
  * share the original sample storage. No part index means the entire component.
@@ -163,8 +148,8 @@ namespace graphics_frame_detail
         if (part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
             && part.raster->rowStrideBits && part.extent && part.extent->height)
         {
-            const auto last = part.rowStartBit(*part.extent->height - 1U);
-            if (!last || *last / 8U >= bytes.size()) return "the declared rows reach outside the readable part";
+            // A shortened transfer can end anywhere. The samples behind the end are missing.
+            if (!part.rowStartBit(*part.extent->height - 1U)) return "the declared rows are too far apart";
         }
     }
     return nullptr;

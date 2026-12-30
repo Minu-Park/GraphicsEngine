@@ -1,3 +1,5 @@
+#include "GraphicsImageFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/source/SourceTabs.h"
 #include "engine/source/TabLayout.h"
 
@@ -29,46 +31,42 @@ constexpr auto kSurface = DataTabAnchorKind::Surface;
 std::shared_ptr<const GraphicsFrame> makeRoot(const std::vector<Resource>& resources)
 {
     GraphicsFrameAssembler builder;
-    const auto points = [&builder] {
-        return builder.adopt(std::vector<float>{0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F}).value();
-    };
     for (const Resource& resource : resources)
     {
         switch (resource.kind)
         {
         case kImage:
         {
-            GraphicsImage image;
-            image.width = 1;
-            image.height = 1;
-            image.stride = 1;
-            image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-            image.pixels = builder.adopt(std::vector<std::uint8_t>{0}).value();
-            builder.addImage(resource.id, std::move(image), {}, resource.group);
+            ImageSamples samples;
+            samples.width = 1;
+            samples.height = 1;
+            samples.format = GraphicsPixelFormat::Mono8;
+            samples.bytes = {0};
+            samples.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         case kRange:
         {
-            RangeFrame range;
-            range.width = 1;
-            range.height = 1;
-            range.zValues = builder.adopt(std::vector<float>{1.F}).value();
-            builder.addRange(resource.id, std::move(range), {}, resource.group);
+            RangeSamples range;
+            range.width = range.height = 1;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.zValues = {1.F};
+            range.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         case kCloud:
         {
-            PointCloudData cloud;
-            cloud.xyz = points();
-            builder.addPointCloud(resource.id, std::move(cloud), {}, resource.group);
+            CloudSamples cloud;
+            cloud.xyz = {0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F};
+            cloud.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         case kSurface:
         {
-            SurfaceMeshData mesh;
-            mesh.xyz = points();
-            mesh.triangles = builder.adopt(std::vector<std::uint32_t>{0U, 1U, 2U}).value();
-            builder.addSurface(resource.id, std::move(mesh), {}, resource.group);
+            SurfaceSamples mesh;
+            mesh.xyz = {0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F};
+            mesh.triangles = {0U, 1U, 2U};
+            mesh.addTo(builder, resource.id, {}, resource.group);
             break;
         }
         }

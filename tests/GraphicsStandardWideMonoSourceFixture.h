@@ -15,16 +15,16 @@ inline constexpr int width = 3, height = 2, stride = width * 4 + 3;
 struct Case
 {
     std::uint32_t code;
-    GraphicsImagePixelFormat format;
+    GraphicsPixelFormat format;
     bool floating;
     std::array<std::uint32_t, width * height> words;
     std::array<double, width * height> values;
 };
 inline constexpr Case cases[] = {
-    {0x01200111U, GraphicsImagePixelFormat::Mono32, false,
+    {0x01200111U, GraphicsPixelFormat::Mono32, false,
         {16777216U, 16777217U, 4294967295U, 4294967294U, 7U, 0U},
         {16777216.0, 16777217.0, 4294967295.0, 4294967294.0, 7.0, 0.0}},
-    {0x0120012FU, GraphicsImagePixelFormat::Mono32Float, true,
+    {0x0120012FU, GraphicsPixelFormat::Mono32f, true,
         {0x3F800000U, 0x3F800001U, 0xC0200000U, 0x40500000U, 0x3F800002U, 0x00000000U},
         {1.0, 1.0 + 1.0 / 8388608.0, -2.5, 3.25, 1.0 + 2.0 / 8388608.0, 0.0}},
 };

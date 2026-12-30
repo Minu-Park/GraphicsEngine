@@ -13,7 +13,6 @@
 #include "GraphicsImage.h"
 #include "GraphicsRasterCoverage.h"
 #include "GraphicsSampleComponent.h"
-#include "GraphicsSourceView.h"
 #include "GraphicsStandardChannels.h"
 
 #include <algorithm>
@@ -62,13 +61,11 @@ struct GraphicsResourceDescriptor
     // Direct 3D resource only: exact original XY grid, not a projected range.
     std::string sourceGridResourceId;
     GraphicsCaptureInfo capture;
-    /** Sample aliases of this interpreted resource; its original bytes belong to the named source components. */
-    std::vector<GraphicsSampleAlias> sampleAliases;
     /** Source identities of interpreted data that may require different physical storage. */
     std::vector<GraphicsSourceReference> derivedFromSources;
     /** Explicit raster sample coverage of this resource's own declared grid.
-     * Absence is not an assertion of complete coverage. Exact image aliases
-     * use the report on the named original, not a second authoritative report.
+     * Absence is not an assertion of complete coverage. An image without its own
+     * report uses the one of the component that holds its samples.
      * This value does not change numerical validity or physical sample storage.
      */
     std::optional<GraphicsRasterCoverageReport> rasterCoverage;
@@ -98,6 +95,19 @@ struct GraphicsImageSource;
 
 namespace graphics_frame_detail
 {
+inline GraphicsChannelReader readChannel(const GraphicsSampleComponent& component, const std::size_t channel)
+{
+    const auto& layout = component.layout;
+    if (layout.channels.empty() || describedFormat(layout) != nullptr) return {component, graphicsChannelLayout(layout), channel};
+    std::uint64_t width = 0U;
+    std::uint64_t height = 0U;
+    if (const char* const problem = componentSize(layout, width, height)) return GraphicsChannelReader(problem);
+    if (channel >= layout.channels.size()) return GraphicsChannelReader(GraphicsChannelReader::kNoChannel);
+    GraphicsChannelReader reader;
+    reader.openChannel(component, width, height, layout.channels[channel]);
+    return reader;
+}
+
 template <typename Payload>
 class GraphicsResourceList;
 }
@@ -551,14 +561,123 @@ private:
     };
 
     template <typename Payload>
-    [[nodiscard]] static const char* problemOf(const Payload& payload, const bool readSamples) noexcept
+    [[nodiscard]] static const char* problemOf(const Payload& payload) noexcept
     {
-        // Only the rules of a surface read samples.
-        if constexpr (std::is_same_v<Payload, SurfaceMeshData>)
-            if (!readSamples) return structureProblem(payload);
         if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
             if (const char* const problem = channelDeclarationProblem(payload.layout)) return problem;
         return payloadProblem(payload);
+    }
+
+    /** The source component that a reference names, or null. */
+    [[nodiscard]] const GraphicsSampleComponent* componentOf(const GraphicsChannelRef& reference) const noexcept
+    {
+        for (const auto& source : sourceComponents)
+            if (source.descriptor.id == reference.componentId) return &source.payload;
+        return nullptr;
+    }
+
+    /** Why a channel cannot belong to a grid of this size, or null. */
+    [[nodiscard]] const char* referenceProblem(const GraphicsChannelRef& reference, const int width, const int height) const
+    {
+        const auto* const component = componentOf(reference);
+        return component == nullptr ? "a field refers to a source component that does not exist"
+                                    : channelReferenceProblem(component->layout, reference.channel, width, height);
+    }
+
+    /** Why the channels that a resource names cannot belong to it, or null. */
+    template <typename Payload>
+    [[nodiscard]] const char* samplesProblem(const Payload& payload, const bool readSamples) const
+    {
+        int width = 0;
+        int height = 1;
+        if constexpr (std::is_same_v<Payload, RangeFrame> || std::is_same_v<Payload, GraphicsImage>)
+        {
+            width = payload.width;
+            height = payload.height;
+        }
+        else width = static_cast<int>(payload.pointCount);
+
+        const char* problem = nullptr;
+        forEachChannelRef(payload, [&](const GraphicsChannelRef& reference) {
+            if (problem != nullptr) return;
+            if constexpr (std::is_same_v<Payload, SurfaceMeshData>)
+                if (&reference == &payload.triangles)
+                {
+                    problem = trianglesProblem(payload, readSamples);
+                    return;
+                }
+            problem = referenceProblem(reference, width, height);
+        });
+        if constexpr (std::is_same_v<Payload, GraphicsImage>)
+            if (problem == nullptr) problem = colorsProblem(payload);
+        return problem;
+    }
+
+    /** Why the channels of an image do not make up a picture, or null. */
+    [[nodiscard]] const char* colorsProblem(const GraphicsImage& image) const noexcept
+    {
+        using Role = GraphicsChannelRole;
+        // A single channel can hold anything.
+        if (!image.channels[1U]) return nullptr;
+        const auto bit = [](const Role role) { return std::uint64_t{1} << static_cast<unsigned>(role); };
+        std::uint64_t roles = 0U;
+        std::size_t count = 0U;
+        for (const auto& reference : image.channels)
+            if (reference)
+            {
+                roles |= bit(channelRole(componentOf(reference)->layout, reference.channel));
+                ++count;
+            }
+        const std::uint64_t rgb = bit(Role::Red) | bit(Role::Green) | bit(Role::Blue);
+        if ((count == 3U && (roles == rgb || roles == (bit(Role::Luma) | bit(Role::ChromaBlue) | bit(Role::ChromaRed))))
+            || (count == 4U && roles == (rgb | bit(Role::Alpha))))
+            return nullptr;
+        return "an image has one channel, or red, green and blue with or without alpha, or luma and both chroma channels";
+    }
+
+    /** Why the triangles of a surface cannot be used, or null. */
+    [[nodiscard]] const char* trianglesProblem(const SurfaceMeshData& surface, const bool readSamples) const
+    {
+        const int count = static_cast<int>(surface.triangleCount);
+        if (const char* const problem = referenceProblem(surface.triangles, 3, count)) return problem;
+        if (!readSamples) return nullptr;
+        const auto& component = *componentOf(surface.triangles);
+        const GraphicsChannelReader corners = readChannel(component, surface.triangles.channel);
+        if (!corners) return corners.problem();
+        if (corners.channel().type == GraphicsSampleType::Float) return "the corners of triangles must be integers";
+        bool inside = false;
+        if (const auto indices = corners.view<std::uint32_t>())
+            inside = cornersNamePoints(*indices, count, static_cast<std::uint32_t>(surface.pointCount));
+        else
+            corners.visit([&](const auto& samples) {
+                inside = cornersNamePoints(samples, count, static_cast<double>(surface.pointCount));
+            });
+        return inside ? nullptr : "a triangle refers to a point that does not exist";
+    }
+
+    /** Whether every corner is the index of a point. A missing sample, which is NaN, is none. */
+    template <typename Corners, typename Number>
+    [[nodiscard]] static bool cornersNamePoints(const Corners& corners, const int triangles, const Number points) noexcept
+    {
+        for (int row = 0; row < triangles; ++row)
+        {
+            const auto a = static_cast<Number>(corners(0, row));
+            const auto b = static_cast<Number>(corners(1, row));
+            const auto c = static_cast<Number>(corners(2, row));
+            if (!(a >= Number{} && b >= Number{} && c >= Number{} && a < points && b < points && c < points)) return false;
+        }
+        return true;
+    }
+
+    /** The first resource of a list whose channels cannot belong to it. */
+    template <typename Payload>
+    [[nodiscard]] ValidationFailure samplesFailure(const GraphicsResourceList<Payload>& resources, const char* const kind,
+                                                   const bool readSamples) const
+    {
+        for (const auto& resource : resources)
+            if (const char* const problem = samplesProblem(resource.payload, readSamples))
+                return {ValidationError::InvalidPayload, &resource.descriptor, kind, false, false, problem};
+        return {};
     }
 
     /** Check source links without allocating or instantiating a nested generic lambda. */
@@ -609,7 +728,7 @@ private:
             for (const auto& resource : resources) {
                 const auto& descriptor = resource.descriptor;
                 if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
-                if (const char* const problem = problemOf(resource.payload, readSamples))
+                if (const char* const problem = problemOf(resource.payload))
                     return {ValidationError::InvalidPayload, &descriptor, kind, false, false, problem};
                 if (resource.initialView && !isUsable(*resource.initialView))
                     return {ValidationError::InvalidView, &descriptor, kind};
@@ -631,6 +750,10 @@ private:
         for (const auto& source : sourceComponents)
             if (!source.descriptor.derivedFromSources.empty())
                 return {ValidationError::InvalidSourceReference, &source.descriptor};
+        failure = samplesFailure(images, "image", readSamples); if (failure.code != ValidationError::None) return failure;
+        failure = samplesFailure(ranges, "range", readSamples); if (failure.code != ValidationError::None) return failure;
+        failure = samplesFailure(pointClouds, "point-cloud", readSamples); if (failure.code != ValidationError::None) return failure;
+        failure = samplesFailure(surfaces, "surface", readSamples); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(images); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(ranges); if (failure.code != ValidationError::None) return failure;
         failure = verifySourceReferences(pointClouds); if (failure.code != ValidationError::None) return failure;
@@ -873,7 +996,7 @@ public:
     {
         for (const auto& source : sourceComponents())
             if (source.descriptor.id == reference.componentId)
-                return {source.payload, graphicsChannelLayout(source.payload.layout), reference.channel};
+                return graphics_frame_detail::readChannel(source.payload, reference.channel);
         return GraphicsChannelReader("the frame has no such source component");
     }
 
@@ -881,15 +1004,14 @@ public:
     [[nodiscard]] GraphicsFieldReader read(const GraphicsField& field) const
     {
         std::optional<GraphicsChannelReader> validity;
-        if (field.validity) validity = read(*field.validity);
+        if (field.validity) validity = read(field.validity);
         return {read(field.samples), field, std::move(validity)};
     }
 
     /**
-     * Explicit coverage of the selected image's own logical grid.
-     * Borrowed from this frame; absent means no applicable report, not complete.
-     * Exact aliases use only the named original report. Independently derived
-     * and standalone images use their own explicit report.
+     * Which samples of an image are measured, if that is reported. The value refers to this frame. Nothing means that
+     * there is no report, not that the image is complete. An image without its own report uses the one of the
+     * component with its samples, if that describes the same grid.
      */
     [[nodiscard]] std::optional<GraphicsRasterCoverageView> imageRasterCoverage(
         const std::string_view imageResourceId) const noexcept
@@ -897,42 +1019,30 @@ public:
         for (const auto& image : images())
         {
             if (image.descriptor.id != imageResourceId) continue;
-            for (const auto& alias : image.descriptor.sampleAliases)
+            if (const auto& report = image.descriptor.rasterCoverage)
             {
-                if (alias.sample != GraphicsAliasedSample::ImagePixels) continue;
-                for (const auto& source : sourceComponents())
-                {
-                    if (source.descriptor.id != alias.sourceComponentId) continue;
-                    const auto& report = source.descriptor.rasterCoverage;
-                    if (!report) return std::nullopt;
-                    const auto& layout = source.payload.layout;
-                    // Only the explicitly matching logical grid supplies coverage.
-                    // This is a metadata association, not a sample storage check.
-                    const auto matchesGrid = [&image](const std::optional<GraphicsSampleExtent>& extent) {
-                        return extent && extent->height
-                            && extent->width == static_cast<std::uint64_t>(image.payload.width)
-                            && *extent->height == static_cast<std::uint64_t>(image.payload.height);
-                    };
-                    if (report->sourcePartIndex)
-                    {
-                        if (*report->sourcePartIndex != alias.partIndex) return std::nullopt;
-                        std::uint32_t index = 0;
-                        bool matchingGrid = false;
-                        for (const auto& part : layout.parts)
-                        {
-                            if (index++ == alias.partIndex) matchingGrid = matchesGrid(part.extent);
-                        }
-                        if (!matchingGrid) return std::nullopt;
-                    }
-                    else if (layout.parts.size() != 1U || !matchesGrid(layout.extent))
-                        return std::nullopt;
-                    return GraphicsRasterCoverageView{source.descriptor.id, &*report};
-                }
-                return std::nullopt;
+                if (report->sourcePartIndex) return std::nullopt;
+                return GraphicsRasterCoverageView{image.descriptor.id, &*report};
             }
-            const auto& report = image.descriptor.rasterCoverage;
-            if (!report || report->sourcePartIndex) return std::nullopt;
-            return GraphicsRasterCoverageView{image.descriptor.id, &*report};
+            const std::string& componentId = image.payload.channels.front().componentId;
+            for (const auto& channel : image.payload.channels)
+                if (channel && channel.componentId != componentId) return std::nullopt;
+            for (const auto& source : sourceComponents())
+            {
+                if (source.descriptor.id != componentId) continue;
+                const auto& report = source.descriptor.rasterCoverage;
+                if (!report) return std::nullopt;
+                const auto& layout = source.payload.layout;
+                // A report about one of several parts says nothing about the others.
+                if (report->sourcePartIndex && (layout.parts.size() != 1U || *report->sourcePartIndex != 0U))
+                    return std::nullopt;
+                const auto& extent = report->sourcePartIndex ? layout.parts.front().extent : layout.extent;
+                if (!extent || !extent->height || extent->width != static_cast<std::uint64_t>(image.payload.width)
+                    || *extent->height != static_cast<std::uint64_t>(image.payload.height))
+                    return std::nullopt;
+                return GraphicsRasterCoverageView{source.descriptor.id, &*report};
+            }
+            return std::nullopt;
         }
         return std::nullopt;
     }
@@ -1024,140 +1134,44 @@ struct GraphicsFrameAccess final
     }
 };
 
-template <typename Span, typename Visitor>
-void visitSpan(Span& span, Visitor& visit) noexcept
+/**
+ * Alignment that a part keeps when it moves. Numbers of this computer can be read directly only while they are aligned;
+ * a part that a producer placed without alignment does not get one.
+ */
+[[nodiscard]] inline std::size_t sourcePartAlignment(const GraphicsSampleComponent& source, const std::size_t part) noexcept
 {
-    visit(span, alignof(typename std::remove_const_t<Span>::value_type), span.byteOffset());
+    const std::size_t alignment = naturalPartAlignment(source.layout, part);
+    return source.partBytes[part].byteOffset() % alignment == 0U ? alignment : alignof(std::uint8_t);
 }
 
-/** One traversal shared by the const and the mutable overloads, so a new span field is listed once. */
-template <typename Range, typename Visitor>
-void forEachRangeSpan(Range& range, Visitor& visit, const bool includeZ = true) noexcept
+/** Visits all memory of a frame. Only source components have some; the other resources refer to them. */
+template <typename Sources, typename Visitor>
+void forEachPartSpan(Sources&& sources, Visitor& visit) noexcept
 {
-    if (includeZ) visitSpan(range.zValues, visit);
-    visitSpan(range.xValues, visit);
-    visitSpan(range.yValues, visit);
-    visitSpan(range.validMask, visit);
-    visitSpan(range.intensityValidMask, visit);
-    visitSpan(range.confidenceValidMask, visit);
-    visitSpan(range.intensity, visit);
-    visitSpan(range.confidence, visit);
-    visitSpan(range.rangeRaw, visit);
-    visitSpan(range.intensityRaw, visit);
-    visitSpan(range.confidenceRaw, visit);
-    visitSpan(range.rgb, visit);
-}
-
-template <typename Cloud, typename Visitor>
-void forEachCloudSpan(Cloud& cloud, Visitor& visit) noexcept
-{
-    visitSpan(cloud.xyz, visit);
-    visitSpan(cloud.rgb, visit);
-    for (auto& field : cloud.scalarFields)
-    {
-        visitSpan(field.values, visit);
-    }
-}
-
-template <typename Surface, typename Visitor>
-void forEachSurfaceSpan(Surface& surface, Visitor& visit) noexcept
-{
-    visitSpan(surface.xyz, visit);
-    visitSpan(surface.triangles, visit);
-    visitSpan(surface.scalars, visit);
-    visitSpan(surface.rgb, visit);
-    for (auto& field : surface.scalarFields)
-    {
-        visitSpan(field.values, visit);
-    }
-}
-
-template <typename Visitor>
-void forEachSpan(const RangeFrame& range, Visitor& visit) noexcept
-{
-    forEachRangeSpan(range, visit);
-}
-
-template <typename Visitor>
-void forEachSpan(const PointCloudData& cloud, Visitor& visit) noexcept
-{
-    forEachCloudSpan(cloud, visit);
-}
-
-template <typename Visitor>
-void forEachSpan(const SurfaceMeshData& surface, Visitor& visit) noexcept
-{
-    forEachSurfaceSpan(surface, visit);
-}
-
-[[nodiscard]] inline bool hasSampleAlias(const GraphicsResourceDescriptor& descriptor,
-                                         const GraphicsAliasedSample sample) noexcept
-{
-    return std::any_of(descriptor.sampleAliases.begin(), descriptor.sampleAliases.end(),
-                       [sample](const auto& alias) { return alias.sample == sample; });
-}
-
-/** A byte part has typed alignment requirements only when an actual view references it. */
-template <typename Images, typename Ranges>
-[[nodiscard]] std::size_t sourcePartAlignment(const GraphicsSampleComponentResource& source,
-                                               const std::size_t part, const Images& images,
-                                               const Ranges& ranges) noexcept
-{
-    const auto referenced = [&](const auto& resources) {
-        for (const auto& resource : resources)
-            for (const auto& alias : resource.descriptor.sampleAliases)
-                if (alias.sourceComponentId == source.descriptor.id && alias.partIndex == part) return true;
-        return false;
-    };
-    return referenced(images) || referenced(ranges) ? sourceViewAlignment(source.payload.layout, part)
-                                                     : alignof(std::uint8_t);
-}
-
-/** Traverses the same physical span fields for readers, accounting and mutable remapping. */
-template <typename Images, typename Ranges, typename Clouds, typename Surfaces, typename Sources, typename Visitor>
-void forEachResourceSpan(Images&& images, Ranges&& ranges, Clouds&& clouds, Surfaces&& surfaces,
-                         Sources&& sources, Visitor& visit) noexcept
-{
-    for (auto& image : images)
-        if (!hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) visitSpan(image.payload.pixels, visit);
-    for (auto& range : ranges)
-        forEachRangeSpan(range.payload, visit, !hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ));
-    for (auto& cloud : clouds) forEachCloudSpan(cloud.payload, visit);
-    for (auto& surface : surfaces) forEachSurfaceSpan(surface.payload, visit);
     for (auto& source : sources)
         for (std::size_t part = 0U; part < source.payload.partBytes.size(); ++part)
         {
             auto& bytes = source.payload.partBytes[part];
-            visit(bytes, sourcePartAlignment(source, part, images, ranges), bytes.byteOffset());
+            visit(bytes, sourcePartAlignment(source.payload, part), bytes.byteOffset());
         }
 }
 
 template <typename Visitor>
 void forEachSpan(const GraphicsFrameContent& content, Visitor& visit) noexcept
 {
-    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces,
-                        content.sourceComponents, visit);
+    forEachPartSpan(content.sourceComponents, visit);
 }
 
-/** Visits physical spans mutably. Typed source aliases are rebuilt at publication after remapping. */
+/** The same, for a visitor that moves the parts. */
 template <typename Visitor>
 void forEachSpanMutable(GraphicsFrameContent& content, Visitor& visit) noexcept
 {
-    // Only the original physical parts are moved. Drop now-stale logical views
-    // of those parts before the respective replacement allocations are made.
-    for (auto& image : content.images)
-        if (hasSampleAlias(image.descriptor, GraphicsAliasedSample::ImagePixels)) image.payload.pixels = {};
-    for (auto& range : content.ranges)
-        if (hasSampleAlias(range.descriptor, GraphicsAliasedSample::RangeZ)) range.payload.zValues = {};
-    forEachResourceSpan(content.images, content.ranges, content.pointClouds, content.surfaces,
-                        content.sourceComponents, visit);
+    forEachPartSpan(content.sourceComponents, visit);
 }
 
 template <typename Visitor>
 void forEachSpan(const GraphicsFrame& frame, Visitor& visit) noexcept
 {
-    forEachResourceSpan(frame.images(), frame.ranges(), frame.pointClouds(), frame.surfaces(),
-                        frame.sourceComponents(), visit);
+    forEachPartSpan(frame.sourceComponents(), visit);
 }
-
 } // namespace graphics_frame_detail

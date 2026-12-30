@@ -1,6 +1,9 @@
 #pragma once
+
+#include "data/GraphicsImageReader.h"
 #include "GraphicsEngineExport.h"
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "data/GraphicsResourceHandle.h"
 #include "engine/range/GeometryRangeBuilder.h"
 #include <QImage>
 #include <QRect>
@@ -30,7 +33,7 @@ struct GraphicsImagePreview {
  *       1..2048 explicitly requests downscaling. Crop conversion
  *       is limited to 64 MiB at four bytes per pixel. No automatic contrast or source mutation.
  */
-[[nodiscard]] GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImage& image,
+[[nodiscard]] GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImageReader& image,
     const QRect& sourceRect, int maximumDimension = 0);
 
 /** @brief Colors native Z with the whole-source automatic Rainbow range.
@@ -38,7 +41,7 @@ struct GraphicsImagePreview {
  * empty-frame display fallback is never reported as data. Low Z is blue, high Z is red. Uses the same crop bound as image previews. Explicit downscaling
  * samples the nearest source cell, including its original validity.
  */
-[[nodiscard]] GraphicsImagePreview makeGraphicsRangePreview(const RangeFrame& range,
+[[nodiscard]] GraphicsImagePreview makeGraphicsRangePreview(const GraphicsRangeHandle& range,
     const QRect& sourceRect, int maximumDimension = 0);
 
 /** @brief Options for an orthographic height-map preview of retained geometry. */
@@ -95,8 +98,8 @@ struct GraphicsGeometryPreview {
  * appear. Input is only read, so it is safe on a retained immutable snapshot. Failures set preview.error.
  */
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsGeometryPreview makeGraphicsGeometryPreview(
-    const SurfaceMeshData& mesh, const GraphicsGeometryPreviewOptions& options,
+    const GraphicsSurfaceHandle& mesh, const GraphicsGeometryPreviewOptions& options,
     const std::atomic_bool* cancelled = nullptr);
 [[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsGeometryPreview makeGraphicsGeometryPreview(
-    const PointCloudData& cloud, const GraphicsGeometryPreviewOptions& options,
+    const GraphicsPointCloudHandle& cloud, const GraphicsGeometryPreviewOptions& options,
     const std::atomic_bool* cancelled = nullptr);

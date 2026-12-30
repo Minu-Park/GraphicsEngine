@@ -1,7 +1,7 @@
 #include "GraphicsCpuHistogram.h"
 
 #include "data/detail/GraphicsHistogramReduction.h"
-#include "data/detail/GraphicsNativeScalarSampling.h"
+#include "engine/GraphicsImageScalar.h"
 #include "data/detail/GraphicsRectangleSampling.h"
 
 #include <cmath>
@@ -31,12 +31,37 @@ GraphicsResult<HistogramAnalysis> accumulateHistogram(HistogramBinPlanInput requ
     return result;
 }
 
+
+template<class Values>
+GraphicsResult<HistogramAnalysis> imageHistogram(const GraphicsImageReader& image, const Values& values,
+    HistogramBinPlanInput request, const RectangleRoi* roi)
+{
+    return accumulateHistogram(request, [&](auto&& add) {
+        if (roi) {
+            detail::visitRectangleSamples(*roi, image.width, image.height,
+                [&](int x, int y, int, int) { add(values(x, y)); });
+        } else {
+            for (int y = 0; y < image.height; ++y)
+                for (int x = 0; x < image.width; ++x)
+                    add(values(x, y));
+        }
+    });
+}
+
+GraphicsResult<HistogramAnalysis> scalarHistogram(const GraphicsImageReader& image,
+    HistogramBinPlanInput request, const RectangleRoi* roi)
+{
+    GraphicsResult<HistogramAnalysis> result = GraphicsFrameError::InvalidInput;
+    image.visitScalar([&](const auto& values) { result = imageHistogram(image, values, request, roi); });
+    return result;
+}
+
 } // namespace
 
-GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsImage& image, const RectangleRoi& roi,
+GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsImageReader& image, const RectangleRoi& roi,
                                                        HistogramBinPlanInput request)
 {
-    if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid()
+    if (!graphicsImageHasScalar(image.info) || !image.isValid()
         || request.rules != HistogramBinRules::ImageChannel
         || (request.domain != HistogramDomainRule::Declared
             && request.domain != HistogramDomainRule::DeclaredUnlessObservedOutside
@@ -46,11 +71,7 @@ GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsImage& image,
         || request.denseExactBinCount < 0 || request.denseExactBinCount > 65536)
         return GraphicsFrameError::InvalidInput;
 
-    return accumulateHistogram(request, [&](auto&& add) {
-        detail::visitRectangleSamples(roi, image.width, image.height, [&](int x, int y, int, int) {
-            add(detail::nativeScalarValueAt(image, x, y));
-        });
-    });
+    return scalarHistogram(image, request, &roi);
 }
 
 GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsRangeReader& range, RangeFrameChannel field,
@@ -75,16 +96,16 @@ GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsRangeReader& 
     return result;
 }
 
-GraphicsResult<ImageAnalysis> analyze(const GraphicsImage& image, HistogramBinMode mode, int bins, double binWidth)
+GraphicsResult<ImageAnalysis> analyze(const GraphicsImageReader& image, HistogramBinMode mode, int bins, double binWidth)
 {
-    if (!graphicsImageHasScalar(image.pixelFormat) || !image.isValid())
+    if (!graphicsImageHasScalar(image.info) || !image.isValid())
         return GraphicsFrameError::InvalidInput;
 
     // The established full-frame API declares the storage lattice, unlike
     // the live ROI path whose caller supplies the selected field's lattice.
-    const int bits = graphicsImagePixelFormatInfo(image.pixelFormat).componentBits;
-    const bool dense = bits <= 16;
-    const bool floating = image.pixelFormat == GraphicsImagePixelFormat::Mono32Float;
+    const int bits = image.info.componentBits;
+    const bool dense = bits <= 16 && image.info.type == GraphicsSampleType::Unsigned;
+    const bool floating = image.info.type == GraphicsSampleType::Float;
     HistogramBinPlanInput request;
     request.mode = mode;
     request.requestedBins = bins;
@@ -95,11 +116,7 @@ GraphicsResult<ImageAnalysis> analyze(const GraphicsImage& image, HistogramBinMo
     request.denseExactBinCount = dense ? 1 << bits : 0;
     request.declaredMaximum = dense ? request.denseExactBinCount - 1.0 : 1.0;
 
-    auto collected = accumulateHistogram(request, [&](auto&& add) {
-        for (int y = 0; y < image.height; ++y)
-            for (int x = 0; x < image.width; ++x)
-                add(graphicsImageScalarAt(image, x, y));
-    });
+    auto collected = scalarHistogram(image, request, nullptr);
     if (!collected) return collected.error();
     auto histogram = std::move(collected).value();
     const auto& stats = histogram.statistics;

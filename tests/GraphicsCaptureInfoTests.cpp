@@ -4,6 +4,8 @@
 #endif
 
 #include "GraphicsCaptureFixture.h"
+#include "GraphicsImageFixture.h"
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <cassert>
@@ -129,25 +131,25 @@ struct Scene final
         return GraphicsFrameAssembler::slice<T>(block, 0U, count).value();
     }
 
-    void addTo(GraphicsFrameContent& content) const
+    void addTo(GraphicsFrameAssembler& builder) const
     {
-        GraphicsImage image;
-        image.pixels = span<std::uint8_t>(4U);
-        image.width = image.height = image.stride = 2;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        content.addImage("image", image);
+        auto& content = builder.content();
+        ImageSamples{2, 2, GraphicsPixelFormat::Mono8}.addTo(builder, span<std::uint8_t>(4U), "image");
         RangeFrame range;
         range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
         range.width = range.height = 2;
-        range.zValues = span<float>(4U);
+        GraphicsResourceSamples(builder, "range", {}, 2, 2)
+            .add(span<float>(4U), GraphicsChannelRole::CoordinateC, range.z.samples);
         content.addRange("range", range);
         PointCloudData cloud;
-        cloud.xyz = span<float>(3U);
+        cloud.pointCount = 1U;
+        GraphicsResourceSamples(builder, "cloud", {}, cloud).addXyz(span<float>(3U), cloud);
         content.addPointCloud("cloud", cloud);
         SurfaceMeshData surface;
-        surface.xyz = span<float>(9U);
-        surface.triangles = span<std::uint32_t>(3U);
-        content.addSurface("surface", surface);
+        surface.pointCount = 3U;
+        GraphicsResourceSamples(builder, "mesh", {}, surface).addXyz(span<float>(9U), surface);
+        addGraphicsTriangles(builder, "mesh", {}, span<std::uint32_t>(3U), surface);
+        content.addSurface("mesh", surface);
         fill(content.images.back().descriptor.capture, 1U);
         fill(content.ranges.back().descriptor.capture, 2U);
         fill(content.pointClouds.back().descriptor.capture, 3U);
@@ -161,7 +163,7 @@ void publishRefusesInvalidCapture()
     const Scene scene;
     const auto reason = [&scene](const auto& change) {
         GraphicsFrameAssembler builder;
-        scene.addTo(builder.content());
+        scene.addTo(builder);
         change(builder.content());
         const std::string text = builder.content().validationFailureReason();
         assert(static_cast<bool>(std::move(builder).publish()) == text.empty());
@@ -203,7 +205,7 @@ void steadyStreamAllocatesNothing()
     GraphicsFrameContext context = GraphicsFrameContext::local().withContentPool(pool);
     const auto produce = [&] {
         GraphicsFrameAssembler builder(context);
-        scene.addTo(builder.content());
+        scene.addTo(builder);
         const auto frame = std::move(builder).publish();
         assert(frame);
     };
@@ -215,11 +217,7 @@ void steadyStreamAllocatesNothing()
 
     // A frame without capture information after them shows nothing of the earlier ones.
     GraphicsFrameAssembler builder(context);
-    GraphicsImage image;
-    image.pixels = scene.span<std::uint8_t>(1U);
-    image.width = image.height = image.stride = 1;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-    builder.addImage("plain", image);
+    ImageSamples{1, 1, GraphicsPixelFormat::Mono8}.addTo(builder, scene.span<std::uint8_t>(1U), "plain");
     const auto plain = std::move(builder).publish();
     assert(plain && same(plain.value().firstImage()->descriptor.capture, GraphicsCaptureInfo{}));
     assert(plain.value().metadata().attributes.empty());

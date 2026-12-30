@@ -746,6 +746,55 @@ void testHandWrittenLayouts() {
         GraphicsSampleType::Unsigned, 12, position(0U, 0U, 24U, 2U, {{0U, 4U}, {4U, 8U}, {12U, 8U}, {20U, 4U}}, 24)));
     checkChannel(unequalFx.reader(), {{0xCA5, 0x7E3}});
 }
+// Rows that share a group of samples are one long row, so the expected bytes come from an image with that one row.
+void testRowsThatShareGroups() {
+    struct Shared { const char* name; u32 code; int width, height; usize missingEnd; };
+    for (const auto& item : std::array<Shared, 7>{
+             Shared{"Mono12Packed", 0x010C0006U, 3, 2, 0U}, Shared{"Mono12Packed", 0x010C0006U, 5, 3, 1U},
+             Shared{"Mono10Packed", 0x010C0004U, 1, 5, 1U}, Shared{"Mono12Packed", 0x010C0006U, 4, 2, 0U},
+             Shared{"YUV422_8", 0x02100032U, 3, 3, 0U}, Shared{"YCbCr422_8", 0x0210003BU, 5, 2, 0U},
+             Shared{"Mono12p", 0x010C0047U, 3, 3, 0U}}) {
+        g_context = std::string("rows sharing groups ") + item.name;
+        const TestFormat format = deriveFormat(item.name);
+        const int pixels = item.width * item.height;
+        auto encoded = encodeStandard(format, pixels + pixels % 2, 1);
+        // The end that belongs to no pixel of the image does not have to be there.
+        encoded.parts[0].resize(encoded.parts[0].size() - item.missingEnd);
+        const auto publish = [&] {
+            return publishStandard((std::string(item.name).find("Packed") != std::string::npos ? GraphicsFormatAuthority::GigEVision
+                                                                                    : GraphicsFormatAuthority::Pfnc), item.code, item.width, item.height,
+                {GraphicsSampleExtent{u64(item.width), u64(item.height)}}, {0U}, GraphicsSampleByteOrder::NotApplicable,
+                GraphicsSampleBitOrder::LeastSignificantFirst, encoded.parts, true);
+        };
+        const GraphicsFrame frame = publish();
+        const auto& component = singleComponent(frame);
+        const auto layout = graphicsChannelLayout(component.layout);
+        require(layout.problem == nullptr && layout.channels.size() == encoded.channels.size(), "shared rows have a problem");
+        for (usize i = 0U; i < layout.channels.size(); ++i) {
+            const Grid line = gridFromEncoded(encoded, i, pixels + pixels % 2, 1);
+            Grid expected(usize(item.height), std::vector<double>(usize(item.width)));
+            for (int p = 0; p < pixels; ++p) expected[usize(p / item.width)][usize(p % item.width)] = line[0][usize(p)];
+            const auto reader = openReader(component, layout, i);
+            require(reader.isComplete(), "shared rows are incomplete");
+            checkChannel(reader, expected);
+        }
+        // Without the bytes of the last pixel, only that pixel is missing.
+        encoded.parts[0].resize((usize(pixels - 1) * usize(format.packing == TestPacking::Bytes ? 16 : 12)) / 8U);
+        const GraphicsFrame shorter = publish();
+        const auto shorterLayout = graphicsChannelLayout(singleComponent(shorter).layout);
+        const auto reader = openReader(singleComponent(shorter), shorterLayout);
+        require(!reader.isComplete() && !reader.value(item.width - 1, item.height - 1), "a missing pixel was read");
+        require(reader.value(0, 0).has_value(), "a present pixel was not read");
+    }
+    // Samples that also belong to several rows cannot be one long row.
+    GraphicsChannel channel = makeChannel(GraphicsChannelRole::Mono, GraphicsSampleType::Unsigned, 8,
+        position(0U, 0U, 8U, 1U, {}, 0));
+    channel.position->continuousRows = true;
+    require(graphics_frame_detail::channelProblem(channel, *channel.position) == nullptr, "shared rows were refused");
+    channel.rowsPerSample = 2U;
+    require(graphics_frame_detail::channelProblem(channel, *channel.position) != nullptr,
+        "shared rows with samples of two rows were accepted");
+}
 void testPackingVariants() {
     g_context = "packing variants";
     for (const auto& item : std::array<std::pair<const char*, u32>, 2>{{{"Mono10p", 0x010A0046U}, {"Mono1p", 0x01010037U}}}) {
@@ -767,15 +816,18 @@ void testPackingVariants() {
     for (const auto& item : std::array<BigEndian, 3>{
              BigEndian{"Mono10", 0x01100003U, 5, 2, 16}, BigEndian{"Mono32f", 0x0120012FU, 4, 2, 32},
              BigEndian{"RGB16", 0x02300033U, 3, 2, 16}}) {
-        g_context = std::string("big-endian ") + item.name;
-        auto fx = makeNamed(item.name, item.code, item.width, item.height, 0, true);
-        require(fx.layout.channels.size() == fx.encoded.channels.size(), "big-endian channel count differs");
-        for (usize i = 0U; i < fx.layout.channels.size(); ++i) {
-            const auto reader = fx.reader(i);
-            require(reader.isComplete(), "big-endian reader is incomplete");
-            checkChannel(reader, gridFromEncoded(fx.encoded, i, item.width, item.height));
-            if (item.view == 16) expectNoView<std::uint16_t>(reader);
-            else if (item.view == 32) expectNoView<float>(reader);
+        // Rows with an odd number of bytes begin between the words of the first row.
+        for (const int padBytes : {0, 3}) {
+            g_context = std::string("big-endian ") + item.name + (padBytes != 0 ? " with padding" : "");
+            auto fx = makeNamed(item.name, item.code, item.width, item.height, padBytes, true);
+            require(fx.layout.channels.size() == fx.encoded.channels.size(), "big-endian channel count differs");
+            for (usize i = 0U; i < fx.layout.channels.size(); ++i) {
+                const auto reader = fx.reader(i);
+                require(reader.isComplete(), "big-endian reader is incomplete");
+                checkChannel(reader, gridFromEncoded(fx.encoded, i, item.width, item.height));
+                if (item.view == 16) expectNoView<std::uint16_t>(reader);
+                else if (item.view == 32) expectNoView<float>(reader);
+            }
         }
     }
 }
@@ -1170,6 +1222,22 @@ void checkInvalidReaderLayout(const GraphicsSampleComponent& component, const Gr
     double output[4] = {};
     require(!called && !reader.readRow(0, 0, output, 4), "an invalid hand-written reader used data");
 }
+void testChannelWithoutBitRanges() {
+    g_context = "channel without bit ranges";
+    std::vector<u8> bytes(16U);
+    for (usize i = 0; i < bytes.size(); ++i) bytes[i] = u8(17U * i + 3U);
+    const auto fixture = makeHandSingle(4, 2, bytes, makeChannel(GraphicsChannelRole::Mono,
+        GraphicsSampleType::Unsigned, 16, position(0U, 0U, 16U, 1U, {{0U, 16U}}, 64, 16)));
+    GraphicsChannelLayout layout = fixture.channels;
+    layout.channels[0].position->bitRanges.clear();
+    const auto expected = fixture.reader();
+    const GraphicsChannelReader reader(fixture.component(), layout, 0U);
+    require(static_cast<bool>(reader) && reader.isComplete(), "a sample whose bits follow each other was refused");
+    require(reader.view<std::uint16_t>().has_value() == expected.view<std::uint16_t>().has_value(), "the view differs");
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 4; ++x)
+            require(reader.value(x, y) && reader.value(x, y) == expected.value(x, y), "a value differs");
+}
 void testInvalidHandWrittenLayouts() {
     auto baseFixture = makeHandSingle(4, 2, std::vector<u8>(64U, 0U), makeChannel(GraphicsChannelRole::Mono,
         GraphicsSampleType::Unsigned, 16, position(0U, 0U, 16U, 1U, {{0U, 16U}}, 64, 16)));
@@ -1181,7 +1249,10 @@ void testInvalidHandWrittenLayouts() {
         checkInvalidReaderLayout(component, layout, 0U, label);
     };
     check("zero groupColumns", [](auto& l) { l.channels[0].position->groupColumns = 0U; });
-    check("empty ranges", [](auto& l) { l.channels[0].position->bitRanges.clear(); });
+    check("empty ranges of two columns", [](auto& l) {
+        l.channels[0].position->bitRanges.clear();
+        l.channels[0].position->groupColumns = 2U;
+    });
     check("ranges do not add up", [](auto& l) { l.channels[0].position->bitRanges = {{0U, 8U}}; });
     check("two ranges do not add up", [](auto& l) { l.channels[0].position->bitRanges = {{0U, 8U}, {16U, 4U}}; });
     for (const i64 step : std::array<i64, 4>{(std::numeric_limits<i64>::max)(), (std::numeric_limits<i64>::max)() - 7,
@@ -1233,11 +1304,13 @@ int main() {
         registered, described, undescribed, g_samplesChecked);
     std::fflush(stdout);
     testHandWrittenLayouts();
+    testRowsThatShareGroups();
     testPackingVariants();
     testMissingOrContradictoryFacts();
     testTruncation();
     testReadRowRules();
     testViews();
+    testChannelWithoutBitRanges();
     testInvalidHandWrittenLayouts();
     testReaderOutlivesFrame();
     std::printf("all sample channel checks passed\n");

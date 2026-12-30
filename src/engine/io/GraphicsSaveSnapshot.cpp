@@ -1,5 +1,7 @@
 #include "GraphicsSaveSnapshot.h"
 
+#include "data/GraphicsResourceAssembly.h"
+#include "engine/backends/ImageChannelConversion.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/ImageDisplayTransform.h"
@@ -20,103 +22,27 @@ namespace
  */
 constexpr int kSaveRenderThreads = 2;
 
-template <typename T>
-const GraphicsResource<T>* findResource(
-    const GraphicsResourceView<GraphicsResource<T>> resources,
-    const std::string& id)
+template <typename Payload>
+bool showsOtherView(const GraphicsResourceHandle<Payload>& selected, const std::optional<InitialView3D>& view)
 {
-    if (id.empty()) return nullptr;
-    const auto it = std::find_if(resources.cbegin(), resources.cend(), [&id](const auto& resource)
-    {
-        return resource.descriptor.id == id;
-    });
-    return it == resources.cend() ? nullptr : &*it;
+    return selected && selected.resource().initialView != view;
 }
 
-template <typename T>
-bool needsOverride(const GraphicsResourceView<GraphicsResource<T>> resources,
-                   const std::string& id,
-                   const std::shared_ptr<const T>& payload,
-                   const std::optional<InitialView3D>& view)
+template <typename Payload>
+void applyView(GraphicsResourceList<Payload>& resources, const std::string& id, const std::optional<InitialView3D>& view)
 {
-    if (!payload || !payload->isValid())
-    {
-        return false;
-    }
-    const GraphicsResource<T>* base = findResource(resources, id);
-    return base != nullptr
-        && (payload.get() != &base->payload || base->initialView != view);
+    if (id.empty()) return;
+    for (auto& resource : resources)
+        if (resource.descriptor.id == id) resource.initialView = view;
 }
 
-/** A replaced measurement plane is derived data, not an alias of an unchanged original sample array. */
-template <typename T>
-void setSelectedPayload(GraphicsResource<T>& resource, const T& payload)
+template <typename Payload>
+void appendSelection(GraphicsResourceList<Payload>& destination, const GraphicsResourceHandle<Payload>& selected,
+                     const std::optional<InitialView3D>& view)
 {
-    if constexpr (std::is_same_v<T, RangeFrame>)
-    {
-        const auto& old = resource.payload;
-        if (old.width != payload.width || old.height != payload.height || old.zValues.data() != payload.zValues.data()
-            || old.zValues.size() != payload.zValues.size())
-        {
-            // Retain original provenance even when a new measurement is not an exact view.
-            auto& sources = resource.descriptor.derivedFromSources;
-            for (const auto& alias : resource.descriptor.sampleAliases)
-                if (std::none_of(sources.begin(), sources.end(), [&](const auto& source) {
-                        return source.sourceComponentId == alias.sourceComponentId
-                            && (!source.partIndex || *source.partIndex == alias.partIndex);
-                    }))
-                    sources.push_back({alias.sourceComponentId, alias.partIndex});
-            resource.descriptor.sampleAliases.clear();
-        }
-    }
-    resource.payload = payload;
-}
-
-template <typename T>
-void applyOverride(GraphicsResourceList<T>& resources,
-                   const std::string& id,
-                   const std::shared_ptr<const T>& payload,
-                   const std::optional<InitialView3D>& view)
-{
-    if (!payload || !payload->isValid())
-    {
-        return;
-    }
-    const auto it = std::find_if(resources.begin(), resources.end(), [&id](const auto& resource)
-    {
-        return resource.descriptor.id == id;
-    });
-    if (it == resources.end())
-    {
-        return;
-    }
-    setSelectedPayload(*it, *payload);
-    it->initialView = view;
-}
-
-template <typename T>
-void appendSelection(const GraphicsResourceView<GraphicsResource<T>> source,
-                     const std::string& id,
-                     const std::shared_ptr<const T>& payload,
-                     const std::optional<InitialView3D>& view,
-                     GraphicsResourceList<T>& destination)
-{
-    if (id.empty())
-    {
-        return;
-    }
-    const GraphicsResource<T>* base = findResource(source, id);
-    if (base == nullptr)
-    {
-        return;
-    }
-    GraphicsResource<T> resource = *base;
-    if (payload && payload->isValid())
-    {
-        setSelectedPayload(resource, *payload);
-        resource.initialView = view;
-    }
-    destination.push_back(std::move(resource));
+    if (!selected) return;
+    destination.push_back(selected.resource());
+    destination.back().initialView = view;
 }
 } // namespace
 
@@ -125,9 +51,9 @@ bool GraphicsSaveImageSource::isValid() const noexcept
     switch (kind)
     {
     case GraphicsSaveImageKind::NativeImage:
-        return nativeImage.has_value() && nativeImage->isValid();
+        return nativeImage.isValid();
     case GraphicsSaveImageKind::RangeFrameSource:
-        return rangeFrame != nullptr && rangeFrame->isValid();
+        return rangeFrame && rangeFrame->isValid();
     case GraphicsSaveImageKind::QImageSource:
         return !sourceImage.isNull();
     case GraphicsSaveImageKind::None:
@@ -139,7 +65,7 @@ bool GraphicsSaveImageSource::isValid() const noexcept
 bool GraphicsSaveImageSource::isWideScalar() const noexcept
 {
     return kind == GraphicsSaveImageKind::NativeImage
-        && nativeImage.has_value() && graphicsImageHasWideScalar(nativeImage->pixelFormat);
+        && nativeImage && graphicsImageHasWideScalar(GraphicsImageReader(nativeImage).info);
 }
 
 bool GraphicsSaveImageSource::isGrayscale() const
@@ -162,25 +88,13 @@ bool GraphicsSaveImageSource::isGrayscale() const
             return false;
         }
     }
-    if (kind != GraphicsSaveImageKind::NativeImage || !nativeImage.has_value())
+    if (kind != GraphicsSaveImageKind::NativeImage || !nativeImage)
     {
         return false;
     }
-    switch (nativeImage->pixelFormat)
-    {
-    case GraphicsImagePixelFormat::Mono8:
-    case GraphicsImagePixelFormat::Mono10:
-    case GraphicsImagePixelFormat::Mono12:
-    case GraphicsImagePixelFormat::Mono14:
-    case GraphicsImagePixelFormat::Mono16:
-    case GraphicsImagePixelFormat::Mono32:
-    case GraphicsImagePixelFormat::Binary:
-    case GraphicsImagePixelFormat::Mono32Signed:
-    case GraphicsImagePixelFormat::Mono32Float:
-        return true;
-    default:
-        return false;
-    }
+    const auto info = GraphicsImageReader(nativeImage).info;
+    const auto family = info.family;
+    return info.scalar || family == GraphicsImagePixelFamily::Mono || family == GraphicsImagePixelFamily::Binary;
 }
 
 QSize GraphicsSaveImageSource::size() const
@@ -188,7 +102,7 @@ QSize GraphicsSaveImageSource::size() const
     switch (kind)
     {
     case GraphicsSaveImageKind::NativeImage:
-        return nativeImage.has_value() ? QSize(nativeImage->width, nativeImage->height) : QSize{};
+        return nativeImage ? QSize(nativeImage->width, nativeImage->height) : QSize{};
     case GraphicsSaveImageKind::RangeFrameSource:
         return rangeFrame ? QSize(rangeFrame->width, rangeFrame->height) : QSize{};
     case GraphicsSaveImageKind::QImageSource:
@@ -211,15 +125,16 @@ QImage GraphicsSaveImageSource::render() const
         // backdrop conversion state and is safe to move to a save worker later.
         QImage conversionBuffer;
         ImageDisplayTransform transform;
-        const auto plan = ImageDisplayPlan::resolve(*nativeImage, colorView);
-        transform.setNativeSourceImage(*nativeImage, plan, conversionBuffer, {}, kSaveRenderThreads, scalarWindow);
+        const GraphicsImageReader image(NativeImageConversion::displayableImage(nativeImage));
+        const auto plan = ImageDisplayPlan::resolve(image, colorView);
+        transform.setNativeSourceImage(image, plan, conversionBuffer, {}, kSaveRenderThreads, scalarWindow);
         return transform.displayImage();
     }
     QImage source;
     if (kind == GraphicsSaveImageKind::RangeFrameSource)
     {
         RangeFrameImageConverter converter;
-        source = converter.convert(*rangeFrame, rangeChannel, rangeOptions);
+        source = converter.convert(rangeFrame, rangeChannel, rangeOptions);
     }
     else
     {
@@ -236,17 +151,26 @@ bool GraphicsSaveSnapshot::hasFrame() const noexcept
     return frame != nullptr && frame->isValid();
 }
 
+GraphicsRangeHandle GraphicsSaveSnapshot::selectedRange() const noexcept
+{
+    return frame ? findGraphicsResource(*frame, frame->ranges(), selected.rangeId) : GraphicsRangeHandle{};
+}
+
+GraphicsPointCloudHandle GraphicsSaveSnapshot::selectedPointCloud() const noexcept
+{
+    return frame ? findGraphicsResource(*frame, frame->pointClouds(), selected.pointCloudId) : GraphicsPointCloudHandle{};
+}
+
+GraphicsSurfaceHandle GraphicsSaveSnapshot::selectedSurface() const noexcept
+{
+    return frame ? findGraphicsResource(*frame, frame->surfaces(), selected.surfaceId) : GraphicsSurfaceHandle{};
+}
+
 bool GraphicsSaveSnapshot::hasFrameOverrides() const
 {
-    if (frame == nullptr)
-    {
-        return false;
-    }
-    return needsOverride(frame->ranges(), selected.rangeId, selected.range, selected.rangeView)
-        || needsOverride(frame->pointClouds(), selected.pointCloudId,
-                         selected.pointCloud, selected.pointCloudView)
-        || needsOverride(frame->surfaces(), selected.surfaceId,
-                         selected.surface, selected.surfaceView);
+    return showsOtherView(selectedRange(), selected.rangeView)
+        || showsOtherView(selectedPointCloud(), selected.pointCloudView)
+        || showsOtherView(selectedSurface(), selected.surfaceView);
 }
 
 GraphicsFrame GraphicsSaveSnapshot::materializeFrame() const
@@ -261,11 +185,9 @@ GraphicsFrame GraphicsSaveSnapshot::materializeFrame() const
     }
     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     builder.revise(*frame);
-    applyOverride(builder.content().ranges, selected.rangeId, selected.range, selected.rangeView);
-    applyOverride(builder.content().pointClouds, selected.pointCloudId,
-                  selected.pointCloud, selected.pointCloudView);
-    applyOverride(builder.content().surfaces, selected.surfaceId,
-                  selected.surface, selected.surfaceView);
+    applyView(builder.content().ranges, selected.rangeId, selected.rangeView);
+    applyView(builder.content().pointClouds, selected.pointCloudId, selected.pointCloudView);
+    applyView(builder.content().surfaces, selected.surfaceId, selected.surfaceView);
     auto published = std::move(builder).publish();
     if (!published)
     {
@@ -284,12 +206,9 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
     GraphicsFrameAssembler builder(GraphicsFrameContext::local());
     auto& content = builder.content();
     content.metadata = frame->metadata();
-    appendSelection(frame->ranges(), selected.rangeId, selected.range,
-                    selected.rangeView, content.ranges);
-    appendSelection(frame->pointClouds(), selected.pointCloudId, selected.pointCloud,
-                    selected.pointCloudView, content.pointClouds);
-    appendSelection(frame->surfaces(), selected.surfaceId, selected.surface,
-                    selected.surfaceView, content.surfaces);
+    appendSelection(content.ranges, selectedRange(), selected.rangeView);
+    appendSelection(content.pointClouds, selectedPointCloud(), selected.pointCloudView);
+    appendSelection(content.surfaces, selectedSurface(), selected.surfaceView);
     const auto closeReferences = [&content](auto& resources) {
         for (auto& resource : resources) {
             auto& id = resource.descriptor.sourceGridResourceId;
@@ -297,26 +216,17 @@ GraphicsFrame GraphicsSaveSnapshot::materializeSelection() const
                 [&id](const auto& range) { return range.descriptor.id == id; })) id.clear();
         }
     };
-    // Keep the original components referenced by the selected interpreted
-    // resources, whether their samples are exact aliases or derived values.
-    const auto retainSource = [&](const auto& reference) {
-        if (std::any_of(content.sourceComponents.begin(), content.sourceComponents.end(),
-            [&](const auto& source) { return source.descriptor.id == reference.sourceComponentId; })) return true;
-        const auto* source = findResource(frame->sourceComponents(), reference.sourceComponentId);
-        if (!source) return false;
-        content.sourceComponents.push_back(*source);
-        return true;
-    };
-    const auto retainSources = [&](const auto& resources) {
-        for (const auto& resource : resources)
-        {
-            for (const auto& alias : resource.descriptor.sampleAliases) if (!retainSource(alias)) return false;
-            for (const auto& source : resource.descriptor.derivedFromSources) if (!retainSource(source)) return false;
-        }
-        return true;
-    };
-    if (!retainSources(content.ranges) || !retainSources(content.pointClouds) || !retainSources(content.surfaces))
-        return {};
+    // Keep the components that hold the samples of the selected resources, or from which those were derived.
+    for (const auto& source : frame->sourceComponents())
+    {
+        const auto uses = [&](const auto& resources) {
+            return std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
+                return refersToGraphicsSource(resource, source.descriptor.id);
+            });
+        };
+        if (uses(content.ranges) || uses(content.pointClouds) || uses(content.surfaces))
+            content.sourceComponents.push_back(source);
+    }
     closeReferences(content.pointClouds);
     closeReferences(content.surfaces);
     auto published = std::move(builder).publish();
@@ -350,8 +260,7 @@ ScratchCounters g_pointCloudExport;
 ScratchCounters g_surfaceExport;
 ScratchCounters g_geometryPreview;
 
-template <typename Object>
-void collectScratch(const Object& object, std::array<ScratchAlloc, 128>& found, std::size_t& count) noexcept
+void collectScratch(const GraphicsFrame& object, std::array<ScratchAlloc, 128>& found, std::size_t& count) noexcept
 {
     auto visit = [&](const auto& span, std::size_t, std::size_t) noexcept {
         if (count >= found.size() || span.empty() || !span.allocation())
@@ -372,8 +281,7 @@ void collectScratch(const Object& object, std::array<ScratchAlloc, 128>& found, 
     graphics_frame_detail::forEachSpan(object, visit);
 }
 
-template <typename Object>
-void noteFresh(ScratchCounters& site, const Object& object) noexcept
+void noteFresh(ScratchCounters& site, const GraphicsFrame& object) noexcept
 {
     std::array<ScratchAlloc, 128> found{};
     std::size_t count = 0;
@@ -468,17 +376,17 @@ void noteGraphicsSaveScratchMaterializeSelection(const GraphicsFrame& source, co
     noteDelta(g_materializeSelection, source, published);
 }
 
-void noteGraphicsSaveScratchPointCloud(const PointCloudData& cloud)
+void noteGraphicsSaveScratchPointCloud(const GraphicsFrame& derived)
 {
-    noteFresh(g_pointCloudExport, cloud);
+    noteFresh(g_pointCloudExport, derived);
 }
 
-void noteGraphicsSaveScratchSurface(const SurfaceMeshData& mesh)
+void noteGraphicsSaveScratchSurface(const GraphicsFrame& derived)
 {
-    noteFresh(g_surfaceExport, mesh);
+    noteFresh(g_surfaceExport, derived);
 }
 
-void noteGraphicsSaveScratchPreview(const RangeFrame& range)
+void noteGraphicsSaveScratchPreview(const GraphicsFrame& projected)
 {
-    noteFresh(g_geometryPreview, range);
+    noteFresh(g_geometryPreview, projected);
 }

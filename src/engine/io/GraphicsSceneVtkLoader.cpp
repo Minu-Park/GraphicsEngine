@@ -169,61 +169,33 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
 
     if (pointOnly)
     {
-        auto cloud = VtkPolyDataGeometry::pointCloudFrom(builder, polyData);
-        if (!cloud)
+        const auto error = VtkPolyDataGeometry::addPointCloud(
+            builder, "point-cloud", "Point Cloud", kImportedGeometryGroup, polyData, coordinateUnit(polyData));
+        if (error != GraphicsFrameError::None)
         {
             return GraphicsFrameFileLoadResult::frameFailure(
-                cloud.error(),
+                error,
                 QStringLiteral("The point cloud contains invalid point data."),
                 GraphicsSceneFileKind::PointCloud,
                 GraphicsSceneFileError::InvalidData);
         }
-
-        cloud.value().coordinateUnit = coordinateUnit(polyData);
-        return finishPointCloudLoad(builder, filePath, std::move(cloud).value());
+        return finishGeometryLoad(context, builder, filePath);
     }
 
-    auto mesh = VtkPolyDataGeometry::surfaceMeshFrom(builder, polyData);
-    if (!mesh)
+    const auto error = VtkPolyDataGeometry::addSurface(
+        builder, "surface", "Surface", kImportedGeometryGroup, polyData, coordinateUnit(polyData));
+    if (error != GraphicsFrameError::None)
     {
-        const GraphicsSceneFileError fallbackError =
-            (mesh.error() == GraphicsFrameError::InvalidInput
-             && polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0)
-            ? GraphicsSceneFileError::UnsupportedTopology
-            : GraphicsSceneFileError::InvalidData;
+        const bool lines = error == GraphicsFrameError::InvalidInput
+            && polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0;
         return GraphicsFrameFileLoadResult::frameFailure(
-            mesh.error(),
-            fallbackError == GraphicsSceneFileError::UnsupportedTopology
-                ? QStringLiteral("Line-only geometry is not supported as a surface.")
-                : QStringLiteral("The surface mesh contains invalid point or triangle data."),
+            error,
+            lines ? QStringLiteral("Line-only geometry is not supported as a surface.")
+                  : QStringLiteral("The surface mesh contains invalid point or triangle data."),
             GraphicsSceneFileKind::SurfaceMesh,
-            fallbackError);
+            lines ? GraphicsSceneFileError::UnsupportedTopology : GraphicsSceneFileError::InvalidData);
     }
-
-    GraphicsFrameFileLoadResult result;
-    result.kind = GraphicsSceneFileKind::SurfaceMesh;
-    mesh.value().coordinateUnit = coordinateUnit(polyData);
-    if (const auto err = tryAddOrganizedRange(builder, mesh.value()); err != GraphicsFrameError::None)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            err,
-            QStringLiteral("Could not admit the restored range storage."),
-            GraphicsSceneFileKind::SurfaceMesh);
-    }
-    builder.addSurface("surface", std::move(mesh).value(), "Surface", kImportedGeometryGroup);
-    if (!builder.content().ranges.empty())
-        builder.content().surfaces.back().descriptor.sourceGridResourceId = builder.content().ranges.back().descriptor.id;
-    setFileMetadata(builder, filePath, GraphicsFrameComponent::Surface);
-    auto published = std::move(builder).publish();
-    if (!published)
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            published.error(),
-            QStringLiteral("The surface mesh frame is invalid."),
-            GraphicsSceneFileKind::SurfaceMesh);
-    }
-    result.frame = std::move(published).value();
-    return result;
+    return finishGeometryLoad(context, builder, filePath);
 }
 
 /** @brief PNG header fields and validated grayscale precision metadata. */
@@ -563,23 +535,13 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
     // Reserve destination storage before Qt decodes the PNG so capacity/disconnect
     // refusal never triggers an unmanaged decoder allocation.
     GraphicsFrameAssembler builder(context);
-    GraphicsWriteRegion<float> zRegion;
-    GraphicsWriteRegion<std::uint8_t> maskRegion;
-    GraphicsWriteRegion<std::uint16_t> rawRegion;
-    GraphicsFrameError frameError = GraphicsFrameError::None;
-    QString allocError;
-    if (!reserveDepthBuffers(builder, sampleCount, true, zRegion, maskRegion, rawRegion, frameError, allocError))
-    {
-        return GraphicsFrameFileLoadResult::frameFailure(
-            frameError, allocError, GraphicsSceneFileKind::DepthRaster, GraphicsSceneFileError::DecodeFailed);
-    }
+    DepthRasterSamples samples;
+    if (const auto error = samples.reserve(builder, sampleCount, png.bitDepth == 16); error != GraphicsFrameError::None)
+        return depthStorageRefused(error);
 
     const std::uint8_t rangeBits = png.significantBits > 0
         ? static_cast<std::uint8_t>(png.significantBits)
         : static_cast<std::uint8_t>(png.bitDepth);
-    float* const zData = zRegion.data();
-    std::uint8_t* const maskData = maskRegion.data();
-    std::uint16_t* const rawData = rawRegion.data();
     const std::size_t bytesPerPixel = static_cast<std::size_t>(png.bitDepth / 8);
     if (static_cast<std::size_t>(width) > ((std::numeric_limits<std::size_t>::max)() - 3U) / bytesPerPixel)
     {
@@ -638,8 +600,7 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
             {
                 for (int x = 0; x < width; ++x)
                 {
-                    writeDepthSample(rowBase + static_cast<std::size_t>(x), static_cast<double>(line[x]),
-                                     options, true, zData, maskData, rawData);
+                    samples.set(rowBase + static_cast<std::size_t>(x), line[x]);
                 }
             }
             else
@@ -648,14 +609,12 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
                 {
                     std::uint16_t sample = 0;
                     std::memcpy(&sample, line + static_cast<std::size_t>(x) * 2U, sizeof(sample));
-                    writeDepthSample(rowBase + static_cast<std::size_t>(x), static_cast<double>(sample),
-                                     options, true, zData, maskData, rawData);
+                    samples.set(rowBase + static_cast<std::size_t>(x), sample);
                 }
             }
         }
     }
-    return finishDepthRaster(builder, filePath, width, height, rangeBits, true, options,
-                             std::move(zRegion), std::move(maskRegion), std::move(rawRegion));
+    return finishDepthRaster(builder, filePath, width, height, rangeBits, options, std::move(samples));
 }
 
 } // namespace GraphicsSceneFileLoaderDetail

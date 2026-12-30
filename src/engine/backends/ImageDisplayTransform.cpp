@@ -45,7 +45,7 @@ void ImageDisplayTransform::setSourceImage(const QImage& image, const Plan& plan
 }
 
 void ImageDisplayTransform::setNativeSourceImage(
-    const GraphicsImage& source, const Plan& plan, QImage& conversionBuffer,
+    const GraphicsImageReader& source, const Plan& plan, QImage& conversionBuffer,
     const QSize& presentationSize, const int maxWorkerThreads, const ImageColorView& scalarView)
 {
     using namespace NativeImageConversion;

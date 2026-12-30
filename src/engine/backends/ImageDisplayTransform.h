@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 /**
  * @file ImageDisplayTransform.h
  * @brief Separates 2D source image storage from display-image transforms.
@@ -29,7 +31,7 @@ public:
     /** @brief Installs a raster with a transform already resolved for it. */
     void setSourceImage(const QImage& image, const ImageDisplayPlan::Plan& plan);
     /** @brief Installs a native presentation, decoding the Mono window directly when selected. */
-    void setNativeSourceImage(const GraphicsImage& source, const ImageDisplayPlan::Plan& plan,
+    void setNativeSourceImage(const GraphicsImageReader& source, const ImageDisplayPlan::Plan& plan,
                               QImage& conversionBuffer, const QSize& presentationSize,
                               int maxWorkerThreads, const ImageColorView& scalarView = {});
     void clear();

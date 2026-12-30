@@ -341,6 +341,92 @@ void declaredMosaicIsKept()
     assert(channels.mosaic->at(0U, 5U) == GraphicsChannelRole::White);
     assert(channels.mosaic->at(3U, 0U) == GraphicsChannelRole::Blue);
 }
+
+/** An image is one channel, or the channels of one color. */
+void imagesHaveWholeColors()
+{
+    using Role = GraphicsChannelRole;
+    const std::uint8_t bytes[4] = {1U, 2U, 3U, 4U};
+    const auto reasonOf = [&](const std::vector<Role>& roles) {
+        GraphicsFrameBuilder builder;
+        auto layout = vendorLayout(1, 1);
+        layout.parts.resize(roles.size());
+        std::vector<GraphicsSamplePartSource> parts;
+        for (std::size_t i = 0U; i < roles.size(); ++i)
+        {
+            layout.channels.push_back(wordChannel<std::uint8_t>(roles[i], 1, static_cast<std::uint32_t>(i)));
+            parts.push_back({bytes + i, 1U});
+        }
+        const auto source = builder.addSourceComponent("source", layout, parts.data(), parts.size());
+        (void)builder.addImage("image", source);
+        const auto frame = builder.publish();
+        return frame ? std::string() : std::string(frame.reason());
+    };
+    const char* const refused = "an image has one channel, or red, green and blue with or without alpha, "
+                                "or luma and both chroma channels";
+    for (const Role role : {Role::Unknown, Role::Mono, Role::CoordinateC, Role::Red}) assert(reasonOf({role}).empty());
+    assert(reasonOf({Role::Red, Role::Green, Role::Blue}).empty());
+    assert(reasonOf({Role::Alpha, Role::Blue, Role::Green, Role::Red}).empty());
+    assert(reasonOf({Role::ChromaRed, Role::Luma, Role::ChromaBlue}).empty());
+    for (const auto& roles : std::vector<std::vector<Role>>{
+             {Role::Mono, Role::Confidence}, {Role::Mono, Role::Mono, Role::Mono}, {Role::Red, Role::Green},
+             {Role::Red, Role::Green, Role::Green}, {Role::Red, Role::Green, Role::Blue, Role::Blue},
+             {Role::Luma, Role::ChromaBlue, Role::ChromaRed, Role::Alpha},
+             {Role::CoordinateA, Role::CoordinateB, Role::CoordinateC}})
+        assert(reasonOf(roles).find(refused) != std::string::npos);
+
+    // The channels of a standard format are known without a declaration.
+    GraphicsFrameBuilder builder;
+    (void)builder.addImage("image", {bytes, 1, 1, static_cast<GraphicsPixelFormat>(0x021800B2U)}); // Coord3D_ABC8
+    const auto frame = builder.publish();
+    assert(!frame && std::string(frame.reason()).find(refused) != std::string::npos);
+}
+
+GraphicsSampleComponentLayout reportedRaster(const GraphicsFormatIdentity& format)
+{
+    GraphicsSampleComponentLayout layout;
+    layout.format = format;
+    layout.extent = GraphicsSampleExtent{2U, 1U};
+    GraphicsSamplePartLayout part;
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    layout.parts.push_back(part);
+    return layout;
+}
+
+/** GigE Vision and PFNC share codes, but only for the same code one report can have the layout of the other. */
+void gigeVisionSharesPfncFormats()
+{
+    using Identity = GraphicsFormatIdentity;
+    const Identity reported{GraphicsFormatAuthority::GenTL, 0x01080001U, 1U, {}};
+    auto layout = reportedRaster(reported);
+    assert(graphicsChannelLayout(layout).problem != nullptr);
+
+    layout.standardLayoutFormat = Identity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    const auto described = graphicsChannelLayout(layout);
+    assert(described.problem == nullptr && described.channels.size() == 1U
+        && described.channels.front().role == GraphicsChannelRole::Mono);
+
+    layout.standardLayoutFormat->code = 0x01080008U; // BayerGR8
+    assert(graphicsChannelLayout(layout).problem != nullptr);
+    // A code that GigE Vision defines itself keeps its own layout.
+    layout = reportedRaster({GraphicsFormatAuthority::GenTL, 0x010C0006U, 1U, {}});
+    layout.standardLayoutFormat = Identity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    assert(graphicsChannelLayout(layout).problem != nullptr);
+}
+
+/** A camera that sends JPEG still reports the format of its sensor. */
+void compressedImageHasOneChannel()
+{
+    const std::uint8_t bytes[4]{0xFFU, 0xD8U, 0xFFU, 0xD9U};
+    auto layout = reportedRaster({GraphicsFormatAuthority::GenTL, 0x02180014U, 4U, {}}); // RGB8
+    layout.parts[0].kind = GraphicsSampleStorageKind::Encoded;
+    layout.parts[0].encoding = GraphicsFormatIdentity{GraphicsFormatAuthority::GenTLPayloadType, 5U, std::nullopt, {}};
+    GraphicsFrameBuilder builder;
+    const auto image = builder.addImage("image", builder.addSourceComponent("source", layout, {{bytes, 4U}}));
+    assert(image->channels[0] && !image->channels[1]);
+    assert(builder.publish());
+}
 } // namespace
 
 int main()
@@ -353,4 +439,7 @@ int main()
     channelsOfOneComponentAreIndependent();
     refusedDeclarations();
     declaredMosaicIsKept();
+    imagesHaveWholeColors();
+    gigeVisionSharesPfncFormats();
+    compressedImageHasOneChannel();
 }

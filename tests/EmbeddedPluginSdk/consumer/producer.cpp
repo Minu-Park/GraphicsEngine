@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,26 +22,32 @@ GraphicsResult<GraphicsFrame> produceFrame()
     source.data = rows;
     source.width = 2;
     source.height = 2;
-    source.format = GraphicsImagePixelFormat::Mono8;
+    source.format = GraphicsPixelFormat::Mono8;
     source.stride = 3;
     source.bytes = sizeof(rows);
 
     GraphicsFrameBuilder builder;
     builder.addImage("image", source);
-    auto range = builder.addRange("range", 3, 2, GraphicsRangeChannel::ValidMask);
-    range->zScale = 0.5;
+    const auto range = builder.addRange("range", 3, 2);
+    range->z.scale = 0.5;
+    const auto z = range.addZ<std::uint16_t>();
+    const auto validity = range.addValidity(range->z);
     range.capture().attributes.setReal(GraphicsAttributeName::ExposureTime, 1500.0, "us");
-    auto cloud = builder.addPointCloud("cloud", 2, GraphicsPointCloudChannel::Rgb);
+    auto cloud = builder.addPointCloud("cloud", 2);
+    const auto points = cloud.addXyz<float>();
+    const auto colors = cloud.addColor<std::uint8_t>();
     auto surface = builder.addSurface("surface", 3, 1);
+    const float corners[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
+    surface.addXyz(corners);
+    const auto triangles = surface.addTriangles();
     if (range && cloud && surface)
     {
-        std::fill_n(range.z(), 6, 4.0F);
-        std::fill_n(range.validMask(), 6, std::uint8_t{1});
-        std::fill_n(cloud.xyz(), 6, 7.0F);
-        std::fill_n(cloud.rgb(), 6, std::uint8_t{8});
-        const float corners[]{0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F};
-        std::copy_n(corners, 9, surface.xyz());
-        for (std::uint32_t i = 0; i != 3; ++i) surface.triangles()[i] = i;
+        std::fill_n(z.data(), 6, std::uint16_t{4});
+        std::fill_n(validity.data(), 6, std::uint8_t{1});
+        validity.row(1)[0] = 0U;
+        std::fill_n(points.data(), 6, 7.0F);
+        std::fill_n(colors.data(), 6, std::uint8_t{8});
+        for (std::uint32_t i = 0; i != 3; ++i) triangles.data()[i] = i;
     }
     return builder.publish();
 }
@@ -70,8 +78,8 @@ bool canDescribeStandardSampleLayout()
         && component.parts[1].rowStartBit(1U) == 48U && component.parts[2].rowStartBit(1U) == 56U;
 }
 
-// A source view is selected by its actual standard layout, not a private format ID.
-bool canPublishStandardSourceView()
+// An image shows the samples of a source component where they are, whoever named their format.
+bool canShowSourceComponent()
 {
     const std::uint8_t bytes[]{0x12U, 0x50U, 0x34U, 0xE7U};
     GraphicsSampleComponentLayout layout;
@@ -84,22 +92,26 @@ bool canPublishStandardSourceView()
     part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
     part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
     part.bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
-    if (!graphicsSourceCanAliasImage(layout, 0U, sizeof(bytes))) return false;
+    const auto isShown = [&bytes](const GraphicsFrame& frame, const std::string_view id) {
+        const auto& image = frame.firstImage()->payload;
+        const auto samples = frame.read(image.channels[0]);
+        return image.width == 2 && image.height == 1 && image.channels[0] == GraphicsChannelRef{std::string(id), 0U}
+            && !image.channels[1] && samples.channel().bits == 12U && samples.value(0, 0) == 0x012
+            && samples.value(1, 0) == 0x345
+            && std::all_of(frame.sourceComponents().begin(), frame.sourceComponents().end(), [&](const auto& source) {
+                   const auto& stored = source.payload.partBytes[0];
+                   return stored.size() == sizeof(bytes) && std::equal(bytes, bytes + sizeof(bytes), stored.data());
+               });
+    };
     GraphicsFrameBuilder builder;
-    builder.addSourceComponent("original", layout, {{bytes, sizeof(bytes)}});
-    const auto view = builder.addSourceImageView("view", "original", 0U);
-    if (view.data()) return false;
+    builder.addImage("view", builder.addSourceComponent("original", layout, {{bytes, sizeof(bytes)}}));
     const auto frame = builder.publish();
-    if (!frame) return false;
-    const auto& image = frame.value().firstImage()->payload;
-    const auto& original = frame.value().firstSourceComponent()->payload;
-    if (image.pixelFormat != GraphicsImagePixelFormat::Mono12 || image.packing != GraphicsImagePacking::Packed
-        || image.stride != 4 || image.data() != original.partBytes[0].data()
-        || original.layout.format != layout.format || !std::equal(bytes, bytes + sizeof(bytes), image.pixels.begin()))
+    if (!frame || frame.value().sourceComponents().size() != 1U || !isShown(frame.value(), "original")
+        || frame.value().firstSourceComponent()->payload.layout.format != layout.format)
         return false;
 
-    // A documented layout equivalent does not replace a vendor report,
-    // and a second readable source can have no reported numeric format.
+    // The name that a vendor reports stays beside the standard name of the same layout. A second component can have
+    // no reported format at all; the frame keeps it, but it cannot be shown.
     const GraphicsFormatIdentity reported{GraphicsFormatAuthority::Vendor, 0U, std::nullopt, "Example SDK"};
     const GraphicsFormatIdentity standard{GraphicsFormatAuthority::Pfnc, 0x010C0047U, std::nullopt, {}};
     layout.format = reported;
@@ -108,22 +120,20 @@ bool canPublishStandardSourceView()
     unreported.parts.resize(1U);
     GraphicsFrameBuilder next;
     next.addSourceComponent("unreported", unreported, {{bytes, sizeof(bytes)}});
-    next.addSourceComponent("vendor", layout, {{bytes, sizeof(bytes)}});
-    if (graphicsSourceCanAliasImage(unreported, 0U, sizeof(bytes))
-        || !graphicsSourceCanAliasImage(layout, 0U, sizeof(bytes))) return false;
-    next.addSourceImageView("view", "vendor", 0U);
+    next.addImage("view", next.addSourceComponent("vendor", layout, {{bytes, sizeof(bytes)}}));
     const auto result = next.publish();
-    if (!result || result.value().sourceComponents().size() != 2U) return false;
+    if (!result || result.value().sourceComponents().size() != 2U || !isShown(result.value(), "vendor")) return false;
     const auto sources = result.value().sourceComponents();
+    GraphicsFrameBuilder refused;
+    refused.addImage("view", refused.addSourceComponent("unreported", unreported, {{bytes, sizeof(bytes)}}));
     return !sources[0].payload.layout.format && !sources[0].payload.layout.standardLayoutFormat
         && sources[1].payload.layout.format == reported && sources[1].payload.layout.standardLayoutFormat == standard
-        && result.value().firstImage()->payload.data() == sources[1].payload.partBytes[0].data();
+        && !refused.publish();
 }
 
-
 // This consumer is built from the relocated public source SDK, not GE's
-// internal assembler headers. Return an ordinary physical Range whose Z view
-// shares a canonical native Float32 original owned by the published frame.
+// internal assembler headers. Return an ordinary physical Range whose Z refers
+// to a standard Float32 component of the published frame.
 bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
 {
     const float z[]{10.F, 20.F, 30.F, 40.F};
@@ -143,7 +153,6 @@ bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
     std::uint8_t firstByte = 0U;
     std::memcpy(&firstByte, &one, sizeof(firstByte));
     part.byteOrder = firstByte == 1U ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
-    if (!graphicsSourceCanAliasRangeZ(layout, 0U, sizeof(z))) return false;
 
     GraphicsFrameBuilder builder;
     const auto original = builder.addSourceComponent("height", layout, {{z, sizeof(z)}});
@@ -153,10 +162,8 @@ bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
     original.capture().attributes.setBoolean("Synthetic.Calibrated", true);
     original.capture().attributes.setText("Synthetic.Source", "native height");
 
-    const auto range = builder.addSourceRangeView("affine", "height", 0U,
-        GraphicsRangeChannel::ValidMask | GraphicsRangeChannel::Intensity
-        | GraphicsRangeChannel::IntensityValidMask | GraphicsRangeChannel::Confidence
-        | GraphicsRangeChannel::ConfidenceValidMask | GraphicsRangeChannel::RangeRaw);
+    const auto range = builder.addRange("affine", 2, 2);
+    range->z = {original.channel(0U), 2.5, -5., std::nullopt, {}};
     range->xyCoordinateMode = RangeFrameXYCoordinateMode::AffinePhysical;
     range->lengthUnit = unit;
     range->xOffset = 100.000001;
@@ -164,25 +171,23 @@ bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output)
     // Two orthogonal, oriented basis vectors with length 5 and 10.
     range->xScale = 3.; range->yColumnStep = 4.;
     range->xRowStep = -8.; range->yScale = 6.;
-    range->zScale = 2.5; range->zOffset = -5.;
     range->intensityField = {"reflectance", "Reflectance", "count", MeasurementValueDomain::Native,
                              MeasurementSampleKind::GridSample, 16};
     range->confidenceField.displayName = "Quality";
-    if (range.z() != nullptr || !range) return false;
     const std::uint8_t validity[]{1, 0, 1, 1};
-    const float intensity[]{12.5F, 0.F, 20.25F, 33.F};
+    const std::uint16_t intensity[]{25, 0, 40, 66};
     const std::uint8_t intensityValidity[]{1, 1, 0, 1};
-    const float confidence[]{.25F, .5F, .75F, 1.F};
+    const double confidence[]{.25, .5, .75, 1.};
     const std::uint8_t confidenceValidity[]{0, 1, 1, 1};
-    const std::uint16_t raw[]{100, 200, 300, 400};
-    if (!range.validMask() || !range.intensity() || !range.intensityValidMask()
-        || !range.confidence() || !range.confidenceValidMask() || !range.rangeRaw()) return false;
-    std::copy_n(validity, 4, range.validMask());
-    std::copy_n(intensity, 4, range.intensity());
-    std::copy_n(intensityValidity, 4, range.intensityValidMask());
-    std::copy_n(confidence, 4, range.confidence());
-    std::copy_n(confidenceValidity, 4, range.confidenceValidMask());
-    std::copy_n(raw, 4, range.rangeRaw());
+    // Samples that exist are added as they are; others are written into the memory of the frame.
+    range.addValidity(range->z, validity);
+    range.addIntensity(intensity);
+    range->intensity.scale = 0.5;
+    range.addValidity(range->intensity, intensityValidity);
+    const auto confidenceSamples = range.addConfidence<double>();
+    range.addValidity(range->confidence, confidenceValidity);
+    if (!range) return false;
+    for (int row = 0; row < 2; ++row) std::copy_n(confidence + row * 2, 2, confidenceSamples.row(row));
     auto result = builder.publish();
     if (!result) return false;
     output = std::move(result).value();
@@ -220,23 +225,21 @@ bool produceCoverageSourceImages(GraphicsFrame& output)
         {0, 0, 2, 2, State::Measured},
         {2, 0, 1, 2, State::Unavailable},
         {3, 0, 1, 1, State::Unknown}}};
-    builder.addSourceImageView("reported-alias", "reported", 0U);
+    builder.addImage("reported-image", original);
 
-    // A crop of the two measured columns has its own explicit complete grid.
-    // It is not an alias of the original five-column raster.
+    // A crop of the two measured columns has its own samples and its own complete grid.
     const auto derived = builder.addImage("measured-crop",
-        GraphicsImageSource{crop, 2, 2, GraphicsImagePixelFormat::Mono8, 2, sizeof(crop)});
+        GraphicsImageSource{crop, 2, 2, GraphicsPixelFormat::Mono8, 2, sizeof(crop)});
     derived.descriptor().derivedFromSources.push_back({"reported", 0U});
     derived.descriptor().rasterCoverage =
         GraphicsRasterCoverageReport{std::nullopt, GraphicsCompleteRasterCoverage{}};
 
     const auto unknown = builder.addImage("explicit-unknown",
-        GraphicsImageSource{unknownSamples, 2, 2, GraphicsImagePixelFormat::Mono8, 2, sizeof(unknownSamples)});
+        GraphicsImageSource{unknownSamples, 2, 2, GraphicsPixelFormat::Mono8, 2, sizeof(unknownSamples)});
     unknown.descriptor().rasterCoverage = GraphicsRasterCoverageReport{};
 
     // Same complete source shape and ordinary bytes, but no coverage report.
-    builder.addSourceComponent("unreported", layout, {{rows, sizeof(rows)}});
-    builder.addSourceImageView("unreported-alias", "unreported", 0U);
+    builder.addImage("unreported-image", builder.addSourceComponent("unreported", layout, {{rows, sizeof(rows)}}));
     auto result = builder.publish();
     if (!result) return false;
     output = std::move(result).value();

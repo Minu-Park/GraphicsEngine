@@ -13,6 +13,7 @@
  * RangeFrame remains authoritative for hover and analysis.
  */
 
+#include "data/GraphicsResourceHandle.h"
 #include "engine/GraphicsSceneTypes.h"
 #include "engine/backends/ImageBufferPair.h"
 #include "graphics/data/GraphicsRenderOptions.h"
@@ -35,7 +36,7 @@ public:
      * A nonzero revision caches that range for an immutable source revision;
      * callers must change it when samples or validity change. Zero disables reuse.
      */
-    [[nodiscard]] QImage convert(const RangeFrame& frame, RangeFrameChannel channel,
+    [[nodiscard]] QImage convert(const GraphicsRangeHandle& frame, RangeFrameChannel channel,
                                  const RangeImageDisplayOptions& displayOpts = {},
                                  const QRect& sourceRect = {}, const QSize& outputSize = {},
                                  std::uint64_t sourceRevision = 0,

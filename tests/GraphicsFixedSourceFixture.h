@@ -126,12 +126,12 @@ struct SharedOriginalImageFixture
             builder.addSourceComponent("original", layout, {{slot.data(), originalBytes()}});
         };
         if (originalFirst) original();
-        builder.addImage("display", {slot.data(), width, height, GraphicsImagePixelFormat::YCbCr422_8, stride, bytes.size()})
+        builder.addImage("display", {slot.data(), width, height, GraphicsPixelFormat::YCbCr422_8, stride, bytes.size()})
             .descriptor().derivedFromSources.push_back({"original", 0U});
         if (!originalFirst) original();
         if (independent)
             builder.addImage("independent", {slot.data() + bytes.size(), width, height,
-                GraphicsImagePixelFormat::YCbCr422_8, stride, bytes.size()});
+                GraphicsPixelFormat::YCbCr422_8, stride, bytes.size()});
         return builder.publish();
     }
 };

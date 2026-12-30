@@ -17,9 +17,9 @@
 
 namespace ge::workbench::tests {
 
-inline const GraphicsImage* checkedImage(const GraphicsSourceSnapshot& snapshot, ExpectedImage expected)
+inline std::optional<GraphicsImageReader> checkedImage(const GraphicsSourceSnapshot& snapshot, ExpectedImage expected)
 {
-    return snapshot.root ? checkedFixtureImage(*snapshot.root, expected) : nullptr;
+    return snapshot.root ? checkedFixtureImage(*snapshot.root, expected) : std::nullopt;
 }
 
 // Isolated source registry: refusal must not fall back to the implicit
@@ -78,8 +78,8 @@ inline const GraphicsImage* checkedImage(const GraphicsSourceSnapshot& snapshot,
         || updated->revision.source != *binding || updated->revision.revision <= retained->revision.revision
         || !checkedImage(*retained, initial))
         return false;
-    const auto* image = checkedImage(*updated, nextFrame);
-    return image && image->data() == replacement->images().front().payload.data();
+    const auto image = checkedImage(*updated, nextFrame);
+    return image && image->data() == imageBytes(replacement->frame(), 0U).data();
 }
 
 // Progress follows actual submission outcomes, never a fixed rendering delay.
@@ -133,7 +133,7 @@ struct Exercise final : QObject
             || snapshot->revision.revision <= previous.revision || !checkedImage(original, initial)))
             return 1;
         const auto expected = step == Initial ? initial : step == Next ? nextFrame : composite;
-        const auto* image = checkedImage(*snapshot, expected);
+        const auto image = checkedImage(*snapshot, expected);
         const auto& stats = *status.imageStatistics;
         const auto count = static_cast<std::uint64_t>(expected.width) * 97;
         if (!image || stats.count != count || stats.minimum != expected.minimum || stats.maximum != 238
@@ -160,7 +160,7 @@ struct Exercise final : QObject
             step = Replay;
             break;
         case Replay:
-            if (status.lastImportCopyBytes != 0 || image->data() != joined.root->images().front().payload.data())
+            if (status.lastImportCopyBytes != 0 || image->data() != imageBytes(*joined.root, 0U).data())
                 return 1;
             // Queue and replace without yielding. A later positive commit plus
             // its event count proves that stale work did not also publish.

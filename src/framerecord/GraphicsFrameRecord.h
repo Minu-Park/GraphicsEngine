@@ -76,17 +76,22 @@ public:
 [[nodiscard]] GraphicsResult<GraphicsSampleComponentLayout> readGraphicsSampleLayoutRecord(
     const void* data, std::size_t size);
 
-/** Source relationships decoded independently of the containing resource descriptor. */
-struct GraphicsSourceRelationsRecord
-{
-    std::vector<GraphicsSampleAlias> sampleAliases;
-    std::vector<GraphicsSourceReference> derivedFromSources;
-};
+/**
+ * Writes an image, a Range, a point cloud or a surface as frame records hold it: its description and the channels that it refers
+ * to. None of them has samples of its own, so the record is complete without the storages of a frame.
+ */
+template <typename Payload>
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsPayloadRecord(
+    const Payload& payload, std::vector<std::uint8_t>& output);
 
-/** Encodes the same typed aliases and derived source references as a self-contained container record. */
-[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSourceRelationsRecord(
-    const GraphicsResourceDescriptor& descriptor, std::vector<std::uint8_t>& output);
-[[nodiscard]] GraphicsResult<GraphicsSourceRelationsRecord> readGraphicsSourceRelationsRecord(
+/** Reads the same record. Only the frame can check that the channels exist. */
+template <typename Payload>
+[[nodiscard]] GraphicsResult<Payload> readGraphicsPayloadRecord(const void* data, std::size_t size);
+
+/** Writes the components that a resource was derived from as a record of their own. */
+[[nodiscard]] GraphicsResult<std::size_t> writeGraphicsSourceReferencesRecord(
+    const std::vector<GraphicsSourceReference>& references, std::vector<std::uint8_t>& output);
+[[nodiscard]] GraphicsResult<std::vector<GraphicsSourceReference>> readGraphicsSourceReferencesRecord(
     const void* data, std::size_t size);
 
 /** Maximum canonical coverage record size, including optional wrapper and nested fields.

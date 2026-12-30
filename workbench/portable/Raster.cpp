@@ -17,11 +17,12 @@ bool Raster::writePpm(std::ostream& destination) const
     return static_cast<bool>(destination);
 }
 
-GraphicsResult<Raster> imageRaster(const GraphicsImage& image)
+GraphicsResult<Raster> imageRaster(const GraphicsImageReader& image)
 {
-    if (!image.isValid()) return GraphicsFrameError::InvalidInput;
-    const bool mono = image.pixelFormat == GraphicsImagePixelFormat::Mono8;
-    const bool rgb = image.pixelFormat == GraphicsImagePixelFormat::RGB24;
+    if (!image.isValid() || image.data() == nullptr || image.width <= 0 || image.height <= 0)
+        return GraphicsFrameError::InvalidInput;
+    const bool mono = image.isStandardFormat() && image.name() == "Mono8";
+    const bool rgb = image.isStandardFormat() && image.name() == "RGB8";
     if (!mono && !rgb) return GraphicsFrameError::InvalidInput;
     // A bounded artifact backend, not a full-resolution interactive renderer.
     constexpr std::size_t maxPixels = 16U * 1024U * 1024U;
@@ -31,7 +32,7 @@ GraphicsResult<Raster> imageRaster(const GraphicsImage& image)
         std::vector<std::uint8_t>(3U * static_cast<std::size_t>(image.width) * image.height)};
     for (int y = 0; y < image.height; ++y)
     {
-        const auto* src = image.pixels.data() + static_cast<std::size_t>(y) * image.stride;
+        const auto* src = image.data() + static_cast<std::size_t>(y) * image.stride;
         auto* dst = raster.rgb.data() + 3U * static_cast<std::size_t>(y) * raster.width;
         if (rgb) std::copy_n(src, 3U * raster.width, dst);
         else

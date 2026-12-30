@@ -52,11 +52,6 @@ constexpr std::size_t kRangeOpenMpPixelThreshold = 512U * 1024U;
                                                    : RainbowRangeKey::Height;
 }
 
-[[nodiscard]] bool hasRgb(const RangeFrame& frame, const std::size_t pixelCount) noexcept
-{
-    return frame.rgb.size() == pixelCount * 3U;
-}
-
 /**
  * Min/max over the valid samples of a width x height grid; an invalid one is NaN. Contiguous row partitions are scanned
  * in parallel into per-worker partials and combined serially, which avoids
@@ -167,7 +162,7 @@ using RgbBytes = std::array<uchar, 3>;
 
 }
 
-QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
+QImage RangeFrameImageConverter::convert(const GraphicsRangeHandle& frameHandle,
                                          const RangeFrameChannel channel,
                                          const RangeImageDisplayOptions& displayOpts,
                                          const QRect& requestedRect, const QSize& requestedSize,
@@ -175,13 +170,12 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
                                          const std::atomic<bool>* cancelled)
 {
     if (cancelled && cancelled->load(std::memory_order_relaxed)) return {};
-    const GraphicsRangeReader range(frame);
+    const GraphicsRangeReader range(frameHandle);
     if (!range) return {};
+    const RangeFrame& frame = *frameHandle;
 
-    const std::size_t pixelCount = static_cast<std::size_t>(frame.width)
-        * static_cast<std::size_t>(frame.height);
     const RangeFrameChannel selected = shownChannel(channel, displayOpts.scalarSource);
-    const bool rgbAvailable = hasRgb(frame, pixelCount);
+    const bool rgbAvailable = bool(range.color());
     const ResolvedColorSource resolved = resolveColorSource(displayOpts,
                                                             rgbAvailable,
                                                             bool(range.field(selected)),
@@ -233,16 +227,14 @@ QImage RangeFrameImageConverter::convert(const RangeFrame& frame,
 #pragma omp parallel for if(shouldParallelizeRows(outputSize.width(), outputSize.height()))
         for (int y = 0; y < outputSize.height(); ++y)
         {
-            uchar* const line = pixels + static_cast<qsizetype>(y) * stride;
-            const std::size_t rowOffset = static_cast<std::size_t>(sourceY(y))
-                * static_cast<std::size_t>(frame.width);
-            for (int x = 0; x < outputSize.width(); ++x)
+            uchar* line = pixels + static_cast<qsizetype>(y) * stride;
+            const int row = sourceY(y);
+            for (int x = 0; x < outputSize.width(); ++x, line += 3)
             {
-                const std::size_t index = rowOffset + static_cast<std::size_t>(sourceX(x));
-                const std::size_t sourceOffset = index * 3U;
-                line[static_cast<qsizetype>(x) * 3] = frame.rgb[sourceOffset];
-                line[static_cast<qsizetype>(x) * 3 + 1] = frame.rgb[sourceOffset + 1U];
-                line[static_cast<qsizetype>(x) * 3 + 2] = frame.rgb[sourceOffset + 2U];
+                const GraphicsColorBytes color = range.color().at(sourceX(x), row);
+                line[0] = color ? color.red : invalidColor[0];
+                line[1] = color ? color.green : invalidColor[1];
+                line[2] = color ? color.blue : invalidColor[2];
             }
         }
         return buffer;

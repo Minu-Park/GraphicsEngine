@@ -7,6 +7,8 @@
 #include "backend/GraphicsEngineTestHooks.h"
 #include "backend/GraphicsSharedAllocation.h"
 #include "backend/GraphicsSharedBroker.h"
+#include "GraphicsImageFixture.h"
+#include "GraphicsResourceFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <algorithm>
@@ -157,6 +159,12 @@ public:
     }
 };
 
+void addMonoImage(GraphicsFrameAssembler& builder, const std::string_view id,
+                  const GraphicsSpan<std::uint8_t>& pixels, const int width, const int height)
+{
+    ImageSamples{width, height, GraphicsPixelFormat::Mono8}.addTo(builder, pixels, id);
+}
+
 void runHeapZeroAllocTests()
 {
     GraphicsEngine engine({4096U});
@@ -168,15 +176,10 @@ void runHeapZeroAllocTests()
         GraphicsFrameAssembler builder(producer.context());
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
         std::fill(region.begin(), region.end(), 1U);
-        GraphicsImage img;
-        img.pixels = builder.seal(std::move(region));
-        img.width = 1024;
-        img.height = 1;
-        img.stride = 1024;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        warmedAlloc = img.pixels.allocation().get();
+        const GraphicsSpan<std::uint8_t> pixels = builder.seal(std::move(region));
+        warmedAlloc = pixels.allocation().get();
         assert(dynamic_cast<const GraphicsSharedAllocation*>(warmedAlloc) == nullptr);
-        builder.addImage("img", img);
+        addMonoImage(builder, "img", pixels, 1024, 1);
         auto frame = std::move(builder).publish().value();
         assert(frame.isValid());
     }
@@ -224,17 +227,15 @@ void runHeapZeroAllocTests()
         ScopedAllocationCounter counter;
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
         std::fill(region.begin(), region.end(), static_cast<std::uint8_t>(i));
-        GraphicsImage img;
-        img.pixels = builder.seal(std::move(region));
-        img.width = 1024;
-        img.height = 1;
-        img.stride = 1024;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        assert(img.pixels.allocation().get() == warmedAlloc);
+        GraphicsSpan<std::uint8_t> pixels = builder.seal(std::move(region));
+        assert(pixels.allocation().get() == warmedAlloc);
         assert(counter.count() == 0U);
 
-        builder.addImage("img", std::move(img));
-        assert(counter.count() == 0U);
+        addMonoImage(builder, "img", pixels, 1024, 1);
+        pixels = {};
+        // This context has no content pool, so the fresh content's source-component
+        // descriptor storage is acquired here, like images.reserve(1U) above.
+        counter.reset();
 
         auto frame = std::move(builder).publish().value();
         // publish() hands over the already acquired content; ManagedArena::markPublished allocates 0.
@@ -262,14 +263,8 @@ void runHeapZeroAllocTests()
         externalOwner, externalOwner->data, sizeof(AlignedExternal), 64U).value();
     {
         GraphicsFrameAssembler warmup(producer.context());
-        auto span = warmup.borrow<std::uint8_t>(externalBacking, 0U, 256U).value();
-        GraphicsImage img;
-        img.pixels = std::move(span);
-        img.width = 256;
-        img.height = 1;
-        img.stride = 256;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        warmup.addImage("ext", std::move(img));
+        const auto span = warmup.borrow<std::uint8_t>(externalBacking, 0U, 256U).value();
+        addMonoImage(warmup, "ext", span, 256, 1);
         auto warmFrame = std::move(warmup).publish().value();
         assert(warmFrame.isValid());
     }
@@ -283,13 +278,7 @@ void runHeapZeroAllocTests()
         assert(s1.allocation() == s2.allocation());
         assert(counter.count() == 0U);
 
-        GraphicsImage img;
-        img.pixels = std::move(s1);
-        img.width = 128;
-        img.height = 1;
-        img.stride = 128;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage("ext", std::move(img));
+        addMonoImage(builder, "ext", s1, 128, 1);
         assert(counter.count() == 0U);
 
         auto frame = std::move(builder).publish().value();
@@ -348,30 +337,21 @@ void runManagedSteadyFrameZeroAllocTests()
 
     std::uint64_t frameIndex = 0;
     const auto buildFrame = [&] {
-        GraphicsFrameAssembler builder(producer.context());
-        auto pixels = builder.reserve<std::uint8_t>(1024U, 64U).value();
-        auto heights = builder.reserve<float>(64U).value();
-        std::fill(pixels.begin(), pixels.end(), static_cast<std::uint8_t>(frameIndex));
-        std::fill(heights.begin(), heights.end(), 1.5F);
-
-        GraphicsImage image;
-        image.pixels = builder.seal(std::move(pixels));
-        image.width = 32;
-        image.height = 32;
-        image.stride = 32;
-        image.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        builder.addImage(kImageId, std::move(image), "Managed image display name", kGroupId);
-
-        RangeFrame range;
-        range.width = 8;
-        range.height = 8;
-        range.zValues = builder.seal(std::move(heights));
-        builder.addRange(kRangeId, std::move(range), "Managed range display name", kGroupId);
-        builder.content().ranges.back().payload.intensityField = intensityField;
+        GraphicsFrameBuilder builder(producer.context());
+        const auto image = builder.addImage(kImageId, 32, 32, GraphicsPixelFormat::Mono8,
+                                            "Managed image display name", kGroupId);
+        const auto range = builder.addRange(kRangeId, 8, 8, "Managed range display name", kGroupId);
+        range->intensityField = intensityField;
+        const auto z = range.addZ<float>();
 
         metadata.frameIndex = ++frameIndex;
         builder.metadata() = metadata;
-        GraphicsFrame frame = std::move(builder).publish().value();
+        std::uint8_t* const bytes = image.data();
+        float* const heights = z.data();
+        assert(bytes != nullptr && heights != nullptr);
+        std::fill_n(bytes, 1024U, static_cast<std::uint8_t>(frameIndex));
+        std::fill_n(heights, 64U, 1.5F);
+        GraphicsFrame frame = builder.publish().value();
         assert(frame.isValid() && frame.metadata().frameIndex == frameIndex);
         assert(frame.ranges()[0].payload.intensityField.id == intensityField.id);
         assert(frame.images()[0].descriptor.groupId == kGroupId);
@@ -418,20 +398,15 @@ void runSharedMappedZeroAllocTests()
         GraphicsFrameAssembler builder(sharedContext);
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
         std::fill(region.begin(), region.end(), 1U);
-        GraphicsImage img;
-        img.pixels = builder.seal(std::move(region));
-        img.width = 1024;
-        img.height = 1;
-        img.stride = 1024;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        warmedAlloc = img.pixels.allocation().get();
+        const GraphicsSpan<std::uint8_t> pixels = builder.seal(std::move(region));
+        warmedAlloc = pixels.allocation().get();
         warmedShared = dynamic_cast<const GraphicsSharedAllocation*>(warmedAlloc);
         assert(warmedShared != nullptr);
         assert(warmedShared->readOnlyDescriptor().valid());
         warmedMappedBytes = warmedShared->mappedBytes();
         assert(warmedMappedBytes > 1024U);
         assert(warmedShared->loadPublishedGeneration() == 0U);
-        builder.addImage("img", img);
+        addMonoImage(builder, "img", pixels, 1024, 1);
         auto frame = std::move(builder).publish().value();
         assert(frame.isValid());
         assert(warmedShared->loadPublishedGeneration() == 1U);
@@ -480,26 +455,25 @@ void runSharedMappedZeroAllocTests()
         ScopedAllocationCounter counter;
         auto region = builder.reserve<std::uint8_t>(1024U, 64U).value();
         std::fill(region.begin(), region.end(), static_cast<std::uint8_t>(i));
-        GraphicsImage img;
-        img.pixels = builder.seal(std::move(region));
-        img.width = 1024;
-        img.height = 1;
-        img.stride = 1024;
-        img.pixelFormat = GraphicsImagePixelFormat::Mono8;
-        assert(img.pixels.allocation().get() == warmedAlloc);
+        GraphicsSpan<std::uint8_t> pixels = builder.seal(std::move(region));
+        assert(pixels.allocation().get() == warmedAlloc);
         assert(warmedShared->loadPublishedGeneration() == 0U);
         assert(counter.count() == 0U);
 
-        builder.addImage("img", std::move(img));
-        assert(counter.count() == 0U);
+        addMonoImage(builder, "img", pixels, 1024, 1);
+        pixels = {};
+        // This context has no content pool, so the fresh content's source-component
+        // descriptor storage is acquired here, like images.reserve(1U) above.
+        counter.reset();
 
         auto frame = std::move(builder).publish().value();
         assert(counter.count() == 0U);
-        assert(warmedShared->loadPublishedGeneration() == frame.images()[0].payload.pixels.allocation()->generation());
+        assert(warmedShared->loadPublishedGeneration() == imageBytesRef(frame).allocation()->generation());
 
         counter.reset();
+        const auto& backingRef = imageBytesRef(frame).allocation();
         auto imported = GraphicsSharedAllocation::importReadOnlyBytes(
-            frame.images()[0].payload.pixels.allocation(), 0U, 1024U, 64U);
+            backingRef, 0U, 1024U, 64U);
         assert(imported && imported.value().size() == 1024U);
         imported = GraphicsFrameError::None;
         assert(counter.count() == 0U);
@@ -731,15 +705,12 @@ GraphicsFrame buildImportInput(GraphicsFrameContext& context)
     RangeFrame range;
     range.width = 4;
     range.height = 4;
-    range.zValues = GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value();
-    GraphicsImage image;
-    image.pixels = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
-    image.width = 4;
-    image.height = 4;
-    image.stride = 4;
-    image.pixelFormat = GraphicsImagePixelFormat::Mono8;
+    GraphicsResourceSamples rangeSamples(builder, "range", {}, 4, 4);
+    rangeSamples.add(GraphicsFrameAssembler::slice<float>(block, 0U, 16U).value(),
+                     GraphicsChannelRole::CoordinateC, range.z.samples);
+    const auto imagePixels = GraphicsFrameAssembler::slice<std::uint8_t>(block, 128U, 16U).value();
     builder.addRange("range", std::move(range));
-    builder.addImage("image", std::move(image));
+    addMonoImage(builder, "image", imagePixels, 4, 4);
     return std::move(builder).publish().value();
 }
 
@@ -779,25 +750,15 @@ void runImportAllocTests()
             GraphicsFrameAssembler builder;
             auto region = builder.reserve<std::uint8_t>(16U).value();
             std::fill(region.begin(), region.end(), std::uint8_t{1});
-            GraphicsImage heapImage;
-            heapImage.pixels = builder.seal(std::move(region));
-            heapImage.width = 4;
-            heapImage.height = 4;
-            heapImage.stride = 4;
-            heapImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
-            builder.addImage("heap", std::move(heapImage));
+            addMonoImage(builder, "heap", builder.seal(std::move(region)), 4, 4);
             RangeFrame range;
             range.width = 4;
             range.height = 4;
-            range.zValues = builder.adopt(std::move(samples)).value();
+            GraphicsResourceSamples rangeSamples(builder, "adopted", {}, 4, 4);
+            rangeSamples.add(builder.adopt(std::move(samples)).value(), GraphicsChannelRole::CoordinateC,
+                             range.z.samples);
             builder.addRange("adopted", std::move(range));
-            GraphicsImage ownerImage;
-            ownerImage.pixels = builder.borrow<std::uint8_t>(backing, 0U, 16U).value();
-            ownerImage.width = 4;
-            ownerImage.height = 4;
-            ownerImage.stride = 4;
-            ownerImage.pixelFormat = GraphicsImagePixelFormat::Mono8;
-            builder.addImage("owner", std::move(ownerImage));
+            addMonoImage(builder, "owner", builder.borrow<std::uint8_t>(backing, 0U, 16U).value(), 4, 4);
             input = std::move(builder).publish().value();
         }
         GraphicsResult<GraphicsFrame> result(GraphicsFrameError::None);

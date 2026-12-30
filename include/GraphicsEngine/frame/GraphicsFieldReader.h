@@ -76,7 +76,7 @@ public:
     {
         if (m_problem != nullptr) return;
         if (!std::isfinite(m_scale) || !std::isfinite(m_offset)) m_problem = "the scale and the offset must be finite";
-        else if (field.validity.has_value() != m_validity.has_value()) m_problem = "the validity channel was not opened";
+        else if (static_cast<bool>(field.validity) != m_validity.has_value()) m_problem = "the validity channel was not opened";
         else if (!m_validity) return;
         else if (!*m_validity) m_problem = m_validity->problem();
         else if (m_validity->width() != m_samples.width() || m_validity->height() != m_samples.height())

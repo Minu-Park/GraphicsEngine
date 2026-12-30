@@ -1,5 +1,7 @@
 #pragma once
 
+#include "data/GraphicsImageReader.h"
+
 #include "GraphicsCpuProcessing.h"
 
 namespace GraphicsCpu {
@@ -17,7 +19,7 @@ struct HistogramAnalysis
 // or bins, but retains its offered observation count. Scalar images are
 // borrowed for the call; there is no sample-sized copy or scratch buffer.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<HistogramAnalysis> histogramRectangle(
-    const GraphicsImage& image, const RectangleRoi& roi, HistogramBinPlanInput request);
+    const GraphicsImageReader& image, const RectangleRoi& roi, HistogramBinPlanInput request);
 
 // A Range field uses its own validity mask. Width is already in the
 // sampled values' unit (outputUnit for depth, native for auxiliary fields).

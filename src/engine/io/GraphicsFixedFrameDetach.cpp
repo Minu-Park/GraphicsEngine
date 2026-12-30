@@ -1,5 +1,6 @@
 #include "engine/io/GraphicsFixedFrameDetach.h"
 
+#include "data/GraphicsResourceAssembly.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveSnapshot.h"
 
@@ -153,53 +154,23 @@ private:
     return std::make_shared<const GraphicsFrame>(std::move(detached).value());
 }
 
-/** The payload with local copies, or nothing when it stays as it is. */
-template <typename Payload, typename Add, typename Extract>
-[[nodiscard]] std::optional<Payload> detachPayload(const Payload& payload, LocalSpanCopies& copies, Add&& add,
-                                                   Extract&& extract)
+/** Replaces a handle by one to a frame with only this resource and the components that it refers to. */
+template <typename Payload>
+void detach(GraphicsResourceHandle<Payload>& handle, graphics_frame_detail::GraphicsResourceList<Payload> graphics_frame_detail::GraphicsFrameContent::* const list,
+            LocalSpanCopies& copies)
 {
+    if (!handle) return;
     GraphicsFrameAssembler assembler(GraphicsFrameContext::local());
-    add(assembler, payload);
-    if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return std::nullopt;
-    const auto published = std::move(assembler).publish();
-    if (!published) return std::nullopt;
-    return extract(published.value());
-}
-
-void detach(std::shared_ptr<const RangeFrame>& range, LocalSpanCopies& copies)
-{
-    if (!range) return;
-    auto detached = detachPayload(
-        *range, copies, [](GraphicsFrameAssembler& a, const RangeFrame& r) { a.addRange("range", r); },
-        [](const GraphicsFrame& f) { return f.ranges().front().payload; });
-    if (detached) range = std::make_shared<const RangeFrame>(std::move(*detached));
-}
-
-void detach(std::shared_ptr<const PointCloudData>& cloud, LocalSpanCopies& copies)
-{
-    if (!cloud) return;
-    auto detached = detachPayload(
-        *cloud, copies, [](GraphicsFrameAssembler& a, const PointCloudData& p) { a.addPointCloud("cloud", p); },
-        [](const GraphicsFrame& f) { return f.pointClouds().front().payload; });
-    if (detached) cloud = std::make_shared<const PointCloudData>(std::move(*detached));
-}
-
-void detach(std::shared_ptr<const SurfaceMeshData>& surface, LocalSpanCopies& copies)
-{
-    if (!surface) return;
-    auto detached = detachPayload(
-        *surface, copies, [](GraphicsFrameAssembler& a, const SurfaceMeshData& s) { a.addSurface("surface", s); },
-        [](const GraphicsFrame& f) { return f.surfaces().front().payload; });
-    if (detached) surface = std::make_shared<const SurfaceMeshData>(std::move(*detached));
-}
-
-void detach(std::optional<GraphicsImage>& image, LocalSpanCopies& copies)
-{
-    if (!image) return;
-    auto detached = detachPayload(
-        *image, copies, [](GraphicsFrameAssembler& a, const GraphicsImage& i) { a.addImage("image", i); },
-        [](const GraphicsFrame& f) { return f.images().front().payload; });
-    if (detached) image = std::move(detached);
+    (assembler.content().*list).push_back(handle.resource());
+    for (const auto& source : handle.frame().sourceComponents())
+        if (refersToGraphicsSource(handle.resource(), source.descriptor.id))
+            assembler.content().sourceComponents.push_back(source);
+    if (copies.moveSpans(assembler) != LocalSpanCopies::Outcome::Moved) return;
+    auto published = std::move(assembler).publish();
+    if (!published) return;
+    const GraphicsFrame& frame = published.value();
+    if constexpr (std::is_same_v<Payload, RangeFrame>) handle = {frame, frame.ranges().front()};
+    else handle = {frame, frame.images().front()};
 }
 
 } // namespace
@@ -228,9 +199,6 @@ void detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot)
         else
             detachRoot(source.root);
     }
-    detach(snapshot.selected.range, copies);
-    detach(snapshot.selected.pointCloud, copies);
-    detach(snapshot.selected.surface, copies);
-    detach(snapshot.image.nativeImage, copies);
-    detach(snapshot.image.rangeFrame, copies);
+    detach(snapshot.image.nativeImage, &graphics_frame_detail::GraphicsFrameContent::images, copies);
+    detach(snapshot.image.rangeFrame, &graphics_frame_detail::GraphicsFrameContent::ranges, copies);
 }
