@@ -232,6 +232,31 @@ void addColors(vtkPointData* pointData, const GraphicsColorReader& colors, const
     pointData->AddArray(array);
 }
 
+/** The common declared type of complete RGB channels, without a display conversion. */
+int pointColorType(const GraphicsColorReader& colors)
+{
+    if (!colors) return VTK_VOID;
+    const auto& first = colors.samples(0).channel();
+    for (std::size_t part = 0; part < 3; ++part)
+    {
+        const auto& reader = colors.samples(part);
+        if (!reader.isComplete() || reader.channel().type != first.type || reader.channel().bits != first.bits)
+            return VTK_VOID;
+    }
+    if (first.type == GraphicsSampleType::Unsigned)
+    {
+        if (first.bits == 8U) return VTK_UNSIGNED_CHAR;
+        if (first.bits == 16U) return VTK_UNSIGNED_SHORT;
+        if (first.bits == 32U) return VTK_UNSIGNED_INT;
+    }
+    if (first.type == GraphicsSampleType::Float)
+    {
+        if (first.bits == 32U) return VTK_FLOAT;
+        if (first.bits == 64U) return VTK_DOUBLE;
+    }
+    return VTK_VOID;
+}
+
 /** A scalar field for a file format that knows neither calibration nor validity. */
 struct ExportField
 {
@@ -380,7 +405,7 @@ struct ExportGeometry
     }
     /** Reads points that belong to `frame`. */
     ExportGeometry(const GraphicsFrame& frame, const GraphicsPointSet& source)
-        : points(frame, source)
+        : points(frame, source), colorDeclared(static_cast<bool>(source.color)), colorType(pointColorType(points.color()))
     {
         fields.reserve(source.scalarFields.size());
         for (const ScalarField& field : source.scalarFields)
@@ -392,6 +417,8 @@ struct ExportGeometry
     }
 
     GraphicsPointReader points;
+    bool colorDeclared = false;
+    int colorType = VTK_VOID;
     std::vector<ExportField> fields;
     GraphicsTriangleReader triangles;
 };
@@ -766,7 +793,9 @@ bool writePlyHeader(QTextStream& stream, const ExportGeometry& geometry, const i
            << "property " << type << " x\nproperty " << type << " y\nproperty " << type << " z\n";
     if (geometry.points.color())
     {
-        stream << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
+        const char* const colorType = plyType(geometry.colorType);
+        stream << "property " << colorType << " red\nproperty " << colorType
+               << " green\nproperty " << colorType << " blue\n";
     }
     for (const auto& field : geometry.fields)
     {
@@ -785,6 +814,8 @@ bool writePlyHeader(QTextStream& stream, const ExportGeometry& geometry, const i
 GraphicsFileSaveResult writePly(const ExportGeometry& geometry, const QString& filePath)
 {
     if (!geometry.points) return failure(QStringLiteral("No exportable 3D geometry is available."));
+    if (geometry.colorDeclared && geometry.colorType == VTK_VOID)
+        return failure(QStringLiteral("Point color type cannot be preserved in PLY. Save as GFD instead."));
     for (auto field = geometry.fields.begin(); field != geometry.fields.end(); ++field)
     {
         if (!acceptsPlyScalarName(field->name, QString::fromStdString(field->name))
@@ -822,10 +853,23 @@ GraphicsFileSaveResult writePly(const ExportGeometry& geometry, const QString& f
             writePlyNumber(stream, position.z, positionType);
             if (points.color())
             {
-                const GraphicsColorBytes color = points.color().at(column, 0);
-                stream << ' ' << static_cast<unsigned int>(color.red)
-                       << ' ' << static_cast<unsigned int>(color.green)
-                       << ' ' << static_cast<unsigned int>(color.blue);
+                if (geometry.colorType == VTK_UNSIGNED_CHAR)
+                {
+                    const GraphicsColorBytes color = points.color().at(column, 0);
+                    stream << ' ' << static_cast<unsigned int>(color.red)
+                           << ' ' << static_cast<unsigned int>(color.green)
+                           << ' ' << static_cast<unsigned int>(color.blue);
+                }
+                else
+                {
+                    for (std::size_t part = 0; part < 3; ++part)
+                    {
+                        const auto value = points.color().samples(part).value(column, 0);
+                        if (!value) return failure(QStringLiteral("Point color is unavailable. Save as GFD instead."));
+                        stream << ' ';
+                        writePlyNumber(stream, *value, geometry.colorType);
+                    }
+                }
             }
             for (const auto& field : geometry.fields)
             {
@@ -898,6 +942,8 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
         return failure(QStringLiteral("No exportable 3D geometry is available."));
     }
     const GraphicsPointReader& source = exported->points;
+    if (exported->colorDeclared && exported->colorType == VTK_VOID)
+        return failure(QStringLiteral("Point color type cannot be preserved in VTP. Save as GFD instead."));
 
     // VTK replaces an array with the same name, so a measurement would be lost without a word.
     std::vector<ExportField>& fields = exported->fields;
@@ -936,7 +982,23 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
         }
         polyData->SetPolys(polys);
     }
-    addColors(polyData->GetPointData(), source.color(), static_cast<int>(pointCount), 1);
+    if (exported->colorType == VTK_UNSIGNED_CHAR)
+        addColors(polyData->GetPointData(), source.color(), static_cast<int>(pointCount), 1);
+    else if (exported->colorDeclared)
+    {
+        auto array = vtkSmartPointer<vtkDataArray>::Take(vtkDataArray::CreateDataArray(exported->colorType));
+        array->SetName("RGB");
+        array->SetNumberOfComponents(3);
+        array->SetNumberOfTuples(static_cast<vtkIdType>(pointCount));
+        for (std::size_t point = 0; point < pointCount; ++point)
+            for (std::size_t part = 0; part < 3; ++part)
+            {
+                const auto value = source.color().samples(part).value(static_cast<int>(point), 0);
+                if (!value) return failure(QStringLiteral("Point color is unavailable. Save as GFD instead."));
+                array->SetComponent(static_cast<vtkIdType>(point), static_cast<int>(part), *value);
+            }
+        polyData->GetPointData()->AddArray(array);
+    }
     for (const ExportField& field : fields) addField(polyData->GetPointData(), field, pointCount);
     addVtkStringField(polyData->GetFieldData(), kVtkFormatField, exported->triangles ? "SurfaceMesh" : "PointCloud");
     addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(source.lengthUnit()));

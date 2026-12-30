@@ -87,6 +87,8 @@ public:
         return converted(column, row);
     }
 
+    [[nodiscard]] const GraphicsChannelReader& samples(const std::size_t part) const noexcept { return m_parts[part]; }
+
 private:
     [[nodiscard]] GraphicsColorBytes converted(const int column, const int row) const noexcept
     {

@@ -74,9 +74,19 @@ When a physical Range has no declared unit, its derived point cloud and surface
 keep bare coordinates and export no fabricated millimetre unit; known Range
 lengths still convert to millimetres for geometry.
 
-Import keeps the types of the file. PLY and VTP coordinates, colors and scalar
-properties become channels of the type that the file declares, and XYZ text
-loads as Float64. An ASCII PLY number outside its declared integer type is
+PLY and VTP coordinates and scalar properties become channels of the type that
+the file declares, and XYZ text loads as Float64. Direct point clouds and
+surfaces also preserve complete, homogeneous UInt8, UInt16, UInt32, Float32
+or Float64 RGB channel values in both directions, with no display conversion.
+PLY uses the declared scalar types of named RGB vertex properties; VTP uses a
+named RGB array for colors wider than UInt8. GE preserves these explicit
+typed values, but other applications may expect conventional UInt8 RGB.
+Legacy UInt8 VTP color detection
+and mixed-type PLY byte-color import remain compatible. Alpha is not part of
+the geometry color field. Save refuses other direct color contracts with a GFD
+recommendation rather than silently quantizing them. Range-derived geometry
+continues to export display RGB8; use GFD for original Range color channels.
+VTI and VTS retain their existing RGB8 interchange behavior. An ASCII PLY number outside its declared integer type is
 refused. Use GFD or VTS to save and reopen affine Range calibration without losing
 its double origin and basis. VTI export also supports the existing uniform
 axis-aligned grids and positively oriented orthogonal affine grids in the
