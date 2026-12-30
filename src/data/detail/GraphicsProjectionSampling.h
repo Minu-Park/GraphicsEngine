@@ -16,13 +16,47 @@ struct ProjectionCoordinates
     std::vector<Bin> vertical;
 };
 
+// Keep the original sum for ordinary source values. Only an overflowing
+// bin needs a power-of-two scale; unrelated small-valued bins stay exact.
+// At most uint64::digits extra exponent bits are needed for that many terms.
+struct ProjectionValueSums
+{
+    std::vector<unsigned char> exponents;
+
+    GRAPHICSENGINE_SAMPLE_INLINE void add(ProjectionBin& bin, const int index,
+                                          const std::size_t binCount, const double value)
+    {
+        const int exponent = exponents.empty() ? 0 : exponents[index];
+        const double term = exponent == 0 ? value : std::scalbn(value, -exponent);
+        const double next = bin.mean + term;
+        if (std::isfinite(next)) {
+            bin.mean = next;
+        } else {
+            if (exponents.empty()) exponents.resize(binCount);
+            exponents[index] = static_cast<unsigned char>(exponent + 1);
+            bin.mean = bin.mean * 0.5 + term * 0.5;
+        }
+        ++bin.count;
+    }
+
+    [[nodiscard]] double mean(const ProjectionBin& bin, const std::size_t index) const noexcept
+    {
+        const auto average = bin.mean / static_cast<double>(bin.count);
+        if (exponents.empty() || exponents[index] == 0) return average;
+        // The average of finite values is bounded by the finite domain.
+        constexpr double limit = std::numeric_limits<double>::max();
+        return std::clamp(std::scalbn(average, exponents[index]), -limit, limit);
+    }
+};
+
 [[nodiscard]] inline double missingProjectionValue() noexcept
 {
     return std::numeric_limits<double>::quiet_NaN();
 }
 
 inline void finishProjectionAxis(ProjectionAxis& axis,
-                                 const std::vector<ProjectionCoordinates::Bin>* coordinates)
+                                 const std::vector<ProjectionCoordinates::Bin>* coordinates,
+                                 const ProjectionValueSums& values)
 {
     double origin = 0.0;
     double spacing = 0.0;
@@ -43,7 +77,7 @@ inline void finishProjectionAxis(ProjectionAxis& axis,
     StatisticsAccumulator statistics;
     for (std::size_t index = 0; index < axis.bins.size(); ++index) {
         auto& bin = axis.bins[index];
-        bin.mean = bin.count > 0 ? bin.mean / static_cast<double>(bin.count) : missingProjectionValue();
+        bin.mean = bin.count > 0 ? values.mean(bin, index) : missingProjectionValue();
         statistics.add(bin.mean);
         if (coordinates) {
             const auto& coordinate = (*coordinates)[index];
@@ -108,6 +142,8 @@ struct ProjectionCollector
     std::uint64_t total = 0;
     ProjectionBin* columnBins = nullptr;
     ProjectionBin* rowBins = nullptr;
+    ProjectionValueSums horizontalValues;
+    ProjectionValueSums verticalValues;
 
     // Always part of the loop, whose state then stays in registers.
     GRAPHICSENGINE_SAMPLE_INLINE void operator()(const int x, const int y, const int column, const int row)
@@ -136,10 +172,8 @@ struct ProjectionCollector
         }
         const auto value = static_cast<double>(readValue(x, y));
         if (!graphics_channel_detail::isFinite(value)) return;
-        horizontal.mean += value;
-        vertical.mean += value;
-        ++horizontal.count;
-        ++vertical.count;
+        horizontalValues.add(horizontal, column, result.horizontal.bins.size(), value);
+        verticalValues.add(vertical, row, result.vertical.bins.size(), value);
     }
 };
 
@@ -162,8 +196,8 @@ template <typename ReadValue, typename ReadCoordinates = NoProjectionCoordinates
     result.total = collector.total;
     for (const auto& bin : result.vertical.bins) result.count += bin.count;
     if (collector.located) result.coordinateUnit = coordinateUnit;
-    finishProjectionAxis(result.horizontal, collector.located ? &coordinates.horizontal : nullptr);
-    finishProjectionAxis(result.vertical, collector.located ? &coordinates.vertical : nullptr);
+    finishProjectionAxis(result.horizontal, collector.located ? &coordinates.horizontal : nullptr, collector.horizontalValues);
+    finishProjectionAxis(result.vertical, collector.located ? &coordinates.vertical : nullptr, collector.verticalValues);
     return result;
 }
 

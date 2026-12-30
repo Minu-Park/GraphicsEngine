@@ -472,6 +472,9 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
 {
     const auto bounds=view.scalarAutoRange ? graphicsImageScalarRange(frame)
         : std::make_pair(view.scalarMinimum,view.scalarMaximum);
+    const double windowWidth = bounds.second - bounds.first;
+    const bool finiteWindow = std::isfinite(windowWidth);
+    const double halfWidth = finiteWindow ? 0.0 : bounds.second * 0.5 - bounds.first * 0.5;
     const QSize size=conversionSizeFor(frame,presentationSize);
     QImage output(size, sampleFormat);
     if(output.isNull()) return {};
@@ -492,8 +495,16 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
                 unavailable.setBit(position);
             }
             if(finite && std::isfinite(bounds.first) && std::isfinite(bounds.second)) {
-                if(bounds.second>bounds.first) level=std::clamp((value-bounds.first)/(bounds.second-bounds.first),0.0,1.0)*255.0;
-                else level=127.0;
+                if(bounds.second>bounds.first) {
+                    if (finiteWindow) {
+                        level = std::clamp((value - bounds.first) / windowWidth, 0.0, 1.0) * 255.0;
+                    } else {
+                        // A finite opposite-sign window may be wider than
+                        // DBL_MAX. Halving its operands preserves the ratio.
+                        const double clipped = std::clamp(value, bounds.first, bounds.second);
+                        level = std::clamp((clipped * 0.5 - bounds.first * 0.5) / halfWidth, 0.0, 1.0) * 255.0;
+                    }
+                } else level=127.0;
             }
             row[x]=static_cast<uchar>(std::lround(level));
         }

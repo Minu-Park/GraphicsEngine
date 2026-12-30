@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Finite extreme Float64 samples retain representable projection and Measure statistics, weighted plot means and wide scalar display contrast without overflowing intermediate sums, variances or window widths.
+
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
 
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.

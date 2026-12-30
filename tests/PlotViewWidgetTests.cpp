@@ -2673,6 +2673,34 @@ private slots:
         QCOMPARE(widget.axisRange().maxX, 1.5);
     }
 
+    void finiteExtremePlotMeans()
+    {
+        const double large = 1e308;
+        QCOMPARE(PlotSeriesSummary::finiteMean({-large, large}), std::optional<double>(0));
+        QCOMPARE(PlotSeriesSummary::finiteMean({large, large}), std::optional<double>(large));
+        AnalysisSeries series;
+        series.x = {0, 1};
+        series.y = {large, large};
+        series.sampleCounts = {2, 3};
+        series.totalSampleCounts = {3, 4};
+        auto summary = PlotSeriesSummary::summarizeRange(series, 0, 1);
+        QCOMPARE(summary.pointCount, std::uint64_t(2));
+        QCOMPARE(summary.sampleCount, std::uint64_t(5));
+        QCOMPARE(summary.totalSampleCount, std::uint64_t(7));
+        QVERIFY(summary.mean().has_value());
+        QCOMPARE(*summary.mean(), large);
+        QVERIFY(std::isnan(summary.sum));
+        series.y = {-large, large};
+        summary = PlotSeriesSummary::summarizeRange(series, 0, 1);
+        QVERIFY(summary.mean().has_value());
+        QVERIFY(std::abs(*summary.mean() / large - 0.2) < 1e-14);
+        QCOMPARE(static_cast<double>(summary.sum), large);
+        series.sampleCounts = {3, 3};
+        summary = PlotSeriesSummary::summarizeRange(series, 0, 1);
+        QCOMPARE(summary.mean(), std::optional<double>(0));
+        QCOMPARE(summary.sum, 0.0L);
+    }
+
     void exactBinEdgesNeedOneEdgeMoreThanValues()
     {
         AnalysisSeries series;
