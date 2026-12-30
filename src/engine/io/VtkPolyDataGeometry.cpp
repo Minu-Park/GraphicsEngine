@@ -27,21 +27,28 @@ namespace
 /** Recognizes legacy byte colors and explicitly named homogeneous typed RGB arrays. */
 vtkDataArray* pointColors(vtkPointData* const pointData, const vtkIdType pointCount)
 {
+    vtkDataArray* named = nullptr;
+    vtkDataArray* bytes = nullptr;
     for (int index = 0; index < pointData->GetNumberOfArrays(); ++index)
     {
         vtkDataArray* const array = pointData->GetArray(index);
-        if (array && array->GetNumberOfTuples() == pointCount && array->GetNumberOfComponents() >= 3
-            && array->GetNumberOfComponents() <= 4)
+        if (!array || array->GetNumberOfTuples() != pointCount || array->GetNumberOfComponents() < 3
+            || array->GetNumberOfComponents() > 4)
+            continue;
+        const int type = array->GetDataType();
+        const std::string_view name = array->GetName() ? array->GetName() : "";
+        if (name == "RGB" || name == "RGBA")
         {
-            const int type = array->GetDataType();
-            if (type == VTK_UNSIGNED_CHAR) return array;
-            const std::string_view name = array->GetName() ? array->GetName() : "";
-            if ((name == "RGB" || name == "RGBA")
-                && (type == VTK_UNSIGNED_SHORT || type == VTK_UNSIGNED_INT || type == VTK_FLOAT || type == VTK_DOUBLE))
-                return array;
+            if (type == VTK_UNSIGNED_CHAR || type == VTK_UNSIGNED_SHORT || type == VTK_UNSIGNED_INT
+                || type == VTK_FLOAT || type == VTK_DOUBLE)
+            {
+                if (named == nullptr) named = array;
+                continue;
+            }
         }
+        if (type == VTK_UNSIGNED_CHAR && bytes == nullptr) bytes = array;
     }
-    return nullptr;
+    return named != nullptr ? named : bytes;
 }
 
 /** Adds the coordinates, the colors and every array with one value for each point. */
