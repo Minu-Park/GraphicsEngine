@@ -4,6 +4,8 @@
 
 - Line Profile Inspect and comparisons keep the selected sample position even when a channel is unavailable; the readout and delta show n/a instead of borrowing a neighboring ordinate. Projection axis switches immediately restore the comparison readout of previously selected intervals.
 
+- Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
+
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
 
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.
