@@ -9756,12 +9756,6 @@ std::shared_ptr<const GraphicsFrame> GraphicsViewer::liveSourceFrame(const QStri
     return canonicalSource == QStringLiteral("__default__") ? m_activeView.root : nullptr;
 }
 
-const GraphicsFrame* GraphicsViewer::sourceProvenanceFrame(const QString& resourceId) const noexcept
-{
-    // Each page belongs to one source root, whose metadata stays attributed to that source.
-    return liveSourceFrame(resourceId).get();
-}
-
 std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
     const QString& sourceId,
     const AnalysisSourceKind kind,
