@@ -57,7 +57,11 @@ Grid claims, without replacing surviving tab identities. Tab-local mode,
 preference, channel, color view, visual options, appearances and saved 3D camera
 live on the tab entry and are mirrored into the host only for the active tab
 (`syncActiveTabState`, `loadTabState`, `switchActiveTab`), so editing one tab
-never overwrites a sibling. Per-tab fencing replaces the former viewer-wide view
+never overwrites a sibling. Display option edits target the visible representation
+(Image2D or Range2D) rather than an associated resource in another page. In
+effective 2D Grid they target the active claimed cell, including a materialized
+Grid-only page of a 3D-anchored tab, without changing the saved Tabs state. The
+existing 3D-mode companion selection is unchanged. Per-tab fencing replaces the former viewer-wide view
 generation for tabbed targets: a mode, channel, color, unit or reset edit
 increments only the edited tab's `tabGeneration` and refreshes its target fence
 token, and `presentationTarget`/`observePresentation` carry that token in the

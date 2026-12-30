@@ -8587,9 +8587,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
     }
     if (visualDisplayChanged)
     {
-        const QString pageId = !m_activeView.activeRangeResourceId.isEmpty()
-            ? activeRangePageId()
-            : (!m_activeView.activeImageResourceId.isEmpty() ? activeImagePageId() : QString());
+        const QString pageId = displaySettingsPageId();
         if (!pageId.isEmpty())
         {
             m_imageBackend->setDisplayOptions(m_displayOptions, pageId);
@@ -8654,9 +8652,7 @@ ColorMappingSettings GraphicsViewer::colorMapping() const
 
 void GraphicsViewer::applyRenderOptions()
 {
-    const QString pageId = !m_activeView.activeRangeResourceId.isEmpty()
-        ? activeRangePageId()
-        : (!m_activeView.activeImageResourceId.isEmpty() ? activeImagePageId() : QString());
+    const QString pageId = displaySettingsPageId();
     if (!pageId.isEmpty())
     {
         m_imageBackend->setRangeDisplayOptions(rangeDisplayOptions(), pageId);
@@ -8902,6 +8898,22 @@ QString GraphicsViewer::activeImagePageId() const
         return m_activeView.activeImageResourceId;
     const SourceSlot& slot = m_sourceState.sourceSlots[m_activeView.activeSlot];
     return pageIdOf(slot, QStringView(m_activeView.activeImageResourceId));
+}
+
+QString GraphicsViewer::displaySettingsPageId() const
+{
+    // An effective 2D Grid claim owns its materialized page, including a Grid-only
+    // page of a 3D-anchored tab. A 3D mode still uses the companion selection below.
+    if (isTwoDimensionalMode() && m_tabLayout.isGrid() && !m_activeView.activeTabId.isEmpty())
+        return m_activeView.activeTabId;
+    if (m_displayMode == GraphicsDisplayMode::Image2D && !m_activeView.activeImageResourceId.isEmpty())
+        return activeImagePageId();
+    if (m_displayMode == GraphicsDisplayMode::Range2D && !m_activeView.activeRangeResourceId.isEmpty())
+        return activeRangePageId();
+    // Keep the existing 3D and no-payload behavior for preparing companion pages.
+    return !m_activeView.activeRangeResourceId.isEmpty()
+        ? activeRangePageId()
+        : (!m_activeView.activeImageResourceId.isEmpty() ? activeImagePageId() : QString());
 }
 
 QString GraphicsViewer::viewInputSourceId() const

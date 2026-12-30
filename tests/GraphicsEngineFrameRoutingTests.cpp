@@ -3759,6 +3759,9 @@ private slots:
     void f1WarmedSameShapeCommitReusesPagesWithoutWidgetAllocation();
     void f1SingleViewAndHiddenCommitOrderingUnchanged();
     void f2aCanonicalTwoTabIndependenceAndDisplayOptionsIsolation();
+    void registeredDisplayOptionsFollowVisiblePage();
+    void singleResourceDisplayOptionsAndRegisteredMono16Fit();
+    void displayOptionsFollowThreeDimensionalAnchorGridClaim();
     void f2aTotalStickyMaterializationCohortRevocationAndAnchorPinning();
     void registrationChangesReconcileWarmSourceTopology();
     void f2bTabStripVisibilityZeroHeightAnd3DActiveTab();
@@ -11137,6 +11140,214 @@ void GraphicsEngineFrameRoutingTests::f2aCanonicalTwoTabIndependenceAndDisplayOp
             }
         }
     }
+}
+
+void GraphicsEngineFrameRoutingTests::registeredDisplayOptionsFollowVisiblePage()
+{
+    const std::array<std::uint32_t, 4> pixels{10, 20, 30, 40};
+    const std::array<float, 4> heights{10, 20, 30, 40};
+    GraphicsFrameBuilder builder;
+    const auto image = builder.addImage("image", {pixels.data(), 2, 2, GraphicsPixelFormat::Mono32});
+    image.descriptor().registration = GraphicsImageRegistration::RegisteredToRange;
+    image.descriptor().registeredResourceId = "range";
+    builder.addRange("range", 2, 2).addZ(heights.data());
+    auto frame = builder.publish();
+    QVERIFY(frame);
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    f2aShownViewer(viewer);
+    QVERIFY(viewer.setFrame(frame.value()).admitted());
+    QVERIFY(selectResourceById(viewer, QStringLiteral("range")));
+    viewer.setDisplayMode(GraphicsDisplayMode::Range2D);
+    auto* const backend = viewer.m_imageBackend;
+    QCOMPARE(backend->activeSource(), pageOf(viewer, {}, QStringLiteral("range")));
+    auto rangeOptions = viewer.displayOptions();
+    rangeOptions.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+    rangeOptions.rainbowManualRanges.height = {0.0, 100.0};
+    viewer.setDisplayOptions(rangeOptions);
+
+    ImageViewBackend* rangePage = nullptr;
+    for (auto* page : backend->findChildren<ImageViewBackend*>())
+        if (page->saveImageSource().kind == GraphicsSaveImageKind::RangeFrameSource) rangePage = page;
+    QVERIFY(rangePage);
+    const auto rangeBefore = rangePage->saveImageSource().rangeOptions;
+    rangePage->actionFit()->setChecked(false);
+
+    QVERIFY(selectResourceById(viewer, QStringLiteral("image")));
+    viewer.setDisplayMode(GraphicsDisplayMode::Image2D);
+    QCOMPARE(backend->activeSource(), pageOf(viewer, {}, QStringLiteral("image")));
+    auto o = viewer.displayOptions();
+    o.fitOnUpdate = false;
+    viewer.setDisplayOptions(o);
+    backend->actionFit()->setChecked(false);
+    QImage before = backend->renderedSourceImage().copy();
+    QVERIFY(!before.isNull());
+    o.imageScalarAutoRange = false;
+    o.imageScalarMinimum = 0.0;
+    o.imageScalarMaximum = 80.0;
+    o.fitOnUpdate = true;
+    o.rainbowManualRanges.height = {0.0, 200.0};
+    viewer.setDisplayOptions(o);
+    QCOMPARE(viewer.displayOptions().imageScalarMaximum, 80.0);
+    const auto rendered = backend->renderedSourceImage();
+    QCOMPARE(rendered.size(), QSize(2, 2));
+    QCOMPARE(rendered.pixelColor(1, 1).red(), 128);
+    QVERIFY(rendered != before);
+    QTRY_COMPARE(backend->widget()->image().size(), QSize(2, 2));
+    QTRY_COMPARE(backend->widget()->image().pixelColor(1, 1).red(), 128);
+    QVERIFY(backend->actionFit()->isChecked());
+    QVERIFY(!rangePage->actionFit()->isChecked());
+    QVERIFY(rangePage->saveImageSource().rangeOptions == rangeBefore);
+
+    // A mode switch on the same registered tab must route the next edit to its actual 2D page.
+    viewer.setDisplayMode(GraphicsDisplayMode::Range2D);
+    QCOMPARE(backend->activeSource(), pageOf(viewer, {}, QStringLiteral("range")));
+    auto rangeEdit = viewer.displayOptions();
+    rangeEdit.rainbowManualRanges.height = {0.0, 400.0};
+    viewer.setDisplayOptions(rangeEdit);
+    QVERIFY(backend->saveImageSource().rangeOptions.rainbowRanges.height.maximum == 400.0);
+    viewer.setDisplayMode(GraphicsDisplayMode::Image2D);
+    QCOMPARE(backend->activeSource(), pageOf(viewer, {}, QStringLiteral("image")));
+    QCOMPARE(backend->renderedSourceImage().pixelColor(1, 1).red(), 128);
+
+    // Grid edits the actual selected claim, not the registered companion.
+    QVERIFY(viewer.setSourceLayout(GraphicsSourceLayout::Grid));
+    QCOMPARE(viewer.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(backend->activeSource(), pageOf(viewer, {}, QStringLiteral("image")));
+    auto gridEdit = viewer.displayOptions();
+    gridEdit.imageScalarMaximum = 160.0;
+    viewer.setDisplayOptions(gridEdit);
+    QCOMPARE(backend->renderedSourceImage().pixelColor(1, 1).red(), 64);
+    QVERIFY(rangePage->saveImageSource().rangeOptions.rainbowRanges.height.maximum == 400.0);
+    backend->setActiveSource(pageOf(viewer, {}, QStringLiteral("range")));
+    QCOMPARE(viewer.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(backend->activeSource(), pageOf(viewer, {}, QStringLiteral("range")));
+    auto gridRangeEdit = viewer.displayOptions();
+    gridRangeEdit.rainbowManualRanges.height = {0.0, 800.0};
+    viewer.setDisplayOptions(gridRangeEdit);
+    QCOMPARE(backend->saveImageSource().rangeOptions.rainbowRanges.height.maximum, 800.0);
+    backend->setActiveSource(pageOf(viewer, {}, QStringLiteral("image")));
+    QCOMPARE(backend->renderedSourceImage().pixelColor(1, 1).red(), 64);
+}
+
+void GraphicsEngineFrameRoutingTests::singleResourceDisplayOptionsAndRegisteredMono16Fit()
+{
+    const std::array<std::uint16_t, 4> pixels{100, 200, 300, 400};
+    const std::array<float, 4> heights{10, 20, 30, 40};
+    for (const bool paired : {false, true})
+    {
+        GraphicsFrameBuilder builder;
+        const auto image = builder.addImage("image", {pixels.data(), 2, 2, GraphicsPixelFormat::Mono16});
+        if (paired)
+        {
+            image.descriptor().registration = GraphicsImageRegistration::RegisteredToRange;
+            image.descriptor().registeredResourceId = "range";
+            builder.addRange("range", 2, 2).addZ(heights.data());
+        }
+        auto frame = builder.publish();
+        QVERIFY(frame);
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        f2aShownViewer(viewer);
+        QVERIFY(viewer.setFrame(frame.value()).admitted());
+        QVERIFY(selectResourceById(viewer, QStringLiteral("image")));
+        viewer.setDisplayMode(GraphicsDisplayMode::Image2D);
+        auto* const backend = viewer.m_imageBackend;
+        auto options = viewer.displayOptions();
+        options.fitOnUpdate = false;
+        viewer.setDisplayOptions(options);
+        backend->actionFit()->setChecked(false);
+        QVERIFY(!backend->actionFit()->isChecked());
+        options.fitOnUpdate = true;
+        viewer.setDisplayOptions(options);
+        QVERIFY(backend->actionFit()->isChecked());
+        QCOMPARE(backend->renderedSourceImage().size(), QSize(2, 2));
+    }
+    GraphicsFrameBuilder builder;
+    builder.addRange("range", 2, 2).addZ(heights.data());
+    auto frame = builder.publish();
+    QVERIFY(frame);
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    f2aShownViewer(viewer);
+    QVERIFY(viewer.setFrame(frame.value()).admitted());
+    viewer.setDisplayMode(GraphicsDisplayMode::Range2D);
+    auto options = viewer.displayOptions();
+    options.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+    options.rainbowManualRanges.height = {0.0, 100.0};
+    options.fitOnUpdate = false;
+    viewer.setDisplayOptions(options);
+    auto* const backend = viewer.m_imageBackend;
+    backend->actionFit()->setChecked(false);
+    QVERIFY(!backend->actionFit()->isChecked());
+    options.fitOnUpdate = true;
+    viewer.setDisplayOptions(options);
+    QVERIFY(backend->actionFit()->isChecked());
+    QCOMPARE(backend->saveImageSource().rangeOptions.rainbowRanges.height.maximum, 100.0);
+}
+
+void GraphicsEngineFrameRoutingTests::displayOptionsFollowThreeDimensionalAnchorGridClaim()
+{
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    f2aShownViewer(viewer);
+    F2bFrameSpec cloudsOnly;
+    cloudsOnly.clouds = {"cloud"};
+    cloudsOnly.cloudGroup = "g";
+    QVERIFY(viewer.setFrame(f2bFrame(cloudsOnly)).admitted());
+    const auto page = [&](const QString& id) { return pageOf(viewer, {}, id); };
+    const QString cloudTab = page("cloud");
+    QVERIFY(!cloudTab.isEmpty());
+    F2bFrameSpec full = cloudsOnly;
+    full.images = {{"image", "other", ""}};
+    full.ranges = {{"range", "g"}};
+    QVERIFY(viewer.setFrame(f2bFrame(full)).admitted());
+    const QString rangeTab = page("range");
+    QVERIFY(!rangeTab.isEmpty());
+    QVERIFY(selectResourceById(viewer, QStringLiteral("image")));
+    QVERIFY(viewer.setSourceLayout(GraphicsSourceLayout::Grid));
+    // As in the normal tab-close path, a sticky point-cloud anchor claims the
+    // now-unclaimed Range through its own materialized Grid-only 2D page.
+    QVERIFY(viewer.retireClosedIndependentTab(rangeTab));
+    const auto* claim = viewer.m_tabLayout.claimForTab(cloudTab);
+    QVERIFY(claim && claim->target.isRange && claim->target.resourceId == "range");
+    QVERIFY(viewer.setActive2DSource(cloudTab));
+    auto* const backend = viewer.m_imageBackend;
+    QCOMPARE(viewer.viewState().sourceLayout, GraphicsSourceLayout::Grid);
+    QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::Range2D);
+    QCOMPARE(backend->activeSource(), cloudTab);
+    QVERIFY(backend->hasSourcePage(cloudTab));
+    const auto* entry = graphics::source::findTabEntry(viewer.m_sourceState.sourceSlots.front(), cloudTab);
+    QVERIFY(entry);
+    QCOMPARE(entry->displayMode, GraphicsDisplayMode::PointCloud3D);
+    auto options = viewer.displayOptions();
+    options.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+    options.rainbowManualRanges.height = {0.0, 80.0};
+    options.fitOnUpdate = false;
+    viewer.setDisplayOptions(options);
+    backend->actionFit()->setChecked(false);
+    QVERIFY(!backend->actionFit()->isChecked());
+    options.fitOnUpdate = true;
+    options.rainbowManualRanges.height = {0.0, 160.0};
+    viewer.setDisplayOptions(options);
+    QVERIFY(backend->actionFit()->isChecked());
+    QCOMPARE(backend->saveImageSource().rangeOptions.rainbowRanges.height.maximum, 160.0);
+    QCOMPARE(entry->displayMode, GraphicsDisplayMode::PointCloud3D); // saved Tabs mode
+
+    // A new frame restores the Range anchor; an explicit 3D selection leaves
+    // effective Grid and keeps the previous 3D companion-page mapping path.
+    QVERIFY(viewer.setFrame(f2bFrame(full)).admitted());
+    const QString restoredRange = page("range");
+    QVERIFY(!restoredRange.isEmpty() && restoredRange != rangeTab);
+    QVERIFY(selectResourceById(viewer, QStringLiteral("range")));
+    ImageViewBackend* companion = nullptr;
+    for (auto* candidate : backend->findChildren<ImageViewBackend*>())
+        if (candidate->property("graphicsSourceId").toString() == restoredRange) companion = candidate;
+    QVERIFY(companion);
+    QVERIFY(selectResourceById(viewer, QStringLiteral("cloud")));
+    QCOMPARE(viewer.viewState().sourceLayout, GraphicsSourceLayout::Tabs);
+    QCOMPARE(viewer.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    options = viewer.displayOptions();
+    options.rainbowRangeMode = GraphicsDisplayOptions::RainbowRangeMode::Manual;
+    options.rainbowManualRanges.height = {0.0, 200.0};
+    viewer.setDisplayOptions(options);
+    QCOMPARE(companion->saveImageSource().rangeOptions.rainbowRanges.height.maximum, 200.0);
 }
 
 void GraphicsEngineFrameRoutingTests::registrationChangesReconcileWarmSourceTopology()
