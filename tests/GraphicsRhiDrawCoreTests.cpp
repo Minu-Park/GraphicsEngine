@@ -1,4 +1,5 @@
 #include "GraphicsImageFixture.h"
+#include "GraphicsMeaningFixture.h"
 #include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "data/detail/GraphicsRangePointIdentity.h"
@@ -3058,7 +3059,8 @@ private slots:
             for (const bool surface : {true, false}) {
                 ge::rhi::DrawCore core;
                 applyColors(core, settings);
-                QVERIFY(core.pinnedScalarRanges(surface).empty());
+                QCOMPARE(core.pinnedScalarRanges(surface).size(), std::size_t{0});
+                ScalarRange shown;
                 const auto install = [&](std::vector<float> intensities) {
                     CloudSamples cloud;
                     cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -3072,16 +3074,17 @@ private slots:
                     bool kept = false;
                     core.visitRetained([&](const ge::rhi::DrawPayload&, const ge::rhi::ScalarChannel* scalars) {
                         kept = kept || (scalars && scalars->values.data() == packed);
+                        if (scalars) shown = scalars->displayRange;
                     });
                     return kept;
                 };
                 QVERIFY(install({4, 5, 6, 8}));
-                const auto pinned = core.pinnedScalarRanges(surface);
-                QCOMPARE(pinned.size(), mode == ScalarRangeMode::FirstFrame ? std::size_t{1} : std::size_t{0});
-                for (const auto& [key, range] : pinned)
-                    QVERIFY(key.first == RainbowRangeKey::Intensity && range.minimum == 4.0 && range.maximum == 8.0);
+                const bool first = mode == ScalarRangeMode::FirstFrame;
+                QCOMPARE(core.pinnedScalarRanges(surface).size(), std::size_t(first));
                 QVERIFY(install({0, 5, 6, 90}));
-                QVERIFY(core.pinnedScalarRanges(surface) == pinned);
+                QCOMPARE(core.pinnedScalarRanges(surface).size(), std::size_t(first));
+                QCOMPARE(shown.minimum, first ? 4.0 : mode == ScalarRangeMode::Fixed ? 2.0 : 0.0);
+                QCOMPARE(shown.maximum, first ? 8.0 : mode == ScalarRangeMode::Fixed ? 10.0 : 90.0);
             }
         }
     }
@@ -3117,6 +3120,84 @@ private slots:
         QVERIFY(install("Echo", {0, 1, 2, 3}, 100.0, 400.0));
         QVERIFY(install("Intensity", {1, 2, 3, 4}, 1.0, 4.0));
         QCOMPARE(core.pinnedScalarRanges(false).size(), std::size_t{3});
+    }
+
+    // The same name with another unit or other codes is another quantity, for the worker and for the core.
+    void aFirstRangeBelongsToTheMeaningOfTheNumbers()
+    {
+        for (const RangeFrameChannel& channel : {RangeFrameChannel::scalar("Width"), RangeFrameChannel(RangeFrameChannel::Intensity)}) {
+            ColorMappingSettings settings;
+            settings.colorMode = ColorMode::Rainbow;
+            settings.scalarSource = channel.kind() == RangeFrameChannel::Scalar ? ScalarFieldSource::Scalar : ScalarFieldSource::Intensity;
+            settings.scalarField = channel.name();
+            settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+            // A surface of a Range, its samples as points, and points of their own.
+            for (int kind = 0; kind < 3; ++kind) {
+                ge::rhi::DrawCore core;
+                applyColors(core, settings);
+                for (const auto& step : GraphicsMeaningFixture::steps(channel)) {
+                    std::optional<ge::rhi::DrawPayload> payload;
+                    if (kind == 0) {
+                        const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(step.range);
+                        if (geometry) payload = ge::rhi::makeDrawPayload(*geometry, step.range, 1);
+                    } else if (kind == 1) {
+                        const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(step.range, nullptr);
+                        if (rows) payload = ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{step.range, *rows, 1, {}, {}});
+                    } else {
+                        auto context = GraphicsFrameContext::local();
+                        const auto cloud = RangeFrameGeometryBuilder::buildPointCloud(context, step.range);
+                        if (cloud) payload = ge::rhi::makeDrawPayload(cloud.value(), 1);
+                    }
+                    QVERIFY2(payload, step.what);
+                    QVERIFY(ge::rhi::selectScalars(*payload, {settings, core.pinnedScalarRanges(kind == 0)}));
+                    const float* const packed = payload->scalars->values.data();
+                    core.setPayload(std::move(*payload));
+                    bool shown = false;
+                    core.visitRetained([&](const ge::rhi::DrawPayload&, const ge::rhi::ScalarChannel* scalars) {
+                        shown = shown || (scalars && scalars->values.data() == packed
+                                          && scalars->displayRange.minimum == step.minimum
+                                          && scalars->displayRange.maximum == step.maximum);
+                    });
+                    QVERIFY2(shown, step.what);
+                }
+            }
+        }
+    }
+
+    // The height of an image is the value of its pixels, so 8-bit and 16-bit images have a range each.
+    void aFirstRangeOfAnImageBelongsToItsCodes()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        ge::rhi::DrawCore core;
+        GraphicsCameraState camera = makeCamera(false, 2.5);
+        camera.position = {1.0, .5, 1000.0};
+        camera.focalPoint = {1.0, .5, 100.0};
+        camera.clippingRange = {1.0, 2000.0};
+        QVERIFY(core.setCamera(camera));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        applyColors(core, settings);
+        // Red minus blue in the first column.
+        const auto firstColumn = [&](const GraphicsImageHandle& image) {
+            auto payload = ge::rhi::makeScalarImagePayload(image, 83);
+            if (!payload) return 0;
+            core.setPayload(std::move(*payload));
+            bool ok = false;
+            const auto shot = fixture.render(core, logicalSize, true, ok);
+            return ok ? qRed(shot.pixel(62, 100)) - qBlue(shot.pixel(62, 100)) : 0;
+        };
+        const auto image8 = [](const std::uint8_t first) {
+            return publishedImage({3, 2, GraphicsPixelFormat::Mono8, {first, 101, 102, first, 101, 102}});
+        };
+        // 500, 501 and 502 in both rows.
+        const auto image16 = publishedImage({3, 2, GraphicsPixelFormat::Mono16,
+                                             {0xF4, 1, 0xF5, 1, 0xF6, 1, 0xF4, 1, 0xF5, 1, 0xF6, 1}});
+        QVERIFY(firstColumn(image8(100)) < -60);
+        QVERIFY(firstColumn(image16) < -60);
+        QVERIFY(firstColumn(image8(102)) > 60); // Still from 100 to 102.
     }
 
     void scalarPackingObservesCancellation()

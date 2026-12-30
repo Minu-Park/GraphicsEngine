@@ -1,4 +1,5 @@
 #include "GraphicsImageFixture.h"
+#include "GraphicsMeaningFixture.h"
 #include "GraphicsStandardC16DiagnosticSourceFixture.h"
 #include "GraphicsStandardConfidenceSourceFixture.h"
 #include "graphics/data/MeasurementIdentity.h"
@@ -430,6 +431,47 @@ private slots:
         const QImage next = converter.convert(publishedRange(frame), RangeFrameChannel::Range, options);
         QVERIFY(matchesRainbow(next.pixelColor(0, 0), 0.5));
         QVERIFY(matchesRainbow(next.pixelColor(1, 0), 1.0));
+    }
+
+    void aFirstRangeBelongsToTheMeaningOfTheNumbers()
+    {
+        for (const RangeFrameChannel& channel : {RangeFrameChannel::scalar("Width"), RangeFrameChannel(RangeFrameChannel::Intensity)})
+        {
+            const bool named = channel.kind() == RangeFrameChannel::Scalar;
+            RangeFrameImageConverter converter;
+            RangeImageDisplayOptions options;
+            options.colorMode = ColorMode::Rainbow;
+            options.scalarSource = named ? ScalarFieldSource::Scalar : ScalarFieldSource::Intensity;
+            options.scalarField = channel.name();
+            options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+            std::uint64_t revision = 0;
+            for (const auto& step : GraphicsMeaningFixture::steps(channel))
+            {
+                QVERIFY(!converter.convert(step.range, channel, options, {}, {}, ++revision).isNull());
+                const RainbowRange shown = converter.resolvedOptions().rainbowRanges.at(
+                    named ? RainbowRangeKey::Scalar : RainbowRangeKey::Intensity);
+                QVERIFY2(shown == (RainbowRange{step.minimum, step.maximum}), step.what);
+            }
+        }
+    }
+
+    void aFirstHeightRangeBelongsToAKnownUnit()
+    {
+        RangeFrameImageConverter converter;
+        RangeImageDisplayOptions options;
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        const auto shown = [&](const GraphicsLengthUnit unit, const float first, const float last) {
+            RangeSamples frame = makeRangeFrame();
+            frame.lengthUnit = unit;
+            frame.zValues = {first, last};
+            (void)converter.convert(publishedRange(frame), RangeFrameChannel::Range, options);
+            return converter.resolvedOptions().rainbowRanges.at(RainbowRangeKey::Height);
+        };
+        QVERIFY(shown(GraphicsLengthUnit::Millimeter, 1.0F, 2.0F) == (RainbowRange{1.0, 2.0}));
+        QVERIFY(shown(GraphicsLengthUnit::Unspecified, 100.0F, 900.0F) == (RainbowRange{100.0, 900.0}));
+        // Known units are shown in millimeters, so their numbers mean the same.
+        QVERIFY(shown(GraphicsLengthUnit::Micrometer, 5.0F, 7000.0F) == (RainbowRange{1.0, 2.0}));
     }
 
     // The same rule as the 3D view: a frame without the selected channel shows Height
