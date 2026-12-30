@@ -48,16 +48,44 @@ void PresentationByteLedger::collectInto(Storage& storage, const GraphicsFrame& 
         {
             return;
         }
-        const Storage::AllocationKey owner{allocation.get(), allocation->generation()};
+        Storage::AllocationKey owner{allocation.get(), allocation->generation(), {}};
+        // Only published read-only broker view wrappers can supply a
+        // canonical backing identity. Ordinary local and managed heap
+        // allocations stay on the original control-block path.
+        if (allocation->origin() == GraphicsAllocationOrigin::Borrowed
+            && allocation->domainId() != 0U && allocation->generation() != 0U)
+        {
+            const auto* provider = dynamic_cast<const graphics::storage::BackingAccountingIdentityProvider*>(allocation.get());
+            graphics::storage::BrokerBackingIdentity identity;
+            if (provider && provider->brokerBackingIdentity(identity)
+                && identity.domain == allocation->domainId()
+                && identity.issuer != 0U && identity.allocation != 0U
+                && identity.generation == allocation->generation()
+                && identity.payloadCapacity == bytes
+                && identity.alignment != 0U
+                && identity.payloadOffset <= identity.mappedBytes
+                && identity.payloadCapacity <= identity.mappedBytes - identity.payloadOffset)
+            {
+                owner = {nullptr, 0U, identity};
+            }
+        }
         for (Storage::Ref& ref : storage.refs)
         {
             if (ref.owner == owner)
             {
                 ref.bytes = std::max(ref.bytes, bytes);
+                // Count one backing group in this role; retain every
+                // distinct wrapper so its specific lease stays alive.
+                if (ref.allocation.get() != allocation.get()
+                    && std::none_of(ref.aliases.begin(), ref.aliases.end(),
+                        [&](const auto& alias) { return alias.get() == allocation.get(); }))
+                {
+                    ref.aliases.push_back(allocation);
+                }
                 return;
             }
         }
-        storage.refs.push_back({allocation, owner, bytes});
+        storage.refs.push_back({allocation, owner, bytes, {}});
     };
     auto visit = [&](const auto& span, std::size_t, std::size_t) { visitSpan(span, appendAllocation); };
     graphics_frame_detail::forEachSpan(frame, visit);
@@ -66,7 +94,11 @@ void PresentationByteLedger::collectInto(Storage& storage, const GraphicsFrame& 
 bool PresentationByteLedger::belongsToDomain(const Storage& storage, const std::uint64_t domain) const noexcept
 {
     for (const auto& ref : storage.refs)
+    {
         if (!ref.allocation || ref.allocation->domainId() != domain) return false;
+        for (const auto& alias : ref.aliases)
+            if (!alias || alias->domainId() != domain) return false;
+    }
     return true;
 }
 

@@ -2,8 +2,8 @@
 
 ## Unreleased
 
+- Presentation admission counts separate host-local views of one broker backing only once while retaining each view’s own lifetime, so a reference-only frame no longer adds duplicate pending bytes.
 - A completed source commit that a synchronous display callback clears or replaces no longer reinstates the old frame's presentation byte accounting. Applied outcomes remain counted, and current retained bytes reflect the actual source root.
-
 - Fixed-buffer publication accepts atomic batches using more than sixteen distinct granted slots, within the existing frame and storage-reference limits.
 
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
