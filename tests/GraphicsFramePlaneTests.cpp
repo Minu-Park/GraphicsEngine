@@ -847,6 +847,7 @@ private slots:
     void sessionEndDuringBufferSetReleaseDoesNotDeadlock();
     void bufferSetRequestFromItsOwnCallbackIsRefused();
     void fixedBufferSetFailedPublishLeavesSlotUnsealed();
+    void fixedBufferSetLargeAtomicBatch();
     void retirementLetsMoreThanClassLimitShapesDeliver();
     void retirementReturnsWriterSlotBudget();
     void retainedFrameKeepsClassUntilReaderReleases();
@@ -11954,6 +11955,81 @@ void GraphicsFramePlaneTests::fixedBufferSetFailedPublishLeavesSlotUnsealed()
     QVERIFY(ended.has_value());
     QVERIFY2(ended->reason == GraphicsSessionEndReason::CleanGoodbye, ended->detail.c_str());
     hostSession.close();
+}
+
+void GraphicsFramePlaneTests::fixedBufferSetLargeAtomicBatch()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    constexpr std::size_t kSlots = 17U;
+    constexpr std::size_t kBudget = 4U * 1024U * 1024U;
+    GraphicsEngine engine({kBudget});
+    auto producer = engine.registerProducer({"fp-fixed-batch", 0U, kBudget}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver observer;
+    observer.retainFrames = true;
+    auto callbacks = observer.callbacks();
+    auto onFrame = std::move(callbacks.onFrame);
+    std::atomic<std::size_t> deliveredBatches{0};
+    callbacks.onFrame = [&](GraphicsPeerId peerId, GraphicsConnectionEpoch epoch, GraphicsFrameBatchView batch) {
+        ++deliveredBatches;
+        onFrame(peerId, epoch, batch);
+    };
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, std::move(callbacks));
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    std::string err;
+    auto invitation = host.createProducerInvitation(3107U, producer, {{kSlotBytes, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto connected = connectPeer(host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(connected.acc && connected.conn);
+    auto& peer = *connected.conn.session;
+    auto& session = *connected.acc.session;
+    std::array<std::atomic<unsigned>, kSlots> returned{};
+    for (auto& count : returned) count.store(0U);
+    auto created = peer.createBufferSet(kSlotBytes, 4096U, kSlots,
+        [&](std::size_t slot) { ++returned.at(slot); });
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+    std::array<void*, kSlots> addresses{};
+    std::array<GraphicsFrame, kSlots> frames{};
+    std::array<const GraphicsFrame*, kSlots> batch{};
+    for (std::size_t i = 0; i < kSlots; ++i) {
+        addresses[i] = set->data(i);
+        QVERIFY(addresses[i] != nullptr);
+        auto ctx = set->beginSlot(i);
+        QVERIFY(ctx.hasValue());
+        GraphicsFrameBuilder builder(ctx.value());
+        std::memset(addresses[i], static_cast<int>(i + 1U), kSlotBytes);
+        builder.addImage("image", {addresses[i], 64, 64, GraphicsPixelFormat::Mono8});
+        auto built = builder.publish();
+        QVERIFY(built.hasValue());
+        frames[i] = std::move(built).value();
+        batch[i] = &frames[i];
+    }
+    QCOMPARE(peer.publishBatch(batch), GraphicsPublishResult::Sent);
+    frames = {};
+    QVERIFY(waitUntil([&] { return observer.frameCount() == kSlots; }));
+    QCOMPARE(deliveredBatches.load(), std::size_t{1U});
+    for (std::size_t i = 0; i < kSlots; ++i) {
+        const auto pixels = imageBytesRef(observer.retainedFrame(i));
+        QCOMPARE(pixels.size(), kSlotBytes);
+        QCOMPARE(pixels.data()[0], static_cast<std::uint8_t>(i + 1U));
+        QCOMPARE(pixels.data()[kSlotBytes - 1U], static_cast<std::uint8_t>(i + 1U));
+        QCOMPARE(returned[i].load(), 0U);
+    }
+    observer.dropRetainedFrames();
+    QVERIFY(waitUntil([&] {
+        for (const auto& count : returned) if (count.load() != 1U) return false;
+        return true;
+    }));
+    for (std::size_t i = 0; i < kSlots; ++i) QCOMPARE(set->data(i), addresses[i]);
+    set->release();
+    set.reset();
+    peer.goodbye();
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 3107U);
+    QVERIFY(ended.has_value());
+    QCOMPARE(ended->reason, GraphicsSessionEndReason::CleanGoodbye);
+    session.close();
 }
 
 QTEST_GUILESS_MAIN(GraphicsFramePlaneTests)

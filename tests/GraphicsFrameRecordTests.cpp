@@ -832,6 +832,96 @@ void damagedRasterCoverageIsRefused()
     }
 }
 
+/** Real encoded records retain coverage only when it identifies an existing raster grid. */
+void storedSourceCoverageMustNameAnExistingRasterGrid()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const Storage storage;
+    {
+        GraphicsSampleComponent source;
+        source.layout.reportedFormatName = "Two raster parts";
+        for (std::size_t index = 0; index < 2; ++index)
+        {
+            auto& part = source.layout.parts.emplace_back();
+            part.kind = GraphicsSampleStorageKind::Raster;
+            part.extent = GraphicsSampleExtent{4U, 1U};
+            part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+            source.partBytes.push_back(storage.put<std::uint8_t>(0U, index * 16U, {10, 20, 30, 40}));
+        }
+        auto descriptor = named("raster");
+        descriptor.rasterCoverage = GraphicsRasterCoverageReport{1U, Regions{
+            {0, 0, 2, 1, State::Measured}, {2, 0, 2, 1, State::Unavailable}}};
+        GraphicsFrameAssembler builder;
+        builder.content().sourceComponents.push_back({descriptor, source, std::nullopt});
+        const auto published = builder.publish();
+        assert(published);
+        const auto valid = write(published.value(), storage);
+        const auto restored = read(valid, storage);
+        assert(restored && errorOf(valid, storage) == GraphicsFrameError::NoError);
+        const auto& original = *restored.value().firstSourceComponent();
+        const auto& coverage = original.descriptor.rasterCoverage;
+        assert(coverage && original.descriptor.id == "raster" && coverage->sourcePartIndex == 1U);
+        assert(graphicsRasterCoverageAt(coverage->coverage, 0, 0) == State::Measured);
+        assert(graphicsRasterCoverageAt(coverage->coverage, 3, 0) == State::Unavailable);
+        assert(original.payload.partBytes.size() == 2U);
+        assert(sameSamples(original.payload.partBytes[1], source.partBytes[1]));
+
+        // Leave every other stored value, report geometry and the sample locations untouched.
+        const auto regions = join({
+            record(4U, {number(3U, 2), number(4U, 1), number(5U, 1)}),
+            record(4U, {number(1U, 2), number(3U, 2), number(4U, 1), number(5U, 2)})});
+        const auto report = [&](const int part) {
+            return record(10U, {number(1U, 1), record(2U, {number(1U, part)}), regions});
+        };
+        const Bytes validReport = report(1), missingPartReport = report(2);
+        auto invalid = valid;
+        const auto found = std::search(invalid.begin(), invalid.end(), validReport.begin(), validReport.end());
+        assert(found != invalid.end() && validReport.size() == missingPartReport.size());
+        assert(std::search(found + validReport.size(), invalid.end(), validReport.begin(), validReport.end()) == invalid.end());
+        std::copy(missingPartReport.begin(), missingPartReport.end(), found);
+        assert(errorOf(invalid, storage) == GraphicsFrameError::InvalidInput);
+        assert(read(invalid, storage).reason().find("the component has no such part") != std::string::npos);
+    }
+    {
+        // Ordinary byte-only source with an existing encoded part but no row/column grid.
+        GraphicsSampleComponent source;
+        source.layout.reportedFormatName = "Encoded auxiliary";
+        auto& part = source.layout.parts.emplace_back();
+        part.kind = GraphicsSampleStorageKind::Encoded;
+        part.encoding = GraphicsFormatIdentity{GraphicsFormatAuthority::Vendor, 42U, std::nullopt, "Example vendor"};
+        source.partBytes.push_back(storage.put<std::uint8_t>(0U, 64U, {3, 1, 4, 1, 5}));
+        GraphicsFrameAssembler builder;
+        builder.content().sourceComponents.push_back({named("auxiliary"), source, std::nullopt});
+        const auto published = builder.publish();
+        assert(published);
+        const Bytes valid = write(published.value(), storage);
+        const auto restored = read(valid, storage);
+        assert(restored && errorOf(valid, storage) == GraphicsFrameError::NoError);
+        const auto& original = *restored.value().firstSourceComponent();
+        assert(!original.descriptor.rasterCoverage && !original.payload.layout.extent
+               && original.payload.layout.parts.size() == 1U && !original.payload.layout.parts.front().extent);
+        assert(sameSamples(original.payload.partBytes.front(), source.partBytes.front()));
+
+        // Add just the standalone-valid coverage report to the serialized normal resource.
+        // The outer tagged field gets the new length; its original fields stay unchanged.
+        constexpr std::size_t headerSize = 8U;
+        assert(valid.size() > headerSize);
+        const Bytes originalFields(valid.begin() + headerSize, valid.end());
+        assert(field(20U, originalFields) == valid);
+        const Bytes id = text(1U, "auxiliary");
+        assert(originalFields.size() > id.size() && std::equal(id.begin(), id.end(), originalFields.begin()));
+        const Bytes payload(originalFields.begin() + id.size(), originalFields.end());
+        for (const auto& selector : {Bytes{}, record(2U, {})})
+        {
+            const Bytes report = record(10U, {number(1U, 1), selector, number(3U, 1)});
+            const Bytes invalid = field(20U, join({id, report, payload}));
+            assert(errorOf(invalid, storage) == GraphicsFrameError::InvalidInput);
+            assert(read(invalid, storage).reason().find("the resource declares no grid of rows and columns") != std::string::npos);
+        }
+    }
+}
+
 /** A producer that reports coverage outside the contract learns it when it publishes, not from a reader. */
 void publishRefusesInvalidRasterCoverage()
 {
@@ -2258,6 +2348,7 @@ int main(int argc, char** argv)
         rasterCoverageValueGeometry();
         rasterCoverageStandaloneContract();
         damagedRasterCoverageIsRefused();
+        storedSourceCoverageMustNameAnExistingRasterGrid();
         publishRefusesInvalidRasterCoverage();
         rasterCoverageRoundTrip();
         return 0;
@@ -2306,6 +2397,7 @@ int main(int argc, char** argv)
     rasterCoverageValueGeometry();
     rasterCoverageStandaloneContract();
     damagedRasterCoverageIsRefused();
+    storedSourceCoverageMustNameAnExistingRasterGrid();
     publishRefusesInvalidRasterCoverage();
     rasterCoverageRoundTrip();
     affineRangeRoundTrip();
