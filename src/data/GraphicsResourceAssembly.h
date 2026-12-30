@@ -11,7 +11,9 @@
 
 #include <GraphicsEngine/frame/GraphicsAddedSamples.h>
 
+#include <algorithm>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -57,6 +59,16 @@ public:
     {
         auto& component = m_builder->content().sourceComponents[m_component];
         const std::size_t part = graphics_frame_detail::declareAddedPart<T>(component, m_width, m_height, channels);
+        component.payload.partBytes[part] = GraphicsFrameAssembler::asBytes(samples);
+    }
+
+    /** A copy of a channel of another resource, whose kind of numbers and number of bits `original` tells. */
+    template <typename T>
+    void addCopy(const GraphicsSpan<T>& samples, const GraphicsChannel& original, GraphicsChannelRef& reference)
+    {
+        auto& component = m_builder->content().sourceComponents[m_component];
+        const std::size_t part = graphics_frame_detail::declareCopiedPart<T>(component, m_width, m_height, &original,
+                                                                             &reference, 1U);
         component.payload.partBytes[part] = GraphicsFrameAssembler::asBytes(samples);
     }
 
@@ -141,6 +153,18 @@ template <typename Payload>
         });
     for (const auto& origin : resource.descriptor.derivedFromSources) found = found || origin.sourceComponentId == componentId;
     return found;
+}
+
+/** Tells that a new resource was calculated from points: the components that hold what @p points refers to. */
+inline void addGraphicsOrigins(GraphicsResourceDescriptor& descriptor, const GraphicsPointSet& points)
+{
+    auto& origins = descriptor.derivedFromSources;
+    graphics_frame_detail::forEachChannelRef(points, [&](const GraphicsChannelRef& reference) {
+        if (std::none_of(origins.begin(), origins.end(), [&](const GraphicsSourceReference& origin) {
+                return origin.sourceComponentId == reference.componentId;
+            }))
+            origins.push_back({reference.componentId, std::nullopt});
+    });
 }
 
 /** A Range that only has heights, before it belongs to a frame. NaN marks a missing height. */

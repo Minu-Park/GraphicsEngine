@@ -2,6 +2,7 @@
 
 #include "GraphicsResourceAssembly.h"
 #include "GraphicsResourceHandle.h"
+#include "data/detail/GraphicsFieldCopy.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <atomic>
@@ -42,8 +43,9 @@ struct ProjectionOptions
 
 /**
  * Derives a frame with one point cloud: physical XYZ in row-major order using the RangeFrame calibration and geometry
- * mask. Colors follow the surviving points; invalid scalar observations become NaN without removing geometry. The
- * samples belong to @p context; there is no fallback allocator or source retention.
+ * mask. Colors follow the surviving points. So do the other fields, with their stored type, calibration, invalid value
+ * and validity; an invalid value does not remove a point. The samples belong to @p context; there is no fallback
+ * allocator or source retention.
  *
  * @param rowPointStarts Optional prefix table of height + 1 entries, including
  *        the total point count as the last entry. Cleared on failure.
@@ -69,14 +71,19 @@ struct ProjectionOptions
 [[nodiscard]] GraphicsResult<GraphicsSurfaceHandle> buildSurfaceMesh(
     GraphicsFrameContext& context, const GraphicsRangeHandle& frame);
 
-/** Restores a complete uniform XY grid with one finite height per location.
+/** Restores a complete regular XY grid with one finite height per location.
  *  Exact duplicate positions with the same height are accepted. Writes rows in
  *  ascending Y, then X, into the caller's builder and preserves coordinate units.
+ *
+ *  The Range has the stored numbers of the points: Z, the color and every scalar field with its type, calibration and
+ *  validity. X/Y are uniform if that gives the original coordinates apart from the rounding of their type, and explicit
+ *  otherwise. "Intensity" and "Confidence" become the fields of the Range with these names; a "Height" that repeats Z is
+ *  left out, and so is a field with different values at one location.
  */
-[[nodiscard]] GraphicsResult<GraphicsHeightGrid> restoreGrid(
+[[nodiscard]] GraphicsResult<GraphicsRestoredGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud);
 
 /** Also requires two triangles meeting on a diagonal in every grid cell. */
-[[nodiscard]] GraphicsResult<GraphicsHeightGrid> restoreGrid(
+[[nodiscard]] GraphicsResult<GraphicsRestoredGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh);
 }

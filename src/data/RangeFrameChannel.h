@@ -139,6 +139,14 @@ private:
     return descriptor;
 }
 
+/** `wanted` as a name for one more scalar field of a Range, with `_` at the end if the Range cannot have it. */
+[[nodiscard]] inline std::string rangeScalarFieldName(const RangeFrame& frame, std::string wanted)
+{
+    if (wanted.empty()) wanted = "ScalarField";
+    while (graphics_frame_detail::isRangeFieldName(wanted) || rangeFrameScalarField(frame, wanted) != nullptr) wanted += '_';
+    return wanted;
+}
+
 [[nodiscard]] inline bool rangeFrameHasChannel(const RangeFrame& frame, const RangeFrameChannel& channel) noexcept
 {
     return frame.isValid() && rangeFrameField(frame, channel) != nullptr;

@@ -527,7 +527,7 @@ struct GraphicsFrameContent
         case ValidationError::InvalidSourceGrid: message = "the source grid must be a range of the same group, resource="; break;
         case ValidationError::InvalidSourceReference: message = "the derived source reference must name an original component or part, resource="; break;
         case ValidationError::InvalidCapture: message = " has invalid capture information"; break;
-        case ValidationError::InvalidRasterCoverage: message = " has an invalid raster coverage report"; break;
+        case ValidationError::InvalidRasterCoverage: message = " has an invalid raster coverage report: "; break;
         case ValidationError::PoseOnPixelGrid: message = " has a pose but no physical X/Y coordinates"; break;
         case ValidationError::InvalidFrameAttributes: message = "frame has invalid attributes"; break;
         }
@@ -556,7 +556,7 @@ private:
         const char* kind = nullptr;
         bool imageRegistration = false;
         bool includeTarget = false;
-        /** The rule that an invalid payload breaks. */
+        /** The rule that an invalid payload or coverage report breaks. */
         const char* problem = nullptr;
     };
 
@@ -566,6 +566,31 @@ private:
         if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
             if (const char* const problem = channelDeclarationProblem(payload.layout)) return problem;
         return payloadProblem(payload);
+    }
+
+    /** Why a coverage report says nothing about the grid of its resource, or null. */
+    template <typename Payload>
+    [[nodiscard]] static const char* coverageProblem(const GraphicsRasterCoverageReport& report, const Payload& payload) noexcept
+    {
+        if (!graphicsRasterCoverageIsValid(report.coverage))
+            return "regions must have a size and a known state and must not overlap, and there are at most 256";
+        std::optional<GraphicsSampleExtent> grid;
+        if constexpr (std::is_same_v<Payload, GraphicsSampleComponent>)
+        {
+            const auto& parts = payload.layout.parts;
+            if (report.sourcePartIndex && *report.sourcePartIndex >= parts.size()) return "the component has no such part";
+            grid = report.sourcePartIndex ? parts[*report.sourcePartIndex].extent : payload.layout.extent;
+        }
+        else if (report.sourcePartIndex) return "only an original source component has parts";
+        else if constexpr (std::is_same_v<Payload, GraphicsImage> || std::is_same_v<Payload, RangeFrame>)
+            grid = GraphicsSampleExtent{static_cast<std::uint64_t>(payload.width), static_cast<std::uint64_t>(payload.height)};
+        if (!grid || !grid->height) return "the resource declares no grid of rows and columns";
+        if (const auto* const regions = std::get_if<std::vector<GraphicsRasterCoverageRegion>>(&report.coverage))
+            for (const auto& region : *regions)
+                if (region.column >= grid->width || region.width > grid->width - region.column
+                    || region.row >= *grid->height || region.height > *grid->height - region.row)
+                    return "a region is outside the grid";
+        return nullptr;
     }
 
     /** The source component that a reference names, or null. */
@@ -733,8 +758,9 @@ private:
                 if (resource.initialView && !isUsable(*resource.initialView))
                     return {ValidationError::InvalidView, &descriptor, kind};
                 if (!descriptor.capture.isValid()) return {ValidationError::InvalidCapture, &descriptor, kind};
-                if (descriptor.rasterCoverage && !graphicsRasterCoverageIsValid(descriptor.rasterCoverage->coverage))
-                    return {ValidationError::InvalidRasterCoverage, &descriptor, kind};
+                if (descriptor.rasterCoverage)
+                    if (const char* const problem = coverageProblem(*descriptor.rasterCoverage, resource.payload))
+                        return {ValidationError::InvalidRasterCoverage, &descriptor, kind, false, false, problem};
                 if (duplicateBefore(descriptor)) return {ValidationError::DuplicateId, &descriptor};
             }
             return {};

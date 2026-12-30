@@ -814,6 +814,8 @@ void damagedRasterCoverageIsRefused()
 
     // The refused records differ from this one only in a state or a column.
     const Bytes valid = join({region(0, 1), region(2, 2)});
+    const Bytes outside = join({region(0, 1), region(3, 2)});
+    const Bytes missingPart = join({record(2U, {number(1U, 1)}), valid});
     assert(standaloneError(valid) == GraphicsFrameError::None);
     assert(frameError(valid) == GraphicsFrameError::None);
     for (const Bytes& damaged : {join({region(0, 1), region(2, 3)}),   // an unknown state
@@ -822,54 +824,112 @@ void damagedRasterCoverageIsRefused()
         assert(standaloneError(damaged) == GraphicsFrameError::InvalidInput);
         assert(frameError(damaged) == GraphicsFrameError::InvalidInput);
     }
+    // Only a frame knows the grid: four columns here, in an image, which has no parts.
+    for (const Bytes& unrelated : {outside, missingPart})
+    {
+        assert(standaloneError(unrelated) == GraphicsFrameError::None);
+        assert(frameError(unrelated) == GraphicsFrameError::InvalidInput);
+    }
 }
 
-/** A producer that reports coverage outside the region contract learns it when it publishes, not from a reader. */
+/** A producer that reports coverage outside the contract learns it when it publishes, not from a reader. */
 void publishRefusesInvalidRasterCoverage()
 {
     using State = GraphicsRasterSampleCoverage;
     using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    using Report = GraphicsRasterCoverageReport;
+    constexpr int kHeight = Report::kMaximumRegions;
     const Storage storage;
-    const auto publishes = [&storage](const Regions& regions, const std::string& reason) {
-        const GraphicsRasterCoverageReport report{std::nullopt, regions};
-        GraphicsFrameAssembler builder;
-        GraphicsSampleComponent source;
-        source.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
-        source.layout.extent = GraphicsSampleExtent{4U, 2U};
-        source.layout.parts.resize(1U);
-        auto& part = source.layout.parts[0];
-        part.kind = GraphicsSampleStorageKind::Raster;
-        part.extent = source.layout.extent;
-        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
-        part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
-        source.partBytes.push_back(storage.put<std::uint8_t>(0U, 0U, std::vector<std::uint8_t>(8U)));
-        builder.content().sourceComponents.push_back({named("image.samples"), source, std::nullopt});
-        GraphicsImage image;
-        image.width = 4;
-        image.height = 2;
-        image.channels[0] = {"image.samples", 0U};
-        auto descriptor = named("image");
-        descriptor.rasterCoverage = report;
-        builder.content().images.push_back({descriptor, image, std::nullopt});
+    const auto expect = [](GraphicsFrameAssembler& builder, const std::string& reason) {
         assert(builder.content().validationFailureReason() == reason);
         assert(builder.content().hasValidStructure() == reason.empty());
         const auto published = std::move(builder).publish();
         assert(static_cast<bool>(published) == reason.empty());
         assert(published || published.error() == GraphicsFrameError::InvalidInput);
     };
-    const std::string refused = "image resource=image has an invalid raster coverage report";
+    const std::string regionRule = "regions must have a size and a known state and must not overlap, and there are at most 256";
+    const std::string gridRule = "a region is outside the grid";
+
+    // An image of 4 x 256 samples, and the component that has them.
+    const auto image = [&](const std::optional<Report>& ofImage, const std::optional<Report>& ofComponent,
+                           const std::string& reason) {
+        GraphicsFrameAssembler builder;
+        GraphicsSampleComponent source;
+        source.layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+        source.layout.extent = GraphicsSampleExtent{4U, kHeight};
+        source.layout.parts.resize(1U);
+        auto& part = source.layout.parts[0];
+        part.kind = GraphicsSampleStorageKind::Raster;
+        part.extent = source.layout.extent;
+        part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+        part.byteOrder = GraphicsSampleByteOrder::NotApplicable;
+        source.partBytes.push_back(storage.put<std::uint8_t>(0U, 0U, std::vector<std::uint8_t>(4U * kHeight)));
+        auto samples = named("image.samples");
+        samples.rasterCoverage = ofComponent;
+        builder.content().sourceComponents.push_back({samples, source, std::nullopt});
+        GraphicsImage payload;
+        payload.width = 4;
+        payload.height = kHeight;
+        payload.channels[0] = {"image.samples", 0U};
+        auto descriptor = named("image");
+        descriptor.rasterCoverage = ofImage;
+        builder.content().images.push_back({descriptor, payload, std::nullopt});
+        const std::string owner = ofImage ? "image resource=image" : "source-component resource=image.samples";
+        expect(builder, reason.empty() ? reason : owner + " has an invalid raster coverage report: " + reason);
+    };
     const GraphicsRasterCoverageRegion left{0, 0, 2, 2, State::Measured};
-    publishes({left, {2, 0, 2, 2, State::Unavailable}}, {});
-    publishes({}, {});
-    publishes({left, {1, 1, 2, 1, State::Unavailable}}, refused);
-    publishes({left, {2, 0, 0, 2, State::Unavailable}}, refused);
-    publishes({{0, 0, 2, 2, static_cast<State>(9)}}, refused);
+    constexpr auto kLast = std::numeric_limits<std::uint64_t>::max();
     Regions rows;
-    for (std::uint32_t row = 0; row <= GraphicsRasterCoverageReport::kMaximumRegions; ++row)
-        rows.push_back({0, row, 1, 1, State::Measured});
-    publishes(rows, refused);
-    rows.pop_back();
-    publishes(rows, {});
+    for (std::uint32_t row = 0; row < Report::kMaximumRegions; ++row) rows.push_back({0, row, 1, 1, State::Measured});
+    Regions tooMany = rows;
+    tooMany.push_back({1, 0, 1, 1, State::Measured});
+    const std::vector<std::pair<Regions, std::string>> cases{
+        {{left, {2, 0, 2, 2, State::Unavailable}}, {}},
+        {{}, {}},
+        {rows, {}},
+        {{{0, 0, 4, kHeight, State::Unavailable}}, {}},
+        {{left, {1, 1, 2, 1, State::Unavailable}}, regionRule},
+        {{left, {2, 0, 0, 2, State::Unavailable}}, regionRule},
+        {{{0, 0, 2, 2, static_cast<State>(9)}}, regionRule},
+        {tooMany, regionRule},
+        {{{100, 0, 1, 1, State::Unavailable}}, gridRule},
+        {{{3, 0, 2, 1, State::Unavailable}}, gridRule},
+        {{{0, kHeight, 1, 1, State::Unavailable}}, gridRule},
+        {{{0, 1, 1, kHeight, State::Unavailable}}, gridRule},
+        {{{1, 0, kLast, 1, State::Unavailable}}, gridRule}};
+    for (const auto& [regions, reason] : cases)
+    {
+        image(Report{std::nullopt, regions}, std::nullopt, reason);
+        image(std::nullopt, Report{std::nullopt, regions}, reason);
+        image(std::nullopt, Report{0U, regions}, reason);
+    }
+    image(std::nullopt, Report{1U, GraphicsCompleteRasterCoverage{}}, "the component has no such part");
+    image(Report{0U, Regions{left}}, std::nullopt, "only an original source component has parts");
+
+    // Two parts with grids of their own, and a component without one.
+    const auto parts = [&](const Report& report, const std::string& reason) {
+        GraphicsFrameAssembler builder;
+        GraphicsSampleComponent source;
+        source.layout.reportedFormatName = "Two grids";
+        source.layout.parts.resize(2U);
+        for (std::size_t index = 0U; index < 2U; ++index)
+        {
+            auto& part = source.layout.parts[index];
+            part.kind = GraphicsSampleStorageKind::Raster;
+            part.extent = GraphicsSampleExtent{4U, index + 1U};
+            part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 32U};
+            source.partBytes.push_back(storage.put<std::uint8_t>(1U, 16U * index, std::vector<std::uint8_t>(4U * (index + 1U))));
+        }
+        auto descriptor = named("parts");
+        descriptor.rasterCoverage = report;
+        builder.content().sourceComponents.push_back({descriptor, source, std::nullopt});
+        expect(builder, reason.empty() ? reason
+                                       : "source-component resource=parts has an invalid raster coverage report: " + reason);
+    };
+    parts({1U, Regions{{0, 1, 4, 1, State::Unavailable}}}, {});
+    parts({0U, Regions{{0, 1, 4, 1, State::Unavailable}}}, gridRule);
+    parts({2U, Regions{}}, "the component has no such part");
+    parts({std::nullopt, GraphicsCompleteRasterCoverage{}}, "the resource declares no grid of rows and columns");
 }
 
 /** Explicit normal coverage retains the same authority and physical sample spans. */

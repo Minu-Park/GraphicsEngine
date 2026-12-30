@@ -3,6 +3,7 @@
 #include "GraphicsEngineExport.h"
 #include "data/GraphicsPointReader.h"
 #include "data/GraphicsResourceAssembly.h"
+#include "data/detail/GraphicsFieldCopy.h"
 #include "engine/GraphicsFrameInternals.h"
 
 #include <array>
@@ -57,10 +58,10 @@ struct ProjectionEstimate
 [[nodiscard]] GRAPHICSENGINE_EXPORT ProjectionEstimate estimateProjection(
     const ProjectionBounds& bounds, const ProjectionOptions& options);
 
-/** Restores a complete, single-height, uniform XY grid from the original vertices. */
-[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> restoreGrid(
+/** Restores a complete, single-height, regular XY grid from the original vertices, with everything measured at them. */
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsRestoredGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud);
-[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsHeightGrid> restoreGrid(
+[[nodiscard]] GRAPHICSENGINE_EXPORT GraphicsResult<GraphicsRestoredGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh);
 
 /** Estimates dimensions without allocating the output raster. */

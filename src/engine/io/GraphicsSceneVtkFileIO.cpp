@@ -82,12 +82,9 @@ constexpr char kVtkCoordinateModeField[] = "PlaygroundCoordinateMode";
 constexpr char kVtkExplicitCoordinatesField[] = "PlaygroundExplicitCoordinates";
 constexpr char kVtkSensorTypeField[] = "PlaygroundSensorType";
 constexpr char kVtkFrameIdField[] = "PlaygroundFrameId";
-constexpr char kVtkRangeFieldName[] = "PlaygroundRangeFieldName";
-constexpr char kVtkRangeFieldUnit[] = "PlaygroundRangeFieldUnit";
-constexpr char kVtkIntensityFieldName[] = "PlaygroundIntensityFieldName";
-constexpr char kVtkIntensityFieldUnit[] = "PlaygroundIntensityFieldUnit";
-constexpr char kVtkConfidenceFieldName[] = "PlaygroundConfidenceFieldName";
-constexpr char kVtkConfidenceFieldUnit[] = "PlaygroundConfidenceFieldUnit";
+constexpr char kVtkRangeField[] = "PlaygroundRangeField";
+constexpr char kVtkIntensityField[] = "PlaygroundIntensityField";
+constexpr char kVtkConfidenceField[] = "PlaygroundConfidenceField";
 
 /** Names in the file for one measured quantity of a Range. The array holds the samples as they are stored. */
 struct VtkFieldNames
@@ -195,6 +192,55 @@ void addVtkNumberField(vtkFieldData* fieldData, const char* name, const Graphics
     else if (const auto negative = number.as<vtkTypeInt64>()) add(vtkSmartPointer<vtkTypeInt64Array>::New(), *negative);
 }
 
+std::optional<QString> vtkStringField(vtkFieldData* fieldData, const char* name)
+{
+    if (!fieldData)
+    {
+        return std::nullopt;
+    }
+    const auto* field = vtkStringArray::SafeDownCast(fieldData->GetAbstractArray(name));
+    if (!field || field->GetNumberOfTuples() <= 0 || field->GetNumberOfValues() <= 0)
+    {
+        return std::nullopt;
+    }
+    return QString::fromStdString(field->GetValue(0));
+}
+
+/** What a field means, under names that start with `prefix`. A text that is empty is not in the file. */
+void addVtkDescriptor(vtkFieldData* fieldData, const std::string& prefix, const MeasurementFieldDescriptor& descriptor)
+{
+    const auto add = [&](const char* const name, const std::string& value) {
+        addVtkStringField(fieldData, (prefix + name).c_str(), value);
+    };
+    add("Id", descriptor.id);
+    add("DisplayName", descriptor.displayName);
+    add("Unit", descriptor.unitSymbol);
+    add("Domain", std::to_string(static_cast<unsigned>(descriptor.domain)));
+    add("SampleKind", std::to_string(static_cast<unsigned>(descriptor.sampleKind)));
+    add("BitsPerSample", std::to_string(static_cast<unsigned>(descriptor.bitsPerSample)));
+}
+
+/** Reads what addVtkDescriptor() wrote. A file of another program has none of it and leaves `descriptor` as it is. */
+void readVtkDescriptor(vtkFieldData* fieldData, const std::string& prefix, MeasurementFieldDescriptor& descriptor)
+{
+    const auto text = [&](const char* const name) { return vtkStringField(fieldData, (prefix + name).c_str()); };
+    const auto domain = text("Domain");
+    if (!domain) return;
+    const auto number = [](const std::optional<QString>& value, const unsigned largest) {
+        bool isNumber = false;
+        const unsigned read = value.value_or(QString()).toUInt(&isNumber);
+        return isNumber && read <= largest ? read : 0U;
+    };
+    descriptor.id = text("Id").value_or(QString()).toStdString();
+    descriptor.displayName = text("DisplayName").value_or(QString()).toStdString();
+    descriptor.unitSymbol = text("Unit").value_or(QString()).toStdString();
+    descriptor.domain = static_cast<MeasurementValueDomain>(
+        number(domain, static_cast<unsigned>(MeasurementValueDomain::Displayed)));
+    descriptor.sampleKind = static_cast<MeasurementSampleKind>(
+        number(text("SampleKind"), static_cast<unsigned>(MeasurementSampleKind::Scalar)));
+    descriptor.bitsPerSample = static_cast<std::uint8_t>(number(text("BitsPerSample"), 255U));
+}
+
 void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
 {
     addVtkStringField(fieldData, kVtkFormatField, "RangeFrame");
@@ -206,12 +252,9 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
                       frame.x ? "1" : "0");
     addVtkStringField(fieldData, kVtkSensorTypeField, frame.sensorType);
     addVtkStringField(fieldData, kVtkFrameIdField, frame.frameId);
-    addVtkStringField(fieldData, kVtkRangeFieldName, frame.rangeField.displayName);
-    addVtkStringField(fieldData, kVtkRangeFieldUnit, frame.rangeField.unitSymbol);
-    addVtkStringField(fieldData, kVtkIntensityFieldName, frame.intensityField.displayName);
-    addVtkStringField(fieldData, kVtkIntensityFieldUnit, frame.intensityField.unitSymbol);
-    addVtkStringField(fieldData, kVtkConfidenceFieldName, frame.confidenceField.displayName);
-    addVtkStringField(fieldData, kVtkConfidenceFieldUnit, frame.confidenceField.unitSymbol);
+    addVtkDescriptor(fieldData, kVtkRangeField, frame.rangeField);
+    addVtkDescriptor(fieldData, kVtkIntensityField, frame.intensityField);
+    addVtkDescriptor(fieldData, kVtkConfidenceField, frame.confidenceField);
     addVtkDoubleField(fieldData, "PlaygroundXScale", frame.xScale);
     addVtkDoubleField(fieldData, "PlaygroundYScale", frame.yScale);
     addVtkDoubleField(fieldData, "PlaygroundXOffset", frame.xOffset);
@@ -459,9 +502,7 @@ void addRangePointData(vtkPointData* pointData,
         const std::string prefix = vtkScalarFieldPrefix(scalar);
         addVtkStringField(fieldData, (prefix + "Array").c_str(), names.samples);
         addVtkStringField(fieldData, (prefix + "Name").c_str(), field.name);
-        addVtkStringField(fieldData, (prefix + "Id").c_str(), field.descriptor.id);
-        addVtkStringField(fieldData, (prefix + "DisplayName").c_str(), field.descriptor.displayName);
-        addVtkStringField(fieldData, (prefix + "Unit").c_str(), field.descriptor.unitSymbol);
+        addVtkDescriptor(fieldData, prefix, field.descriptor);
     }
     addColors(pointData, GraphicsRangeReader(range).color(), range->width, range->height);
     addRangeMetadata(fieldData, *range);
@@ -558,14 +599,13 @@ struct ExportGeometry
     bool fitVtp = true;
 };
 
-/** Opens points that were made from a Range. They have all its fields as floating-point numbers. */
+/** Opens points that were made from a Range. Their coordinates are floating-point numbers, and their fields are exact. */
 template <typename Points>
 ExportGeometry geometryOfRange(const GraphicsRangeHandle& range, const Points& points)
 {
     ExportGeometry geometry(points);
-    for (const GraphicsField* const field : {&range->x, &range->y, &range->z, &range->intensity, &range->confidence})
+    for (const GraphicsField* const field : {&range->x, &range->y, &range->z})
         geometry.requireDouble(range.frame(), *field);
-    for (const ScalarField& field : range->scalarFields) geometry.requireDouble(range.frame(), field.values);
     return geometry;
 }
 
@@ -604,20 +644,6 @@ std::optional<ExportGeometry> surfaceForExport(
         }
     }
     return std::nullopt;
-}
-
-std::optional<QString> vtkStringField(vtkFieldData* fieldData, const char* name)
-{
-    if (!fieldData)
-    {
-        return std::nullopt;
-    }
-    const auto* field = vtkStringArray::SafeDownCast(fieldData->GetAbstractArray(name));
-    if (!field || field->GetNumberOfTuples() <= 0 || field->GetNumberOfValues() <= 0)
-    {
-        return std::nullopt;
-    }
-    return QString::fromStdString(field->GetValue(0));
 }
 
 std::optional<double> vtkDoubleField(vtkFieldData* fieldData, const char* name)
@@ -866,9 +892,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         const VtkFieldNames names{array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue"};
         ScalarField& field = frame.scalarFields.emplace_back();
         field.name = text("Name");
-        field.descriptor.id = text("Id");
-        field.descriptor.displayName = text("DisplayName");
-        field.descriptor.unitSymbol = text("Unit");
+        readVtkDescriptor(data->GetFieldData(), prefix, field.descriptor);
         if (const auto error = readField(*stored, names, GraphicsChannelRole::Unknown, field.values);
             error != GraphicsFrameError::None)
             return storageRefused(error, "scalar field");
@@ -881,30 +905,18 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         vtkDataArray* const stored = name != nullptr && used.count(name) == 0U ? vtkScalars(pointData, name, count) : nullptr;
         if (stored == nullptr) continue;
         ScalarField field;
-        field.name = QString::fromUtf8(name).toStdString();
-        if (field.name.empty()) continue;
-        // A Range has a field of its own for these.
-        while (graphics_frame_detail::isRangeFieldName(field.name)
-               || std::any_of(frame.scalarFields.begin(), frame.scalarFields.end(),
-                              [&](const ScalarField& other) { return other.name == field.name; }))
-            field.name += '_';
+        const std::string utf8Name = QString::fromUtf8(name).toStdString();
+        if (utf8Name.empty()) continue;
+        field.name = rangeScalarFieldName(frame, utf8Name);
         if (const auto error = addVtkSamples(builder, samples, *stored, {{GraphicsChannelRole::Unknown, &field.values.samples}});
             error != GraphicsFrameError::None)
             return storageRefused(error, "scalar field");
         frame.scalarFields.push_back(std::move(field));
     }
-    frame.rangeField.displayName = vtkStringField(data->GetFieldData(), kVtkRangeFieldName)
-        .value_or(QStringLiteral("Range")).toStdString();
-    frame.rangeField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkRangeFieldUnit)
-        .value_or(QString::fromUtf8(graphicsLengthUnitSymbol(frame.lengthUnit))).toStdString();
-    frame.intensityField.displayName = vtkStringField(data->GetFieldData(), kVtkIntensityFieldName)
-        .value_or(QStringLiteral("Intensity")).toStdString();
-    frame.intensityField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkIntensityFieldUnit)
-        .value_or(QString()).toStdString();
-    frame.confidenceField.displayName = vtkStringField(data->GetFieldData(), kVtkConfidenceFieldName)
-        .value_or(QStringLiteral("Confidence")).toStdString();
-    frame.confidenceField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkConfidenceFieldUnit)
-        .value_or(QString()).toStdString();
+    frame.rangeField.unitSymbol = graphicsLengthUnitSymbol(frame.lengthUnit);
+    readVtkDescriptor(data->GetFieldData(), kVtkRangeField, frame.rangeField);
+    readVtkDescriptor(data->GetFieldData(), kVtkIntensityField, frame.intensityField);
+    readVtkDescriptor(data->GetFieldData(), kVtkConfidenceField, frame.confidenceField);
     frame.sensorType = vtkStringField(data->GetFieldData(), kVtkSensorTypeField)
         .value_or(QFileInfo(filePath).fileName()).toStdString();
     frame.frameId = vtkStringField(data->GetFieldData(), kVtkFrameIdField)

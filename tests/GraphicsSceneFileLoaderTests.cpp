@@ -38,6 +38,7 @@
 #include "data/GraphicsCpuRangeProfile.h"
 #include "data/GraphicsRangeGeometry.h"
 #include "data/GraphicsCpuProjection.h"
+#include "graphics/data/MeasurementIdentity.h"
 #include "graphics/data/ScreenProjection.h"
 #include "data/GraphicsCpuColorDecode.h"
 #include "data/GraphicsCpuUnpack.h"
@@ -1173,6 +1174,8 @@ private slots:
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();
     void rangeScalarFieldsSurviveFiles();
+    void pointFilesOfARangeHaveTheTypesOfItsFields();
+    void gridOfPointsBecomesACompleteRange();
     void arraysOfOtherProgramsAreScalarFields();
     void vtpRefusesNamesThatAreNotXml();
     void integersThatDoubleRoundsSurviveFiles();
@@ -9124,6 +9127,9 @@ void GraphicsSceneFileLoaderTests::projectedRangeKeepsItsCapture()
         QVERIFY(capture.content == GraphicsContentKind::Range);
         // The samples no longer lie on camera pixels, and only XY keeps the axes that the pose describes.
         QVERIFY(!capture.camera.calibration && !capture.region);
+        const auto& origins = projected.ranges().back().descriptor.derivedFromSources;
+        QCOMPARE(origins.size(), std::size_t(1));
+        QCOMPARE(origins.front().sourceComponentId, projected.firstSurface()->payload.z.samples.componentId);
         QCOMPARE(capture.pose.has_value(), plane == Plane::XY);
         QCOMPARE(capture.poseReferenceId.empty(), plane != Plane::XY);
         QVERIFY(GraphicsCaptureFixture::same(projected.firstSurface()->descriptor.capture, original));
@@ -10164,7 +10170,13 @@ void GraphicsSceneFileLoaderTests::rangeScalarFieldsSurviveFiles()
     range.addZ(z.data());
     // The file has arrays of its own with the second and the third name, and the last one is that of an array for validity.
     const std::array<std::string, 5> names{"Reflectance \xC2\xB5<&>\"", "Range", "RGB", "Echo", "EchoValidMask"};
-    range.addScalarField(names[0], reflectance.data(), {"r", "Reflectance of the surface", "%"});
+    range->rangeField = {"vendor.z", "Depth", "mm", MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 20};
+    range.addIntensity(reflectance.data());
+    range->intensityField = {"vendor.laser", "Laser", "", MeasurementValueDomain::Decoded, MeasurementSampleKind::GridSample, 12};
+    range.addConfidence(width.data());
+    range->confidenceField = {"", "Quality", "%", MeasurementValueDomain::Derived, MeasurementSampleKind::Scalar, 0};
+    range.addScalarField(names[0], reflectance.data(),
+                         {"r", "Reflectance of the surface", "%", MeasurementValueDomain::Calibrated, MeasurementSampleKind::Pixel, 16});
     range.addValidity(range->scalarFields[0].values, valid.data());
     range->scalarFields[0].values.scale = 0.5;
     range->scalarFields[0].values.offset = 1.0;
@@ -10188,10 +10200,18 @@ void GraphicsSceneFileLoaderTests::rangeScalarFieldsSurviveFiles()
         const RangeFrame& frame = loaded.frame.firstRange()->payload;
         QCOMPARE(frame.scalarFields.size(), names.size());
         for (std::size_t index = 0U; index < names.size(); ++index) QCOMPARE(frame.scalarFields[index].name, names[index]);
+        // The comparison of results sees the same measurements.
+        const RangeFrame& original = published.value().firstRange()->payload;
+        const auto isSame = [](const MeasurementFieldDescriptor& left, const MeasurementFieldDescriptor& right) {
+            return sameMeasurementNumericIdentity(left, right) && left.displayName == right.displayName
+                && left.sampleKind == right.sampleKind && left.bitsPerSample == right.bitsPerSample;
+        };
+        QVERIFY(isSame(frame.rangeField, original.rangeField));
+        QVERIFY(isSame(frame.intensityField, original.intensityField));
+        QVERIFY(isSame(frame.confidenceField, original.confidenceField));
+        for (std::size_t index = 0U; index < names.size(); ++index)
+            QVERIFY(isSame(frame.scalarFields[index].descriptor, original.scalarFields[index].descriptor));
         const ScalarField& first = frame.scalarFields[0];
-        QCOMPARE(first.descriptor.id, std::string("r"));
-        QCOMPARE(first.descriptor.displayName, std::string("Reflectance of the surface"));
-        QCOMPARE(first.descriptor.unitSymbol, std::string("%"));
         QVERIFY(first.values.scale == 0.5 && first.values.offset == 1.0 && first.values.invalidValue == 65535);
         const auto percent = loaded.frame.read(first.values);
         QCOMPARE(percent.samples().channel().bits, 16U);
@@ -10206,10 +10226,136 @@ void GraphicsSceneFileLoaderTests::rangeScalarFieldsSurviveFiles()
         QVERIFY(!loaded.frame.read(frame.scalarFields[3].values).physical(1, 0));
         QVERIFY(loaded.frame.read(frame.scalarFields[4].values).physical(1, 0).has_value());
     }
+}
 
-    // Formats for points have the fields of the Range next to the height.
-    const auto vtp = GraphicsSceneFileIO::saveVtp(published.value(), directory.filePath("range.vtp"), GraphicsDisplayMode::PointCloud3D);
-    QVERIFY(!vtp.success && vtp.error.contains("GFD")); // 2^53 + 1 is not a floating-point number.
+void GraphicsSceneFileLoaderTests::pointFilesOfARangeHaveTheTypesOfItsFields()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<float, 4> z{1, 2, 3, 4};
+    const std::array<std::uint16_t, 4> intensity{0, 100, 200, 65535};
+    const std::array<std::uint64_t, 4> counts{std::numeric_limits<std::uint64_t>::max(), 1, 2, 3};
+    const std::array<std::int8_t, 4> levels{-128, -1, 0, 127};
+    for (const bool hasWide : {false, true})
+    {
+        GraphicsFrameBuilder builder;
+        const auto range = builder.addRange("range", 2, 2);
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.addZ(z.data());
+        range.addIntensity(intensity.data());
+        range.addScalarField("levels", levels.data());
+        if (hasWide) range.addScalarField("counts", counts.data());
+        const auto published = builder.publish();
+        QVERIFY(published);
+        for (const auto mode : {GraphicsDisplayMode::PointCloud3D, GraphicsDisplayMode::Surface3D})
+            for (const bool isPly : {true, false})
+            {
+                const auto saved = isPly
+                    ? GraphicsSceneFileIO::savePly(published.value(), directory.filePath("range.ply"), mode)
+                    : GraphicsSceneFileIO::saveVtp(published.value(), directory.filePath("range.vtp"), mode);
+                QCOMPARE(saved.success, !(isPly && hasWide)); // PLY has no 64-bit integers.
+                if (!saved.success) continue;
+                const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+                QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+                const auto* const surface = loaded.frame.firstSurface();
+                QCOMPARE(surface != nullptr, mode == GraphicsDisplayMode::Surface3D);
+                const auto& fields = surface ? surface->payload.scalarFields : loaded.frame.firstPointCloud()->payload.scalarFields;
+                const auto compare = [&](const char* const name, const auto& expected) {
+                    using Number = typename std::decay_t<decltype(expected)>::value_type;
+                    const auto field = std::find_if(fields.begin(), fields.end(), [&](const auto& f) { return f.name == name; });
+                    QVERIFY(field != fields.end());
+                    const auto samples = loaded.frame.read(field->values.samples);
+                    QVERIFY(samples.channel().type == (std::is_signed_v<Number> ? GraphicsSampleType::Signed
+                                                                                : GraphicsSampleType::Unsigned));
+                    QCOMPARE(samples.channel().bits, static_cast<std::uint16_t>(8U * sizeof(Number)));
+                    for (int point = 0; point < 4; ++point)
+                        QVERIFY(samples.exactValue(point, 0) == GraphicsNumber(expected[static_cast<std::size_t>(point)]));
+                };
+                compare("Intensity", intensity);
+                compare("levels", levels);
+                if (hasWide) compare("counts", counts);
+            }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::gridOfPointsBecomesACompleteRange()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<double, 18> xyz{1000001.0005, 1, 5, 1000000, 0, 1, 1000002, 1, 6,
+                                     1000002, 0, 3, 1000001.0005, 0, 2, 1000000, 1, 4};
+    const std::array<std::uint8_t, 18> rgb{5, 15, 25, 1, 11, 21, 6, 16, 26, 3, 13, 23, 2, 12, 22, 4, 14, 24};
+    const std::array<std::uint16_t, 6> reflectance{50, 10, 60, 30, 20, 40};
+    const std::array<std::uint32_t, 12> triangles{1, 4, 0, 1, 0, 5, 4, 3, 2, 4, 2, 0};
+    const std::array<int, 6> pointOfCell{1, 4, 3, 5, 0, 2};
+    for (const bool isSurface : {false, true})
+    {
+        GraphicsFrameBuilder builder;
+        const auto fill = [&](const auto& points) {
+            points.addXyz(xyz.data());
+            points.addColor(rgb.data());
+            points.addScalarField("reflectance", reflectance.data());
+        };
+        if (isSurface)
+        {
+            const auto mesh = builder.addSurface("points", 6U, 4U);
+            fill(mesh);
+            mesh.addTriangles(triangles.data());
+        }
+        else fill(builder.addPointCloud("points", 6U));
+        const auto published = builder.publish();
+        QVERIFY(published);
+        const auto mode = isSurface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
+        for (const auto& saved : {GraphicsSceneFileIO::saveVtp(published.value(), directory.filePath("grid.vtp"), mode),
+                                  GraphicsSceneFileIO::savePly(published.value(), directory.filePath("grid.ply"), mode)})
+        {
+            QVERIFY2(saved.success, qPrintable(saved.error));
+            const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            QCOMPARE(loaded.frame.ranges().size(), std::size_t(1));
+            const auto& resource = loaded.frame.ranges().front();
+            const RangeFrame& range = resource.payload;
+            const GraphicsPointSet& points = isSurface
+                ? static_cast<const GraphicsPointSet&>(loaded.frame.firstSurface()->payload)
+                : static_cast<const GraphicsPointSet&>(loaded.frame.firstPointCloud()->payload);
+            QCOMPARE(range.width, 3);
+            QCOMPARE(range.height, 2);
+            QCOMPARE(range.scalarFields.size(), std::size_t(1));
+            QCOMPARE(range.scalarFields.front().name, std::string("reflectance"));
+            const auto x = loaded.frame.read(range.x), y = loaded.frame.read(range.y), height = loaded.frame.read(range.z);
+            const auto red = loaded.frame.read(range.color.red), blue = loaded.frame.read(range.color.blue);
+            const auto values = loaded.frame.read(range.scalarFields.front().values);
+            QCOMPARE(values.samples().channel().bits, std::uint16_t(16));
+            for (int cell = 0; cell < 6; ++cell)
+            {
+                const auto point = static_cast<std::size_t>(pointOfCell[static_cast<std::size_t>(cell)]);
+                const int column = cell % 3, row = cell / 3;
+                QCOMPARE(x.physical(column, row), std::optional(xyz[point * 3U]));
+                QCOMPARE(y.physical(column, row), std::optional(xyz[point * 3U + 1U]));
+                QCOMPARE(height.physical(column, row), std::optional(xyz[point * 3U + 2U]));
+                QCOMPARE(red.value(column, row), std::optional(static_cast<double>(rgb[point * 3U])));
+                QCOMPARE(blue.value(column, row), std::optional(static_cast<double>(rgb[point * 3U + 2U])));
+                QCOMPARE(values.physical(column, row), std::optional(static_cast<double>(reflectance[point])));
+            }
+            // The Range names the samples of the points as its origin, but not the triangles.
+            const auto& origins = resource.descriptor.derivedFromSources;
+            const auto names = [&](const GraphicsChannelRef& reference) {
+                return std::count_if(origins.begin(), origins.end(), [&](const GraphicsSourceReference& origin) {
+                    return origin.sourceComponentId == reference.componentId;
+                }) == 1;
+            };
+            QVERIFY(names(points.x.samples) && names(points.color.green) && names(points.scalarFields[0].values.samples));
+            if (isSurface) QVERIFY(!names(loaded.frame.firstSurface()->payload.triangles));
+
+            // The Range and its origin stay together in a file of the frame.
+            const auto gfd = GraphicsSceneFileIO::saveGraphicsFrame(loaded.frame, directory.filePath("grid.gfd"));
+            QVERIFY2(gfd.success, qPrintable(gfd.error));
+            const auto reopened = GraphicsSceneFileLoader::load(gfd.filePath, GraphicsFrameContext::local());
+            QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
+            QCOMPARE(reopened.frame.firstRange()->descriptor.derivedFromSources.size(), origins.size());
+            QCOMPARE(reopened.frame.read(reopened.frame.firstRange()->payload.x).physical(1, 0), std::optional(1000001.0005));
+        }
+    }
 }
 
 void GraphicsSceneFileLoaderTests::vtpRefusesNamesThatAreNotXml()
@@ -10381,7 +10527,7 @@ void GraphicsSceneFileLoaderTests::integersThatAFileCannotHoldAreRefused()
     const auto invalid = save({kExact + 1U, 1U, 0U}, GraphicsNumber(1U), false);
     QVERIFY(!invalid.success && invalid.error.contains("GFD"));
 
-    // Points of a Range have its other measurements as floating-point numbers.
+    // Points of a Range have its other measurements in their own type. Only PLY cannot store every integer of 64 bits.
     const std::array<float, 4> z{1, 2, 3, 4};
     std::array<std::uint64_t, 4> confidence{kExact, 0U, 1U, 2U};
     for (const bool isExact : {true, false})
@@ -10397,7 +10543,7 @@ void GraphicsSceneFileLoaderTests::integersThatAFileCannotHoldAreRefused()
         for (const auto mode : {GraphicsDisplayMode::PointCloud3D, GraphicsDisplayMode::Surface3D})
         {
             QCOMPARE(GraphicsSceneFileIO::savePly(frame.value(), directory.filePath("range.ply"), mode).success, isExact);
-            QCOMPARE(GraphicsSceneFileIO::saveVtp(frame.value(), directory.filePath("range.vtp"), mode).success, isExact);
+            QVERIFY(GraphicsSceneFileIO::saveVtp(frame.value(), directory.filePath("range.vtp"), mode).success);
         }
     }
 }

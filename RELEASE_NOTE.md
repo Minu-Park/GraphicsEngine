@@ -53,7 +53,11 @@
 
 - The frame data contract can retain explicit measured, unavailable and unknown raster regions separately from original bytes and numerical validity. Coverage-bearing files preserve the report in GFR3; no-report files keep the existing GFR2 layout. Selected-image data-only analysis respects explicit coverage without replacing samples. FramePlane generation 10 carries the same metadata contract.
 
-- Publishing a frame whose raster coverage report has overlapping, empty or too many regions is refused with a reason that names the resource. Such a frame was accepted before and could then not be saved or sent.
+- Publishing a frame whose raster coverage report has overlapping, empty or too many regions is refused with a reason that names the resource and the rule. Such a frame was accepted before and could then not be saved or sent. A report for a part that the component does not have, or with a region outside the grid, is refused too. It was ignored before.
+
+- A Range that a point cloud or mesh file gives because its points are a complete grid has the colors and all scalar fields of the points, with their types, calibration and validity, and names their samples as its origin. Its X and Y are the original coordinates. Coordinates that are not equally spaced within the rounding of their type are explicit now, where Float64 ones were moved to equal steps before. Such a Range is saved as VTS and not as VTI.
+
+- Points that are derived from a Range keep the stored type, scale, offset, invalid value and validity of its fields, so 16-bit intensities stay 16-bit integers in PLY and VTP files, and VTP keeps 64-bit integers. Previously they became floating-point numbers. VTI and VTS files keep the value domain, the sample kind, the bits and the ID of all fields, so a comparison sees the same measurement after a file is opened again.
 
 - The interactive Float32 scalar viewer distinguishes unavailable non-finite values from valid black samples without changing the measured source or saved raster.
 

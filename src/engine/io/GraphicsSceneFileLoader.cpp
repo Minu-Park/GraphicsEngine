@@ -58,6 +58,10 @@ GraphicsFrameFileLoadResult finishGeometryLoad(
     }
     addGraphicsRange(organized, "range", std::move(grid).value(), "Range", kImportedGeometryGroup);
     auto& content = organized.content();
+    GraphicsResourceDescriptor& range = content.ranges.back().descriptor;
+    // The triangles only tell that the points are a grid.
+    if (isSurface) addGraphicsOrigins(range, content.surfaces.front().payload);
+    else addGraphicsOrigins(range, content.pointClouds.front().payload);
     (isSurface ? content.surfaces.front().descriptor : content.pointClouds.front().descriptor).sourceGridResourceId = "range";
     auto published = std::move(organized).publish();
     if (!published) return refused(published.error());

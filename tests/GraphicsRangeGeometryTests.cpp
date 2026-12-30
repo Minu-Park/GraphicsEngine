@@ -13,6 +13,7 @@
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -411,7 +412,8 @@ void rejectsAndReleasesUnpublishedStorage()
         std::vector<std::size_t> rows{99};
         const auto result = GraphicsRangeGeometry::buildPointCloud(context, gridHandle, true, &rows, &stop);
         assert(!result && result.error() == (cancel ? GraphicsFrameError::InvalidInput : GraphicsFrameError::Capacity));
-        assert(allocator->calls == (cancel ? 4U : 2U));
+        // Positions, colors, and the numbers and the validity of two fields.
+        assert(allocator->calls == (cancel ? 6U : 2U));
         assert(allocator->first && !allocator->first.alive());
         assert(rows.empty());
     }
@@ -502,10 +504,10 @@ void gridRestoreRejectsWithoutRetainingABacking()
     };
     auto conflict = cloud.xyz;
     conflict.back() = 11;
-    invalid(std::move(conflict), 1); // Reject a second height for one location after reserving Z.
+    invalid(std::move(conflict), 0); // A second height for one location.
     auto hole = cloud.xyz;
     hole.erase(hole.begin() + 15, hole.begin() + 18); // Remove a unique point while the duplicate remains.
-    invalid(std::move(hole), 1);
+    invalid(std::move(hole), 0);
     auto irregular = cloud.xyz;
     irregular[6] = irregular[15] = 0.21F;
     invalid(std::move(irregular), 0);
@@ -515,6 +517,233 @@ void gridRestoreRejectsWithoutRetainingABacking()
     mesh.triangles = {1, 5, 2, 1, 2, 4, 5, 3, 2, 5, 3, 2};
     refuse(mesh, GraphicsFrameError::InvalidInput, 0); // Duplicate triangle does not tile its cell.
     refuse(cloud, GraphicsFrameError::Capacity, 1, true);
+}
+
+/** One field in two frames: the type, the bits, the calibration and, for the places that belong together, every number. */
+void sameField(const GraphicsFrame& frame, const GraphicsField& field, const GraphicsFrame& copyFrame, const GraphicsField& copy,
+               const std::vector<int>& places, const int copyWidth)
+{
+    const auto from = frame.read(field), to = copyFrame.read(copy);
+    assert(from && to);
+    const GraphicsChannel& original = from.samples().channel();
+    const GraphicsChannel& copied = to.samples().channel();
+    assert(copied.type == original.type && copied.bits == original.bits);
+    assert(copy.scale == field.scale && copy.offset == field.offset && copy.invalidValue == field.invalidValue);
+    for (std::size_t index = 0U; index < places.size(); ++index)
+    {
+        const int place = places[index], column = place % from.width(), row = place / from.width();
+        const int copyColumn = static_cast<int>(index) % copyWidth, copyRow = static_cast<int>(index) / copyWidth;
+        const auto value = from.physical(column, row);
+        assert(to.physical(copyColumn, copyRow) == value);
+        if (value) assert(to.samples().exactValue(copyColumn, copyRow) == from.samples().exactValue(column, row));
+    }
+}
+
+/** Every measurement of a complete grid belongs to one cell, in whatever order the points are. */
+void restoredGridHasEverythingThatThePointsHave()
+{
+    // Cell of each point in a grid of 3 x 2. The last point repeats the one of cell 2.
+    constexpr std::array<int, 7> cells{4, 0, 5, 2, 1, 3, 2};
+    constexpr std::array<double, 3> columns{1'000'000.0, 1'000'001.0005, 1'000'002.0};
+    const std::vector<int> pointOfCell{1, 4, 3, 5, 0, 2};
+    std::array<double, 21> xyz{};
+    std::array<std::uint8_t, 21> rgb{};
+    std::array<std::uint64_t, 7> counts{};
+    std::array<std::int16_t, 7> widths{};
+    std::array<std::uint16_t, 7> intensity{};
+    std::array<std::uint8_t, 7> intensityValidity{};
+    std::array<float, 7> confidence{}, conflicting{};
+    std::array<double, 7> heights{};
+    for (std::size_t point = 0U; point < cells.size(); ++point)
+    {
+        const int cell = cells[point];
+        xyz[point * 3U] = columns[static_cast<std::size_t>(cell % 3)];
+        xyz[point * 3U + 1U] = cell / 3;
+        xyz[point * 3U + 2U] = heights[point] = 0.1 * cell;
+        for (int color = 0; color < 3; ++color)
+            rgb[point * 3U + static_cast<std::size_t>(color)] = static_cast<std::uint8_t>(cell * 10 + color);
+        counts[point] = std::numeric_limits<std::uint64_t>::max() - static_cast<std::uint64_t>(cell);
+        widths[point] = cell == 3 ? std::int16_t{-32768} : static_cast<std::int16_t>(cell - 2);
+        intensity[point] = static_cast<std::uint16_t>(100 * cell);
+        intensityValidity[point] = cell == 2 ? 0U : 1U;
+        confidence[point] = 0.1F * static_cast<float>(cell);
+        conflicting[point] = static_cast<float>(point);
+    }
+    const auto check = [&](const auto& addTo) {
+        GraphicsFrameBuilder source;
+        const auto points = addTo(source);
+        points->lengthUnit = GraphicsLengthUnit::Millimeter;
+        points.addXyz(xyz.data());
+        points.addColor(rgb.data());
+        points.addScalarField("Height", heights.data());
+        points.addScalarField("counts", counts.data());
+        points.addScalarField("width", widths.data(),
+                              {"vendor.width", "Width", "um", MeasurementValueDomain::Calibrated, MeasurementSampleKind::Point, 14});
+        points->scalarFields.back().values.scale = 0.01;
+        points->scalarFields.back().values.offset = 5.0;
+        points->scalarFields.back().values.invalidValue = -32768;
+        points.addScalarField("Intensity", intensity.data(),
+                              {"laser", "Laser", "", MeasurementValueDomain::Decoded, MeasurementSampleKind::Point, 12});
+        points.addValidity(points->scalarFields.back().values, intensityValidity.data());
+        points.addScalarField("Confidence", confidence.data());
+        points.addScalarField("conflicting", conflicting.data());
+        points.addScalarField("echo", confidence.data());
+        const auto published = source.publish();
+        assert(published);
+        return published.value();
+    };
+    const GraphicsFrame cloudFrame = check([](GraphicsFrameBuilder& builder) { return builder.addPointCloud("points", 7U); });
+    const GraphicsFrame meshFrame = check([](GraphicsFrameBuilder& builder) {
+        const auto mesh = builder.addSurface("points", 7U, 4U);
+        static constexpr std::array<std::uint32_t, 12> triangles{1, 4, 0, 1, 0, 5, 4, 3, 2, 4, 2, 0};
+        mesh.addTriangles(triangles.data());
+        return mesh;
+    });
+    const auto verify = [&](const GraphicsFrame& frame, const auto& resource) {
+        GraphicsFrameAssembler output;
+        auto grid = GraphicsRangeGeometry::restoreGrid(
+            output, GraphicsResourceHandle<std::decay_t<decltype(resource.payload)>>(frame, resource));
+        assert(grid);
+        assert(output.openWriteRegions() == 0);
+        addGraphicsRange(output, "range", std::move(grid).value(), {});
+        const auto published = std::move(output).publish();
+        assert(published);
+        const GraphicsFrame& made = published.value();
+        const RangeFrame& range = made.ranges().front().payload;
+        const GraphicsPointSet& points = resource.payload;
+        assert(range.width == 3 && range.height == 2 && range.lengthUnit == GraphicsLengthUnit::Millimeter);
+        // The columns are a grid, but not one whose steps are all equal.
+        assert(range.xyCoordinateMode == RangeFrameXYCoordinateMode::ExplicitXY);
+        const auto same = [&](const GraphicsField& field, const GraphicsField& copy) {
+            sameField(frame, field, made, copy, pointOfCell, 3);
+        };
+        same(points.x, range.x);
+        same(points.y, range.y);
+        same(points.z, range.z);
+        same({points.color.red}, {range.color.red});
+        same({points.color.green}, {range.color.green});
+        same({points.color.blue}, {range.color.blue});
+        same(points.scalarFields[3].values, range.intensity);
+        same(points.scalarFields[4].values, range.confidence);
+        assert(range.intensity.validity && !made.read(range.intensity).physical(2, 0));
+        assert(range.intensityField.id == "laser" && range.intensityField.bitsPerSample == 12
+               && range.intensityField.sampleKind == MeasurementSampleKind::GridSample);
+        // Height repeats Z, and `conflicting` has two values for one cell.
+        assert(range.scalarFields.size() == 3U);
+        assert(range.scalarFields[0].name == "counts" && range.scalarFields[1].name == "width");
+        assert(range.scalarFields[2].name == "echo");
+        same(points.scalarFields[1].values, range.scalarFields[0].values);
+        same(points.scalarFields[2].values, range.scalarFields[1].values);
+        same(points.scalarFields[6].values, range.scalarFields[2].values);
+        assert(!made.read(range.scalarFields[1].values).physical(0, 1));
+        const MeasurementFieldDescriptor& width = range.scalarFields[1].descriptor;
+        assert(width.id == "vendor.width" && width.displayName == "Width" && width.unitSymbol == "um"
+               && width.domain == MeasurementValueDomain::Calibrated && width.bitsPerSample == 14
+               && width.sampleKind == MeasurementSampleKind::GridSample);
+    };
+    verify(cloudFrame, cloudFrame.pointClouds().front());
+    verify(meshFrame, meshFrame.surfaces().front());
+
+    // Another quantity with the name that a Range has for Z.
+    CloudSamples cloud;
+    cloud.xyz = {0, 0, 1, 1, 0, 2, 0, 1, 3, 1, 1, 4};
+    cloud.scalarFields = {{"Height", {5, 6, 7, 8}, {}}};
+    GraphicsFrameAssembler output;
+    const auto grid = GraphicsRangeGeometry::restoreGrid(output, publishedPoints(cloud));
+    assert(grid && grid.value().range.scalarFields.size() == 1U && grid.value().range.scalarFields[0].name == "Height_");
+}
+
+/** Steps are equal only within the rounding of the stored type. A grid that is not has its original coordinates. */
+void restoredCoordinatesAreTheOriginalOnes()
+{
+    const auto check = [](const auto& columns, const bool uniform) {
+        using Number = typename std::decay_t<decltype(columns)>::value_type;
+        std::vector<Number> xyz;
+        for (int row = 0; row < 2; ++row)
+            for (const Number column : columns) xyz.insert(xyz.end(), {column, static_cast<Number>(row), Number(1)});
+        GraphicsFrameBuilder source;
+        source.addPointCloud("points", xyz.size() / 3U).addXyz(xyz.data());
+        const auto published = source.publish();
+        assert(published);
+        GraphicsFrameAssembler output;
+        auto grid = GraphicsRangeGeometry::restoreGrid(
+            output, GraphicsPointCloudHandle(published.value(), published.value().pointClouds().front()));
+        assert(grid);
+        addGraphicsRange(output, "range", std::move(grid).value(), {});
+        const auto made = std::move(output).publish();
+        assert(made);
+        const RangeFrame& range = made.value().ranges().front().payload;
+        assert((range.xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical) == uniform);
+        const GraphicsRangeReader reader(GraphicsRangeHandle(made.value(), made.value().ranges().front()));
+        for (std::size_t i = 0U; i < columns.size(); ++i)
+        {
+            const double x = reader.physicalXY(static_cast<int>(i), 1, range.lengthUnit).x;
+            // A uniform grid gives the number that its type stores, except for the last digit of it.
+            const double rounding = uniform ? 4.0 * std::numeric_limits<Number>::epsilon() * std::abs(columns.back()) : 0.0;
+            assert(std::abs(x - static_cast<double>(columns[i])) <= rounding);
+        }
+    };
+    check(std::array<double, 4>{0.0, 0.1, 0.2, 0.3}, true);
+    check(std::array<double, 3>{1'000'000.0, 1'000'001.0, 1'000'002.0}, true);
+    check(std::array<double, 3>{1'000'000.0, 1'000'001.0005, 1'000'002.0}, false);
+    check(std::array<float, 4>{0.0F, 0.1F, 0.2F, 0.3F}, true);
+    check(std::array<float, 3>{1000.0F, 1000.1F, 1000.2F}, true);
+}
+
+/** Points of a Range keep the stored numbers of its fields, also of packed samples and of ones that never arrived. */
+void derivedPointsKeepTheStoredFields()
+{
+    constexpr std::uint64_t kLargest = std::numeric_limits<std::uint64_t>::max();
+    constexpr std::array<float, 4> z{1, 2, 3, 4};
+    constexpr std::array<std::int16_t, 4> width{-32768, 5, 6, 7};
+    constexpr std::array<std::uint8_t, 4> widthValidity{1, 1, 0, 1};
+    constexpr std::array<std::uint64_t, 4> counts{kLargest, kLargest - 1U, 1U, 0U};
+    constexpr std::array<std::uint8_t, 6> packed{0x21, 0x43, 0x65, 0x87, 0xA9, 0xCB};
+    GraphicsFrameBuilder source;
+    const auto component = [&](const char* const id, const std::uint16_t bits, const std::uint64_t step, const auto* data,
+                               const std::size_t bytes) {
+        GraphicsSampleComponentLayout layout;
+        layout.extent = GraphicsSampleExtent{2U, 2U};
+        layout.parts.resize(1U);
+        auto& channel = layout.channels.emplace_back();
+        channel.type = GraphicsSampleType::Unsigned;
+        channel.bits = bits;
+        channel.position.emplace();
+        channel.position->groupStepBits = step;
+        channel.position->rowStepBits = 2 * step;
+        (void)source.addSourceComponent(id, layout, {{reinterpret_cast<const std::uint8_t*>(data), bytes}});
+    };
+    component("packed", 12U, 12U, packed.data(), packed.size());
+    component("cut", 64U, 64U, counts.data(), 24U);
+    const auto range = source.addRange("range", 2, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.addZ(z.data());
+    range->intensity.samples = {"packed", 0U};
+    range->confidence.samples = {"cut", 0U};
+    range.addScalarField("width", width.data());
+    auto& field = range->scalarFields.back().values;
+    field.scale = 0.01;
+    field.offset = 5.0;
+    field.invalidValue = -32768;
+    range.addValidity(field, widthValidity.data());
+    const auto published = source.publish();
+    assert(published);
+    const GraphicsFrame& frame = published.value();
+    const GraphicsRangeHandle grid(frame, frame.ranges().front());
+    const auto check = [&](const auto& result, const std::size_t first) {
+        assert(result && result.value()->scalarFields.size() == first + 3U);
+        const auto& points = result.value();
+        const std::vector<int> all{0, 1, 2, 3};
+        sameField(frame, grid->intensity, points.frame(), points->scalarFields[first].values, all, 4);
+        sameField(frame, grid->confidence, points.frame(), points->scalarFields[first + 1U].values, all, 4);
+        sameField(frame, grid->scalarFields[0].values, points.frame(), points->scalarFields[first + 2U].values, all, 4);
+        // An integer has no number for a missing sample.
+        const auto cut = points.frame().read(points->scalarFields[first + 1U].values);
+        assert(cut.physical(2, 0) && !cut.physical(3, 0));
+        assert(!points->scalarFields[first].values.validity);
+    };
+    check(GraphicsRangeGeometry::buildPointCloud(GraphicsFrameContext::local(), grid), 0U);
+    check(GraphicsRangeGeometry::buildSurfaceMesh(GraphicsFrameContext::local(), grid), 1U);
 }
 
 CloudSamples unorganizedProjectionCloud()
@@ -635,6 +864,9 @@ int main()
     rejectsAndReleasesUnpublishedStorage();
     restoresShuffledUniformGridAndMesh();
     gridRestoreRejectsWithoutRetainingABacking();
+    restoredGridHasEverythingThatThePointsHave();
+    restoredCoordinatesAreTheOriginalOnes();
+    derivedPointsKeepTheStoredFields();
     projectsUnorganizedPointsWithoutRetainingTheirBacking();
     rejectsPointProjectionAndReleasesReservations();
 }

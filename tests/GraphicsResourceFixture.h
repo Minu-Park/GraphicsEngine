@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -217,7 +218,7 @@ template <typename T = float>
     return result;
 }
 
-/** The samples of a point cloud or a surface as plain numbers, whatever type and place they have. */
+/** The samples of a point cloud or a surface as plain numbers. Scalar fields are calibrated, with NaN where they are invalid. */
 template <typename Payload>
 [[nodiscard]] inline PointSamples<Payload> pointSamples(const GraphicsResourceHandle<Payload>& points)
 {
@@ -242,7 +243,11 @@ template <typename Payload>
         auto& stored = result.scalarFields.emplace_back();
         stored.name = field.name;
         stored.descriptor = field.descriptor;
-        read(stored.values, {&field.values.samples});
+        const auto values = points.frame().read(field.values);
+        stored.values.reserve(points->pointCount);
+        for (int point = 0; point < static_cast<int>(points->pointCount); ++point)
+            stored.values.push_back(static_cast<float>(
+                values.physical(point, 0).value_or(std::numeric_limits<double>::quiet_NaN())));
     }
     if constexpr (std::is_same_v<Payload, SurfaceMeshData>)
     {

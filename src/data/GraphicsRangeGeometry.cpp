@@ -2,6 +2,7 @@
 #include "GraphicsPointReader.h"
 #include "GraphicsRangeReader.h"
 #include "data/detail/CartesianAbcSource.h"
+#include "data/detail/GraphicsFieldCopy.h"
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "detail/GraphicsObservedCancellation.h"
 #include "detail/GraphicsRangePointIdentity.h"
@@ -41,55 +42,20 @@ namespace
 struct RangeAuxiliaryField
 {
     RangeFrameChannel channel;
-    const GraphicsFieldReader* reader;
-    /** One of them is open after reserve(). `double` is for values that `float` would round. */
-    GraphicsWriteRegion<float> values32;
-    GraphicsWriteRegion<double> values64;
-    MeasurementFieldDescriptor descriptor;
+    GraphicsFieldCopy values;
 
-    GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const RangeFrame& frame, const std::size_t pointCount)
-    {
-        descriptor = rangeFrameDescriptor(frame, channel);
-        descriptor.sampleKind = MeasurementSampleKind::Point;
-        const auto open = [&](auto& region) {
-            using Value = std::remove_reference_t<decltype(region[0U])>;
-            auto reserved = builder.reserve<Value>(pointCount);
-            if (!reserved) return reserved.error();
-            region = std::move(reserved).value();
-            return GraphicsFrameError::None;
-        };
-        return graphicsValuesFitFloat(*rangeFrameField(frame, channel), *reader) ? open(values32) : open(values64);
-    }
-
-    /** Writes `count` points from the samples in `columns`. An invalid value becomes NaN without removing the point. */
-    void write(const int* const columns, const int row, const std::size_t point, const std::size_t count) const
-    {
-        if (values32.isOpen()) copy(*reader, values32.data() + point, columns, row, count);
-        if (values64.isOpen()) copy(*reader, values64.data() + point, columns, row, count);
-    }
-
-    void seal(GraphicsFrameAssembler& builder, GraphicsResourceSamples& samples, GraphicsPointSet& points)
+    void addTo(GraphicsResourceSamples& samples, const RangeFrame& frame, GraphicsPointSet& points) const
     {
         const bool isIntensity = channel == RangeFrameChannel::Intensity;
         const bool isConfidence = channel == RangeFrameChannel::Confidence;
         const auto role = isIntensity ? GraphicsChannelRole::Intensity
             : isConfidence            ? GraphicsChannelRole::Confidence
                                       : GraphicsChannelRole::Unknown;
-        points.scalarFields.push_back({isIntensity ? "Intensity" : isConfidence ? "Confidence" : channel.name(), {},
-                                       std::move(descriptor)});
-        auto& reference = points.scalarFields.back().values.samples;
-        if (values32.isOpen()) samples.add(builder.seal(std::move(values32)), role, reference);
-        else samples.add(builder.seal(std::move(values64)), role, reference);
-    }
-
-private:
-    template <typename Value>
-    static void copy(const GraphicsFieldReader& reader, Value* const target, const int* const columns, const int row,
-                     const std::size_t count)
-    {
-        reader.visitAs<float, std::uint16_t>([&](const auto& values) {
-            for (std::size_t i = 0; i < count; ++i) target[i] = static_cast<Value>(values(columns[i], row));
-        });
+        ScalarField& field = points.scalarFields.emplace_back();
+        field.name = isIntensity ? "Intensity" : isConfidence ? "Confidence" : channel.name();
+        field.descriptor = rangeFrameDescriptor(frame, channel);
+        field.descriptor.sampleKind = MeasurementSampleKind::Point;
+        values.addTo(samples, role, field.values);
     }
 };
 
@@ -101,8 +67,9 @@ struct RangePointRegions
     /** What the Range has besides the height. */
     std::vector<RangeAuxiliaryField> fields;
 
-    GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const RangeFrame& frame, const GraphicsRangeReader& range,
-                               const std::size_t pointCount, const bool includeColors, const bool includeScalarFields)
+    GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const GraphicsRangeHandle& source,
+                               const GraphicsRangeReader& range, const std::size_t pointCount, const bool includeColors,
+                               const bool includeScalarFields)
     {
         auto coordinates = builder.reserve<double>(pointCount * 3U);
         if (!coordinates) return coordinates.error();
@@ -114,13 +81,13 @@ struct RangePointRegions
             rgb = std::move(colors).value();
         }
         if (!includeScalarFields) return GraphicsFrameError::None;
-        for (const RangeFrameChannel& channel : rangeFrameChannels(frame))
+        for (const RangeFrameChannel& channel : rangeFrameChannels(*source))
         {
-            const auto& reader = range.field(channel);
-            if (channel == RangeFrameChannel::Range || !reader) continue;
-            fields.push_back({channel, &reader, {}, {}, {}});
-            if (const auto error = fields.back().reserve(builder, frame, pointCount); error != GraphicsFrameError::None)
-                return error;
+            if (channel == RangeFrameChannel::Range) continue;
+            GraphicsFieldCopy values(source.frame(), *rangeFrameField(*source, channel));
+            if (!values) continue;
+            if (const auto error = values.reserve(builder, pointCount); error != GraphicsFrameError::None) return error;
+            fields.push_back({channel, std::move(values)});
         }
         return GraphicsFrameError::None;
     }
@@ -157,7 +124,7 @@ struct RangePointRegions
                     target[2] = color.blue;
                 }
             }
-            for (const RangeAuxiliaryField& field : fields) field.write(columns.data(), row, point, count);
+            for (const RangeAuxiliaryField& field : fields) field.values.write(columns.data(), row, point, count);
             point += count;
         }
     }
@@ -172,7 +139,11 @@ struct RangePointRegions
         GraphicsResourceSamples samples(builder, resourceId, {}, points);
         samples.addXyz(builder.seal(std::move(xyz)), points);
         if (rgb.isOpen()) samples.addColor(builder.seal(std::move(rgb)), points.color);
-        for (RangeAuxiliaryField& field : fields) field.seal(builder, samples, points);
+        for (RangeAuxiliaryField& field : fields)
+        {
+            field.values.seal(builder);
+            field.addTo(samples, frame, points);
+        }
     }
 };
 
@@ -181,8 +152,11 @@ struct GridAxis
     std::vector<double> coordinates;
     double origin = 0.0;
     double pitch = 0.0;
+    /** Whether `origin + index * pitch` is each coordinate, apart from the rounding of its type. */
+    bool uniform = true;
 
-    bool describe()
+    /** Whether the coordinates are close enough to a regular pitch for a grid. `isFloat32` tells how they are stored. */
+    bool describe(const bool isFloat32)
     {
         std::sort(coordinates.begin(), coordinates.end());
         coordinates.erase(std::unique(coordinates.begin(), coordinates.end()), coordinates.end());
@@ -193,12 +167,15 @@ struct GridAxis
         const double end = coordinates.back();
         pitch = (end - origin) / (coordinates.size() - 1);
         // Allow Float32 storage rounding while excluding deviations that approach a grid cell.
-        const double tolerance = std::min(pitch / 1000.0, std::numeric_limits<float>::epsilon()
-            * std::max({std::abs(origin), std::abs(end), pitch}));
+        const double largest = std::max({std::abs(origin), std::abs(end), pitch});
+        const double tolerance = std::min(pitch / 1000.0, std::numeric_limits<float>::epsilon() * largest);
+        // The origin, the pitch and the sum are rounded once each.
+        const double rounding = isFloat32 ? tolerance : 4.0 * std::numeric_limits<double>::epsilon() * largest;
         for (std::size_t index = 1; index + 1 < coordinates.size(); ++index)
         {
-            if (std::abs(coordinates[index] - (origin + index * pitch)) > tolerance)
-                return false;
+            const double deviation = std::abs(coordinates[index] - (origin + index * pitch));
+            if (deviation > tolerance) return false;
+            uniform = uniform && deviation <= rounding;
         }
         return true;
     }
@@ -245,33 +222,85 @@ bool coversGrid(const GraphicsTriangleReader& triangles, const std::vector<std::
     return std::all_of(covered.begin(), covered.end(), [](const auto cell) { return cell == 6 || cell == 9; });
 }
 
-/** Writes one height for each cell. No result if two points of a cell differ, or if a cell has none. */
-template <typename Height>
-GraphicsResult<GraphicsSpan<Height>> restoreHeights(GraphicsFrameAssembler& builder, const GraphicsPointReader& points,
-                                                    const std::vector<std::size_t>& cells, const std::size_t cellCount)
+/** Which point is in each cell of a grid. */
+struct GridPoints
 {
-    auto reserved = builder.reserve<Height>(cellCount);
-    if (!reserved) return reserved.error();
-    GraphicsWriteRegion<Height> heights = std::move(reserved).value();
-    std::fill_n(heights.data(), cellCount, std::numeric_limits<Height>::quiet_NaN());
-    std::size_t filled = 0U;
-    bool consistent = true;
-    points.visitPositions([&](const auto& positions) {
-        for (std::size_t point = 0; point < cells.size() && consistent; ++point)
+    /** The first point of each cell. */
+    std::vector<int> points;
+    /** Further points at the place of another one, as pairs of the first point and the further one. */
+    std::vector<std::pair<int, int>> repeated;
+
+    /** Whether every cell has a point. */
+    bool assign(const std::vector<std::size_t>& cells, const std::size_t cellCount)
+    {
+        points.assign(cellCount, -1);
+        std::size_t filled = 0U;
+        for (std::size_t point = 0; point < cells.size(); ++point)
         {
-            Height& height = heights[cells[point]];
-            const auto z = static_cast<Height>(positions(point).z);
-            if (std::isnan(height)) height = z, ++filled;
-            else consistent = height == z;
+            int& first = points[cells[point]];
+            if (first >= 0) repeated.emplace_back(first, static_cast<int>(point));
+            else first = static_cast<int>(point), ++filled;
         }
-    });
-    if (!consistent || filled != cellCount) return GraphicsFrameError::InvalidInput;
-    return builder.seal(std::move(heights));
+        return filled == cellCount;
+    }
+
+    /** Whether all points at the same place have the same value, so that a cell has one. */
+    [[nodiscard]] bool agree(const GraphicsFieldReader& values) const
+    {
+        return std::all_of(repeated.begin(), repeated.end(), [&](const std::pair<int, int>& pair) {
+            const bool isValid = values.physical(pair.first, 0).has_value();
+            return isValid == values.physical(pair.second, 0).has_value()
+                && (!isValid || values.samples().exactValue(pair.first, 0) == values.samples().exactValue(pair.second, 0));
+        });
+    }
+};
+
+/** Copies fields of points into the order of a grid. */
+class GridFields
+{
+public:
+    GridFields(GraphicsFrameAssembler& builder, const GraphicsFrame& frame, const GridPoints& grid)
+        : m_builder(builder), m_frame(frame), m_grid(grid)
+    {
+    }
+
+    [[nodiscard]] GraphicsFrameError error() const noexcept { return m_error; }
+
+    /** Nothing for a field that the points do not have or that has several values at one place. */
+    [[nodiscard]] std::optional<GraphicsFieldCopy> copy(const GraphicsField& field)
+    {
+        if (!field || m_error != GraphicsFrameError::None) return std::nullopt;
+        std::optional<GraphicsFieldCopy> copied(std::in_place, m_frame, field);
+        if (!*copied || !m_grid.agree(copied->reader())) return std::nullopt;
+        m_error = copied->reserve(m_builder, m_grid.points.size());
+        if (m_error != GraphicsFrameError::None) return std::nullopt;
+        copied->write(m_grid.points.data(), 0, 0U, m_grid.points.size());
+        copied->seal(m_builder);
+        return copied;
+    }
+
+private:
+    GraphicsFrameAssembler& m_builder;
+    const GraphicsFrame& m_frame;
+    const GridPoints& m_grid;
+    GraphicsFrameError m_error = GraphicsFrameError::None;
+};
+
+/** Whether a scalar field only repeats the Z coordinate, as the one of a mesh that was made from a Range does. */
+bool repeatsHeight(const GraphicsFrame& frame, const GraphicsPointSet& points, const ScalarField& field)
+{
+    if (field.values.samples == points.z.samples) return true;
+    const GraphicsFieldReader values = frame.read(field.values);
+    const GraphicsFieldReader heights = frame.read(points.z);
+    for (int point = 0; point < values.width(); ++point)
+        if (values.physical(point, 0) != heights.physical(point, 0)) return false;
+    return true;
 }
 
-GraphicsResult<GraphicsHeightGrid> restore(GraphicsFrameAssembler& builder, const GraphicsPointReader& points,
-                                           const GraphicsTriangleReader* const triangles)
+GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, const GraphicsFrame& frame,
+                                             const GraphicsPointSet& source, const GraphicsTriangleReader* const triangles)
 {
+    const GraphicsPointReader points(frame, source);
     const auto pointCount = points.count();
     if (!points || pointCount < 4U) return GraphicsFrameError::InvalidInput;
 
@@ -288,7 +317,13 @@ GraphicsResult<GraphicsHeightGrid> restore(GraphicsFrameAssembler& builder, cons
         }
     });
     if (x.coordinates.size() != pointCount) return GraphicsFrameError::InvalidInput;
-    if (!x.describe() || !y.describe() || x.coordinates.size() > pointCount / y.coordinates.size())
+    const auto isFloat32 = [&](const GraphicsField& field) {
+        const GraphicsChannelReader samples = frame.read(field.samples);
+        return samples.channel().type == GraphicsSampleType::Float && samples.channel().bits <= 32U
+            && field.scale == 1.0 && field.offset == 0.0;
+    };
+    if (!x.describe(isFloat32(source.x)) || !y.describe(isFloat32(source.y))
+        || x.coordinates.size() > pointCount / y.coordinates.size())
         return GraphicsFrameError::InvalidInput;
 
     const auto width = x.coordinates.size();
@@ -302,26 +337,64 @@ GraphicsResult<GraphicsHeightGrid> restore(GraphicsFrameAssembler& builder, cons
         }
     });
     if (triangles != nullptr && !coversGrid(*triangles, cells, width, height)) return GraphicsFrameError::InvalidInput;
+    GridPoints gridPoints;
+    if (!gridPoints.assign(cells, width * height) || !gridPoints.agree(frame.read(source.z)))
+        return GraphicsFrameError::InvalidInput;
 
-    GraphicsHeightGrid grid;
-    const auto restoreAs = [&](auto zero) {
-        auto heights = restoreHeights<decltype(zero)>(builder, points, cells, width * height);
-        if (!heights) return heights.error();
-        grid.heights = std::move(heights).value();
-        return GraphicsFrameError::None;
-    };
-    const auto error = points.fitFloat() ? restoreAs(float{}) : restoreAs(double{});
-    if (error != GraphicsFrameError::None) return error;
-
+    GridFields fields(builder, frame, gridPoints);
+    GraphicsRestoredGrid grid;
     RangeFrame& range = grid.range;
     range.width = static_cast<int>(width);
     range.height = static_cast<int>(height);
     range.lengthUnit = points.lengthUnit();
-    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
-    range.xScale = x.pitch;
-    range.yScale = y.pitch;
-    range.xOffset = x.origin;
-    range.yOffset = y.origin;
+    grid.z = fields.copy(source.z);
+    if (x.uniform && y.uniform)
+    {
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = x.pitch;
+        range.yScale = y.pitch;
+        range.xOffset = x.origin;
+        range.yOffset = y.origin;
+    }
+    else
+    {
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY;
+        grid.x = fields.copy(source.x);
+        grid.y = fields.copy(source.y);
+    }
+
+    if (source.color)
+    {
+        grid.red = fields.copy({source.color.red});
+        grid.green = fields.copy({source.color.green});
+        grid.blue = fields.copy({source.color.blue});
+        if (!grid.red || !grid.green || !grid.blue)
+        {
+            grid.red.reset();
+            grid.green.reset();
+            grid.blue.reset();
+        }
+    }
+    for (const ScalarField& field : source.scalarFields)
+    {
+        if (field.name == "Height" && repeatsHeight(frame, source, field)) continue;
+        auto values = fields.copy(field.values);
+        if (!values) continue;
+        MeasurementFieldDescriptor descriptor = field.descriptor;
+        descriptor.sampleKind = MeasurementSampleKind::GridSample;
+        const bool isIntensity = field.name == "Intensity" && !grid.intensity;
+        if (isIntensity || (field.name == "Confidence" && !grid.confidence))
+        {
+            (isIntensity ? grid.intensity : grid.confidence) = std::move(values);
+            if (descriptor.isValid()) (isIntensity ? range.intensityField : range.confidenceField) = std::move(descriptor);
+            continue;
+        }
+        ScalarField& added = range.scalarFields.emplace_back();
+        added.name = rangeScalarFieldName(range, field.name.empty() ? field.descriptor.id : field.name);
+        added.descriptor = std::move(descriptor);
+        grid.scalars.push_back(std::move(*values));
+    }
+    if (fields.error() != GraphicsFrameError::None) return fields.error();
     return grid;
 }
 }
@@ -392,7 +465,7 @@ GraphicsResult<GraphicsPointCloudHandle> GraphicsRangeGeometry::buildPointCloud(
     cloud.pointCount = rows->back();
     GraphicsFrameAssembler builder(context);
     RangePointRegions points;
-    const auto error = points.reserve(builder, frame, range, cloud.pointCount, includeColors,
+    const auto error = points.reserve(builder, frameHandle, range, cloud.pointCount, includeColors,
                                       includeColors && includeScalarFields);
     if (error != GraphicsFrameError::None) return error;
     if (stop.requested()) return GraphicsFrameError::InvalidInput;
@@ -477,7 +550,7 @@ GraphicsResult<GraphicsSurfaceHandle> GraphicsRangeGeometry::buildSurfaceMesh(
     mesh.pointCount = validPointCount;
     GraphicsFrameAssembler builder(context);
     RangePointRegions points;
-    const auto error = points.reserve(builder, frame, range, validPointCount, true, true);
+    const auto error = points.reserve(builder, frameHandle, range, validPointCount, true, true);
     if (error != GraphicsFrameError::None) return error;
     auto triRes = builder.reserve<std::uint32_t>(triangleCount * 3U);
     if (!triRes) return triRes.error();
@@ -526,17 +599,17 @@ GraphicsResult<GraphicsSurfaceHandle> GraphicsRangeGeometry::buildSurfaceMesh(
 #undef GE_POINT_CLOUD_WRITE_STOP
 #undef GRAPHICSENGINE_OMP_PARALLEL_FOR
 
-GraphicsResult<GraphicsHeightGrid> GraphicsRangeGeometry::restoreGrid(
+GraphicsResult<GraphicsRestoredGrid> GraphicsRangeGeometry::restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud)
 {
-    return restore(builder, GraphicsPointReader(cloud), nullptr);
+    return cloud ? restore(builder, cloud.frame(), *cloud, nullptr) : GraphicsFrameError::InvalidInput;
 }
 
-GraphicsResult<GraphicsHeightGrid> GraphicsRangeGeometry::restoreGrid(
+GraphicsResult<GraphicsRestoredGrid> GraphicsRangeGeometry::restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh)
 {
     const GraphicsTriangleReader triangles(mesh);
-    return triangles ? restore(builder, GraphicsPointReader(mesh), &triangles) : GraphicsFrameError::InvalidInput;
+    return triangles ? restore(builder, mesh.frame(), *mesh, &triangles) : GraphicsFrameError::InvalidInput;
 }
 
 namespace GraphicsRangeGeometry::detail
