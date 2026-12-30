@@ -107,8 +107,8 @@ namespace
     if (samples.type != GraphicsSampleType::Float && samples.bits > 32U
         && image.info.family == GraphicsImagePixelFamily::Channels)
         if (const auto exact = image.samples(channel).exactValue(pixel.x(), pixel.y()))
-            return graphics::storedValueText(*exact, samples.type, samples.bits, compact);
-    return graphics::storedValueText(GraphicsNumber(value), samples.type, samples.bits, compact);
+            return graphics::storedValueText({*exact, samples.type, samples.bits}, compact);
+    return graphics::storedValueText({value, samples.type, samples.bits}, compact);
 }
 
 [[nodiscard]] QString channelName(const GraphicsImageReader& image, const std::size_t channel, const QPoint& pixel)

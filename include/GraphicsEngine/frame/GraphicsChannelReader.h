@@ -578,7 +578,7 @@ private:
             || !within(static_cast<std::uint64_t>(lastRow), rowDistance))
             return "the samples are too far apart";
 
-        m_complete = completeSamples();
+        m_complete = everySampleIsReadable(lastRow, static_cast<std::int64_t>(lastColumn));
 
         m_firstBit = static_cast<std::int64_t>(position.firstBit) + ranges()[0].firstBit;
         m_columnStepBits = static_cast<std::int64_t>(position.groupStepBits / position.groupColumns);
@@ -671,241 +671,61 @@ private:
     /** Then the words, whose bytes can be in the other order, are counted from the start of their row. */
     [[nodiscard]] bool rowsBeginAtBytes() const noexcept { return m_rowStepBits % 8 == 0; }
 
-    /** The floor of a divided by a positive b, also for negative a. */
-    [[nodiscard]] static std::int64_t floorDiv(const std::int64_t a, const std::int64_t b) noexcept
-    {
-        const std::int64_t quotient = a / b;
-        return a % b != 0 && a < 0 ? quotient - 1 : quotient;
-    }
-
-    [[nodiscard]] static std::uint64_t gcd(std::uint64_t a, std::uint64_t b) noexcept
-    {
-        while (b != 0U)
-        {
-            const std::uint64_t next = a % b;
-            a = b;
-            b = next;
-        }
-        return a;
-    }
-
-    /** A byte interval [low, high] mapped by the byte order of big-endian words inside each word block. */
-    void mappedByteInterval(const std::int64_t low, const std::int64_t high, const std::int64_t mask,
-                            std::int64_t& mappedMin, std::int64_t& mappedMax) const noexcept
-    {
-        if (mask == 0)
-        {
-            mappedMin = low;
-            mappedMax = high;
-            return;
-        }
-        const std::int64_t blockLow = low - (low & mask);
-        const std::int64_t blockHigh = high - (high & mask);
-        if (blockLow == blockHigh)
-        {
-            mappedMin = blockLow + (mask - (high & mask));
-            mappedMax = blockLow + (mask - (low & mask));
-        }
-        else
-        {
-            mappedMin = blockLow;
-            mappedMax = blockHigh + mask;
-        }
-    }
-
-    [[nodiscard]] std::int64_t maxRangeEnd(const std::int64_t rangeCount) const noexcept
-    {
-        std::int64_t end = 0;
-        for (std::int64_t i = 0; i < rangeCount; ++i)
-        {
-            const auto& range = ranges()[i];
-            const std::int64_t rangeEnd = static_cast<std::int64_t>(range.firstBit) + range.bits;
-            end = rangeEnd > end ? rangeEnd : end;
-        }
-        return end;
-    }
-
-    [[nodiscard]] std::int64_t minRangeStart(const std::int64_t rangeCount) const noexcept
-    {
-        std::int64_t begin = (std::numeric_limits<std::int64_t>::max)();
-        for (std::int64_t i = 0; i < rangeCount; ++i)
-        {
-            const auto first = static_cast<std::int64_t>(ranges()[i].firstBit);
-            begin = first < begin ? first : begin;
-        }
-        return begin;
-    }
-
-    /** Whether every sample of the channel can be read from the bytes of the part. */
-    [[nodiscard]] bool completeSamples() const noexcept
+    /**
+     * Whether every sample can be read, up to the last ones of a row and of a group of columns.
+     * A group whose words lie in the part is readable, and then so are the groups between it and the other end of the
+     * part. The samples of the other groups are tried, because a swapped word can have its missing bytes in unused bits.
+     */
+    [[nodiscard]] bool everySampleIsReadable(const std::int64_t lastRow, const std::int64_t lastSample) const noexcept
     {
         const auto& position = *m_channel.position;
-        const std::int64_t groupColumns = static_cast<std::int64_t>(position.groupColumns);
-        const std::int64_t pixels = position.continuousRows
-            ? static_cast<std::int64_t>(m_width) * static_cast<std::int64_t>(m_height)
-            : static_cast<std::int64_t>(m_width);
-        const std::int64_t lastColumn = (pixels - 1) / static_cast<std::int64_t>(m_channel.columnsPerSample);
-        const std::int64_t lastGroup = lastColumn / groupColumns;
-        const std::int64_t lastSlotCount = lastColumn % groupColumns + 1;
-        const std::int64_t lastRow = position.continuousRows ? 0
-            : static_cast<std::int64_t>(m_height - 1) / static_cast<std::int64_t>(m_channel.rowsPerSample);
-        const std::int64_t size = static_cast<std::int64_t>(m_bytes.size());
-        const std::int64_t mask = static_cast<std::int64_t>(m_swap);
-        const std::int64_t firstBit = static_cast<std::int64_t>(position.firstBit);
-        const std::int64_t groupStep = static_cast<std::int64_t>(position.groupStepBits);
-        const std::int64_t rangesPerSample = static_cast<std::int64_t>(m_rangesPerSample);
-
-        if (rowsBeginAtBytes())
+        const auto groupColumns = static_cast<std::int64_t>(position.groupColumns);
+        const std::int64_t unit = m_swap != 0U ? position.wordBits : 8;
+        std::int64_t least = kMaximumBit;
+        std::int64_t end = 0;
+        for (std::size_t i = 0U; i < rangeCount(); ++i)
         {
-            const std::int64_t wordBits = position.wordBits;
-            std::int64_t minMapped = (std::numeric_limits<std::int64_t>::max)();
-            std::int64_t maxMapped = (std::numeric_limits<std::int64_t>::min)();
-            const auto accumulateGroup = [&](const std::int64_t group) noexcept {
-                const std::int64_t base = firstBit + group * groupStep;
-                const std::int64_t slotCount = group == lastGroup ? lastSlotCount : groupColumns;
-                for (std::int64_t slot = 0; slot < slotCount; ++slot)
-                    for (std::int64_t r = 0; r < rangesPerSample; ++r)
-                    {
-                        const auto& range = ranges()[slot * rangesPerSample + r];
-                        const std::int64_t begin = base + static_cast<std::int64_t>(range.firstBit);
-                        const std::int64_t end = begin + range.bits;
-                        std::int64_t rangeMin = 0, rangeMax = 0;
-                        mappedByteInterval(begin / 8, (end - 1) / 8, mask, rangeMin, rangeMax);
-                        minMapped = rangeMin < minMapped ? rangeMin : minMapped;
-                        maxMapped = rangeMax > maxMapped ? rangeMax : maxMapped;
-                    }
-            };
-            if (mask == 0)
-            {
-                accumulateGroup(0);
-                if (lastGroup > 0) accumulateGroup(lastGroup - 1);
-                if (lastGroup > 0) accumulateGroup(lastGroup);
-            }
-            else
-            {
-                const std::uint64_t stepMod = position.groupStepBits % static_cast<std::uint64_t>(wordBits);
-                const std::int64_t period = static_cast<std::int64_t>(
-                    static_cast<std::uint64_t>(wordBits) / gcd(stepMod, static_cast<std::uint64_t>(wordBits)));
-                if (lastGroup > 0)
-                {
-                    const std::int64_t firstCount = lastGroup < period ? lastGroup : period;
-                    for (std::int64_t group = 0; group < firstCount; ++group) accumulateGroup(group);
-                    const std::int64_t start = lastGroup > period ? lastGroup - period : 0;
-                    for (std::int64_t group = start; group < lastGroup; ++group) accumulateGroup(group);
-                }
-                accumulateGroup(lastGroup);
-            }
-            const std::int64_t rowStepBytes = m_rowStepBits / 8;
-            const std::int64_t minRowOffset = rowStepBytes >= 0 ? 0 : lastRow * rowStepBytes;
-            const std::int64_t maxRowOffset = rowStepBytes >= 0 ? lastRow * rowStepBytes : 0;
-            return minRowOffset + minMapped >= 0 && maxRowOffset + maxMapped < size;
+            const std::int64_t begin = ranges()[i].firstBit;
+            least = begin < least ? begin : least;
+            end = begin + ranges()[i].bits > end ? begin + ranges()[i].bits : end;
         }
-
-        // Rows do not begin at a byte, so the part is one bit stream and word swaps act on its byte indices.
-        const std::int64_t groupZeroSlots = lastGroup == 0 ? lastSlotCount : groupColumns;
-        const std::int64_t minUsedStart = minRangeStart(groupZeroSlots * rangesPerSample);
-        const std::int64_t maxFullEnd = maxRangeEnd(groupColumns * rangesPerSample);
-        const std::int64_t maxPartEnd = maxRangeEnd(lastSlotCount * rangesPerSample);
-        std::int64_t maxGroupEnd = lastGroup * groupStep + maxPartEnd;
-        if (lastGroup > 0)
-        {
-            const std::int64_t fullEnd = (lastGroup - 1) * groupStep + maxFullEnd;
-            maxGroupEnd = fullEnd > maxGroupEnd ? fullEnd : maxGroupEnd;
-        }
-        const std::int64_t lastRowBit = lastRow * m_rowStepBits;
-        const std::int64_t minBegin = firstBit + (lastRowBit < 0 ? lastRowBit : 0) + minUsedStart;
-        if (minBegin < 0) return false;
-        const std::int64_t maxEnd = firstBit + (lastRowBit > 0 ? lastRowBit : 0) + maxGroupEnd;
-        if (mask == 0) return (maxEnd - 1) / 8 < size;
-
-        const std::int64_t blockBytes = position.wordBits / 8;
-        const std::int64_t allStart = minRangeStart(groupColumns * rangesPerSample);
-        const std::int64_t allEnd = maxRangeEnd(groupColumns * rangesPerSample);
-        const auto mappedBlock = [&](const std::int64_t block, std::int64_t& blockMin,
-                                     std::int64_t& blockMax) noexcept -> bool {
-            const std::int64_t blockFirstByte = block * blockBytes;
-            const std::int64_t blockLastByte = blockFirstByte + blockBytes - 1;
-            const std::int64_t blockStartBit = blockFirstByte * 8;
-            const std::int64_t blockEndBit = blockStartBit + position.wordBits;
-            const std::int64_t rowStep = m_rowStepBits;
-            int64_t lowerRow = 0, upperRow = lastRow;
-            const std::int64_t upperOffset = blockEndBit - firstBit - minUsedStart;
-            const std::int64_t lowerOffset = blockStartBit - firstBit - maxGroupEnd;
-            if (rowStep > 0)
-            {
-                const int64_t low = floorDiv(lowerOffset, rowStep) + 1;
-                const int64_t high = floorDiv(upperOffset - 1, rowStep);
-                lowerRow = low > 0 ? low : 0;
-                upperRow = high < lastRow ? high : lastRow;
-            }
-            else
-            {
-                const int64_t step = -rowStep;
-                const int64_t low = floorDiv(-upperOffset, step) + 1;
-                const int64_t high = floorDiv(-lowerOffset - 1, step);
-                lowerRow = low > 0 ? low : 0;
-                upperRow = high < lastRow ? high : lastRow;
-            }
-            bool found = false;
-            const int64_t groupStepBits = groupStep;
-            for (int64_t row = lowerRow; row <= upperRow; ++row)
-            {
-                const std::int64_t rowBase = firstBit + row * rowStep;
-                int64_t firstGroup = 0;
-                int64_t lastUsedGroup = groupStepBits == 0 ? 0 : lastGroup;
-                if (groupStepBits != 0)
-                {
-                    const int64_t low = floorDiv(blockStartBit - allEnd - rowBase, groupStepBits) + 1;
-                    const int64_t high = floorDiv(blockEndBit - allStart - rowBase - 1, groupStepBits);
-                    firstGroup = low > 0 ? low : 0;
-                    lastUsedGroup = high < lastGroup ? high : lastGroup;
-                }
-                for (int64_t group = firstGroup; group <= lastUsedGroup; ++group)
-                {
-                    const std::int64_t slotCount = groupStepBits == 0
-                        ? (lastGroup > 0 ? groupColumns : lastSlotCount)
-                        : group == lastGroup ? lastSlotCount : groupColumns;
-                    const std::int64_t base = rowBase + group * groupStepBits;
-                    for (int64_t slot = 0; slot < slotCount; ++slot)
-                        for (int64_t r = 0; r < rangesPerSample; ++r)
-                        {
-                            const auto& range = ranges()[slot * rangesPerSample + r];
-                            const std::int64_t begin = base + static_cast<std::int64_t>(range.firstBit);
-                            if (begin < 0) continue;
-                            const std::int64_t end = begin + range.bits;
-                            const std::int64_t byteLow = begin / 8;
-                            const std::int64_t byteHigh = (end - 1) / 8;
-                            const std::int64_t low = byteLow > blockFirstByte ? byteLow : blockFirstByte;
-                            const std::int64_t high = byteHigh < blockLastByte ? byteHigh : blockLastByte;
-                            if (low > high) continue;
-                            std::int64_t rangeMin = 0, rangeMax = 0;
-                            mappedByteInterval(low, high, mask, rangeMin, rangeMax);
-                            if (!found)
-                            {
-                                blockMin = rangeMin;
-                                blockMax = rangeMax;
-                                found = true;
-                            }
-                            else
-                            {
-                                blockMin = rangeMin < blockMin ? rangeMin : blockMin;
-                                blockMax = rangeMax > blockMax ? rangeMax : blockMax;
-                            }
-                        }
-                }
-            }
-            return found;
+        const auto isInside = [&](const std::int64_t row, const std::int64_t group) {
+            const std::int64_t rowBit = row * m_rowStepBits;
+            const std::int64_t wordsBegin = rowsBeginAtBytes() ? rowBit : 0;
+            const std::int64_t first = static_cast<std::int64_t>(position.firstBit) + rowBit - wordsBegin
+                + group * static_cast<std::int64_t>(position.groupStepBits);
+            return first + least >= 0 && wordsBegin + (first + least) / unit * unit >= 0
+                && wordsBegin + (first + end + unit - 1) / unit * unit <= static_cast<std::int64_t>(m_bytes.size()) * 8;
         };
-        const std::int64_t minByte = minBegin / 8;
-        const std::int64_t maxByte = (maxEnd - 1) / 8;
-        const std::int64_t minBlock = minByte / blockBytes;
-        const std::int64_t maxBlock = maxByte / blockBytes;
-        std::int64_t minBlockMin = 0, minBlockMax = 0;
-        if (!mappedBlock(minBlock, minBlockMin, minBlockMax)) return false;
-        if (maxBlock == minBlock) return minBlockMax < size;
-        std::int64_t maxBlockMin = 0, maxBlockMax = 0;
-        if (!mappedBlock(maxBlock, maxBlockMin, maxBlockMax)) return false;
-        return maxBlockMax < size;
+        const auto isReadable = [&](const std::int64_t row, const std::int64_t group) {
+            std::uint64_t code = 0U;
+            for (std::int64_t sample = group * groupColumns; sample <= lastSample && sample < (group + 1) * groupColumns; ++sample)
+            {
+                const std::int64_t pixel = sample * m_channel.columnsPerSample;
+                const bool readable = position.continuousRows
+                    ? read(static_cast<int>(pixel % m_width), static_cast<int>(pixel / m_width), code)
+                    : read(static_cast<int>(pixel), static_cast<int>(row * m_channel.rowsPerSample), code);
+                if (!readable) return false;
+            }
+            return true;
+        };
+        const std::int64_t lastGroup = lastSample / groupColumns;
+        for (const bool fromEnd : {true, false})
+        {
+            for (std::int64_t i = 0; i <= lastRow; ++i)
+            {
+                const std::int64_t row = fromEnd == (m_rowStepBits >= 0) ? lastRow - i : i;
+                std::int64_t tried = 0;
+                for (; tried <= lastGroup; ++tried)
+                {
+                    const std::int64_t group = fromEnd ? lastGroup - tried : tried;
+                    if (isInside(row, group)) break;
+                    if (!isReadable(row, group)) return false;
+                }
+                if (tried == 0) break;
+            }
+        }
+        return true;
     }
 
     /** Collects the bits of one sample. Returns false if one of them is beyond the readable bytes. */

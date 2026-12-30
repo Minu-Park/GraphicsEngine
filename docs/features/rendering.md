@@ -19,9 +19,7 @@ text of the current pick.
 A detailed 3D readout of a stored sample uses the same text as the 2D detailed readout: an integer
 shows all its digits, also above 2^53, and a stored `double` shows the shortest text that reads back
 as the same number. A stored `float` keeps nine significant digits. Calibrated coordinates and
-auxiliary measurements keep their existing presentation policy, as do compact labels. The Range raw
-depth code and a scalar-image pixel value keep the stored number itself instead of passing it
-through `double` first.
+auxiliary measurements keep their existing presentation policy, as do compact labels.
 
 A caller can construct an oriented plane with `GraphicsReferencePlane::fromPointAndNormal(pointMm, normal)`
 and call `GraphicsViewer::setRangeInspectionReferencePlane(plane)` after a calibrated Range pick in

@@ -16,6 +16,14 @@
 
 namespace graphics
 {
+/** One sample as the producer stored it. */
+struct StoredSample
+{
+    GraphicsNumber value;
+    GraphicsSampleType type = GraphicsSampleType::Unknown;
+    unsigned bits = 0U;
+};
+
 /**
  * @brief Formats a stored sample without rounding its meaningful digits.
  *
@@ -23,14 +31,14 @@ namespace graphics
  * back as the same number. A compact label keeps four digits for floating-point samples. Calibrated values use their
  * own presentation policy.
  */
-[[nodiscard]] inline QString storedValueText(const GraphicsNumber& value, const GraphicsSampleType type, const unsigned bits,
-                                             const bool compact = false)
+[[nodiscard]] inline QString storedValueText(const StoredSample& sample, const bool compact = false)
 {
-    if (type == GraphicsSampleType::Float)
+    const GraphicsNumber& value = sample.value;
+    if (sample.type == GraphicsSampleType::Float)
     {
         const double real = value.toDouble();
         if (!std::isfinite(real)) return QStringLiteral("--");
-        const int precision = compact ? 4 : bits <= 32U ? 9 : QLocale::FloatingPointShortest;
+        const int precision = compact ? 4 : sample.bits <= 32U ? 9 : QLocale::FloatingPointShortest;
         return QString::number(real, 'g', precision);
     }
     if (const auto positive = value.as<quint64>()) return QString::number(*positive);

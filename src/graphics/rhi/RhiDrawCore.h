@@ -5,6 +5,7 @@
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "data/detail/GraphicsScalarImageSurface.h"
 #include <GraphicsEngine/GraphicsFrame.h>
+#include "graphics/StoredValueText.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 #include "graphics/data/GraphicsViewportState.h"
 #include "graphics/data/ScreenProjection.h"
@@ -141,9 +142,7 @@ struct PickedRangeSample
     std::array<double, 3> position; // Physical mm, except PixelGrid X/Y are columns/rows.
     bool pixelGridXY;
     GraphicsLengthUnit lengthUnit; // Of the source; Unspecified means unitless numbers.
-    GraphicsNumber depthSample; // As the producer stored it, before calibration.
-    GraphicsSampleType depthSampleType = GraphicsSampleType::Unknown;
-    unsigned depthSampleBits = 0U;
+    graphics::StoredSample depthSample; // Before calibration.
     bool depthIsCalibrated;     // Whether the calibration changes it, so that it is not the length itself.
     std::optional<double> intensity;
     std::optional<double> confidence;
@@ -162,6 +161,7 @@ struct PickedScalarImagePixel
 {
     std::uint64_t revision;
     GraphicsGeometryDetail::ScalarSurfacePixel pixel;
+    graphics::StoredSample sample;
 };
 struct PickedGeometryVertex
 {

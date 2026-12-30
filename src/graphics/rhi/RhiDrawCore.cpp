@@ -1459,7 +1459,7 @@ std::optional<PickedRangeSample> readRangePick(const OrganizedSource& source, co
     if (!depthSample) return std::nullopt;
     const auto& depthChannel = depthSamples.channel();
     PickedRangeSample result{source.revision, sample, position.xyz(), !reader.hasPhysicalXY(), range.lengthUnit,
-        *depthSample, depthChannel.type, depthChannel.bits, range.z.scale != 1.0 || range.z.offset != 0.0,
+        graphics::StoredSample{*depthSample, depthChannel.type, depthChannel.bits}, range.z.scale != 1.0 || range.z.offset != 0.0,
         reader.value(RangeFrameChannel::Intensity, column, row, range.lengthUnit),
         reader.value(RangeFrameChannel::Confidence, column, row, range.lengthUnit), std::nullopt,
         {source.inspectionResource, column, row}, {}};
@@ -1531,7 +1531,10 @@ std::optional<InspectionSample> DrawCore::inspect(const QPointF logical, const Q
         if (!vertex) return std::nullopt;
         const auto pixel = scalar->topology.pixel(scalar->image, *vertex);
         if (!pixel) return std::nullopt;
-        return PickedScalarImagePixel{scalar->revision, *pixel};
+        // The camera limits heights to numbers that a double holds exactly.
+        const GraphicsImageReader image(scalar->image);
+        const auto channel = image.channel(0);
+        return PickedScalarImagePixel{scalar->revision, *pixel, {pixel->value, channel.type, channel.bits}};
     }
     if (const auto* source = std::get_if<GeometryVertexSource>(&*payload.source)) {
         const bool mesh = !payload.indices.empty();

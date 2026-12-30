@@ -19,10 +19,7 @@ struct ScalarSurfacePixel
 {
     int x = 0;
     int y = 0;
-    double value = 0; // Nearest double for drawing.
-    GraphicsNumber storedValue; // Stored sample for the detailed readout.
-    GraphicsSampleType type = GraphicsSampleType::Unknown;
-    unsigned bits = 0U;
+    double value = 0;
 };
 
 // Renderer-independent compact topology. It owns no image data or numeric
@@ -46,16 +43,9 @@ struct ScalarImageSurface
         const int x = static_cast<int>(samples[point] % columns);
         const int y = static_cast<int>(samples[point] / columns);
         // Do not recover this measurement from a transformed Float32 vertex.
-        const auto& channel = source.channel(0);
-        if (source.info.family == GraphicsImagePixelFamily::Channels)
-        {
-            const auto exact = source.samples(0).exactValue(x, y);
-            if (!exact || !std::isfinite(exact->toDouble())) return std::nullopt;
-            return ScalarSurfacePixel{x, y, exact->toDouble(), *exact, channel.type, channel.bits};
-        }
         const double value = graphicsImageScalarAt(source, x, y);
         if (!std::isfinite(value)) return std::nullopt;
-        return ScalarSurfacePixel{x, y, value, GraphicsNumber(value), channel.type, channel.bits};
+        return ScalarSurfacePixel{x, y, value};
     }
 
     template<class Append>
