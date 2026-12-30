@@ -29,6 +29,9 @@ inline Gate bufferSetRequested;
 inline Gate bufferSetReleasing;
 /** The ended Peer session is about to take its locks and drop every queued record. */
 inline Gate peerReap;
+/** Before the selected Host's next pump, after it has selected its outbound link. */
+inline Gate hostBeforePump;
+inline std::atomic<std::uint64_t> hostBeforePumpPeer{0};
 inline std::atomic<bool> demandScanGate{false};
 inline std::atomic<bool> demandScanEntered{false};
 inline void waitDemandScanGate() noexcept
