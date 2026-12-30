@@ -82,7 +82,7 @@ public:
     {
         ++requests;
         requestedBytes = bytes;
-        if (refusal != Error::None) return refusal;
+        if (refusal != Error::NoError) return refusal;
         allocator->limit = bytes;
         return GraphicsFrameContext(allocator, pool);
     }
@@ -90,7 +90,7 @@ public:
 
     std::shared_ptr<Allocator> allocator = std::make_shared<Allocator>();
     std::shared_ptr<GraphicsFrameContentPool> pool = GraphicsFrameContentPool::create(4U);
-    Error refusal = Error::None;
+    Error refusal = Error::NoError;
     int requests = 0;
     std::size_t requestedBytes = 0;
 };

@@ -364,6 +364,9 @@ From 1.0.0 the following stays within a major version:
   enumerator it does not know. See [later versions](frame-record.md#later-versions).
 - Declared channels of a source component keep their meaning when the table of standard formats grows.
 
+The headers compile after system headers that define ordinary words as macros, such as `None` in X11 or `min` in
+Windows. A public name must therefore not be such a word; `GraphicsPlatformMacroCompileTests.cpp` defines the common ones.
+
 The headers need C++17 or newer, and files of different language modes can meet in one program. A header therefore has no
 `static const` object of a class type: use `graphics_frame_detail::defaultValue<T>()`, which explains why.
 `GraphicsEngineFrameLanguageMode17FirstTests` and `…20FirstTests` link both modes in both orders.
@@ -375,7 +378,7 @@ and under which conditions a resource was taken. `GraphicsCaptureInfo.h` declare
 Every part is optional, and an empty value means that it is not known. Zero is such an
 empty value only where it cannot be an answer: a tick rate, for example. `region`, `pose`,
 the calibration and its `stereoBaseline` are `std::optional`, and a distortion model can be
-`Unspecified`, which differs from `None`.
+`Unspecified`, which differs from `NoDistortion`.
 The append-only `GraphicsContentKind::DisparityError` (value 10) describes a
 reported disparity-error diagnostic. Its code is independent of disparity,
 Confidence, Intensity, inferred physical units and raster coverage. Capture

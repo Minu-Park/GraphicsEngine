@@ -225,7 +225,7 @@ void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyP
     QVERIFY(openedRes.hasValue());
     QCOMPARE(openedRes.value()->base()[0], std::byte{0x2A});
     QCOMPARE(openedRes.value()->base()[255], std::byte{0x2A});
-    openedRes = GraphicsFrameError::None;
+    openedRes = GraphicsFrameError::NoError;
 
     // Cannot regrant while remote reader lease is active.
     QCOMPARE(broker.grantWriter(kWriterPeer, writerEpoch, 256U, 64U).error(),
@@ -273,7 +273,7 @@ void GraphicsEngineSharedBrokerTests::grantWritePublishShareReleaseRegrantHappyP
         share2Res.value().payloadCapacity, share2Res.value().alignment, 2U);
     QVERIFY(opened2.hasValue());
     QCOMPARE(opened2.value()->base()[0], std::byte{0x5B});
-    opened2 = GraphicsFrameError::None;
+    opened2 = GraphicsFrameError::NoError;
 
     QVERIFY(broker.releaseLease(share2Res.value().leaseId, 2U, kReaderPeer1, readerEpoch).hasValue());
     QCOMPARE(broker.backingState(allocId).value(), GraphicsBackingState::Shared);
@@ -1627,8 +1627,8 @@ void GraphicsEngineSharedBrokerTests::writableDescriptorExportIsBoundToTheActive
     QVERIFY(broker.publish(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).hasValue());
     QCOMPARE(broker.exportWritableDescriptor(grant.leaseId, grant.generation, kWriterPeer, writerEpoch).error(),
              GraphicsLeaseError::AlreadyReleased);
-    bound = GraphicsFrameError::None;
-    mapping = GraphicsFrameError::None;
+    bound = GraphicsFrameError::NoError;
+    mapping = GraphicsFrameError::NoError;
 }
 
 void GraphicsEngineSharedBrokerTests::reuseOnlyGrantNeverAllocates()
@@ -2445,7 +2445,7 @@ void GraphicsEngineSharedBrokerTests::walletOomReserveReclaimShutdown()
         QCOMPARE(requests.load(std::memory_order_relaxed), 1);
 
         // Drop slice1 (abandon without publish), then reserve again -> reclaims slice1 under OOM.
-        slice1 = GraphicsFrameError::None;
+        slice1 = GraphicsFrameError::NoError;
         auto slice3 = wallet.context().allocate(256U, 64U);
         QVERIFY(slice3.hasValue());
 
@@ -2455,8 +2455,8 @@ void GraphicsEngineSharedBrokerTests::walletOomReserveReclaimShutdown()
         QCOMPARE(wallet.availableCreditsFor(256U, 64U), std::size_t{0U});
         QCOMPARE(wallet.context().allocate(256U, 64U).error(), GraphicsFrameError::Disconnected);
 
-        slice2 = GraphicsFrameError::None;
-        slice3 = GraphicsFrameError::None;
+        slice2 = GraphicsFrameError::NoError;
+        slice3 = GraphicsFrameError::NoError;
     }
 
     QVERIFY(broker.releaseLease(g1.leaseId, g1.generation, kWriterPeer, wEpoch).hasValue());
@@ -2496,7 +2496,7 @@ void GraphicsEngineSharedBrokerTests::walletForgetClassRefusesNonEmptyAndFixesBu
     QCOMPARE(probe.freeCredits, std::size_t{0U});
     QCOMPARE(probe.reservedCredits, std::size_t{1U});
     QVERIFY(!wallet.forgetClass(256U, 64U));
-    reserved = GraphicsFrameError::None;
+    reserved = GraphicsFrameError::NoError;
     const GraphicsWalletClassProbe reclaimed = wallet.probeClass(256U, 64U);
     QCOMPARE(reclaimed.reservedCredits, std::size_t{0U});
     QCOMPARE(reclaimed.freeCredits, std::size_t{1U});

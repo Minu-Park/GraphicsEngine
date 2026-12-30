@@ -485,7 +485,7 @@ public:
             catch (...)
             {
                 // With an error already recorded, it is the source that throws.
-                if (m_error != GraphicsFrameError::None) throw;
+                if (m_error != GraphicsFrameError::NoError) throw;
                 fail(GraphicsFrameError::Allocation);
             }
         }
@@ -515,7 +515,7 @@ public:
         const std::size_t index = appendImage(id, source, plan, problem, displayName, groupId);
         if (problem == nullptr && source.data == nullptr) problem = "there are no samples to add";
         if (problem != nullptr) failResource("image", id, problem);
-        if (m_error != GraphicsFrameError::None) return Image(*this, index);
+        if (m_error != GraphicsFrameError::NoError) return Image(*this, index);
 
         auto& content = m_assembler.content();
         const std::size_t stride = source.stride != 0 ? static_cast<std::size_t>(source.stride) : plan.rowBytes;
@@ -555,7 +555,7 @@ public:
         graphics_frame_detail::StandardImagePlan plan;
         const std::size_t index = appendImage(id, {nullptr, width, height, format, stride}, plan, problem, displayName, groupId);
         if (problem != nullptr) failResource("image", id, problem);
-        if (m_error != GraphicsFrameError::None) return Image(*this, index);
+        if (m_error != GraphicsFrameError::NoError) return Image(*this, index);
 
         auto& content = m_assembler.content();
         const std::size_t rowStep = stride != 0 ? static_cast<std::size_t>(stride) : plan.rowBytes;
@@ -640,7 +640,7 @@ public:
         if (std::all_of(parts, parts + partCount, [](const GraphicsSamplePartSource& part) { return part.bytes == 0U; }))
             failResource("source-component", id, graphics_frame_detail::kNoReceivedBytes);
         resource.partBytes.resize(partCount);
-        for (std::size_t part = 0U; part < partCount && m_error == GraphicsFrameError::None; ++part)
+        for (std::size_t part = 0U; part < partCount && m_error == GraphicsFrameError::NoError; ++part)
         {
             const auto& source = parts[part];
             // The part keeps its place among the others, and its samples are missing.
@@ -757,7 +757,7 @@ public:
     {
         if (m_assembler.isPublished())
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
-        if (m_error != GraphicsFrameError::None) return {m_error, m_errorReason};
+        if (m_error != GraphicsFrameError::NoError) return {m_error, m_errorReason};
         if (m_fixedBuffer)
         {
             if (!finalizeFixedBufferFrame()) return {m_error, m_errorReason};
@@ -823,7 +823,7 @@ private:
     /** The source component with the samples that were added to a resource. */
     struct AddedSamples
     {
-        Component kind = Component::None;
+        Component kind = Component::NoComponent;
         std::size_t resource = 0U;
         /** One of the names in GraphicsAddedSamples.h. */
         std::string_view suffix;
@@ -907,7 +907,7 @@ private:
         if (width <= 0 || height <= 0) failResource(name, owner.id, "width and height must be positive");
         for (const AddedChannel& channel : channels)
             if (*channel.reference) failResource(name, owner.id, "a field already has samples");
-        if (m_error != GraphicsFrameError::None) return Samples<T>(*this, 0U, 0U, 0U);
+        if (m_error != GraphicsFrameError::NoError) return Samples<T>(*this, 0U, 0U, 0U);
 
         const std::size_t component = addedSamplesOf(kind, resource, owner, suffix);
         auto& target = m_assembler.content().sourceComponents[component];
@@ -1016,7 +1016,7 @@ private:
         if (m_assembler.isPublished())
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
         if (count == 0U || !references[0]) fail(GraphicsFrameError::InvalidInput, "There are no samples to edit.");
-        if (m_error != GraphicsFrameError::None) return Samples<T>(*this, 0U, 0U, 0U);
+        if (m_error != GraphicsFrameError::NoError) return Samples<T>(*this, 0U, 0U, 0U);
 
         auto& content = m_assembler.content();
         graphics_frame_detail::EditedChannels edited;
@@ -1109,13 +1109,13 @@ private:
     void declare(Pending& pending, const std::size_t component)
     {
         pending.component = component;
-        if (m_error != GraphicsFrameError::None) return;
+        if (m_error != GraphicsFrameError::NoError) return;
         m_pending.add(pending);
     }
 
     void fail(const GraphicsFrameError error, std::string reason = {})
     {
-        if (m_error != GraphicsFrameError::None) return;
+        if (m_error != GraphicsFrameError::NoError) return;
         m_error = error;
         m_errorReason = std::move(reason);
         if (m_source != nullptr)
@@ -1201,7 +1201,7 @@ private:
             pending.offset = total - pending.bytes;
             alignment = (std::max)(alignment, pending.alignment);
         });
-        if (m_error != GraphicsFrameError::None || total == 0U) return m_error == GraphicsFrameError::None;
+        if (m_error != GraphicsFrameError::NoError || total == 0U) return m_error == GraphicsFrameError::NoError;
 
         if (!m_fixedScratch) m_fixedScratch.emplace(FrameContext::local());
         auto reserved = m_fixedScratch->reserve<std::uint8_t>(total, alignment);
@@ -1219,7 +1219,7 @@ private:
         });
         if (hasDeferredInputs) keepDeferredInputsPending();
         else m_pending.clear();
-        return m_error == GraphicsFrameError::None;
+        return m_error == GraphicsFrameError::NoError;
     }
 
     [[nodiscard]] static bool alignFixedOffset(
@@ -1416,7 +1416,7 @@ private:
             pending.offset = planner.total - pending.bytes;
             planner.alignment = (std::max)(planner.alignment, pending.alignment);
         });
-        if (m_error != GraphicsFrameError::None) return false;
+        if (m_error != GraphicsFrameError::NoError) return false;
         if (planner.total == 0U)
         {
             m_pending.clear();
@@ -1462,7 +1462,7 @@ private:
     {
         if (m_assembler.isPublished())
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
-        if (m_error != GraphicsFrameError::None) return false;
+        if (m_error != GraphicsFrameError::NoError) return false;
         if (reservedBytes == 0U && m_pending.empty()) return true;
         if (m_fixedBuffer && m_sourceOpened)
         {
@@ -1482,7 +1482,7 @@ private:
             pending.offset = total - pending.bytes;
             alignment = (std::max)(alignment, pending.alignment);
         });
-        if (m_error != GraphicsFrameError::None || !openSource(total)) return false;
+        if (m_error != GraphicsFrameError::NoError || !openSource(total)) return false;
 
         auto reserved = m_assembler.reserve<std::uint8_t>(total, alignment);
         if (!reserved)
@@ -1495,7 +1495,7 @@ private:
         if (reservedBytes != 0U) m_reservedMemory = block.subspan(0U, reservedBytes);
         m_pending.forEach([&](const Pending& pending) { place(pending, block, memory + pending.offset); });
         m_pending.clear();
-        return m_error == GraphicsFrameError::None;
+        return m_error == GraphicsFrameError::NoError;
     }
 
     /** A source gives the memory of a frame once, unless it allows more. */
@@ -1551,7 +1551,7 @@ private:
     std::optional<Assembler> m_fixedScratch;
     InlineList<FixedRange, 4U> m_fixedOccupied;
     /** The first error, which publish() returns. */
-    GraphicsFrameError m_error = GraphicsFrameError::None;
+    GraphicsFrameError m_error = GraphicsFrameError::NoError;
     /** Empty when the text of the error says enough, so a refusal of memory allocates nothing. */
     std::string m_errorReason;
 };

@@ -36,7 +36,7 @@ inline std::array<GraphicsCaptureInfo, 4> unreportedAndZero()
         capture.camera.calibration = GraphicsCameraCalibration{{1200.0, 1200.0}, {}, {}, {}, {}};
     captures[1].region = GraphicsRegionOffset{};
     captures[2].camera.calibration->stereoBaseline = 0.0;
-    captures[3].camera.calibration->distortionModel = GraphicsDistortionModel::None;
+    captures[3].camera.calibration->distortionModel = GraphicsDistortionModel::NoDistortion;
     return captures;
 }
 

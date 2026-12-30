@@ -713,12 +713,12 @@ GraphicsFrameError addVtkColors(GraphicsFrameAssembler& builder,
 {
     if (!pointData)
     {
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     }
     vtkDataArray* array = pointData->GetArray("RGB");
     if (!array || array->GetNumberOfTuples() != count || array->GetNumberOfComponents() != 3)
     {
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     }
     const std::size_t sampleCount = static_cast<std::size_t>(count);
     if (sampleCount > (std::numeric_limits<std::size_t>::max)() / 3U)
@@ -743,7 +743,7 @@ GraphicsFrameError addVtkColors(GraphicsFrameAssembler& builder,
     samples.add(builder.seal(std::move(region).value()),
                 {{GraphicsChannelRole::Red, &color.red}, {GraphicsChannelRole::Green, &color.green},
                  {GraphicsChannelRole::Blue, &color.blue}});
-    return GraphicsFrameError::None;
+    return GraphicsFrameError::NoError;
 }
 
 // VTI can describe a regular in-plane grid without providing per-sample XY.
@@ -882,16 +882,16 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     const auto readField = [&](vtkDataArray& stored, const VtkFieldNames& names, const GraphicsChannelRole role,
                                GraphicsField& field) {
         if (const auto error = addVtkSamples(builder, samples, stored, {{role, &field.samples}});
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return error;
         if (vtkDataArray* const validity = vtkScalars(pointData, names.validity.c_str(), count))
             if (const auto error = addVtkSamples(builder, samples, *validity, {{GraphicsChannelRole::Validity, &field.validity}});
-                error != GraphicsFrameError::None)
+                error != GraphicsFrameError::NoError)
                 return error;
         field.scale = vtkDoubleField(data->GetFieldData(), names.scale.c_str()).value_or(1.0);
         field.offset = vtkDoubleField(data->GetFieldData(), names.offset.c_str()).value_or(0.0);
         field.invalidValue = vtkNumberField(data->GetFieldData(), names.invalidValue.c_str());
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     };
     for (const auto& [names, role, member] : vtkRangeFields())
     {
@@ -899,7 +899,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         // Another program may only have written calibrated heights.
         if (stored == nullptr && member == &RangeFrame::z) stored = vtkScalars(pointData, "Z", count);
         if (stored == nullptr) continue;
-        if (const auto error = readField(*stored, names, role, frame.*member); error != GraphicsFrameError::None)
+        if (const auto error = readField(*stored, names, role, frame.*member); error != GraphicsFrameError::NoError)
             return storageRefused(error, names.samples.c_str());
     }
     if (!frame.z)
@@ -908,7 +908,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                            QStringLiteral("The VTK structured data has no Range or Z array."),
                            GraphicsSceneFileKind::DepthRaster);
     }
-    if (const auto error = addVtkColors(builder, samples, pointData, count, frame.color); error != GraphicsFrameError::None)
+    if (const auto error = addVtkColors(builder, samples, pointData, count, frame.color); error != GraphicsFrameError::NoError)
         return storageRefused(error, "RGB");
 
     auto used = vtkFixedArrayNames();
@@ -930,7 +930,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         field.name = text("Name");
         readVtkDescriptor(data->GetFieldData(), vtkScalarDescriptorNames(scalar), field.descriptor);
         if (const auto error = readField(*stored, names, GraphicsChannelRole::Unknown, field.values);
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return storageRefused(error, "scalar field");
         used.insert({names.samples, names.validity});
     }
@@ -945,7 +945,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         if (utf8Name.empty()) continue;
         field.name = rangeScalarFieldName(frame, utf8Name);
         if (const auto error = addVtkSamples(builder, samples, *stored, {{GraphicsChannelRole::Unknown, &field.values.samples}});
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return storageRefused(error, "scalar field");
         frame.scalarFields.push_back(std::move(field));
     }
@@ -968,7 +968,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             if (const auto error = addVtkSamples(builder, samples, *points->GetData(),
                                                  {{GraphicsChannelRole::CoordinateA, &frame.x.samples},
                                                   {GraphicsChannelRole::CoordinateB, &frame.y.samples}});
-                error != GraphicsFrameError::None)
+                error != GraphicsFrameError::NoError)
                 return storageRefused(error, "XY coordinate");
             // The coordinates of a file are millimetres.
             frame.x.scale = frame.y.scale =

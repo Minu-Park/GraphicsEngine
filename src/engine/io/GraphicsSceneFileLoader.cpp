@@ -219,7 +219,7 @@ GraphicsFrameError DepthRasterSamples::reserve(GraphicsFrameAssembler& builder, 
     const auto open = [&](auto& region, auto reserved) {
         if (!reserved) return reserved.error();
         region = std::move(reserved).value();
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     };
     return twoBytes ? open(m_words, builder.reserve<std::uint16_t>(count))
                     : open(m_bytes, builder.reserve<std::uint8_t>(count));
@@ -354,7 +354,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
 
     GraphicsFrameAssembler builder(context);
     DepthRasterSamples samples;
-    if (const auto error = samples.reserve(builder, sampleCount, bytesPerSample == 2); error != GraphicsFrameError::None)
+    if (const auto error = samples.reserve(builder, sampleCount, bytesPerSample == 2); error != GraphicsFrameError::NoError)
         return depthStorageRefused(error);
 
     if (ascii)

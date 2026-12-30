@@ -257,6 +257,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(NAME GraphicsEngineCaptureInfoTests COMMAND GraphicsEngineCaptureInfoTests)
     add_executable(GraphicsEngineFrameContractCompileTests
         tests/GraphicsFrameContractCompileTests.cpp
+        tests/GraphicsPlatformMacroCompileTests.cpp
     )
     target_include_directories(GraphicsEngineFrameContractCompileTests
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src

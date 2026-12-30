@@ -196,7 +196,7 @@ void straightenTiffAlpha(std::uint8_t* pixels, const std::size_t size) noexcept
 GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, const std::uint64_t fileBytes,
                            std::uint64_t& storedTotal, QString& error, GraphicsFrameError& frameError)
 {
-    frameError = GraphicsFrameError::None;
+    frameError = GraphicsFrameError::NoError;
     uint32_t width = 0, height = 0;
     uint16_t bits = 0, samples = 0, sampleFormat = 0, planar = 0, photo = 0, orientation = 0;
     TIFFGetField(tiff, TIFFTAG_IMAGEWIDTH, &width);
@@ -425,7 +425,7 @@ GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& 
     std::size_t page=0;
     do {
         QString error;
-        GraphicsFrameError frameError = GraphicsFrameError::None;
+        GraphicsFrameError frameError = GraphicsFrameError::NoError;
         const auto image=loadTiffPage(tiff.get(),builder,fileBytes,storedTotal,error,frameError);
         if(!image) {
             return GraphicsFrameFileLoadResult::frameFailure(
@@ -695,7 +695,7 @@ GraphicsStoredImage tryDirectQtDecode(
     QString& diagnostic)
 {
     attempted = false;
-    frameError = GraphicsFrameError::None;
+    frameError = GraphicsFrameError::NoError;
     if (reader.transformation() != QImageIOHandler::TransformationNone)
     {
         return {};
@@ -814,7 +814,7 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
     QImageReader reader(filePath); reader.setAutoTransform(true);
     GraphicsFrameAssembler builder(context);
     bool directAttempted = false;
-    GraphicsFrameError directFrameError = GraphicsFrameError::None;
+    GraphicsFrameError directFrameError = GraphicsFrameError::NoError;
     QString directError;
     GraphicsStoredImage native = tryDirectQtDecode(reader, builder, directAttempted, directFrameError, directError);
     if (directAttempted)

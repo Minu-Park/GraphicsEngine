@@ -2539,7 +2539,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QVERIFY(loaded.frame.surfaces().front().initialView.has_value());
     QCOMPARE(loaded.frame.surfaces().front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata().sourceName, std::string("test-source"));
-    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::None);
+    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::NoComponent);
 }
 
 void GraphicsSceneFileLoaderTests::alignedRecordAtNonzeroOffsetAndTruncation()
@@ -3380,7 +3380,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
 
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::None);
+    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::NoComponent);
     QCOMPARE(loaded.frame.hasImage(), hasComponent(componentMask, 1));
     QCOMPARE(loaded.frame.hasRangeFrame(), hasComponent(componentMask, 2));
     QCOMPARE(loaded.frame.hasPointCloud(), hasComponent(componentMask, 4));
@@ -12678,7 +12678,7 @@ void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissi
         GraphicsFrameAssembler builder(context);
         const auto error = VtkPolyDataGeometry::addPointCloud(
             builder, "cloud", "", "", polyWithoutOptional, GraphicsLengthUnit::Unspecified);
-        QCOMPARE(error, GraphicsFrameError::None);
+        QCOMPARE(error, GraphicsFrameError::NoError);
         const auto ok = std::move(builder).publish();
         QVERIFY(ok.hasValue());
         const auto cloud = cloudSamples(ok.value());

@@ -31,7 +31,7 @@
 /** Typed reason a frame transaction step failed. */
 enum class GraphicsFrameError : std::uint8_t
 {
-    None,
+    NoError,
     /** Size, alignment, layout or resource relationships are invalid. */
     InvalidInput,
     /** The request exceeds a context or producer budget. */
@@ -60,7 +60,7 @@ namespace graphics_frame_detail
 {
     switch (error)
     {
-    case GraphicsFrameError::None: break;
+    case GraphicsFrameError::NoError: break;
     case GraphicsFrameError::InvalidInput: return "The frame is not valid.";
     case GraphicsFrameError::Capacity: return "The frame is too large.";
     case GraphicsFrameError::Allocation: return "The memory for the frame could not be allocated.";
@@ -103,7 +103,7 @@ public:
 
 private:
     std::optional<T> m_value;
-    GraphicsFrameError m_error = GraphicsFrameError::None;
+    GraphicsFrameError m_error = GraphicsFrameError::NoError;
     /** Empty when the text of the error says enough. */
     std::string m_reason;
 };

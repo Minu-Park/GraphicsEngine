@@ -521,7 +521,7 @@ GraphicsFrameError readAlignedBlob(QDataStream& stream, GraphicsFrameAssembler& 
         }
         values = builder.seal(std::move(region).value());
     }
-    return GraphicsFrameError::None;
+    return GraphicsFrameError::NoError;
 }
 
 // The new source section is lossless. Descriptor bytes use the same codec as
@@ -592,7 +592,7 @@ GraphicsFrameError readDescription(QDataStream& stream, Payload& payload)
     auto read = readGraphicsPayloadRecord<Payload>(encoded.data(), encoded.size());
     if (!read) return read.error();
     payload = std::move(read).value();
-    return GraphicsFrameError::None;
+    return GraphicsFrameError::NoError;
 }
 
 GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembler& builder,
@@ -610,9 +610,9 @@ GraphicsFrameError readSourceComponent(QDataStream& stream, GraphicsFrameAssembl
     {
         const auto error = readAlignedBlob(stream, builder, source.partBytes[i],
             graphics_frame_detail::naturalPartAlignment(source.layout, i), owner, resolver);
-        if (error != GraphicsFrameError::None) return error;
+        if (error != GraphicsFrameError::NoError) return error;
     }
-    return source.isValid() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
+    return source.isValid() ? GraphicsFrameError::NoError : GraphicsFrameError::InvalidInput;
 }
 
 bool writeSourceRelations(QDataStream& stream, const GraphicsFrame& frame)
@@ -685,7 +685,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
                            QStringLiteral("The GraphicsFrame metadata is invalid."));
     }
     builder.content().fileOrigin.loaded = loadedFromFile;
-    GraphicsFrameError resourceError = GraphicsFrameError::None;
+    GraphicsFrameError resourceError = GraphicsFrameError::NoError;
     const auto readResources = [&stream, &resourceError, coverageSchema](auto& resources, const auto& readPayload)
     {
         quint32 count = 0;
@@ -707,7 +707,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
                 return false;
             }
             const GraphicsFrameError payloadErr = readPayload(stream, resource);
-            if (payloadErr != GraphicsFrameError::None)
+            if (payloadErr != GraphicsFrameError::NoError)
             {
                 resourceError = payloadErr;
                 return false;
@@ -727,7 +727,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
         }))
     {
         return GraphicsFrameFileLoadResult::frameFailure(
-                           resourceError == GraphicsFrameError::None ? GraphicsFrameError::InvalidInput : resourceError,
+                           resourceError == GraphicsFrameError::NoError ? GraphicsFrameError::InvalidInput : resourceError,
                            QStringLiteral("The GraphicsFrame resources are invalid."),
                            GraphicsSceneFileKind::GraphicsFrameFile,
                            GraphicsSceneFileError::InvalidData);
@@ -749,7 +749,7 @@ GraphicsFrameFileLoadResult readFrameRecord(
 
 GraphicsSceneFileLoadResult sceneFailure(
     const GraphicsSceneFileError error, const QString& diagnostic,
-    const GraphicsFrameError frameError = GraphicsFrameError::None)
+    const GraphicsFrameError frameError = GraphicsFrameError::NoError)
 {
     GraphicsSceneFileLoadResult result;
     result.kind = GraphicsSceneFileKind::GraphicsFrameFile;

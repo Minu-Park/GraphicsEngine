@@ -45,6 +45,8 @@
 
 - The lists of scalar fields show those of the visible tab and follow a changed display name. A chosen field that the frame does not have stays in the list as unavailable.
 
+- The frame headers can be included after X11 headers, which define `None` as a macro. The enumerators have their own names now: `GraphicsFrameError::NoError`, `GraphicsMaterializeReason::NotCopied`, `GraphicsClock::NoClock` and `GraphicsDistortionModel::NoDistortion`. The stored values are unchanged.
+
 - The status bar tells when the colors of a YCbCr image are assumed, because neither the producer nor the name of the format states matrix or range. The frame does not contain the assumption.
 
 - An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a YCbCr format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.

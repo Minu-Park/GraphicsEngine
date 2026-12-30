@@ -59,7 +59,7 @@ struct GraphicsFrameFileLoadResult
     GraphicsFrame frame;
     GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown;
     GraphicsSceneFileError error = GraphicsSceneFileError::None;
-    GraphicsFrameError frameError = GraphicsFrameError::None;
+    GraphicsFrameError frameError = GraphicsFrameError::NoError;
     QString diagnostic;
 
     /** @brief Creates an empty failed load result with the caller's error, message and optional format kind. */
@@ -67,7 +67,7 @@ struct GraphicsFrameFileLoadResult
         const GraphicsSceneFileError error,
         const QString& diagnostic,
         const GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown,
-        const GraphicsFrameError frameError = GraphicsFrameError::None)
+        const GraphicsFrameError frameError = GraphicsFrameError::NoError)
     {
         GraphicsFrameFileLoadResult result;
         result.error = error;
@@ -97,7 +97,7 @@ struct GraphicsFrameFileLoadResult
         case GraphicsFrameError::Disconnected:
             sceneError = GraphicsSceneFileError::Disconnected;
             break;
-        case GraphicsFrameError::None:
+        case GraphicsFrameError::NoError:
         case GraphicsFrameError::InvalidInput:
         case GraphicsFrameError::StaleGeneration:
         case GraphicsFrameError::UnsealedWrite:
@@ -128,7 +128,7 @@ struct GraphicsSceneFileLoadResult
     std::vector<GraphicsSceneFileSource> sources;
     GraphicsSceneFileKind kind = GraphicsSceneFileKind::Unknown;
     GraphicsSceneFileError error = GraphicsSceneFileError::None;
-    GraphicsFrameError frameError = GraphicsFrameError::None;
+    GraphicsFrameError frameError = GraphicsFrameError::NoError;
     QString diagnostic;
 
     [[nodiscard]] bool succeeded() const noexcept

@@ -956,7 +956,7 @@ void recycledContentCarriesNoStaleState()
     const auto& metadata = fresh.metadata();
     assert(metadata.sourceName.empty() && metadata.cohortId.empty() && metadata.frameId.empty());
     assert(!metadata.frameIndex && !GraphicsFrameAccess::fileOrigin(fresh).loaded);
-    assert(GraphicsFrameAccess::fileOrigin(fresh).component == GraphicsFrameComponent::None);
+    assert(GraphicsFrameAccess::fileOrigin(fresh).component == GraphicsFrameComponent::NoComponent);
     assert(fresh.ranges().empty() && fresh.pointClouds().empty() && fresh.surfaces().empty());
     assert(fresh.sourceComponents().size() == 1U);
     assert(fresh.sourceComponents()[0].descriptor.id == "fresh.image.samples");

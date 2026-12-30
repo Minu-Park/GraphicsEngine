@@ -18,7 +18,7 @@ using graphics_frame_detail::kMaximumScalarFields;
 
 [[nodiscard]] GraphicsFrameError errorOf(const Problem problem) noexcept
 {
-    if (problem == Problem::None) return GraphicsFrameError::None;
+    if (problem == Problem::None) return GraphicsFrameError::NoError;
     return problem == Problem::TooLong ? GraphicsFrameError::Capacity : GraphicsFrameError::InvalidInput;
 }
 
@@ -72,7 +72,7 @@ public:
 
 private:
     const GraphicsSampleLocator& m_locator;
-    GraphicsFrameError m_error = GraphicsFrameError::None;
+    GraphicsFrameError m_error = GraphicsFrameError::NoError;
 };
 
 class FrameReader final : public TaggedRecord::RecordReader
@@ -120,7 +120,7 @@ private:
     }
 
     const GraphicsSampleProvider& m_provider;
-    GraphicsFrameError m_error = GraphicsFrameError::None;
+    GraphicsFrameError m_error = GraphicsFrameError::NoError;
 };
 
 // The fields ------------------------------------------------------------------------------------------------------
@@ -560,13 +560,13 @@ void describeFrame(Io& io, Metadata& metadata, Origin& origin, Images&& images, 
                   content.surfaces, content.sourceComponents);
     if (const Problem problem = reader.finish(); problem != Problem::None)
     {
-        if (reader.sampleError() != GraphicsFrameError::None) return {reader.sampleError(), ""};
+        if (reader.sampleError() != GraphicsFrameError::NoError) return {reader.sampleError(), ""};
         return {errorOf(problem), textOf(problem)};
     }
     constexpr auto known = static_cast<unsigned>(GraphicsFrameComponent::All);
     if ((static_cast<unsigned>(content.fileOrigin.component) & ~known) != 0U)
         return {GraphicsFrameError::InvalidInput, textOf(Problem::Damaged)};
-    return {GraphicsFrameError::None, ""};
+    return {GraphicsFrameError::NoError, ""};
 }
 } // namespace
 
@@ -580,7 +580,7 @@ GraphicsResult<std::size_t> writeGraphicsFrameRecord(
     const GraphicsFrameFileOrigin origin = GraphicsFrameAccess::fileOrigin(frame);
     describeFrame(writer, frame.metadata(), origin, frame.images(), frame.ranges(), frame.pointClouds(),
                   frame.surfaces(), frame.sourceComponents());
-    if (writer.sampleError() != GraphicsFrameError::None) return writer.sampleError();
+    if (writer.sampleError() != GraphicsFrameError::NoError) return writer.sampleError();
     if (writer.problem() != Problem::None) return {errorOf(writer.problem()), textOf(writer.problem())};
     return writer.size();
 }
@@ -590,7 +590,7 @@ GraphicsResult<GraphicsFrame> readGraphicsFrameRecord(
 {
     GraphicsFrameAssembler assembler(context);
     const auto [error, reason] = readContent(data, size, provider, assembler.content());
-    if (error != GraphicsFrameError::None) return {error, reason};
+    if (error != GraphicsFrameError::NoError) return {error, reason};
     return assembler.publish();
 }
 
@@ -599,8 +599,8 @@ GraphicsFrameError checkGraphicsFrameRecord(
 {
     GraphicsFrameAssembler assembler(context);
     const GraphicsFrameError error = readContent(data, size, provider, assembler.content()).first;
-    if (error != GraphicsFrameError::None) return error;
-    return assembler.content().hasValidStructure() ? GraphicsFrameError::None : GraphicsFrameError::InvalidInput;
+    if (error != GraphicsFrameError::NoError) return error;
+    return assembler.content().hasValidStructure() ? GraphicsFrameError::NoError : GraphicsFrameError::InvalidInput;
 }
 
 GraphicsResult<std::size_t> writeGraphicsSampleLayoutRecord(

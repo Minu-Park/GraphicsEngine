@@ -171,7 +171,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
     {
         const auto error = VtkPolyDataGeometry::addPointCloud(
             builder, "point-cloud", "Point Cloud", kImportedGeometryGroup, polyData, coordinateUnit(polyData));
-        if (error != GraphicsFrameError::None)
+        if (error != GraphicsFrameError::NoError)
         {
             return GraphicsFrameFileLoadResult::frameFailure(
                 error,
@@ -184,7 +184,7 @@ GraphicsFrameFileLoadResult loadGeometry(const QString& filePath, GraphicsFrameC
 
     const auto error = VtkPolyDataGeometry::addSurface(
         builder, "surface", "Surface", kImportedGeometryGroup, polyData, coordinateUnit(polyData));
-    if (error != GraphicsFrameError::None)
+    if (error != GraphicsFrameError::NoError)
     {
         const bool lines = error == GraphicsFrameError::InvalidInput
             && polyData->GetNumberOfPolys() == 0 && polyData->GetNumberOfStrips() == 0;
@@ -536,7 +536,7 @@ GraphicsFrameFileLoadResult loadVtkDepthPng(
     // refusal never triggers an unmanaged decoder allocation.
     GraphicsFrameAssembler builder(context);
     DepthRasterSamples samples;
-    if (const auto error = samples.reserve(builder, sampleCount, png.bitDepth == 16); error != GraphicsFrameError::None)
+    if (const auto error = samples.reserve(builder, sampleCount, png.bitDepth == 16); error != GraphicsFrameError::NoError)
         return depthStorageRefused(error);
 
     const std::uint8_t rangeBits = png.significantBits > 0
