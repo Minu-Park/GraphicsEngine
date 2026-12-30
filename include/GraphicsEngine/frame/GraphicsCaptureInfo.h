@@ -40,7 +40,7 @@ enum class GraphicsClock : std::uint8_t
 {
     // Frame records store these values: only append.
     /** No capture time. */
-    None,
+    NoClock,
     /**
      * Starts at an arbitrary moment chosen by the device. Compare it only with times of the same device, as long as the
      * device did not restart its clock.
@@ -66,13 +66,13 @@ struct GraphicsCaptureTime
     std::uint64_t ticks = 0;
     /** Zero when the device does not report its tick rate; the ticks then only give an order. */
     std::uint64_t ticksPerSecond = 0;
-    GraphicsClock clock = GraphicsClock::None;
+    GraphicsClock clock = GraphicsClock::NoClock;
 
     /** @brief Returns the time since the epoch, or nothing without a time, a known rate or enough range. */
     [[nodiscard]] std::optional<std::uint64_t> nanoseconds() const noexcept
     {
         constexpr std::uint64_t perSecond = 1'000'000'000U;
-        if (clock == GraphicsClock::None || ticksPerSecond == 0U) return std::nullopt;
+        if (clock == GraphicsClock::NoClock || ticksPerSecond == 0U) return std::nullopt;
         const std::uint64_t seconds = ticks / ticksPerSecond;
         if (seconds >= (std::numeric_limits<std::uint64_t>::max)() / perSecond) return std::nullopt;
         // The fraction is below one second, so a double holds it to far less than a nanosecond.
@@ -135,7 +135,7 @@ enum class GraphicsDistortionModel : std::uint8_t
     /** The producer did not report whether and how the lens distorts. */
     Unspecified,
     /** The image has no distortion. */
-    None,
+    NoDistortion,
     /** Radial and tangential, with the coefficients k1, k2, p1, p2, k3, k4, k5, k6. */
     BrownConrady
 };

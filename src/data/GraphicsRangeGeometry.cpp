@@ -43,8 +43,9 @@ struct RangeAuxiliaryField
 {
     RangeFrameChannel channel;
     GraphicsFieldCopy values;
+    MeasurementFieldIdentity descriptor;
 
-    void addTo(GraphicsResourceSamples& samples, const RangeFrame& frame, GraphicsPointSet& points) const
+    void addTo(GraphicsResourceSamples& samples, GraphicsPointSet& points) const
     {
         const bool isIntensity = channel == RangeFrameChannel::Intensity;
         const bool isConfidence = channel == RangeFrameChannel::Confidence;
@@ -53,7 +54,7 @@ struct RangeAuxiliaryField
                                       : GraphicsChannelRole::Unknown;
         ScalarField& field = points.scalarFields.emplace_back();
         field.name = isIntensity ? "Intensity" : isConfidence ? "Confidence" : channel.name();
-        field.descriptor = rangeFrameDescriptor(frame, channel);
+        field.descriptor = descriptor;
         field.descriptor.sampleKind = MeasurementSampleKind::Point;
         values.addTo(samples, role, field.values);
     }
@@ -80,16 +81,16 @@ struct RangePointRegions
             if (!colors) return colors.error();
             rgb = std::move(colors).value();
         }
-        if (!includeScalarFields) return GraphicsFrameError::None;
+        if (!includeScalarFields) return GraphicsFrameError::NoError;
         for (const RangeFrameChannel& channel : rangeFrameChannels(*source))
         {
             if (channel == RangeFrameChannel::Range) continue;
             GraphicsFieldCopy values(source.frame(), *rangeFrameField(*source, channel));
             if (!values) continue;
-            if (const auto error = values.reserve(builder, pointCount); error != GraphicsFrameError::None) return error;
-            fields.push_back({channel, std::move(values)});
+            if (const auto error = values.reserve(builder, pointCount); error != GraphicsFrameError::NoError) return error;
+            fields.push_back({channel, std::move(values), rangeFrameDescriptor(source, channel)});
         }
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     }
 
     /** Writes the samples of one row that have a position; the first one becomes `point`. */
@@ -142,7 +143,7 @@ struct RangePointRegions
         for (RangeAuxiliaryField& field : fields)
         {
             field.values.seal(builder);
-            field.addTo(samples, frame, points);
+            field.addTo(samples, points);
         }
     }
 };
@@ -269,11 +270,11 @@ public:
     /** Nothing for a field that the points do not have or that has several values at one place. */
     [[nodiscard]] std::optional<GraphicsFieldCopy> copy(const GraphicsField& field)
     {
-        if (!field || m_error != GraphicsFrameError::None) return std::nullopt;
+        if (!field || m_error != GraphicsFrameError::NoError) return std::nullopt;
         std::optional<GraphicsFieldCopy> copied(std::in_place, m_frame, field);
         if (!*copied || !m_grid.agree(copied->reader())) return std::nullopt;
         m_error = copied->reserve(m_builder, m_grid.points.size());
-        if (m_error != GraphicsFrameError::None) return std::nullopt;
+        if (m_error != GraphicsFrameError::NoError) return std::nullopt;
         copied->write(m_grid.points.data(), 0, 0U, m_grid.points.size());
         copied->seal(m_builder);
         return copied;
@@ -283,7 +284,7 @@ private:
     GraphicsFrameAssembler& m_builder;
     const GraphicsFrame& m_frame;
     const GridPoints& m_grid;
-    GraphicsFrameError m_error = GraphicsFrameError::None;
+    GraphicsFrameError m_error = GraphicsFrameError::NoError;
 };
 
 /** Whether a scalar field only repeats the Z coordinate, as the one of a mesh that was made from a Range does. */
@@ -394,7 +395,7 @@ GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, co
         added.descriptor = std::move(descriptor);
         grid.scalars.push_back(std::move(*values));
     }
-    if (fields.error() != GraphicsFrameError::None) return fields.error();
+    if (fields.error() != GraphicsFrameError::NoError) return fields.error();
     return grid;
 }
 }
@@ -467,7 +468,7 @@ GraphicsResult<GraphicsPointCloudHandle> GraphicsRangeGeometry::buildPointCloud(
     RangePointRegions points;
     const auto error = points.reserve(builder, frameHandle, range, cloud.pointCount, includeColors,
                                       includeColors && includeScalarFields);
-    if (error != GraphicsFrameError::None) return error;
+    if (error != GraphicsFrameError::NoError) return error;
     if (stop.requested()) return GraphicsFrameError::InvalidInput;
 
     range.visitPositions([&](const auto& positions) {
@@ -551,7 +552,7 @@ GraphicsResult<GraphicsSurfaceHandle> GraphicsRangeGeometry::buildSurfaceMesh(
     GraphicsFrameAssembler builder(context);
     RangePointRegions points;
     const auto error = points.reserve(builder, frameHandle, range, validPointCount, true, true);
-    if (error != GraphicsFrameError::None) return error;
+    if (error != GraphicsFrameError::NoError) return error;
     auto triRes = builder.reserve<std::uint32_t>(triangleCount * 3U);
     if (!triRes) return triRes.error();
     GraphicsWriteRegion<std::uint32_t> triRegion = std::move(triRes).value();

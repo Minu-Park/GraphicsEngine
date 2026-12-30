@@ -774,13 +774,13 @@ public:
     {
         using Action = GraphicsImportAction;
         using Reason = GraphicsMaterializeReason;
-        if (allocation.state() != GraphicsAllocationState::Published) return {Action::Invalid, Reason::None};
+        if (allocation.state() != GraphicsAllocationState::Published) return {Action::Invalid, Reason::NotCopied};
         const bool shareable = dynamic_cast<const GraphicsSharedAllocation*>(&allocation) != nullptr;
         const std::uint64_t domain = allocation.domainId();
         if (domain == m_domainId)
         {
             if (m_kind == ManagedBackingKind::Shared && !shareable) return {Action::Materialize, Reason::NotShareable};
-            return {Action::Admitted, Reason::None};
+            return {Action::Admitted, Reason::NotCopied};
         }
         if (domain != 0U) return {Action::Materialize, Reason::ForeignDomain};
         const GraphicsAllocationOrigin origin = allocation.origin();
@@ -788,13 +788,13 @@ public:
             || (origin != GraphicsAllocationOrigin::LocalHeap && origin != GraphicsAllocationOrigin::Adopted
                 && origin != GraphicsAllocationOrigin::Borrowed))
         {
-            return {Action::Invalid, Reason::None};
+            return {Action::Invalid, Reason::NotCopied};
         }
         if (m_kind == ManagedBackingKind::Shared) return {Action::Materialize, Reason::NotShareable};
         // The builder refuses span-only Immutable owner borrows in a Managed context because a span cannot
         // attribute or deduplicate its owner's block; import follows the same single rule and copies them.
         if (!allocation.attributesWholeBlock()) return {Action::Materialize, Reason::UnattributedBorrow};
-        return {Action::Rebind, Reason::None};
+        return {Action::Rebind, Reason::NotCopied};
     }
 
     GraphicsResult<std::size_t> rebindExternal(

@@ -10,6 +10,7 @@
 
 #include "engine/analysis/HistogramBinMode.h"
 #include "engine/GraphicsSceneTypes.h"
+#include "graphics/data/MeasurementIdentity.h"
 #include <GraphicsEngine/GraphicsFrame.h>
 
 #include <QColor>
@@ -198,7 +199,7 @@ struct AnalysisSeries
     QVector<double> x;
     QVector<double> y;
     /** Semantic field represented by this series. */
-    MeasurementFieldDescriptor field;
+    MeasurementFieldIdentity field;
     /** Exact histogram boundaries, when this series is a histogram. */
     QVector<double> binEdges;
     /** Integral histogram counts corresponding to binEdges. */
@@ -230,7 +231,7 @@ struct AnalysisStatistics
     // Population standard deviation over the complete set of valid samples.
     double stddev = 0.0;
     /** Semantic field summarized by this row. */
-    MeasurementFieldDescriptor field;
+    MeasurementFieldIdentity field;
     /** Number of source observations offered to the reducer. */
     std::uint64_t total = 0;
 };
@@ -246,11 +247,11 @@ struct AnalysisDataset
     QString xLabel;
     QString yLabel;
     /** Semantic independent-axis field, when available. */
-    MeasurementFieldDescriptor xField;
+    MeasurementFieldIdentity xField;
     /** Alternate independent-axis field used when a Projection axis is toggled. */
-    MeasurementFieldDescriptor projectionYField;
+    MeasurementFieldIdentity projectionYField;
     /** Shared semantic dependent-axis field, when available. */
-    MeasurementFieldDescriptor yField;
+    MeasurementFieldIdentity yField;
     // Series/statistics values are stored in these units when present. The
     // plot/table may convert them again when the display preference changes.
     std::optional<GraphicsLengthUnit> xUnit;

@@ -66,7 +66,7 @@ inline GraphicsFrameError addVtkSamples(
             for (std::size_t channel = 0U; channel < channels.size(); ++channel)
                 *target++ = stored[tuple * components + channel];
         samples.add(builder.seal(std::move(region).value()), channels);
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     };
     switch (array.GetDataType())
     {

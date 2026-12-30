@@ -254,7 +254,7 @@ public:
     [[nodiscard]] std::optional<double> value(const int column, const int row) const noexcept
     {
         if (column < 0 || row < 0 || column >= m_width || row >= m_height) return std::nullopt;
-        if (m_word != Word::None) return wordValue(column, row);
+        if (m_word != Word::NoWord) return wordValue(column, row);
         std::uint64_t code = 0U;
         if (!read(column, row, code)) return std::nullopt;
         return graphics_channel_detail::number(code, m_channel.type, m_channel.bits);
@@ -418,7 +418,7 @@ private:
     /** The kinds of ordinary numbers that value() reads directly. */
     enum class Word : std::uint8_t
     {
-        None,
+        NoWord,
         Unsigned8,
         Unsigned16,
         Unsigned32,
@@ -502,7 +502,7 @@ private:
     /** The bits of an integer of more than 53 bits. Returns false for a missing sample. */
     [[nodiscard]] bool wideCode(const int column, const int row, std::uint64_t& code) const noexcept
     {
-        if (m_word == Word::None) return read(column, row, code);
+        if (m_word == Word::NoWord) return read(column, row, code);
         std::memcpy(&code, m_firstWord + row * m_rowStepBytes + column * m_columnStepBytes, sizeof(code));
         return true;
     }
@@ -663,8 +663,8 @@ private:
             : matches<std::int64_t>()    ? Word::Signed64
             : matches<float>()           ? Word::Float32
             : matches<double>()          ? Word::Float64
-                                         : Word::None;
-        if (m_word == Word::None) return;
+                                         : Word::NoWord;
+        if (m_word == Word::NoWord) return;
         m_firstWord = wordAt(0);
         m_rowStepBytes = static_cast<std::ptrdiff_t>(m_rowStepBits / 8);
         m_columnStepBytes = static_cast<std::ptrdiff_t>(m_columnStepBits / 8);
@@ -782,7 +782,7 @@ private:
     int m_width = 0;
     int m_height = 0;
     Loop m_loop = Loop::Any;
-    Word m_word = Word::None;
+    Word m_word = Word::NoWord;
     const std::uint8_t* m_firstWord = nullptr;
     std::ptrdiff_t m_rowStepBytes = 0;
     std::ptrdiff_t m_columnStepBytes = 0;

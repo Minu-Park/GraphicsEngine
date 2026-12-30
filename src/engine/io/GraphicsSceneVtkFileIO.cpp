@@ -603,7 +603,7 @@ struct ExportGeometry
             const bool isExact = valuesFitDouble(field.values, values);
             fitPly = fitPly && isExact;
             fitVtp = fitVtp && (isExact || type == VTK_TYPE_INT64 || type == VTK_TYPE_UINT64);
-            fields.push_back({field.name.empty() ? field.descriptor.id : field.name, std::move(values), type});
+            fields.push_back({field.name, std::move(values), type});
         }
     }
 
@@ -713,12 +713,12 @@ GraphicsFrameError addVtkColors(GraphicsFrameAssembler& builder,
 {
     if (!pointData)
     {
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     }
     vtkDataArray* array = pointData->GetArray("RGB");
     if (!array || array->GetNumberOfTuples() != count || array->GetNumberOfComponents() != 3)
     {
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     }
     const std::size_t sampleCount = static_cast<std::size_t>(count);
     if (sampleCount > (std::numeric_limits<std::size_t>::max)() / 3U)
@@ -743,7 +743,7 @@ GraphicsFrameError addVtkColors(GraphicsFrameAssembler& builder,
     samples.add(builder.seal(std::move(region).value()),
                 {{GraphicsChannelRole::Red, &color.red}, {GraphicsChannelRole::Green, &color.green},
                  {GraphicsChannelRole::Blue, &color.blue}});
-    return GraphicsFrameError::None;
+    return GraphicsFrameError::NoError;
 }
 
 // VTI can describe a regular in-plane grid without providing per-sample XY.
@@ -882,16 +882,16 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     const auto readField = [&](vtkDataArray& stored, const VtkFieldNames& names, const GraphicsChannelRole role,
                                GraphicsField& field) {
         if (const auto error = addVtkSamples(builder, samples, stored, {{role, &field.samples}});
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return error;
         if (vtkDataArray* const validity = vtkScalars(pointData, names.validity.c_str(), count))
             if (const auto error = addVtkSamples(builder, samples, *validity, {{GraphicsChannelRole::Validity, &field.validity}});
-                error != GraphicsFrameError::None)
+                error != GraphicsFrameError::NoError)
                 return error;
         field.scale = vtkDoubleField(data->GetFieldData(), names.scale.c_str()).value_or(1.0);
         field.offset = vtkDoubleField(data->GetFieldData(), names.offset.c_str()).value_or(0.0);
         field.invalidValue = vtkNumberField(data->GetFieldData(), names.invalidValue.c_str());
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     };
     for (const auto& [names, role, member] : vtkRangeFields())
     {
@@ -899,7 +899,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         // Another program may only have written calibrated heights.
         if (stored == nullptr && member == &RangeFrame::z) stored = vtkScalars(pointData, "Z", count);
         if (stored == nullptr) continue;
-        if (const auto error = readField(*stored, names, role, frame.*member); error != GraphicsFrameError::None)
+        if (const auto error = readField(*stored, names, role, frame.*member); error != GraphicsFrameError::NoError)
             return storageRefused(error, names.samples.c_str());
     }
     if (!frame.z)
@@ -908,7 +908,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                            QStringLiteral("The VTK structured data has no Range or Z array."),
                            GraphicsSceneFileKind::DepthRaster);
     }
-    if (const auto error = addVtkColors(builder, samples, pointData, count, frame.color); error != GraphicsFrameError::None)
+    if (const auto error = addVtkColors(builder, samples, pointData, count, frame.color); error != GraphicsFrameError::NoError)
         return storageRefused(error, "RGB");
 
     auto used = vtkFixedArrayNames();
@@ -930,7 +930,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         field.name = text("Name");
         readVtkDescriptor(data->GetFieldData(), vtkScalarDescriptorNames(scalar), field.descriptor);
         if (const auto error = readField(*stored, names, GraphicsChannelRole::Unknown, field.values);
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return storageRefused(error, "scalar field");
         used.insert({names.samples, names.validity});
     }
@@ -945,7 +945,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         if (utf8Name.empty()) continue;
         field.name = rangeScalarFieldName(frame, utf8Name);
         if (const auto error = addVtkSamples(builder, samples, *stored, {{GraphicsChannelRole::Unknown, &field.values.samples}});
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return storageRefused(error, "scalar field");
         frame.scalarFields.push_back(std::move(field));
     }
@@ -968,7 +968,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             if (const auto error = addVtkSamples(builder, samples, *points->GetData(),
                                                  {{GraphicsChannelRole::CoordinateA, &frame.x.samples},
                                                   {GraphicsChannelRole::CoordinateB, &frame.y.samples}});
-                error != GraphicsFrameError::None)
+                error != GraphicsFrameError::NoError)
                 return storageRefused(error, "XY coordinate");
             // The coordinates of a file are millimetres.
             frame.x.scale = frame.y.scale =
@@ -1075,14 +1075,9 @@ GraphicsFileSaveResult writePly(const ExportGeometry& geometry, const QString& f
     if (!geometry.points) return failure(QStringLiteral("No exportable 3D geometry is available."));
     if (geometry.colorDeclared && geometry.colorType == VTK_VOID)
         return failure(QStringLiteral("Point color type cannot be preserved in PLY. Save as GFD instead."));
-    for (auto field = geometry.fields.begin(); field != geometry.fields.end(); ++field)
-    {
-        if (!acceptsPlyScalarName(field->name, QString::fromStdString(field->name))
-            || std::any_of(geometry.fields.begin(), field, [&](const auto& other) { return other.name == field->name; }))
-        {
+    for (const ExportField& field : geometry.fields)
+        if (!acceptsPlyScalarName(field.name, QString::fromStdString(field.name)))
             return failure(QStringLiteral("A scalar field name cannot be preserved in PLY. Save as GFD instead."));
-        }
-    }
 
     if (!geometry.fitPly)
         return failure(QStringLiteral("PLY cannot hold all 64-bit integers of this data. Save as GFD instead."));
@@ -1208,16 +1203,10 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
         return failure(QStringLiteral("Point color type cannot be preserved in VTP. Save as GFD instead."));
 
     // VTK replaces an array with the same name, so a measurement would be lost without a word.
-    std::vector<ExportField>& fields = exported->fields;
-    for (auto field = fields.begin(); field != fields.end(); ++field)
-    {
-        if (field->name.empty()) field->name = "ScalarField";
-        if ((source.color() && field->name == "RGB") || !std::all_of(field->name.begin(), field->name.end(), isVtkArrayCharacter)
-            || std::any_of(fields.begin(), field, [&](const auto& other) { return other.name == field->name; }))
-        {
+    for (const ExportField& field : exported->fields)
+        if ((source.color() && field.name == "RGB")
+            || !std::all_of(field.name.begin(), field.name.end(), isVtkArrayCharacter))
             return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));
-        }
-    }
 
     if (!exported->fitVtp)
         return failure(QStringLiteral("These 64-bit integers cannot be preserved in VTP. Save as GFD instead."));
@@ -1264,7 +1253,7 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
             }
         polyData->GetPointData()->AddArray(array);
     }
-    for (const ExportField& field : fields) addField(polyData->GetPointData(), field, pointCount);
+    for (const ExportField& field : exported->fields) addField(polyData->GetPointData(), field, pointCount);
     addVtkStringField(polyData->GetFieldData(), kVtkFormatField, exported->triangles ? "SurfaceMesh" : "PointCloud");
     if (source.lengthUnit() != GraphicsLengthUnit::Unspecified)
         addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(source.lengthUnit()));

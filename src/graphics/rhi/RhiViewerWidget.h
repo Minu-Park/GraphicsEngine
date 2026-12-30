@@ -52,7 +52,7 @@ public:
     void setSurfaceRenderOptions(const SurfaceRenderOptions&);
     [[nodiscard]] const SurfaceRenderOptions& surfaceRenderOptions() const noexcept { return m_surfaceOptions; }
     void setPointCloudRenderOptions(const PointCloudRenderOptions&);
-    [[nodiscard]] std::optional<ScalarRange> pinnedScalarRange(bool surface) const { return m_core.pinnedScalarRange(surface); }
+    [[nodiscard]] const PinnedScalarRanges& pinnedScalarRanges(bool surface) const { return m_core.pinnedScalarRanges(surface); }
     [[nodiscard]] const PointCloudRenderOptions& pointCloudRenderOptions() const noexcept { return m_cloudOptions; }
     void setInitialViewHint(std::optional<InitialView3D> hint);
     [[nodiscard]] std::optional<InitialView3D> establishedView() const { return m_established; }

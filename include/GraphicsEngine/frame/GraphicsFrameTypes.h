@@ -163,7 +163,7 @@ struct GraphicsFrameAccess;
 enum class GraphicsFrameComponent : std::uint8_t
 {
     // Frame records store these values: only append.
-    None = 0U,
+    NoComponent = 0U,
     Image = 1U << 0U,
     Range = 1U << 1U,
     PointCloud = 1U << 2U,
@@ -192,7 +192,7 @@ struct GraphicsFrameFileOrigin
 {
     bool loaded = false;
     /** Component that the file itself held, when it held only one kind. */
-    GraphicsFrameComponent component = GraphicsFrameComponent::None;
+    GraphicsFrameComponent component = GraphicsFrameComponent::NoComponent;
 };
 
 /**
@@ -500,24 +500,24 @@ struct GraphicsFrameContent
 
     [[nodiscard]] bool isValid() const
     {
-        return validationFailure().code == ValidationError::None;
+        return validationFailure().code == ValidationError::NoError;
     }
 
     /** Like isValid(), without the rules that read samples; for content whose samples cannot be read yet. */
     [[nodiscard]] bool hasValidStructure() const
     {
-        return validationFailure(false).code == ValidationError::None;
+        return validationFailure(false).code == ValidationError::NoError;
     }
 
     /** @brief Formats diagnostics only after the allocation-free rule evaluation rejects a frame. */
     [[nodiscard]] std::string validationFailureReason() const
     {
         const auto failure = validationFailure();
-        if (failure.code == ValidationError::None) return {};
+        if (failure.code == ValidationError::NoError) return {};
         const char* message = "";
         switch (failure.code)
         {
-        case ValidationError::None: break;
+        case ValidationError::NoError: break;
         case ValidationError::EmptyId: message = " has an empty id"; break;
         case ValidationError::InvalidPayload: message = ": "; break;
         case ValidationError::InvalidView: message = " has an initial view that is not finite"; break;
@@ -553,14 +553,14 @@ struct GraphicsFrameContent
 private:
     enum class ValidationError : std::uint8_t
     {
-        None, EmptyId, InvalidPayload, InvalidView, DuplicateId, EmptyFrame, UnsupportedRegistration,
+        NoError, EmptyId, InvalidPayload, InvalidView, DuplicateId, EmptyFrame, UnsupportedRegistration,
         UnknownRegistration, UnexpectedTarget, MissingTarget, RangeTargetNotFound,
         InvalidSourceGrid, InvalidSourceReference, InvalidCapture, InvalidRasterCoverage, PoseOnPixelGrid,
         InvalidFrameAttributes, InvalidId, InvalidText, InvalidFrameText, TooManyResources
     };
     struct ValidationFailure
     {
-        ValidationError code = ValidationError::None;
+        ValidationError code = ValidationError::NoError;
         const GraphicsResourceDescriptor* descriptor = nullptr;
         const char* kind = nullptr;
         bool imageRegistration = false;
@@ -822,7 +822,7 @@ private:
         for (const auto& resource : resources)
         {
             const auto failure = sourceReferencesFailure(resource.descriptor);
-            if (failure.code != ValidationError::None) return failure;
+            if (failure.code != ValidationError::NoError) return failure;
         }
         return {};
     }
@@ -869,11 +869,11 @@ private:
             return {};
         };
         // Short circuit in resource order so invalid later resources cannot change the first diagnostic.
-        auto failure = inspect(images, "image"); if (failure.code != ValidationError::None) return failure;
-        failure = inspect(ranges, "range"); if (failure.code != ValidationError::None) return failure;
-        failure = inspect(pointClouds, "point-cloud"); if (failure.code != ValidationError::None) return failure;
-        failure = inspect(surfaces, "surface"); if (failure.code != ValidationError::None) return failure;
-        failure = inspect(sourceComponents, "source-component"); if (failure.code != ValidationError::None) return failure;
+        auto failure = inspect(images, "image"); if (failure.code != ValidationError::NoError) return failure;
+        failure = inspect(ranges, "range"); if (failure.code != ValidationError::NoError) return failure;
+        failure = inspect(pointClouds, "point-cloud"); if (failure.code != ValidationError::NoError) return failure;
+        failure = inspect(surfaces, "surface"); if (failure.code != ValidationError::NoError) return failure;
+        failure = inspect(sourceComponents, "source-component"); if (failure.code != ValidationError::NoError) return failure;
         if (!hasResources()) return {ValidationError::EmptyFrame};
         TextProblem texts;
         checkText(texts, metadata);
@@ -883,14 +883,14 @@ private:
         for (const auto& source : sourceComponents)
             if (!source.descriptor.derivedFromSources.empty())
                 return {ValidationError::InvalidSourceReference, &source.descriptor};
-        failure = samplesFailure(images, "image", readSamples); if (failure.code != ValidationError::None) return failure;
-        failure = samplesFailure(ranges, "range", readSamples); if (failure.code != ValidationError::None) return failure;
-        failure = samplesFailure(pointClouds, "point-cloud", readSamples); if (failure.code != ValidationError::None) return failure;
-        failure = samplesFailure(surfaces, "surface", readSamples); if (failure.code != ValidationError::None) return failure;
-        failure = verifySourceReferences(images); if (failure.code != ValidationError::None) return failure;
-        failure = verifySourceReferences(ranges); if (failure.code != ValidationError::None) return failure;
-        failure = verifySourceReferences(pointClouds); if (failure.code != ValidationError::None) return failure;
-        failure = verifySourceReferences(surfaces); if (failure.code != ValidationError::None) return failure;
+        failure = samplesFailure(images, "image", readSamples); if (failure.code != ValidationError::NoError) return failure;
+        failure = samplesFailure(ranges, "range", readSamples); if (failure.code != ValidationError::NoError) return failure;
+        failure = samplesFailure(pointClouds, "point-cloud", readSamples); if (failure.code != ValidationError::NoError) return failure;
+        failure = samplesFailure(surfaces, "surface", readSamples); if (failure.code != ValidationError::NoError) return failure;
+        failure = verifySourceReferences(images); if (failure.code != ValidationError::NoError) return failure;
+        failure = verifySourceReferences(ranges); if (failure.code != ValidationError::NoError) return failure;
+        failure = verifySourceReferences(pointClouds); if (failure.code != ValidationError::NoError) return failure;
+        failure = verifySourceReferences(surfaces); if (failure.code != ValidationError::NoError) return failure;
         for (const auto& range : ranges)
             if (range.descriptor.capture.pose
                 && range.payload.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid)
@@ -902,19 +902,19 @@ private:
                     return {ValidationError::UnsupportedRegistration, &resource.descriptor};
             return {};
         };
-        failure = unsupported(ranges); if (failure.code != ValidationError::None) return failure;
-        failure = unsupported(pointClouds); if (failure.code != ValidationError::None) return failure;
-        failure = unsupported(surfaces); if (failure.code != ValidationError::None) return failure;
-        failure = unsupported(sourceComponents); if (failure.code != ValidationError::None) return failure;
+        failure = unsupported(ranges); if (failure.code != ValidationError::NoError) return failure;
+        failure = unsupported(pointClouds); if (failure.code != ValidationError::NoError) return failure;
+        failure = unsupported(surfaces); if (failure.code != ValidationError::NoError) return failure;
+        failure = unsupported(sourceComponents); if (failure.code != ValidationError::NoError) return failure;
         const auto noGridReference = [](const auto& resources) -> ValidationFailure {
             for (const auto& resource : resources)
                 if (!resource.descriptor.sourceGridResourceId.empty())
                     return {ValidationError::InvalidSourceGrid, &resource.descriptor};
             return {};
         };
-        failure = noGridReference(images); if (failure.code != ValidationError::None) return failure;
-        failure = noGridReference(ranges); if (failure.code != ValidationError::None) return failure;
-        failure = noGridReference(sourceComponents); if (failure.code != ValidationError::None) return failure;
+        failure = noGridReference(images); if (failure.code != ValidationError::NoError) return failure;
+        failure = noGridReference(ranges); if (failure.code != ValidationError::NoError) return failure;
+        failure = noGridReference(sourceComponents); if (failure.code != ValidationError::NoError) return failure;
         const auto inspectGridReference = [this](const auto& resources) -> ValidationFailure {
             for (const auto& resource : resources) {
                 const auto& descriptor = resource.descriptor;
@@ -928,8 +928,8 @@ private:
             }
             return {};
         };
-        failure = inspectGridReference(pointClouds); if (failure.code != ValidationError::None) return failure;
-        failure = inspectGridReference(surfaces); if (failure.code != ValidationError::None) return failure;
+        failure = inspectGridReference(pointClouds); if (failure.code != ValidationError::NoError) return failure;
+        failure = inspectGridReference(surfaces); if (failure.code != ValidationError::NoError) return failure;
         for (const auto& image : images) {
             const auto& descriptor = image.descriptor;
             if (static_cast<std::uint8_t>(descriptor.registration)

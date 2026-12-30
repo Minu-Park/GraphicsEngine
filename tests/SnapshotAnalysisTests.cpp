@@ -6,6 +6,7 @@
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/analysis/MeasurementSnapshot.h"
 #include "engine/analysis/AnalysisCalculator.h"
+#include "engine/analysis/AnalysisComparison.h"
 
 #include <QImage>
 #include <QtTest/QtTest>
@@ -93,6 +94,36 @@ AnalysisRequest fullRequest(const AnalysisMode mode, const AnalysisSourceKind ki
     request.region.width = 4;
     request.region.height = 2;
     return request;
+}
+
+template <typename T>
+std::shared_ptr<const GraphicsFrame> typedScalarRangeRoot(const std::string& name, const std::vector<T>& values,
+                                                          const MeasurementFieldDescriptor& descriptor = {},
+                                                          const double scale = 1.0, const double offset = 0.0)
+{
+    GraphicsFrameBuilder builder;
+    auto range = builder.addRange("range", static_cast<int>(values.size()), 1);
+    range->lengthUnit = GraphicsLengthUnit::Millimeter;
+    const std::vector<float> z(values.size(), 1.0F);
+    range.addZ(z.data());
+    range.addScalarField(name, values.data(), descriptor);
+    range->scalarFields.back().values.scale = scale;
+    range->scalarFields.back().values.offset = offset;
+    auto published = builder.publish();
+    return published ? std::make_shared<const GraphicsFrame>(std::move(published).value()) : nullptr;
+}
+
+AnalysisResult measureRangeScalar(const std::shared_ptr<const GraphicsFrame>& root, const std::string& name)
+{
+    const auto snapshot = MeasurementSnapshot::fromGraphicsFrame(
+        root, "range", AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::scalar(name));
+    if (!snapshot) return {};
+    AnalysisRequest request = fullRequest(AnalysisMode::Measure, AnalysisSourceKind::RangeFrame);
+    request.rangeChannel = RangeFrameChannel::scalar(name);
+    request.region.center = QPointF(0.5, 0.0);
+    request.region.width = 2.0;
+    request.region.height = 1.0;
+    return GraphicsViewer::calculateSnapshotAnalysis(request, *snapshot);
 }
 
 void compareStatistics(const AnalysisResult& left, const AnalysisResult& right)
@@ -537,6 +568,65 @@ private slots:
         QCOMPARE(total, std::uint64_t(2));
         QVERIFY(series.binEdges.front() <= -7.0);
         QVERIFY(series.binEdges.back() >= 8.0);
+    }
+
+    void rangeScalarDescriptorsCarryStoredTypeAndBits()
+    {
+        const auto u8 = typedScalarRangeRoot<std::uint8_t>("Reading", {10, 20});
+        const auto u16 = typedScalarRangeRoot<std::uint16_t>("Reading", {10, 20});
+        const auto s8 = typedScalarRangeRoot<std::int8_t>("Reading", {10, 20});
+        QVERIFY(u8 && u16 && s8);
+        const auto a = measureRangeScalar(u8, "Reading");
+        const auto b = measureRangeScalar(u16, "Reading");
+        const auto c = measureRangeScalar(s8, "Reading");
+        QVERIFY2(a.isReady(), qPrintable(a.diagnostic));
+        QVERIFY2(b.isReady(), qPrintable(b.diagnostic));
+        QVERIFY2(c.isReady(), qPrintable(c.diagnostic));
+        QCOMPARE(a.dataset->statistics.front().field.bitsPerSample, std::uint8_t{8});
+        QCOMPARE(b.dataset->statistics.front().field.bitsPerSample, std::uint8_t{16});
+        QCOMPARE(c.dataset->statistics.front().field.bitsPerSample, std::uint8_t{8});
+        QCOMPARE(a.dataset->statistics.front().field.displayName, std::string("Reading"));
+
+        QVERIFY(compareAnalysisStatistics(a, a).isComparable());
+        const auto differentBits = compareAnalysisStatistics(a, b);
+        QVERIFY(!differentBits.isComparable());
+        QCOMPARE(differentBits.mismatches, QVector<AnalysisComparisonMismatch>{AnalysisComparisonMismatch::QuantityOrUnit});
+        const auto differentTypes = compareAnalysisStatistics(a, c);
+        QVERIFY(!differentTypes.isComparable());
+        QCOMPARE(differentTypes.mismatches, QVector<AnalysisComparisonMismatch>{AnalysisComparisonMismatch::QuantityOrUnit});
+
+        // A producer descriptor keeps its name, unit, domain and known bit count; only bits it left open are filled.
+        const MeasurementFieldDescriptor given{"reading", "Given", "%", MeasurementValueDomain::Decoded,
+                                               MeasurementSampleKind::GridSample, 12};
+        const auto given16 = typedScalarRangeRoot<std::uint16_t>("Reading", {10, 20}, given);
+        const auto givenResult = measureRangeScalar(given16, "Reading");
+        QVERIFY2(givenResult.isReady(), qPrintable(givenResult.diagnostic));
+        const auto& field = givenResult.dataset->statistics.front().field;
+        QCOMPARE(field.id, std::string("reading"));
+        QCOMPARE(field.displayName, std::string("Given"));
+        QCOMPARE(field.unitSymbol, std::string("%"));
+        QCOMPARE(field.domain, MeasurementValueDomain::Decoded);
+        QCOMPARE(field.bitsPerSample, std::uint8_t{12});
+
+        // Codes and calibrated values without a unit are different quantities, even if the producer calls both native.
+        const MeasurementFieldDescriptor native{"reading", "Given", "", MeasurementValueDomain::Native,
+                                                MeasurementSampleKind::GridSample, 8};
+        const auto codes = measureRangeScalar(typedScalarRangeRoot<std::uint8_t>("Reading", {10, 20}, native), "Reading");
+        const auto scaled = measureRangeScalar(typedScalarRangeRoot<std::uint8_t>("Reading", {10, 20}, native, 0.5), "Reading");
+        QVERIFY(codes.isReady() && scaled.isReady());
+        QVERIFY(compareAnalysisStatistics(scaled, scaled).isComparable());
+        QVERIFY(!compareAnalysisStatistics(codes, scaled).isComparable());
+
+        // Calibration and a unit keep their existing comparison policy across stored types.
+        const auto calibrated8 = typedScalarRangeRoot<std::uint8_t>("Reading", {10, 20}, {}, 2.0, 1.0);
+        const auto calibrated16 = typedScalarRangeRoot<std::int16_t>("Reading", {10, 20}, {}, 2.0, 1.0);
+        const auto calibratedA = measureRangeScalar(calibrated8, "Reading");
+        const auto calibratedB = measureRangeScalar(calibrated16, "Reading");
+        QVERIFY2(calibratedA.isReady(), qPrintable(calibratedA.diagnostic));
+        QVERIFY2(calibratedB.isReady(), qPrintable(calibratedB.diagnostic));
+        const auto calibrated = compareAnalysisStatistics(calibratedA, calibratedB);
+        QVERIFY(calibrated.isComparable());
+        QCOMPARE(calibrated.deltas.front().mean.delta, std::optional<double>(0.0));
     }
 
     void refusesUnsupportedRequestsWithDiagnostics()

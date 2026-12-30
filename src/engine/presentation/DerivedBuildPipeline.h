@@ -144,7 +144,7 @@ struct DerivedBuildRequest
  */
 struct DerivedBuildResult
 {
-    GraphicsFrameError cloudError = GraphicsFrameError::None;
+    GraphicsFrameError cloudError = GraphicsFrameError::NoError;
     std::shared_ptr<GraphicsViewerPreparedRange> surface;
     /** Worker-packed RHI payload. */
     std::shared_ptr<GraphicsViewerPreparedDrawPayload> drawPayload;

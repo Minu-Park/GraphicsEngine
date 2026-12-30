@@ -37,6 +37,16 @@
 
 - `publish()` refuses an image whose `significantBits` are more than its samples have, for example 16 for Mono8. A histogram of such an image had 65536 codes before.
 
+- Results of two scalar fields with the same name are compared only if their numbers mean the same: unsigned with unsigned of the same bit count, and codes not with calibrated values. A field without a description was compared by its name alone before. Values with a unit or a calibration stay comparable.
+
+- `publish()` refuses point clouds and surfaces with two scalar fields of the same name or one without a name, as it does for a Range. Only the first of two such fields could be shown before.
+
+- With the range of the first frame, 3D colors that show a scalar field without naming it keep one range for each field. A new first field took over the range of the previous one before.
+
+- The lists of scalar fields show those of the visible tab and follow a changed display name. A chosen field that the frame does not have stays in the list as unavailable.
+
+- The frame headers can be included after X11 headers, which define `None` as a macro. The enumerators have their own names now: `GraphicsFrameError::NoError`, `GraphicsMaterializeReason::NotCopied`, `GraphicsClock::NoClock` and `GraphicsDistortionModel::NoDistortion`. The stored values are unchanged.
+
 - The status bar tells when the colors of a YCbCr image are assumed, because neither the producer nor the name of the format states matrix or range. The frame does not contain the assumption.
 
 - An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a YCbCr format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.

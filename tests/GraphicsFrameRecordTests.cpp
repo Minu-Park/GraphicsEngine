@@ -441,7 +441,7 @@ void storedBytesAreTheFormat()
     assert(bytes == fullRecord());
 
     const auto result = read(bytes, storage);
-    assert(result && errorOf(bytes, storage) == GraphicsFrameError::None);
+    assert(result && errorOf(bytes, storage) == GraphicsFrameError::NoError);
     assert(result.value().firstRange()->payload.intensity.invalidValue == (std::numeric_limits<std::uint64_t>::max)());
     assert(result.value().firstRange()->payload.z.invalidValue == -999 && result.value().firstRange()->payload.y.invalidValue == 0);
     const GraphicsFrame& frame = result.value();
@@ -708,7 +708,7 @@ void sourceLayoutsAndPhysicalPartsRoundTrip()
             record(17U, {place(1U, 0, 32, 8)})}),
         record(20U, {text(1U, "auxiliary"), field(16U, opaqueLayout), record(17U, {place(1U, 1, 64, 5)})})});
     const Bytes encoded = write(source.value(), storage);
-    assert(encoded == expected && errorOf(encoded, storage) == GraphicsFrameError::None);
+    assert(encoded == expected && errorOf(encoded, storage) == GraphicsFrameError::NoError);
     const auto restored = read(encoded, storage);
     assert(restored && restored.value().metadata().frameIndex == 0U
            && restored.value().sourceComponents().size() == 2U && !restored.value().hasImage());
@@ -816,8 +816,8 @@ void damagedRasterCoverageIsRefused()
     const Bytes valid = join({region(0, 1), region(2, 2)});
     const Bytes outside = join({region(0, 1), region(3, 2)});
     const Bytes missingPart = join({record(2U, {number(1U, 1)}), valid});
-    assert(standaloneError(valid) == GraphicsFrameError::None);
-    assert(frameError(valid) == GraphicsFrameError::None);
+    assert(standaloneError(valid) == GraphicsFrameError::NoError);
+    assert(frameError(valid) == GraphicsFrameError::NoError);
     for (const Bytes& damaged : {join({region(0, 1), region(2, 3)}),   // an unknown state
                                  join({region(0, 1), region(1, 2)})})  // overlapping regions
     {
@@ -827,7 +827,7 @@ void damagedRasterCoverageIsRefused()
     // Only a frame knows the grid: four columns here, in an image, which has no parts.
     for (const Bytes& unrelated : {outside, missingPart})
     {
-        assert(standaloneError(unrelated) == GraphicsFrameError::None);
+        assert(standaloneError(unrelated) == GraphicsFrameError::NoError);
         assert(frameError(unrelated) == GraphicsFrameError::InvalidInput);
     }
 }
@@ -1288,7 +1288,7 @@ void aliasRecordsRequestOnlyPhysicalParts()
     relocated.put<std::uint8_t>(0U, 64U, wordBytes);
     CountedStorage receiver(relocated);
     assert(checkGraphicsFrameRecord(record.data(), record.size(), receiver, GraphicsFrameContext::local())
-           == GraphicsFrameError::None);
+           == GraphicsFrameError::NoError);
     assert(receiver.calls == 3U && receiver.bytes == 30U);
     receiver.calls = receiver.bytes = 0U;
     const auto restored = read(record, receiver);
@@ -1613,7 +1613,7 @@ void derivedSourcesRemainDistinctThroughFrameRecords()
     assert(frame);
     const auto bytes = write(frame.value(), storage);
     const auto restored = read(bytes, storage);
-    assert(restored && errorOf(bytes, storage) == GraphicsFrameError::None && write(restored.value(), storage) == bytes);
+    assert(restored && errorOf(bytes, storage) == GraphicsFrameError::NoError && write(restored.value(), storage) == bytes);
     const auto& resource = *restored.value().firstImage();
     const auto& source = *restored.value().firstSourceComponent();
     assert(resource.descriptor.derivedFromSources.size() == 1U);
@@ -1665,7 +1665,7 @@ void smallFrameHasFewBytes()
     GraphicsFrameAssembler builder;
     addStoredMonoImage(builder, "i", storage.put<std::uint8_t>(0U, 0U, {42}));
     assert(write(std::move(builder).publish().value(), storage) == smallRecord());
-    assert(errorOf(smallRecord(), storage) == GraphicsFrameError::None);
+    assert(errorOf(smallRecord(), storage) == GraphicsFrameError::NoError);
 }
 
 /** A record of a later version gives the frame that this version knows. */
@@ -1730,7 +1730,7 @@ void contradictingNumbersAreRefused()
                          reals(21U, {1.0}), reals(22U, {1.0})}),
             record(20U, {text(1U, "s"), field(16U, mono8Layout(1, 1)), record(17U, {place(1U, 0, 1, 1)})})}), storage);
     };
-    assert(error(number(1U, 7)) == GraphicsFrameError::None && error({}) == GraphicsFrameError::None);
+    assert(error(number(1U, 7)) == GraphicsFrameError::NoError && error({}) == GraphicsFrameError::NoError);
     assert(error(join({number(1U, 7), number(2U, -7)})) == GraphicsFrameError::InvalidInput);
     assert(error(join({number(1U, 7), reals(3U, {0.5})})) == GraphicsFrameError::InvalidInput);
     assert(error(join({number(2U, -7), reals(3U, {0.5})})) == GraphicsFrameError::InvalidInput);
@@ -1749,14 +1749,14 @@ void damagedRecordsAreRefused()
     };
     const auto frame = [&source, &image](const Bytes& samples) { return join({image(), source(samples)}); };
     constexpr std::int64_t maximum = (std::numeric_limits<std::int64_t>::max)();
-    assert(errorOf(frame(place(1U, 0, 0, 4)), storage) == GraphicsFrameError::None);
+    assert(errorOf(frame(place(1U, 0, 0, 4)), storage) == GraphicsFrameError::NoError);
     assert(refused({}));
     assert(refused(text(1U, "a source without a resource")));
     assert(refused(join({frame(place(1U, 0, 0, 4)), frame(place(1U, 0, 0, 4))}))); // the same id twice
     assert(refused(join({record(16U, {number(16U, 1), number(17U, 1), record(18U, {text(1U, "i.samples")})}),
                          source(place(1U, 0, 0, 1))})));
     assert(refused(join({image(1, 1), record(20U, {text(1U, "i.samples"), field(16U, mono8Layout(1, 1))})})));
-    assert(errorOf(frame(place(1U, 0, 0, 3)), storage) == GraphicsFrameError::None);
+    assert(errorOf(frame(place(1U, 0, 0, 3)), storage) == GraphicsFrameError::NoError);
     assert(refused(frame(place(1U, 2, 0, 4))));
     assert(refused(frame(place(1U, 0, 1021, 4))));
     assert(refused(frame(place(1U, 0, -2, 4))));
@@ -1789,7 +1789,7 @@ void damagedRecordsAreRefused()
         return join({record(17U, {text(1U, "r"), number(16U, width), number(17U, 1), fields}),
                      record(20U, {text(1U, "s"), record(16U, {layout}), record(17U, {bytes})})});
     };
-    assert(errorOf(range(), storage) == GraphicsFrameError::None);
+    assert(errorOf(range(), storage) == GraphicsFrameError::NoError);
     assert(refused(range(1, 1)));      // no coordinates
     assert(refused(range(1, 2)));      // no Y
     assert(refused(range(2)));         // not the size of the channels
@@ -1801,7 +1801,7 @@ void damagedRecordsAreRefused()
         return image(1, 1, join({text(4U, target), number(5U, 2)}));
     };
     const Bytes sourceRecord = mono8SourceRecord("i.samples", 1, 1, 0, 0, 1);
-    assert(errorOf(join({registered("r"), range(), sourceRecord}), storage) == GraphicsFrameError::None);
+    assert(errorOf(join({registered("r"), range(), sourceRecord}), storage) == GraphicsFrameError::NoError);
     assert(refused(join({registered("x"), range(), sourceRecord})));
 
     // Too many of something, or a text that is too long.
@@ -1839,7 +1839,7 @@ void triangleRuleNeedsTheSamples()
     const Bytes bytes = fullRecord();
     assert(read(bytes, storage).error() == GraphicsFrameError::InvalidInput);
     assert(checkGraphicsFrameRecord(bytes.data(), bytes.size(), storage, GraphicsFrameContext::local())
-           == GraphicsFrameError::None);
+           == GraphicsFrameError::NoError);
 
     const Bytes damaged = fullRecord(2);
     assert(checkGraphicsFrameRecord(damaged.data(), damaged.size(), storage, GraphicsFrameContext::local())
@@ -2019,7 +2019,7 @@ void laterDescriptionsCrossARecord()
     const auto published = builder.publish();
     assert(published);
     const Bytes bytes = write(published.value(), storage);
-    assert(errorOf(bytes, storage) == GraphicsFrameError::None);
+    assert(errorOf(bytes, storage) == GraphicsFrameError::NoError);
     const auto restored = read(bytes, storage);
     assert(restored && write(restored.value(), storage) == bytes);
     const GraphicsFrame& frame = restored.value();
@@ -2063,7 +2063,7 @@ void steadyStreamAllocatesNothing()
     const auto once = [&] {
         output.clear();
         assert(writeGraphicsFrameRecord(source, storage, output));
-        assert(checkGraphicsFrameRecord(output.data(), output.size(), storage, context) == GraphicsFrameError::None);
+        assert(checkGraphicsFrameRecord(output.data(), output.size(), storage, context) == GraphicsFrameError::NoError);
         assert(read(output, storage, context));
     };
     for (int index = 0; index < 4; ++index) once();
@@ -2108,12 +2108,12 @@ static_assert(numbered({MeasurementValueDomain::Native, MeasurementValueDomain::
     MeasurementValueDomain::Calibrated, MeasurementValueDomain::Derived, MeasurementValueDomain::Displayed}));
 static_assert(numbered({MeasurementSampleKind::Pixel, MeasurementSampleKind::GridSample, MeasurementSampleKind::Point,
     MeasurementSampleKind::Scalar}));
-static_assert(numbered({GraphicsClock::None, GraphicsClock::Device, GraphicsClock::Tai, GraphicsClock::Utc}));
+static_assert(numbered({GraphicsClock::NoClock, GraphicsClock::Device, GraphicsClock::Tai, GraphicsClock::Utc}));
 static_assert(numbered({GraphicsContentKind::Unspecified, GraphicsContentKind::Intensity,
     GraphicsContentKind::Infrared, GraphicsContentKind::Ultraviolet, GraphicsContentKind::Range,
     GraphicsContentKind::Reflectance, GraphicsContentKind::Confidence, GraphicsContentKind::Scatter,
     GraphicsContentKind::Disparity, GraphicsContentKind::Multispectral, GraphicsContentKind::DisparityError}));
-static_assert(numbered({GraphicsDistortionModel::Unspecified, GraphicsDistortionModel::None,
+static_assert(numbered({GraphicsDistortionModel::Unspecified, GraphicsDistortionModel::NoDistortion,
     GraphicsDistortionModel::BrownConrady}));
 static_assert(numbered({GraphicsAttributeType::Real, GraphicsAttributeType::Integer, GraphicsAttributeType::Boolean,
     GraphicsAttributeType::Text}));

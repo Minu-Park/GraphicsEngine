@@ -4,6 +4,7 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QStandardItemModel>
 #include <QDoubleSpinBox>
 #include <QDoubleValidator>
 #include <QEvent>
@@ -1712,9 +1713,18 @@ void GraphicsSettingsPanel::populateRainbowFields(const ScalarFieldChoice& choic
     isListed = add(tr("Confidence"), {ScalarFieldSource::Confidence, {}}) || isListed;
     for (const std::string& name : m_scalarFields)
         isListed = add(QString::fromStdString(name), {ScalarFieldSource::Scalar, name}) || isListed;
-    // The choice stays although the current frame does not have the field.
+    // The choice stays chosen although the current frame does not have the field.
     if (!isListed)
+    {
+        const int index = controls.rainbowField->count();
         add(choice.scalarField.empty() ? tr("Selected channel") : QString::fromStdString(choice.scalarField), choice);
+        if (auto* model = qobject_cast<QStandardItemModel*>(controls.rainbowField->model()))
+            if (QStandardItem* item = model->item(index))
+            {
+                item->setEnabled(false);
+                item->setToolTip(tr("Not present in the shown frame"));
+            }
+    }
 }
 
 void GraphicsSettingsPanel::setScalarFields(std::vector<std::string> names)

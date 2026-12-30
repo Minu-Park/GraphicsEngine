@@ -819,8 +819,8 @@ private slots:
         data.statisticsUnit = GraphicsLengthUnit::Unspecified;
         AnalysisStatistics stats;
         stats.name = QStringLiteral("Gray");
-        stats.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
-                       MeasurementSampleKind::Pixel, 32};
+        stats.field = MeasurementFieldDescriptor{"image.gray", "Gray value", "", MeasurementValueDomain::Native,
+                                                 MeasurementSampleKind::Pixel, 32};
         stats.count = 1;
         stats.total = 1;
         stats.minimum = 4294967295.0;

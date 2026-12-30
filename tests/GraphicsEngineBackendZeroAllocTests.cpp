@@ -196,7 +196,7 @@ void runHeapZeroAllocTests()
             auto ref = producer.context().allocate(1024U, 64U);
             assert(ref && ref.value().backing.get() == warmedAlloc);
             assert(ref.value().backing->generation() == static_cast<std::uint32_t>(2 + i));
-            ref = GraphicsFrameError::None;
+            ref = GraphicsFrameError::NoError;
         }
         assert(counter.count() == 0U);
     }
@@ -425,7 +425,7 @@ void runSharedMappedZeroAllocTests()
             assert(ref && ref.value().get() == warmedAlloc);
             assert(ref.value()->generation() == static_cast<std::uint32_t>(2 + i));
             assert(warmedShared->loadPublishedGeneration() == 0U);
-            ref = GraphicsFrameError::None;
+            ref = GraphicsFrameError::NoError;
         }
         assert(counter.count() == 0U);
     }
@@ -475,7 +475,7 @@ void runSharedMappedZeroAllocTests()
         auto imported = GraphicsSharedAllocation::importReadOnlyBytes(
             backingRef, 0U, 1024U, 64U);
         assert(imported && imported.value().size() == 1024U);
-        imported = GraphicsFrameError::None;
+        imported = GraphicsFrameError::NoError;
         assert(counter.count() == 0U);
 
         counter.reset();
@@ -651,7 +651,7 @@ void runSharedBrokerZeroAllocTests()
             assert(wallet.asyncRequestCount() == 1U);
 
             // Drop s1 (abandon), then reserve reclaims s1's node/slot without allocating.
-            s1 = GraphicsFrameError::None;
+            s1 = GraphicsFrameError::NoError;
             s1 = wallet.context().allocate(256U, 64U);
             assert(s1.hasValue());
 
@@ -659,8 +659,8 @@ void runSharedBrokerZeroAllocTests()
             wallet.shutdown();
             wallet.shutdown();
             assert(wallet.availableCredits() == 0U);
-            s1 = GraphicsFrameError::None;
-            s2 = GraphicsFrameError::None;
+            s1 = GraphicsFrameError::NoError;
+            s2 = GraphicsFrameError::NoError;
             assert(counter.count() == 0U);
         }
         assert(reqCount.load(std::memory_order_relaxed) == 1U);
@@ -761,7 +761,7 @@ void runImportAllocTests()
             addMonoImage(builder, "owner", builder.borrow<std::uint8_t>(backing, 0U, 16U).value(), 4, 4);
             input = std::move(builder).publish().value();
         }
-        GraphicsResult<GraphicsFrame> result(GraphicsFrameError::None);
+        GraphicsResult<GraphicsFrame> result(GraphicsFrameError::NoError);
         {
             ScopedAllocationCounter counter;
             result = producer.importFrame(input, {}, &report);

@@ -75,7 +75,7 @@ private:
         auto reserved = builder.reserve<T>(count);
         if (!reserved) return reserved.error();
         m_samples = Samples<T>{std::move(reserved).value(), {}};
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     }
 
     void copy(const std::monostate&, const int*, int, std::size_t, std::size_t) const {}
@@ -150,12 +150,12 @@ public:
 
     [[nodiscard]] GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const std::size_t count)
     {
-        if (const auto error = m_samples.reserve(builder, count); error != GraphicsFrameError::None) return error;
-        if (!m_field.validity && !m_hasGaps) return GraphicsFrameError::None;
+        if (const auto error = m_samples.reserve(builder, count); error != GraphicsFrameError::NoError) return error;
+        if (!m_field.validity && !m_hasGaps) return GraphicsFrameError::NoError;
         auto reserved = builder.reserve<std::uint8_t>(count);
         if (!reserved) return reserved.error();
         m_mask = std::move(reserved).value();
-        return GraphicsFrameError::None;
+        return GraphicsFrameError::NoError;
     }
 
     void write(const int* const columns, const int row, const std::size_t first, const std::size_t count) const

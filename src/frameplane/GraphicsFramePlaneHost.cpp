@@ -4012,7 +4012,7 @@ struct GraphicsFramePlaneHostSession::Impl
             if (FRAMEPLANE_TEST_FAULT(HostDecode)) {
                 return protocolFail(GraphicsProtocolError::FrameDecodeFailed, GE_PLANE_TEXT("Injected decode fault."));
             }
-            if (problem != GraphicsFrameError::None) {
+            if (problem != GraphicsFrameError::NoError) {
                 if (provider.sawIndexOutOfRange()) {
                     return protocolFail(GraphicsProtocolError::StorageIndexOutOfRange, GE_PLANE_TEXT("The frame body names a storage entry outside the table."));
                 }

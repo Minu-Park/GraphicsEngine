@@ -199,7 +199,7 @@ public:
     [[nodiscard]] GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
     {
         if (allocation.state() != GraphicsAllocationState::Published) {
-            return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::None};
+            return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::NotCopied};
         }
         std::shared_ptr<GraphicsBorrowAuthority> authority;
         {
@@ -207,7 +207,7 @@ public:
             authority = m_borrowAuthority.lock();
         }
         if (authority && authority->authorizes(allocation)) {
-            return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+            return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::NotCopied};
         }
         return {GraphicsImportAction::Materialize, GraphicsMaterializeReason::NotShareable};
     }
@@ -264,13 +264,13 @@ public:
 
     [[nodiscard]] GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
     {
-        if (allocation.state() != GraphicsAllocationState::Published) return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::None};
+        if (allocation.state() != GraphicsAllocationState::Published) return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::NotCopied};
         const auto* const shared = dynamic_cast<const GraphicsSharedAllocation*>(&allocation);
         if (shared != nullptr) {
             const GraphicsSharedProvenance& provenance = shared->provenance();
             if (provenance.kind == GraphicsSharedProvenance::Kind::PeerReadLease && provenance.issuerId == m_epoch
                 && allocation.domainId() == m_domainId) {
-                return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+                return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::NotCopied};
             }
         }
         return {GraphicsImportAction::Materialize, GraphicsMaterializeReason::ForeignDomain};

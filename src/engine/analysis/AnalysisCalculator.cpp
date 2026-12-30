@@ -47,7 +47,7 @@ struct SampleChannel
         ChromaRed,
         RedOrBlue
     } kind = Kind::Component;
-    MeasurementFieldDescriptor field;
+    MeasurementFieldIdentity field;
     // Number type and bit count of the stored channel. They come from the
     // channel description, so mixed formats keep their own semantics.
     GraphicsSampleType type = GraphicsSampleType::Unsigned;
@@ -59,7 +59,7 @@ struct StatisticsAccumulator : GraphicsCpu::detail::StatisticsAccumulator
     /** @brief Produces population statistics from the accumulated finite samples. */
     [[nodiscard]] AnalysisStatistics toStatistics(
         const QString& name,
-        const MeasurementFieldDescriptor& field = {}) const
+        const MeasurementFieldIdentity& field = {}) const
     {
         AnalysisStatistics stats;
         stats.name = name;
@@ -81,7 +81,7 @@ struct StatisticsAccumulator : GraphicsCpu::detail::StatisticsAccumulator
 
 [[nodiscard]] AnalysisStatistics toAnalysisStatistics(
     const GraphicsCpu::SampleStatistics& samples, const QString& name,
-    const MeasurementFieldDescriptor& field)
+    const MeasurementFieldIdentity& field)
 {
     return {name, samples.count, samples.minimum, samples.maximum, samples.mean, samples.stddev, field, samples.total};
 }
@@ -371,7 +371,7 @@ struct ContentChannelIdentity
         ? image.channel(descriptor) : GraphicsImageChannel{};
     const int bits = bitsOverride > 0 ? bitsOverride : static_cast<int>(channel.bits);
     SampleChannel result{name, color, index, kind, nativeImageField(id, displayName, bits)};
-    result.type = channel.type;
+    result.type = result.field.numberType = channel.type;
     result.bits = bits;
     return result;
 }
@@ -539,11 +539,11 @@ struct ContentChannelIdentity
         0};
 }
 
-[[nodiscard]] MeasurementFieldDescriptor rangeFieldDescriptor(const RangeFrame& frame,
+[[nodiscard]] MeasurementFieldIdentity rangeFieldDescriptor(const GraphicsRangeHandle& range,
                                                                const RangeFrameChannel& channel,
                                                                const GraphicsLengthUnit outputUnit)
 {
-    MeasurementFieldDescriptor field = rangeFrameDescriptor(frame, channel);
+    MeasurementFieldIdentity field = rangeFrameDescriptor(range, channel);
     if (channel == RangeFrameChannel::Range)
     {
         field.domain = MeasurementValueDomain::Calibrated;
@@ -577,10 +577,10 @@ struct ContentChannelIdentity
         0};
 }
 
-[[nodiscard]] MeasurementFieldDescriptor meanField(
-    const MeasurementFieldDescriptor& sourceField)
+[[nodiscard]] MeasurementFieldIdentity meanField(
+    const MeasurementFieldIdentity& sourceField)
 {
-    MeasurementFieldDescriptor field = sourceField;
+    MeasurementFieldIdentity field = sourceField;
     field.id = std::string("analysis.mean.") + sourceField.id;
     field.displayName = std::string("Mean ") + sourceField.displayName;
     field.domain = MeasurementValueDomain::Derived;
@@ -901,7 +901,7 @@ struct ImageAnalysisSource
 }
 
 /** @brief Describes the aggregate axis used when multiple image channels are plotted. */
-[[nodiscard]] MeasurementFieldDescriptor imageAggregateField(
+[[nodiscard]] MeasurementFieldIdentity imageAggregateField(
     const ImageAnalysisSource& source)
 {
     if (source.channels.size() == 1)
@@ -937,7 +937,7 @@ struct ImageAnalysisSource
     {
         channel.field = imageChannelField(image, channel);
         channel.bits = channel.field.bitsPerSample;
-        channel.type = hasQImageFloatColorComponents(image)
+        channel.type = channel.field.numberType = hasQImageFloatColorComponents(image)
             ? GraphicsSampleType::Float : GraphicsSampleType::Unsigned;
     }
     return source;
@@ -971,7 +971,7 @@ struct ImageAnalysisSource
 
 void appendStatisticsFromValues(AnalysisDataset& data,
                                 const QString& name,
-                                const MeasurementFieldDescriptor& field,
+                                const MeasurementFieldIdentity& field,
                                 const QVector<double>& values)
 {
     if (values.isEmpty())
@@ -1075,7 +1075,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
     AnalysisDataset data;
     data.mode = AnalysisMode::LineProfile;
     data.title = QStringLiteral("Line Profile");
-    const MeasurementFieldDescriptor sourceField = rangeFieldDescriptor(frame, channel, outputUnit);
+    const MeasurementFieldIdentity sourceField = rangeFieldDescriptor(frameHandle, channel, outputUnit);
     data.yField = sourceField;
     data.yLabel = QString::fromStdString(sourceField.displayName);
     if (channel == RangeFrameChannel::Range)
@@ -1134,7 +1134,7 @@ void appendHistogramSeries(AnalysisDataset& data, AnalysisSeries&& series)
 }
 
 void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnalysis& result,
-                        const QString& name, const QColor& color, const MeasurementFieldDescriptor& field,
+                        const QString& name, const QColor& color, const MeasurementFieldIdentity& field,
                         bool integralSourceValues)
 {
     if (result.statistics.total == 0) return;
@@ -1156,7 +1156,7 @@ void appendCpuHistogram(AnalysisDataset& data, const GraphicsCpu::HistogramAnaly
 
 template <typename Visit>
 void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& input,
-                            const QString& name, const QColor& color, const MeasurementFieldDescriptor& field,
+                            const QString& name, const QColor& color, const MeasurementFieldIdentity& field,
                             const Visit& visit)
 {
     AnalysisSeries series;
@@ -1254,7 +1254,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Histogram");
-    const MeasurementFieldDescriptor sourceField = rangeFieldDescriptor(frame, channel, outputUnit);
+    const MeasurementFieldIdentity sourceField = rangeFieldDescriptor(frameHandle, channel, outputUnit);
     data.xField = sourceField;
     data.xLabel = QString::fromStdString(sourceField.displayName);
     if (channel == RangeFrameChannel::Range)
@@ -1303,7 +1303,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
 }
 
 void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAxis& axis,
-                          const QString& name, const QColor& color, const MeasurementFieldDescriptor& field,
+                          const QString& name, const QColor& color, const MeasurementFieldIdentity& field,
                           AnalysisSeriesRole role)
 {
     AnalysisSeries series;
@@ -1376,7 +1376,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     AnalysisDataset data;
     data.mode = request.mode;
     data.title = QStringLiteral("Projection");
-    const MeasurementFieldDescriptor sourceField = rangeFieldDescriptor(frame, channel, outputUnit);
+    const MeasurementFieldIdentity sourceField = rangeFieldDescriptor(frameHandle, channel, outputUnit);
     data.yField = meanField(sourceField);
     data.yLabel = QString::fromStdString(data.yField.displayName);
     if (channel == RangeFrameChannel::Range)
@@ -1433,7 +1433,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     }
     for (const SampleChannel& channel : channels)
     {
-        const MeasurementFieldDescriptor field = channel.field;
+        const MeasurementFieldIdentity field = channel.field;
         StatisticsAccumulator accumulator;
         const auto readPixel = source.pixelReader(channel);
         visitAnalysisSamples(request.region, source.width(), source.height(), [&](const QPoint& point, int, int)
@@ -1457,7 +1457,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
     data.title = QStringLiteral("Measure");
     data.region = request.region;
 
-    const MeasurementFieldDescriptor field = rangeFieldDescriptor(frame, channel, outputUnit);
+    const MeasurementFieldIdentity field = rangeFieldDescriptor(frameHandle, channel, outputUnit);
     const GraphicsRangeReader range(frameHandle);
     const auto statistics = [&]
     {

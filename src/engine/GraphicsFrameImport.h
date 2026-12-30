@@ -94,7 +94,7 @@ struct Entry
 {
     const GraphicsAllocationRef* ref = nullptr;
     GraphicsImportAction action = GraphicsImportAction::Invalid;
-    GraphicsMaterializeReason reason = GraphicsMaterializeReason::None;
+    GraphicsMaterializeReason reason = GraphicsMaterializeReason::NotCopied;
     /** Referenced byte range [first, last) over every span of this backing. */
     std::uintptr_t first = 0;
     std::uintptr_t last = 0;
@@ -124,12 +124,12 @@ struct AdmittedProbe final
 {
     const GraphicsFrameContext* context = nullptr;
     bool admitted = true;
-    GraphicsFrameError error = GraphicsFrameError::None;
+    GraphicsFrameError error = GraphicsFrameError::NoError;
 
     template <typename T>
     void operator()(const GraphicsSpan<T>& span, std::size_t, std::size_t) noexcept
     {
-        if (span.empty() || error != GraphicsFrameError::None || !admitted) return;
+        if (span.empty() || error != GraphicsFrameError::NoError || !admitted) return;
         const GraphicsAllocationRef& allocation = span.allocation();
         if (!allocation)
         {
@@ -148,12 +148,12 @@ struct Collect final
     Table* table = nullptr;
     const GraphicsFrameContext* context = nullptr;
     const GraphicsImportOptions* options = nullptr;
-    GraphicsFrameError error = GraphicsFrameError::None;
+    GraphicsFrameError error = GraphicsFrameError::NoError;
 
     template <typename T>
     void operator()(const GraphicsSpan<T>& span, const std::size_t alignment, std::size_t) noexcept
     {
-        if (span.empty() || error != GraphicsFrameError::None) return;
+        if (span.empty() || error != GraphicsFrameError::NoError) return;
         const GraphicsAllocationRef& allocation = span.allocation();
         if (!allocation || allocation->base() == nullptr)
         {
@@ -250,7 +250,7 @@ struct Rewrite final
     {
         AdmittedProbe probe{&context};
         graphics_frame_detail::forEachSpan(frame, probe);
-        if (probe.error != GraphicsFrameError::None) return probe.error;
+        if (probe.error != GraphicsFrameError::NoError) return probe.error;
         if (probe.admitted)
         {
             if (report != nullptr)
@@ -266,7 +266,7 @@ struct Rewrite final
     {
         Collect collect{&table, &context, &options};
         graphics_frame_detail::forEachSpan(frame, collect);
-        if (collect.error != GraphicsFrameError::None) return collect.error;
+        if (collect.error != GraphicsFrameError::NoError) return collect.error;
     }
 
     std::array<const GraphicsAllocationRef*, kGraphicsImportMaxBackings> rebinds{};

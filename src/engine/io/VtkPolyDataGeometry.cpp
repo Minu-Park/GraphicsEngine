@@ -71,6 +71,10 @@ GraphicsFrameError addPoints(GraphicsFrameAssembler& builder, const std::string&
         ScalarField field;
         const char* const name = array->GetName();
         field.name = name && *name ? name : ("scalar_" + std::to_string(index));
+        // Another array of the file may already use this name; every field gets a name of its own.
+        while (std::any_of(points.scalarFields.begin(), points.scalarFields.end(),
+                           [&field](const ScalarField& other) { return other.name == field.name; }))
+            field.name += '_';
         field.descriptor = {
             "geometry." + field.name,
             field.name,
@@ -86,20 +90,20 @@ GraphicsFrameError addPoints(GraphicsFrameAssembler& builder, const std::string&
     if (const auto error = GraphicsVtkSamples::addVtkSamples(builder, samples, *data.GetPoints()->GetData(),
             {{GraphicsChannelRole::CoordinateA, &points.x.samples}, {GraphicsChannelRole::CoordinateB, &points.y.samples},
              {GraphicsChannelRole::CoordinateC, &points.z.samples}});
-        error != GraphicsFrameError::None)
+        error != GraphicsFrameError::NoError)
         return error;
     if (colors != nullptr)
         if (const auto error = GraphicsVtkSamples::addVtkSamples(builder, samples, *colors,
                 {{GraphicsChannelRole::Red, &points.color.red}, {GraphicsChannelRole::Green, &points.color.green},
                  {GraphicsChannelRole::Blue, &points.color.blue}});
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return error;
     for (std::size_t index = 0U; index < arrays.size(); ++index)
         if (const auto error = GraphicsVtkSamples::addVtkSamples(builder, samples, *arrays[index],
                 {{GraphicsChannelRole::Unknown, &points.scalarFields[index].values.samples}});
-            error != GraphicsFrameError::None)
+            error != GraphicsFrameError::NoError)
             return error;
-    return GraphicsFrameError::None;
+    return GraphicsFrameError::NoError;
 }
 
 GraphicsResult<GraphicsSpan<std::uint32_t>> copyTriangles(GraphicsFrameAssembler& builder, vtkPolyData* data)
@@ -153,10 +157,10 @@ GraphicsFrameError VtkPolyDataGeometry::addPointCloud(
     if (data == nullptr || data->GetPoints() == nullptr) return GraphicsFrameError::InvalidInput;
     PointCloudData cloud;
     cloud.lengthUnit = unit;
-    if (const auto error = addPoints(builder, id, groupId, *data, cloud); error != GraphicsFrameError::None)
+    if (const auto error = addPoints(builder, id, groupId, *data, cloud); error != GraphicsFrameError::NoError)
         return error;
     builder.addPointCloud(id, std::move(cloud), displayName, groupId);
-    return GraphicsFrameError::None;
+    return GraphicsFrameError::NoError;
 }
 
 namespace
@@ -279,11 +283,11 @@ GraphicsFrameError VtkPolyDataGeometry::addSurface(
 
     SurfaceMeshData surface;
     surface.lengthUnit = unit;
-    if (const auto error = addPoints(builder, id, groupId, *triangles, surface); error != GraphicsFrameError::None)
+    if (const auto error = addPoints(builder, id, groupId, *triangles, surface); error != GraphicsFrameError::NoError)
         return error;
     addGraphicsTriangles(builder, id, groupId, indices.value(), surface);
     builder.addSurface(id, std::move(surface), displayName, groupId);
-    return GraphicsFrameError::None;
+    return GraphicsFrameError::NoError;
 }
 
 bool VtkPolyDataGeometry::plyHeaderDeclaresPointCloud(const QString& filePath)

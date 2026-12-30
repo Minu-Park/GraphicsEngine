@@ -457,6 +457,14 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel& activ
     addChannelAction(tr("Confidence"), RangeFrameChannel::Confidence, hasConfidence);
     for (const auto& [name, title] : scalarFields)
         addChannelAction(QString(title).replace(QLatin1Char('&'), QStringLiteral("&&")), RangeFrameChannel::scalar(name), true);
+    if (activeChannel.kind() == RangeFrameChannel::Scalar
+        && std::none_of(scalarFields.begin(), scalarFields.end(),
+                        [&activeChannel](const auto& field) { return field.first == activeChannel.name(); }))
+    {
+        // Keep the requested field chosen although this frame lacks it.
+        addChannelAction(QString::fromStdString(activeChannel.name()).replace(QLatin1Char('&'), QStringLiteral("&&")),
+                         activeChannel, false);
+    }
 
     // Keep the Mono window control visible for layout compatibility, but the
     // Range2D renderer presents an RGB image and does not use the Mono window.

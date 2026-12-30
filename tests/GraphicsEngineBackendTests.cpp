@@ -1021,7 +1021,7 @@ void adaptiveNativeSamplerSmoke()
         assert(*ceiling < 2U * kMiB || !after || *after < 2U * kMiB);
         assert(engine.stats().managedBytes == 0U && engine.stats().commitmentBytes == 0U);
     }
-    grant = GraphicsFrameError::None;
+    grant = GraphicsFrameError::NoError;
     engine.beginShutdown();
     assert(producer.context().allocate(64U, 64U).error() == GraphicsFrameError::Disconnected);
 }
@@ -2677,10 +2677,10 @@ void importFrameRebindsWithoutCopyAndChargesOnce()
     // Releasing every holder returns the charges and releases the lifetime owners.
     mixed = {};
     backing = {};
-    imported = GraphicsFrameError::None;
+    imported = GraphicsFrameError::NoError;
     // The copy does not pin the owner: only the original frame referenced it.
     assert(!storageWatch.expired() && borrowWatch.expired());
-    mixedImported = GraphicsFrameError::None;
+    mixedImported = GraphicsFrameError::NoError;
     mixedFrame = {};
     assert(storageWatch.expired());
     assert(engine.stats().adoptedBytes == 256U && engine.stats().borrowedBytes == 0U);
@@ -3193,8 +3193,8 @@ void importFrameConcurrentClaimsStayAllOrNothing()
             addMonoImageSpan(second, "x", x, 8, 8);
             frameYX = std::move(second).publish().value();
         }
-        GraphicsResult<GraphicsFrame> resultA(GraphicsFrameError::None);
-        GraphicsResult<GraphicsFrame> resultB(GraphicsFrameError::None);
+        GraphicsResult<GraphicsFrame> resultA(GraphicsFrameError::NoError);
+        GraphicsResult<GraphicsFrame> resultB(GraphicsFrameError::NoError);
         GraphicsImportReport reportA;
         GraphicsImportReport reportB;
         std::atomic<int> ready{0};
@@ -3230,8 +3230,8 @@ void importFrameConcurrentClaimsStayAllOrNothing()
         }
         if (!resultA && !resultB) ++bothFailed;
         else if (!resultA || !resultB) ++oneWon;
-        resultA = GraphicsFrameError::None;
-        resultB = GraphicsFrameError::None;
+        resultA = GraphicsFrameError::NoError;
+        resultB = GraphicsFrameError::NoError;
         frameXY = {};
         frameYX = {};
         for (GraphicsEngine* engine : {&engineA, &engineB})

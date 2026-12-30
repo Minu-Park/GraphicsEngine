@@ -310,6 +310,20 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
     return name == "Height" || name == "Intensity" || name == "Confidence";
 }
 
+/** Why a resource cannot have these scalar fields, or null. Views, analyses and files find a field by its name. */
+[[nodiscard]] inline const char* scalarFieldsProblem(const std::vector<ScalarField>& fields) noexcept
+{
+    if (fields.size() > kMaximumScalarFields) return "there are too many scalar fields";
+    for (std::size_t index = 0U; index < fields.size(); ++index)
+    {
+        if (fields[index].name.empty()) return "a scalar field needs a name";
+        for (std::size_t other = 0U; other < index; ++other)
+            if (fields[other].name == fields[index].name) return "two scalar fields have the same name";
+        if (const char* const problem = scalarFieldProblem(fields[index])) return problem;
+    }
+    return nullptr;
+}
+
 /** Why a frame cannot hold @p range, or null. The frame also checks the channels that the fields name. */
 [[nodiscard]] inline const char* payloadProblem(const RangeFrame& range) noexcept
 {
@@ -328,17 +342,9 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
         return "explicit X/Y coordinates are missing";
     if (range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY && range.x)
         return "X and Y samples need the ExplicitXY coordinate mode";
-    if (range.scalarFields.size() > kMaximumScalarFields) return "there are too many scalar fields";
-    for (std::size_t index = 0U; index < range.scalarFields.size(); ++index)
-    {
-        const std::string& name = range.scalarFields[index].name;
-        if (name.empty()) return "a scalar field needs a name";
-        if (isRangeFieldName(name))
-            return "a scalar field has the name of a field that every Range can have";
-        for (std::size_t other = 0U; other < index; ++other)
-            if (range.scalarFields[other].name == name) return "two scalar fields have the same name";
-        if (const char* const problem = scalarFieldProblem(range.scalarFields[index])) return problem;
-    }
+    if (const char* const problem = scalarFieldsProblem(range.scalarFields)) return problem;
+    for (const ScalarField& field : range.scalarFields)
+        if (isRangeFieldName(field.name)) return "a scalar field has the name of a field that every Range can have";
     for (const double value : {range.xScale, range.yScale, range.xOffset, range.yOffset})
         if (!std::isfinite(value)) return "scales and offsets must be finite";
     if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
@@ -367,10 +373,7 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
     if (points.color && !(points.color.red && points.color.green && points.color.blue))
         return "a color needs red, green and blue";
     if (!isKnown(points.lengthUnit)) return "the length unit is unknown";
-    if (points.scalarFields.size() > kMaximumScalarFields) return "there are too many scalar fields";
-    for (const ScalarField& field : points.scalarFields)
-        if (const char* const problem = scalarFieldProblem(field)) return problem;
-    return nullptr;
+    return scalarFieldsProblem(points.scalarFields);
 }
 
 [[nodiscard]] inline const char* payloadProblem(const PointCloudData& cloud) noexcept { return pointProblem(cloud); }

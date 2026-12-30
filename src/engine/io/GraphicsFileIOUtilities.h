@@ -14,7 +14,7 @@ inline constexpr char kImportedGeometryGroup[] = "file-geometry";
  *          `readGraphicsFrame` leaves it unset, because an arbitrary device is no file.
  */
 void setFileMetadata(GraphicsFrameAssembler& builder, const QString& path,
-                     GraphicsFrameComponent component = GraphicsFrameComponent::None);
+                     GraphicsFrameComponent component = GraphicsFrameComponent::NoComponent);
 /** @brief Adds the requested default extension only when the path has none. */
 [[nodiscard]] QString withDefaultExtension(const QString& path, const QString& extension);
 

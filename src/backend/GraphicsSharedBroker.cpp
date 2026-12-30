@@ -684,10 +684,10 @@ public:
      */
     [[nodiscard]] GraphicsImportDecision classifyImport(const GraphicsAllocation& allocation) const noexcept override
     {
-        if (allocation.state() != GraphicsAllocationState::Published) return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::None};
-        if (!m_impl || !m_impl->hasBorrowAuthority) return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+        if (allocation.state() != GraphicsAllocationState::Published) return {GraphicsImportAction::Invalid, GraphicsMaterializeReason::NotCopied};
+        if (!m_impl || !m_impl->hasBorrowAuthority) return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::NotCopied};
         if (const auto authority = m_impl->borrowAuthority.lock()) {
-            if (authority->authorizes(allocation)) return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::None};
+            if (authority->authorizes(allocation)) return {GraphicsImportAction::Admitted, GraphicsMaterializeReason::NotCopied};
         }
         return {GraphicsImportAction::Materialize, GraphicsMaterializeReason::NotShareable};
     }

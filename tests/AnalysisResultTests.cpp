@@ -370,12 +370,9 @@ private slots:
                                    0.5,
                                    0.5,
                                    0.0,
-                                   {"range.confidence",
-                                    "Confidence",
-                                    "",
-                                    MeasurementValueDomain::Native,
-                                    MeasurementSampleKind::GridSample,
-                                    32},
+                                   MeasurementFieldDescriptor{"range.confidence", "Confidence", "",
+                                                              MeasurementValueDomain::Native,
+                                                              MeasurementSampleKind::GridSample, 32},
                                    1});
 
         RangeSamples frame;

@@ -1355,6 +1355,7 @@ private slots:
     void managedContextLoadsAllSupportedFormatsAndReleasesAccounting();
     void normalImageDecodeAllocatesOnceInDestinationContext();
     void admissionFailuresPropagateTypedErrorsWithoutUnmanagedFallback();
+    void vtpArraysGetNamesOfTheirOwn();
     void optionalChannelsDistinguishAbsenceFromAdmissionFailure();
     void derivedBuildersReserveDirectlyInManagedContextWithoutCopies();
     void derivedBuildersRefuseBudgetDisconnectAndAllocationWithoutFallback();
@@ -2539,7 +2540,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrame()
     QVERIFY(loaded.frame.surfaces().front().initialView.has_value());
     QCOMPARE(loaded.frame.surfaces().front().initialView->distanceScale, 2.5);
     QCOMPARE(loaded.frame.metadata().sourceName, std::string("test-source"));
-    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::None);
+    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::NoComponent);
 }
 
 void GraphicsSceneFileLoaderTests::alignedRecordAtNonzeroOffsetAndTruncation()
@@ -3380,7 +3381,7 @@ void GraphicsSceneFileLoaderTests::roundTripsGraphicsFrameCombinations()
 
     const GraphicsFrameFileLoadResult loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
     QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
-    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::None);
+    QCOMPARE(GraphicsFrameAccess::fileOrigin(loaded.frame).component, GraphicsFrameComponent::NoComponent);
     QCOMPARE(loaded.frame.hasImage(), hasComponent(componentMask, 1));
     QCOMPARE(loaded.frame.hasRangeFrame(), hasComponent(componentMask, 2));
     QCOMPARE(loaded.frame.hasPointCloud(), hasComponent(componentMask, 4));
@@ -9547,61 +9548,16 @@ void GraphicsSceneFileLoaderTests::meshPointExportKeepsSeparateHeightMeasurement
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
 
-    // A primary measured surface scalar and a named Height field are
-    // legitimate independent native measurements. An interchange point array
-    // must not silently replace either when both require the same name.
+    // Two surface fields with the same name cannot be published, so no export can lose one of them.
     SurfaceSamples mesh = makeSurface();
     mesh.scalarFields.push_back({"Height", {11.25F, 22.5F, 33.75F}, {}});
     mesh.scalarFields.push_back({"Height", {100.0F, 200.0F, 300.0F}, {}});
     GraphicsFrameAssembler builder;
     mesh.addTo(builder, "surface", "Surface");
-    const auto frame = std::move(builder).publish().value();
-    const auto gfd = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("two-heights.gfd"));
-    QVERIFY2(gfd.success, qPrintable(gfd.error));
-    const auto native = GraphicsSceneFileLoader::load(gfd.filePath, GraphicsFrameContext::local());
-    QVERIFY2(native.succeeded(), qPrintable(native.diagnostic));
-    QVERIFY(native.frame.hasSurfaceMesh());
-    const auto restored = surfaceSamples(native.frame);
-    QCOMPARE(restored.scalarFields.size(), std::size_t{2});
-    QCOMPARE(restored.scalarFields[0].name, std::string("Height"));
-    QVERIFY(restored.scalarFields[0].values == mesh.scalarFields[0].values);
-    QCOMPARE(restored.scalarFields[1].name, std::string("Height"));
-    QVERIFY(restored.scalarFields[1].values == mesh.scalarFields[1].values);
-
-    const QString plyPath = directory.filePath("two-heights.ply");
-    const QString vtpPath = directory.filePath("two-heights.vtp");
-    const auto ply = GraphicsSceneFileIO::savePly(frame, plyPath, GraphicsDisplayMode::PointCloud3D);
-    QVERIFY(!ply.success);
-    QVERIFY(ply.error.contains(QStringLiteral("GFD")));
-    QVERIFY(!QFile::exists(plyPath));
-    const auto vtp = GraphicsSceneFileIO::saveVtp(frame, vtpPath, GraphicsDisplayMode::PointCloud3D);
-    QVERIFY(!vtp.success);
-    QVERIFY(vtp.error.contains(QStringLiteral("GFD")));
-    QVERIFY(!QFile::exists(vtpPath));
-
-    // The same valid source also cannot be represented with both names in
-    // direct Surface3D interchange. A successful VTP write must not hide
-    // the replacement of the primary measured value by the other field.
-    const QString surfacePlyPath = directory.filePath("surface-heights.ply");
-    const QString surfaceVtpPath = directory.filePath("surface-heights.vtp");
-    const auto surfacePly = GraphicsSceneFileIO::savePly(frame, surfacePlyPath, GraphicsDisplayMode::Surface3D);
-    QVERIFY(!surfacePly.success);
-    QVERIFY(surfacePly.error.contains(QStringLiteral("GFD")));
-    QVERIFY(!QFile::exists(surfacePlyPath));
-    const auto surfaceVtp = GraphicsSceneFileIO::saveVtp(frame, surfaceVtpPath, GraphicsDisplayMode::Surface3D);
-    if (surfaceVtp.success)
-    {
-        const auto reopened = GraphicsSceneFileLoader::load(surfaceVtp.filePath, GraphicsFrameContext::local());
-        QVERIFY2(reopened.succeeded(), qPrintable(reopened.diagnostic));
-        QVERIFY(reopened.frame.hasSurfaceMesh());
-        const auto surface = surfaceSamples(reopened.frame);
-        QVERIFY(!surface.scalarFields.empty());
-        qInfo() << "Unexpected successful two-Height VTP: reopened fields"
-                << surface.scalarFields.size() << "source fields" << mesh.scalarFields.size();
-    }
-    QVERIFY(!surfaceVtp.success);
-    QVERIFY(surfaceVtp.error.contains(QStringLiteral("GFD")));
-    QVERIFY(!QFile::exists(surfaceVtpPath));
+    const auto frame = std::move(builder).publish();
+    QVERIFY(!frame);
+    QVERIFY(frame.reason().find("surface") != std::string::npos);
+    QVERIFY(frame.reason().find("two scalar fields have the same name") != std::string::npos);
 }
 
 void GraphicsSceneFileLoaderTests::exportsSupportedDerivedFormats()
@@ -12708,6 +12664,37 @@ void GraphicsSceneFileLoaderTests::admissionFailuresPropagateTypedErrorsWithoutU
     }
 }
 
+void GraphicsSceneFileLoaderTests::vtpArraysGetNamesOfTheirOwn()
+{
+    auto poly = vtkSmartPointer<vtkPolyData>::New();
+    auto points = vtkSmartPointer<vtkPoints>::New();
+    for (int index = 0; index < 2; ++index) points->InsertNextPoint(double(index), 0.0, 1.0);
+    poly->SetPoints(points);
+    // The array without a name is the second one, so its replacement name is already taken by the first.
+    for (const char* const name : {"scalar_1", static_cast<const char*>(nullptr), "Width"})
+    {
+        auto array = vtkSmartPointer<vtkFloatArray>::New();
+        array->SetName(name);
+        const float first = float(10 * poly->GetPointData()->GetNumberOfArrays());
+        array->InsertNextValue(first);
+        array->InsertNextValue(first + 1.0F);
+        poly->GetPointData()->AddArray(array);
+    }
+    GraphicsFrameAssembler builder;
+    QCOMPARE(VtkPolyDataGeometry::addPointCloud(builder, "cloud", "", "", poly, GraphicsLengthUnit::Unspecified),
+             GraphicsFrameError::NoError);
+    const auto frame = std::move(builder).publish();
+    QVERIFY2(frame, frame.reason().c_str());
+    const auto fields = cloudSamples(frame.value()).scalarFields;
+    QCOMPARE(fields.size(), std::size_t{3});
+    QCOMPARE(fields[0].name, std::string("scalar_1"));
+    QCOMPARE(fields[1].name, std::string("scalar_1_"));
+    QCOMPARE(fields[2].name, std::string("Width"));
+    QVERIFY(fields[0].values == (std::vector<float>{0.0F, 1.0F}));
+    QVERIFY(fields[1].values == (std::vector<float>{10.0F, 11.0F}));
+    QVERIFY(fields[2].values == (std::vector<float>{20.0F, 21.0F}));
+}
+
 void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissionFailure()
 {
     // 1. VtkPolyDataGeometry: 4 points (48 B) without optional arrays fits in 64 B,
@@ -12723,7 +12710,7 @@ void GraphicsSceneFileLoaderTests::optionalChannelsDistinguishAbsenceFromAdmissi
         GraphicsFrameAssembler builder(context);
         const auto error = VtkPolyDataGeometry::addPointCloud(
             builder, "cloud", "", "", polyWithoutOptional, GraphicsLengthUnit::Unspecified);
-        QCOMPARE(error, GraphicsFrameError::None);
+        QCOMPARE(error, GraphicsFrameError::NoError);
         const auto ok = std::move(builder).publish();
         QVERIFY(ok.hasValue());
         const auto cloud = cloudSamples(ok.value());
@@ -13168,19 +13155,15 @@ void GraphicsSceneFileLoaderTests::validPlyKeepsPrecisionPropertiesPolygonsAndUn
     QCOMPARE(pointData.scalarFields[1].name, std::string("Confidence"));
     QVERIFY(pointData.scalarFields[1].values == mesh.scalarFields[1].values);
 
-    // Both fields are legitimate in a native surface, but PLY cannot name
-    // two Height fields without losing one.
+    // Two Height fields in a surface are refused at publish before any export.
     SurfaceSamples twoHeights = mesh;
     twoHeights.scalarFields[1].name = "Height";
     GraphicsFrameAssembler twoHeightBuilder;
     twoHeights.addTo(twoHeightBuilder, "surface", "Surface");
-    const auto twoHeightFrame = std::move(twoHeightBuilder).publish().value();
-    const QString twoHeightPath = directory.filePath(QStringLiteral("two-heights.ply"));
-    const auto twoHeightResult = GraphicsSceneFileIO::savePly(
-        twoHeightFrame, twoHeightPath, GraphicsDisplayMode::PointCloud3D);
-    QVERIFY(!twoHeightResult.success);
-    QVERIFY(twoHeightResult.error.contains(QStringLiteral("GFD")));
-    QVERIFY(!QFile::exists(twoHeightPath));
+    const auto twoHeightFrame = std::move(twoHeightBuilder).publish();
+    QVERIFY(!twoHeightFrame);
+    QVERIFY(twoHeightFrame.reason().find("surface") != std::string::npos);
+    QVERIFY(twoHeightFrame.reason().find("two scalar fields have the same name") != std::string::npos);
 
     GraphicsFrameAssembler builder;
     CloudSamples cloud = makePointCloud();

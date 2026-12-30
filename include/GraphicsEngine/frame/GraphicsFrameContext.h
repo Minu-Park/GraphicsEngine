@@ -48,7 +48,7 @@ enum class GraphicsImportAction : std::uint8_t
 /** Why a backing is copied instead of bound or reused; always recorded with the copy. */
 enum class GraphicsMaterializeReason : std::uint8_t
 {
-    None,
+    NotCopied,
     /** Ownership: the backing is already bound to another engine domain and cannot be shared. */
     ForeignDomain,
     /** Shareability: the context needs shareable mapping-backed storage and the backing is not. */
@@ -68,7 +68,7 @@ inline constexpr std::size_t kGraphicsMaterializeReasonCount = 5U;
 struct GraphicsImportDecision
 {
     GraphicsImportAction action = GraphicsImportAction::Invalid;
-    GraphicsMaterializeReason reason = GraphicsMaterializeReason::None;
+    GraphicsMaterializeReason reason = GraphicsMaterializeReason::NotCopied;
 };
 
 /**
@@ -131,7 +131,7 @@ public:
     {
         return {allocation.state() == GraphicsAllocationState::Published ? GraphicsImportAction::Admitted
                                                                        : GraphicsImportAction::Invalid,
-                GraphicsMaterializeReason::None};
+                GraphicsMaterializeReason::NotCopied};
     }
 
     /**

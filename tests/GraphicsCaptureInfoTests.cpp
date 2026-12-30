@@ -47,7 +47,7 @@ void captureTimeConverts()
     const auto nanoseconds = [](const std::uint64_t ticks, const std::uint64_t rate, const GraphicsClock clock) {
         return GraphicsCaptureTime{ticks, rate, clock}.nanoseconds();
     };
-    assert(!nanoseconds(5U, 1'000U, GraphicsClock::None));
+    assert(!nanoseconds(5U, 1'000U, GraphicsClock::NoClock));
     assert(!nanoseconds(5U, 0U, GraphicsClock::Device));
     assert(nanoseconds(0U, 1U, GraphicsClock::Utc) == 0U);
     assert(nanoseconds(3U, 10U, GraphicsClock::Device) == 300'000'000U);
