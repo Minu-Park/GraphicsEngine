@@ -1242,7 +1242,6 @@ private:
     /** Root that owns an analysis source; `resourceId` receives the page's resource, or stays empty for the default source. */
     [[nodiscard]] std::shared_ptr<const GraphicsFrame> liveSourceFrame(const QString& sourceId,
                                                                         QString* resourceId = nullptr) const noexcept;
-    [[nodiscard]] const GraphicsFrame* sourceProvenanceFrame(const QString& resourceId) const noexcept;
     /** Original root of the source owning `pageId`; the resource ID inside that root is returned in `resourceId`. */
     [[nodiscard]] std::shared_ptr<const GraphicsFrame> rootOfPage(const QString& pageId, QString* resourceId = nullptr) const;
     /** @brief Computes an owned snapshot without accessing engine or widget state. */
@@ -1409,7 +1408,6 @@ private:
         std::size_t pointCloudPointCount = 0;
         std::size_t surfaceMeshPointCount = 0;
         std::size_t surfaceMeshTriangleCount = 0;
-        QString imageSourcePixelText;
     };
 
     GraphicsFrameContext m_frameContext;

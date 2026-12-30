@@ -14,6 +14,9 @@
 - A Range with a negative uniform X or Y spacing keeps its pixel aspect ratio and can be saved as VTI and reopened with the same coordinates and signs. Orthogonal reflected affine grids in the XY plane are also offered for VTI.
 - An unknown or out-of-range channel role never counts as another role when an image's color channels are validated.
 - `GraphicsChannelReader::isComplete()` now agrees with reading every sample for big-endian words, reversed rows and row steps that are not a multiple of the word.
+- Saving a fixed-buffer frame now releases its device slot even when the selected image is registered to a Range or sits beside unrelated fixed data. The saved image keeps its registration, coverage and bytes, and a copy failure reports a failed save instead of holding the old buffer.
+- Analysis of the same image from the current view, live refresh and retained input now reports the same resource ID, canonical numeric source format, coverage and producer frame ID; an unknown producer stays unknown.
+- An image registered to a Range now takes the cohort group of its target Range for companion point clouds and surfaces across display modes and Leaf Save; an image without a target keeps its own group.
 
 - Native image analysis, display, previews, scalar surfaces and save operations now read the channels of the same retained frame. The image payload and file layouts are unchanged.
 

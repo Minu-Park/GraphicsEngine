@@ -199,6 +199,12 @@ void GraphicsViewerFileOperations::save(const bool currentImageOnly)
         ? QStringLiteral("GraphicsEngine::saveCurrentImage")
         : QStringLiteral("GraphicsEngine::saveCurrentData"));
     GraphicsSaveSnapshot snapshot = m_callbacks.captureSave(currentImageOnly);
+    if (!snapshot.captureError.isEmpty())
+    {
+        qWarning().noquote() << QStringLiteral("[GraphicsEngine] Save failed to capture data: %1").arg(snapshot.captureError);
+        m_callbacks.showSaveError(tr("Save failed: %1").arg(snapshot.captureError));
+        return;
+    }
     if (!snapshot.hasFrame() && !snapshot.image.isValid()) return;
 
     GraphicsSaveFormatPlan::Prepared prepared;

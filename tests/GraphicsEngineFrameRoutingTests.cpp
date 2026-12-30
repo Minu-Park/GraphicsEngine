@@ -45,6 +45,7 @@
 #include "engine/GraphicsFrameAccounting.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/analysis/AnalysisPanelManager.h"
+#include "engine/analysis/AnalysisComparison.h"
 #include "engine/GraphicsImageQtAdapter.h"
 #include "engine/backends/MultiSourceImageBackend.h"
 #include "engine/backends/ImageViewBackend.h"
@@ -3457,6 +3458,8 @@ private slots:
     void preservesAllFrameAssets();
     void selectsExactResourceCohorts();
     void excludesResourcesFromOtherGroups();
+    void registrationTargetGroupOwnsCohortAndLeafSave();
+    void selectedResourceWithoutATabIsShown();
     void preservesResourceLocalViewsInSaveSnapshot();
     void reusesSourceBackendsAcrossFrameRevisions();
     void defaultsMultipleSourcesToTabsAndPreservesGridChoice();
@@ -3569,6 +3572,7 @@ private slots:
     void sourceScopedViewStateHostAndActivation();
     void sourceScopedAnalysisQueriesIsolateLiveSources();
     void ordinaryImageAnalysisCaptureKeepsExactCoverage();
+    void sameResourceAnalysisProvenanceAcrossCapturePaths();
     void reparentPreservesCurrentFrame();
     void fileLoadUsesIngressAccounting();
     void sourceCountersTrackLatestReplacement();
@@ -10592,6 +10596,78 @@ GraphicsFrame f2bFrame(const F2bFrameSpec& spec)
     });
 }
 } // namespace
+
+void GraphicsEngineFrameRoutingTests::registrationTargetGroupOwnsCohortAndLeafSave()
+{
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    const auto frameFor = [&image](const bool registered) {
+        return buildFrame([&](GraphicsFrameAssembler& builder) {
+            addQImage(builder, "image.a", image, "Image A", "a");
+            builder.addRange("range.b", makeRange(builder), "Range B", "b")
+                .addPointCloud("cloud.a", makeCloud(builder), "Cloud A", "a")
+                .addPointCloud("cloud.b", makeCloud(builder), "Cloud B", "b")
+                .addSurface("surface.a", makeSurface(builder), "Surface A", "a")
+                .addSurface("surface.b", makeSurface(builder), "Surface B", "b");
+            if (registered)
+            {
+                auto& descriptor = builder.content().images.front().descriptor;
+                descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+                descriptor.registeredResourceId = "range.b";
+            }
+        });
+    };
+    {
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(frameFor(true)).admitted());
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
+        QCOMPARE(engine.m_activeView.activeImageResourceId, QStringLiteral("image.a"));
+        QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.b"));
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.b"));
+        QCOMPARE(engine.m_activeView.activeSurfaceResourceId, QStringLiteral("surface.b"));
+
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
+        QCOMPARE(engine.m_activeView.activeImageResourceId, QStringLiteral("image.a"));
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.b"));
+        QCOMPARE(engine.m_activeView.activeSurfaceResourceId, QStringLiteral("surface.b"));
+
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
+        engine.setDisplayMode(GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.b"));
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.b"));
+        engine.setDisplayMode(GraphicsDisplayMode::Surface3D);
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Surface3D);
+        QCOMPARE(engine.m_activeView.activeRangeResourceId, QStringLiteral("range.b"));
+        QCOMPARE(engine.m_activeView.activeSurfaceResourceId, QStringLiteral("surface.b"));
+
+        const GraphicsSaveSnapshot saved = engine.saveSnapshotForSave();
+        QCOMPARE(saved.selected.rangeId, std::string("range.b"));
+        QCOMPARE(saved.selected.pointCloudId, std::string("cloud.b"));
+        QCOMPARE(saved.selected.surfaceId, std::string("surface.b"));
+        const GraphicsFrame leaf = saved.materializeSelection();
+        QVERIFY(leaf.isValid());
+        QCOMPARE(leaf.ranges().size(), std::size_t{1U});
+        QCOMPARE(leaf.ranges().front().descriptor.id, std::string("range.b"));
+        QCOMPARE(leaf.pointClouds().front().descriptor.id, std::string("cloud.b"));
+        QCOMPARE(leaf.surfaces().front().descriptor.id, std::string("surface.b"));
+    }
+    {
+        // An image without a registration target keeps its own group.
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        f2aShownViewer(engine);
+        QVERIFY(engine.setFrame(frameFor(false)).admitted());
+        QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
+        QVERIFY(engine.m_activeView.activeRangeResourceId.isEmpty());
+        QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.a"));
+        QCOMPARE(engine.m_activeView.activeSurfaceResourceId, QStringLiteral("surface.a"));
+        const GraphicsSaveSnapshot saved = engine.saveSnapshotForSave();
+        QVERIFY(saved.selected.rangeId.empty());
+        QCOMPARE(saved.selected.pointCloudId, std::string("cloud.a"));
+        QCOMPARE(saved.selected.surfaceId, std::string("surface.a"));
+    }
+}
 
 void GraphicsEngineFrameRoutingTests::f2aCanonicalTwoTabIndependenceAndDisplayOptionsIsolation()
 {
@@ -18257,6 +18333,48 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
     }
 }
 
+void GraphicsEngineFrameRoutingTests::selectedResourceWithoutATabIsShown()
+{
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
+    const auto frame = buildFrame([&](GraphicsFrameAssembler& builder) {
+        addQImage(builder, "image.a", image, "Image A", "a");
+        builder.addPointCloud("cloud.a", makeCloud(builder), "Cloud A", "a")
+            .addPointCloud("cloud.c", makeCloud(builder), "Cloud C", "");
+    });
+    QVERIFY(engine.setFrame(frame).admitted());
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const QString imageTab = tabIdOf(engine, "image.a");
+    const QString cloudTab = tabIdOf(engine, "cloud.c");
+    QVERIFY(!imageTab.isEmpty() && !cloudTab.isEmpty());
+    engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c")));
+    QVERIFY(engine.closeAttachedTabForUserAction(cloudTab));
+    QVERIFY(tabIdOf(engine, "cloud.c").isEmpty());
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
+    QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.a"));
+
+    // The view shows what was selected, not the cloud of the tab that is still active.
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("cloud.c"));
+    QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.c"));
+    QVERIFY(engine.m_activeView.activeImageResourceId.isEmpty());
+
+    // The tab keeps its own resources.
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
+    QCOMPARE(engine.m_activeView.activeTabId, imageTab);
+    QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.a"));
+}
+
 void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderingFence()
 {
     const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
@@ -22667,6 +22785,114 @@ void GraphicsEngineFrameRoutingTests::ordinaryImageAnalysisCaptureKeepsExactCove
     QVERIFY(viewer.setFrame(next.value()).admitted());
     verify(reported, "", std::nullopt, 6, 0.0, 25.0);
     verify(independent, "independent", std::nullopt, 2, 62.0, 63.5);
+}
+
+void GraphicsEngineFrameRoutingTests::sameResourceAnalysisProvenanceAcrossCapturePaths()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const std::vector<std::uint16_t> values{100, 200, 300, 400, 500, 600};
+    GraphicsFrameAssembler builder;
+    ImageSamples samples;
+    samples.width = 3;
+    samples.height = 2;
+    samples.format = GraphicsPixelFormat::Mono16;
+    samples.stride = 6;
+    samples.bytes = bytesOf(values);
+    samples.addTo(builder, "image.native", "Native", "cohort");
+    builder.content().images.front().descriptor.rasterCoverage = GraphicsRasterCoverageReport{std::nullopt, Regions{
+        {0, 0, 2, 2, State::Measured}, {2, 0, 1, 2, State::Unavailable}}};
+    builder.content().metadata.frameId = "producer-42";
+    const auto frame = std::make_shared<const GraphicsFrame>(std::move(builder).publish().value());
+
+    GraphicsViewer viewer(GraphicsFrameContext::local());
+    viewer.resize(400, 300);
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
+    QVERIFY(viewer.setFrame(*frame).admitted());
+    QTRY_COMPARE(viewer.viewState().pages.size(), std::size_t{1U});
+    const QString page = pageOf(viewer, {}, QStringLiteral("image.native"));
+    QVERIFY(!page.isEmpty());
+
+    AnalysisRequest request;
+    request.mode = AnalysisMode::Measure;
+    request.sourceKind = AnalysisSourceKind::Image;
+    request.region.sourceId = page;
+    request.region.shape = AnalysisRegionShape::Rectangle;
+    request.region.center = QPointF(1.0, 0.5);
+    request.region.width = 3.0;
+    request.region.height = 2.0;
+
+    const auto current = viewer.requestAnalysis(request);
+    QVERIFY(current && current->isReady());
+    QCOMPARE(current->source.resourceId, QStringLiteral("image.native"));
+    QCOMPARE(current->source.sourceFormat, QStringLiteral("Mono16"));
+    QCOMPARE(current->source.producerFrameId, QStringLiteral("producer-42"));
+    QCOMPARE(current->dataset->statistics.front().count, std::uint64_t{4});
+
+    const auto live = viewer.captureLiveSnapshot(page, AnalysisSourceKind::Image, std::nullopt);
+    QVERIFY(live && live->nativeImage);
+    QCOMPARE(live->resourceId, QStringLiteral("image.native"));
+    QCOMPARE(live->sourceFormat, QStringLiteral("Mono16"));
+    QCOMPARE(live->producerFrameId, QStringLiteral("producer-42"));
+    const auto liveCoverage = live->imageRasterCoverage();
+    QVERIFY(liveCoverage && liveCoverage->resourceId == "image.native");
+    QCOMPARE(std::get<Regions>(liveCoverage->report->coverage).size(), std::size_t{2U});
+    const auto liveResult = GraphicsViewer::calculateSnapshotAnalysis(request, *live);
+    QVERIFY(liveResult.isReady());
+    QVERIFY(compareAnalysisStatistics(*current, liveResult).mismatches.isEmpty());
+
+    const auto liveFrameSnapshot = MeasurementSnapshot::fromGraphicsFrame(
+        activeRootShared(viewer), QStringLiteral("image.native"), AnalysisSourceKind::Image, page);
+    QVERIFY(liveFrameSnapshot && liveFrameSnapshot->nativeImage);
+    QCOMPARE(liveFrameSnapshot->resourceId, QStringLiteral("image.native"));
+    QCOMPARE(liveFrameSnapshot->sourceFormat, QStringLiteral("Mono16"));
+    QCOMPARE(liveFrameSnapshot->producerFrameId, QStringLiteral("producer-42"));
+    const auto frameCoverage = liveFrameSnapshot->imageRasterCoverage();
+    QVERIFY(frameCoverage && frameCoverage->resourceId == "image.native");
+    QCOMPARE(std::get<Regions>(frameCoverage->report->coverage).size(), std::size_t{2U});
+
+    const auto retained = MeasurementSnapshot::fromGraphicsImage(
+        QStringLiteral("retained.source"), 7U, GraphicsImageHandle(*frame, frame->images().front()));
+    QCOMPARE(retained.resourceId, QStringLiteral("image.native"));
+    QCOMPARE(retained.sourceFormat, QStringLiteral("Mono16"));
+    QCOMPARE(retained.producerFrameId, QStringLiteral("producer-42"));
+    const auto retainedCoverage = retained.imageRasterCoverage();
+    QVERIFY(retainedCoverage && retainedCoverage->resourceId == "image.native");
+    QCOMPARE(std::get<Regions>(retainedCoverage->report->coverage).size(), std::size_t{2U});
+    AnalysisRequest retainedRequest = request;
+    retainedRequest.region.sourceId = QStringLiteral("retained.source");
+    const auto retainedResult = GraphicsViewer::calculateSnapshotAnalysis(retainedRequest, retained);
+    QVERIFY(retainedResult.isReady());
+    QCOMPARE(retainedResult.source.resourceId, QStringLiteral("image.native"));
+    QCOMPARE(retainedResult.source.sourceFormat, QStringLiteral("Mono16"));
+    QCOMPARE(retainedResult.source.producerFrameId, QStringLiteral("producer-42"));
+    QCOMPARE(retainedResult.dataset->statistics.front().count, std::uint64_t{4});
+    QVERIFY(compareAnalysisStatistics(*current, retainedResult).mismatches.isEmpty());
+
+    // A Range without a producer identity does not inherit the aggregate frame header.
+    GraphicsFrameAssembler rangeBuilder;
+    RangeSamples range;
+    range.width = 2;
+    range.height = 2;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.zValues = {1.F, 2.F, 3.F, 4.F};
+    range.addTo(rangeBuilder, "range", "Range");
+    rangeBuilder.content().metadata.frameId = "aggregate-only-header";
+    const auto rangeFrame = std::make_shared<const GraphicsFrame>(std::move(rangeBuilder).publish().value());
+    const auto rangeSnapshot = MeasurementSnapshot::fromGraphicsFrame(
+        rangeFrame, QStringLiteral("range"), AnalysisSourceKind::RangeFrame, "source", RangeFrameChannel::Range);
+    QVERIFY(rangeSnapshot);
+    QCOMPARE(rangeSnapshot->resourceId, QStringLiteral("range"));
+    QCOMPARE(rangeSnapshot->sourceFormat, QStringLiteral("RangeFrame"));
+    QVERIFY(rangeSnapshot->producerFrameId.isEmpty());
+    const auto directRange = MeasurementSnapshot::fromRangeFrame(
+        QStringLiteral("source"), 3U, GraphicsRangeHandle(*rangeFrame, rangeFrame->ranges().front()),
+        RangeFrameChannel::Range);
+    QCOMPARE(directRange.resourceId, QStringLiteral("range"));
+    QCOMPARE(directRange.sourceFormat, QStringLiteral("RangeFrame"));
+    QVERIFY(directRange.producerFrameId.isEmpty());
 }
 
 void GraphicsEngineFrameRoutingTests::sourceScopedAnalysisQueriesIsolateLiveSources()
