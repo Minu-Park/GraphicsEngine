@@ -248,6 +248,18 @@ TabCohort resolveTabCohort(const SourceSlot& slot, const PageEntry& tab)
 void bindTabCohort(const SourceSlot& slot, PageEntry& tab)
 {
     TabCohort cohort = resolveTabCohort(slot, tab);
+    // Snapshot the image anchor's explicit registration when resolving its cohort. This
+    // also covers tab attachment and mirrored revisions; the warm comparison needs no copy.
+    if (tab.anchorKind == DataTabAnchorKind::Image && slot.root != nullptr)
+    {
+        const auto images = slot.root->images();
+        const auto image = std::find_if(images.begin(), images.end(), [&tab](const GraphicsImageResource& resource) {
+            return resource.descriptor.id == tab.resourceId;
+        });
+        if (image != images.end()) tab.registeredResourceId = image->descriptor.registeredResourceId;
+        else tab.registeredResourceId.clear();
+    }
+    else tab.registeredResourceId.clear();
     tab.imageResourceId = std::move(cohort[0]);
     tab.rangeResourceId = std::move(cohort[1]);
     tab.pointCloudResourceId = std::move(cohort[2]);
@@ -339,7 +351,8 @@ bool tabsMatchRoot(const SourceSlot& slot, const std::uint64_t admissionSequence
         }
         const PageEntry& page = slot.pages[index++];
         return page.anchorKind == kind && page.resourceId == descriptor.id
-            && page.displayName == descriptor.displayName && page.groupId == descriptor.groupId;
+            && page.displayName == descriptor.displayName && page.groupId == descriptor.groupId
+            && (kind != DataTabAnchorKind::Image || page.registeredResourceId == descriptor.registeredResourceId);
     };
     const auto matches3D = [&](const DataTabAnchorKind kind, const auto& descriptor) {
         if (index < slot.pages.size() && slot.pages[index].anchorKind == kind
