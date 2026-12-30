@@ -3361,6 +3361,238 @@ private slots:
         }
     }
 
+    void scalarImageIntensitySemanticRoles_data()
+    {
+        using Content = GraphicsContentKind;
+        using Role = GraphicsChannelRole;
+        QTest::addColumn<int>("role");
+        QTest::addColumn<int>("imageContent");
+        QTest::addColumn<int>("componentContent");
+        QTest::addColumn<bool>("multipleChannels");
+        QTest::addColumn<bool>("genericLayout");
+        QTest::addColumn<int>("expectedKey"); // -1: unavailable
+        const int legacy = int(RainbowRangeKey::Scalar);
+        const int measured = int(RainbowRangeKey::Intensity);
+        const auto row = [&](const char* name, Role role, Content image, Content component, bool multiple, int key,
+                             bool generic = false) {
+            QTest::newRow(name) << int(role) << int(image) << int(component) << multiple << generic << key;
+        };
+        const auto none = Content::Unspecified;
+        row("unreported-mono", Role::Mono, none, none, false, legacy);
+        row("unreported-grayscale", Role::Unknown, none, none, false, legacy);
+        row("unreported-generic-mono", Role::Mono, none, none, false, legacy, true);
+        row("unknown-generic-numeric", Role::Unknown, none, none, false, -1, true);
+        row("image-reported-intensity", Role::Mono, Content::Intensity, none, false, measured);
+        row("source-reported-intensity", Role::Mono, none, Content::Intensity, false, measured);
+        row("canonical-intensity", Role::Intensity, none, none, false, measured);
+        row("compound-range-intensity-channel", Role::Intensity, none, Content::Range, true, measured);
+        row("ambiguous-component-intensity", Role::Mono, none, Content::Intensity, true, legacy);
+        row("image-confidence", Role::Mono, Content::Confidence, none, false, -1);
+        row("source-confidence", Role::Mono, none, Content::Confidence, false, -1);
+        row("source-range", Role::Mono, none, Content::Range, false, -1);
+        row("source-disparity", Role::Mono, none, Content::Disparity, false, -1);
+        row("source-disparity-error", Role::Mono, none, Content::DisparityError, false, -1);
+        row("source-reflectance", Role::Mono, none, Content::Reflectance, false, -1);
+        row("canonical-confidence", Role::Confidence, none, none, false, -1);
+        row("canonical-coordinate", Role::CoordinateC, none, none, false, -1);
+        row("canonical-luma", Role::Luma, none, none, false, -1);
+        row("canonical-alpha", Role::Alpha, none, none, false, -1);
+        row("conflicting-channel-report", Role::Confidence, Content::Intensity, none, false, -1);
+        row("conflicting-source-report", Role::Mono, Content::Intensity, Content::Confidence, false, -1);
+    }
+
+    void scalarImageIntensitySemanticRoles()
+    {
+        QFETCH(int, role);
+        QFETCH(int, imageContent);
+        QFETCH(int, componentContent);
+        QFETCH(bool, multipleChannels);
+        QFETCH(bool, genericLayout);
+        QFETCH(int, expectedKey);
+        using Role = GraphicsChannelRole;
+        using Content = GraphicsContentKind;
+        const auto codeRole = static_cast<Role>(role);
+        const std::vector<double> codes{10, 11, 12, 10, 11, 12};
+        GraphicsFrameAssembler builder;
+        // The unrelated first source must never supply the selected image's semantics.
+        ImageSamples{3, 2, GraphicsPixelFormat::Mono8, {9, 9, 9, 9, 9, 9}}.addTo(builder, "other");
+        builder.content().sourceComponents.back().descriptor.capture.content = Content::Intensity;
+        ImageSamples image{3, 2, GraphicsPixelFormat::Mono8, {10, 11, 12, 10, 11, 12}};
+        if (multipleChannels)
+        {
+            image.bytes = {1,10, 2,11, 3,12, 1,10, 2,11, 3,12};
+            image.arrangement = SampleArrangement{{Role::CoordinateC, codeRole}, 8U};
+        }
+        else if (codeRole != Role::Mono || genericLayout)
+            image.arrangement = SampleArrangement{{codeRole == Role::Unknown ? Role::Mono : codeRole}, 8U};
+        image.addTo(builder, "selected");
+        auto& component = builder.content().sourceComponents.back();
+        auto& selected = builder.content().images.back();
+        if (codeRole == Role::Unknown) component.payload.layout.channels.front().role = Role::Unknown;
+        if (genericLayout)
+            component.payload.layout.channels.front().position->bitOrder = GraphicsSampleBitOrder::MostSignificantFirst;
+        if (multipleChannels)
+        {
+            const auto intensity = selected.payload.channels[1];
+            selected.payload.channels = {intensity, {}, {}, {}};
+        }
+        component.descriptor.capture.content = static_cast<Content>(componentContent);
+        selected.descriptor.capture.content = static_cast<Content>(imageContent);
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        const auto handle = imageHandle(frame.value(), 1);
+        QCOMPARE(frame.value().read(handle->channels[0]).channel().role, codeRole);
+        if (genericLayout) QCOMPARE(GraphicsImageReader(handle).info.family, GraphicsImagePixelFamily::Channels);
+        QCOMPARE(imageCodes(handle), codes);
+        auto payload = ge::rhi::makeScalarImagePayload(handle, 107);
+        QVERIFY(payload);
+        QCOMPARE(std::get<ge::rhi::ScalarImageSource>(*payload->source).image, handle);
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera(false, 5.0)));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Intensity;
+        settings.scalarRangeMode = ScalarRangeMode::Fixed;
+        settings.rainbowRanges.scalar = {100., 150.};
+        settings.rainbowRanges.intensity = {200., 250.};
+        settings.rainbowRanges.confidence = {300., 350.};
+        applyColors(core, settings);
+        core.setPayload(std::move(*payload));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        const auto result = core.resolveColor(*core.m_shown);
+        QCOMPARE(result.source, expectedKey < 0 ? ResolvedColorSource::Unavailable : ResolvedColorSource::Scalar);
+        QCOMPARE(result.hasRange, expectedKey >= 0);
+        if (expectedKey >= 0)
+        {
+            const auto key = static_cast<RainbowRangeKey>(expectedKey);
+            QCOMPARE(result.key, key);
+            QCOMPARE(result.minimum, settings.rainbowRanges.at(key).minimum);
+            QCOMPARE(result.maximum, settings.rainbowRanges.at(key).maximum);
+        }
+        QCOMPARE(imageCodes(handle), codes);
+    }
+
+    void scalarImageIntensityTransitions_data()
+    {
+        QTest::addColumn<bool>("automatic");
+        QTest::addColumn<bool>("fixed");
+        QTest::addColumn<bool>("sameStoredType");
+        for (const bool automatic : {false, true})
+            for (const bool fixed : {false, true})
+                for (const bool same : {false, true})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(automatic ? "automatic" : "rainbow",
+                        fixed ? "fixed" : "first", same ? "same-float" : "different-integer")))
+                        << automatic << fixed << same;
+    }
+
+    void scalarImageIntensityTransitions()
+    {
+        QFETCH(bool, automatic);
+        QFETCH(bool, fixed);
+        QFETCH(bool, sameStoredType);
+        using Content = GraphicsContentKind;
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera(false, 5.0)));
+        ColorMappingSettings settings;
+        settings.colorMode = automatic ? ColorMode::Automatic : ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Intensity;
+        settings.scalarRangeMode = fixed ? ScalarRangeMode::Fixed : ScalarRangeMode::FirstFrame;
+        settings.rainbowRanges.scalar = {20., 40.};
+        settings.rainbowRanges.intensity = {50., 80.};
+        applyColors(core, settings);
+        const auto showRange = [&](float last, std::uint64_t revision) {
+            RangeSamples range(3, 2, {0, 0, 0, 0, 0, 0});
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.intensityValues = {1, 2, last, 1, 2, last};
+            const auto handle = publishedRange(range);
+            const auto topology = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(handle);
+            auto payload = ge::rhi::makeDrawPayload(topology, handle, revision);
+            if (!payload) return false;
+            core.setPayload(std::move(*payload));
+            return fixture.recordLogical(core, logicalSize, true);
+        };
+        const auto showImage = [&](std::uint8_t value, Content content, std::uint64_t revision) {
+            const auto next = static_cast<std::uint8_t>(value + 1);
+            const auto last = static_cast<std::uint8_t>(value + 2);
+            GraphicsFrameAssembler builder;
+            if (sameStoredType)
+            {
+                ImageSamples floatImage{3, 2, GraphicsPixelFormat::Unknown,
+                    bytesOf<float>({float(value), float(next), float(last), float(value), float(next), float(last)})};
+                floatImage.arrangement = SampleArrangement{{GraphicsChannelRole::Mono}, 32U, 0U, false, GraphicsSampleType::Float};
+                floatImage.addTo(builder);
+            }
+            else
+                ImageSamples{3, 2, GraphicsPixelFormat::Mono8, {value, next, last, value, next, last}}.addTo(builder);
+            builder.content().sourceComponents.back().descriptor.capture.content = content;
+            const auto frame = builder.publish();
+            if (!frame) return false;
+            auto payload = ge::rhi::makeScalarImagePayload(imageHandle(frame.value()), revision);
+            if (!payload) return false;
+            core.setPayload(std::move(*payload));
+            return fixture.recordLogical(core, logicalSize, true);
+        };
+        QVERIFY(showRange(3, 110));
+        const auto range = core.resolveColor(*core.m_shown);
+        QCOMPARE(range.source, ResolvedColorSource::Scalar);
+        QCOMPARE(range.minimum, fixed ? 50. : 1.);
+        QCOMPARE(range.maximum, fixed ? 80. : 3.);
+        const auto pins = core.pinnedScalarRanges(true).size();
+
+        QVERIFY(showImage(10, Content::Unspecified, 111));
+        const auto legacy = core.resolveColor(*core.m_shown);
+        QCOMPARE(legacy.source, ResolvedColorSource::Scalar);
+        QCOMPARE(legacy.key, RainbowRangeKey::Scalar);
+        QCOMPARE(legacy.minimum, fixed ? 20. : 10.);
+        QCOMPARE(legacy.maximum, fixed ? 40. : 12.);
+        QCOMPARE(core.pinnedScalarRanges(true).size(), pins + (!fixed ? 1U : 0U));
+        QVERIFY(showImage(100, Content::Intensity, 112));
+        const auto measured = core.resolveColor(*core.m_shown);
+        QCOMPARE(measured.source, ResolvedColorSource::Scalar);
+        QCOMPARE(measured.key, automatic ? RainbowRangeKey::Scalar : RainbowRangeKey::Intensity);
+        // Genuine Intensity with the same native numeric scale finds the
+        // Range's existing pin; a different code scale gets its own.
+        QCOMPARE(measured.minimum, fixed ? (automatic ? 20. : 50.)
+                                         : (automatic ? 10. : sameStoredType ? 1. : 100.));
+        QCOMPARE(measured.maximum, fixed ? (automatic ? 40. : 80.)
+                                         : (automatic ? 12. : sameStoredType ? 3. : 102.));
+        const auto measuredPins = pins + (!fixed ? (automatic || sameStoredType ? 1U : 2U) : 0U);
+        QCOMPARE(core.pinnedScalarRanges(true).size(), measuredPins);
+        QVERIFY(showImage(40, Content::DisparityError, 113));
+        const auto other = core.resolveColor(*core.m_shown);
+        QCOMPARE(other.source, automatic ? ResolvedColorSource::Scalar : ResolvedColorSource::Unavailable);
+        QCOMPARE(other.hasRange, automatic);
+        if (automatic)
+        {
+            QCOMPARE(other.minimum, legacy.minimum);
+            QCOMPARE(other.maximum, legacy.maximum);
+        }
+        QCOMPARE(core.pinnedScalarRanges(true).size(), measuredPins);
+        QVERIFY(showImage(110, Content::Intensity, 114));
+        const auto measuredAgain = core.resolveColor(*core.m_shown);
+        QCOMPARE(measuredAgain.key, measured.key);
+        QCOMPARE(measuredAgain.minimum, measured.minimum);
+        QCOMPARE(measuredAgain.maximum, measured.maximum);
+        QVERIFY(showImage(70, Content::Unspecified, 115));
+        const auto legacyAgain = core.resolveColor(*core.m_shown);
+        QCOMPARE(legacyAgain.key, legacy.key);
+        QCOMPARE(legacyAgain.minimum, legacy.minimum);
+        QCOMPARE(legacyAgain.maximum, legacy.maximum);
+        QVERIFY(showRange(8, 116));
+        const auto returned = core.resolveColor(*core.m_shown);
+        QCOMPARE(returned.source, ResolvedColorSource::Scalar);
+        QCOMPARE(returned.minimum, range.minimum);
+        QCOMPARE(returned.maximum, range.maximum);
+        QCOMPARE(core.colorSettings(*core.m_shown).scalarSource, ScalarFieldSource::Intensity);
+    }
+
     void rangeSurfacePickFollowsOnlyTriangleVertices()
     {
         OffscreenTarget fixture;
