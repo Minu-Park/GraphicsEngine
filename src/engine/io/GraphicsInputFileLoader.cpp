@@ -1,5 +1,6 @@
 #include "GraphicsInputFileLoader.h"
 #include "GraphicsLoadFormatPlan.h"
+#include "GraphicsSceneFileLoaderDetail.h"
 #include "GraphicsFileIOUtilities.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/GraphicsImageQtAdapter.h"
@@ -243,7 +244,7 @@ GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, co
     uint16_t grayExtraCount = 0;
     uint16_t* grayExtraKinds = nullptr;
     const bool grayAlpha = sampleFormat == SAMPLEFORMAT_UINT && photo == PHOTOMETRIC_MINISBLACK
-        && bits == 8 && samples == 2 && planar == PLANARCONFIG_CONTIG
+        && bits == 8 && samples == 2 && (planar == PLANARCONFIG_CONTIG || planar == PLANARCONFIG_SEPARATE)
         && orientation >= ORIENTATION_TOPLEFT && orientation <= ORIENTATION_BOTLEFT
         && TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &grayExtraCount, &grayExtraKinds)
         && grayExtraCount == 1 && grayExtraKinds
@@ -787,8 +788,8 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
     const QString& filePath,
     GraphicsFrameContext& context)
 {
-    if (GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File)
-        == GraphicsLoadFormatPlan::Route::Tiff) {
+    const auto route = GraphicsLoadFormatPlan::routeForPath(filePath, GraphicsLoadFormatPlan::Context::File);
+    if (route == GraphicsLoadFormatPlan::Route::Tiff) {
 #ifdef GRAPHICSENGINE_HAS_TIFF
         // Sizes are proven against file content first; this only reports genuine
         // inputs larger than available memory (overcommitting platforms may abort).
@@ -804,6 +805,28 @@ GraphicsFrameFileLoadResult GraphicsInputFileLoader::loadFrame(
 #else
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::UnsupportedExtension,QStringLiteral("TIFF support is unavailable."));
 #endif
+    }
+    if (route == GraphicsLoadFormatPlan::Route::Image && QFileInfo(filePath).suffix().compare(
+        QStringLiteral("pnm"), Qt::CaseInsensitive) == 0)
+    {
+        // Qt's PPM decoder always returns 8-bit color and scales non-255
+        // maxval. The newly supported general PNM color path is the exact
+        // 8-bit representation our writer emits. Do not silently change codes.
+        QFile file(filePath);
+        QByteArray token;
+        if (!file.open(QIODevice::ReadOnly)
+            || !GraphicsSceneFileLoaderDetail::readPnmToken(file, token)
+            || (token != "P3" && token != "P6")
+            || !GraphicsSceneFileLoaderDetail::readPnmToken(file, token) // width: Qt owns dimension validation
+            || !GraphicsSceneFileLoaderDetail::readPnmToken(file, token) // height
+            || !GraphicsSceneFileLoaderDetail::readPnmToken(file, token)) // maxval
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                QStringLiteral("Could not read the color PNM sample range."), GraphicsSceneFileKind::GraphicsFrameFile);
+        bool maximumRead = false;
+        if (token.toInt(&maximumRead) != 255 || !maximumRead)
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
+                QStringLiteral("Color PNM requires maxval 255. No lossy conversion was performed."),
+                GraphicsSceneFileKind::GraphicsFrameFile);
     }
     QString imageDiagnostic;
     if (!prevalidateImageFile(filePath, imageDiagnostic))

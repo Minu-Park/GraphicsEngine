@@ -8294,18 +8294,26 @@ void GraphicsEngineFrameRoutingTests::buildsThreeIndependentPreviewSources()
                 QWidget* viewport = imageView->viewport();
                 QTest::mouseMove(engine.windowHandle(), viewport->mapTo(&engine, QPoint(1, 1)));
                 QTest::mouseMove(engine.windowHandle(), viewport->mapTo(&engine, viewport->rect().center()));
-                QTest::qWait(120);
-                QCoreApplication::processEvents();
                 return;
             }
         }
         QFAIL("Named preview source page was not found");
     };
+    // Hover readout is throttled and may be published by its single-shot timer.
+    // Await the result of the original synthetic moves, not an elapsed sleep
+    // or another move. Every pixel of the fixture has this exact source color.
+    const auto expectedHover = [](int index)
+    {
+        const QColor color = QColor::fromHsv(index * 80, 255, 255);
+        return QStringLiteral(" | RGB %1 %2 %3").arg(color.red()).arg(color.green()).arg(color.blue());
+    };
     moveOverSource(pageOf(engine, "input-2"));
+    QVERIFY2(QTest::qWaitFor([&] { return pointerStatus->toolTip().endsWith(expectedHover(1)); }, 2000),
+        qPrintable(QStringLiteral("Tab hover must report the second source: %1").arg(pointerStatus->toolTip())));
     const QString input2Hover = pointerStatus->toolTip();
-    QVERIFY2(!input2Hover.isEmpty(), "Tab hover must report the second source");
     moveOverSource(pageOf(engine, "input-3"));
-    QVERIFY2(!pointerStatus->toolTip().isEmpty(), "Tab hover must report the third source");
+    QVERIFY2(QTest::qWaitFor([&] { return pointerStatus->toolTip().endsWith(expectedHover(2)); }, 2000),
+        qPrintable(QStringLiteral("Tab hover must report the third source: %1").arg(pointerStatus->toolTip())));
     QVERIFY(pointerStatus->toolTip() != input2Hover);
     QVERIFY2(pointerStatus->isVisible(), "Tab hover must remain visible at the default session width");
 

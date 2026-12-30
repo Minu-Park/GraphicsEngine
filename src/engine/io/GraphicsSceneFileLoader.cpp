@@ -118,7 +118,7 @@ GraphicsFrameFileLoadResult loadXyz(const QString& path, GraphicsFrameContext& c
     return finishGeometryLoad(context, builder, path);
 }
 
-bool readPgmToken(QFile& file, QByteArray& token)
+bool readPnmToken(QFile& file, QByteArray& token)
 {
     token.clear();
     char character = 0;
@@ -294,7 +294,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     }
 
     QByteArray token;
-    if (!readPgmToken(file, token))
+    if (!readPnmToken(file, token))
     {
         return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::DecodeFailed,
                         QStringLiteral("The PGM header is incomplete."),
@@ -309,7 +309,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
     }
     auto readPositiveInt = [&file](int& value) {
         QByteArray valueToken;
-        if (!readPgmToken(file, valueToken)) return false;
+        if (!readPnmToken(file, valueToken)) return false;
         bool ok = false;
         value = valueToken.toInt(&ok);
         return ok && value > 0;
@@ -362,7 +362,7 @@ GraphicsFrameFileLoadResult loadPgmRaster(
         for (std::size_t index = 0; index < sampleCount; ++index)
         {
             QByteArray valueToken;
-            if (!readPgmToken(file, valueToken))
+            if (!readPnmToken(file, valueToken))
             {
                 return depthPayloadIncomplete(QStringLiteral("The ASCII PGM payload is incomplete."));
             }
