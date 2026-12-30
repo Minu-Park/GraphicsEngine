@@ -1541,8 +1541,10 @@ private slots:
         LiveBindingFixture origin;
         PlotViewWidget liveView;
         PlotViewWidget staticView;
-        origin.bindings.bindPlot(liveView, origin.result(AnalysisMode::Histogram));
-        origin.bindings.bindPlot(staticView, origin.result(AnalysisMode::LineProfile));
+        const AnalysisResult liveResult = origin.result(AnalysisMode::Histogram);
+        const AnalysisResult staticResult = origin.result(AnalysisMode::LineProfile);
+        origin.bindings.bindPlot(liveView, liveResult);
+        origin.bindings.bindPlot(staticView, staticResult);
         origin.bindings.setLive(origin.bindings.front(), true);
         const auto captured = origin.bindings.capture(QStringLiteral("page"));
         QCOMPARE(captured.size(), qsizetype(2));
@@ -1553,9 +1555,17 @@ private slots:
         target.mean = 5.0;
         target.bindings.invalidateSource(QStringLiteral("page"));
         PlotViewWidget movedStatic;
+        PlotViewWidget unrelated;
         PlotViewWidget movedLive;
-        target.bindings.bindPlot(movedStatic, target.result(AnalysisMode::LineProfile));
-        target.bindings.bindPlot(movedLive, target.result(AnalysisMode::Histogram));
+        // A topology transfer presents the retained immutable results, not
+        // independently measured results of the same mode and region. The
+        // latter may already exist on the destination and keep their IDs.
+        target.bindings.bindPlot(movedStatic, staticResult);
+        const AnalysisResult independent = target.result(AnalysisMode::Histogram);
+        QVERIFY(independent.resultId != liveResult.resultId);
+        target.bindings.bindPlot(unrelated, independent);
+        const QUuid unrelatedBinding = target.bindings.findPlot(&unrelated)->bindingId;
+        target.bindings.bindPlot(movedLive, liveResult);
         target.bindings.restore(QStringLiteral("page"), captured);
         const LiveAnalysisBinding* const moved = target.bindings.find(captured.front().bindingId);
         QVERIFY(moved != nullptr);
@@ -1563,6 +1573,9 @@ private slots:
         QVERIFY(moved->live);
         QCOMPARE(moved->requestGeneration, captured.front().requestGeneration);
         QVERIFY(!target.bindings.findPlot(&movedStatic)->live);
+        QCOMPARE(target.bindings.findPlot(&movedStatic)->bindingId, captured[1].bindingId);
+        QCOMPARE(target.bindings.findPlot(&unrelated)->bindingId, unrelatedBinding);
+        QVERIFY(!target.bindings.findPlot(&unrelated)->live);
         QCOMPARE(target.calculations, 1);
         QCOMPARE(target.shownMean(movedLive), 5.0);
     }
