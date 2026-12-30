@@ -5249,7 +5249,7 @@ private slots:
         QCOMPARE(masked.pixelColor(1, 0), QColor(31, 0, 57));
         QCOMPARE(masked.pixelColor(1, 1), QColor(130, 0, 132));
 
-        // Exactly the expensive-path OpenMP threshold, with no row padding.
+        // Exactly the expensive-path parallel threshold, with no row padding.
         constexpr int extent = 512;
         const auto large = buildNativeImage(Format::BiColorRGBG8, extent, extent, extent * 2,
             [](std::uint8_t* bytes) {

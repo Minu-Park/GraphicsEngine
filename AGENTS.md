@@ -7,7 +7,7 @@
 - Keep plain Qt styling usable. Prefer semantic Qt properties; reserve object names for identity, tests and narrow documented theme hooks.
 - Separate measurement/source data from display conversion. Use `RangeFrame` as the canonical organized range contract; keep SDK decoding outside GE. Do not retain temporary SDK or caller storage beyond its documented lifetime.
 - Marshal widget and VTK mutation to the GUI thread. Preserve one bounded presentation-ingress authority; do not add an unbounded queue. Treat `QImage` and direct setters as compatibility surfaces; new live producers use neutral payloads and admission.
-- Do not add or expand OpenMP regions without workload, thread-budget rule and before/after measurement. Ask before changing ownership, admission, visibility, backpressure, performance policy or compatibility guarantees. Preserve existing compatibility policy unless explicitly changed.
+- Use the [worker pool](docs/operations/performance.md#worker-pool) for parallel loops. Do not add or widen loops on it without workload, thread-budget rule and before/after measurement. Ask before changing ownership, admission, visibility, backpressure, performance policy or compatibility guarantees. Preserve existing compatibility policy unless explicitly changed.
 
 - Do not add AI-tool attribution to commit messages, author/committer identity, PR titles/descriptions or ordinary comments. Automated reviews may use the separate display label in the [review loop](docs/workflow/review.md#4-review-loop). Explicit owner approval is required for module versions, tags and release metadata.
 

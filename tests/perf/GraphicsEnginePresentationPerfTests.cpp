@@ -4,6 +4,7 @@
 #include "engine/GraphicsViewer.h"
 #include "../GraphicsResourceFixture.h"
 #include "PerfPresentation.h"
+#include "data/GraphicsWorkerPool.h"
 #include "data/detail/GraphicsPreparedRangeSurface.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
@@ -22,7 +23,6 @@
 #include <QSysInfo>
 #include <QThread>
 #include <QWindow>
-#include <omp.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -380,7 +380,7 @@ int main(int argc, char** argv)
     const QJsonObject meta{{"gitDescribe", GRAPHICSENGINE_PERF_GIT_DESCRIBE}, {"qt", qVersion()},
         {"buildType", GRAPHICSENGINE_PERF_BUILD_TYPE},
         {"os", QSysInfo::prettyProductName()},
-        {"qpaPlatform", QGuiApplication::platformName()}, {"openmpThreads", omp_get_max_threads()},
+        {"qpaPlatform", QGuiApplication::platformName()}, {"workerThreads", GraphicsCpu::workerPoolThreads()},
         {"width", width}, {"height", height}, {"debug", false}, {"graphics", graphics},
         {"completionKind", "native-rhi-frame-submitted"}};
     QFile file(parser.value("out"));

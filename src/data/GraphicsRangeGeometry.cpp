@@ -1,6 +1,7 @@
 #include "GraphicsRangeGeometry.h"
 #include "GraphicsPointReader.h"
 #include "GraphicsRangeReader.h"
+#include "GraphicsWorkerPool.h"
 #include "data/detail/CartesianAbcSource.h"
 #include "data/detail/GraphicsFieldCopy.h"
 #include "data/detail/GraphicsOrganizedQuad.h"
@@ -32,12 +33,6 @@ bool testPointCloudWriteStop(ObservedCancellation& stop, std::ptrdiff_t row) noe
 
 namespace
 {
-#if defined(_OPENMP)
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR _Pragma("omp parallel for")
-#else
-#define GRAPHICSENGINE_OMP_PARALLEL_FOR
-#endif
-
 /** One measured field of a Range, copied for the points that a cloud or a mesh gets from it. */
 struct RangeAuxiliaryField
 {
@@ -461,6 +456,12 @@ GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, co
 
 namespace
 {
+[[nodiscard]] int geometryThreads(const GraphicsRangeReader& range) noexcept
+{
+    const auto samples = static_cast<std::size_t>(range.width()) * static_cast<std::size_t>(range.height());
+    return samples >= GraphicsCpu::kParallelGeometrySamples ? 0 : 1;
+}
+
 std::optional<std::vector<std::size_t>> pointRowStarts(
     const GraphicsRangeReader& range, GraphicsRangeGeometry::detail::ObservedCancellation& stop)
 {
@@ -470,18 +471,17 @@ std::optional<std::vector<std::size_t>> pointRowStarts(
     std::vector<std::size_t> rows(height + 1U, 0U);
 
     range.visitPositions([&](const auto& positions) {
-        GRAPHICSENGINE_OMP_PARALLEL_FOR
-        for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(height); ++ySigned)
+        GraphicsCpu::parallelRows(height, geometryThreads(range), [&](const std::size_t y)
         {
-            if (stop.requested()) continue;
+            if (stop.requested()) return;
             std::size_t rowCount = 0U;
             for (std::size_t x = 0; x < width; ++x)
             {
                 if ((x & 4095U) == 0U && stop.requested()) break;
-                if (positions(static_cast<int>(x), static_cast<int>(ySigned))) ++rowCount;
+                if (positions(static_cast<int>(x), static_cast<int>(y))) ++rowCount;
             }
-            rows[static_cast<std::size_t>(ySigned) + 1U] = rowCount;
-        }
+            rows[y + 1U] = rowCount;
+        });
     });
 
     if (stop.requested()) return std::nullopt;
@@ -531,13 +531,11 @@ GraphicsResult<GraphicsPointCloudHandle> GraphicsRangeGeometry::buildPointCloud(
     if (stop.requested()) return GraphicsFrameError::InvalidInput;
 
     range.visitPositions([&](const auto& positions) {
-        GRAPHICSENGINE_OMP_PARALLEL_FOR
-        for (std::ptrdiff_t ySigned = 0; ySigned < static_cast<std::ptrdiff_t>(frame.height); ++ySigned)
+        GraphicsCpu::parallelRows(frame.height, geometryThreads(range), [&](const int y)
         {
-            if (GE_POINT_CLOUD_WRITE_STOP(stop, ySigned)) continue;
-            points.writeRow(frame, range, positions, static_cast<int>(ySigned),
-                            (*rows)[static_cast<std::size_t>(ySigned)], stop);
-        }
+            if (GE_POINT_CLOUD_WRITE_STOP(stop, y)) return;
+            points.writeRow(frame, range, positions, y, (*rows)[static_cast<std::size_t>(y)], stop);
+        });
     });
     if (stop.requested()) return GraphicsFrameError::InvalidInput;
 
@@ -657,7 +655,6 @@ GraphicsResult<GraphicsSurfaceHandle> GraphicsRangeGeometry::buildSurfaceMesh(
 }
 
 #undef GE_POINT_CLOUD_WRITE_STOP
-#undef GRAPHICSENGINE_OMP_PARALLEL_FOR
 
 GraphicsResult<GraphicsRestoredGrid> GraphicsRangeGeometry::restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud)

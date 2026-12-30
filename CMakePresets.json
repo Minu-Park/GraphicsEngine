@@ -54,6 +54,7 @@
         "GraphicsEngineWorkbenchPortable",
         "GraphicsEngineWorkbenchPortableTests",
         "GraphicsEngineCpuProcessingTests",
+        "GraphicsEngineWorkerPoolTests",
         "GraphicsEngineCpuRangeProfileTests",
         "GraphicsEngineCpuImageProfileTests",
         "GraphicsEngineCpuHistogramTests",
@@ -95,7 +96,7 @@
       },
       "filter": {
         "include": {
-          "name": "^GraphicsEngine((WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|NativeSharedRegion|Backend|FrameCreation|FrameLanguageMode(17|20)First|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection|TaggedRecord|FrameRecord|FrameWire)Tests|EmbeddedPluginSdkTest)$"
+          "name": "^GraphicsEngine((WorkbenchPortable|WorkbenchPortableCli|CpuProcessing|CpuRangeProfile|CpuImageProfile|CpuHistogram|CpuProjection|NativeHistogram|WorkerPool|NativeSharedRegion|Backend|FrameCreation|FrameLanguageMode(17|20)First|CaptureInfo|RangeGeometry|RangeGeometryCancellation|MeshProjection|TaggedRecord|FrameRecord|FrameWire)Tests|EmbeddedPluginSdkTest)$"
         }
       }
     },

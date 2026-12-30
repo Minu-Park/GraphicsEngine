@@ -67,14 +67,25 @@ python3 tests/perf/compare_perf.py --baseline b1.json b2.json b3.json --candidat
 
 `GraphicsEnginePerfTests` defaults to `QT_QPA_PLATFORM=offscreen` when the variable is unset. Offscreen measures CPU conversion, `prepareRangeSurface`, worker packing, GUI apply and 2D raster paint; the RHI `QRhiWidget` has no usable device on the offscreen platform, so offscreen 3D presentation stages observe target settlement rather than a rendered RHI frame and do not establish GPU presentation. Set a native platform (`QT_QPA_PLATFORM=cocoa`, `windows` or `xcb`, on a native desktop or Xvfb with Vulkan) for RHI 3D presentation measurements. Allocation counts cover C++ `operator new` only: QImage and `malloc()` are excluded, and on Windows only allocations made by the executable are counted. Peak RSS is cumulative for the process. Record macOS, Windows, and Linux reports separately. Output hashes changed with the single RHI renderer: W1 and W2 hash the native prepared geometry or packed `DrawPayload` (positions, colors, normals, topology and indices) instead of VTK polydata, and `meta.vtk` is no longer recorded because VTK is only an optional file-codec dependency; `meta.qt`, platform and graphics fields remain. When crossing the VTK-to-RHI replacement, pass `--allow-hash-change` to `compare_perf.py` after deliberately confirming the new hashes. The 5% regression and 10% improvement thresholds are unchanged.
 
-#### Cross-platform OpenMP evidence
+#### Worker pool
 
-OpenMP results do not transfer between platforms. MSVC's default `/openmp` loads `vcomp140.dll` (OpenMP 2.0), while macOS uses LLVM `libomp`; their idle-worker wait behavior differs, and the OS schedulers differ in quantum and wake-up latency. A full-width `schedule(static)` region waits for its slowest chunk, so one preempted chunk or one efficiency-core share becomes a tail stall. The macOS process also requests performance cores (`QOS_CLASS_USER_INTERACTIVE`); other platforms run at the default priority.
+`GraphicsCpu::parallelParts()` and `parallelRows()` in `src/data/GraphicsWorkerPool.h` divide a calculation over the threads of one pool per process. Parallel loops use them.
 
-- Each report records `meta.platform`: compiler, `_OPENMP` spec, the loaded OpenMP runtime path, CPU model, core classes (performance levels on macOS, `EfficiencyClass` on Windows), thread QoS, AC power on Windows, and any `OMP_*`/`KMP_*`/`GOMP_*` variables. `compare_perf.py` warns when these differ between reports.
+- The calling thread always works on its own call, and at most as many workers help as the computer has logical processors less one. A call never waits for a free worker, so several Viewers, a build and an analysis can calculate at the same time without more threads. Workers go to the call with the fewest helpers.
+- Idle workers sleep. Workers that spin keep all processors busy between the frames of a Live view: spinning workers used 189 s of processor time in 10 s for a 1.3-megapixel Range at 30 frames/s, and under 1 s with sleeping workers ([#342](https://github.com/Minu-Park/GraphicsEngine/issues/342)).
+- A call is divided into about 16 parts per thread, so a slow or interrupted thread holds up only its own small part. A result must not depend on that division.
+- On Windows a worker offers its processor to waiting threads after each part. Otherwise a display next to large calculations waits for whole time slices: with four parts per thread and no such offer, the slowest 1 % of a 4K display took 25 ms instead of 9 ms. macOS workers run at a lower QoS class than the display and do not yield: there it made the same display 40 % slower.
+- The thresholds below which a loop stays on its thread belong to the loop. A call with a thread limit keeps it. A call from inside a parallel body stays on its thread.
+- The pool starts with its first call and lives as long as the process.
+
+#### Cross-platform evidence
+
+Parallel results do not transfer between platforms. The OS schedulers differ in quantum and wake-up latency, and hybrid CPUs have different core classes. A thread that is preempted for a while or placed on an efficiency core holds up only its small part of the work. The macOS process requests performance cores (`QOS_CLASS_USER_INTERACTIVE`), and the Windows process turns off power throttling, which can keep a process without a visible window on efficiency cores; other platforms run at the default priority.
+
+- Each report records `meta.platform`: compiler, CPU model, core classes (performance levels on macOS, `EfficiencyClass` on Windows), thread QoS, and AC power on Windows. `meta.workerThreads` records the worker pool thread count. `compare_perf.py` warns when these differ between reports.
 - Each run records `maxMs` in addition to p50/p95/p99.
-- A change that adds or widens an OpenMP region needs no `REGRESSION` on macOS and Windows. On Windows, also judge the tail with `--metric p99` and `--metric max`.
-- Keep the machine on AC power with its default power plan, close other heavy applications, and leave `OMP_*` and `KMP_*` unset unless the variable is the subject of the measurement.
+- A change that adds or widens a parallel loop needs no `REGRESSION` on macOS and Windows. On Windows, also judge the tail with `--metric p99` and `--metric max`.
+- Keep the machine on AC power with its default power plan and close other heavy applications.
 
 Windows run, from an x64 Visual Studio developer prompt with Qt 6.12 and the optional VTK file-codec dependencies available (PowerShell):
 
@@ -265,7 +276,7 @@ widget, waits for real `QRhiWidget::frameSubmitted` submissions and fails on a
 render failure or a missing device. Hosted WARP runs establish API
 behavior, not hardware qualification; do not treat a software adapter as a GPU
 baseline. Reports record the requested RHI API, actual viewport, DPR, QPA
-platform, Qt version, and OpenMP threads.
+platform, Qt version, and worker threads.
 
 Kept metric/stage names are `engine.setFrame` and `engine.present`; the
 `gpu.finish.wait` stage remains present but explicitly unavailable because Qt's
@@ -276,7 +287,7 @@ and records elapsed time from the start of the iteration to the next submitted
 QRhi frame; `engine.present` includes derived worker completion, RHI widget
 submission and the exact presentation-target completion. The 5% regression and
 10% improvement thresholds are unchanged. No acquisition, admission, routing,
-ownership or OpenMP policy is changed by this harness.
+ownership or thread policy is changed by this harness.
 
 ## 127 MP ownership smoke
 

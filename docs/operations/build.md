@@ -10,7 +10,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 CTest also stores each QtTest suite's verbose output in `Testing/QtTest/<CTest name>.txt` under the top-level build directory.
 
-Single-config generators must also set `-DCMAKE_BUILD_TYPE=Release`. Use `CMAKE_PREFIX_PATH`, `Qt6_DIR`, and `VTK_DIR` to select compatible dependency installations. The DEFAULT renderer needs Qt 6.12 with the Widgets, GuiPrivate and ShaderTools components plus OpenMP. VTK is required only for the Viewer file I/O codecs when `GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON` (default); it supplies no 3D renderer, rendering components or Qt OpenGL dependency. With Apple Clang, configure points FindOpenMP at Homebrew `libomp` (`/opt/homebrew/opt/libomp`, then `/usr/local/opt/libomp`), filling only `OpenMP_CXX_FLAGS`, `OpenMP_CXX_LIB_NAMES`, and `OpenMP_libomp_LIBRARY` entries that are unset or NOTFOUND. Pass these entries to use another runtime, and delete them from the cache after moving the runtime.
+Single-config generators must also set `-DCMAKE_BUILD_TYPE=Release`. Use `CMAKE_PREFIX_PATH`, `Qt6_DIR`, and `VTK_DIR` to select compatible dependency installations. The DEFAULT renderer needs Qt 6.12 with the Widgets, GuiPrivate and ShaderTools components. VTK is required only for the Viewer file I/O codecs when `GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS=ON` (default); it supplies no 3D renderer, rendering components or Qt OpenGL dependency.
 
 Focused test targets are:
 

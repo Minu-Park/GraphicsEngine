@@ -11,7 +11,8 @@
 | `GraphicsEngine::NativeIpc` | Bounded messages and local OS descriptor transfer | Native Engine owns descriptor handles; no Qt, VTK or renderer |
 | `GraphicsEngine::FramePlane` | Process negotiation, epochs, credits, notification and lease lifecycle | Engine, FrameRecord and NativeIpc; no Qt/VTK dependencies |
 | `GraphicsEngine::Viewer` | GUI-affine source bindings, accepted-root transactions, topology, projection and rendering | Presentation adapters, Qt and RHI; VTK only with the optional file codecs |
-| Internal `GraphicsEngineImageRaster` | 2D display plans, native raster conversion and source-value hover sampling | Qt GUI/Presentation and the existing OpenMP path; no VTK. Objects are linked into Viewer. |
+| Internal `GraphicsEngine::Cpu` | Qt-free calculations on frames, and the one [worker pool](../operations/performance.md#worker-pool) of the process | Contracts and threads |
+| Internal `GraphicsEngineImageRaster` | 2D display plans, native raster conversion and source-value hover sampling | Qt GUI/Presentation and `GraphicsEngine::Cpu`; no VTK. Objects are linked into Viewer. |
 
 Only Contracts can be [installed](../operations/build.md#install-the-frame-types);
 the other targets come from a source build. `HEADLESS` exposes the same neutral
@@ -57,6 +58,6 @@ automatic function exports alone do not cover metadata access. Static builds
 generate an empty export macro. Contract-only consumers neither generate nor
 include this renderer header.
 
-`GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers with no Qt, VTK, OpenGL, or OpenMP link edge. Full `GraphicsEngine::Viewer` consumes the contracts target and retains the presentation dependencies; its renderer OpenMP runtime is private. Optional device adapters link the contracts target, and adapters that contain their own OpenMP conversion loops declare that requirement privately.
+`GraphicsEngine::Contracts` is an `INTERFACE` target over the neutral headers with no Qt, VTK, OpenGL or thread-pool link edge. Full `GraphicsEngine::Viewer` consumes the contracts target and retains the presentation dependencies, while parallel loops link the internal `GraphicsEngine::Cpu` target privately. Optional device adapters link the contracts target.
 
 Renderer-neutral owners include no VTK/QVTK header: `src/graphics/rhi/`, `src/graphics/data/` (including `ScreenProjection.h`), and `src/engine/GraphicsViewer.{h,cpp}`. The configure-time `graphicsengine_assert_neutral_includes_no_vtk` guard enforces this. `View3DBackend` (`src/engine/backends/`) hosts the RHI widget directly; VTK is confined to the optional file-codec target (`GraphicsEngineVtkFileCodecs`) and its output router when `GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS` is enabled.

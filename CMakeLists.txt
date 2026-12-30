@@ -619,28 +619,6 @@ target_link_libraries(GraphicsEngineAnalysisCore
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Xml Concurrent)
 
-if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "AppleClang")
-    # Apple Clang has no bundled OpenMP runtime, so point FindOpenMP at a
-    # Homebrew libomp. Each hint that the caller passed or a previous configure
-    # cached is kept; only a missing or NOTFOUND hint is filled in (FORCE
-    # replaces a NOTFOUND left by a failed detection).
-    foreach(_graphicsengine_omp_prefix IN ITEMS /opt/homebrew/opt/libomp /usr/local/opt/libomp)
-        if(EXISTS "${_graphicsengine_omp_prefix}/include/omp.h"
-            AND EXISTS "${_graphicsengine_omp_prefix}/lib/libomp.dylib")
-            if(NOT OpenMP_CXX_FLAGS)
-                set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${_graphicsengine_omp_prefix}/include" CACHE STRING "" FORCE)
-            endif()
-            if(NOT OpenMP_CXX_LIB_NAMES)
-                set(OpenMP_CXX_LIB_NAMES "libomp" CACHE STRING "" FORCE)
-            endif()
-            if(NOT OpenMP_libomp_LIBRARY AND OpenMP_CXX_LIB_NAMES STREQUAL "libomp")
-                set(OpenMP_libomp_LIBRARY "${_graphicsengine_omp_prefix}/lib/libomp.dylib" CACHE FILEPATH "" FORCE)
-            endif()
-            break()
-        endif()
-    endforeach()
-endif()
-find_package(OpenMP REQUIRED COMPONENTS CXX)
 include(cmake/GraphicsEngineRangeGeometry.cmake)
 
 # The real 2D image raster and source-value sampling can link without the 3D
@@ -661,7 +639,7 @@ set_target_properties(GraphicsEngineImageRaster PROPERTIES
     POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
 target_compile_features(GraphicsEngineImageRaster PRIVATE cxx_std_17)
 target_link_libraries(GraphicsEngineImageRaster
-    PRIVATE GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Gui OpenMP::OpenMP_CXX)
+    PRIVATE GraphicsEngine::Contracts GraphicsEngine::Presentation GraphicsEngine::Cpu Qt6::Gui)
 if(WIN32)
     target_compile_definitions(GraphicsEngineImageRaster PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
@@ -829,7 +807,7 @@ graphicsengine_viewer_object(GraphicsEngineRhiBackend
     src/graphics/rhi/RhiViewerWidget.cpp src/graphics/rhi/RhiViewerWidget.h)
 set_target_properties(GraphicsEngineRhiBackend PROPERTIES AUTOMOC ON)
 target_link_libraries(GraphicsEngineRhiBackend PRIVATE
-    GraphicsEngine::Contracts GraphicsEngine::Presentation Qt6::Widgets Qt6::GuiPrivate)
+    GraphicsEngine::Contracts GraphicsEngine::Cpu GraphicsEngine::Presentation Qt6::Widgets Qt6::GuiPrivate)
 set(native_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/rhi/shaders")
 qt_add_shaders(GraphicsViewer ge_rhi_shaders PREFIX "/ge/rhi" BASE "${native_shader_dir}"
     GLSL "100 es,120,150" HLSL "50" MSL "12"
@@ -973,7 +951,6 @@ target_link_libraries(GraphicsViewer
         GraphicsEngine::MeshProjection
         Threads::Threads
         Qt6::Concurrent
-        OpenMP::OpenMP_CXX
 )
 
 if(UNIX AND NOT APPLE)
@@ -1021,7 +998,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
         GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
         GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-    target_link_libraries(GeNativeViewerValueProbe PRIVATE GraphicsEngine::Viewer Qt6::Test)
+    target_link_libraries(GeNativeViewerValueProbe PRIVATE GraphicsEngine::Viewer GraphicsEngine::Cpu Qt6::Test)
     if(WIN32)
         target_sources(GeNativeViewerValueProbe PRIVATE tests/StallStacks.cpp)
         target_link_libraries(GeNativeViewerValueProbe PRIVATE dbghelp)
@@ -1148,6 +1125,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         PRIVATE
             GraphicsEngine::Viewer
             GraphicsEngine::Engine
+            GraphicsEngine::Cpu
             Qt6::Test
             Qt6::Concurrent
     )
@@ -1457,7 +1435,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         tests/LiveMeasurementScenario.cpp
         tests/LiveMeasurementScenario.h
     )
-    target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::Viewer Qt6::Widgets OpenMP::OpenMP_CXX)
+    target_link_libraries(GraphicsEngineLiveHarness PRIVATE GraphicsEngine::Viewer GraphicsEngine::Cpu Qt6::Widgets)
     # The embedding host may supply its design target before adding this module.
     # Standalone tests and harnesses keep the plain Qt presentation.
     if(TARGET Playground::UI)
@@ -1491,7 +1469,7 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     endif()
     qt_add_executable(GraphicsEngineIngressPerfTests tests/perf/GraphicsEngineIngressPerfTests.cpp)
     target_include_directories(GraphicsEngineIngressPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(GraphicsEngineIngressPerfTests PRIVATE GraphicsEngine::Viewer Qt6::Widgets OpenMP::OpenMP_CXX)
+    target_link_libraries(GraphicsEngineIngressPerfTests PRIVATE GraphicsEngine::Viewer GraphicsEngine::Cpu Qt6::Widgets)
     target_compile_definitions(GraphicsEngineIngressPerfTests PRIVATE
         GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
         GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
@@ -1499,7 +1477,7 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     qt_add_executable(GraphicsEnginePresentationPerfTests tests/perf/GraphicsEnginePresentationPerfTests.cpp)
     target_include_directories(GraphicsEnginePresentationPerfTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(GraphicsEnginePresentationPerfTests PRIVATE GraphicsEngine::Viewer
-        Qt6::Widgets OpenMP::OpenMP_CXX)
+        GraphicsEngine::Cpu Qt6::Widgets)
     target_compile_definitions(GraphicsEnginePresentationPerfTests PRIVATE
         GRAPHICSENGINE_PERF_GIT_DESCRIBE="${_graphicsengine_git_describe}"
         GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
@@ -1507,8 +1485,8 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
     target_link_libraries(GraphicsEnginePerfTests
         PRIVATE
             GraphicsEngine::Viewer
-            Qt6::Widgets
-            OpenMP::OpenMP_CXX)
+            GraphicsEngine::Cpu
+            Qt6::Widgets)
     if(GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS)
         target_link_libraries(GraphicsEnginePerfTests PRIVATE VTK::CommonCore VTK::CommonDataModel)
     endif()
@@ -1518,9 +1496,6 @@ if(GRAPHICSENGINE_BUILD_PERF_TESTS)
             GRAPHICSENGINE_PERF_BUILD_TYPE="$<CONFIG>")
     if(WIN32)
         target_link_libraries(GraphicsEnginePerfTests PRIVATE psapi)
-    else()
-        # dladdr() locates the loaded OpenMP runtime for the report metadata.
-        target_link_libraries(GraphicsEnginePerfTests PRIVATE ${CMAKE_DL_LIBS})
     endif()
 endif()
 

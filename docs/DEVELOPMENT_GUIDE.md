@@ -21,9 +21,9 @@ This legacy path is a navigation-only migration pointer. Start at the [single ro
 
 - [operations/performance.md#performance-workloads](operations/performance.md#performance-workloads)
 
-## Cross-platform OpenMP evidence
+## Cross-platform evidence
 
-- [operations/performance.md#cross-platform-openmp-evidence](operations/performance.md#cross-platform-openmp-evidence)
+- [operations/performance.md#cross-platform-evidence](operations/performance.md#cross-platform-evidence)
 
 ## Native RHI display probe and draw-core tests (explicit opt-in)
 

@@ -17,10 +17,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(_OPENMP)
-#include <omp.h>
-#endif
-
 namespace
 {
 std::atomic_bool stopSource{false};
@@ -119,11 +115,8 @@ bool testPointCloudWriteStop(
     ObservedCancellation& stop, const std::ptrdiff_t row) noexcept
 {
     if (!pulseEnabled || row != 1) return stop.requested();
-#if defined(_OPENMP)
-    assert(omp_in_parallel() && omp_get_num_threads() == 2);
-#endif
     // The real stop check observes the pulse inside the write phase. Reset it
-    // on this worker before it can reach the barrier, without a timer or a race.
+    // before the phase can end, without a timer or a race.
     stopSource.store(true, std::memory_order_relaxed);
     const bool observed = stop.requested();
     stopSource.store(false, std::memory_order_relaxed);
@@ -147,10 +140,6 @@ int main()
     rejectsLatePointProjection();
 #ifdef GRAPHICSENGINE_TEST_MESH_PROJECTION_CANCEL
     rejectsLateMeshProjection();
-#endif
-#if defined(_OPENMP)
-    omp_set_dynamic(0);
-    omp_set_num_threads(2);
 #endif
     for (const bool dense : {true, false})
     {
