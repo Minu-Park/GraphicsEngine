@@ -319,6 +319,20 @@ public:
                 return present;
             }
         }
+        else if (conversion == GraphicsSampleConversion::Exact && hasWideIntegers())
+        {
+            // holds<T>() already established sufficient significand bits.
+            // Do not go through the double-valued visitor, which can round
+            // a code that this wider floating destination can hold exactly.
+            for (int i = 0; i < count; ++i)
+            {
+                std::uint64_t code = 0U;
+                if (!wideCode(firstColumn + i, row, code)) output[i] = std::numeric_limits<T>::quiet_NaN();
+                else if (m_channel.type == GraphicsSampleType::Unsigned) output[i] = static_cast<T>(code);
+                else output[i] = static_cast<T>(graphics_channel_detail::signedNumber(code, m_channel.bits));
+            }
+            return true;
+        }
         visit([&](const auto& samples) {
             for (int i = 0; i < count; ++i)
             {
