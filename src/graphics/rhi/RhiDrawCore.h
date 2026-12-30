@@ -90,34 +90,15 @@ struct GeometryVertexSource
 
 using InspectionSource = std::variant<OrganizedSource, ScalarImageSource, GeometryVertexSource>;
 
-/** Numeric limits of a scalar field, in double or exact 64-bit integer form. */
-struct ScalarRange
-{
-    bool hasRange = false;
-    double minimum = 0.0;
-    double maximum = 0.0;
-    bool exactInteger = false;
-    bool exactSigned = false;
-    // Two's-complement bits for signed values, unsigned value otherwise.
-    std::uint64_t exactMinimum = 0;
-    std::uint64_t exactMaximum = 0;
-};
-
-/** One measured value per vertex, for the Rainbow colors. */
+/** The colors of one scalar field for a range of its values. Another range needs other positions. */
 struct ScalarChannel
 {
     ScalarFieldChoice source;
     // Position in the Rainbow color table for each vertex, in [0, 1].
     // invalidScalar marks a sample that is not a finite measurement.
     std::vector<float> values;
-    // Observed source limits; also the range pinned by FirstFrame.
-    ScalarRange originalRange;
-    // The range that produced the stored color-table positions.
-    ScalarRange displayRange;
-    // Mirrors of originalRange for existing callers.
-    bool hasRange = false;
-    double minimum = 0.0;
-    double maximum = 0.0;
+    ScalarRange originalRange; // Of the values; FirstFrame pins it.
+    ScalarRange displayRange;  // From the first to the last color.
 };
 
 struct DrawPayload
@@ -220,11 +201,11 @@ inline std::uint64_t inspectionRevision(const InspectionSample& sample)
     const std::atomic<bool>* cancelled = nullptr);
 
 /**
- * Adds the scalar channel that `settings` show for this payload, if any. DrawCore
+ * Adds the scalar channel that `colors` show for this payload, if any. DrawCore
  * does the same for a payload that lacks it; a worker does it earlier. False
  * only when cancelled.
  */
-bool selectScalars(DrawPayload&, const ColorMappingSettings& settings, const std::atomic<bool>* cancelled = nullptr);
+bool selectScalars(DrawPayload&, const ScalarColors& colors, const std::atomic<bool>* cancelled = nullptr);
 
 inline const QColor clearColor{22, 26, 33};
 
@@ -242,6 +223,9 @@ public:
     // wireframe need a device with line polygons; without it the fill is drawn.
     void setSurfaceOptions(const SurfaceRenderOptions&);
     void setPointCloudOptions(const PointCloudRenderOptions&);
+    // The first range of the scalar field that the settings show with FirstFrame.
+    // A worker that packs the next frame needs it.
+    [[nodiscard]] std::optional<ScalarRange> pinnedScalarRange(bool surface) const;
     bool setCamera(const GraphicsCameraState&);
     void setScreenProjection(GraphicsScreenProjection::Transform);
     // Geometry above uploadPieceBytes reaches the GPU over several draws. Until

@@ -448,8 +448,10 @@ struct ContentChannelIdentity
     if (view.model == ColorLayerModel::Mono
         || view.model == ColorLayerModel::Grayscale)
     {
-        return {nativeChannel(image, 0U, -1, SampleChannel::Kind::Gray,
-            "image.gray", "Gray value", QStringLiteral("Gray"), QColor(40, 40, 40), bits)};
+        SampleChannel gray = nativeChannel(image, 0U, -1, SampleChannel::Kind::Gray,
+            "image.gray", "Gray value", QStringLiteral("Gray"), QColor(40, 40, 40), bits);
+        gray.field.domain = MeasurementValueDomain::Derived;
+        return {gray};
     }
 
     if (view.model == ColorLayerModel::Alpha && info.alpha)
@@ -461,8 +463,7 @@ struct ContentChannelIdentity
 
     const quint8 mask = view.mask == 0U ? 0x07U : view.mask;
     QVector<SampleChannel> channels;
-    const auto addComponent = [&](const GraphicsChannelRole role,
-                                  const std::size_t descriptor,
+    const auto addComponent = [&](const std::size_t descriptor,
                                   const QString& name,
                                   const QColor& color,
                                   const int index)
@@ -475,22 +476,22 @@ struct ContentChannelIdentity
     };
     if ((mask & 0x01U) != 0U)
     {
-        addComponent(GraphicsChannelRole::Red, descriptorFor(GraphicsChannelRole::Red, 0U),
+        addComponent(descriptorFor(GraphicsChannelRole::Red, 0U),
                      QStringLiteral("R"), QColor(210, 55, 55), 0);
     }
     if ((mask & 0x02U) != 0U)
     {
-        addComponent(GraphicsChannelRole::Green, descriptorFor(GraphicsChannelRole::Green, 1U),
+        addComponent(descriptorFor(GraphicsChannelRole::Green, 1U),
                      QStringLiteral("G"), QColor(55, 150, 80), 1);
     }
     if ((mask & 0x04U) != 0U)
     {
-        addComponent(GraphicsChannelRole::Blue, descriptorFor(GraphicsChannelRole::Blue, 2U),
+        addComponent(descriptorFor(GraphicsChannelRole::Blue, 2U),
                      QStringLiteral("B"), QColor(55, 95, 210), 2);
     }
     if ((mask & 0x08U) != 0U && info.alpha)
     {
-        addComponent(GraphicsChannelRole::Alpha, descriptorFor(GraphicsChannelRole::Alpha, 3U),
+        addComponent(descriptorFor(GraphicsChannelRole::Alpha, 3U),
                      QStringLiteral("A"), QColor(100, 100, 100), 3);
     }
     return channels;

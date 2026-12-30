@@ -47,7 +47,6 @@ struct ScalarImageSurface
     int height = 0;
     std::vector<Index> pointIds;
     std::vector<std::size_t> samples;
-    const GraphicsRasterCoverageReport* coverage = nullptr;
 
     [[nodiscard]] std::optional<ScalarSurfacePixel> pixel(
         const GraphicsImageReader& source, const std::size_t point) const noexcept
@@ -57,9 +56,10 @@ struct ScalarImageSurface
         const auto columns = static_cast<std::size_t>(width);
         const int x = static_cast<int>(samples[point] % columns);
         const int y = static_cast<int>(samples[point] / columns);
-        if (!scalarImageCellTakesPart(source, coverage, x, y)) return std::nullopt;
         // Do not recover this measurement from a transformed Float32 vertex.
-        return ScalarSurfacePixel{x, y, graphicsImageScalarAt(source, x, y)};
+        const double value = graphicsImageScalarAt(source, x, y);
+        if (!std::isfinite(value)) return std::nullopt;
+        return ScalarSurfacePixel{x, y, value};
     }
 
     template<class Append>
@@ -85,7 +85,6 @@ template<class Index = std::int64_t>
     ScalarImageSurface<Index> result;
     result.width = image.width;
     result.height = image.height;
-    result.coverage = coverage;
     const auto count = static_cast<std::size_t>(image.width) * image.height;
     result.pointIds.resize(count, Index{-1});
     result.samples.reserve(count);

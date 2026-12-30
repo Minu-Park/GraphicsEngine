@@ -94,7 +94,9 @@ uploads that field on the GUI thread for the geometry already shown. The range m
 parts, so a narrow range far from zero, such as 1000.00001 to 1001.00001, keeps its colors. Auxiliary scalar
 Rainbow ranges (automatic, fixed and FirstFrame) are found and applied in `double`, using exact 64-bit integers, and
 each vertex stores only its Float32 position in the color table; the original observed range stays separate from that
-display representation and readouts keep the source values.
+display representation and readouts keep the source values. The positions belong to one range, so a change of the range
+settings packs the shown field again. New frames cost the GUI thread nothing: the worker gets the Fixed or pinned
+FirstFrame range with the request.
 
 Direct clouds and meshes may contain non-finite positions. Their valid points are drawn, and triangles
 that touch an invalid vertex are left out.

@@ -55,7 +55,7 @@ inline constexpr std::uint64_t kGraphicsViewerDeferredDrawRevision = 1;
 // never an exception escaping the worker.
 template<class Pack>
 void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_t vertices,
-                     const std::size_t indices, const ColorMappingSettings& colors,
+                     const std::size_t indices, const ScalarColors& colors,
                      const std::atomic<bool>* cancelled, Pack&& pack)
 {
     try {
@@ -74,7 +74,7 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // topology on the worker thread. The topology stays for picking and caching.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedRangeDrawPayload(
     const GraphicsRangeGeometry::detail::NativeRangeSurfaceGeometry& native,
-    GraphicsRangeHandle source, const ColorMappingSettings& colors,
+    GraphicsRangeHandle source, const ScalarColors& colors,
     const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
@@ -92,7 +92,7 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // The point count is captured first so a failed packing still reports it.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packPreparedPointCloudDraw(
     GraphicsRangeHandle source,
-    std::vector<std::size_t>&& rowPointStarts, const ColorMappingSettings& colors,
+    std::vector<std::size_t>&& rowPointStarts, const ScalarColors& colors,
     const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
@@ -110,7 +110,7 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 // thread. The payload keeps the frame for picking. The counts stay zero when
 // packing fails, so the view is cleared.
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const GraphicsPointCloudHandle& cloud, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
+    const GraphicsPointCloudHandle& cloud, const ScalarColors& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     packDrawPayload(*holder, cloud->pointCount, 0U, colors, cancelled, [&] {
@@ -121,7 +121,7 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 }
 
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const GraphicsSurfaceHandle& mesh, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
+    const GraphicsSurfaceHandle& mesh, const ScalarColors& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     packDrawPayload(*holder, mesh->pointCount, mesh->triangleCount * 3U, colors, cancelled, [&] {
@@ -136,7 +136,7 @@ void packDrawPayload(GraphicsViewerPreparedDrawPayload& holder, const std::size_
 }
 
 [[nodiscard]] inline std::shared_ptr<GraphicsViewerPreparedDrawPayload> packDirectDraw(
-    const GraphicsImageHandle& image, const ColorMappingSettings& colors, const std::atomic<bool>* cancelled)
+    const GraphicsImageHandle& image, const ScalarColors& colors, const std::atomic<bool>* cancelled)
 {
     auto holder = std::make_shared<GraphicsViewerPreparedDrawPayload>();
     if (!image) return holder;

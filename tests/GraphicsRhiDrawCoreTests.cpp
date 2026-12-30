@@ -2356,8 +2356,8 @@ private slots:
             request.kind = DerivedBuildKind::Surface;
             request.source = source;
             request.topology = topology;
-            request.colors.colorMode = ColorMode::Rainbow;
-            request.colors.scalarSource = channel;
+            request.colors.settings.colorMode = ColorMode::Rainbow;
+            request.colors.settings.scalarSource = channel;
             auto expected = ge::rhi::makeDrawPayload(*materialized, source, 77);
             QVERIFY(expected && ge::rhi::selectScalars(*expected, request.colors, nullptr));
             const auto actual = buildDerivedGeometry(request, nullptr);
@@ -2367,8 +2367,8 @@ private slots:
             QVERIFY2(drawPayloadsEquivalent(*expected, payload, &why), qPrintable(why));
             QVERIFY(payload.scalars && expected->scalars);
             QCOMPARE(payload.scalars->values, expected->scalars->values);
-            QCOMPARE(payload.scalars->minimum, expected->scalars->minimum);
-            QCOMPARE(payload.scalars->maximum, expected->scalars->maximum);
+            QCOMPARE(payload.scalars->originalRange.minimum, expected->scalars->originalRange.minimum);
+            QCOMPARE(payload.scalars->originalRange.maximum, expected->scalars->originalRange.maximum);
             QCOMPARE(payload.hasRgb, expected->hasRgb);
             const auto& original = std::get<ge::rhi::OrganizedSource>(*payload.source);
             QCOMPARE(original.range, source);
@@ -2439,8 +2439,8 @@ private slots:
         DerivedBuildRequest request;
         request.kind = DerivedBuildKind::PointCloud;
         request.source = GraphicsRangeHandle(frame.value(), frame.value().ranges().front());
-        request.colors.colorMode = ColorMode::Rainbow;
-        request.colors.scalarSource = ScalarFieldSource::Intensity;
+        request.colors.settings.colorMode = ColorMode::Rainbow;
+        request.colors.settings.scalarSource = ScalarFieldSource::Intensity;
         std::atomic<bool> stop{false};
         using Clock = std::chrono::steady_clock;
         std::array<double, 3> oldTimes{}, newTimes{};
@@ -2470,8 +2470,8 @@ private slots:
             QVERIFY2(drawPayloadsEquivalent(*expected, actual, &why), qPrintable(why));
             QVERIFY(expected->scalars && actual.scalars);
             QCOMPARE(actual.scalars->values, expected->scalars->values);
-            QCOMPARE(actual.scalars->minimum, expected->scalars->minimum);
-            QCOMPARE(actual.scalars->maximum, expected->scalars->maximum);
+            QCOMPARE(actual.scalars->originalRange.minimum, expected->scalars->originalRange.minimum);
+            QCOMPARE(actual.scalars->originalRange.maximum, expected->scalars->originalRange.maximum);
             QCOMPARE(std::get<ge::rhi::OrganizedSource>(*actual.source).range, request.source);
         }
         std::sort(oldTimes.begin(), oldTimes.end());
@@ -2955,13 +2955,53 @@ private slots:
             auto built = buildDerivedGeometry(request, &stop);
             QVERIFY(built.drawPayload && built.drawPayload->payload);
             QVERIFY(!built.drawPayload->payload->scalars); // Height needs no field.
-            request.colors.colorMode = ColorMode::Rainbow;
-            request.colors.scalarSource = ScalarFieldSource::Intensity;
+            request.colors.settings.colorMode = ColorMode::Rainbow;
+            request.colors.settings.scalarSource = ScalarFieldSource::Intensity;
             built = buildDerivedGeometry(request, &stop);
             QVERIFY(built.drawPayload && built.drawPayload->payload && built.drawPayload->payload->scalars);
             const auto& scalars = *built.drawPayload->payload->scalars;
             QCOMPARE(scalars.values, (std::vector<float>{0.f, 1.f / 3.f, 2.f / 3.f, 1.f}));
-            QVERIFY(scalars.hasRange && scalars.minimum == 4.0 && scalars.maximum == 7.0);
+            const auto& range = scalars.originalRange;
+            QVERIFY(range.hasRange && range.minimum == 4.0 && range.maximum == 7.0);
+        }
+    }
+
+    // The worker also packs the colors of a Fixed or pinned range, so a new frame costs the GUI thread nothing.
+    void coreKeepsTheColorsOfTheWorker()
+    {
+        for (const auto mode : {ScalarRangeMode::FrameAuto, ScalarRangeMode::FirstFrame, ScalarRangeMode::Fixed}) {
+            ColorMappingSettings settings;
+            settings.colorMode = ColorMode::Rainbow;
+            settings.scalarSource = ScalarFieldSource::Intensity;
+            settings.scalarRangeMode = mode;
+            settings.rainbowRanges.at(RainbowRangeKey::Intensity) = {2.0, 10.0};
+            for (const bool surface : {true, false}) {
+                ge::rhi::DrawCore core;
+                applyColors(core, settings);
+                QVERIFY(!core.pinnedScalarRange(surface));
+                const auto install = [&](std::vector<float> intensities) {
+                    CloudSamples cloud;
+                    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+                    cloud.xyz = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+                    cloud.scalarFields.push_back(PointFieldSamples{"Intensity", std::move(intensities), {}});
+                    auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), 1);
+                    if (surface) payload->indices = {0, 1, 2};
+                    if (!ge::rhi::selectScalars(*payload, {settings, core.pinnedScalarRange(surface)})) return false;
+                    const float* const packed = payload->scalars->values.data();
+                    core.setPayload(std::move(*payload));
+                    bool kept = false;
+                    core.visitRetained([&](const ge::rhi::DrawPayload&, const ge::rhi::ScalarChannel* scalars) {
+                        kept = kept || (scalars && scalars->values.data() == packed);
+                    });
+                    return kept;
+                };
+                QVERIFY(install({4, 5, 6, 8}));
+                const auto pinned = core.pinnedScalarRange(surface);
+                QCOMPARE(pinned.has_value(), mode == ScalarRangeMode::FirstFrame);
+                if (pinned) QVERIFY(pinned->minimum == 4.0 && pinned->maximum == 8.0);
+                QVERIFY(install({0, 5, 6, 90}));
+                QVERIFY(core.pinnedScalarRange(surface) == pinned);
+            }
         }
     }
 
@@ -3950,10 +3990,10 @@ private slots:
         QVERIFY(payload);
         QCOMPARE(payload->vertices.size(), std::size_t{9});
         QVERIFY(ge::rhi::selectScalars(*payload, settings));
-        QVERIFY(payload->scalars && payload->scalars->hasRange);
+        QVERIFY(payload->scalars && payload->scalars->originalRange.hasRange);
         const double expected = confidence ? 0.5 : 10.0;
-        QCOMPARE(payload->scalars->minimum, expected);
-        QCOMPARE(payload->scalars->maximum, expected);
+        QCOMPARE(payload->scalars->originalRange.minimum, expected);
+        QCOMPARE(payload->scalars->originalRange.maximum, expected);
         const std::size_t maskedPoint = confidence ? 2 : 4;
         QVERIFY(payload->scalars->values[maskedPoint] > 3.0e38f);
         QVERIFY(std::all_of(payload->vertices.begin(), payload->vertices.end(),

@@ -215,6 +215,11 @@ void View3DBackend::setSurfaceRenderOptions(const SurfaceRenderOptions& options)
     m_widget->setSurfaceRenderOptions(options);
 }
 
+std::optional<ScalarRange> View3DBackend::pinnedScalarRange(const bool surface) const
+{
+    return m_widget->pinnedScalarRange(surface);
+}
+
 const SurfaceRenderOptions& View3DBackend::surfaceRenderOptions() const noexcept
 {
     return m_widget->surfaceRenderOptions();

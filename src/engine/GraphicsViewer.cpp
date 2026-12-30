@@ -1521,7 +1521,9 @@ bool GraphicsViewer::submitDerivedBuild(graphics::presentation::DerivedBuildRequ
         return false;
     }
     request.conversionRevision = submitView3DConversionForResource();
-    request.colors = colorMapping();
+    using Kind = graphics::presentation::DerivedBuildKind;
+    request.colors = {colorMapping(), m_view3DBackend->pinnedScalarRange(
+        request.kind == Kind::Surface || request.kind == Kind::DirectSurfaceMesh)};
     if (const PageEntry* entry = activeTabEntry())
     {
         request.fence.tabId = entry->pageId;

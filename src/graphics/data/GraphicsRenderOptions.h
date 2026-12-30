@@ -6,7 +6,10 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <utility>
 
 /**
  * @brief Selects whether color comes from the original RGB payload or a scalar
@@ -105,6 +108,38 @@ struct ColorMappingSettings : GraphicsColorOptions
     return static_cast<const GraphicsColorOptions&>(a) == static_cast<const GraphicsColorOptions&>(b)
         && a.scalarRangeMode == b.scalarRangeMode && a.rainbowRanges == b.rainbowRanges;
 }
+
+/** Limits of the values of a scalar field. 64-bit integers keep their exact limits beside the nearest doubles. */
+struct ScalarRange
+{
+    bool hasRange = false;
+    double minimum = 0.0;
+    double maximum = 0.0;
+    bool exactInteger = false;
+    bool exactSigned = false;
+    // Two's-complement bits for signed values, the unsigned value otherwise.
+    std::uint64_t exactMinimum = 0U;
+    std::uint64_t exactMaximum = 0U;
+
+    [[nodiscard]] friend bool operator==(const ScalarRange& a, const ScalarRange& b) noexcept
+    {
+        return a.hasRange == b.hasRange && a.minimum == b.minimum && a.maximum == b.maximum
+            && a.exactInteger == b.exactInteger && a.exactSigned == b.exactSigned
+            && a.exactMinimum == b.exactMinimum && a.exactMaximum == b.exactMaximum;
+    }
+};
+
+/** What decides the scalar colors of one 3D geometry. */
+struct ScalarColors
+{
+    ColorMappingSettings settings;
+    /** The range of the first frame, if the settings show one and it is known. */
+    std::optional<ScalarRange> pinnedRange;
+
+    ScalarColors() = default;
+    ScalarColors(ColorMappingSettings colors, std::optional<ScalarRange> pinned = {})
+        : settings(std::move(colors)), pinnedRange(std::move(pinned)) {}
+};
 
 inline constexpr std::array<double, 3> kInvalidDataColor{0.0, 0.0, 0.0};
 

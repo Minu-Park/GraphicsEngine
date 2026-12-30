@@ -540,50 +540,55 @@ private:
     int m_row = 0;
 };
 
-// Visits the grid position of every packed vertex in vertex order.
+// Calls `body` with each vertex and the column and row of its sample. No generic
+// lambda here contains another one, because MSVC 14.44 fails on that.
 template<class Body>
-bool visitVertices(const DrawPayload& payload, const InspectionSource& source,
-                   const std::atomic<bool>* cancelled, Body&& body)
+bool visitCloudVertices(const GraphicsRangeReader& range, const std::size_t count,
+                        const std::atomic<bool>* cancelled, const Body& body)
+{
+    bool complete = false;
+    range.visitPositions([&](const auto& positions) {
+        CloudSamples samples(range, positions);
+        for (std::size_t vertex = 0; vertex < count; ++vertex) {
+            if ((vertex & 65535U) == 0 && isStopped(cancelled)) return;
+            if (!samples.next()) return;
+            body(vertex, samples.column(), samples.row());
+        }
+        complete = true;
+    });
+    return complete;
+}
+
+template<class Body>
+bool visitVertices(const DrawPayload& payload, const std::atomic<bool>* cancelled, const Body& body)
 {
     const std::size_t count = payload.vertices.size();
-    if (const auto* geometry = std::get_if<GeometryVertexSource>(&source)) {
-        static_cast<void>(geometry);
+    if (std::holds_alternative<GeometryVertexSource>(*payload.source)) {
         for (std::size_t vertex = 0; vertex < count; ++vertex) {
             if ((vertex & 65535U) == 0 && isStopped(cancelled)) return false;
             body(vertex, static_cast<int>(vertex), 0);
         }
         return true;
     }
-    const auto& organized = std::get<OrganizedSource>(source);
+    const auto& organized = std::get<OrganizedSource>(*payload.source);
     const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity);
-    if (topology) {
-        if (!*topology || (*topology)->validIndices.size() < count) return false;
-        AscendingSamples samples(organized.range->width);
-        for (std::size_t vertex = 0; vertex < count; ++vertex) {
-            if ((vertex & 65535U) == 0 && isStopped(cancelled)) return false;
-            samples.moveTo((*topology)->validIndices[vertex]);
-            body(vertex, samples.column(), samples.row());
-        }
-        return true;
+    if (!topology) return visitCloudVertices(GraphicsRangeReader(organized.range), count, cancelled, body);
+    AscendingSamples samples(organized.range->width);
+    for (std::size_t vertex = 0; vertex < count; ++vertex) {
+        if ((vertex & 65535U) == 0 && isStopped(cancelled)) return false;
+        samples.moveTo((*topology)->validIndices[vertex]);
+        body(vertex, samples.column(), samples.row());
     }
-    const GraphicsRangeReader range(organized.range);
-    bool complete = false;
-    range.visitPositions([&](const auto& positions) {
-        CloudSamples samples(range, positions);
-        complete = true;
-        for (std::size_t vertex = 0; vertex < count; ++vertex) {
-            if ((vertex & 65535U) == 0 && isStopped(cancelled)) {
-                complete = false;
-                return;
-            }
-            if (!samples.next()) {
-                complete = false;
-                return;
-            }
-            body(vertex, samples.column(), samples.row());
-        }
+    return true;
+}
+
+template<class Values, class Body>
+bool visitVertexValues(const DrawPayload& payload, const Values& values, const std::atomic<bool>* cancelled,
+                       const Body& body)
+{
+    return visitVertices(payload, cancelled, [&](std::size_t vertex, int column, int row) {
+        body(vertex, static_cast<double>(values(column, row)));
     });
-    return complete;
 }
 
 // A stored channel whose calibration preserves exact 64-bit integers.
@@ -595,50 +600,29 @@ bool visitVertices(const DrawPayload& payload, const InspectionSource& source,
         && field.scale == 1.0 && field.offset == 0.0;
 }
 
+// The physical value of each vertex, NaN for a missing one.
 template<class Body>
-bool visitDoubleFieldValues(const DrawPayload& payload, const InspectionSource& source,
-                            const GraphicsFieldReader& reader, const std::atomic<bool>* cancelled,
-                            Body&& body)
+bool visitDoubleFieldValues(const DrawPayload& payload, const GraphicsFieldReader& reader,
+                            const std::atomic<bool>* cancelled, const Body& body)
 {
-    if (!reader) return true;
     bool complete = false;
     reader.visitAs<float, double, std::uint16_t>([&](const auto& values) {
-        complete = visitVertices(payload, source, cancelled, [&](std::size_t vertex, int column, int row) {
-            body(vertex, static_cast<double>(values(column, row)));
-        });
+        complete = visitVertexValues(payload, values, cancelled, body);
     });
     return complete;
 }
 
+// The bits of each valid 64-bit integer.
 template<class Body>
-bool visitExactIntegerFieldValues(const DrawPayload& payload, const InspectionSource& source,
-                                  const GraphicsFieldReader& reader, const bool isSigned,
-                                  const std::atomic<bool>* cancelled, Body&& body)
+bool visitExactIntegerFieldValues(const DrawPayload& payload, const GraphicsFieldReader& reader,
+                                  const std::atomic<bool>* cancelled, const Body& body)
 {
-    if (!reader) return true;
-    return visitVertices(payload, source, cancelled, [&](std::size_t vertex, int column, int row) {
-        const auto physical = reader.physical(column, row);
-        if (!physical) {
-            body(vertex, false, std::uint64_t{0}, 0.0);
-            return;
-        }
+    return visitVertices(payload, cancelled, [&](std::size_t vertex, int column, int row) {
+        if (!reader.physical(column, row)) return;
         const auto exact = reader.samples().exactValue(column, row);
-        if (!exact) {
-            body(vertex, false, std::uint64_t{0}, 0.0);
-            return;
-        }
-        std::uint64_t bits = 0;
-        bool valid = false;
-        if (isSigned) {
-            if (const auto value = exact->as<std::int64_t>()) {
-                bits = static_cast<std::uint64_t>(*value);
-                valid = true;
-            }
-        } else if (const auto value = exact->as<std::uint64_t>()) {
-            bits = *value;
-            valid = true;
-        }
-        body(vertex, valid, bits, *physical);
+        if (!exact) return;
+        if (const auto positive = exact->as<std::uint64_t>()) body(vertex, *positive);
+        else if (const auto negative = exact->as<std::int64_t>()) body(vertex, static_cast<std::uint64_t>(*negative));
     });
 }
 
@@ -651,180 +635,113 @@ bool visitExactIntegerFieldValues(const DrawPayload& payload, const InspectionSo
     return static_cast<float>(position);
 }
 
-[[nodiscard]] float exactRainbowPosition(const std::uint64_t bits, const bool isSigned,
-                                         const ScalarRange& range) noexcept
+[[nodiscard]] double integerAsDouble(const std::uint64_t bits, const bool isSigned) noexcept
 {
-    if (range.exactInteger && range.exactSigned == isSigned) {
-        if (isSigned) {
-            const auto value = static_cast<std::int64_t>(bits);
-            const auto minimum = static_cast<std::int64_t>(range.exactMinimum);
-            const auto maximum = static_cast<std::int64_t>(range.exactMaximum);
-            if (maximum > minimum) {
-                if (value <= minimum) return 0.0F;
-                if (value >= maximum) return 1.0F;
-                const auto numerator = static_cast<std::uint64_t>(value) - static_cast<std::uint64_t>(minimum);
-                const auto denominator = static_cast<std::uint64_t>(maximum) - static_cast<std::uint64_t>(minimum);
-                return static_cast<float>(static_cast<double>(numerator) / static_cast<double>(denominator));
-            }
-            return value <= minimum ? 0.0F : 1.0F;
-        }
-        const auto minimum = range.exactMinimum;
-        const auto maximum = range.exactMaximum;
-        if (maximum > minimum) {
-            if (bits <= minimum) return 0.0F;
-            if (bits >= maximum) return 1.0F;
-            return static_cast<float>(static_cast<double>(bits - minimum)
-                                      / static_cast<double>(maximum - minimum));
-        }
-        return bits <= minimum ? 0.0F : 1.0F;
-    }
-    const double value = isSigned ? static_cast<double>(static_cast<std::int64_t>(bits))
-                                  : static_cast<double>(bits);
-    return rainbowPosition(value, range.minimum, range.maximum);
+    return isSigned ? static_cast<double>(static_cast<std::int64_t>(bits)) : static_cast<double>(bits);
 }
 
-[[nodiscard]] bool sameScalarRange(const ScalarRange& left, const ScalarRange& right) noexcept
+[[nodiscard]] float exactRainbowPosition(const std::uint64_t bits, const bool isSigned, const ScalarRange& range) noexcept
 {
-    return left.hasRange == right.hasRange && left.minimum == right.minimum
-        && left.maximum == right.maximum && left.exactInteger == right.exactInteger
-        && left.exactSigned == right.exactSigned
-        && (!left.exactInteger || (left.exactMinimum == right.exactMinimum
-                                   && left.exactMaximum == right.exactMaximum));
+    if (!range.exactInteger || range.exactSigned != isSigned || range.exactMinimum == range.exactMaximum)
+        return rainbowPosition(integerAsDouble(bits, isSigned), range.minimum, range.maximum);
+    const std::uint64_t order = isSigned ? std::uint64_t{1} << 63U : 0U;
+    if ((bits ^ order) <= (range.exactMinimum ^ order)) return 0.0F;
+    if ((bits ^ order) >= (range.exactMaximum ^ order)) return 1.0F;
+    return static_cast<float>(static_cast<double>(bits - range.exactMinimum)
+                              / static_cast<double>(range.exactMaximum - range.exactMinimum));
 }
 
-[[nodiscard]] bool scanScalarRange(const DrawPayload& payload, const InspectionSource& source,
-                                   const GraphicsFieldReader& reader, const GraphicsField& field,
+// False only when cancelled.
+[[nodiscard]] bool scanScalarRange(const DrawPayload& payload, const GraphicsFieldReader& reader, const bool exact,
                                    const std::atomic<bool>* cancelled, ScalarRange& range)
 {
     range = {};
-    if (!reader) return true;
-    const bool exact = isExactWideIntegerField(reader, field);
-    const bool isSigned = reader.samples().channel().type == GraphicsSampleType::Signed;
-    bool any = false;
-    if (exact) {
-        std::int64_t signedMinimum = 0, signedMaximum = 0;
-        std::uint64_t unsignedMinimum = 0, unsignedMaximum = 0;
-        const bool complete = visitExactIntegerFieldValues(payload, source, reader, isSigned, cancelled,
-            [&](std::size_t, bool valid, std::uint64_t bits, double) {
-                if (!valid) return;
-                if (isSigned) {
-                    const auto value = static_cast<std::int64_t>(bits);
-                    if (!any || value < signedMinimum) signedMinimum = value;
-                    if (!any || value > signedMaximum) signedMaximum = value;
-                } else {
-                    if (!any || bits < unsignedMinimum) unsignedMinimum = bits;
-                    if (!any || bits > unsignedMaximum) unsignedMaximum = bits;
-                }
-                any = true;
-            });
-        if (!complete) return false;
-        if (any) {
+    if (!exact) {
+        double minimum = std::numeric_limits<double>::infinity(), maximum = -minimum;
+        if (!visitDoubleFieldValues(payload, reader, cancelled, [&](std::size_t, double value) {
+                if (!std::isfinite(value)) return;
+                minimum = std::min(minimum, value);
+                maximum = std::max(maximum, value);
+            })) return false;
+        if (minimum <= maximum) {
             range.hasRange = true;
-            range.exactInteger = true;
-            range.exactSigned = isSigned;
-            if (isSigned) {
-                range.exactMinimum = static_cast<std::uint64_t>(signedMinimum);
-                range.exactMaximum = static_cast<std::uint64_t>(signedMaximum);
-                range.minimum = static_cast<double>(signedMinimum);
-                range.maximum = static_cast<double>(signedMaximum);
-            } else {
-                range.exactMinimum = unsignedMinimum;
-                range.exactMaximum = unsignedMaximum;
-                range.minimum = static_cast<double>(unsignedMinimum);
-                range.maximum = static_cast<double>(unsignedMaximum);
-            }
+            range.minimum = minimum;
+            range.maximum = maximum;
         }
         return true;
     }
-    double minimum = std::numeric_limits<double>::infinity();
-    double maximum = -minimum;
-    const bool complete = visitDoubleFieldValues(payload, source, reader, cancelled,
-        [&](std::size_t, double value) {
-            if (!std::isfinite(value)) return;
-            if (!any || value < minimum) minimum = value;
-            if (!any || value > maximum) maximum = value;
-            any = true;
-        });
-    if (!complete) return false;
-    if (any) {
-        range.hasRange = true;
-        range.minimum = minimum;
-        range.maximum = maximum;
-    }
+    // Flipping the sign bit puts the bits of signed numbers in the order of the numbers.
+    const bool isSigned = reader.samples().channel().type == GraphicsSampleType::Signed;
+    const std::uint64_t order = isSigned ? std::uint64_t{1} << 63U : 0U;
+    std::uint64_t minimum = (std::numeric_limits<std::uint64_t>::max)(), maximum = 0U;
+    if (!visitExactIntegerFieldValues(payload, reader, cancelled, [&](std::size_t, std::uint64_t bits) {
+            minimum = std::min(minimum, bits ^ order);
+            maximum = std::max(maximum, bits ^ order);
+        })) return false;
+    if (minimum > maximum) return true;
+    range.hasRange = range.exactInteger = true;
+    range.exactSigned = isSigned;
+    range.exactMinimum = minimum ^ order;
+    range.exactMaximum = maximum ^ order;
+    range.minimum = integerAsDouble(range.exactMinimum, isSigned);
+    range.maximum = integerAsDouble(range.exactMaximum, isSigned);
     return true;
 }
 
-[[nodiscard]] std::optional<ScalarChannel> packScalarField(
-    const DrawPayload& payload, const InspectionSource& origin, const ScalarFieldChoice& choice,
-    const GraphicsFieldReader& reader, const GraphicsField& field, const ScalarRange* const displayOverride,
-    const std::atomic<bool>* cancelled)
+// No value when cancelled. The payload must have values for `source`.
+// `chosen` is the range of the colors, or null for that of the values.
+std::optional<ScalarChannel> packScalars(const DrawPayload& payload, const ScalarFieldChoice& source,
+                                         const ScalarRange* const chosen, const std::atomic<bool>* cancelled)
 {
-    if (isStopped(cancelled)) return std::nullopt;
-    ScalarRange original;
-    if (!scanScalarRange(payload, origin, reader, field, cancelled, original)) return std::nullopt;
     ScalarChannel channel;
-    channel.source = choice;
+    channel.source = source;
     channel.values.assign(payload.vertices.size(), invalidScalar);
-    channel.originalRange = original;
-    channel.displayRange = displayOverride && displayOverride->hasRange ? *displayOverride : original;
-    channel.hasRange = original.hasRange;
-    channel.minimum = original.minimum;
-    channel.maximum = original.maximum;
-    if (!original.hasRange || !channel.displayRange.hasRange) return channel;
-    const bool exact = isExactWideIntegerField(reader, field);
-    const bool isSigned = reader.samples().channel().type == GraphicsSampleType::Signed;
-    bool complete = true;
-    if (exact) {
-        complete = visitExactIntegerFieldValues(payload, origin, reader, isSigned, cancelled,
-            [&](std::size_t vertex, bool valid, std::uint64_t bits, double value) {
-                if (!valid) return;
-                channel.values[vertex] = channel.displayRange.exactInteger
-                        && channel.displayRange.exactSigned == isSigned
-                    ? exactRainbowPosition(bits, isSigned, channel.displayRange)
-                    : rainbowPosition(value, channel.displayRange.minimum, channel.displayRange.maximum);
-            });
+    const GraphicsField* field = nullptr;
+    GraphicsFieldReader reader;
+    if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
+        field = &geometryScalar(*geometry, source)->values;
+        reader = geometry->frame().read(*field);
     } else {
-        complete = visitDoubleFieldValues(payload, origin, reader, cancelled,
-            [&](std::size_t vertex, double value) {
-                if (!std::isfinite(value)) return;
-                channel.values[vertex] = rainbowPosition(value, channel.displayRange.minimum,
-                                                         channel.displayRange.maximum);
-            });
+        const auto& range = std::get<OrganizedSource>(*payload.source).range;
+        const auto name = *rangeChannel(std::get<OrganizedSource>(*payload.source), source);
+        field = rangeFrameField(*range, name);
+        reader = GraphicsRangeReader(range).field(name);
     }
+    const bool exact = isExactWideIntegerField(reader, *field);
+    if (!scanScalarRange(payload, reader, exact, cancelled, channel.originalRange)) return std::nullopt;
+    const ScalarRange display = channel.displayRange = chosen ? *chosen : channel.originalRange;
+    if (!channel.originalRange.hasRange || !display.hasRange) return channel;
+    auto& values = channel.values;
+    const bool complete = exact
+        ? visitExactIntegerFieldValues(payload, reader, cancelled, [&](std::size_t vertex, std::uint64_t bits) {
+              values[vertex] = exactRainbowPosition(bits, channel.originalRange.exactSigned, display);
+          })
+        : visitDoubleFieldValues(payload, reader, cancelled, [&](std::size_t vertex, double value) {
+              if (std::isfinite(value)) values[vertex] = rainbowPosition(value, display.minimum, display.maximum);
+          });
     if (!complete) return std::nullopt;
     return channel;
 }
 
-// No value when cancelled. The payload must have values for `choice`.
-std::optional<ScalarChannel> packScalars(const DrawPayload& payload, const ScalarFieldChoice& choice,
-                                         const ScalarRange* const displayOverride,
-                                         const std::atomic<bool>* cancelled)
+// The range that the settings give the colors, or no value for that of the shown values.
+[[nodiscard]] std::optional<ScalarRange> chosenScalarRange(const ScalarColors& colors)
 {
-    if (!payload.source) return std::nullopt;
-    if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
-        const ScalarField* const field = geometryScalar(*geometry, choice);
-        if (!field) return std::nullopt;
-        const GraphicsFieldReader reader = geometry->frame().read(field->values);
-        return packScalarField(payload, *payload.source, choice, reader, field->values, displayOverride, cancelled);
-    }
-    const auto& organized = std::get<OrganizedSource>(*payload.source);
-    const auto channel = rangeChannel(organized, choice);
-    if (!channel) return std::nullopt;
-    const GraphicsField* const field = rangeFrameField(*organized.range, *channel);
-    if (!field) return std::nullopt;
-    const GraphicsRangeReader range(organized.range);
-    return packScalarField(payload, *payload.source, choice, range.field(*channel), *field,
-                           displayOverride, cancelled);
-}
-
-[[nodiscard]] ScalarRange fixedScalarRange(const ColorMappingSettings& settings, const ScalarFieldChoice& source)
-{
-    const RainbowRange& fixed = settings.rainbowRanges.at(rainbowRangeKeyFor(source.scalarSource));
+    if (colors.settings.scalarRangeMode == ScalarRangeMode::FirstFrame) return colors.pinnedRange;
+    if (colors.settings.scalarRangeMode != ScalarRangeMode::Fixed) return std::nullopt;
+    const RainbowRange& fixed = colors.settings.rainbowRanges.at(rainbowRangeKeyFor(colors.settings.scalarSource));
     ScalarRange range;
     range.hasRange = true;
     range.minimum = fixed.minimum;
     range.maximum = fixed.maximum;
     return range;
+}
+
+// Whether the channel already has the colors of this source and range.
+[[nodiscard]] bool showsScalars(const std::optional<ScalarChannel>& scalars, const ScalarFieldChoice& source,
+                                const std::optional<ScalarRange>& chosen)
+{
+    return scalars && scalars->source == source
+        && scalars->displayRange == (chosen ? *chosen : scalars->originalRange);
 }
 
 } // namespace
@@ -1082,22 +999,24 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImageHandle handle, st
     return out;
 }
 
-bool selectScalars(DrawPayload& payload, const ColorMappingSettings& settings, const std::atomic<bool>* cancelled)
+bool selectScalars(DrawPayload& payload, const ScalarColors& colors, const std::atomic<bool>* cancelled)
 {
-    const auto wanted = packedScalarSource(payload, settings);
+    const auto wanted = packedScalarSource(payload, colors.settings);
     if (!wanted) return true;
-    ScalarRange fixed;
-    const ScalarRange* displayOverride = nullptr;
-    if (settings.scalarRangeMode == ScalarRangeMode::Fixed) {
-        fixed = fixedScalarRange(settings, *wanted);
-        displayOverride = &fixed;
-    }
-    if (payload.scalars && payload.scalars->source == *wanted) {
-        const ScalarRange target = displayOverride ? *displayOverride : payload.scalars->originalRange;
-        if (sameScalarRange(payload.scalars->displayRange, target)) return true;
-    }
-    payload.scalars = packScalars(payload, *wanted, displayOverride, cancelled);
+    const auto chosen = chosenScalarRange(colors);
+    if (showsScalars(payload.scalars, *wanted, chosen)) return true;
+    payload.scalars = packScalars(payload, *wanted, chosen ? &*chosen : nullptr, cancelled);
     return payload.scalars.has_value();
+}
+
+namespace
+{
+// The key of a pinned range. Every named scalar field has its own.
+std::pair<RainbowRangeKey, std::string> pinKey(const ScalarFieldChoice& source)
+{
+    return {rainbowRangeKeyFor(source.scalarSource),
+            source.scalarSource == ScalarFieldSource::Scalar ? source.scalarField : std::string()};
+}
 }
 
 DrawCore::DrawCore() = default;
@@ -1184,51 +1103,38 @@ void DrawCore::changeColorSettings(const bool surface)
         if (*scene && (*scene)->indexed() == surface) applyColorSettings(**scene);
 }
 
+std::optional<ScalarRange> DrawCore::pinnedScalarRange(const bool surface) const
+{
+    const ColorMappingSettings& settings = surface ? static_cast<const ColorMappingSettings&>(m_surfaceOptions) : m_cloudOptions;
+    if (settings.scalarRangeMode != ScalarRangeMode::FirstFrame) return std::nullopt;
+    const auto& pins = surface ? m_surfacePins : m_cloudPins;
+    const auto pin = pins.find(pinKey(settings));
+    return pin != pins.end() ? std::optional(pin->second) : std::nullopt;
+}
+
 void DrawCore::applyColorSettings(Scene& scene)
 {
     const auto& settings = colorSettings(scene);
-    const auto wanted = packedScalarSource(*scene.payload, settings);
     auto& pins = scene.indexed() ? m_surfacePins : m_cloudPins;
-    if (wanted) {
-        const ScalarFieldChoice source = *wanted;
-        const RainbowRangeKey key = rainbowRangeKeyFor(source.scalarSource);
-        const std::string field = source.scalarSource == ScalarFieldSource::Scalar ? source.scalarField : std::string();
-        ScalarRange desired;
-        bool hasDesired = false;
-        if (settings.scalarRangeMode == ScalarRangeMode::Fixed) {
-            desired = fixedScalarRange(settings, source);
-            hasDesired = true;
-        } else if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame) {
-            const auto pin = pins.find({key, field});
-            if (pin != pins.end()) {
-                desired = pin->second;
-                hasDesired = true;
-            }
-        }
-        bool repack = !scene.scalars || scene.scalars->source != source;
-        if (!repack) {
-            const ScalarRange target = hasDesired ? desired : scene.scalars->originalRange;
-            repack = !sameScalarRange(scene.scalars->displayRange, target);
-        }
-        if (repack) {
-            // Only after a change of the settings; a worker packs the scalars of new frames.
+    const bool pinsFirst = settings.scalarRangeMode == ScalarRangeMode::FirstFrame;
+    if (const auto wanted = packedScalarSource(*scene.payload, settings)) {
+        const auto chosen = chosenScalarRange({settings, pinnedScalarRange(scene.indexed())});
+        if (!showsScalars(scene.scalars, *wanted, chosen)) {
+            // Only after a change of the settings or of the first range; a worker packs the scalars of new frames.
             scene.scalars.reset();
             scene.scalarValues.reset();
             scene.uploadedBytes = std::min(scene.uploadedBytes, scene.geometryBytes());
             try {
-                const auto packed = packScalars(*scene.payload, source, hasDesired ? &desired : nullptr, nullptr);
-                if (packed) scene.scalars = *packed;
+                scene.scalars = packScalars(*scene.payload, *wanted, chosen ? &*chosen : nullptr, nullptr);
             } catch (const std::bad_alloc&) {
                 // The geometry stays visible in the color of unavailable data.
             }
         }
-        if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame && scene.scalars
-            && scene.scalars->originalRange.hasRange) {
-            pins.try_emplace({key, field}, scene.scalars->originalRange);
-        }
+        if (pinsFirst && scene.scalars && scene.scalars->originalRange.hasRange)
+            pins.try_emplace(pinKey(*wanted), scene.scalars->originalRange);
         return;
     }
-    if (settings.scalarRangeMode != ScalarRangeMode::FirstFrame) return;
+    if (!pinsFirst) return;
     const auto color = resolveColor(scene);
     if (!color.hasRange) return;
     ScalarRange range;
@@ -1254,12 +1160,11 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
         if (color.key == RainbowRangeKey::Scalar && !isScalarImage(payload)) color.field = settings.scalarField;
     }
     if (color.source == ResolvedColorSource::Scalar && !isScalarImage(payload)) {
-        // The stored scalar channel already holds color-table positions for
-        // its display range; the original range stays available separately.
-        color.hasRange = scene.scalars->displayRange.hasRange;
-        if (color.hasRange) {
-            color.minimum = scene.scalars->displayRange.minimum;
-            color.maximum = scene.scalars->displayRange.maximum;
+        const auto& range = scene.scalars->displayRange;
+        color.hasRange = range.hasRange;
+        if (range.hasRange) {
+            color.minimum = range.minimum;
+            color.maximum = range.maximum;
         }
         return color;
     }
