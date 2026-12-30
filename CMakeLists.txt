@@ -1169,6 +1169,7 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         GraphicsEnginePresentationSchedulerTests
         PRIVATE
             GraphicsEngine::Viewer
+            GraphicsEngine::Engine # native broker fixture only
             Qt6::Test
     )
     graphicsengine_add_qtest(GraphicsEnginePresentationSchedulerTests)
