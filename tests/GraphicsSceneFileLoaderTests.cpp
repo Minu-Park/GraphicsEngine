@@ -9550,9 +9550,16 @@ void GraphicsSceneFileLoaderTests::typedPointColorsRoundTrip()
                                                          mode);
             QVERIFY2(ply.success, qPrintable(ply.error));
             QFile file(ply.filePath);
-            QVERIFY(file.open(QIODevice::ReadOnly));
-            const QByteArray header = file.readAll();
-            QVERIFY(header.contains(QByteArray("property ") + property + " red\n"));
+            // The ASCII writer uses text mode, so Windows writes CRLF.
+            // Read in text mode and compare complete header property lines.
+            QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+            const QByteArray contents = file.readAll();
+            file.close();
+            const auto headerEnd = contents.indexOf("end_header\n");
+            QVERIFY(headerEnd >= 0);
+            const auto header = contents.left(headerEnd).split('\n');
+            for (const char* channel : {"red", "green", "blue"})
+                QVERIFY(header.contains(QByteArray("property ") + property + ' ' + channel));
             const auto vtp = GraphicsSceneFileIO::saveVtp(published.value(), directory.filePath("typed.vtp"),
                                                          mode);
             QVERIFY2(vtp.success, qPrintable(vtp.error));
