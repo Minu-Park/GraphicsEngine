@@ -4191,6 +4191,16 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QTRY_VERIFY(!engine.m_livePresentationCycle.isActive());
     const auto durationMs = elapsed.elapsed();
     const quint64 upperBound = 3 * (1 + (durationMs * 20) / 1000);
+    // Report the measured workload before checking the cap, so a failed row
+    // retains the actual counts and cycle timing as well as the expectation.
+    const auto& cycleTiming = engine.m_livePresentationCycle.diagnosticTiming();
+    qInfo() << "Live workload" << refreshCap << "durationMs" << durationMs
+            << "calculations" << engine.m_diagnosticLiveAnalysis.count << "upperBound" << upperBound
+            << "cycles" << cycleTiming.count << "cycleTotalUs" << cycleTiming.totalUs
+            << "cycleMaxUs" << cycleTiming.maxUs << "maxHz" << engine.liveAnalysisMaxHz()
+            << "lastCostUs" << engine.m_livePresentationCycle.lastCostUs()
+            << "resumeDelayMs" << engine.m_livePresentationCycle.resumeDelayMs()
+            << "coalesced" << engine.presentationStats().coalesced;
     QVERIFY(engine.m_diagnosticLiveAnalysis.count <= upperBound);
     QVERIFY(engine.m_diagnosticLiveAnalysis.count > 0);
     QVERIFY(engine.presentationStats().coalesced > 0);
@@ -4218,9 +4228,6 @@ void GraphicsEngineFrameRoutingTests::liveAnalysisCoalescesLatestFrame()
     QCOMPARE(engine.analysisResults().size(), history.size());
     for (int index = 0; index < history.size(); ++index)
         QCOMPARE(engine.analysisResults()[index].get(), history[index].get());
-    qInfo() << "Live workload" << refreshCap << "durationMs" << durationMs
-            << "calculations" << engine.m_diagnosticLiveAnalysis.count << "coalesced"
-            << engine.presentationStats().coalesced;
 
     // Pending work must be discarded when a binding becomes Static or its source is cleared.
     QVERIFY(submit(1001, 77));

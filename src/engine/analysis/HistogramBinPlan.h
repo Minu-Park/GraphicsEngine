@@ -14,6 +14,8 @@
 #include "GraphicsEngineCpuExport.h"
 #include "engine/analysis/HistogramBinMode.h"
 
+#include <cmath>
+
 
 /** @brief Where the bin domain comes from. */
 enum class HistogramDomainRule : std::uint8_t
@@ -40,8 +42,9 @@ enum class HistogramBinRules : std::uint8_t
     /**
      * RangeFrame fields: at least two bins; nearly constant data (fuzzy
      * comparison) gets a centered window in count modes only; a Width
-     * request adds a bin until the observed maximum is covered; a sample is
-     * skipped when its bin quotient is not finite.
+     * request adds a bin until the observed maximum is covered. Finite
+     * observations in a valid layout are counted even if subtraction overflows;
+     * an overflowing quotient outside the planned domain is skipped.
      * Constant Width data also gets a window when the requested step cannot
      * be represented at its offset.
      */
@@ -86,7 +89,10 @@ struct HistogramBinPlan
     /** @brief Returns bin edge @p bin, 0 <= bin <= bins. */
     [[nodiscard]] double edge(const int bin) const noexcept
     {
-        return minimum + static_cast<double>(bin) * width;
+        const double value = minimum + static_cast<double>(bin) * width;
+        // The intermediate product can overflow even when the actual edge
+        // is finite (a wide domain crossing zero). Preserve ordinary rounding.
+        return std::isfinite(value) ? value : std::fma(static_cast<double>(bin), width, minimum);
     }
 
     /** @brief Returns the center of bin @p bin. */
@@ -97,7 +103,8 @@ struct HistogramBinPlan
 
     /**
      * @brief Returns the bin that counts @p value, or -1 for an invalid layout or skipped value.
-     * @note Values outside the domain are clamped into the first or last bin.
+     * @note Out-of-domain values clamp to the first or last bin, except a
+     * RangeField value whose normalized quotient overflows.
      */
     [[nodiscard]] GRAPHICSENGINECPU_EXPORT int binIndex(double value) const noexcept;
 };

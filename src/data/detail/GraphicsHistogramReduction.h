@@ -3,6 +3,8 @@
 #include "data/GraphicsCpuProcessing.h"
 #include "engine/analysis/GraphicsStatisticsAccumulator.h"
 
+#include <numeric>
+
 namespace GraphicsCpu::detail {
 
 struct HistogramReduction
@@ -43,6 +45,9 @@ template <typename Visit, typename Prepare>
     });
     if (samples.count == 0)
         return HistogramReduction{{samples.total}, {}};
+    // Never publish a successful histogram with unaccounted finite samples.
+    if (std::accumulate(counts, counts + plan.bins, std::uint64_t{0}) != samples.count)
+        return GraphicsFrameError::InvalidInput;
     return HistogramReduction{{samples.total, samples.count, samples.minimum, samples.maximum,
         static_cast<double>(samples.mean), samples.standardDeviation()}, plan};
 }
