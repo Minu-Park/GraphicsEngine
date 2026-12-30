@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Generated sample, triangle and edit IDs now use a free suffix across all resource kinds, so an existing valid producer ID such as `camera.edited` does not prevent editing or adding a resource. Existing producer IDs and channel references remain intact.
+- Generated sample, triangle and edit IDs now use a free suffix across all resource kinds already present when the component is added, so an existing valid producer ID such as `camera.edited` does not prevent editing. Assigned component IDs and channel references stay intact; later declarations must avoid them.
 
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
 

@@ -600,6 +600,39 @@ void duplicateProducerIdsRemainRefused()
     assert(!frame && frame.error() == Error::InvalidInput);
 }
 
+/** IDs exposed by a builder's channel references are already assigned, not provisional. */
+void laterDeclarationsCannotReuseAssignedSampleIds()
+{
+    const std::array<std::uint8_t, 2> pixels{10, 20};
+    const std::array<float, 2> heights{5, 6};
+    const std::array<float, 9> xyz{0, 0, 1, 1, 0, 2, 0, 1, 3};
+    const std::array<std::uint32_t, 3> triangle{0, 1, 2};
+    {
+        GraphicsFrameBuilder builder;
+        const auto view = builder.addImage("view", {pixels.data(), 2, 1, GraphicsPixelFormat::Mono8});
+        const GraphicsChannelRef saved = view->channels[0];
+        assert(saved.componentId == "view.samples");
+        builder.addRange(saved.componentId, 2, 1).addZ(heights.data());
+        assert(view->channels[0] == saved);
+        const auto frame = builder.publish();
+        assert(!frame && frame.error() == Error::InvalidInput);
+        assert(frame.reason().find("duplicate resource id=view.samples") != std::string::npos);
+    }
+    {
+        GraphicsFrameBuilder builder;
+        const auto mesh = builder.addSurface("mesh", 3, 1);
+        mesh.addXyz(xyz.data());
+        mesh.addTriangles(triangle.data());
+        const GraphicsChannelRef saved = mesh->triangles;
+        assert(saved.componentId == "mesh.triangles");
+        builder.addImage(saved.componentId, {pixels.data(), 2, 1, GraphicsPixelFormat::Mono8});
+        assert(mesh->triangles == saved);
+        const auto frame = builder.publish();
+        assert(!frame && frame.error() == Error::InvalidInput);
+        assert(frame.reason().find("duplicate resource id=mesh.triangles") != std::string::npos);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -619,6 +652,7 @@ int main(int argc, char** argv)
         generatedEditIdsUseTheWholeResourceNamespace();
         generatedCreateIdsUseTheWholeResourceNamespace();
         duplicateProducerIdsRemainRefused();
+        laterDeclarationsCannotReuseAssignedSampleIds();
         onlyTheEditedChannelIsCopied();
         anExistingResourceGetsMoreSamples();
         return 0;
@@ -626,6 +660,7 @@ int main(int argc, char** argv)
     generatedEditIdsUseTheWholeResourceNamespace();
     generatedCreateIdsUseTheWholeResourceNamespace();
     duplicateProducerIdsRemainRefused();
+    laterDeclarationsCannotReuseAssignedSampleIds();
     onlyTheEditedChannelIsCopied();
     wideIntegersStayExact();
     aFrameWithoutChangesSharesEverything();

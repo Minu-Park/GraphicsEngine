@@ -41,8 +41,8 @@ inline constexpr std::string_view kEditedSamples = ".edited";
 
 /**
  * Appends a component for samples of the resource @p id, still without parts, and returns its index. @p suffix is one
- * of the names above. It gets a number if any existing resource already has the generated name; producer IDs are
- * never renamed.
+ * of the names above. It gets a number if any existing resource already has the generated name. The assigned
+ * name becomes part of channel references immediately and is not renamed by later declarations.
  */
 [[nodiscard]] inline std::size_t appendAddedSamples(GraphicsFrameContent& content, const std::string_view id,
                                                     const std::string_view groupId,
