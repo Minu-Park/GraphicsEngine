@@ -144,6 +144,7 @@
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
 
 - The Y-axis range editor of a plot takes a complete number such as `1.5` before it applies it. A Live histogram no longer replaces a bin width or bin count while it is being edited.
+- A configured Live analysis rate cap keeps each normally paced cycle active until its monotonic minimum period has elapsed, even if the resume timer notifies early.
 
 - Rectangle ROI Projection on uniform calibrated Range grids now uses the actual rotated angle for physical profile distances instead of rounding the local directions to integer grid steps.
 
