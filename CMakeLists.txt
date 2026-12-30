@@ -1031,8 +1031,10 @@ if(GRAPHICSENGINE_BUILD_TESTS)
         target_compile_definitions(GeNativeViewerValueProbe PRIVATE GRAPHICSENGINE_TEST_VTK_FILE_ADDON)
     endif()
     qt_add_executable(GraphicsRhiDrawCoreTests tests/GraphicsRhiDrawCoreTests.cpp)
+    # The test calls the private range geometry directly; the shared Viewer
+    # does not export static-library symbols.
     target_link_libraries(GraphicsRhiDrawCoreTests PRIVATE
-        GraphicsEngine::Viewer Qt6::Test Qt6::GuiPrivate)
+        GraphicsEngine::Viewer GraphicsEngine::RangeGeometry Qt6::Test Qt6::GuiPrivate)
     graphicsengine_add_qtest(GraphicsRhiDrawCoreTests)
     graphicsengine_set_test_runtime(GraphicsRhiDrawCoreTests)
     set_tests_properties(GraphicsRhiDrawCoreTests PROPERTIES TIMEOUT 180)
