@@ -1918,6 +1918,7 @@ private slots:
         viewer.setAttribute(Qt::WA_ShowWithoutActivating);
         viewer.resize(740,520);
         viewer.show();
+        qInfo("Waiting for the large-offset viewer window to be exposed");
         QVERIFY(QTest::qWaitForWindowExposed(&viewer, graphics_test::hangLimitMs));
         auto* native = viewer.findChild<QRhiWidget*>(QStringLiteral("GraphicsNativeRhiView"));
         auto* readout = viewer.findChild<QLabel*>(QStringLiteral("EngineViewportOverlayText"));
@@ -1925,9 +1926,30 @@ private slots:
         QVERIFY(native && readout && backend);
         QSignalSpy values(backend,SIGNAL(hoverInfoChanged(QString)));
         QVERIFY(values.isValid());
+        // QTRY_* waits another twice the timeout to diagnose slow conditions. With our
+        // 60-second hang limit and the 180-second CTest limit, that can hide the
+        // first unsatisfied condition. Keep one deadline and log its observed state.
+        const auto waitFor = [&](const QString& phase, auto condition) {
+            qInfo().noquote() << "Waiting for" << phase;
+            const bool reached = QTest::qWaitFor(condition, graphics_test::hangLimitMs);
+            if (!reached) {
+                qInfo().noquote() << "Not reached:" << phase
+                    << "visible=" << native->isVisible()
+                    << "stagedRevision=" << native->property("stagedInspectionRevision").toULongLong()
+                    << "submittedRevision=" << native->property("submittedInspectionRevision").toULongLong()
+                    << "hoverSignals=" << values.size()
+                    << "readout=" << readout->text();
+            }
+            return reached;
+        };
+        const auto waitForReadout = [&](const QString& expected) {
+            return waitFor(QStringLiteral("readout: ") + expected, [&] { return readout->text() == expected; });
+        };
         QCOMPARE(viewer.setFrame(makeFrame(1,rgbA,.5f)).status, GraphicsSubmitStatus::Accepted);
         viewer.setDisplayMode(pointCloud ? GraphicsDisplayMode::PointCloud3D : GraphicsDisplayMode::Surface3D);
-        QTRY_VERIFY_WITH_TIMEOUT(native->isVisible() && native->property("submittedInspectionRevision").toULongLong(),graphics_test::hangLimitMs);
+        QVERIFY(waitFor(QStringLiteral("visible 3D view with an initial submitted revision"), [&] {
+            return native->isVisible() && native->property("submittedInspectionRevision").toULongLong();
+        }));
         const auto pixels = native->grabFramebuffer().size();
         QVERIFY(!pixels.isEmpty());
         const QPoint hit{native->width()/2,native->height()/2};
@@ -1953,7 +1975,7 @@ private slots:
         camera.clippingRange = {.05,2};
         QSignalSpy submitted(native,&QRhiWidget::frameSubmitted);
         QVERIFY(viewer.set3DCamera(camera));
-        QTRY_VERIFY_WITH_TIMEOUT(!submitted.isEmpty(),graphics_test::hangLimitMs);
+        QVERIFY(waitFor(QStringLiteral("frameSubmitted after camera change"), [&] { return !submitted.isEmpty(); }));
 
         const QString prefix = QStringLiteral("Sample 0  X 1000000.007  Y -999999.994 (mm)  Z ");
         const QString textA = prefix + QStringLiteral("1000000.020 mm  Raw 1  Confidence 0.5  RGB [201, 30, 10]");
@@ -1963,12 +1985,15 @@ private slots:
         if (pointCloud) QCOMPARE(pictureA.pixelColor(px,py).rgb(), QColor(201,30,10).rgb());
         else QVERIFY(pictureA.pixel(px,py) != pictureA.pixel(1,1));
         QTest::mouseClick(native,Qt::LeftButton,Qt::NoModifier,hit);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),textA,graphics_test::hangLimitMs);
+        QVERIFY(waitForReadout(textA));
+        QCOMPARE(readout->text(),textA);
 
         const auto revisionA = native->property("submittedInspectionRevision").toULongLong();
         native->setUpdatesEnabled(false);
         QCOMPARE(viewer.setFrame(makeFrame(2,rgbB,std::nextafter(.5f,1.f))).status, GraphicsSubmitStatus::Accepted);
-        QTRY_VERIFY_WITH_TIMEOUT(native->property("stagedInspectionRevision").toULongLong() > revisionA,graphics_test::hangLimitMs);
+        QVERIFY(waitFor(QStringLiteral("staged revision greater than %1").arg(revisionA), [&] {
+            return native->property("stagedInspectionRevision").toULongLong() > revisionA;
+        }));
         QCOMPARE(native->property("submittedInspectionRevision").toULongLong(),revisionA);
         // A fresh pick still reads A while B is queued. The busy overlay
         // can cover the readout temporarily, so inspect the emitted text.
@@ -1980,8 +2005,11 @@ private slots:
         QVERIFY(values.size() > beforePick);
         QCOMPARE(values.last().at(0).toString(),textA);
         native->setUpdatesEnabled(true);
-        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionA,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),textB,graphics_test::hangLimitMs);
+        QVERIFY(waitFor(QStringLiteral("submitted revision greater than %1").arg(revisionA), [&] {
+            return native->property("submittedInspectionRevision").toULongLong() > revisionA;
+        }));
+        QVERIFY(waitForReadout(textB));
+        QCOMPARE(readout->text(),textB);
         const auto pictureB = native->grabFramebuffer();
         QCOMPARE(pictureB.size(),pixels);
         if (pointCloud) QCOMPARE(pictureB.pixelColor(px,py).rgb(), QColor(35,56,187).rgb());
@@ -1989,16 +2017,28 @@ private slots:
 
         const auto revisionB = native->property("submittedInspectionRevision").toULongLong();
         QCOMPARE(viewer.setFrame(makeFrame(3,std::nullopt,.75f,false)).status, GraphicsSubmitStatus::Accepted);
-        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionB,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.038 mm  Raw 3"),graphics_test::hangLimitMs);
+        QVERIFY(waitFor(QStringLiteral("submitted revision greater than %1").arg(revisionB), [&] {
+            return native->property("submittedInspectionRevision").toULongLong() > revisionB;
+        }));
+        const auto textC = prefix + QStringLiteral("1000000.038 mm  Raw 3");
+        QVERIFY(waitForReadout(textC));
+        QCOMPARE(readout->text(),textC);
         const auto revisionC = native->property("submittedInspectionRevision").toULongLong();
         QCOMPARE(viewer.setFrame(makeFrame(4,std::nullopt,0.f)).status, GraphicsSubmitStatus::Accepted);
-        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionC,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.047 mm  Raw 4  Confidence 0"),graphics_test::hangLimitMs);
+        QVERIFY(waitFor(QStringLiteral("submitted revision greater than %1").arg(revisionC), [&] {
+            return native->property("submittedInspectionRevision").toULongLong() > revisionC;
+        }));
+        const auto textD = prefix + QStringLiteral("1000000.047 mm  Raw 4  Confidence 0");
+        QVERIFY(waitForReadout(textD));
+        QCOMPARE(readout->text(),textD);
         const auto revisionD = native->property("submittedInspectionRevision").toULongLong();
         QCOMPARE(viewer.setFrame(makeFrame(5,std::nullopt,std::nullopt)).status, GraphicsSubmitStatus::Accepted);
-        QTRY_VERIFY_WITH_TIMEOUT(native->property("submittedInspectionRevision").toULongLong() > revisionD,graphics_test::hangLimitMs);
-        QTRY_COMPARE_WITH_TIMEOUT(readout->text(),prefix + QStringLiteral("1000000.056 mm  Raw 5"),graphics_test::hangLimitMs);
+        QVERIFY(waitFor(QStringLiteral("submitted revision greater than %1").arg(revisionD), [&] {
+            return native->property("submittedInspectionRevision").toULongLong() > revisionD;
+        }));
+        const auto textE = prefix + QStringLiteral("1000000.056 mm  Raw 5");
+        QVERIFY(waitForReadout(textE));
+        QCOMPARE(readout->text(),textE);
     }
 
     void orbitRefitsClipDepthForAFlatRange_data()
