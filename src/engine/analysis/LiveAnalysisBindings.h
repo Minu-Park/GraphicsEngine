@@ -89,7 +89,7 @@ public:
         std::function<QVector<AnalysisRegion>(const QString& sourceId)> regions;
         /** Captures the current payload of one source for a calculation. */
         std::function<std::optional<MeasurementSnapshot>(const QString& sourceId, AnalysisSourceKind kind,
-                                                         std::optional<RangeFrameChannel> rangeChannel)> captureSnapshot;
+                                                         const std::optional<RangeFrameChannel>& rangeChannel)> captureSnapshot;
         /** Calculates one Live request and normalizes it; may throw. */
         std::function<AnalysisDataset(const MeasurementSnapshot& snapshot, AnalysisRequest& request)> calculate;
         /** Current diagnostic capture state of the owner. */

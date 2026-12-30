@@ -92,7 +92,7 @@ using InspectionSource = std::variant<OrganizedSource, ScalarImageSource, Geomet
 /** One measured value per vertex, for the Rainbow colors. */
 struct ScalarChannel
 {
-    ScalarFieldSource source{};
+    ScalarFieldChoice source;
     std::vector<float> values;
     // Of the finite values; without one the channel has no range.
     bool hasRange = false;
@@ -126,6 +126,14 @@ struct SubmittedCalibratedRange
     std::uint64_t revision;
 };
 
+struct PickedScalar
+{
+    QString name;
+    double value;
+
+    [[nodiscard]] bool operator==(const PickedScalar& other) const { return name == other.name && value == other.value; }
+};
+
 struct PickedRangeSample
 {
     std::uint64_t revision;
@@ -139,6 +147,7 @@ struct PickedRangeSample
     std::optional<double> confidence;
     std::optional<std::array<std::uint8_t, 3>> rgb;
     RangePickAnchor anchor;
+    std::vector<PickedScalar> scalars; // Valid values of RangeFrame::scalarFields.
 };
 
 struct RangePickUpdate
@@ -151,13 +160,6 @@ struct PickedScalarImagePixel
 {
     std::uint64_t revision;
     GraphicsGeometryDetail::ScalarSurfacePixel pixel;
-};
-struct PickedScalar
-{
-    QString name;
-    double value;
-
-    [[nodiscard]] bool operator==(const PickedScalar& other) const { return name == other.name && value == other.value; }
 };
 struct PickedGeometryVertex
 {
@@ -282,6 +284,7 @@ private:
     {
         ResolvedColorSource source = ResolvedColorSource::Unavailable;
         RainbowRangeKey key = RainbowRangeKey::Height;
+        std::string field; // The name of a scalar field, for its pinned range.
         bool hasRange = false;
         double minimum = 0.0;
         double maximum = 1.0;
@@ -333,7 +336,7 @@ private:
         bool roundPoints;
         bool cullBackfaces;
         bool wireframe; // Only the triangle edges were drawn.
-        std::optional<ScalarFieldSource> scalarSource; // Field used for the encoded/submitted colors.
+        std::optional<ScalarFieldChoice> scalarSource; // Field used for the encoded/submitted colors.
     };
     std::optional<Scene> m_shown;
     std::optional<Scene> m_upload;

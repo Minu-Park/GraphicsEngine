@@ -35,7 +35,7 @@ struct PathSample { int x, y; };
 
 } // namespace
 
-std::optional<RangeLineProfile> profileRangeLine(const GraphicsRangeReader& range, RangeFrameChannel channel,
+std::optional<RangeLineProfile> profileRangeLine(const GraphicsRangeReader& range, const RangeFrameChannel& channel,
                                                GraphicsLengthUnit outputUnit, PixelLine requested)
 {
     if (!range) return std::nullopt;

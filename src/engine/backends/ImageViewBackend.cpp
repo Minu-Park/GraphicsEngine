@@ -597,7 +597,7 @@ void ImageViewBackend::requestNativeTile(
 
 void ImageViewBackend::setRangeFrame(
     GraphicsRangeHandle sharedFrame,
-    const RangeFrameChannel channel)
+    const RangeFrameChannel& channel)
 {
     const PresentationMutation mutation(*this);
     m_sourceReplacementPending = false;

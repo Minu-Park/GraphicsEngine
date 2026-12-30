@@ -24,7 +24,7 @@ struct HistogramAnalysis
 // A Range field uses its own validity mask. Width is already in the
 // sampled values' unit (outputUnit for depth, native for auxiliary fields).
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<HistogramAnalysis> histogramRectangle(
-    const GraphicsRangeReader& range, RangeFrameChannel field, GraphicsLengthUnit outputUnit, const RectangleRoi& roi,
+    const GraphicsRangeReader& range, const RangeFrameChannel& field, GraphicsLengthUnit outputUnit, const RectangleRoi& roi,
     HistogramBinMode mode = HistogramBinMode::Automatic, int bins = 256, double binWidth = 0.0);
 
 } // namespace GraphicsCpu

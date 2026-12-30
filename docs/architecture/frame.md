@@ -442,7 +442,8 @@ measurement reports require their own normal acceptance.
 
 - `GraphicsImage`: a size and the channels of a picture. Its samples lie in source components of the same frame.
 - `GraphicsWriteLayout.h`/`appendGraphicsAligned()`: overflow-checked size and offset planning for a producer that stores several arrays in one reservation.
-- `RangeFrame`: the grid of a measured height with its unit, X/Y calibration and fields. The samples lie in source components of the same frame.
+- `RangeFrame`: the grid of a measured height with its unit and X/Y calibration, intensity, confidence, colors and any
+  number of named scalar fields. The samples lie in source components of the same frame.
 - `PointCloudData` and `SurfaceMeshData`: points with a unit, coordinates, colors and named scalar fields, and the
   triangles of a surface. Their samples lie in source components of the same frame too, one row with a sample for each
   point; the triangles are a component of their own with three columns.

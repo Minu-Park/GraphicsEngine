@@ -16,6 +16,10 @@
 #include <QObject>
 #include <QTimer>
 
+#include <string>
+#include <utility>
+#include <vector>
+
 class QAction;
 class QLabel;
 class QMenu;
@@ -56,7 +60,9 @@ public:
     void updateModeAvailability(bool hasImage, bool hasRange, bool hasSurface, bool hasPointCloud);
     void updateColorViewMenu(ColorLayerModel model, ImageColorView activeView, bool enabled);
     void updateColorViewState(ColorLayerModel model, ImageColorView activeView, bool enabled);
-    void updateRangeChannelMenu(RangeFrameChannel activeChannel,
+    /** `scalarFields` has the name and the title of each. */
+    void updateRangeChannelMenu(const RangeFrameChannel& activeChannel,
+                                const std::vector<std::pair<std::string, QString>>& scalarFields,
                                 bool hasIntensity,
                                 bool hasConfidence,
                                 ImageColorView activeView,
@@ -132,6 +138,7 @@ private:
     RangeFrameChannel m_activeRangeChannel = RangeFrameChannel::Range;
     bool m_colorViewEnabled = false;
     bool m_rangeChannelViewEnabled = false;
+    std::vector<std::pair<std::string, QString>> m_rangeScalarFields;
     bool m_hasRangeIntensityChannel = false;
     bool m_hasRangeConfidenceChannel = false;
     bool m_hasImageMode = false;

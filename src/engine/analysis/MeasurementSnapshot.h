@@ -93,12 +93,12 @@ struct MeasurementSnapshot
     [[nodiscard]] static MeasurementSnapshot fromRangeFrame(
         const QString& sourceId, std::uint64_t generation,
         GraphicsRangeHandle frame, const QString& sourceFormat = QString(),
-        std::optional<RangeFrameChannel> rangeChannel = std::nullopt);
+        const std::optional<RangeFrameChannel>& rangeChannel = std::nullopt);
 
     /** @brief Retains exactly one named immutable resource; no implicit resource fallback or range copy. */
     [[nodiscard]] static std::optional<MeasurementSnapshot> fromGraphicsFrame(
         std::shared_ptr<const GraphicsFrame> frame, const QString& resourceId, AnalysisSourceKind kind,
-        const QString& sourceId, std::optional<RangeFrameChannel> channel = std::nullopt);
+        const QString& sourceId, const std::optional<RangeFrameChannel>& channel = std::nullopt);
 
     /**
      * @brief Checks whether the captured payload can be used by an analysis builder.

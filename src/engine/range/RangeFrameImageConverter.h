@@ -36,7 +36,7 @@ public:
      * A nonzero revision caches that range for an immutable source revision;
      * callers must change it when samples or validity change. Zero disables reuse.
      */
-    [[nodiscard]] QImage convert(const GraphicsRangeHandle& frame, RangeFrameChannel channel,
+    [[nodiscard]] QImage convert(const GraphicsRangeHandle& frame, const RangeFrameChannel& channel,
                                  const RangeImageDisplayOptions& displayOpts = {},
                                  const QRect& sourceRect = {}, const QSize& outputSize = {},
                                  std::uint64_t sourceRevision = 0,

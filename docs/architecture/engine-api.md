@@ -137,9 +137,11 @@ if (!frame)
     log(frame.reason());                  // "range resource=range: scales and offsets must be finite"
 ```
 
-`addIntensity<T>()`, `addConfidence<T>()`, `addColor<T>()`, `addX<T>()` and `addY<T>()` add what else was measured,
-and `addValidity(range->z)` a byte for each sample when no stored value can mark an invalid one. With a pointer, for
-example `range.addZ(heights)`, the calls use numbers that exist already.
+`addIntensity<T>()`, `addConfidence<T>()`, `addColor<T>()`, `addX<T>()` and `addY<T>()` add what else was measured.
+`addScalarField<T>("Reflectance", {"reflectance", "Reflectance", "%"})` adds any other measurement by name; `Height`,
+`Intensity` and `Confidence` are the fields that every Range can have and no names for it. `addValidity(range->z)` adds a
+byte for each sample when no stored value can mark an invalid one. With a pointer, for example `range.addZ(heights)`,
+the calls use numbers that exist already.
 
 An image that the producer fills needs only its shape:
 

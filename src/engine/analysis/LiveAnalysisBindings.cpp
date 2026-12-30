@@ -585,8 +585,8 @@ QJsonObject LiveAnalysisBindings::toJson(const LiveAnalysisBinding& binding) con
     return QJsonObject{{"bindingId", binding.bindingId.toString(QUuid::WithoutBraces)},
         {"kind", binding.statisticsRow >= 0 ? "measure-row" : "plot"}, {"mode", mode},
         {"sourceId", binding.sourceId}, {"sourceKind", binding.sourceKind == AnalysisSourceKind::Image ? "image" : "range"},
-        {"rangeChannel", binding.rangeChannel ? QJsonValue(*binding.rangeChannel == RangeFrameChannel::Range ? "range"
-            : *binding.rangeChannel == RangeFrameChannel::Intensity ? "intensity" : "confidence") : QJsonValue(QJsonValue::Null)},
+        {"rangeChannel", binding.rangeChannel ? QJsonValue(QString::fromStdString(binding.rangeChannel->text()))
+                                              : QJsonValue(QJsonValue::Null)},
         {"roiId", QString::number(binding.request.region.id)}, {"fieldIds", fields},
         {"live", binding.live && available}, {"available", available},
         {"displayedGeneration", QString::number(binding.displayedGeneration)}, {"refreshPending", binding.refreshPending}};

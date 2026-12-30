@@ -243,7 +243,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
           [this](const QString& sourceId, QString* const resourceId) { return liveSourceFrame(sourceId, resourceId); },
           [this](const QString& sourceId) { return m_imageBackend->analysisRegions(sourceId); },
           [this](const QString& sourceId, const AnalysisSourceKind kind,
-                 const std::optional<RangeFrameChannel> rangeChannel)
+                 const std::optional<RangeFrameChannel>& rangeChannel)
           { return captureLiveSnapshot(sourceId, kind, rangeChannel); },
           [this](const MeasurementSnapshot& snapshot, AnalysisRequest& request)
           { return calculateAnalysisDataset(snapshot, request, {}, true); },
@@ -736,6 +736,7 @@ GraphicsViewer::GraphicsViewer(GraphicsFrameContext& frameContext, QWidget* pare
             // 2 Hz, only while the settings dialog is visible; both reads are short locked copies.
             m_settingsPanel->setPresentationStats(presentationStats());
             m_settingsPanel->setPresentationConfigState(presentationConfigState());
+            m_settingsPanel->setScalarFields(scalarFieldNames());
         }
     });
     m_statusRefreshTimer->start();
@@ -938,6 +939,26 @@ void GraphicsViewer::syncSettingsDialogTitle()
     }
 }
 
+std::vector<std::string> GraphicsViewer::scalarFieldNames() const
+{
+    std::vector<std::string> names;
+    const auto add = [&names](const auto& resources) {
+        for (const auto& resource : resources)
+            for (const ScalarField& field : resource.payload.scalarFields)
+                // The list has the fields of a Range on its own.
+                if (!graphics_frame_detail::isRangeFieldName(field.name)
+                    && std::find(names.begin(), names.end(), field.name) == names.end())
+                    names.push_back(field.name);
+    };
+    if (m_activeView.root != nullptr)
+    {
+        add(m_activeView.root->ranges());
+        add(m_activeView.root->pointClouds());
+        add(m_activeView.root->surfaces());
+    }
+    return names;
+}
+
 void GraphicsViewer::openSettingsDialog()
 {
     if (m_viewportOnly)
@@ -952,6 +973,7 @@ void GraphicsViewer::openSettingsDialog()
         m_settingsPanel->showGeneralPage();
         m_settingsPanel->setPresentationStats(presentationStats());
         m_settingsPanel->setPresentationConfigState(presentationConfigState());
+        m_settingsPanel->setScalarFields(scalarFieldNames());
         m_settingsDialog->show();
     }
     else if (m_settingsDialog->isMinimized())
@@ -2890,17 +2912,7 @@ std::optional<GraphicsViewState> GraphicsViewer::viewStateForSource(const Graphi
     if (hasRange) state.availableModes.push_back(GraphicsDisplayMode::Range2D);
     if (hasSurface) state.availableModes.push_back(GraphicsDisplayMode::Surface3D);
     if (hasPointCloud) state.availableModes.push_back(GraphicsDisplayMode::PointCloud3D);
-    if (range != nullptr)
-    {
-        for (const RangeFrameChannel channel :
-             {RangeFrameChannel::Range, RangeFrameChannel::Intensity, RangeFrameChannel::Confidence})
-        {
-            if (rangeFrameHasChannel(range->payload, channel))
-            {
-                state.availableRangeChannels.push_back(channel);
-            }
-        }
-    }
+    if (range != nullptr) state.availableRangeChannels = rangeFrameChannels(range->payload);
 
     QHash<QString, Graphics2DPageState> backendPages;
     for (const Graphics2DPageState& page : m_imageBackend->pageStates())
@@ -6696,10 +6708,8 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
     const bool previousHasPointCloud = trackAvailability && hasPointCloudData();
     const bool previousHasSurfaceMesh = trackAvailability && hasSurfaceMeshPayload();
     const bool previousImageSurface = trackAvailability && currentFrameView().canDeriveImageSurface();
-    const bool previousHasIntensity = previousHasRange
-        && currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity);
-    const bool previousHasConfidence = previousHasRange
-        && currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence);
+    // The handle keeps the frame, so a comparison needs no copy of the names.
+    const GraphicsRangeHandle previousRange = previousHasRange ? currentFrameView().rangeFrame : GraphicsRangeHandle();
     const QString previousResourceId = m_activeView.activeFrameResourceId;
 
     // Captured before the authoritative commit: forwarding may activate this slot through
@@ -6853,8 +6863,7 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
             || previousHasSurfaceMesh != hasSurfaceMeshPayload()
             || previousImageSurface != currentFrameView().canDeriveImageSurface();
         const bool rangeChannelAvailabilityChanged = currentFrameView().hasValidRangeFrame()
-            && (previousHasIntensity != currentFrameView().hasRangeChannel(RangeFrameChannel::Intensity)
-                || previousHasConfidence != currentFrameView().hasRangeChannel(RangeFrameChannel::Confidence));
+            && !(previousRange && rangeFrameHaveSameChannels(*previousRange, *currentFrameView().rangeFrame));
         if (!hadPayload || availabilityChanged || rangeChannelAvailabilityChanged
             || modeBeforeFallback != m_displayMode)
         {
@@ -8002,7 +8011,7 @@ void GraphicsViewer::setDisplayMode(const GraphicsDisplayMode mode)
         {"engineId", QString::number(reinterpret_cast<quintptr>(this), 16)}});
 }
 
-void GraphicsViewer::setActiveChannel(const RangeFrameChannel channel)
+void GraphicsViewer::setActiveChannel(const RangeFrameChannel& channel)
 {
     if (m_activeChannel == channel)
     {
@@ -8016,7 +8025,7 @@ void GraphicsViewer::setActiveChannel(const RangeFrameChannel channel)
     bumpActiveTabGeneration();
     m_activeChannel = channel;
     syncActiveTabState();
-    logGraphicsDiagnostic("range_channel_applied", {{"channel", static_cast<int>(channel)}});
+    logGraphicsDiagnostic("range_channel_applied", {{"channel", QString::fromStdString(channel.text())}});
     if (m_displayMode == GraphicsDisplayMode::Range2D)
     {
         if (currentFrameView().hasValidRangeFrame())
@@ -8363,8 +8372,8 @@ GraphicsViewState GraphicsViewer::viewState() const
                             GraphicsDisplayMode::Surface3D, GraphicsDisplayMode::PointCloud3D})
         if (sceneSupportsDisplayMode(mode)) state.availableModes.push_back(mode);
     state.rangeChannel = m_activeChannel;
-    for (const auto channel : {RangeFrameChannel::Range, RangeFrameChannel::Intensity, RangeFrameChannel::Confidence})
-        if (currentFrameView().hasRangeChannel(channel)) state.availableRangeChannels.push_back(channel);
+    if (currentFrameView().hasValidRangeFrame())
+        state.availableRangeChannels = rangeFrameChannels(*currentFrameView().rangeFrame);
     if (!m_activeView.root->images().empty() || !m_activeView.root->ranges().empty()
         || !m_activeView.root->pointClouds().empty() || !m_activeView.root->surfaces().empty())
         state.activeResourceId = m_activeView.activeFrameResourceId.toStdString();
@@ -8666,6 +8675,7 @@ bool GraphicsViewer::applySettings(const GraphicsDisplayOptions& display, const 
             {"lengthUnit", static_cast<int>(m_displayOptions.lengthDisplayUnit)},
             {"colorMode", static_cast<int>(m_displayOptions.colorOptions.colorMode)},
             {"scalarSource", static_cast<int>(m_displayOptions.colorOptions.scalarSource)},
+            {"scalarField", QString::fromStdString(m_displayOptions.colorOptions.scalarField)},
             {"rainbowRangeMode", static_cast<int>(m_displayOptions.rainbowRangeMode)},
             {"rainbowFirstFrame", m_displayOptions.rainbowRangeFirstFrame}});
     if (presentationChanged)
@@ -9281,7 +9291,12 @@ void GraphicsViewer::updateModeActions()
     if (m_displayMode == GraphicsDisplayMode::Range2D && hasRange)
     {
         const RangeFrame& frame = *currentFrameView().rangeFrame;
+        std::vector<std::pair<std::string, QString>> scalarFields;
+        for (const ScalarField& field : frame.scalarFields)
+            scalarFields.emplace_back(field.name, QString::fromStdString(
+                rangeFrameDescriptor(frame, RangeFrameChannel::scalar(field.name)).displayName));
         m_chrome->updateRangeChannelMenu(m_activeChannel,
+                                         scalarFields,
                                          rangeFrameHasChannel(frame, RangeFrameChannel::Intensity),
                                          rangeFrameHasChannel(frame, RangeFrameChannel::Confidence),
                                          m_imageBackend->colorView(),
@@ -9537,7 +9552,7 @@ QString GraphicsViewer::colorViewText() const
 
             return tr("Auto");
         }();
-        switch (m_activeChannel)
+        switch (m_activeChannel.kind())
         {
         case RangeFrameChannel::Range:
             return tr("Range / %1").arg(colorMode);
@@ -9545,6 +9560,8 @@ QString GraphicsViewer::colorViewText() const
             return tr("Intensity / %1").arg(colorMode);
         case RangeFrameChannel::Confidence:
             return tr("Confidence / %1").arg(colorMode);
+        case RangeFrameChannel::Scalar:
+            return QStringLiteral("%1 / %2").arg(QString::fromStdString(m_activeChannel.name()), colorMode);
         }
     }
 
@@ -9780,7 +9797,7 @@ AnalysisDataset GraphicsViewer::calculateSnapshotAnalysisDataset(
         {
             qInfo().nospace() << "[GraphicsEngine] Range analysis requested: mode="
                               << static_cast<int>(request.mode)
-                              << ", channel=" << static_cast<int>(*request.rangeChannel)
+                              << ", channel=" << QString::fromStdString(request.rangeChannel->text())
                               << ", frame=" << frame.width << 'x' << frame.height
                               << ", center=" << request.region.center
                               << ", size=" << request.region.width << 'x' << request.region.height
@@ -9847,7 +9864,7 @@ const GraphicsFrame* GraphicsViewer::sourceProvenanceFrame(const QString& resour
 std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
     const QString& sourceId,
     const AnalysisSourceKind kind,
-    const std::optional<RangeFrameChannel> rangeChannel) const
+    const std::optional<RangeFrameChannel>& rangeChannel) const
 {
     const QString canonicalSource = AnalysisSourceResolver::canonicalSourceId(sourceId);
     QString pageResourceId;

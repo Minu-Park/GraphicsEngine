@@ -1,6 +1,7 @@
 #include "GraphicsSettingsPanel.h"
 #include "GraphicsFrameBufferBar.h"
 
+#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -209,6 +210,9 @@ void fitTableHeight(QTableWidget* table)
     return item;
 }
 
+/** The name of a scalar field in the list of Rainbow fields. */
+constexpr int kScalarFieldRole = Qt::UserRole + 1;
+
 enum class ColorByChoice
 {
     Automatic,
@@ -391,14 +395,14 @@ void setFormRowVisible(QFormLayout* form, QWidget* field, const bool visible)
     case RainbowRangeKey::Height:
         return QObject::tr("Height / Z (mm)");
     case RainbowRangeKey::Scalar:
-        return QObject::tr("Scalar field (native)");
+        return QObject::tr("Other fields (native)");
     case RainbowRangeKey::Intensity:
         return QObject::tr("Intensity (native)");
     case RainbowRangeKey::Confidence:
         return QObject::tr("Confidence (native)");
     }
 
-    return QObject::tr("Scalar field (native)");
+    return QObject::tr("Other fields (native)");
 }
 
 [[nodiscard]] QString rainbowRangeUnit(const RainbowRangeKey key)
@@ -1405,7 +1409,8 @@ QWidget* GraphicsSettingsPanel::createColorPage(QWidget* parent)
     configureFormCombo(m_rainbowRangeField);
     for (const RainbowRangeKey key : {RainbowRangeKey::Height,
                                       RainbowRangeKey::Intensity,
-                                      RainbowRangeKey::Confidence})
+                                      RainbowRangeKey::Confidence,
+                                      RainbowRangeKey::Scalar})
     {
         m_rainbowRangeField->addItem(rainbowRangeFieldLabel(key), static_cast<int>(key));
     }
@@ -1574,15 +1579,6 @@ QWidget* GraphicsSettingsPanel::createMappingEditor(const QString& objectName,
     controls.rainbowField = new QComboBox(section);
     controls.rainbowField->setObjectName(objectName + QStringLiteral("RainbowField"));
     configureFormCombo(controls.rainbowField);
-    addEnumItem(controls.rainbowField,
-                tr("Height / Z"),
-                static_cast<int>(ScalarFieldSource::Height));
-    addEnumItem(controls.rainbowField,
-                tr("Intensity"),
-                static_cast<int>(ScalarFieldSource::Intensity));
-    addEnumItem(controls.rainbowField,
-                tr("Confidence"),
-                static_cast<int>(ScalarFieldSource::Confidence));
     colorForm->addRow(tr("Rainbow field"), controls.rainbowField);
 
     const QString mappingHelp = tr("Shared by Range 2D, Surface, and Point Cloud. Automatic uses RGB when available; otherwise it uses the selected Rainbow field.");
@@ -1697,7 +1693,36 @@ void GraphicsSettingsPanel::populateMappingControls(const GraphicsColorOptions& 
                                                     MappingControls& controls)
 {
     setComboValue(controls.colorBy, colorByChoice(settings));
-    setComboValue(controls.rainbowField, settings.scalarSource);
+    populateRainbowFields(settings, controls);
+}
+
+void GraphicsSettingsPanel::populateRainbowFields(const ScalarFieldChoice& choice, const MappingControls& controls)
+{
+    const QSignalBlocker blocker(controls.rainbowField);
+    controls.rainbowField->clear();
+    const auto add = [&](const QString& label, const ScalarFieldChoice& item) {
+        const int index = controls.rainbowField->count();
+        addEnumItem(controls.rainbowField, label, static_cast<int>(item.scalarSource));
+        controls.rainbowField->setItemData(index, QString::fromStdString(item.scalarField), kScalarFieldRole);
+        if (item == choice) controls.rainbowField->setCurrentIndex(index);
+        return item == choice;
+    };
+    bool isListed = add(tr("Height / Z"), {ScalarFieldSource::Height, {}});
+    isListed = add(tr("Intensity"), {ScalarFieldSource::Intensity, {}}) || isListed;
+    isListed = add(tr("Confidence"), {ScalarFieldSource::Confidence, {}}) || isListed;
+    for (const std::string& name : m_scalarFields)
+        isListed = add(QString::fromStdString(name), {ScalarFieldSource::Scalar, name}) || isListed;
+    // The choice stays although the current frame does not have the field.
+    if (!isListed)
+        add(choice.scalarField.empty() ? tr("Selected channel") : QString::fromStdString(choice.scalarField), choice);
+}
+
+void GraphicsSettingsPanel::setScalarFields(std::vector<std::string> names)
+{
+    // An open list must not change under the pointer.
+    if (names == m_scalarFields || m_colorMapping.rainbowField->view()->isVisible()) return;
+    m_scalarFields = std::move(names);
+    populateRainbowFields(m_displayOptions.colorOptions, m_colorMapping);
 }
 
 void GraphicsSettingsPanel::readMappingControls(const MappingControls& controls,
@@ -1715,6 +1740,7 @@ void GraphicsSettingsPanel::readMappingControls(const MappingControls& controls,
     case ColorByChoice::Rainbow:
         settings.colorMode = ColorMode::Rainbow;
         settings.scalarSource = comboValue(controls.rainbowField, settings.scalarSource);
+        settings.scalarField = controls.rainbowField->currentData(kScalarFieldRole).toString().toStdString();
         break;
     }
 }
@@ -1842,8 +1868,7 @@ void GraphicsSettingsPanel::applySettings(const bool applyFrameResources)
     readMappingControls(m_colorMapping, m_displayOptions.colorOptions);
     const auto applyColorOptions = [this](ColorMappingSettings& options)
     {
-        options.colorMode = m_displayOptions.colorOptions.colorMode;
-        options.scalarSource = m_displayOptions.colorOptions.scalarSource;
+        static_cast<GraphicsColorOptions&>(options) = m_displayOptions.colorOptions;
     };
     applyColorOptions(m_rangeOptions);
     applyColorOptions(m_surfaceOptions);

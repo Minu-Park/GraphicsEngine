@@ -63,16 +63,19 @@ When the file I/O add-on is enabled (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`),
 
 ### Colors and appearance
 
+`ScalarFieldChoice` selects the quantity: height, intensity, confidence or, with `ScalarFieldSource::Scalar`, the scalar
+field with the name in `scalarField`. Without a name a Range in 2D shows its selected channel, and points show their first field.
 `resolveColorSource()` selects RGB, a scalar field or height for every view. When the selected quantity
 is missing, an explicit Original or Rainbow choice draws the black invalid-data color, and
 Automatic takes another available one. A vertex whose scalar is not a number is black too; an
 infinite scalar takes the end color of the ramp.
 
 - **Range.** `FrameAuto` spans the finite values of the shown frame. `FirstFrame` keeps the range of
-  the first frame with values until the color settings change or the view is cleared; Surface and
-  Point Cloud, and each quantity, have their own. A frame without the selected quantity therefore
-  does not change its range: the colors are the same when the quantity returns. `Fixed` uses the
-  configured range of the quantity. The 2D Range view follows the same rules.
+  the first frame with values until the color settings change or the view is cleared. Surface and
+  Point Cloud have their own, and so do each quantity and each named scalar field. A frame without the
+  selected quantity therefore does not change its range: the colors are the same when the quantity
+  returns. `Fixed` uses the configured range of the quantity, which all named scalar fields share. The 2D
+  Range view follows the same rules.
 - **Surface.** Flat shading lights each triangle, Gouraud each vertex and Phong each pixel. Edges
   are drawn over the surface in the edge color. Wireframe draws only the lines, in the mapped colors,
   and takes precedence over edges. Both need `QRhi::NonFillPolygonMode`; a device without it draws

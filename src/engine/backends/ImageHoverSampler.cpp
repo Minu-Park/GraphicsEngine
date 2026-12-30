@@ -242,7 +242,7 @@ QString nativePixelValueText(const GraphicsImageReader& image, const Plan& plan,
     }
 }
 
-QString rangePixelValueText(const GraphicsRangeReader& range, const RangeFrameChannel channel,
+QString rangePixelValueText(const GraphicsRangeReader& range, const RangeFrameChannel& channel,
                             const GraphicsLengthDisplayUnit unit, const QPoint& pixel)
 {
     const auto displayUnit = resolveGraphicsLengthUnit(unit, range.lengthUnit());
@@ -383,7 +383,7 @@ QString nativeHoverText(const GraphicsImageReader& image, const Plan& plan, cons
 }
 
 QString rangeHoverText(const GraphicsRangeHandle& frame,
-                       const RangeFrameChannel channel,
+                       const RangeFrameChannel& channel,
                        const GraphicsLengthDisplayUnit lengthDisplayUnit,
                        const QPoint& pixel)
 {
@@ -438,47 +438,31 @@ QString rangeHoverText(const GraphicsRangeHandle& frame,
 }
 
 std::optional<double> rangeChannelValueAt(const GraphicsRangeHandle& frame,
-                                          const RangeFrameChannel channel,
+                                          const RangeFrameChannel& channel,
                                           const QPoint& pixel)
 {
     if (!frame) return std::nullopt;
     return GraphicsRangeReader(frame).value(channel, pixel.x(), pixel.y(), GraphicsLengthUnit::Millimeter);
 }
 
-QString rangeChannelName(const GraphicsRangeHandle& frame, const RangeFrameChannel channel)
+QString rangeChannelName(const GraphicsRangeHandle& frame, const RangeFrameChannel& channel)
 {
-    if (frame)
+    const auto producerName = [&] {
+        if (!frame) return std::string();
+        if (channel == RangeFrameChannel::Range) return frame->rangeField.displayName;
+        if (channel == RangeFrameChannel::Intensity) return frame->intensityField.displayName;
+        if (channel == RangeFrameChannel::Confidence) return frame->confidenceField.displayName;
+        const ScalarField* const scalar = rangeFrameScalarField(*frame, channel.name());
+        return scalar != nullptr ? scalar->descriptor.displayName : std::string();
+    }();
+    if (!producerName.empty()) return QString::fromStdString(producerName);
+    switch (channel.kind())
     {
-        const MeasurementFieldDescriptor* descriptor = nullptr;
-        switch (channel)
-        {
-        case RangeFrameChannel::Range:
-            descriptor = &frame->rangeField;
-            break;
-        case RangeFrameChannel::Intensity:
-            descriptor = &frame->intensityField;
-            break;
-        case RangeFrameChannel::Confidence:
-            descriptor = &frame->confidenceField;
-            break;
-        }
-
-        if (descriptor != nullptr && !descriptor->displayName.empty())
-        {
-            return QString::fromStdString(descriptor->displayName);
-        }
+    case RangeFrameChannel::Range: break;
+    case RangeFrameChannel::Intensity: return tr("Intensity");
+    case RangeFrameChannel::Confidence: return tr("Confidence");
+    case RangeFrameChannel::Scalar: return QString::fromStdString(channel.name());
     }
-
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        return tr("Range");
-    case RangeFrameChannel::Intensity:
-        return tr("Intensity");
-    case RangeFrameChannel::Confidence:
-        return tr("Confidence");
-    }
-
     return tr("Range");
 }
 }

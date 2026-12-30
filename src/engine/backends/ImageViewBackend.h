@@ -89,7 +89,7 @@ public:
      * @note Hover, redisplay, and analysis read this retained range, so the
      *       caller may release or replace its own reference at any time.
      */
-    void setRangeFrame(GraphicsRangeHandle frame, RangeFrameChannel channel);
+    void setRangeFrame(GraphicsRangeHandle frame, const RangeFrameChannel& channel);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     void resetRangeDisplayState();
     void setColorView(ImageColorView view);

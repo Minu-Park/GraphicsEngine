@@ -12,6 +12,7 @@
 
 #include <GraphicsEngine/GraphicsFrame.h>
 #include "data/GraphicsResourceHandle.h"
+#include "data/RangeFrameChannel.h"
 #include "GraphicsImageScalar.h"
 #include "GraphicsPresentationConfig.h"
 #include "graphics/data/GraphicsLengthDisplayUnit.h"
@@ -141,7 +142,7 @@ struct GraphicsFrameView
         return rangeFrame && rangeFrame->canDerivePointCloud();
     }
 
-    [[nodiscard]] bool hasRangeChannel(const RangeFrameChannel channel) const noexcept
+    [[nodiscard]] bool hasRangeChannel(const RangeFrameChannel& channel) const noexcept
     {
         return hasValidRangeFrame() && rangeFrameHasChannel(*rangeFrame, channel);
     }
@@ -230,7 +231,7 @@ inline constexpr int kMaximumHz = 1000;
     return a.fitOnUpdate == b.fitOnUpdate && a.limitToMonitorRefresh == b.limitToMonitorRefresh
         && a.imageScalarAutoRange == b.imageScalarAutoRange && a.imageScalarMinimum == b.imageScalarMinimum
         && a.imageScalarMaximum == b.imageScalarMaximum && a.lengthDisplayUnit == b.lengthDisplayUnit
-        && a.colorOptions.colorMode == b.colorOptions.colorMode && a.colorOptions.scalarSource == b.colorOptions.scalarSource
+        && a.colorOptions == b.colorOptions
         && a.rainbowRangeMode == b.rainbowRangeMode && a.rainbowRangeFirstFrame == b.rainbowRangeFirstFrame
         && a.rainbowManualRanges == b.rainbowManualRanges && a.presentation == b.presentation;
 }

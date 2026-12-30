@@ -413,7 +413,8 @@ void GraphicsEngineChrome::updateColorViewState(const ColorLayerModel model,
     m_statusViewButton->setEnabled(enabled && !m_viewMenu->isEmpty());
 }
 
-void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel activeChannel,
+void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel& activeChannel,
+                                                  const std::vector<std::pair<std::string, QString>>& scalarFields,
                                                   const bool hasIntensity,
                                                   const bool hasConfidence,
                                                   const ImageColorView activeView,
@@ -422,6 +423,7 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     const bool buttonEnabled = enabled;
     if (m_rangeChannelViewEnabled == enabled
         && m_activeRangeChannel == activeChannel
+        && m_rangeScalarFields == scalarFields
         && m_hasRangeIntensityChannel == hasIntensity
         && m_hasRangeConfidenceChannel == hasConfidence
         && ColorLayerCatalog::sameView(m_activeView, activeView)
@@ -436,7 +438,7 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     group->setExclusive(true);
 
     auto addChannelAction = [this, group, activeChannel](const QString& text,
-                                                        const RangeFrameChannel channel,
+                                                        const RangeFrameChannel& channel,
                                                         const bool available)
     {
         auto* action = m_viewMenu->addAction(text);
@@ -453,6 +455,8 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     addChannelAction(tr("Range"), RangeFrameChannel::Range, true);
     addChannelAction(tr("Intensity"), RangeFrameChannel::Intensity, hasIntensity);
     addChannelAction(tr("Confidence"), RangeFrameChannel::Confidence, hasConfidence);
+    for (const auto& [name, title] : scalarFields)
+        addChannelAction(QString(title).replace(QLatin1Char('&'), QStringLiteral("&&")), RangeFrameChannel::scalar(name), true);
 
     // Keep the Mono window control visible for layout compatibility, but the
     // Range2D renderer presents an RGB image and does not use the Mono window.
@@ -477,6 +481,7 @@ void GraphicsEngineChrome::updateRangeChannelMenu(const RangeFrameChannel active
     });
 
     m_activeRangeChannel = activeChannel;
+    m_rangeScalarFields = scalarFields;
     m_hasRangeIntensityChannel = hasIntensity;
     m_hasRangeConfidenceChannel = hasConfidence;
     m_activeViewModel = ColorLayerModel::Mono;

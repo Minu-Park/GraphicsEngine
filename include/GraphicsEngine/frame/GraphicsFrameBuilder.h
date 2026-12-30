@@ -88,6 +88,19 @@ class GraphicsFrameBuilder final
             return resources[m_index];
         }
 
+        /** Appends a scalar field and returns the reference to its samples, which is valid until the next one. */
+        [[nodiscard]] GraphicsChannelRef& newScalarField(const char* const kind, const std::string_view name,
+                                                         MeasurementFieldDescriptor&& description) const
+        {
+            auto& fields = entry().payload.scalarFields;
+            const auto fail = [&](const char* const problem) { m_builder->failResource(kind, descriptor().id, problem); };
+            if (name.empty()) fail("a scalar field needs a non-empty name");
+            for (const ScalarField& field : fields)
+                if (field.name == name) fail("a scalar field name is already used");
+            fields.push_back({std::string(name), {}, std::move(description)});
+            return fields.back().values.samples;
+        }
+
         [[nodiscard]] GraphicsFrameBuilder& frameBuilder() const noexcept { return *m_builder; }
         [[nodiscard]] std::size_t resourceIndex() const noexcept { return m_index; }
 
@@ -209,6 +222,23 @@ public:
         void addColor(const T* const samples) const
         {
             if (hasSamples(samples)) (void)addColorPart<T>(samples);
+        }
+
+        /**
+         * Another value for each sample, for example a reflectance. Each name can be used once. `scalarFields.back()` is
+         * its description then.
+         */
+        template <typename T>
+        Samples<T> addScalarField(const std::string_view name, MeasurementFieldDescriptor description = {}) const
+        {
+            return addPart<T>(GraphicsChannelRole::Unknown, this->newScalarField("range", name, std::move(description)), nullptr);
+        }
+        template <typename T>
+        void addScalarField(const std::string_view name, const T* const samples,
+                            MeasurementFieldDescriptor description = {}) const
+        {
+            if (hasSamples(samples))
+                (void)addPart<T>(GraphicsChannelRole::Unknown, this->newScalarField("range", name, std::move(description)), samples);
         }
 
         /**
@@ -379,12 +409,8 @@ public:
         [[nodiscard]] Samples<T> addScalarPart(const std::string_view name, MeasurementFieldDescriptor&& description,
                                                const T* const existing) const
         {
-            auto& fields = this->entry().payload.scalarFields;
-            if (name.empty()) fail("a scalar field needs a non-empty name");
-            for (const ScalarField& field : fields)
-                if (field.name == name) fail("a scalar field name is already used");
-            fields.push_back({std::string(name), {}, std::move(description)});
-            return addParts<T>({{GraphicsChannelRole::Unknown, &fields.back().values.samples}}, existing);
+            auto& reference = this->newScalarField(kindName(kKind), name, std::move(description));
+            return addParts<T>({{GraphicsChannelRole::Unknown, &reference}}, existing);
         }
         template <typename T>
         [[nodiscard]] Samples<T> addParts(const std::initializer_list<AddedChannel> channels, const T* const existing) const

@@ -150,6 +150,31 @@ void calibratedGeometryAndLifetime()
     assert(std::isnan(confidence.values[5]) && intensity.values[5] == 8);
 }
 
+/** Points of a Range have every measurement of it, in the same order. */
+void scalarFieldsStayWithTheirPoints()
+{
+    RangeSamples grid(2, 2, {1.0F, std::numeric_limits<float>::quiet_NaN(), 3.0F, 4.0F});
+    grid.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    grid.lengthUnit = GraphicsLengthUnit::Millimeter;
+    grid.intensityValues = {5.0F, 6.0F, 7.0F, 8.0F};
+    grid.scalarValues = {{"Reflectance", {10.0F, 20.0F, std::numeric_limits<float>::quiet_NaN(), 40.0F}, {"r", "Reflectance", "%"}},
+                         {"Width", {0.1F, 0.2F, 0.3F, 0.4F}, {}}};
+    const auto range = publishedRange(grid);
+    assert(range);
+    const auto check = [](const auto& points, const std::size_t first) {
+        assert(points.scalarFields.size() == first + 3U && points.scalarFields[first].name == "Intensity");
+        const auto& reflectance = points.scalarFields[first + 1U];
+        const auto& width = points.scalarFields[first + 2U];
+        assert(reflectance.name == "Reflectance" && width.name == "Width");
+        assert(reflectance.descriptor.id == "r" && reflectance.descriptor.unitSymbol == "%"
+               && reflectance.descriptor.sampleKind == MeasurementSampleKind::Point);
+        assert(reflectance.values[0] == 10.0F && std::isnan(reflectance.values[1]) && reflectance.values[2] == 40.0F);
+        assert((width.values == std::vector<float>{0.1F, 0.3F, 0.4F}));
+    };
+    check(pointSamples(GraphicsRangeGeometry::buildPointCloud(GraphicsFrameContext::local(), range).value()), 0U);
+    check(pointSamples(GraphicsRangeGeometry::buildSurfaceMesh(GraphicsFrameContext::local(), range).value()), 1U);
+}
+
 void cellPerimeterTriangulatesEveryValidityMask()
 {
     // Bits are row-major TL, TR, BL, BR. Enumerate expected compact indices
@@ -598,6 +623,7 @@ int main()
     signedReferencePlaneDistanceUsesCalibratedMillimetres();
     orientedReferencePlaneFromThreeSamples();
     calibratedGeometryAndLifetime();
+    scalarFieldsStayWithTheirPoints();
     cellPerimeterTriangulatesEveryValidityMask();
     centerHoleKeepsCompactSurfaceTriangles();
     preservesSignedCalibrationAndMaskedRowOrder();

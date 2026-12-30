@@ -2138,13 +2138,13 @@ void MultiSourceImageBackend::resolveUpdatedActiveSource()
     }
 }
 
-void MultiSourceImageBackend::setRangeFrame(GraphicsRangeHandle frame, const RangeFrameChannel channel)
+void MultiSourceImageBackend::setRangeFrame(GraphicsRangeHandle frame, const RangeFrameChannel& channel)
 {
     setRangeFrame(std::move(frame), channel, kDefaultSourceId, tr("Default"));
 }
 
 void MultiSourceImageBackend::setRangeFrame(GraphicsRangeHandle sharedFrame,
-                                            const RangeFrameChannel channel,
+                                            const RangeFrameChannel& channel,
                                             const QString& sourceId,
                                             const QString& sourceTitle)
 {
@@ -2232,7 +2232,7 @@ void MultiSourceImageBackend::releaseDisplayBuffers(const QString& sourceId)
     }
 }
 
-void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
+void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel& channel)
 {
     bool visibleRangeChanged = false;
     for (SourceEntry& entry : m_sources)
@@ -2252,7 +2252,7 @@ void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel)
     }
 }
 
-void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel channel, const QString& sourceId)
+void MultiSourceImageBackend::setRangeChannel(const RangeFrameChannel& channel, const QString& sourceId)
 {
     SourceEntry* entry = source(sourceId);
     if (entry == nullptr || !entry->latestRangeFrame || !entry->latestRangeFrame->isValid())

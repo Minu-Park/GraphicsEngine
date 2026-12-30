@@ -1438,6 +1438,41 @@ private slots:
         QCOMPARE(latestPointCloud.scalarSource, ScalarFieldSource::Confidence);
     }
 
+    void rainbowFieldListsTheScalarFieldsOfTheFrame()
+    {
+        GraphicsSettingsPanel panel({}, {}, {}, {});
+        GraphicsDisplayOptions latest;
+        int applied = 0;
+        connect(&panel, &GraphicsSettingsPanel::settingsApplied, &panel, [&](const GraphicsDisplayOptions& options,
+                const RangeImageDisplayOptions&, const SurfaceRenderOptions&, const PointCloudRenderOptions&) {
+            latest = options;
+            ++applied;
+        });
+        auto* const field = panel.findChild<QComboBox*>(QStringLiteral("GraphicsSettingsColorMappingRainbowField"));
+        auto* const colorBy = panel.findChild<QComboBox*>(QStringLiteral("GraphicsSettingsColorMappingColorBy"));
+        QVERIFY(field != nullptr && colorBy != nullptr);
+        colorBy->setCurrentIndex(colorBy->findText(QStringLiteral("Rainbow")));
+        applied = 0;
+        panel.setScalarFields({"Width", "Reflectance"});
+        QCOMPARE(field->count(), 5);
+        QCOMPARE(field->currentText(), QStringLiteral("Height / Z"));
+        QCOMPARE(applied, 0);
+        field->setCurrentIndex(field->findText(QStringLiteral("Reflectance")));
+        QCOMPARE(applied, 1);
+        QCOMPARE(latest.colorOptions.scalarSource, ScalarFieldSource::Scalar);
+        QCOMPARE(latest.colorOptions.scalarField, std::string("Reflectance"));
+
+        // The choice stays when a frame does not have the field.
+        panel.setScalarFields({"Width"});
+        QCOMPARE(field->currentText(), QStringLiteral("Reflectance"));
+        panel.setScalarFields({"Reflectance"});
+        QCOMPARE(field->count(), 4);
+        QCOMPARE(field->currentText(), QStringLiteral("Reflectance"));
+        QCOMPARE(applied, 1);
+        field->setCurrentIndex(field->findText(QStringLiteral("Intensity")));
+        QVERIFY(latest.colorOptions.scalarField.empty());
+    }
+
     void rainbowRangeIsPerField()
     {
         GraphicsSettingsPanel panel({}, {}, {}, {});

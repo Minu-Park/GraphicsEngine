@@ -13,6 +13,14 @@
 #include <utility>
 #include <vector>
 
+/** One scalar field of points or a Range. */
+struct PointFieldSamples
+{
+    std::string name;
+    std::vector<float> values;
+    MeasurementFieldDescriptor descriptor;
+};
+
 /**
  * A Range together with its samples, row by row. An empty vector is a field that the Range does not have.
  *
@@ -32,6 +40,8 @@ struct RangeSamples : RangeFrame
     std::vector<std::uint8_t> validMask;
     std::vector<std::uint8_t> intensityValidMask;
     std::vector<std::uint8_t> confidenceValidMask;
+    /** Become RangeFrame::scalarFields. */
+    std::vector<PointFieldSamples> scalarValues;
 
     RangeSamples() = default;
     RangeSamples(const int columns, const int rows, std::vector<float> heights)
@@ -65,6 +75,12 @@ struct RangeSamples : RangeFrame
         add(validMask, {{Role::Validity, &range.z.validity}});
         add(intensityValidMask, {{Role::Validity, &range.intensity.validity}});
         add(confidenceValidMask, {{Role::Validity, &range.confidence.validity}});
+        range.scalarFields.reserve(scalarValues.size());
+        for (const auto& field : scalarValues)
+        {
+            range.scalarFields.push_back({field.name, {}, field.descriptor});
+            add(field.values, {{Role::Unknown, &range.scalarFields.back().values.samples}});
+        }
         builder.addRange(id, std::move(range), displayName, groupId);
     }
 };
@@ -77,14 +93,6 @@ struct RangeSamples : RangeFrame
     const auto frame = builder.publish();
     return frame ? GraphicsRangeHandle(frame.value(), frame.value().ranges().front()) : GraphicsRangeHandle();
 }
-
-/** One scalar field of points. */
-struct PointFieldSamples
-{
-    std::string name;
-    std::vector<float> values;
-    MeasurementFieldDescriptor descriptor;
-};
 
 /** A point cloud or a surface together with its samples. An empty vector is something that it does not have. */
 template <typename Payload>

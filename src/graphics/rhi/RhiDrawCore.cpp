@@ -424,28 +424,37 @@ std::array<double, 3> geometryOrigin(const GraphicsPointReader& points)
     return {std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0};
 }
 
-// The field that coloring and direct vertex inspection show, or null. Scalar is the first one.
-const ScalarField* geometryScalar(const GeometryVertexSource& geometry, ScalarFieldSource source)
+// The field that coloring and direct vertex inspection show, or null.
+const ScalarField* geometryScalar(const GeometryVertexSource& geometry, const ScalarFieldChoice& choice)
 {
-    if (source == ScalarFieldSource::Height) return nullptr;
-    const char* name = source == ScalarFieldSource::Intensity ? "Intensity"
-        : source == ScalarFieldSource::Confidence ? "Confidence" : nullptr;
+    if (choice.scalarSource == ScalarFieldSource::Height) return nullptr;
+    const std::string_view name = choice.scalarSource == ScalarFieldSource::Intensity ? "Intensity"
+        : choice.scalarSource == ScalarFieldSource::Confidence ? "Confidence" : std::string_view(choice.scalarField);
     for (const auto& field : geometry.points().scalarFields)
-        if (!name || field.name == name) return &field;
+        if (name.empty() || field.name == name) return &field;
     return nullptr;
 }
 
-// The range channel that `source` shows on organized geometry. An organized
-// cloud has no active field, so Scalar is its first channel; a surface has none.
-std::optional<ScalarFieldSource> rangeChannel(const OrganizedSource& source, ScalarFieldSource wanted)
+// The range channel that `choice` shows on organized geometry. Without a name an
+// organized cloud shows its first channel besides the height, and a surface none.
+std::optional<RangeFrameChannel> rangeChannel(const OrganizedSource& source, const ScalarFieldChoice& choice)
 {
-    const bool intensity = rangeFrameHasChannel(*source.range, RangeFrameChannel::Intensity);
-    const bool confidence = rangeFrameHasChannel(*source.range, RangeFrameChannel::Confidence);
-    if (wanted == ScalarFieldSource::Scalar && std::holds_alternative<OrganizedSource::RowStarts>(source.identity))
-        wanted = intensity ? ScalarFieldSource::Intensity : ScalarFieldSource::Confidence;
-    if (wanted == ScalarFieldSource::Intensity && intensity) return wanted;
-    if (wanted == ScalarFieldSource::Confidence && confidence) return wanted;
-    return std::nullopt;
+    RangeFrameChannel wanted;
+    switch (choice.scalarSource) {
+    case ScalarFieldSource::Height: return std::nullopt;
+    case ScalarFieldSource::Intensity: wanted = RangeFrameChannel::Intensity; break;
+    case ScalarFieldSource::Confidence: wanted = RangeFrameChannel::Confidence; break;
+    case ScalarFieldSource::Scalar:
+        if (!choice.scalarField.empty()) {
+            wanted = RangeFrameChannel::scalar(choice.scalarField);
+            break;
+        }
+        if (!std::holds_alternative<OrganizedSource::RowStarts>(source.identity)) return std::nullopt;
+        for (const auto& channel : rangeFrameChannels(*source.range))
+            if (channel != RangeFrameChannel::Range) return channel;
+        return std::nullopt;
+    }
+    return rangeFrameHasChannel(*source.range, wanted) ? std::optional(wanted) : std::nullopt;
 }
 
 bool isScalarImage(const DrawPayload& payload)
@@ -454,7 +463,7 @@ bool isScalarImage(const DrawPayload& payload)
 }
 
 // Whether the payload has values for `source`. The value of a scalar image is its height.
-bool hasScalarSource(const DrawPayload& payload, ScalarFieldSource source)
+bool hasScalarSource(const DrawPayload& payload, const ScalarFieldChoice& source)
 {
     if (!payload.source) return false;
     if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source))
@@ -466,15 +475,15 @@ bool hasScalarSource(const DrawPayload& payload, ScalarFieldSource source)
 
 ResolvedColorSource resolvedColorSource(const DrawPayload& payload, const ColorMappingSettings& settings)
 {
-    return resolveColorSource(settings, payload.hasRgb, hasScalarSource(payload, settings.scalarSource), true);
+    return resolveColorSource(settings, payload.hasRgb, hasScalarSource(payload, settings), true);
 }
 
 // The channel that has to be packed for `settings`, if any.
-std::optional<ScalarFieldSource> packedScalarSource(const DrawPayload& payload, const ColorMappingSettings& settings)
+std::optional<ScalarFieldChoice> packedScalarSource(const DrawPayload& payload, const ColorMappingSettings& settings)
 {
     if (isScalarImage(payload) || resolvedColorSource(payload, settings) != ResolvedColorSource::Scalar)
         return std::nullopt;
-    return settings.scalarSource;
+    return settings;
 }
 
 // Columns and rows of samples that are asked for in ascending order. A division for each sample would be slower.
@@ -565,7 +574,7 @@ bool fillPointScalars(const Values& values, const Fill& fill)
 }
 
 // No value when cancelled. The payload must have values for `source`.
-std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarFieldSource source,
+std::optional<ScalarChannel> packScalars(const DrawPayload& payload, const ScalarFieldChoice& source,
                                          const std::atomic<bool>* cancelled)
 {
     ScalarChannel channel;
@@ -591,8 +600,7 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, ScalarField
     } else {
         const auto& organized = std::get<OrganizedSource>(*payload.source);
         const GraphicsRangeReader range(organized.range);
-        const auto field = rangeChannel(organized, source) == ScalarFieldSource::Intensity
-            ? RangeFrameChannel::Intensity : RangeFrameChannel::Confidence;
+        const auto field = *rangeChannel(organized, source);
         const auto* topology = std::get_if<OrganizedSource::SurfaceTopology>(&organized.identity);
         range.field(field).visitAs<float, std::uint16_t>([&](const auto& values) {
             complete = topology ? fillSurfaceScalars(range, (*topology)->validIndices, values, fill)
@@ -970,7 +978,7 @@ void DrawCore::applyColorSettings(Scene& scene)
     if (settings.scalarRangeMode != ScalarRangeMode::FirstFrame) return;
     const auto color = resolveColor(scene);
     if (color.hasRange)
-        (scene.indexed() ? m_surfacePins : m_cloudPins).try_emplace(color.key, RainbowRange{color.minimum, color.maximum});
+        (scene.indexed() ? m_surfacePins : m_cloudPins).try_emplace({color.key, color.field}, RainbowRange{color.minimum, color.maximum});
 }
 
 DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
@@ -980,12 +988,13 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
     ResolvedColor color;
     color.source = resolvedColorSource(payload, settings);
     if (color.source == ResolvedColorSource::Scalar && !isScalarImage(payload)
-        && (!scene.scalars || scene.scalars->source != settings.scalarSource))
+        && (!scene.scalars || scene.scalars->source != settings))
         color.source = ResolvedColorSource::Unavailable;
     if (color.source == ResolvedColorSource::Rgb || color.source == ResolvedColorSource::Unavailable) return color;
 
     if (color.source == ResolvedColorSource::Scalar) {
         color.key = isScalarImage(payload) ? RainbowRangeKey::Scalar : rainbowRangeKeyFor(settings.scalarSource);
+        if (color.key == RainbowRangeKey::Scalar && !isScalarImage(payload)) color.field = settings.scalarField;
     }
     if (color.source == ResolvedColorSource::Scalar && !isScalarImage(payload)) {
         color.hasRange = scene.scalars->hasRange;
@@ -1005,7 +1014,7 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
         color.minimum = fixed.minimum;
         color.maximum = fixed.maximum;
     } else if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame) {
-        if (const auto pin = pins.find(color.key); pin != pins.end()) {
+        if (const auto pin = pins.find({color.key, color.field}); pin != pins.end()) {
             color.minimum = pin->second.minimum;
             color.maximum = pin->second.maximum;
         }
@@ -1373,7 +1382,7 @@ bool DrawCore::draw(QRhi& rhi, QRhiRenderTarget& target, QRhiCommandBuffer& comm
         m_encoded = InspectableDraw{payload, cameraProjection, size, pointSize, roundPoints,
                                   m_surfaceOptions.backfaceCulling, wireframe,
                                   color.source == ResolvedColorSource::Scalar && scene.scalars
-                                      ? std::optional<ScalarFieldSource>{scene.scalars->source} : std::nullopt};
+                                      ? std::optional<ScalarFieldChoice>{scene.scalars->source} : std::nullopt};
     else
         m_encoded.reset();
     if (completes) {
@@ -1449,7 +1458,10 @@ std::optional<PickedRangeSample> readRangePick(const OrganizedSource& source, co
         *reader.field(RangeFrameChannel::Range).value(column, row), range.z.scale != 1.0 || range.z.offset != 0.0,
         reader.value(RangeFrameChannel::Intensity, column, row, range.lengthUnit),
         reader.value(RangeFrameChannel::Confidence, column, row, range.lengthUnit), std::nullopt,
-        {source.inspectionResource, column, row}};
+        {source.inspectionResource, column, row}, {}};
+    for (const ScalarField& field : range.scalarFields)
+        if (const auto value = reader.value(RangeFrameChannel::scalar(field.name), column, row, range.lengthUnit))
+            result.scalars.push_back({QString::fromStdString(field.name), *value});
     if (const GraphicsColorBytes color = reader.color() ? reader.color().at(column, row) : GraphicsColorBytes{})
         result.rgb = std::array<std::uint8_t, 3>{color.red, color.green, color.blue};
     return result;
@@ -1482,7 +1494,7 @@ bool DrawCore::updatePointScalar(PickedGeometryVertex& pick) const
 
     // The first field describes the point whatever the colors show.
     const auto* const shown = m_submitted->scalarSource ? geometryScalar(*source, *m_submitted->scalarSource) : nullptr;
-    const auto* const first = geometryScalar(*source, ScalarFieldSource::Scalar);
+    const auto* const first = geometryScalar(*source, {ScalarFieldSource::Scalar, {}});
     std::vector<PickedScalar> scalars;
     for (const auto* const field : {first, shown == first ? nullptr : shown})
         if (field)

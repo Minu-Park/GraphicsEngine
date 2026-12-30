@@ -65,7 +65,7 @@ struct SampleStatistics
 // or invalid sample contributes to total but not count. An out-of-frame
 // ROI produces zero observations; invalid frames/field options are refused.
 [[nodiscard]] GRAPHICSENGINECPU_EXPORT GraphicsResult<SampleStatistics> measureRectangle(
-    const GraphicsRangeReader& range, RangeFrameChannel field, GraphicsLengthUnit outputUnit,
+    const GraphicsRangeReader& range, const RangeFrameChannel& field, GraphicsLengthUnit outputUnit,
     const RectangleRoi& roi) noexcept;
 
 struct PixelLine { int x1 = 0, y1 = 0, x2 = 0, y2 = 0; };

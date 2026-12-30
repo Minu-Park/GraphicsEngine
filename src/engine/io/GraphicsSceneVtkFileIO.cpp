@@ -56,6 +56,9 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <set>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -87,24 +90,73 @@ constexpr char kVtkConfidenceFieldName[] = "PlaygroundConfidenceFieldName";
 constexpr char kVtkConfidenceFieldUnit[] = "PlaygroundConfidenceFieldUnit";
 
 /** Names in the file for one measured quantity of a Range. The array holds the samples as they are stored. */
+struct VtkFieldNames
+{
+    std::string samples;
+    std::string validity;
+    std::string scale;
+    std::string offset;
+    std::string invalidValue;
+};
+
 struct VtkRangeField
 {
-    const char* samples;
-    const char* validity;
-    const char* scale;
-    const char* offset;
-    const char* invalidValue;
+    VtkFieldNames names;
     GraphicsChannelRole role;
     GraphicsField RangeFrame::* field;
 };
 
-constexpr VtkRangeField kVtkRangeFields[]{
-    {"Range", "ValidMask", "PlaygroundZScale", "PlaygroundZOffset", "PlaygroundZInvalidValue",
-     GraphicsChannelRole::CoordinateC, &RangeFrame::z},
-    {"Intensity", "IntensityValidMask", "PlaygroundIntensityScale", "PlaygroundIntensityOffset",
-     "PlaygroundIntensityInvalidValue", GraphicsChannelRole::Intensity, &RangeFrame::intensity},
-    {"Confidence", "ConfidenceValidMask", "PlaygroundConfidenceScale", "PlaygroundConfidenceOffset",
-     "PlaygroundConfidenceInvalidValue", GraphicsChannelRole::Confidence, &RangeFrame::confidence}};
+const std::array<VtkRangeField, 3>& vtkRangeFields()
+{
+    static const std::array<VtkRangeField, 3> fields{{
+        {{"Range", "ValidMask", "PlaygroundZScale", "PlaygroundZOffset", "PlaygroundZInvalidValue"},
+         GraphicsChannelRole::CoordinateC, &RangeFrame::z},
+        {{"Intensity", "IntensityValidMask", "PlaygroundIntensityScale", "PlaygroundIntensityOffset",
+          "PlaygroundIntensityInvalidValue"},
+         GraphicsChannelRole::Intensity, &RangeFrame::intensity},
+        {{"Confidence", "ConfidenceValidMask", "PlaygroundConfidenceScale", "PlaygroundConfidenceOffset",
+          "PlaygroundConfidenceInvalidValue"},
+         GraphicsChannelRole::Confidence, &RangeFrame::confidence}}};
+    return fields;
+}
+
+/** The arrays of a structured file that are not scalar fields. */
+std::set<std::string> vtkFixedArrayNames()
+{
+    std::set<std::string> names{"Z", "RGB"};
+    for (const auto& field : vtkRangeFields())
+    {
+        names.insert(field.names.samples);
+        names.insert(field.names.validity);
+    }
+    return names;
+}
+
+/** The start of the names that describe the scalar field at `index` of a Range. */
+std::string vtkScalarFieldPrefix(const std::size_t index)
+{
+    return "PlaygroundScalarField" + std::to_string(index);
+}
+
+/** Whether VTK can write a name. It does not escape the characters that mean something in XML. */
+bool isVtkArrayCharacter(const char character) noexcept
+{
+    return static_cast<unsigned char>(character) >= 0x20U && std::strchr("<>&\"'", character) == nullptr;
+}
+
+/**
+ * Names for a scalar field. Its array has the name of the field if that is possible. addRangePointData() writes the name
+ * itself too.
+ */
+VtkFieldNames vtkScalarFieldNames(const std::size_t index, const std::string& name, std::set<std::string>& used)
+{
+    std::string array = name;
+    std::replace_if(array.begin(), array.end(), [](const char character) { return !isVtkArrayCharacter(character); }, '_');
+    while (used.count(array) != 0U || used.count(array + "ValidMask") != 0U) array += '_';
+    used.insert({array, array + "ValidMask"});
+    const std::string prefix = vtkScalarFieldPrefix(index);
+    return {array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue"};
+}
 
 void addVtkStringField(vtkFieldData* fieldData, const char* name, const std::string& value)
 {
@@ -164,14 +216,6 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
     addVtkDoubleField(fieldData, "PlaygroundYScale", frame.yScale);
     addVtkDoubleField(fieldData, "PlaygroundXOffset", frame.xOffset);
     addVtkDoubleField(fieldData, "PlaygroundYOffset", frame.yOffset);
-    for (const auto& names : kVtkRangeFields)
-    {
-        const GraphicsField& field = frame.*names.field;
-        if (!field) continue;
-        addVtkDoubleField(fieldData, names.scale, field.scale);
-        addVtkDoubleField(fieldData, names.offset, field.offset);
-        if (field.invalidValue) addVtkNumberField(fieldData, names.invalidValue, *field.invalidValue);
-    }
     if (frame.xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical)
     {
         addVtkDoubleField(fieldData, "PlaygroundXRowStep", frame.xRowStep);
@@ -395,14 +439,29 @@ void addRangePointData(vtkPointData* pointData,
     vtkIdType index = 0;
     forEachStoredHeight(range, [&](int, int, const double height) { worldZ->SetValue(index++, height); });
     pointData->AddArray(worldZ);
-    for (const auto& names : kVtkRangeFields)
-    {
-        const GraphicsField& field = (*range).*names.field;
-        if (!field) continue;
+    const auto addStoredField = [&](const VtkFieldNames& names, const GraphicsField& field) {
         const auto samples = frame.read(field.samples);
-        addSamples(pointData, names.samples, samples);
-        addValidity(pointData, names.validity, samples,
+        addSamples(pointData, names.samples.c_str(), samples);
+        addValidity(pointData, names.validity.c_str(), samples,
                     field.validity ? frame.read(field.validity) : GraphicsChannelReader());
+        addVtkDoubleField(fieldData, names.scale.c_str(), field.scale);
+        addVtkDoubleField(fieldData, names.offset.c_str(), field.offset);
+        if (field.invalidValue) addVtkNumberField(fieldData, names.invalidValue.c_str(), *field.invalidValue);
+    };
+    for (const auto& [names, role, field] : vtkRangeFields())
+        if ((*range).*field) addStoredField(names, (*range).*field);
+    auto used = vtkFixedArrayNames();
+    for (std::size_t scalar = 0U; scalar < range->scalarFields.size(); ++scalar)
+    {
+        const ScalarField& field = range->scalarFields[scalar];
+        const VtkFieldNames names = vtkScalarFieldNames(scalar, field.name, used);
+        addStoredField(names, field.values);
+        const std::string prefix = vtkScalarFieldPrefix(scalar);
+        addVtkStringField(fieldData, (prefix + "Array").c_str(), names.samples);
+        addVtkStringField(fieldData, (prefix + "Name").c_str(), field.name);
+        addVtkStringField(fieldData, (prefix + "Id").c_str(), field.descriptor.id);
+        addVtkStringField(fieldData, (prefix + "DisplayName").c_str(), field.descriptor.displayName);
+        addVtkStringField(fieldData, (prefix + "Unit").c_str(), field.descriptor.unitSymbol);
     }
     addColors(pointData, GraphicsRangeReader(range).color(), range->width, range->height);
     addRangeMetadata(fieldData, *range);
@@ -495,8 +554,12 @@ template <typename Points>
 ExportGeometry geometryOfRange(const GraphicsRangeHandle& range, const Points& points)
 {
     ExportGeometry geometry(points);
-    for (const GraphicsField* field : {&range->intensity, &range->confidence})
-        if (*field && !valuesFitDouble(*field, range.frame().read(*field))) geometry.fitPly = geometry.fitVtp = false;
+    const auto check = [&](const GraphicsField& field) {
+        if (field && !valuesFitDouble(field, range.frame().read(field))) geometry.fitPly = geometry.fitVtp = false;
+    };
+    check(range->intensity);
+    check(range->confidence);
+    for (const ScalarField& field : range->scalarFields) check(field.values);
     return geometry;
 }
 
@@ -747,23 +810,29 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                            GraphicsSceneFileKind::DepthRaster);
     };
     GraphicsResourceSamples samples(builder, "range", {}, width, height);
-    for (const auto& names : kVtkRangeFields)
-    {
-        GraphicsField& field = frame.*names.field;
-        vtkDataArray* stored = vtkScalars(pointData, names.samples, count);
-        // Another program may only have written calibrated heights.
-        if (stored == nullptr && names.field == &RangeFrame::z) stored = vtkScalars(pointData, "Z", count);
-        if (stored == nullptr) continue;
-        if (const auto error = addVtkSamples(builder, samples, *stored, {{names.role, &field.samples}});
+    // Takes the samples from `stored` and the rest from the names.
+    const auto readField = [&](vtkDataArray& stored, const VtkFieldNames& names, const GraphicsChannelRole role,
+                               GraphicsField& field) {
+        if (const auto error = addVtkSamples(builder, samples, stored, {{role, &field.samples}});
             error != GraphicsFrameError::None)
-            return storageRefused(error, names.samples);
-        if (vtkDataArray* const validity = vtkScalars(pointData, names.validity, count))
+            return error;
+        if (vtkDataArray* const validity = vtkScalars(pointData, names.validity.c_str(), count))
             if (const auto error = addVtkSamples(builder, samples, *validity, {{GraphicsChannelRole::Validity, &field.validity}});
                 error != GraphicsFrameError::None)
-                return storageRefused(error, names.validity);
-        field.scale = vtkDoubleField(data->GetFieldData(), names.scale).value_or(1.0);
-        field.offset = vtkDoubleField(data->GetFieldData(), names.offset).value_or(0.0);
-        field.invalidValue = vtkNumberField(data->GetFieldData(), names.invalidValue);
+                return error;
+        field.scale = vtkDoubleField(data->GetFieldData(), names.scale.c_str()).value_or(1.0);
+        field.offset = vtkDoubleField(data->GetFieldData(), names.offset.c_str()).value_or(0.0);
+        field.invalidValue = vtkNumberField(data->GetFieldData(), names.invalidValue.c_str());
+        return GraphicsFrameError::None;
+    };
+    for (const auto& [names, role, member] : vtkRangeFields())
+    {
+        vtkDataArray* stored = vtkScalars(pointData, names.samples.c_str(), count);
+        // Another program may only have written calibrated heights.
+        if (stored == nullptr && member == &RangeFrame::z) stored = vtkScalars(pointData, "Z", count);
+        if (stored == nullptr) continue;
+        if (const auto error = readField(*stored, names, role, frame.*member); error != GraphicsFrameError::None)
+            return storageRefused(error, names.samples.c_str());
     }
     if (!frame.z)
     {
@@ -773,6 +842,51 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
     }
     if (const auto error = addVtkColors(builder, samples, pointData, count, frame.color); error != GraphicsFrameError::None)
         return storageRefused(error, "RGB");
+
+    auto used = vtkFixedArrayNames();
+    for (std::size_t scalar = 0U;; ++scalar)
+    {
+        const std::string prefix = vtkScalarFieldPrefix(scalar);
+        const auto text = [&](const char* const what) {
+            return vtkStringField(data->GetFieldData(), (prefix + what).c_str()).value_or(QString()).toStdString();
+        };
+        const std::string array = text("Array");
+        if (array.empty()) break;
+        vtkDataArray* const stored = vtkScalars(pointData, array.c_str(), count);
+        if (stored == nullptr)
+            return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
+                               QStringLiteral("The VTK structured data lacks the array of a scalar field."),
+                               GraphicsSceneFileKind::DepthRaster);
+        const VtkFieldNames names{array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue"};
+        ScalarField& field = frame.scalarFields.emplace_back();
+        field.name = text("Name");
+        field.descriptor.id = text("Id");
+        field.descriptor.displayName = text("DisplayName");
+        field.descriptor.unitSymbol = text("Unit");
+        if (const auto error = readField(*stored, names, GraphicsChannelRole::Unknown, field.values);
+            error != GraphicsFrameError::None)
+            return storageRefused(error, "scalar field");
+        used.insert({names.samples, names.validity});
+    }
+    // Every other array of numbers from another program is a scalar field too.
+    for (int index = 0; index < pointData->GetNumberOfArrays(); ++index)
+    {
+        const char* const name = pointData->GetArrayName(index);
+        vtkDataArray* const stored = name != nullptr && used.count(name) == 0U ? vtkScalars(pointData, name, count) : nullptr;
+        if (stored == nullptr) continue;
+        ScalarField field;
+        field.name = QString::fromUtf8(name).toStdString();
+        if (field.name.empty()) continue;
+        // A Range has a field of its own for these.
+        while (graphics_frame_detail::isRangeFieldName(field.name)
+               || std::any_of(frame.scalarFields.begin(), frame.scalarFields.end(),
+                              [&](const ScalarField& other) { return other.name == field.name; }))
+            field.name += '_';
+        if (const auto error = addVtkSamples(builder, samples, *stored, {{GraphicsChannelRole::Unknown, &field.values.samples}});
+            error != GraphicsFrameError::None)
+            return storageRefused(error, "scalar field");
+        frame.scalarFields.push_back(std::move(field));
+    }
     frame.rangeField.displayName = vtkStringField(data->GetFieldData(), kVtkRangeFieldName)
         .value_or(QStringLiteral("Range")).toStdString();
     frame.rangeField.unitSymbol = vtkStringField(data->GetFieldData(), kVtkRangeFieldUnit)
@@ -1044,7 +1158,7 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
     for (auto field = fields.begin(); field != fields.end(); ++field)
     {
         if (field->name.empty()) field->name = "ScalarField";
-        if ((source.color() && field->name == "RGB")
+        if ((source.color() && field->name == "RGB") || !std::all_of(field->name.begin(), field->name.end(), isVtkArrayCharacter)
             || std::any_of(fields.begin(), field, [&](const auto& other) { return other.name == field->name; }))
         {
             return failure(QStringLiteral("A scalar field name cannot be preserved in VTP. Save as GFD instead."));

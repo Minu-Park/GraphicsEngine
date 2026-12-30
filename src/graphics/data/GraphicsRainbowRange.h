@@ -2,12 +2,15 @@
 
 #include <cmath>
 #include <map>
+#include <string>
+#include <utility>
 
 /**
  * @brief Numeric domain used by a Rainbow manual range.
  *
  * Height/Z uses the canonical physical millimetre contract. Scalar, Intensity,
- * and Confidence retain the native numeric units supplied by the producer.
+ * and Confidence retain the native numeric units supplied by the producer. All
+ * named scalar fields share the manual range of Scalar.
  */
 enum class RainbowRangeKey
 {
@@ -43,9 +46,10 @@ struct RainbowRange
 /**
  * @brief The first observed range of each quantity, for `ScalarRangeMode::FirstFrame`.
  * @details A frame that lacks the selected quantity shows another one. That one gets
- *          its own entry and leaves the others as they are.
+ *          its own entry and leaves the others as they are. Each named scalar field has
+ *          its own entry; the name is empty for the other quantities.
  */
-using PinnedRainbowRanges = std::map<RainbowRangeKey, RainbowRange>;
+using PinnedRainbowRanges = std::map<std::pair<RainbowRangeKey, std::string>, RainbowRange>;
 
 struct RainbowRangeSet
 {
