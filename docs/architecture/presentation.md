@@ -183,6 +183,11 @@ Image pages and the RHI 3D surface track their own conversion serials and source
 
 Target receipts (`PresentationTargetDispatcher`) are delivered on the GUI thread at the next event-loop pass in every pumping mode: `exec()`, nested loops, `processEvents()` and `QTest::qWait`/`QTRY_*`. Enqueueing a completed observer arms one coalesced wake, a posted event, when none is pending; the wake is never delivered inside a paint or render callback, so a receipt waits at most for the events already queued ahead of it and a loop that never blocks cannot delay it. A receipt enqueued while a batch is delivered arms the next wake. Arming allocates nothing: the wake event lives in static storage (two slots, rebuilt with placement new, with a no-op `operator delete`), observer nodes are intrusive (`SourceContributionTracker::ObserverBatch`, whose moves and empty construction allocate nothing, unlike `std::list` on MSVC) and recycled, and Qt's post-event list gets its capacity once at construction. Cancelled receipts of a destroyed viewer are still delivered afterwards, so a callback that refers to its viewer must guard it (`QPointer`), as Live pacing does.
 
+A source commit that completes, but is cleared or replaced by a newer source commit inside a synchronous display
+callback, still records its Applied outcome. Its in-flight accounting is removed without replacing the actual current
+source attribution. Its collected owners are returned to the GUI transaction for ordinary release outside the scheduler
+lock; the current root and retained/physical byte reporting therefore agree even before another event-loop pass.
+
 `setFrame(frame, options)` is the only external frame-data ingress. It always uses
 `GraphicsDisplayOptions::presentation`; file Open and range projection use the same scheduler
 through a private GUI document or conditional request and never a second public path.

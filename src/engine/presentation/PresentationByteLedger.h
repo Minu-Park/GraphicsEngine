@@ -106,6 +106,8 @@ public:
 
     /** Moves one pending frame to the in-flight set (the GUI is applying it). */
     void markTaken(std::uint64_t sequence);
+    /** Removes one in-flight frame from accounting, returning its owners for release by the caller. */
+    [[nodiscard]] Storage takeInFlight(std::uint64_t sequence);
     /** Releases one in-flight frame without making it current. */
     void releaseInFlight(std::uint64_t sequence);
     /** Moves one in-flight frame to current and releases the previous current. */
