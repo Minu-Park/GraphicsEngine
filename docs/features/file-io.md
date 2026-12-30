@@ -101,13 +101,14 @@ continues to export display RGB8; use GFD for original Range color channels.
 VTI and VTS retain their existing RGB8 interchange behavior. An ASCII PLY number outside its declared integer type is
 refused. Use GFD or VTS to save and reopen affine Range calibration without losing
 its double origin and basis. VTI export also supports the existing uniform
-axis-aligned grids and positively oriented orthogonal affine grids in the
-XY plane. The Save offer and writer share this qualification. The affine
-writer uses the basis norms as positive spacing and the normalized declared
-directions; it does not orthogonalize or coerce a basis. Orthogonality uses
-a normalized dot-product tolerance of eight binary64 epsilons to admit
-normal arithmetic roundoff. Tilted, sheared or reflected grids are not added
-to VTI export by this change. VTI retains exact authored native calibration
+axis-aligned grids, including a reversed X or Y spacing, and orthogonal affine
+grids in the XY plane, including a reflected orientation. The Save offer and
+writer share this qualification. The writer uses the basis norms as positive
+spacing and the normalized declared directions, keeping the signs in the
+direction matrix; it does not orthogonalize or coerce a basis. Orthogonality
+uses a normalized dot-product tolerance of eight binary64 epsilons to admit
+normal arithmetic roundoff. A round trip keeps the coordinates and signs;
+tilted or sheared grids are refused. VTI retains exact authored native calibration
 metadata; its standard ImageData coordinates use the existing millimetre
 conversion for known length units and bare numbers for Unspecified. Import of an ordinary oriented VTI plane uses the
 actual world position of the first sample of the extent and its in-plane

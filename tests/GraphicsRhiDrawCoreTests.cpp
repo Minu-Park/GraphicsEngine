@@ -15,6 +15,7 @@
 #include "engine/range/GraphicsViewerPreparedRange.h"
 #include "engine/range/RangeFrameGeometryBuilder.h"
 #include "graphics/LengthReadout.h"
+#include "graphics/StoredValueText.h"
 #include "graphics/rhi/RhiDrawCore.h"
 
 #include <QApplication>
@@ -1279,7 +1280,7 @@ private slots:
             QCOMPARE(pick.lengthUnit, source->lengthUnit);
             for (std::size_t axis = 0; axis < 3; ++axis)
                 QVERIFY(near(pick.position[axis], positions[sample][axis] * factor));
-            QCOMPARE(pick.depthSample, float(10 * (sample + 1)));
+            QCOMPARE(pick.depthSample.toDouble(), double(float(10 * (sample + 1))));
             QVERIFY(pick.depthIsCalibrated);
             QCOMPARE(pick.intensity, intensities[sample]);
             QCOMPARE(pick.confidence, confidences[sample]);
@@ -1384,6 +1385,105 @@ private slots:
         check(1250.0, -750.0);
     }
 
+    void storedReadoutTextKeepsExactValues()
+    {
+        using graphics::storedValueText;
+        const quint64 wide = 9007199254740993ULL; // 2^53 + 1
+        QCOMPARE(storedValueText(GraphicsNumber(wide), GraphicsSampleType::Unsigned, 64),
+                 QStringLiteral("9007199254740993"));
+        QCOMPARE(storedValueText(GraphicsNumber((std::numeric_limits<quint64>::max)()), GraphicsSampleType::Unsigned, 64),
+                 QStringLiteral("18446744073709551615"));
+        QCOMPARE(storedValueText(GraphicsNumber((std::numeric_limits<qint64>::min)()), GraphicsSampleType::Signed, 64),
+                 QStringLiteral("-9223372036854775808"));
+        const double sum = 0.1 + 0.2;
+        QCOMPARE(storedValueText(GraphicsNumber(sum), GraphicsSampleType::Float, 64),
+                 QStringLiteral("0.30000000000000004"));
+        QCOMPARE(storedValueText(GraphicsNumber(0.3), GraphicsSampleType::Float, 64), QStringLiteral("0.3"));
+        QCOMPARE(storedValueText(GraphicsNumber(sum), GraphicsSampleType::Float, 64, true), QStringLiteral("0.3"));
+        const float tenth = 0.1f;
+        QCOMPARE(storedValueText(GraphicsNumber(static_cast<double>(tenth)), GraphicsSampleType::Float, 32),
+                 QString::number(static_cast<double>(tenth), 'g', 9));
+        QCOMPARE(storedValueText(GraphicsNumber(static_cast<double>(tenth)), GraphicsSampleType::Float, 32, true),
+                 QStringLiteral("0.1"));
+    }
+
+    void wideStoredRangeReadoutKeepsExactInteger()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.createLogical(logicalSize, why), why);
+
+        constexpr quint64 raw = 9007199254740993ULL; // 2^53 + 1
+        const std::vector<quint64> heights(4U, raw);
+        GraphicsFrameAssembler builder;
+        RangeFrame range;
+        range.width = 2;
+        range.height = 2;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.xScale = 2.0;
+        range.yScale = 2.0;
+        range.xOffset = -3.0;
+        range.yOffset = -2.0;
+        range.z.scale = 1.e-16;
+        const auto span = builder.copy(heights.data(), heights.size()).value();
+        GraphicsResourceSamples(builder, "wide", {}, 2, 2)
+            .add(span, GraphicsChannelRole::CoordinateC, range.z.samples);
+        builder.addRange("wide", range);
+        const auto published = std::move(builder).publish();
+        QVERIFY(published);
+        const auto frame = std::make_shared<const GraphicsFrame>(published.value());
+        const GraphicsRangeHandle source(*frame, *frame->firstRange());
+        const auto prepared = GraphicsRangeGeometry::detail::prepareRangeSurface(source);
+        QVERIFY(prepared);
+        auto payload = ge::rhi::makeDrawPayload(*prepared, source, 71);
+        QVERIFY(payload);
+        std::get<ge::rhi::OrganizedSource>(*payload->source).inspectionResource = QStringLiteral("wide");
+        ge::rhi::DrawCore core;
+        core.setPayload(std::move(*payload));
+        GraphicsCameraState camera;
+        camera.parallelProjection = true;
+        camera.parallelScale = 4.0;
+        camera.position = {-2.0, -1.0, 10.9};
+        camera.focalPoint = {-2.0, -1.0, raw * 1.e-16};
+        camera.viewUp = {0.0, 1.0, 0.0};
+        camera.clippingRange = {0.1, 100.0};
+        QVERIFY(core.setCamera(camera));
+        bool ok = false;
+        QVERIFY(!fixture.render(core, logicalSize, true, ok).isNull());
+        QVERIFY(ok);
+
+        const auto picked = core.followRangePick({QStringLiteral("wide"), 0, 0});
+        QVERIFY(picked.sameResource);
+        QVERIFY(picked.sample.has_value());
+        QCOMPARE(picked.sample->depthSampleType, GraphicsSampleType::Unsigned);
+        QCOMPARE(picked.sample->depthSampleBits, 64U);
+        QVERIFY(picked.sample->depthIsCalibrated);
+        QCOMPARE(picked.sample->depthSample.as<quint64>(), std::optional<quint64>(raw));
+        QCOMPARE(graphics::storedValueText(picked.sample->depthSample, picked.sample->depthSampleType,
+                                          picked.sample->depthSampleBits),
+                 QStringLiteral("9007199254740993"));
+    }
+
+    void storedScalarImagePixelKeepsWideInteger()
+    {
+        constexpr quint64 raw = 9007199254740993ULL; // 2^53 + 1
+        const ImageSamples samples{2, 2, GraphicsPixelFormat::Data64,
+                                   bytesOf(std::vector<quint64>(4U, raw))};
+        const auto image = publishedImage(samples);
+        QVERIFY(image);
+        const GraphicsImageReader reader(image);
+        const auto topology = GraphicsGeometryDetail::prepareScalarImageSurface(reader);
+        QVERIFY(topology);
+        const auto pixel = topology->pixel(reader, 0);
+        QVERIFY(pixel);
+        QCOMPARE(pixel->type, GraphicsSampleType::Unsigned);
+        QCOMPARE(pixel->bits, 64U);
+        QCOMPARE(pixel->storedValue.as<quint64>(), std::optional<quint64>(raw));
+        QCOMPARE(graphics::storedValueText(pixel->storedValue, pixel->type, pixel->bits),
+                 QStringLiteral("9007199254740993"));
+    }
+
     void calibratedRangeSurfacePickReturnsOriginalSample()
     {
         OffscreenTarget fixture;
@@ -1447,7 +1547,7 @@ private slots:
         QVERIFY(std::abs(sample->position[0] + 1.0) < 1e-9
                 && std::abs(sample->position[1] + 2.0) < 1e-9
                 && std::abs(sample->position[2] - 12.0) < 1e-9);
-        QVERIFY(std::abs(sample->depthSample - 4.f) < 1e-6);
+        QVERIFY(std::abs(sample->depthSample.toDouble() - 4.f) < 1e-6);
         QVERIFY(sample->depthIsCalibrated);
         QVERIFY(sample->intensity.has_value() && std::abs(*sample->intensity - 11.f) < 1e-6);
         QVERIFY(sample->confidence && *sample->confidence == .5f);
@@ -3851,6 +3951,10 @@ private slots:
             QCOMPARE(pixel->pixel.x, column);
             QCOMPARE(pixel->pixel.y, row);
             QCOMPARE(pixel->pixel.value, value);
+            if (format == GraphicsPixelFormat::Mono32 && fromOriginal)
+                QCOMPARE(pixel->pixel.storedValue.as<quint64>(), std::optional<quint64>(quint64(value)));
+            else if (format == GraphicsPixelFormat::Data64f)
+                QCOMPARE(pixel->pixel.storedValue.toDouble(), value);
         }
         // A non-finite sample is a hole, not a rounded scalar.
         if (format == GraphicsPixelFormat::Mono32f && !fromOriginal) {

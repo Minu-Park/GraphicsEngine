@@ -3,6 +3,7 @@
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/GraphicsImageScalar.h"
 #include "engine/backends/NativePixelDecoding.h"
+#include "graphics/StoredValueText.h"
 
 #include <QColor>
 #include <QCoreApplication>
@@ -103,15 +104,11 @@ namespace
     const double value = image.stored(channel, pixel.x(), pixel.y());
     if (!std::isfinite(value)) return QStringLiteral("--");
     const auto& samples = image.channel(channel);
-    if (samples.type == GraphicsSampleType::Float)
-        return QString::number(value, 'g', compact ? 4 : samples.bits <= 32U ? 9 : 15);
-    if (samples.bits > 32U)
-    {
-        const auto exact = image.samples(channel).exactValue(pixel.x(), pixel.y());
-        if (const auto positive = exact ? exact->as<quint64>() : std::nullopt) return QString::number(*positive);
-        if (const auto negative = exact ? exact->as<qint64>() : std::nullopt) return QString::number(*negative);
-    }
-    return QString::number(value, 'f', 0);
+    if (samples.type != GraphicsSampleType::Float && samples.bits > 32U
+        && image.info.family == GraphicsImagePixelFamily::Channels)
+        if (const auto exact = image.samples(channel).exactValue(pixel.x(), pixel.y()))
+            return graphics::storedValueText(*exact, samples.type, samples.bits, compact);
+    return graphics::storedValueText(GraphicsNumber(value), samples.type, samples.bits, compact);
 }
 
 [[nodiscard]] QString channelName(const GraphicsImageReader& image, const std::size_t channel, const QPoint& pixel)

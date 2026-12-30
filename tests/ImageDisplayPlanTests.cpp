@@ -1237,6 +1237,39 @@ private slots:
         QVERIFY(std::equal(before.begin(), before.end(), stored.begin()));
     }
 
+    /** A stored double is shown as the shortest text that reads back to the same number; float is unchanged. */
+    void storedDoubleReadoutIsShortest()
+    {
+        const double third = 1.0 / 3.0;
+        const double sum = 0.1 + 0.2;
+        const auto image = publishedImage(paddedImage(GraphicsPixelFormat::Data64f, 4, 1, 35,
+            std::vector<double>{sum, 0.3, third, -0.0}));
+        QVERIFY(image);
+        const GraphicsImageReader reader(image);
+        const auto plan = resolve(reader, {});
+        const auto endsWith = [&](const int x, const QString& text) {
+            return ImageHoverSampler::nativeHoverText(reader, plan, QPoint(x, 0)).endsWith(QStringLiteral(" ") + text);
+        };
+        QVERIFY(endsWith(0, QStringLiteral("0.30000000000000004")));
+        QVERIFY(endsWith(1, QStringLiteral("0.3")));
+        QVERIFY(endsWith(2, QString::number(third, 'g', QLocale::FloatingPointShortest)));
+        QCOMPARE(QString::number(third, 'g', QLocale::FloatingPointShortest), QStringLiteral("0.3333333333333333"));
+        QVERIFY(endsWith(3, QString::number(-0.0, 'g', QLocale::FloatingPointShortest)));
+        // Compact pixel labels keep their few digits.
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(0, 0)), QStringLiteral("0.3"));
+        QCOMPARE(ImageHoverSampler::nativePixelValueText(reader, plan, QPoint(1, 0)), QStringLiteral("0.3"));
+
+        // A stored float keeps nine significant digits in the detailed readout.
+        const float tenth = 0.1f;
+        const auto floatImage = publishedImage(paddedImage(GraphicsPixelFormat::Data32f, 1, 1, 0,
+            std::vector<float>{tenth}));
+        QVERIFY(floatImage);
+        const GraphicsImageReader floatReader(floatImage);
+        const auto floatPlan = resolve(floatReader, {});
+        QCOMPARE(ImageHoverSampler::nativeHoverText(floatReader, floatPlan, QPoint(0, 0)),
+                 QStringLiteral("X0 Y0 | Mono ") + QString::number(double(tenth), 'g', 9));
+    }
+
     void qimageMonoWindowRasterIdentity()
     {
         QImage source(15, 7, QImage::Format_Grayscale16);

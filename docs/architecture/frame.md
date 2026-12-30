@@ -98,7 +98,7 @@ include for the frame types. The rules that a producer sees are in [the API desi
 
 A [`GraphicsImage`](../../include/GraphicsEngine/frame/GraphicsImage.h) has a size and names the channels that make up the
 picture: one channel, or red, green and blue with an optional alpha, or luma and both chroma channels. `publish()` refuses
-other combinations. What the numbers are and where they lie belongs to the source component, so an image of any format and
+other combinations. A role outside the enum, or `Unknown`, never matches a known role. What the numbers are and where they lie belongs to the source component, so an image of any format and
 an original of any format are the same thing, and nothing is stored twice.
 
 ```cpp
@@ -244,7 +244,9 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
 - A missing fact, such as the distance between rows or the byte order of 16-bit
   words, is a `problem` with a text. It is never guessed.
 - A sample beyond the received bytes is missing: `value()` returns nothing and a
-  loop gets NaN. No read leaves the readable bytes of a part.
+  loop gets NaN. No read leaves the readable bytes of a part. `isComplete()` is true
+  exactly when every sample of the channel can be read from those bytes, also for
+  big-endian words and rows whose length is not a multiple of a word.
 - A reader keeps the memory of its frame. Use it within one operation.
 
 The channels describe positions inside line-padded, image-continuous and planar

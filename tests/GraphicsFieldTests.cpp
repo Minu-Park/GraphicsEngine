@@ -472,7 +472,9 @@ void imagesHaveWholeColors()
              {Role::Mono, Role::Confidence}, {Role::Mono, Role::Mono, Role::Mono}, {Role::Red, Role::Green},
              {Role::Red, Role::Green, Role::Green}, {Role::Red, Role::Green, Role::Blue, Role::Blue},
              {Role::Luma, Role::ChromaBlue, Role::ChromaRed, Role::Alpha},
-             {Role::CoordinateA, Role::CoordinateB, Role::CoordinateC}})
+             {Role::CoordinateA, Role::CoordinateB, Role::CoordinateC},
+             {static_cast<Role>(68), Role::Green, Role::Blue},
+             {Role::Red, Role::Green, static_cast<Role>(64)}})
         assert(reasonOf(roles).find(refused) != std::string::npos);
 
     // The channels of a standard format are known without a declaration.

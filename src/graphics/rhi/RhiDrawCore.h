@@ -141,7 +141,9 @@ struct PickedRangeSample
     std::array<double, 3> position; // Physical mm, except PixelGrid X/Y are columns/rows.
     bool pixelGridXY;
     GraphicsLengthUnit lengthUnit; // Of the source; Unspecified means unitless numbers.
-    double depthSample; // As the producer stored it, before calibration.
+    GraphicsNumber depthSample; // As the producer stored it, before calibration.
+    GraphicsSampleType depthSampleType = GraphicsSampleType::Unknown;
+    unsigned depthSampleBits = 0U;
     bool depthIsCalibrated;     // Whether the calibration changes it, so that it is not the length itself.
     std::optional<double> intensity;
     std::optional<double> confidence;

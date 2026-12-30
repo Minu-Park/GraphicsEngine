@@ -644,7 +644,12 @@ private:
         using Role = GraphicsChannelRole;
         // A single channel can hold anything.
         if (!image.channels[1U]) return nullptr;
-        const auto bit = [](const Role role) { return std::uint64_t{1} << static_cast<unsigned>(role); };
+        // A role outside the enum is not a known role, and a shift by it is undefined.
+        const auto bit = [](const Role role) -> std::uint64_t {
+            const auto value = static_cast<unsigned>(role);
+            if (role == Role::Unknown || value > static_cast<unsigned>(Role::Index)) return 0U;
+            return std::uint64_t{1} << value;
+        };
         std::uint64_t roles = 0U;
         std::size_t count = 0U;
         for (const auto& reference : image.channels)
