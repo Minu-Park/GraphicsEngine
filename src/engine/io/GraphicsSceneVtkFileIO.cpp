@@ -527,6 +527,9 @@ struct ExportGeometry
     ExportGeometry(const GraphicsFrame& frame, const GraphicsPointSet& source)
         : points(frame, source), colorDeclared(static_cast<bool>(source.color)), colorType(pointColorType(points.color()))
     {
+        requireDouble(frame, source.x);
+        requireDouble(frame, source.y);
+        requireDouble(frame, source.z);
         fields.reserve(source.scalarFields.size());
         for (const ScalarField& field : source.scalarFields)
         {
@@ -539,27 +542,30 @@ struct ExportGeometry
         }
     }
 
+    /** Notes whether `double`, the largest type that both formats have for a coordinate, holds a field of the frame. */
+    void requireDouble(const GraphicsFrame& frame, const GraphicsField& field)
+    {
+        if (field && !valuesFitDouble(field, frame.read(field))) fitPly = fitVtp = false;
+    }
+
     GraphicsPointReader points;
     bool colorDeclared = false;
     int colorType = VTK_VOID;
     std::vector<ExportField> fields;
     GraphicsTriangleReader triangles;
-    /** Whether the file can hold every value of the fields. PLY has no integers of 64 bits. */
+    /** Whether the file can hold every coordinate and every value of the fields. PLY has no integers of 64 bits. */
     bool fitPly = true;
     bool fitVtp = true;
 };
 
-/** Opens points that were made from a Range. They have its other fields as floating-point numbers. */
+/** Opens points that were made from a Range. They have all its fields as floating-point numbers. */
 template <typename Points>
 ExportGeometry geometryOfRange(const GraphicsRangeHandle& range, const Points& points)
 {
     ExportGeometry geometry(points);
-    const auto check = [&](const GraphicsField& field) {
-        if (field && !valuesFitDouble(field, range.frame().read(field))) geometry.fitPly = geometry.fitVtp = false;
-    };
-    check(range->intensity);
-    check(range->confidence);
-    for (const ScalarField& field : range->scalarFields) check(field.values);
+    for (const GraphicsField* const field : {&range->x, &range->y, &range->z, &range->intensity, &range->confidence})
+        geometry.requireDouble(range.frame(), *field);
+    for (const ScalarField& field : range->scalarFields) geometry.requireDouble(range.frame(), field.values);
     return geometry;
 }
 
@@ -1270,6 +1276,10 @@ GraphicsFileSaveResult saveVts(const GraphicsFrame& sourceFrame, const QString& 
     }
     const GraphicsRangeHandle range(sourceFrame, *resource);
     const RangeFrame& frame = *range;
+    // The height has an array of its own with the stored samples.
+    for (const GraphicsField* const field : {&frame.x, &frame.y})
+        if (*field && !valuesFitDouble(*field, sourceFrame.read(*field)))
+            return failure(QStringLiteral("These 64-bit coordinates cannot be preserved in VTS. Save as GFD instead."));
     const std::size_t count = static_cast<std::size_t>(frame.width)
         * static_cast<std::size_t>(frame.height);
     auto grid = vtkSmartPointer<vtkStructuredGrid>::New();

@@ -1178,6 +1178,7 @@ private slots:
     void integersThatDoubleRoundsSurviveFiles();
     void integersThatAFileCannotHoldAreRefused();
     void imagesOfWideIntegersKeepTheirNumbers();
+    void coordinatesThatDoubleRoundsAreRefused();
     void coverageOfAnEditedImageSurvivesAFile();
     void tiffMiniswhitePolarityIsNormalizedAtDecode();
     void tiffAssociatedAlphaMatchesStraightColor_data();
@@ -10398,6 +10399,97 @@ void GraphicsSceneFileLoaderTests::integersThatAFileCannotHoldAreRefused()
             QCOMPARE(GraphicsSceneFileIO::savePly(frame.value(), directory.filePath("range.ply"), mode).success, isExact);
             QCOMPARE(GraphicsSceneFileIO::saveVtp(frame.value(), directory.filePath("range.vtp"), mode).success, isExact);
         }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::coordinatesThatDoubleRoundsAreRefused()
+{
+    constexpr std::int64_t kRounded = 9007199254740993;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString ply = directory.filePath("points.ply"), vtp = directory.filePath("points.vtp");
+    const QString plyError = QStringLiteral("PLY cannot hold all 64-bit integers of this data. Save as GFD instead.");
+    const QString vtpError = QStringLiteral("These 64-bit integers cannot be preserved in VTP. Save as GFD instead.");
+    const auto compareRefusal = [](const GraphicsFileSaveResult& saved, const QString& path, const QString& error) {
+        QVERIFY(!saved.success);
+        QCOMPARE(saved.error, error);
+        QVERIFY(!QFileInfo::exists(path));
+    };
+    const auto readBack = [&](const GraphicsFrame& frame) {
+        const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(frame, directory.filePath("exact.gfd"));
+        return saved.success ? GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local()).frame : GraphicsFrame();
+    };
+
+    // One coordinate of one point is enough, on every axis, for a cloud and for a surface.
+    for (const bool isSurface : {false, true})
+        for (int axis = 0; axis < 3; ++axis)
+            for (const std::int64_t value : {kRounded, kRounded - 1})
+            {
+                std::array<std::int64_t, 9> xyz{0, 0, 0, 5, 0, 0, 0, 5, 0};
+                xyz[3U + static_cast<std::size_t>(axis)] = value;
+                const std::array<std::uint32_t, 3> triangle{0U, 1U, 2U};
+                GraphicsFrameBuilder builder;
+                if (isSurface)
+                {
+                    const auto surface = builder.addSurface("points", 3, 1);
+                    surface.addXyz(xyz.data());
+                    surface.addTriangles(triangle.data());
+                }
+                else builder.addPointCloud("points", 3).addXyz(xyz.data());
+                const auto frame = builder.publish();
+                QVERIFY(frame);
+                const auto mode = isSurface ? GraphicsDisplayMode::Surface3D : GraphicsDisplayMode::PointCloud3D;
+                const auto savedPly = GraphicsSceneFileIO::savePly(frame.value(), ply, mode);
+                const auto savedVtp = GraphicsSceneFileIO::saveVtp(frame.value(), vtp, mode);
+                if (value != kRounded)
+                {
+                    QVERIFY2(savedPly.success, qPrintable(savedPly.error));
+                    QVERIFY2(savedVtp.success, qPrintable(savedVtp.error));
+                    QVERIFY(QFile::remove(ply) && QFile::remove(vtp));
+                    continue;
+                }
+                compareRefusal(savedPly, ply, plyError);
+                compareRefusal(savedVtp, vtp, vtpError);
+                const GraphicsFrame exact = readBack(frame.value());
+                QVERIFY(exact.hasResources());
+                const GraphicsPointSet& points = isSurface
+                    ? static_cast<const GraphicsPointSet&>(exact.firstSurface()->payload) : exact.firstPointCloud()->payload;
+                const GraphicsField& field = axis == 0 ? points.x : axis == 1 ? points.y : points.z;
+                QVERIFY(exact.read(field.samples).exactValue(1, 0) == GraphicsNumber(kRounded)
+                        || exact.read(field.samples).exactValue(0, 1) == GraphicsNumber(kRounded));
+            }
+
+    // The files that a Range becomes. VTS has an array for the stored heights, but not for X and Y.
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        std::array<std::int64_t, 4> x{0, 1, 0, 1}, y{0, 0, 1, 1}, z{1, 2, 3, 4};
+        (axis == 0 ? x : axis == 1 ? y : z)[3] = kRounded;
+        GraphicsFrameBuilder builder;
+        const auto range = builder.addRange("range", 2, 2);
+        range.addZ(z.data());
+        range.addX(x.data());
+        range.addY(y.data());
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        compareRefusal(GraphicsSceneFileIO::savePly(frame.value(), ply), ply, plyError);
+        compareRefusal(GraphicsSceneFileIO::saveVtp(frame.value(), vtp, GraphicsDisplayMode::PointCloud3D), vtp, vtpError);
+        const QString vts = directory.filePath("range.vts");
+        const auto saved = GraphicsSceneFileIO::saveVts(frame.value(), vts);
+        if (axis != 2)
+            compareRefusal(saved, vts,
+                           QStringLiteral("These 64-bit coordinates cannot be preserved in VTS. Save as GFD instead."));
+        else
+        {
+            QVERIFY2(saved.success, qPrintable(saved.error));
+            const auto loaded = GraphicsSceneFileLoader::load(vts, GraphicsFrameContext::local());
+            QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+            QVERIFY(loaded.frame.read(loaded.frame.firstRange()->payload.z.samples).exactValue(1, 1) == GraphicsNumber(kRounded));
+        }
+        const GraphicsFrame exact = readBack(frame.value());
+        QVERIFY(exact.hasResources());
+        const RangeFrame& payload = exact.firstRange()->payload;
+        QVERIFY(exact.read((axis == 0 ? payload.x : axis == 1 ? payload.y : payload.z).samples).exactValue(1, 1)
+                == GraphicsNumber(kRounded));
     }
 }
 

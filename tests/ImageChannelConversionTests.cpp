@@ -177,6 +177,53 @@ private slots:
         compareCopy(publishedImage(generic), Format::RGB8, {255, 255, 255, 255, 255, 255});
     }
 
+    void editedColorsKeepMatrixAndRange()
+    {
+        using Matrix = GraphicsColorMatrix;
+        using Range = GraphicsColorRange;
+        const auto edited = [](const GraphicsImageHandle& image, const int channel) {
+            GraphicsFrameBuilder builder(image.frame());
+            if (channel < 0) (void)builder.edit<std::uint8_t>(*image).data();
+            else (void)builder.edit<std::uint8_t>(image->channels[static_cast<std::size_t>(channel)]).data();
+            const auto frame = builder.publish();
+            return frame ? imageHandle(frame.value()) : GraphicsImageHandle();
+        };
+        GraphicsColorDescription reported;
+        reported.matrix = Matrix::Bt601;
+        const struct
+        {
+            unsigned code;
+            GraphicsColorDescription reported;
+            Matrix matrix;
+            Range range;
+        } cases[]{{0x0210003EU, {}, Matrix::Bt601, Range::Limited}, {0x02100041U, {}, Matrix::Bt709, Range::Limited},
+                  {0x021000FAU, {}, Matrix::Bt2020, Range::Limited}, {0x021000FAU, reported, Matrix::Bt601, Range::Limited},
+                  // The generic format says nothing that the copy would lose.
+                  {0x0210003BU, {}, Matrix::Unspecified, Range::Unspecified}};
+        const std::vector<std::uint8_t> bytes{63, 102, 80, 240, 16, 128, 235, 90};
+        for (const auto& test : cases)
+        {
+            ImageSamples samples{4, 1, Format(test.code), bytes};
+            samples.color = test.reported;
+            const auto original = publishedImage(samples);
+            QVERIFY(original);
+            // The display reads the generic format directly, so its colors are given here: BT.601 with the full range.
+            const Codes colors = test.matrix == Matrix::Unspecified
+                ? Codes{220, 0, 17, 237, 9, 34, 0, 43, 16, 182, 255, 235} : imageCodes(displayableImage(original));
+            for (const int channel : {-1, 0, 1, 2})
+            {
+                const auto copy = edited(original, channel);
+                QVERIFY(copy);
+                QCOMPARE(imageCodes(displayableImage(copy)), colors);
+                QVERIFY(copy->color.chromaPosition == GraphicsChromaPosition::Unspecified);
+                // Editing the first channel takes the name away, and a second edit has nothing to add.
+                if (channel <= 0) QVERIFY(copy->color.matrix == test.matrix && copy->color.range == test.range);
+                QCOMPARE(imageCodes(displayableImage(edited(copy, 0))), colors);
+            }
+            QVERIFY(original->color.matrix == test.reported.matrix && original->color.range == test.reported.range);
+        }
+    }
+
     void parallelRowsGiveTheSameNumbers()
     {
         constexpr int width = 1201, height = 1003;
