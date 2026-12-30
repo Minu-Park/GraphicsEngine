@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-- Restoring a Range from regular points preserves independent Height measurements, even when they share Z samples or have coincident values. A Range-derived Surface reopened from PLY/VTP also retains the file’s separate Height array as `Height_`, because those formats do not preserve its Z-alias identity. An unreceived integer RGB suffix remains missing, and an interior integer color gap keeps the original geometry without synthesizing a Range with false colors.
-
+- Presentation admission counts separate host-local views of one broker backing only once while retaining each view’s own lifetime, so a reference-only frame no longer adds duplicate pending bytes.
 - Fixed-buffer publication accepts atomic batches using more than sixteen distinct granted slots, within the existing frame and storage-reference limits.
 
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
@@ -70,6 +69,7 @@
 - A producer can declare the channels of a format that GraphicsEngine does not know. Frame records and GFD files keep them. `GraphicsField` refers to a channel and holds its calibration, and `GraphicsFrame::read()` opens a channel or a field.
 
 - A Range no longer holds sample arrays. Its Z, X, Y, Intensity, Confidence and colors refer to channels of source components in the same frame, each with its own scale, offset, invalid value and validity. The numbers stay as the device delivered them, in any layout that the channel reader reads, and display, analysis and files read those same numbers. `GraphicsFrameBuilder::addRange()` takes the size only, and `addZ<T>()`, `addIntensity<T>()`, `addColor<T>()` and the like add samples of any type. `GraphicsRangeChannel`, `GraphicsRangeSource`, `addSourceRangeView()`, the raw code arrays, `rangeBits` and the separate `*ValidMask` members are gone.
+- Restoring a Range from regular points preserves independent Height measurements, even when they share Z samples or have coincident values. A Range-derived Surface reopened from PLY/VTP also retains the file’s separate Height array as `Height_`, because those formats do not preserve its Z-alias identity. An unreceived integer RGB suffix remains missing, and an interior integer color gap keeps the original geometry without synthesizing a Range with false colors.
 
 - Point clouds and surfaces no longer hold sample arrays either. X, Y, Z, colors, named scalar fields and triangles refer to channels of source components, in the type of the device or the file. `addPointCloud()` and `addSurface()` take the counts only, and `addXyz<T>()`, `addColor<T>()`, `addScalarField<T>()`, `addValidity()` and `addTriangles()` add samples. `coordinateUnit` is now `lengthUnit` and is unspecified unless it is set. `scalars` of a surface, `GraphicsPointCloudChannel`, `GraphicsSurfaceChannel` and `scalarValues()` are gone; the heights of a derived surface are its scalar field `Height`.
 
