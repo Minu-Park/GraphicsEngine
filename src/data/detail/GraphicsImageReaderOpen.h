@@ -142,7 +142,8 @@ inline GraphicsImageReader::GraphicsImageReader(const GraphicsImageHandle& sourc
     valid = true;
 }
 
-/** Finds the arrangements whose rows the loops read directly. Leaves the image unchanged if it has another one. */
+/** Finds the arrangements whose rows the loops read directly. A verified
+ * BiColor phase also describes generic channel reads when rows are incomplete. */
 inline bool GraphicsImageReader::openRows(const GraphicsSampleComponent& source, const GraphicsChannelLayout& layout)
 {
     using namespace graphics_image_reader_detail;
@@ -165,7 +166,7 @@ inline bool GraphicsImageReader::openRows(const GraphicsSampleComponent& source,
         if (!channel.position || graphics_frame_detail::channelProblem(channel, *channel.position) != nullptr) return false;
         const auto& position = *channel.position;
         const auto even = evenSamples(position, channel.bits);
-        if (!even || position.part != rows.part || position.rowStepBits != rows.rowStepBits
+        if (!even || position.continuousRows || position.part != rows.part || position.rowStepBits != rows.rowStepBits
             || position.wordBits != rows.wordBits || channel.rowsPerSample != 1U || channel.bits != bits
             || channel.type != type || !isRowWord(position))
             return false;
@@ -289,6 +290,12 @@ inline bool GraphicsImageReader::openRows(const GraphicsSampleComponent& source,
         place(2, found.bgr ? Role::Red : Role::Blue, 2U);
         if (found.alpha) place(3, Role::Alpha, 3U);
     }
+
+    // The arrangement's measured alternation is independent of how many
+    // samples arrived. Keep that phase for canonical per-channel fallback
+    // too, without ever declaring incomplete storage a direct row view.
+    if (found.family == Family::BiColor)
+        info.cfa = found.cfa;
 
     // All samples must be present.
     const auto rowStride = static_cast<std::uint64_t>(rows.rowStepBits) / 8U;

@@ -275,10 +275,12 @@ struct NativeImageFormatInfo
     layout.alpha = info.alpha;
     layout.monochrome = info.family == GraphicsImagePixelFamily::Mono
         || info.family == GraphicsImagePixelFamily::Binary || (channels && info.scalar);
-    layout.bayer = info.family == GraphicsImagePixelFamily::Bayer || (channels && info.cfa != GraphicsImageCfaPattern::None);
-    layout.biColor = info.family == GraphicsImagePixelFamily::BiColor;
+    layout.biColor = info.biColor();
+    layout.bayer = info.family == GraphicsImagePixelFamily::Bayer
+        || (channels && info.cfa != GraphicsImageCfaPattern::None && !layout.biColor);
     layout.ycbcr = info.family == GraphicsImagePixelFamily::YCbCr422
-        || (channels && image.find(GraphicsChannelRole::Luma).has_value());
+        || (channels && image.find(GraphicsChannelRole::Luma)
+            && image.find(GraphicsChannelRole::ChromaBlue) && image.find(GraphicsChannelRole::ChromaRed));
     return layout;
 }
 
@@ -421,6 +423,9 @@ struct ContentChannelIdentity
             return {nativeChannel(image, 0U, 0, SampleChannel::Kind::Raw,
                 identity->id, identity->displayName, identity->name, QColor(40, 40, 40), bits)};
         }
+        if (image.channel(0U).role == GraphicsChannelRole::Luma)
+            return {nativeChannel(image, 0U, 0, SampleChannel::Kind::Raw,
+                "image.y", "Luma Y", QStringLiteral("Y"), QColor(80, 80, 80), bits)};
         const QString displayName = image.info.family == GraphicsImagePixelFamily::Binary
             ? QStringLiteral("Binary value")
             : QStringLiteral("Gray value");
@@ -440,7 +445,8 @@ struct ContentChannelIdentity
         return {nativeChannel(image, descriptorFor(GraphicsChannelRole::Green, 0U), 1,
                     SampleChannel::Kind::Component, "image.g", "Green value",
                     QStringLiteral("G"), QColor(55, 150, 80), bits),
-                nativeChannel(image, descriptorFor(GraphicsChannelRole::Mosaic, 1U), 0,
+                nativeChannel(image, descriptorFor(GraphicsChannelRole::Mosaic,
+                    descriptorFor(GraphicsChannelRole::Red, 1U)), 0,
                     SampleChannel::Kind::RedOrBlue, "image.rb", "Red or blue value",
                     QStringLiteral("R/B"), QColor(150, 60, 150), bits)};
     }

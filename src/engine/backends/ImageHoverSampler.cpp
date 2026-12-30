@@ -149,8 +149,22 @@ namespace
     case GraphicsContentKind::DisparityError: return tr("Disparity error code");
     case GraphicsContentKind::Range: return tr("Range code");
     case GraphicsContentKind::Disparity: return tr("Disparity code");
-    default: return tr("Mono");
+    default: return role == GraphicsChannelRole::Luma ? tr("Luma Y") : tr("Mono");
     }
+}
+
+/** The two measured samples of a generic BiColor pixel, in its actual phase. */
+[[nodiscard]] QString genericBiColorText(const GraphicsImageReader& image, const QPoint& pixel, const bool compact)
+{
+    const bool red = GraphicsCpu::detail::biColorComponentLayout(image.info.cfa).isRed(
+        static_cast<std::size_t>(pixel.x()));
+    const auto green = image.find(GraphicsChannelRole::Green);
+    const auto alternating = image.find(red ? GraphicsChannelRole::Red : GraphicsChannelRole::Blue);
+    return QStringLiteral("G %1%2%3 %4")
+        .arg(green ? sampleText(image, *green, pixel, compact) : QStringLiteral("--"),
+             compact ? QStringLiteral("\n") : QStringLiteral(" "),
+             red ? QStringLiteral("R") : QStringLiteral("B"),
+             alternating ? sampleText(image, *alternating, pixel, compact) : QStringLiteral("--"));
 }
 
 /** The stored values of an image that the display shows through a copy. */
@@ -158,6 +172,7 @@ namespace
 {
     const QString position = tr("X%1 Y%2 | ").arg(pixel.x()).arg(pixel.y());
     if (image.info.scalar) return position + contentName(image, content) + QLatin1Char(' ') + sampleText(image, 0U, pixel);
+    if (image.info.biColor()) return position + tr("Raw ") + genericBiColorText(image, pixel, false);
     QStringList parts;
     for (std::size_t i = 0; i < image.channelCount(); ++i)
         parts << (channelName(image, i, pixel) + QLatin1Char(' ') + sampleText(image, i, pixel)).trimmed();
@@ -167,6 +182,7 @@ namespace
 [[nodiscard]] QString channelsCompactText(const GraphicsImageReader& image, const QPoint& pixel)
 {
     if (image.info.scalar) return sampleText(image, 0U, pixel, true);
+    if (image.info.biColor()) return genericBiColorText(image, pixel, true);
     QStringList lines;
     for (std::size_t i = 0; i < image.channelCount(); ++i)
         lines << (channelName(image, i, pixel) + QLatin1Char(' ') + sampleText(image, i, pixel, true)).trimmed();
