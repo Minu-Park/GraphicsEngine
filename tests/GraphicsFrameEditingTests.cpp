@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -487,10 +488,144 @@ void coverageStaysWithTheEditedImage()
     red.edit<std::uint8_t>(both.firstImage()->payload.channels[0]).data()[0] = 1;
     assert(coverageOf(published(red), "own") == "own ??m");
 }
+/** An internal edited sample name must not occupy any existing producer resource ID. */
+void generatedEditIdsUseTheWholeResourceNamespace()
+{
+    const std::array<std::uint8_t, 2> pixels{10, 20};
+    GraphicsSampleComponentLayout layout;
+    layout.standardLayoutFormat = GraphicsFormatIdentity{
+        GraphicsFormatAuthority::Pfnc, static_cast<std::uint32_t>(GraphicsPixelFormat::Mono8), std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{2U, 1U};
+    auto& part = layout.parts.emplace_back();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 16U};
+    const std::array<float, 2> heights{1, 2};
+    const std::array<float, 9> xyz{0, 0, 1, 1, 0, 2, 0, 1, 3};
+    const std::array<std::uint32_t, 3> triangle{0, 1, 2};
+    GraphicsFrameBuilder builder;
+    const auto source = builder.addSourceComponent("camera", layout, {{pixels.data(), pixels.size()}});
+    builder.addImage("camera.edited", source);
+    builder.addRange("camera.edited-2", 2, 1).addZ(heights.data());
+    builder.addPointCloud("camera.edited-3", 3).addXyz(xyz.data());
+    const auto surface = builder.addSurface("camera.edited-4", 3, 1);
+    surface.addXyz(xyz.data());
+    surface.addTriangles(triangle.data());
+    builder.addSourceComponent("camera.edited-5", layout, {{pixels.data(), pixels.size()}});
+    auto originalResult = builder.publish();
+    if (!originalResult) std::fprintf(stderr, "Original published frame: %s\n", originalResult.reason().c_str());
+    assert(originalResult);
+    const auto original = std::move(originalResult).value();
+    const auto oldChannel = original.firstImage()->payload.channels[0];
+    assert(oldChannel.componentId == "camera" && values(original, oldChannel) == std::vector<double>({10, 20}));
+    GraphicsFrameBuilder editing(original);
+    editing.edit<std::uint8_t>(oldChannel).data()[1] = 42;
+    auto editedResult = editing.publish();
+    if (!editedResult) std::fprintf(stderr, "Edited frame: %s\n", editedResult.reason().c_str());
+    assert(editedResult);
+    const auto edited = std::move(editedResult).value();
+    const auto& image = *edited.firstImage();
+    assert(image.descriptor.id == "camera.edited");
+    assert(image.payload.channels[0].componentId == "camera.edited-6");
+    assert(values(edited, image.payload.channels[0]) == std::vector<double>({10, 42}));
+    assert(values(edited, oldChannel) == std::vector<double>({10, 20}));
+    assert(values(original, oldChannel) == std::vector<double>({10, 20}));
+    assert(bytes(edited, oldChannel) == bytes(original, oldChannel));
+    assert(image.descriptor.derivedFromSources.size() == 1U
+        && image.descriptor.derivedFromSources.front().sourceComponentId == "camera");
+    assert(edited.firstRange()->descriptor.id == "camera.edited-2"
+        && edited.firstRange()->payload.z.samples == original.firstRange()->payload.z.samples
+        && values(edited, edited.firstRange()->payload.z.samples) == std::vector<double>({1, 2}));
+    assert(edited.firstPointCloud()->descriptor.id == "camera.edited-3"
+        && edited.firstPointCloud()->payload.z.samples == original.firstPointCloud()->payload.z.samples
+        && values(edited, edited.firstPointCloud()->payload.z.samples) == std::vector<double>({1, 2, 3}));
+    assert(edited.firstSurface()->descriptor.id == "camera.edited-4"
+        && edited.firstSurface()->payload.triangles == original.firstSurface()->payload.triangles
+        && values(edited, edited.firstSurface()->payload.triangles) == std::vector<double>({0, 1, 2}));
+    const GraphicsChannelRef reserved{"camera.edited-5", 0};
+    assert(values(edited, reserved) == std::vector<double>({10, 20}));
+    assert(bytes(edited, reserved) == bytes(original, reserved));
+}
+
+/** The same namespace governs generated samples and triangles during a normal multi-resource build. */
+void generatedCreateIdsUseTheWholeResourceNamespace()
+{
+    const std::array<std::uint8_t, 2> pixels{10, 20};
+    const std::array<float, 2> heights{5, 6};
+    const std::array<float, 9> xyz{0, 0, 1, 1, 0, 2, 0, 1, 3};
+    const std::array<std::uint32_t, 3> triangle{0, 1, 2};
+    GraphicsFrameBuilder builder;
+    builder.addRange("view.samples", 2, 1).addZ(heights.data());
+    builder.addImage("view", {pixels.data(), 2, 1, GraphicsPixelFormat::Mono8});
+    builder.addPointCloud("height.samples", 3).addXyz(xyz.data());
+    builder.addRange("height", 2, 1).addZ(heights.data());
+    builder.addImage("mesh.triangles", {pixels.data(), 2, 1, GraphicsPixelFormat::Mono8});
+    const auto mesh = builder.addSurface("mesh", 3, 1);
+    mesh.addXyz(xyz.data());
+    mesh.addTriangles(triangle.data());
+    builder.addImage("ordinary", {pixels.data(), 2, 1, GraphicsPixelFormat::Mono8});
+    auto result = builder.publish();
+    if (!result) std::fprintf(stderr, "Created frame: %s\n", result.reason().c_str());
+    assert(result);
+    const auto frame = std::move(result).value();
+    assert(frame.images().size() == 3U && frame.ranges().size() == 2U);
+    assert(frame.images()[0].descriptor.id == "view"
+        && frame.images()[0].payload.channels[0].componentId == "view.samples-2"
+        && values(frame, frame.images()[0].payload.channels[0]) == std::vector<double>({10, 20}));
+    assert(frame.ranges()[0].descriptor.id == "view.samples"
+        && values(frame, frame.ranges()[0].payload.z.samples) == std::vector<double>({5, 6}));
+    assert(frame.ranges()[1].descriptor.id == "height"
+        && frame.ranges()[1].payload.z.samples.componentId == "height.samples-2"
+        && values(frame, frame.ranges()[1].payload.z.samples) == std::vector<double>({5, 6}));
+    assert(frame.pointClouds()[0].descriptor.id == "height.samples"
+        && values(frame, frame.pointClouds()[0].payload.z.samples) == std::vector<double>({1, 2, 3}));
+    assert(frame.images()[1].descriptor.id == "mesh.triangles"
+        && values(frame, frame.images()[1].payload.channels[0]) == std::vector<double>({10, 20}));
+    assert(frame.firstSurface()->descriptor.id == "mesh"
+        && frame.firstSurface()->payload.triangles.componentId == "mesh.triangles-2"
+        && values(frame, frame.firstSurface()->payload.triangles) == std::vector<double>({0, 1, 2}));
+    assert(frame.images()[2].descriptor.id == "ordinary"
+        && frame.images()[2].payload.channels[0].componentId == "ordinary.samples");
+}
+
+/** Actual duplicate producer IDs are still refused; only the internally generated name is adjusted. */
+void duplicateProducerIdsRemainRefused()
+{
+    const std::array<std::uint8_t, 2> pixels{10, 20};
+    const std::array<float, 2> heights{5, 6};
+    GraphicsFrameBuilder builder;
+    builder.addImage("same", {pixels.data(), 2, 1, GraphicsPixelFormat::Mono8});
+    builder.addRange("same", 2, 1).addZ(heights.data());
+    const auto frame = builder.publish();
+    assert(!frame && frame.error() == Error::InvalidInput);
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--generated-edit-ids")
+    {
+        generatedEditIdsUseTheWholeResourceNamespace();
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--generated-create-ids")
+    {
+        generatedCreateIdsUseTheWholeResourceNamespace();
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--generated-id-positive")
+    {
+        generatedEditIdsUseTheWholeResourceNamespace();
+        generatedCreateIdsUseTheWholeResourceNamespace();
+        duplicateProducerIdsRemainRefused();
+        onlyTheEditedChannelIsCopied();
+        anExistingResourceGetsMoreSamples();
+        return 0;
+    }
+    generatedEditIdsUseTheWholeResourceNamespace();
+    generatedCreateIdsUseTheWholeResourceNamespace();
+    duplicateProducerIdsRemainRefused();
     onlyTheEditedChannelIsCopied();
     wideIntegersStayExact();
     aFrameWithoutChangesSharesEverything();

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Generated sample, triangle and edit IDs now use a free suffix across all resource kinds, so an existing valid producer ID such as `camera.edited` does not prevent editing or adding a resource. Existing producer IDs and channel references remain intact.
+
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
 
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.

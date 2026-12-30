@@ -41,8 +41,8 @@ inline constexpr std::string_view kEditedSamples = ".edited";
 
 /**
  * Appends a component for samples of the resource @p id, still without parts, and returns its index. @p suffix is one
- * of the names above. It gets a number if the frame already has such a component, which only happens in a frame that
- * began with another one.
+ * of the names above. It gets a number if any existing resource already has the generated name; producer IDs are
+ * never renamed.
  */
 [[nodiscard]] inline std::size_t appendAddedSamples(GraphicsFrameContent& content, const std::string_view id,
                                                     const std::string_view groupId,
@@ -54,6 +54,14 @@ inline constexpr std::string_view kEditedSamples = ".edited";
     name.append(suffix);
     const std::size_t length = name.size();
     const auto isTaken = [&]() {
+        const auto hasId = [&name](const auto& resources) {
+            for (const auto& resource : resources)
+                if (resource.descriptor.id == name) return true;
+            return false;
+        };
+        // The frame uses one namespace for all resources, not just sources.
+        if (hasId(content.images) || hasId(content.ranges) || hasId(content.pointClouds) || hasId(content.surfaces))
+            return true;
         for (std::size_t other = 0U; other < index; ++other)
             if (content.sourceComponents[other].descriptor.id == name) return true;
         return false;
