@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Presentation admission counts separate host-local views of one broker backing only once while retaining each view’s own lifetime, so a reference-only frame no longer adds duplicate pending bytes.
+
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
 
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
