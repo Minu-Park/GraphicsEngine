@@ -11036,10 +11036,10 @@ void GraphicsFramePlaneTests::failedBatchRollsBackProvisionalMaterialization()
 
     {
         // The first frame of the batch gets a representation. The second one is larger than the budget of the producer.
-        const GraphicsFrame small = makeFilledImageFrame(rig.hostProducer.context(), 0x66U, 256U);
-        const GraphicsFrame large = makeFilledImageFrame(GraphicsFrameContext::local(), 0x77U, 3U * 1024U * 1024U);
-        QVERIFY(small.isValid() && large.isValid());
-        const GraphicsFrame batch[] = {cachedSource, small, large};
+        const GraphicsFrame fitting = makeFilledImageFrame(rig.hostProducer.context(), 0x66U, 256U);
+        const GraphicsFrame oversized = makeFilledImageFrame(GraphicsFrameContext::local(), 0x77U, 3U * 1024U * 1024U);
+        QVERIFY(fitting.isValid() && oversized.isValid());
+        const GraphicsFrame batch[] = {cachedSource, fitting, oversized};
         const GraphicsOfferResult batchRes = rig.hostSession().offerFrames(
             Span<const GraphicsFrame>(batch, 3U), Span<const std::uint8_t>(), rig.materializer.get());
         QCOMPARE(batchRes.status, GraphicsOfferStatus::MaterializationCapacity);
