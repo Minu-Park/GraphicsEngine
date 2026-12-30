@@ -2882,6 +2882,13 @@ void GraphicsEngineSharedBrokerTests::localViewIdentityIsRecognizedOnlyByTheBrok
     QVERIFY(broker.markEpochDisconnectedUncertain(kWriterPeer, epoch2).hasValue());
     QCOMPARE(broker.backingState(grant2.allocationId).value(), GraphicsBackingState::Retiring);
     QCOMPARE(broker.identifyLocalView(*view2.get()).error(), GraphicsLeaseError::InvalidState);
+
+    // Nobody can write any more once its exit is proven, so the view has an identity again until it is dropped.
+    const GraphicsDeadEpochProof proof{GraphicsEpochDeathReason::ProcessExited, 4600U, 1, true};
+    QVERIFY(broker.declareEpochDead(kWriterPeer, epoch2, proof).hasValue());
+    QVERIFY(broker.identifyLocalView(*view2.get()).hasValue());
+    view2 = {};
+    QCOMPARE(broker.backingState(grant2.allocationId).error(), GraphicsLeaseError::UnknownBacking);
 }
 
 void GraphicsEngineSharedBrokerTests::readerOnlyDeathRestoresShareableStateWhenLiveHoldersRemain()
@@ -3189,10 +3196,26 @@ void GraphicsEngineSharedBrokerTests::fixedBufferSetLifecycleBudgetAndClassIsola
     QVERIFY(broker.releaseLease(created.grants[2].grant.leaseId, created.grants[2].grant.generation, kWriterPeer, epoch).hasValue());
     QVERIFY(broker.releaseBufferSet(created.setId, kWriterPeer, epoch).hasValue());
 
-    // Reader1 still readable, and dropping it does NOT emit FixedReturned.
+    // Reader1 still readable, and the samples can have more readers as long as there is one.
     QCOMPARE(reader1->base()[0], std::byte{0x99});
+    QCOMPARE(broker.backingState(slot1.grant.allocationId).value(), GraphicsBackingState::Retiring);
+    const auto identity = broker.identifyLocalView(*reader1.get());
+    QVERIFY(identity.hasValue());
+    QCOMPARE(identity.value().allocationId, slot1.grant.allocationId);
+    const GraphicsConnectionEpoch lateEpoch = epoch + 100U;
+    QVERIFY(broker.registerReaderPeer(kReaderPeer1, lateEpoch).hasValue());
+    const auto late = broker.share(slot1.grant.allocationId, slot1.grant.generation, kReaderPeer1, lateEpoch);
+    QVERIFY(late.hasValue());
+    QVERIFY(broker.exportReadOnlyDescriptor(slot1.grant.allocationId, slot1.grant.generation).hasValue());
+    auto lateView = broker.createLocalReaderView(slot1.grant.allocationId, slot1.grant.generation).value();
+
+    // Dropping the last one frees the buffer and does NOT emit FixedReturned.
     const std::size_t returnedBefore = returned->size();
     reader1 = {};
+    QCOMPARE(lateView->base()[0], std::byte{0x99});
+    lateView = {};
+    QCOMPARE(broker.backingState(slot1.grant.allocationId).value(), GraphicsBackingState::Retiring);
+    QVERIFY(broker.releaseLease(late.value().leaseId, slot1.grant.generation, kReaderPeer1, lateEpoch).hasValue());
     QCOMPARE(returned->size(), returnedBefore);
     QCOMPARE(broker.backingState(slot1.grant.allocationId).error(), GraphicsLeaseError::UnknownBacking);
     // Released buffer set metadata must be pruned once its last backing frees.

@@ -806,6 +806,7 @@ private slots:
     void bidirectionalPeerHoldsWriterAndReaderLeasesReleasedReaderFirst();
     void repeatedOffersOfTheSameBackingReuseTheReadOnlyMapping();
     void staleGenerationAndNonReaderOffersAreRefused();
+    void keptFrameOfAReleasedBufferSetIsOffered();
     void deviceFrameOfferedToTheBidirectionalPeerIsReadOnlyAndNotBroadcast();
     void retireDropsBothMappingsOfABackingMappedWritableAndReadOnly();
     void offerRefusalsAreTypedAndLeaveNothingBehind();
@@ -9079,6 +9080,60 @@ void GraphicsFramePlaneTests::staleGenerationAndNonReaderOffersAreRefused()
     QCOMPARE(hostSession.liveOffers(), std::size_t{1U}); // only the earlier good offer
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
     QCOMPARE(rig.readerObserver.frameCount(), std::size_t{1U});
+}
+
+/** A device releases its buffers when it stops. The frame that the host still shows can be processed all the same. */
+void GraphicsFramePlaneTests::keptFrameOfAReleasedBufferSetIsOffered()
+{
+    constexpr std::size_t kSlotBytes = 4096U;
+    DualRig rig("fp-dual-released-set", 1U);
+    QVERIFY(rig.host != nullptr);
+    QVERIFY(rig.connectDual());
+    std::string err;
+    auto invitation = rig.host->createProducerInvitation(200U, rig.producer, {{256U, 64U, 1U}}, &err);
+    QVERIFY2(invitation != nullptr, err.c_str());
+    auto device = connectPeer(*rig.host, *invitation, GraphicsPeerRole::Producer);
+    QVERIFY(device.acc && device.conn);
+
+    auto created = device.conn.session->createBufferSet(kSlotBytes, 4096U, 2U, [](std::size_t) {});
+    QVERIFY2(created.hasValue(), created.reason().c_str());
+    auto set = std::move(created).value();
+    {
+        auto context = set->beginSlot(0U);
+        QVERIFY(static_cast<bool>(context));
+        GraphicsFrameBuilder builder(context.value());
+        std::memset(set->data(0U), 0x66, kSlotBytes);
+        builder.addImage("image", {set->data(0U), 64, 64, GraphicsPixelFormat::Mono8});
+        const auto built = builder.publish();
+        QVERIFY(built);
+        QCOMPARE(device.conn.session->publish(built.value()), GraphicsPublishResult::Sent);
+    }
+    QVERIFY(waitUntil([&] { return rig.hostObserver.frameCount() == 1U; }));
+    GraphicsFrame kept = rig.hostObserver.retainedFrame(0U);
+    const GraphicsAllocationId backing = brokerIdentityOf(rig.broker, kept).allocationId;
+    QVERIFY(backing != 0U);
+
+    set->release();
+    set.reset();
+    QVERIFY(waitUntil([&] { return rig.broker.backingState(backing).hasValue()
+                                   && rig.broker.backingState(backing).value() == GraphicsBackingState::Retiring; }));
+    QCOMPARE(rig.hostSession().offerFrame(kept, {}).status, GraphicsOfferStatus::Enqueued);
+    QVERIFY(waitUntil([&] { return rig.readerObserver.frameCount() == 1U; }));
+
+    // The reader has the samples without a copy, also after the host dropped the frame. Then the buffer is freed.
+    kept = {};
+    rig.hostObserver.dropRetainedFrames();
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        const auto samples = imageBytesRef(rig.readerObserver.retained[0]);
+        QVERIFY(samples.size() == kSlotBytes && samples[0] == 0x66U && samples[kSlotBytes - 1U] == 0x66U);
+    }
+    QVERIFY(rig.broker.backingState(backing).hasValue());
+    {
+        std::lock_guard<std::mutex> lock(rig.readerObserver.mutex);
+        rig.readerObserver.retained.clear();
+    }
+    QVERIFY(waitUntil([&] { return rig.broker.backingState(backing).error() == GraphicsLeaseError::UnknownBacking; }));
 }
 
 void GraphicsFramePlaneTests::offerRefusalsAreTypedAndLeaveNothingBehind()

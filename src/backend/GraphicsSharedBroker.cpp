@@ -1647,6 +1647,18 @@ struct GraphicsSharedBroker::Impl final : public graphics_backend_detail::Broker
         return false;
     }
 
+    /**
+     * Whether the published samples can have another reader. A backing that is freed after its last holder keeps them
+     * until then: one of a released buffer set, or of a writer whose exit is proven. While it is quarantined, a process
+     * may still write to it.
+     */
+    [[nodiscard]] static bool isReadableLocked(const BackingRecord& backing) noexcept
+    {
+        if (backing.state == GraphicsBackingState::Published || backing.state == GraphicsBackingState::Shared) return true;
+        return backing.state == GraphicsBackingState::Retiring && backing.quarantineEpochs.empty()
+            && computeDesiredPinnedLocked(backing);
+    }
+
     void preparePinSyncLocked(
         BackingRecord& backing, PendingPinSync& outSync, bool& outHasSync) noexcept
     {
@@ -3544,8 +3556,7 @@ GraphicsBrokerResult<Ipc::RegionDescriptor> GraphicsSharedBroker::exportReadOnly
         const auto it = m_impl->backings.find(allocationId);
         if (it == m_impl->backings.end()) return GraphicsLeaseError::UnknownBacking;
         const Impl::BackingRecord& backing = *it->second;
-        if (backing.state != GraphicsBackingState::Published
-            && backing.state != GraphicsBackingState::Shared)
+        if (!Impl::isReadableLocked(backing))
         {
             return GraphicsLeaseError::InvalidState;
         }
@@ -3600,7 +3611,8 @@ GraphicsBrokerResult<GraphicsReaderLease> GraphicsSharedBroker::share(
         if (!alreadyInstalled) addUniquePeerKey(backing.installedReaderPeers, readerKey);
 
         const GraphicsLeaseId leaseId = m_impl->nextLeaseId++;
-        backing.state = GraphicsBackingState::Shared;
+        // One that is freed after its last holder stays that way.
+        if (backing.state == GraphicsBackingState::Published) backing.state = GraphicsBackingState::Shared;
         backing.activeReaderLeases.push_back(leaseId);
 
         m_impl->insertLeaseLocked(leaseId, Impl::LeaseRecord{
@@ -3650,8 +3662,7 @@ GraphicsBrokerResult<GraphicsReaderLease> GraphicsSharedBroker::share(
         const auto bIt = m_impl->backings.find(allocationId);
         if (bIt == m_impl->backings.end()) return GraphicsLeaseError::UnknownBacking;
         Impl::BackingRecord& backing = *bIt->second;
-        if (backing.state != GraphicsBackingState::Published
-            && backing.state != GraphicsBackingState::Shared)
+        if (!Impl::isReadableLocked(backing))
         {
             return GraphicsLeaseError::InvalidState;
         }
@@ -3717,8 +3728,7 @@ GraphicsBrokerResult<GraphicsReaderLease> GraphicsSharedBroker::share(
                     extraRef = std::move(retainRes.allocationRef);
                 }
 
-                if (backing.state != GraphicsBackingState::Published
-                    && backing.state != GraphicsBackingState::Shared)
+                if (!Impl::isReadableLocked(backing))
                 {
                     result = GraphicsLeaseError::InvalidState;
                     m_impl->preparePinSyncLocked(backing, cleanupSync, hasCleanupSync);
@@ -3804,8 +3814,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
         const auto bIt = m_impl->backings.find(allocationId);
         if (bIt == m_impl->backings.end()) return GraphicsLeaseError::UnknownBacking;
         Impl::BackingRecord& backing = *bIt->second;
-        if (backing.state != GraphicsBackingState::Published
-            && backing.state != GraphicsBackingState::Shared)
+        if (!Impl::isReadableLocked(backing))
         {
             return GraphicsLeaseError::InvalidState;
         }
@@ -3870,8 +3879,7 @@ GraphicsBrokerResult<GraphicsAllocationRef> GraphicsSharedBroker::createLocalRea
                         extraRef = std::move(retainRes.allocationRef);
                     }
 
-                    if (backing.state != GraphicsBackingState::Published
-                        && backing.state != GraphicsBackingState::Shared)
+                    if (!Impl::isReadableLocked(backing))
                     {
                         failError = GraphicsLeaseError::InvalidState;
                         m_impl->preparePinSyncLocked(backing, cleanupSync, hasCleanupSync);
@@ -3947,7 +3955,7 @@ GraphicsBrokerResult<GraphicsBrokerBackingIdentity> GraphicsSharedBroker::identi
     if (it == m_impl->backings.end()) return GraphicsLeaseError::UnknownBacking;
     const Impl::BackingRecord& backing = *it->second;
     if (backing.generation != provenance.generation) return GraphicsLeaseError::StaleGeneration;
-    if (backing.state != GraphicsBackingState::Published && backing.state != GraphicsBackingState::Shared)
+    if (!Impl::isReadableLocked(backing))
     {
         return GraphicsLeaseError::InvalidState;
     }
