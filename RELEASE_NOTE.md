@@ -18,6 +18,8 @@
 - 3D Rainbow auxiliary scalar ranges are measured and applied in `double` with exact 64-bit integers, storing only the Float32 color-table position per vertex, so nearby Float64 values stay distinguishable under automatic, fixed and FirstFrame ranges.
 - Tilted VTI planes are refused with a GFD recommendation instead of loading as an axis-aligned Range; in-plane oriented and axis-aligned VTI files keep their coordinates.
 - A detailed readout of a stored `double` shows the shortest text that reads back as the same number. Detailed 3D readouts show stored integers with all their digits, also above 2^53, and a stored `double` with the same shortest text; stored `float`, calibrated values and compact labels keep their existing digits.
+- Explicit Rainbow no longer substitutes scalar-image pixels for a missing named Range measurement or Confidence; Automatic and the existing pixel/Intensity selections retain their behavior.
+- Organized Surface3D inspection hides an isolated sample's marker until an incident triangle returns, while PointCloud3D keeps valid isolated points available. Detailed 3D auxiliary readouts retain exact native integer and Float64 digits without changing calibrated formatting.
 - A Range with a negative uniform X or Y spacing keeps its pixel aspect ratio and can be saved as VTI and reopened with the same coordinates and signs. Orthogonal reflected affine grids in the XY plane are also offered for VTI.
 - An unknown or out-of-range channel role never counts as another role when an image's color channels are validated.
 - `GraphicsChannelReader::isComplete()` now agrees with reading every sample for big-endian words, reversed rows and row steps that are not a multiple of the word.

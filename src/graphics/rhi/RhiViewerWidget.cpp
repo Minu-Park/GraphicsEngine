@@ -559,11 +559,10 @@ QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) con
     if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
     if (point.depthIsCalibrated)
         detail += tr("  Raw %1").arg(graphics::storedValueText(point.depthSample));
-    if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
-    if (point.confidence) detail += tr("  Confidence %1").arg(*point.confidence, 0, 'g',
-        std::numeric_limits<float>::max_digits10);
+    if (point.intensity) detail += tr("  Intensity %1").arg(point.intensity->text(9));
+    if (point.confidence) detail += tr("  Confidence %1").arg(point.confidence->text(std::numeric_limits<float>::max_digits10));
     for (const PickedScalar& scalar : point.scalars)
-        detail += QStringLiteral("  %1 %2").arg(scalar.name, QString::number(scalar.value, 'g', std::numeric_limits<double>::digits10));
+        detail += QStringLiteral("  %1 %2").arg(scalar.name, scalar.value.text(std::numeric_limits<double>::digits10));
     if (point.rgb) detail += tr("  RGB [%1, %2, %3]")
         .arg((*point.rgb)[0]).arg((*point.rgb)[1]).arg((*point.rgb)[2]);
     if (m_rangeReference && m_rangeReference->resource == point.anchor.resource
@@ -594,7 +593,7 @@ QString RhiViewerWidget::inspectionText(const InspectionSample& sample) const
              graphics::lengthReadoutNumber(vertex.position[2], unit));
     if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
     for (const auto& scalar : vertex.scalars)
-        detail += QStringLiteral("  %1 %2").arg(scalar.name, QString::number(scalar.value, 'g', 9));
+        detail += QStringLiteral("  %1 %2").arg(scalar.name, scalar.value.text(9));
     if (vertex.rgb) detail += tr("  RGB [%1, %2, %3]")
         .arg((*vertex.rgb)[0]).arg((*vertex.rgb)[1]).arg((*vertex.rgb)[2]);
     return detail;

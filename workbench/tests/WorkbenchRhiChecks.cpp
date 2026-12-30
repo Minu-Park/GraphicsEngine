@@ -358,7 +358,7 @@ int verifyRangePickImpl(QApplication& app, bool surface, bool pixelGrid = false)
             && result->sample == (surface ? 2U : 3U)
             && result->position == std::array<double,3>{x,y,initial ? 2.0 : 6.0}
             && result->depthSample.value == GraphicsNumber(initial ? 5000 : 3000)
-            && result->intensity == (initial ? 55 : 91)
+            && result->intensity && result->intensity->physical == (initial ? 55 : 91)
             && result->rgb == (initial ? std::array<std::uint8_t,3>{244,20,35}
                                        : std::array<std::uint8_t,3>{20,244,35});
     };

@@ -115,6 +115,7 @@ protected:
     bool eventFilter(QObject*, QEvent*) override;
 
 private:
+    friend class ::GraphicsRhiDrawCoreTests;
     void present(std::optional<DrawPayload>, std::uint64_t revision);
     void finishSubmission();
     [[nodiscard]] bool canRenderNow() const;
