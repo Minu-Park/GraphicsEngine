@@ -152,6 +152,7 @@ void LiveAnalysisBindings::bindPlot(PlotViewWidget& plot, const AnalysisResult& 
             pruneEpochs();
         });
     }
+    binding->plotResultId = result.resultId;
     binding->request = result.request;
     binding->displayedRequest = result.request;
     binding->sourceId = AnalysisSourceResolver::canonicalSourceId(result.source.sourceId);
@@ -484,6 +485,7 @@ QVector<LiveAnalysisBindings::Transferred> LiveAnalysisBindings::capture(const Q
         if (AnalysisSourceResolver::canonicalSourceId(binding.sourceId) != tabId) continue;
         Transferred transferred;
         transferred.bindingId = binding.bindingId;
+        transferred.plotResultId = binding.plotResultId;
         transferred.live = binding.live;
         transferred.statistics = binding.statisticsRow >= 0;
         transferred.mode = binding.request.mode;
@@ -509,9 +511,10 @@ void LiveAnalysisBindings::restore(const QString& tabId, const QVector<Transferr
         {
             const Transferred& candidate = captured[index];
             if (used[static_cast<std::size_t>(index)] || candidate.statistics != statistics
-                || candidate.mode != binding.request.mode
-                || !(candidate.regionKey == binding.request.region.key())
-                || (statistics && !candidate.fieldId.isEmpty() && candidate.fieldId != binding.fieldId))
+                || (!statistics && candidate.plotResultId != binding.plotResultId)
+                || (statistics && (candidate.mode != binding.request.mode
+                    || !(candidate.regionKey == binding.request.region.key())
+                    || (!candidate.fieldId.isEmpty() && candidate.fieldId != binding.fieldId))))
             {
                 continue;
             }
@@ -546,15 +549,17 @@ void LiveAnalysisBindings::restorePlotResultIds(const QString& tabId, const QVec
         {
             continue;
         }
-        // The newest matching record wins.
-        const auto match = std::find_if(results.crbegin(), results.crend(), [&](const AnalysisResultPtr& candidate)
+        // Live refresh intentionally clears the public result ID: its current numeric data is
+        // not a retained immutable result. For transfer only, restore its exact retained record,
+        // not a newer independent plot of the same region, and leave valid exposed IDs alone.
+        if (!binding.plot->analysisResultId().isNull() || binding.plotResultId.isNull()) continue;
+        const auto match = std::find_if(results.cbegin(), results.cend(), [&](const AnalysisResultPtr& candidate)
         {
             return candidate != nullptr
-                && AnalysisSourceResolver::canonicalSourceId(candidate->source.sourceId) == tabId
-                && candidate->request.mode == binding.request.mode
-                && candidate->region.key() == binding.request.region.key();
+                && candidate->resultId == binding.plotResultId
+                && AnalysisSourceResolver::canonicalSourceId(candidate->source.sourceId) == tabId;
         });
-        if (match != results.crend()) binding.plot->setAnalysisResultId((*match)->resultId);
+        if (match != results.cend()) binding.plot->setAnalysisResultId((*match)->resultId);
     }
 }
 

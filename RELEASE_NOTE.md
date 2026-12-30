@@ -27,6 +27,8 @@
 - Saving a fixed-buffer frame now releases its device slot even when the selected image is registered to a Range or sits beside unrelated fixed data. The saved image keeps its registration, coverage and bytes, and a copy failure reports a failed save instead of holding the old buffer.
 - Analysis of the same image from the current view, live refresh and retained input now reports the same resource ID, canonical numeric source format, coverage and producer frame ID; an unknown producer stays unknown.
 - An image registered to a Range now takes the cohort group of its target Range for companion point clouds and surfaces across display modes and Leaf Save; an image without a target keeps its own group.
+- Independent Histogram and Line Profile results of the same region retain their own result and Live binding identities when their data tab moves between viewers.
+- Changing an image registration target triggers cohort and Grid-claim reconciliation even when the resource IDs, names and declared groups stay unchanged.
 
 - Native image analysis, display, previews, scalar surfaces and save operations now read the channels of the same retained frame. The image payload and file layouts are unchanged.
 
