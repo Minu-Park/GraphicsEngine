@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Editing 2D contrast, Fit on update and display mapping applies to the visible image or Range page (the active claim in Grid), rather than an unrelated registered companion.
+
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
 
 - Native TIFF saves of integer scalar images keep the declared signed or unsigned integer type in the smallest 8, 16, 32 or 64-bit container that holds its bits, so 33–53-bit values no longer become Float64; declared widths between containers are widened to the container width and values stay exact.

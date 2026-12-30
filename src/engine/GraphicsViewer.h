@@ -1344,6 +1344,8 @@ private:
     [[nodiscard]] QString activeImagePageId() const;
     /** Page ID of the active range resource, or empty when none is installed. */
     [[nodiscard]] QString activeRangePageId() const;
+    /** Page receiving display options: visible 2D target, or the existing companion in 3D. */
+    [[nodiscard]] QString displaySettingsPageId() const;
     /** Exact ROI target: the active attached 2D page's widget, or null when pageId is not that page. */
     [[nodiscard]] ImageViewWidget* roiPageWidget(const QString& pageId) const;
     /** True when a registered source shows a single named image page. */
