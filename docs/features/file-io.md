@@ -67,7 +67,8 @@ the same independent Intensity, Confidence and named point fields as a point-clo
 export. A missing observation of such a field does not remove valid
 geometry. GFD, VTI and VTS keep the masks and the complete descriptor of every field: its ID, name, unit,
 value domain, sample kind and number of bits. A comparison of results therefore sees the same measurement after
-the file is opened again. GFD remains the native format for complete resource metadata.
+the file is opened again. A VTI or VTS file that states only a part of a descriptor gives that part, and the rest
+has its default. GFD remains the native format for complete resource metadata.
 
 Coordinates are written with every digit that they have. PLY, VTP and VTS have no integers of
 64 bits for them. If `double` would round X, Y or Z, the save fails with a GFD recommendation. The

@@ -157,7 +157,7 @@ VtkFieldNames vtkScalarFieldNames(const std::size_t index, const std::string& na
 
 void addVtkStringField(vtkFieldData* fieldData, const char* name, const std::string& value)
 {
-    if (!fieldData || value.empty())
+    if (!fieldData)
     {
         return;
     }
@@ -206,39 +206,61 @@ std::optional<QString> vtkStringField(vtkFieldData* fieldData, const char* name)
     return QString::fromStdString(field->GetValue(0));
 }
 
-/** What a field means, under names that start with `prefix`. A text that is empty is not in the file. */
-void addVtkDescriptor(vtkFieldData* fieldData, const std::string& prefix, const MeasurementFieldDescriptor& descriptor)
+/** What a field means: names of the texts in the file. */
+struct VtkDescriptorNames
 {
-    const auto add = [&](const char* const name, const std::string& value) {
-        addVtkStringField(fieldData, (prefix + name).c_str(), value);
-    };
-    add("Id", descriptor.id);
-    add("DisplayName", descriptor.displayName);
-    add("Unit", descriptor.unitSymbol);
-    add("Domain", std::to_string(static_cast<unsigned>(descriptor.domain)));
-    add("SampleKind", std::to_string(static_cast<unsigned>(descriptor.sampleKind)));
-    add("BitsPerSample", std::to_string(static_cast<unsigned>(descriptor.bitsPerSample)));
+    std::string id, displayName, unit, domain, sampleKind, bitsPerSample;
+};
+
+/** The names for a field whose other names start with `prefix`. */
+VtkDescriptorNames vtkDescriptorNames(const std::string& prefix, const char* const displayName)
+{
+    return {prefix + "Id", prefix + displayName, prefix + "Unit",
+            prefix + "Domain", prefix + "SampleKind", prefix + "BitsPerSample"};
 }
 
-/** Reads what addVtkDescriptor() wrote. A file of another program has none of it and leaves `descriptor` as it is. */
-void readVtkDescriptor(vtkFieldData* fieldData, const std::string& prefix, MeasurementFieldDescriptor& descriptor)
+/** Names of a fixed field, which has no other name than the displayed one. */
+VtkDescriptorNames vtkFixedDescriptorNames(const char* const prefix)
 {
-    const auto text = [&](const char* const name) { return vtkStringField(fieldData, (prefix + name).c_str()); };
-    const auto domain = text("Domain");
-    if (!domain) return;
-    const auto number = [](const std::optional<QString>& value, const unsigned largest) {
-        bool isNumber = false;
-        const unsigned read = value.value_or(QString()).toUInt(&isNumber);
-        return isNumber && read <= largest ? read : 0U;
+    return vtkDescriptorNames(prefix, "Name");
+}
+
+VtkDescriptorNames vtkScalarDescriptorNames(const std::size_t index)
+{
+    return vtkDescriptorNames(vtkScalarFieldPrefix(index), "DisplayName");
+}
+
+void addVtkDescriptor(vtkFieldData* fieldData, const VtkDescriptorNames& names, const MeasurementFieldDescriptor& descriptor)
+{
+    // An empty text is written too. A missing one says nothing.
+    const auto add = [&](const std::string& name, const std::string& value) {
+        addVtkStringField(fieldData, name.c_str(), value);
     };
-    descriptor.id = text("Id").value_or(QString()).toStdString();
-    descriptor.displayName = text("DisplayName").value_or(QString()).toStdString();
-    descriptor.unitSymbol = text("Unit").value_or(QString()).toStdString();
-    descriptor.domain = static_cast<MeasurementValueDomain>(
-        number(domain, static_cast<unsigned>(MeasurementValueDomain::Displayed)));
-    descriptor.sampleKind = static_cast<MeasurementSampleKind>(
-        number(text("SampleKind"), static_cast<unsigned>(MeasurementSampleKind::Scalar)));
-    descriptor.bitsPerSample = static_cast<std::uint8_t>(number(text("BitsPerSample"), 255U));
+    add(names.id, descriptor.id);
+    add(names.displayName, descriptor.displayName);
+    add(names.unit, descriptor.unitSymbol);
+    add(names.domain, std::to_string(static_cast<unsigned>(descriptor.domain)));
+    add(names.sampleKind, std::to_string(static_cast<unsigned>(descriptor.sampleKind)));
+    add(names.bitsPerSample, std::to_string(static_cast<unsigned>(descriptor.bitsPerSample)));
+}
+
+/** Reads each part of a descriptor that the file has. The others stay as they are. */
+void readVtkDescriptor(vtkFieldData* fieldData, const VtkDescriptorNames& names, MeasurementFieldDescriptor& descriptor)
+{
+    const auto text = [&](const std::string& name, std::string& member) {
+        if (const auto value = vtkStringField(fieldData, name.c_str())) member = value->toStdString();
+    };
+    const auto number = [&](const std::string& name, const unsigned largest, auto& member) {
+        bool isNumber = false;
+        const unsigned value = vtkStringField(fieldData, name.c_str()).value_or(QString()).toUInt(&isNumber);
+        if (isNumber && value <= largest) member = static_cast<std::decay_t<decltype(member)>>(value);
+    };
+    text(names.id, descriptor.id);
+    text(names.displayName, descriptor.displayName);
+    text(names.unit, descriptor.unitSymbol);
+    number(names.domain, static_cast<unsigned>(MeasurementValueDomain::Displayed), descriptor.domain);
+    number(names.sampleKind, static_cast<unsigned>(MeasurementSampleKind::Scalar), descriptor.sampleKind);
+    number(names.bitsPerSample, std::numeric_limits<std::uint8_t>::max(), descriptor.bitsPerSample);
 }
 
 void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
@@ -250,11 +272,12 @@ void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
                       std::to_string(static_cast<int>(frame.xyCoordinateMode)));
     addVtkStringField(fieldData, kVtkExplicitCoordinatesField,
                       frame.x ? "1" : "0");
-    addVtkStringField(fieldData, kVtkSensorTypeField, frame.sensorType);
-    addVtkStringField(fieldData, kVtkFrameIdField, frame.frameId);
-    addVtkDescriptor(fieldData, kVtkRangeField, frame.rangeField);
-    addVtkDescriptor(fieldData, kVtkIntensityField, frame.intensityField);
-    addVtkDescriptor(fieldData, kVtkConfidenceField, frame.confidenceField);
+    // Without them, a reader takes the name of the file.
+    if (!frame.sensorType.empty()) addVtkStringField(fieldData, kVtkSensorTypeField, frame.sensorType);
+    if (!frame.frameId.empty()) addVtkStringField(fieldData, kVtkFrameIdField, frame.frameId);
+    addVtkDescriptor(fieldData, vtkFixedDescriptorNames(kVtkRangeField), frame.rangeField);
+    addVtkDescriptor(fieldData, vtkFixedDescriptorNames(kVtkIntensityField), frame.intensityField);
+    addVtkDescriptor(fieldData, vtkFixedDescriptorNames(kVtkConfidenceField), frame.confidenceField);
     addVtkDoubleField(fieldData, "PlaygroundXScale", frame.xScale);
     addVtkDoubleField(fieldData, "PlaygroundYScale", frame.yScale);
     addVtkDoubleField(fieldData, "PlaygroundXOffset", frame.xOffset);
@@ -502,7 +525,7 @@ void addRangePointData(vtkPointData* pointData,
         const std::string prefix = vtkScalarFieldPrefix(scalar);
         addVtkStringField(fieldData, (prefix + "Array").c_str(), names.samples);
         addVtkStringField(fieldData, (prefix + "Name").c_str(), field.name);
-        addVtkDescriptor(fieldData, prefix, field.descriptor);
+        addVtkDescriptor(fieldData, vtkScalarDescriptorNames(scalar), field.descriptor);
     }
     addColors(pointData, GraphicsRangeReader(range).color(), range->width, range->height);
     addRangeMetadata(fieldData, *range);
@@ -892,7 +915,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         const VtkFieldNames names{array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue"};
         ScalarField& field = frame.scalarFields.emplace_back();
         field.name = text("Name");
-        readVtkDescriptor(data->GetFieldData(), prefix, field.descriptor);
+        readVtkDescriptor(data->GetFieldData(), vtkScalarDescriptorNames(scalar), field.descriptor);
         if (const auto error = readField(*stored, names, GraphicsChannelRole::Unknown, field.values);
             error != GraphicsFrameError::None)
             return storageRefused(error, "scalar field");
@@ -914,9 +937,9 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         frame.scalarFields.push_back(std::move(field));
     }
     frame.rangeField.unitSymbol = graphicsLengthUnitSymbol(frame.lengthUnit);
-    readVtkDescriptor(data->GetFieldData(), kVtkRangeField, frame.rangeField);
-    readVtkDescriptor(data->GetFieldData(), kVtkIntensityField, frame.intensityField);
-    readVtkDescriptor(data->GetFieldData(), kVtkConfidenceField, frame.confidenceField);
+    readVtkDescriptor(data->GetFieldData(), vtkFixedDescriptorNames(kVtkRangeField), frame.rangeField);
+    readVtkDescriptor(data->GetFieldData(), vtkFixedDescriptorNames(kVtkIntensityField), frame.intensityField);
+    readVtkDescriptor(data->GetFieldData(), vtkFixedDescriptorNames(kVtkConfidenceField), frame.confidenceField);
     frame.sensorType = vtkStringField(data->GetFieldData(), kVtkSensorTypeField)
         .value_or(QFileInfo(filePath).fileName()).toStdString();
     frame.frameId = vtkStringField(data->GetFieldData(), kVtkFrameIdField)
@@ -1230,7 +1253,8 @@ GraphicsFileSaveResult saveVtp(const GraphicsFrame& frame,
     }
     for (const ExportField& field : fields) addField(polyData->GetPointData(), field, pointCount);
     addVtkStringField(polyData->GetFieldData(), kVtkFormatField, exported->triangles ? "SurfaceMesh" : "PointCloud");
-    addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(source.lengthUnit()));
+    if (source.lengthUnit() != GraphicsLengthUnit::Unspecified)
+        addVtkStringField(polyData->GetFieldData(), "PlaygroundCoordinateUnit", graphicsLengthUnitSymbol(source.lengthUnit()));
 
     auto writer = vtkSmartPointer<vtkXMLPolyDataWriter>::New();
     return writeVtkData(writer.GetPointer(), polyData.GetPointer(), filePath,

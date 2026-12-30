@@ -1174,6 +1174,7 @@ private slots:
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();
     void rangeScalarFieldsSurviveFiles();
+    void eachPartOfAFieldDescriptionIsRead();
     void pointFilesOfARangeHaveTheTypesOfItsFields();
     void gridOfPointsBecomesACompleteRange();
     void arraysOfOtherProgramsAreScalarFields();
@@ -10154,6 +10155,70 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
     const QString path=directory.filePath("flipped.tif"); QVERIFY(writeScalarTiff(path,{u},{32},{1},2));
     const auto flipped=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(flipped.succeeded());
     QCOMPARE(graphicsImageScalarAt(imageHandle(flipped.frame, 0),0,0),4294967295.0);
+}
+
+// A program may state only a part of what a field means. No part needs another one to be read.
+void GraphicsSceneFileLoaderTests::eachPartOfAFieldDescriptionIsRead()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    auto image = vtkSmartPointer<vtkImageData>::New();
+    image->SetDimensions(3, 2, 1);
+    for (const char* const name : {"Range", "Intensity", "Confidence", "Echo", "Width"})
+    {
+        auto samples = vtkSmartPointer<vtkFloatArray>::New();
+        samples->SetName(name);
+        for (int sample = 0; sample < 6; ++sample) samples->InsertNextValue(static_cast<float>(sample));
+        image->GetPointData()->AddArray(samples);
+    }
+    const auto state = [&](const char* const name, const char* const value) {
+        auto text = vtkSmartPointer<vtkStringArray>::New();
+        text->SetName(name);
+        text->InsertNextValue(value);
+        image->GetFieldData()->AddArray(text);
+    };
+    state("PlaygroundRangeFieldName", "Depth of the weld");
+    state("PlaygroundRangeFieldUnit", "um");
+    state("PlaygroundIntensityFieldName", "Gloss");
+    state("PlaygroundConfidenceFieldName", ""); // An empty text is not a missing one.
+    state("PlaygroundConfidenceFieldUnit", "%");
+    state("PlaygroundScalarField0Array", "Echo");
+    state("PlaygroundScalarField0Name", "Second echo");
+    state("PlaygroundScalarField0Id", "echo.second");
+    state("PlaygroundScalarField0DisplayName", "Echo 2");
+    state("PlaygroundScalarField0Unit", "dB");
+    state("PlaygroundScalarField1Array", "Width");
+    state("PlaygroundScalarField1Name", "Width");
+    state("PlaygroundScalarField1BitsPerSample", "12");
+    state("PlaygroundScalarField1Domain", "no number");
+    const auto path = directory.filePath(QStringLiteral("partial.vti"));
+    auto writer = vtkSmartPointer<vtkXMLImageDataWriter>::New();
+    writer->SetFileName(QFile::encodeName(path).constData());
+    writer->SetInputData(image);
+    QCOMPARE(writer->Write(), 1);
+
+    const auto opened = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+    const GraphicsRangeHandle handle(opened.frame, opened.frame.ranges().front());
+    const RangeFrame& range = *handle;
+    const RangeFrame defaults;
+    QCOMPARE(range.rangeField.displayName, std::string("Depth of the weld"));
+    QCOMPARE(range.rangeField.unitSymbol, std::string("um"));
+    QCOMPARE(range.rangeField.id, defaults.rangeField.id);
+    QCOMPARE(range.intensityField.displayName, std::string("Gloss"));
+    QCOMPARE(range.intensityField.unitSymbol, defaults.intensityField.unitSymbol);
+    QCOMPARE(range.confidenceField.displayName, std::string());
+    QVERIFY(!defaults.confidenceField.displayName.empty());
+    QCOMPARE(range.confidenceField.unitSymbol, std::string("%"));
+    QCOMPARE(range.scalarFields.size(), std::size_t{2});
+    const auto& echo = range.scalarFields[0];
+    QCOMPARE(echo.name, std::string("Second echo"));
+    QCOMPARE(echo.descriptor.id, std::string("echo.second"));
+    QCOMPARE(echo.descriptor.displayName, std::string("Echo 2"));
+    QCOMPARE(echo.descriptor.unitSymbol, std::string("dB"));
+    const auto& width = range.scalarFields[1];
+    QCOMPARE(int(width.descriptor.bitsPerSample), 12);
+    QCOMPARE(width.descriptor.domain, MeasurementFieldDescriptor().domain);
 }
 
 void GraphicsSceneFileLoaderTests::rangeScalarFieldsSurviveFiles()
