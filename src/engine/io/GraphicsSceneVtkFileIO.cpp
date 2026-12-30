@@ -94,6 +94,7 @@ struct VtkFieldNames
     std::string scale;
     std::string offset;
     std::string invalidValue;
+    std::string storedBits;
 };
 
 struct VtkRangeField
@@ -106,13 +107,13 @@ struct VtkRangeField
 const std::array<VtkRangeField, 3>& vtkRangeFields()
 {
     static const std::array<VtkRangeField, 3> fields{{
-        {{"Range", "ValidMask", "PlaygroundZScale", "PlaygroundZOffset", "PlaygroundZInvalidValue"},
+        {{"Range", "ValidMask", "PlaygroundZScale", "PlaygroundZOffset", "PlaygroundZInvalidValue", "PlaygroundZStoredBits"},
          GraphicsChannelRole::CoordinateC, &RangeFrame::z},
         {{"Intensity", "IntensityValidMask", "PlaygroundIntensityScale", "PlaygroundIntensityOffset",
-          "PlaygroundIntensityInvalidValue"},
+          "PlaygroundIntensityInvalidValue", "PlaygroundIntensityStoredBits"},
          GraphicsChannelRole::Intensity, &RangeFrame::intensity},
         {{"Confidence", "ConfidenceValidMask", "PlaygroundConfidenceScale", "PlaygroundConfidenceOffset",
-          "PlaygroundConfidenceInvalidValue"},
+          "PlaygroundConfidenceInvalidValue", "PlaygroundConfidenceStoredBits"},
          GraphicsChannelRole::Confidence, &RangeFrame::confidence}}};
     return fields;
 }
@@ -152,7 +153,7 @@ VtkFieldNames vtkScalarFieldNames(const std::size_t index, const std::string& na
     while (used.count(array) != 0U || used.count(array + "ValidMask") != 0U) array += '_';
     used.insert({array, array + "ValidMask"});
     const std::string prefix = vtkScalarFieldPrefix(index);
-    return {array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue"};
+    return {array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue", prefix + "StoredBits"};
 }
 
 void addVtkStringField(vtkFieldData* fieldData, const char* name, const std::string& value)
@@ -264,6 +265,12 @@ void readVtkDescriptor(vtkFieldData* fieldData, const VtkDescriptorNames& names,
     number(names.bitsPerSample, descriptor.bitsPerSample);
 }
 
+/** The smallest VTK integer container that represents every code of the channel. */
+unsigned vtkIntegerBits(const unsigned bits) noexcept
+{
+    return bits <= 8U ? 8U : bits <= 16U ? 16U : bits <= 32U ? 32U : 64U;
+}
+
 void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
 {
     addVtkStringField(fieldData, kVtkFormatField, "RangeFrame");
@@ -303,10 +310,11 @@ void addSamplesAs(vtkPointData* pointData, const char* name, const GraphicsChann
     pointData->AddArray(array);
 }
 
-/** Adds 64-bit integers. A missing sample becomes zero; addValidity() marks it. */
+/** A missing integer becomes zero in its array; addValidity() marks it, distinct from a measured zero. */
 template <typename Array>
-void addWideSamplesAs(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples)
+void addIntegerSamplesAs(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples)
 {
+    if (samples.isComplete() && !samples.hasWideIntegers()) return addSamplesAs<Array>(pointData, name, samples);
     using Value = typename Array::ValueType;
     auto array = vtkSmartPointer<Array>::New();
     array->SetName(name);
@@ -326,27 +334,26 @@ void addSamples(vtkPointData* pointData, const char* name, const GraphicsChannel
     if (!samples) return;
     const auto type = samples.channel().type;
     const unsigned bits = samples.channel().bits;
-    if (type == GraphicsSampleType::Float && bits <= 32U) return addSamplesAs<vtkFloatArray>(pointData, name, samples);
-    if (samples.hasWideIntegers())
-        return type == GraphicsSampleType::Signed ? addWideSamplesAs<vtkTypeInt64Array>(pointData, name, samples)
-                                                  : addWideSamplesAs<vtkTypeUInt64Array>(pointData, name, samples);
-    // Only a floating-point array can say that a sample is missing.
-    if (type == GraphicsSampleType::Float || bits > 32U || !samples.isComplete())
-        return addSamplesAs<vtkDoubleArray>(pointData, name, samples);
+    if (type == GraphicsSampleType::Float)
+        return bits <= 32U ? addSamplesAs<vtkFloatArray>(pointData, name, samples)
+                           : addSamplesAs<vtkDoubleArray>(pointData, name, samples);
+    const unsigned containerBits = vtkIntegerBits(bits);
     if (type == GraphicsSampleType::Signed)
-        return bits <= 8U ? addSamplesAs<vtkSignedCharArray>(pointData, name, samples)
-            : bits <= 16U ? addSamplesAs<vtkShortArray>(pointData, name, samples)
-                          : addSamplesAs<vtkIntArray>(pointData, name, samples);
-    return bits <= 8U ? addSamplesAs<vtkUnsignedCharArray>(pointData, name, samples)
-        : bits <= 16U ? addSamplesAs<vtkUnsignedShortArray>(pointData, name, samples)
-                      : addSamplesAs<vtkUnsignedIntArray>(pointData, name, samples);
+        return containerBits == 8U ? addIntegerSamplesAs<vtkSignedCharArray>(pointData, name, samples)
+            : containerBits == 16U ? addIntegerSamplesAs<vtkShortArray>(pointData, name, samples)
+            : containerBits == 32U ? addIntegerSamplesAs<vtkIntArray>(pointData, name, samples)
+                                   : addIntegerSamplesAs<vtkTypeInt64Array>(pointData, name, samples);
+    return containerBits == 8U ? addIntegerSamplesAs<vtkUnsignedCharArray>(pointData, name, samples)
+        : containerBits == 16U ? addIntegerSamplesAs<vtkUnsignedShortArray>(pointData, name, samples)
+        : containerBits == 32U ? addIntegerSamplesAs<vtkUnsignedIntArray>(pointData, name, samples)
+                               : addIntegerSamplesAs<vtkTypeUInt64Array>(pointData, name, samples);
 }
 
 /** Adds one byte for each sample if the array of the samples cannot tell which are invalid: zero for an invalid one. */
 void addValidity(vtkPointData* pointData, const char* name, const GraphicsChannelReader& samples,
                  const GraphicsChannelReader& validity)
 {
-    const bool canMiss = samples.hasWideIntegers() && !samples.isComplete();
+    const bool canMiss = samples && samples.channel().type != GraphicsSampleType::Float && !samples.isComplete();
     if (!validity && !canMiss) return;
     auto array = vtkSmartPointer<vtkUnsignedCharArray>::New();
     array->SetName(name);
@@ -511,6 +518,11 @@ void addRangePointData(vtkPointData* pointData,
         addSamples(pointData, names.samples.c_str(), samples);
         addValidity(pointData, names.validity.c_str(), samples,
                     field.validity ? frame.read(field.validity) : GraphicsChannelReader());
+        // The VTK container can be wider than the channel's actual significant bits.
+        // This is distinct from a producer's optional measurement descriptor precision.
+        if (samples && samples.channel().type != GraphicsSampleType::Float
+            && vtkIntegerBits(samples.channel().bits) != samples.channel().bits)
+            addVtkStringField(fieldData, names.storedBits.c_str(), std::to_string(samples.channel().bits));
         addVtkDoubleField(fieldData, names.scale.c_str(), field.scale);
         addVtkDoubleField(fieldData, names.offset.c_str(), field.offset);
         if (field.invalidValue) addVtkNumberField(fieldData, names.invalidValue.c_str(), *field.invalidValue);
@@ -803,6 +815,47 @@ std::optional<VtiAffineGrid> vtiAffineGrid(const RangeFrame& frame) noexcept
     return VtiAffineGrid{spacingX, spacingY, {cx, rx, 0.0, cy, ry, 0.0, 0.0, 0.0, 1.0}};
 }
 
+/** Retains the significant bits of a GE-authored widened integer array. Its stored codes must all fit. */
+bool restoreVtkStoredBits(GraphicsFrameAssembler& builder, const GraphicsChannelRef& reference, const unsigned bits)
+{
+    auto& sources = builder.content().sourceComponents;
+    const auto source = std::find_if(sources.begin(), sources.end(), [&](const auto& resource) {
+        return resource.descriptor.id == reference.componentId;
+    });
+    if (source == sources.end() || reference.channel >= source->payload.layout.channels.size()) return false;
+    auto& channel = source->payload.layout.channels[reference.channel];
+    if ((channel.type != GraphicsSampleType::Signed && channel.type != GraphicsSampleType::Unsigned)
+        || bits == 0U || bits > channel.bits || vtkIntegerBits(bits) != channel.bits)
+        return false;
+    if (bits == channel.bits) return true;
+
+    // The ordinary VTK array already has a dense channel of its declared native word width.
+    // Check the numeric declaration against those exact codes before using its low bits.
+    const auto samples = graphics_frame_detail::readChannel(source->payload, reference.channel);
+    if (!samples || !samples.isComplete()) return false;
+    const bool isSigned = channel.type == GraphicsSampleType::Signed;
+    const std::uint64_t limit = std::uint64_t{1U} << (bits - (isSigned ? 1U : 0U));
+    for (int row = 0; row < samples.height(); ++row)
+        for (int column = 0; column < samples.width(); ++column)
+        {
+            const auto value = samples.exactValue(column, row);
+            if (!value) return false;
+            if (isSigned)
+            {
+                const auto code = value->as<std::int64_t>();
+                const auto signedLimit = static_cast<std::int64_t>(limit);
+                if (!code || *code < -signedLimit || *code >= signedLimit) return false;
+            }
+            else
+            {
+                const auto code = value->as<std::uint64_t>();
+                if (!code || *code >= limit) return false;
+            }
+        }
+    channel.bits = static_cast<std::uint8_t>(bits);
+    return true;
+}
+
 GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
                                                 const int width,
                                                 const int height,
@@ -874,7 +927,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
 
     const auto storageRefused = [](const GraphicsFrameError error, const char* const what) {
         return GraphicsFrameFileLoadResult::frameFailure(error,
-                           QStringLiteral("The VTK structured data could not allocate %1 storage.").arg(QLatin1String(what)),
+                           QStringLiteral("The VTK structured data could not restore %1 samples or their stored precision.").arg(QLatin1String(what)),
                            GraphicsSceneFileKind::DepthRaster);
     };
     GraphicsResourceSamples samples(builder, "range", {}, width, height);
@@ -884,6 +937,12 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         if (const auto error = addVtkSamples(builder, samples, stored, {{role, &field.samples}});
             error != GraphicsFrameError::NoError)
             return error;
+        if (const auto precision = vtkStringField(data->GetFieldData(), names.storedBits.c_str()))
+        {
+            bool isNumber = false;
+            const unsigned bits = precision->toUInt(&isNumber);
+            if (!isNumber || !restoreVtkStoredBits(builder, field.samples, bits)) return GraphicsFrameError::InvalidInput;
+        }
         if (vtkDataArray* const validity = vtkScalars(pointData, names.validity.c_str(), count))
             if (const auto error = addVtkSamples(builder, samples, *validity, {{GraphicsChannelRole::Validity, &field.validity}});
                 error != GraphicsFrameError::NoError)
@@ -925,7 +984,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
             return GraphicsFrameFileLoadResult::failure(GraphicsSceneFileError::InvalidData,
                                QStringLiteral("The VTK structured data lacks the array of a scalar field."),
                                GraphicsSceneFileKind::DepthRaster);
-        const VtkFieldNames names{array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue"};
+        const VtkFieldNames names{array, array + "ValidMask", prefix + "Scale", prefix + "Offset", prefix + "InvalidValue", prefix + "StoredBits"};
         ScalarField& field = frame.scalarFields.emplace_back();
         field.name = text("Name");
         readVtkDescriptor(data->GetFieldData(), vtkScalarDescriptorNames(scalar), field.descriptor);

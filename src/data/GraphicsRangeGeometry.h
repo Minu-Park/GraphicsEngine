@@ -77,8 +77,10 @@ struct ProjectionOptions
  *
  *  The Range has the stored numbers of the points: Z, the color and every scalar field with its type, calibration and
  *  validity. X/Y are uniform if that gives the original coordinates apart from the rounding of their type, and explicit
- *  otherwise. "Intensity" and "Confidence" become the fields of the Range with these names; a "Height" that repeats Z is
- *  left out, and so is a field with different values at one location.
+ *  otherwise. "Intensity" and "Confidence" become the fields of the Range with these names. Only a "Height" that aliases
+ *  the same Z measurement without an independent descriptor is left out, and so is a field with different values at one
+ *  location. An incomplete integer color can be copied when a nonempty measured prefix remains in grid order; otherwise
+ *  restoration is refused, since a color has no separate validity field.
  */
 [[nodiscard]] GraphicsResult<GraphicsRestoredGrid> restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud);

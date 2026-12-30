@@ -27,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+class GraphicsRhiDrawCoreTests;
 class QRhi;
 class QRhiBuffer;
 class QRhiCommandBuffer;
@@ -127,10 +128,29 @@ struct SubmittedCalibratedRange
     std::uint64_t revision;
 };
 
+/** A valid auxiliary measurement. Stored values retain their native numeric identity; calibration has its own double. */
+struct PickedValue
+{
+    double physical;
+    std::optional<graphics::StoredSample> stored;
+
+    [[nodiscard]] QString text(const int calibratedDigits) const
+    {
+        return stored ? graphics::storedValueText(*stored) : QString::number(physical, 'g', calibratedDigits);
+    }
+
+    [[nodiscard]] bool operator==(const PickedValue& other) const
+    {
+        if (physical != other.physical || stored.has_value() != other.stored.has_value()) return false;
+        return !stored || (stored->value == other.stored->value && stored->type == other.stored->type
+            && stored->bits == other.stored->bits);
+    }
+};
+
 struct PickedScalar
 {
     QString name;
-    double value;
+    PickedValue value;
 
     [[nodiscard]] bool operator==(const PickedScalar& other) const { return name == other.name && value == other.value; }
 };
@@ -144,8 +164,8 @@ struct PickedRangeSample
     GraphicsLengthUnit lengthUnit; // Of the source; Unspecified means unitless numbers.
     graphics::StoredSample depthSample; // Before calibration.
     bool depthIsCalibrated;     // Whether the calibration changes it, so that it is not the length itself.
-    std::optional<double> intensity;
-    std::optional<double> confidence;
+    std::optional<PickedValue> intensity;
+    std::optional<PickedValue> confidence;
     std::optional<std::array<std::uint8_t, 3>> rgb;
     RangePickAnchor anchor;
     std::vector<PickedScalar> scalars; // Valid values of RangeFrame::scalarFields.
@@ -264,6 +284,7 @@ public:
     void visitRetained(const std::function<void(const DrawPayload&, const ScalarChannel*)>&) const;
 
 private:
+    friend class ::GraphicsRhiDrawCoreTests;
     // One geometry, the view it is drawn with and its GPU copy.
     struct Scene
     {

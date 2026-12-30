@@ -5,6 +5,9 @@
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/range/GeometryRangeBuilder.h"
 
+class QFile;
+class QByteArray;
+
 namespace GraphicsSceneFileLoaderDetail
 {
 using GraphicsFileIO::kImportedGeometryGroup;
@@ -16,6 +19,9 @@ using GraphicsFileIO::setFileMetadata;
  */
 GraphicsFrameFileLoadResult finishGeometryLoad(
     GraphicsFrameContext& context, GraphicsFrameAssembler& builder, const QString& path);
+
+/** Reads a PNM header or ASCII sample token, skipping comments and whitespace. */
+bool readPnmToken(QFile& file, QByteArray& token);
 
 bool validDepthImportOptions(const DepthRasterImportOptions& options);
 

@@ -83,6 +83,41 @@ void separatesBinStatisticsAndInvalidSamples()
     assert(y.bins[0].mean == 5 && y.bins[1].mean == 5.5 && y.statistics.mean == 5.25);
 }
 
+void extremeFiniteBinsRetainMeansAndStatistics()
+{
+    const double large = 1e308;
+    const double constant[] = {large, large, large, large};
+    const auto image = padded(GraphicsPixelFormat::Data64f, 2, 2, 16, constant, 16);
+    const auto projected = projectRectangle(image, {0.5, 0.5, 2, 2, 0});
+    assert(projected && projected->count == 4 && projected->total == 4);
+    for (const auto* axis : {&projected->horizontal, &projected->vertical}) {
+        assert(axis->bins.size() == 2);
+        for (const auto& bin : axis->bins)
+            assert(bin.count == 2 && bin.total == 2 && bin.mean == large);
+        assert(axis->statistics.count == 2 && axis->statistics.mean == large
+            && axis->statistics.stddev == 0);
+    }
+    const double mixed[] = {-large, large, -large, large};
+    const auto signedImage = padded(GraphicsPixelFormat::Data64f, 2, 2, 16, mixed, 16);
+    const auto signedProjection = projectRectangle(signedImage, {0.5, 0.5, 2, 2, 0});
+    assert(signedProjection && signedProjection->count == 4);
+    assert(signedProjection->horizontal.bins[0].mean == -large);
+    assert(signedProjection->horizontal.bins[1].mean == large);
+    assert(signedProjection->horizontal.statistics.count == 2);
+    assert(signedProjection->horizontal.statistics.mean == 0);
+    assert(signedProjection->horizontal.statistics.stddev == large);
+    assert(signedProjection->vertical.bins[0].mean == 0);
+    assert(signedProjection->vertical.bins[1].mean == 0);
+    const double max = std::numeric_limits<double>::max();
+    const double cancellation[] = {max, 1e-300, max, 1e-300, -max, 1e-300, -max, 1e-300};
+    const auto variedImage = padded(GraphicsPixelFormat::Data64f, 2, 4, 16, cancellation, 16);
+    const auto varied = projectRectangle(variedImage, {0.5, 1.5, 2, 4, 0});
+    assert(varied && varied->count == 8);
+    assert(varied->horizontal.bins[0].count == 4 && varied->horizontal.bins[0].mean == 0);
+    assert(varied->horizontal.bins[1].count == 4 && varied->horizontal.bins[1].mean == 1e-300);
+
+}
+
 void calibratedAxesRetainIndependentFieldMasks()
 {
     RangeSamples frame;
@@ -285,6 +320,7 @@ int main()
 {
     preservesNativeIntegersAndCounts();
     separatesBinStatisticsAndInvalidSamples();
+    extremeFiniteBinsRetainMeansAndStatistics();
     calibratedAxesRetainIndependentFieldMasks();
     calibratedBoundaryPreservesPhysicalDirections();
     handlesUnevenSpacingAndPhysicallyUnsupportedBins();

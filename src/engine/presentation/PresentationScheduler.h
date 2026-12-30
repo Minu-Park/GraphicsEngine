@@ -255,6 +255,10 @@ public:
     void markApplied(const Item& item);
     /** Moves one in-flight sequence to current, recording its source. */
     void markApplied(std::uint64_t admissionSequence, std::uint32_t slot);
+    /** A source commit applied but is no longer current after a synchronous callback. Its owners are
+     * returned so the GUI transaction releases them outside the scheduler lock. The Applied count stays. */
+    [[nodiscard]] PresentationByteLedger::Storage retireAppliedSource(std::uint64_t admissionSequence,
+                                                                      std::uint32_t slot);
     /**
      * Moves one in-flight document to current: every previous current entry is
      * released and each document root is attributed to its own source.

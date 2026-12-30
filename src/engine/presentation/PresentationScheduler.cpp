@@ -1768,6 +1768,18 @@ void PresentationScheduler::markApplied(
     ++source.presented;
 }
 
+PresentationByteLedger::Storage PresentationScheduler::retireAppliedSource(
+    const std::uint64_t admissionSequence, const std::uint32_t slot)
+{
+    Lock lock(*this);
+    if (admissionSequence == 0U) return {};
+    // Do not replace the current attribution with a commit that has already
+    // been cleared or superseded. Move its owners back to the caller.
+    auto storage = m_ledger.takeInFlight(admissionSequence);
+    ++sourceStatsLocked(slot).presented;
+    return storage;
+}
+
 void PresentationScheduler::markAppliedDocument(
     const std::uint64_t admissionSequence, const Item& item)
 {

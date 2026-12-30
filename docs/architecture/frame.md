@@ -60,7 +60,13 @@ include for the frame types. The rules that a producer sees are in [the API desi
   device buffer.
 - A `GraphicsImage` holds no samples. Its `channels` refer to a source component of the same frame. `addImage()` with a
   `GraphicsImageSource` or a shape adds that component as `<image id>.samples`; `addImage()` with a component uses an
-  original that the producer declared.
+  original that the producer declared. Generated sample, triangle and edit component IDs (`.samples`, `.triangles`,
+  `.edited`) share the frame's namespace with images, ranges, point clouds, surfaces and source components. When a
+  generated name is already used when the component is added, the builder adds the first free `-2`, `-3` and so on
+  suffix. The resulting ID is immediately available in the resource’s channel references and is not reassigned:
+  later declarations must avoid it, just as they must avoid other existing IDs. Declare potentially conflicting
+  producer IDs first. A later declaration that reuses an assigned name remains a duplicate-ID error at publication;
+  automatically renaming it would invalidate channel references already copied by the producer.
 - Rows of a `GraphicsImageSource` that are copied are stored without padding. Aligned samples in the memory of
   `reserve(bytes)` are used in place and keep the source stride. No path converts a sample or changes the order of its
   bytes.

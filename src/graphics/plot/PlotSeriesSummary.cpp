@@ -50,8 +50,16 @@ std::optional<double> finiteMean(const QVector<double>& values)
         }
 
         ++count;
-        mean += (static_cast<long double>(value) - mean)
-            / static_cast<long double>(count);
+        const long double delta = static_cast<long double>(value) - mean;
+        const auto divisor = static_cast<long double>(count);
+        if (std::isfinite(delta)) {
+            mean += delta / divisor;
+        } else {
+            // Only opposite signs can overflow a difference of finite values.
+            // Weight each term before adding, rather than forming that difference.
+            mean = mean * (static_cast<long double>(count - 1) / divisor)
+                + static_cast<long double>(value) / divisor;
+        }
     }
 
     if (count == 0U)
@@ -69,6 +77,9 @@ RangeSummary summarizeRange(const AnalysisSeries& series, const double minX, con
     const bool hasTotals = series.totalSampleCounts.size() == count;
     RangeSummary summary;
     long double compensation = 0.0L;
+    long double sum = 0.0L;
+    bool scaled = false;
+    constexpr int exponent = std::numeric_limits<std::uint64_t>::digits + 2;
     for (int index = 0; index < count; ++index)
     {
         const bool exactHistogram = series.hasExactBins
@@ -97,16 +108,40 @@ RangeSummary summarizeRange(const AnalysisSeries& series, const double minX, con
         {
             continue;
         }
-        const long double weighted = static_cast<long double>(value)
-            * static_cast<long double>(weight);
-        const long double adjusted = weighted - compensation;
-        const long double next = summary.sum + adjusted;
-        compensation = (next - summary.sum) - adjusted;
-        summary.sum = next;
+        const auto term = [&]() {
+            const long double ordinate = value;
+            return (scaled ? std::scalbn(ordinate, -exponent) : ordinate)
+                * static_cast<long double>(weight);
+        };
+        long double adjusted = term() - compensation;
+        long double next = sum + adjusted;
+        long double nextCompensation = (next - sum) - adjusted;
+        if (!scaled && (!std::isfinite(next) || !std::isfinite(nextCompensation))) {
+            // Retain the compensated reduction in a domain wide enough for
+            // any finite double ordinate and the full uint64 sample count.
+            scaled = true;
+            sum = std::scalbn(sum, -exponent);
+            compensation = std::scalbn(compensation, -exponent);
+            adjusted = term() - compensation;
+            next = sum + adjusted;
+            nextCompensation = (next - sum) - adjusted;
+        }
+        compensation = nextCompensation;
+        sum = next;
         ++summary.pointCount;
         summary.sampleCount += weight;
     }
 
+    constexpr auto limit = static_cast<long double>(std::numeric_limits<double>::max());
+    if (summary.sampleCount != 0U) {
+        const auto average = sum / static_cast<long double>(summary.sampleCount);
+        const auto restoredMean = scaled ? std::scalbn(average, exponent) : average;
+        const auto boundedMean = std::clamp(restoredMean, -limit, limit);
+        if (std::isfinite(boundedMean)) summary.weightedMean = static_cast<double>(boundedMean);
+    }
+    const auto restoredSum = scaled ? std::scalbn(sum, exponent) : sum;
+    summary.sum = std::abs(restoredSum) <= limit
+        ? restoredSum : std::numeric_limits<long double>::quiet_NaN();
     return summary;
 }
 }

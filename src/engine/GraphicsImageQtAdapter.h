@@ -5,6 +5,7 @@
 #include "data/GraphicsResourceAssembly.h"
 
 #include <QImage>
+#include <QRgba64>
 #include <QRgbaFloat>
 #include <QSysInfo>
 #include <cmath>
@@ -68,6 +69,42 @@
         return result;
     }
 
+    if (source.format() == QImage::Format_RGBX64)
+    {
+        // Qt supplies an opaque fourth storage word for RGB16 PNG. It is not
+        // an alpha sample of the input. Copy only the three native codes.
+        constexpr std::size_t bytesPerPixel = 3U * sizeof(std::uint16_t);
+        const std::size_t width = static_cast<std::size_t>(source.width());
+        const std::size_t height = static_cast<std::size_t>(source.height());
+        if (width > static_cast<std::size_t>((std::numeric_limits<int>::max)()) / bytesPerPixel)
+            return GraphicsFrameError::InvalidInput;
+        const std::size_t rowBytes = width * bytesPerPixel;
+        if (height > (std::numeric_limits<std::size_t>::max)() / rowBytes)
+            return GraphicsFrameError::InvalidInput;
+        auto reserved = builder.reserve<std::uint16_t>(width * height * 3U);
+        if (!reserved) return reserved.error();
+        auto region = std::move(reserved).value();
+        for (int y = 0; y < source.height(); ++y)
+        {
+            const auto* row = reinterpret_cast<const QRgba64*>(source.constScanLine(y));
+            auto* target = region.data() + static_cast<std::size_t>(y) * width * 3U;
+            for (std::size_t x = 0U; x < width; ++x)
+            {
+                target[x * 3U] = row[x].red();
+                target[x * 3U + 1U] = row[x].green();
+                target[x * 3U + 2U] = row[x].blue();
+            }
+        }
+        return GraphicsStoredImage{GraphicsFrameAssembler::asBytes(builder.seal(std::move(region))),
+            source.width(), source.height(), rowBytes, GraphicsPixelFormat::RGB16};
+    }
+    if (source.format() == QImage::Format_RGBA64_Premultiplied)
+    {
+        // The neutral RGBa16 contract uses straight alpha. Let Qt remove
+        // premultiplication at the original precision instead of reducing to 8 bits.
+        return graphicsImageFromQImage(builder, source.convertToFormat(QImage::Format_RGBA64));
+    }
+
     // Unsupported floating color layouts must never silently quantize to RGBA8.
     if (source.format() >= QImage::Format_RGBX16FPx4 && source.format() <= QImage::Format_RGBA32FPx4_Premultiplied)
     {
@@ -128,6 +165,7 @@
     case QImage::Format_RGB888: format = GraphicsPixelFormat::RGB8; break;
     case QImage::Format_BGR888: format = GraphicsPixelFormat::BGR8; break;
     case QImage::Format_RGBA8888: break;
+    case QImage::Format_RGBA64: format = GraphicsPixelFormat::RGBa16; alignment = alignof(std::uint16_t); break;
     default: needsConvert = true; break;
     }
 

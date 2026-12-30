@@ -18,6 +18,7 @@
 #include "graphics/LengthReadout.h"
 #include "graphics/StoredValueText.h"
 #include "graphics/rhi/RhiDrawCore.h"
+#include "graphics/rhi/RhiViewerWidget.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -656,6 +657,16 @@ std::array<int, 3> expectedRainbowBytes(const double normalized)
             static_cast<int>(std::lround(rgb[2] * 255.0))};
 }
 
+ge::rhi::PickedScalar floatPick(QString name, const double value)
+{
+    return {std::move(name), {value, graphics::StoredSample{GraphicsNumber(value), GraphicsSampleType::Float, 32U}}};
+}
+
+std::optional<double> physicalPick(const std::optional<ge::rhi::PickedValue>& value)
+{
+    return value ? std::optional(value->physical) : std::nullopt;
+}
+
 void applyColors(ge::rhi::DrawCore& core, const ColorMappingSettings& settings)
 {
     SurfaceRenderOptions surface;
@@ -823,7 +834,7 @@ private slots:
         QVERIFY(std::abs(vertex->position[0] + 5.0) < 1e-9
                 && std::abs(vertex->position[1] - 5.0) < 1e-9
                 && std::abs(vertex->position[2]) < 1e-9);
-        QVERIFY(vertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
+        QVERIFY(vertex->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 44.125)}));
         QVERIFY(vertex->rgb.has_value()
                 && *vertex->rgb == (std::array<std::uint8_t, 3>{250, 220, 10}));
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
@@ -901,7 +912,7 @@ private slots:
         QVERIFY(ok);
         if (!logicalOnly)
             QVERIFY(intensity.pixelColor(click).red() > intensity.pixelColor(click).blue());
-        check(41, {{QStringLiteral("Intensity"), 6.0}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0)});
         const auto firstUploadCount = core.geometryUploads();
         QCOMPARE(firstUploadCount, std::size_t(1));
         auto previous = sample();
@@ -915,13 +926,13 @@ private slots:
         QVERIFY(ok);
         if (!logicalOnly)
             QVERIFY(confidence.pixelColor(click).blue() > confidence.pixelColor(click).red());
-        check(41, {{QStringLiteral("Intensity"), 6.0}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0)});
         core.didSubmit();
-        check(41, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.125)});
         auto* picked = std::get_if<ge::rhi::PickedGeometryVertex>(&*previous);
         QVERIFY(picked && core.updatePointScalar(*picked));
         QVERIFY(picked->scalars == (std::vector<ge::rhi::PickedScalar>{
-            {QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}}));
+            floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.125)}));
         QCOMPARE(core.geometryUploads(), firstUploadCount);
 
         // A newer source has a primary legacy scalar and a different measured
@@ -931,16 +942,16 @@ private slots:
         core.setPayload(std::move(*second));
         static_cast<void>(draw(false));
         QVERIFY(ok);
-        check(41, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.125)});
         core.didSubmit();
-        check(42, {{QStringLiteral("Height"), 44.125}}); // Existing primary S; absent selected Confidence.
+        check(42, {floatPick(QStringLiteral("Height"), 44.125)}); // Existing primary S; absent selected Confidence.
         QVERIFY(!core.updatePointScalar(*picked)); // A direct pick cannot follow a different source revision.
         options.scalarSource = ScalarFieldSource::Intensity;
         options.rainbowRanges.at(RainbowRangeKey::Intensity) = {13.,16.};
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Height"), 44.125}, {QStringLiteral("Intensity"), 16.0}});
+        check(42, {floatPick(QStringLiteral("Height"), 44.125), floatPick(QStringLiteral("Intensity"), 16.0)});
         auto secondPick = sample();
         QVERIFY(secondPick);
 
@@ -949,17 +960,17 @@ private slots:
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Height"), 44.125}}); // Explicit Scalar selects the legacy primary first.
+        check(42, {floatPick(QStringLiteral("Height"), 44.125)}); // Explicit Scalar selects the legacy primary first.
         auto* secondVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*secondPick);
         QVERIFY(secondVertex && core.updatePointScalar(*secondVertex));
-        QVERIFY(secondVertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
+        QVERIFY(secondVertex->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 44.125)}));
         QCOMPARE(secondVertex->vertex, std::size_t(3));
 
         options.colorMode = ColorMode::Original;
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Height"), 44.125}}); // Same legacy scalar, no selected named field.
+        check(42, {floatPick(QStringLiteral("Height"), 44.125)}); // Same legacy scalar, no selected named field.
 
         // A missing primary measurement is represented by NaN on an otherwise
         // valid mesh vertex. Keep that original value and its displayed meaning,
@@ -988,7 +999,7 @@ private slots:
         static_cast<void>(draw(true));
         QVERIFY(ok);
         QVERIFY(core.updatePointScalar(*missingVertex));
-        QVERIFY(missingVertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Intensity"), 26.0}}));
+        QVERIFY(missingVertex->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Intensity"), 26.0)}));
         static_cast<void>(draw(true));
         QVERIFY(ok);
         const bool namedChanged = core.updatePointScalar(*missingVertex);
@@ -1094,18 +1105,18 @@ private slots:
         auto image = draw(true);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
-        check(42, {{QStringLiteral("Intensity"), 6.0}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0)});
         // Recoloring the same geometry changes the point's quantitative field
         // only when its new draw is actually submitted.
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
-        check(42, {{QStringLiteral("Intensity"), 6.0}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0)});
         image = draw(false);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
-        check(42, {{QStringLiteral("Intensity"), 6.0}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0)});
         core.didSubmit();
-        check(42, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.75}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.75)});
 
         // An encoded but not submitted new revision is also not the source of a pick.
         options.scalarSource = ScalarFieldSource::Intensity;
@@ -1115,16 +1126,16 @@ private slots:
         core.setPayload(std::move(*second));
         static_cast<void>(draw(false));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.75}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.75)});
         core.didSubmit();
-        check(43, {{QStringLiteral("Intensity"), 16.0}});
+        check(43, {floatPick(QStringLiteral("Intensity"), 16.0)});
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
-        check(43, {{QStringLiteral("Intensity"), 16.0}});
+        check(43, {floatPick(QStringLiteral("Intensity"), 16.0)});
         image = draw(true);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
-        check(43, {{QStringLiteral("Intensity"), 16.0}});
+        check(43, {floatPick(QStringLiteral("Intensity"), 16.0)});
     }
 
     void affineRangeUsesOriginalGridForLogicalDrawAndPick()
@@ -1189,7 +1200,7 @@ private slots:
             QCOMPARE(sample->position[0], 1.500000125 - 1.5);
             QCOMPARE(sample->position[1], 0.0);
             QCOMPARE(sample->position[2], 0.0);
-            QCOMPARE(sample->intensity, std::optional<float>(intensity));
+            QCOMPARE(physicalPick(sample->intensity), std::optional<float>(intensity));
             const auto marker = core.submittedMarkerPosition(*hit, logicalSize);
             QVERIFY(marker);
             QVERIFY(std::abs(marker->x() - pixel.x()) < 1.e-3);
@@ -1349,8 +1360,8 @@ private slots:
                 QVERIFY(near(pick.position[axis], positions[sample][axis] * factor));
             QCOMPARE(pick.depthSample.value.toDouble(), double(float(10 * (sample + 1))));
             QVERIFY(pick.depthIsCalibrated);
-            QCOMPARE(pick.intensity, intensities[sample]);
-            QCOMPARE(pick.confidence, confidences[sample]);
+            QCOMPARE(physicalPick(pick.intensity), intensities[sample]);
+            QCOMPARE(physicalPick(pick.confidence), confidences[sample]);
             const auto n = std::uint8_t(sample + 1);
             QCOMPARE(pick.rgb, (std::optional<std::array<std::uint8_t, 3>>{{n, std::uint8_t(n + 10), std::uint8_t(n + 20)}}));
         };
@@ -1596,8 +1607,8 @@ private slots:
                 && std::abs(sample->position[2] - 12.0) < 1e-9);
         QVERIFY(std::abs(sample->depthSample.value.toDouble() - 4.f) < 1e-6);
         QVERIFY(sample->depthIsCalibrated);
-        QVERIFY(sample->intensity.has_value() && std::abs(*sample->intensity - 11.f) < 1e-6);
-        QVERIFY(sample->confidence && *sample->confidence == .5f);
+        QVERIFY(sample->intensity.has_value() && std::abs(sample->intensity->physical - 11.f) < 1e-6);
+        QVERIFY(sample->confidence && sample->confidence->physical == .5f);
         QVERIFY(sample->rgb.has_value()
                 && *sample->rgb == (std::array<std::uint8_t, 3>{10, 250, 10}));
         QCOMPARE(sample->anchor.resource, QStringLiteral("range-resource"));
@@ -1612,10 +1623,10 @@ private slots:
             QVERIFY(hit);
             const auto* picked = std::get_if<ge::rhi::PickedRangeSample>(&*hit);
             QVERIFY(picked && picked->revision == revision && picked->sample == 1U);
-            QVERIFY(picked->confidence == expected);
+            QVERIFY(physicalPick(picked->confidence) == expected);
             const auto followed = core.followRangePick(anchor);
             QVERIFY(followed.sameResource && followed.sample && followed.sample->revision == revision);
-            QVERIFY(followed.sample->confidence == expected);
+            QVERIFY(physicalPick(followed.sample->confidence) == expected);
             QCOMPARE(followed.sample->position, sample->position);
         };
         const auto nextPayload = [&](std::uint64_t revision, std::optional<float> confidence, bool valid) {
@@ -1735,7 +1746,7 @@ private slots:
         const auto* staged = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
         QVERIFY(staged);
         QCOMPARE(staged->revision, 51);
-        QVERIFY(staged->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
+        QVERIFY(staged->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 44.125)}));
 
         core.didSubmit();
         pick = core.inspect(QPointF(58, 58), logicalSize);
@@ -1743,7 +1754,7 @@ private slots:
         const auto* submitted = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
         QVERIFY(submitted);
         QCOMPARE(submitted->revision, 52);
-        QVERIFY(submitted->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 99.5}}));
+        QVERIFY(submitted->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 99.5)}));
     }
 
     void pointFootprintScalesWithDevicePixelRatio_data()
@@ -3214,6 +3225,384 @@ private slots:
         }
     }
 
+    void scalarImageKeepsSelectedField_data()
+    {
+        QTest::addColumn<bool>("confidence");
+        QTest::addColumn<bool>("automatic");
+        QTest::addColumn<bool>("fixed");
+        for (const bool confidence : {false, true})
+            for (const bool automatic : {false, true})
+                for (const bool fixed : {false, true})
+                    QTest::newRow(qPrintable(QString("%1-%2-%3").arg(confidence ? "confidence" : "width",
+                        automatic ? "automatic" : "rainbow", fixed ? "fixed" : "first")))
+                        << confidence << automatic << fixed;
+    }
+
+    void scalarImageKeepsSelectedField()
+    {
+        QFETCH(bool, confidence);
+        QFETCH(bool, automatic);
+        QFETCH(bool, fixed);
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera(false, 5.0)));
+        ColorMappingSettings settings;
+        settings.colorMode = automatic ? ColorMode::Automatic : ColorMode::Rainbow;
+        settings.scalarSource = confidence ? ScalarFieldSource::Confidence : ScalarFieldSource::Scalar;
+        settings.scalarField = confidence ? "" : "Width";
+        settings.scalarRangeMode = fixed ? ScalarRangeMode::Fixed : ScalarRangeMode::FirstFrame;
+        settings.rainbowRanges.height = {0., 4.};
+        settings.rainbowRanges.scalar = {20., 40.};
+        settings.rainbowRanges.confidence = {50., 80.};
+        applyColors(core, settings);
+        const auto showRange = [&](float last, std::uint64_t revision) {
+            RangeSamples range(3, 2, {0, 0, 0, 0, 0, 0});
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            if (confidence) range.confidenceValues = {1, 2, last, 1, 2, last};
+            else range.scalarValues = {{"Width", {1, 2, last, 1, 2, last}, {}}};
+            const auto handle = publishedRange(range);
+            const auto topology = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(handle);
+            auto payload = ge::rhi::makeDrawPayload(topology, handle, revision);
+            if (!payload) return false;
+            core.setPayload(std::move(*payload));
+            return fixture.recordLogical(core, logicalSize, true);
+        };
+        QVERIFY(showRange(3, 100));
+        const auto first = core.resolveColor(*core.m_shown);
+        QCOMPARE(first.source, ResolvedColorSource::Scalar);
+        QCOMPARE(first.minimum, fixed ? (confidence ? 50. : 20.) : 1.);
+        QCOMPARE(first.maximum, fixed ? (confidence ? 80. : 40.) : 3.);
+        const auto pinCount = core.pinnedScalarRanges(true).size();
+
+        const auto image = publishedImage({3, 2, GraphicsPixelFormat::Mono8, {10, 11, 12, 10, 11, 12}});
+        auto payload = ge::rhi::makeScalarImagePayload(image, 101);
+        QVERIFY(payload);
+        core.setPayload(std::move(*payload));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        const auto mono = core.resolveColor(*core.m_shown);
+        QCOMPARE(mono.source, automatic ? ResolvedColorSource::Scalar : ResolvedColorSource::Unavailable);
+        QCOMPARE(mono.hasRange, automatic);
+        if (automatic)
+        {
+            QCOMPARE(mono.key, RainbowRangeKey::Scalar);
+            QCOMPARE(mono.minimum, fixed ? 20. : 10.);
+            QCOMPARE(mono.maximum, fixed ? 40. : 12.);
+        }
+        QCOMPARE(core.pinnedScalarRanges(true).size(), pinCount + (!fixed && automatic ? 1U : 0U));
+        QVERIFY(showRange(8, 102));
+        const auto returned = core.resolveColor(*core.m_shown);
+        QCOMPARE(returned.source, ResolvedColorSource::Scalar);
+        QCOMPARE(returned.minimum, first.minimum);
+        QCOMPARE(returned.maximum, first.maximum);
+        QCOMPARE(core.colorSettings(*core.m_shown).scalarSource, settings.scalarSource);
+        QCOMPARE(core.colorSettings(*core.m_shown).scalarField, settings.scalarField);
+    }
+
+    void scalarImageSemanticChoices_data()
+    {
+        QTest::addColumn<int>("source");
+        QTest::addColumn<int>("content"); // plain, reported Confidence, declared Confidence role.
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<bool>("available");
+        QTest::newRow("height") << int(ScalarFieldSource::Height) << 0 << QString() << true;
+        QTest::newRow("unnamed-scalar") << int(ScalarFieldSource::Scalar) << 0 << QString() << true;
+        QTest::newRow("legacy-intensity") << int(ScalarFieldSource::Intensity) << 0 << QString() << true;
+        QTest::newRow("missing-confidence") << int(ScalarFieldSource::Confidence) << 0 << QString() << false;
+        QTest::newRow("reported-confidence") << int(ScalarFieldSource::Confidence) << 1 << QString() << true;
+        QTest::newRow("declared-confidence") << int(ScalarFieldSource::Confidence) << 2 << QString() << true;
+        QTest::newRow("named-width") << int(ScalarFieldSource::Scalar) << 1 << QString("Width") << false;
+    }
+
+    void scalarImageSemanticChoices()
+    {
+        QFETCH(int, source);
+        QFETCH(int, content);
+        QFETCH(QString, name);
+        QFETCH(bool, available);
+        GraphicsFrameAssembler builder;
+        ImageSamples image{3, 2, GraphicsPixelFormat::Mono8, {10, 11, 12, 10, 11, 12}};
+        if (content == 2) image.arrangement = SampleArrangement{{GraphicsChannelRole::Confidence}, 8U};
+        image.addTo(builder);
+        if (content == 1) builder.content().images.back().descriptor.capture.content = GraphicsContentKind::Confidence;
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        auto payload = ge::rhi::makeScalarImagePayload(imageHandle(frame.value()), 6);
+        QVERIFY(payload);
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera(false, 5.0)));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = static_cast<ScalarFieldSource>(source);
+        settings.scalarField = name.toStdString();
+        settings.scalarRangeMode = ScalarRangeMode::Fixed;
+        settings.rainbowRanges.height = {0., 50.};
+        settings.rainbowRanges.scalar = {100., 150.};
+        settings.rainbowRanges.intensity = {200., 250.};
+        settings.rainbowRanges.confidence = {300., 350.};
+        applyColors(core, settings);
+        core.setPayload(std::move(*payload));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        const auto resolved = core.resolveColor(*core.m_shown);
+        const bool height = settings.scalarSource == ScalarFieldSource::Height;
+        QCOMPARE(resolved.source, !available ? ResolvedColorSource::Unavailable
+                                             : height ? ResolvedColorSource::Height : ResolvedColorSource::Scalar);
+        QCOMPARE(resolved.hasRange, available);
+        if (available)
+        {
+            QCOMPARE(resolved.key, height ? RainbowRangeKey::Height : RainbowRangeKey::Scalar);
+            QCOMPARE(resolved.minimum, height ? 0. : 100.);
+            QCOMPARE(resolved.maximum, height ? 50. : 150.);
+        }
+    }
+
+    void rangeSurfacePickFollowsOnlyTriangleVertices()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera(false, 5.0)));
+        core.setPointCloudOptions(pointOptions(9));
+        RangeSamples range(4, 2, std::vector<float>(8, 0.f));
+        range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.xOffset = -3.0;
+        range.yOffset = -1.0;
+        range.xScale = range.yScale = 2.0;
+        const auto show = [&](std::uint64_t revision, bool surface) {
+            const auto handle = publishedRange(range);
+            std::optional<ge::rhi::DrawPayload> payload;
+            if (surface) {
+                const auto topology = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(handle);
+                payload = ge::rhi::makeDrawPayload(topology, handle, revision);
+            } else {
+                const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(handle, nullptr);
+                if (rows) payload = ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{handle, *rows, revision, {}, {}});
+            }
+            if (!payload) return false;
+            std::get<ge::rhi::OrganizedSource>(*payload->source).inspectionResource = QStringLiteral("same-range");
+            core.setPayload(std::move(*payload));
+            return fixture.recordLogical(core, logicalSize, true);
+        };
+        QVERIFY(show(1, true));
+        // Sample (0,0) is at screen (40,120); click just inside its quad.
+        const auto original = core.inspect(QPointF(43, 117), logicalSize);
+        QVERIFY(original);
+        const auto* picked = std::get_if<ge::rhi::PickedRangeSample>(&*original);
+        QVERIFY(picked);
+        QCOMPARE(picked->sample, std::size_t(0));
+        const auto anchor = picked->anchor;
+        QVERIFY(core.submittedMarkerPosition(*original, logicalSize));
+
+        // The original sample is still finite. Only the far-right quad has triangles.
+        range.validMask = {1, 0, 1, 1, 0, 0, 1, 1};
+        QVERIFY(show(2, true));
+        const auto isolated = core.followRangePick(anchor);
+        QVERIFY(isolated.sameResource);
+        QVERIFY(!isolated.sample);
+        QVERIFY(core.followRangePick({anchor.resource, 2, 0}).sample);
+        QVERIFY(show(3, false));
+        const auto point = core.followRangePick(anchor);
+        QVERIFY(point.sameResource && point.sample);
+        QCOMPARE(point.sample->sample, std::size_t(0));
+        QVERIFY(core.inspect(QPointF(40, 120), logicalSize));
+        QVERIFY(core.submittedMarkerPosition(*point.sample, logicalSize));
+
+        range.validMask.clear();
+        QVERIFY(show(4, true));
+        const auto restored = core.followRangePick(anchor);
+        QVERIFY(restored.sameResource && restored.sample);
+        QCOMPARE(restored.sample->sample, std::size_t(0));
+        QVERIFY(core.submittedMarkerPosition(*restored.sample, logicalSize));
+    }
+
+    void rangeAuxiliaryReadoutKeepsOriginalDigits_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("uint32-intensity") << 0;
+        QTest::newRow("float64-confidence") << 1;
+        QTest::newRow("uint64-named") << 2;
+        QTest::newRow("calibrated-and-missing") << 3;
+        QTest::newRow("int64-named") << 4;
+    }
+
+    void rangeAuxiliaryReadoutKeepsOriginalDigits()
+    {
+        QFETCH(int, kind);
+        const std::array<float, 4> z{0, 0, 0, 0};
+        const std::array<std::uint32_t, 4> intensity{4294967294U, 4294967295U, 17U, 0U};
+        const std::array<double, 4> confidence{.3, std::nextafter(.3, 1.), .5, 0.};
+        const std::array<std::uint64_t, 4> counts{9007199254740992ULL, 9007199254740993ULL, 17U, 0U};
+        const std::array<std::int64_t, 4> signedCounts{-9007199254740992LL, -9007199254740993LL, -17, 0};
+        const std::array<std::uint16_t, 4> calibrated{20, 21, 22, 23};
+        const std::array<std::uint8_t, 4> valid{1, 1, 0, 1};
+        GraphicsFrameBuilder builder;
+        const auto range = builder.addRange("range", 2, 2);
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range->lengthUnit = GraphicsLengthUnit::Millimeter;
+        range.addZ(z.data());
+        range.addIntensity(intensity.data());
+        range->intensity.invalidValue = 17U;
+        range.addConfidence(confidence.data());
+        range.addValidity(range->confidence, valid.data());
+        range.addScalarField("Count", counts.data());
+        range->scalarFields.back().values.invalidValue = 17U;
+        range.addScalarField("SignedCount", signedCounts.data());
+        range->scalarFields.back().values.invalidValue = -17;
+        range.addScalarField("Calibrated", calibrated.data());
+        range->scalarFields.back().values.scale = .125;
+        range->scalarFields.back().values.offset = .5;
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        const GraphicsRangeHandle handle(frame.value(), *frame.value().firstRange());
+        const auto topology = GraphicsRangeGeometry::detail::prepareRangeSurfaceTopology(handle);
+        auto payload = ge::rhi::makeDrawPayload(topology, handle, 20);
+        QVERIFY(payload);
+        std::get<ge::rhi::OrganizedSource>(*payload->source).inspectionResource = QStringLiteral("range");
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera(false, 5.0)));
+        core.setPayload(std::move(*payload));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        ge::rhi::RhiViewerWidget widget; // Format actual submitted samples; no widget show or native render.
+        const auto text = [&](int x, int y) {
+            const auto pick = core.followRangePick({QStringLiteral("range"), x, y});
+            return pick.sample ? widget.inspectionText(*pick.sample) : QString();
+        };
+        const auto first = text(0, 0), second = text(1, 0);
+        QVERIFY(!first.isEmpty() && !second.isEmpty());
+        if (kind == 0) {
+            QVERIFY2(first.contains(QStringLiteral("Intensity 4294967294  ")), qPrintable(first));
+            QVERIFY2(second.contains(QStringLiteral("Intensity 4294967295  ")), qPrintable(second));
+        } else if (kind == 1) {
+            QVERIFY2(first.contains(QStringLiteral("Confidence 0.3  ")), qPrintable(first));
+            QVERIFY2(second.contains(QStringLiteral("Confidence 0.30000000000000004  ")), qPrintable(second));
+        } else if (kind == 2) {
+            QVERIFY2(first.contains(QStringLiteral("Count 9007199254740992  ")), qPrintable(first));
+            QVERIFY2(second.contains(QStringLiteral("Count 9007199254740993  ")), qPrintable(second));
+        } else if (kind == 4) {
+            QVERIFY2(first.contains(QStringLiteral("SignedCount -9007199254740992  ")), qPrintable(first));
+            QVERIFY2(second.contains(QStringLiteral("SignedCount -9007199254740993  ")), qPrintable(second));
+        } else {
+            QVERIFY(first.endsWith(QStringLiteral("Calibrated 3")));
+            QVERIFY(second.endsWith(QStringLiteral("Calibrated 3.125")));
+            const auto missing = text(0, 1);
+            QVERIFY(!missing.isEmpty());
+            QVERIFY(!missing.contains("Intensity") && !missing.contains("Confidence") && !missing.contains("Count"));
+            QVERIFY(missing.endsWith(QStringLiteral("Calibrated 3.25")));
+            const auto zero = text(1, 1);
+            QVERIFY(zero.contains("Intensity 0  Confidence 0  Count 0  SignedCount 0  Calibrated 3.375"));
+        }
+    }
+
+    void directAuxiliaryReadoutKeepsOriginalDigits_data()
+    {
+        QTest::addColumn<bool>("surface");
+        QTest::addColumn<int>("kind");
+        for (const bool surface : {false, true})
+            for (const int kind : {0, 1, 2, 3, 4})
+                QTest::newRow(qPrintable(QString("%1-%2").arg(surface ? "surface" : "cloud").arg(kind)))
+                    << surface << kind;
+    }
+
+    void directAuxiliaryReadoutKeepsOriginalDigits()
+    {
+        QFETCH(bool, surface);
+        QFETCH(int, kind);
+        const std::array<float, 12> xyz{-5,-5,0, 5,-5,0, 5,5,0, -5,5,0};
+        const std::array<std::uint32_t, 6> triangles{0,1,2,0,2,3};
+        const std::array<std::uint32_t, 4> intensity{4294967294U, 4294967295U, 17U, 0U};
+        const std::array<double, 4> confidence{.3, std::nextafter(.3, 1.), .5, 0.};
+        const std::array<std::uint64_t, 4> counts{9007199254740992ULL, 9007199254740993ULL, 17U, 0U};
+        const std::array<std::int64_t, 4> signedCounts{-9007199254740992LL, -9007199254740993LL, -17, 0};
+        const std::array<std::uint16_t, 4> calibrated{20, 21, 22, 23};
+        const std::array<std::uint8_t, 4> valid{1, 1, 0, 1};
+        GraphicsFrameBuilder builder;
+        const auto populate = [&](const auto& geometry) {
+            geometry->lengthUnit = GraphicsLengthUnit::Millimeter;
+            geometry.addXyz(xyz.data());
+            geometry.addScalarField("Intensity", intensity.data());
+            geometry->scalarFields.back().values.invalidValue = 17U;
+            geometry.addScalarField("Confidence", confidence.data());
+            geometry.addValidity(geometry->scalarFields.back().values, valid.data());
+            geometry.addScalarField("Count", counts.data());
+            geometry->scalarFields.back().values.invalidValue = 17U;
+            geometry.addScalarField("SignedCount", signedCounts.data());
+            geometry->scalarFields.back().values.invalidValue = -17;
+            geometry.addScalarField("Calibrated", calibrated.data());
+            geometry->scalarFields.back().values.scale = .125;
+            geometry->scalarFields.back().values.offset = .5;
+        };
+        if (surface) {
+            const auto mesh = builder.addSurface("mesh", 4, 2);
+            populate(mesh);
+            mesh.addTriangles(triangles.data());
+        } else populate(builder.addPointCloud("cloud", 4));
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        auto payload = surface
+            ? ge::rhi::makeDrawPayload(GraphicsSurfaceHandle(frame.value(), *frame.value().firstSurface()), 22)
+            : ge::rhi::makeDrawPayload(GraphicsPointCloudHandle(frame.value(), *frame.value().firstPointCloud()), 22);
+        QVERIFY(payload);
+        OffscreenTarget fixture;
+        QString why;
+        QVERIFY2(fixture.createLogical(logicalSize, why), qPrintable(why));
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Scalar;
+        settings.scalarField = kind == 0 ? "Intensity" : kind == 1 ? "Confidence" : kind == 2 ? "Count"
+            : kind == 3 ? "Calibrated" : "SignedCount";
+        applyColors(core, settings);
+        core.setPayload(std::move(*payload));
+        QVERIFY(fixture.recordLogical(core, logicalSize, true));
+        ge::rhi::RhiViewerWidget widget;
+        const auto read = [&](int vertex) {
+            const std::array<QPointF, 4> meshClicks{QPointF(58,142),QPointF(142,142),QPointF(142,58),QPointF(58,58)};
+            const std::array<QPointF, 4> pointClicks{QPointF(50,150),QPointF(150,150),QPointF(150,50),QPointF(50,50)};
+            const auto pick = core.inspect((surface ? meshClicks : pointClicks)[vertex], logicalSize);
+            if (!pick) return QString();
+            const auto& hit = std::get<ge::rhi::PickedGeometryVertex>(*pick);
+            if (hit.vertex != std::size_t(vertex)) return QString();
+            return widget.inspectionText(*pick);
+        };
+        const auto first = read(0), second = read(1);
+        QVERIFY2(!first.isEmpty() && !second.isEmpty(), "The ordinary geometry picks must identify their known vertices.");
+        if (kind == 0) {
+            QVERIFY2(first.endsWith(QStringLiteral("Intensity 4294967294")), qPrintable(first));
+            QVERIFY2(second.endsWith(QStringLiteral("Intensity 4294967295")), qPrintable(second));
+        } else if (kind == 1) {
+            QVERIFY2(first.endsWith(QStringLiteral("Confidence 0.3")), qPrintable(first));
+            QVERIFY2(second.endsWith(QStringLiteral("Confidence 0.30000000000000004")), qPrintable(second));
+            QVERIFY(!read(2).contains("Confidence"));
+            QVERIFY(read(3).endsWith("Confidence 0"));
+        } else if (kind == 2) {
+            QVERIFY2(first.endsWith(QStringLiteral("Count 9007199254740992")), qPrintable(first));
+            QVERIFY2(second.endsWith(QStringLiteral("Count 9007199254740993")), qPrintable(second));
+            QVERIFY(!read(2).contains("Count"));
+            QVERIFY(read(3).endsWith("Count 0"));
+        } else if (kind == 4) {
+            QVERIFY2(first.endsWith(QStringLiteral("SignedCount -9007199254740992")), qPrintable(first));
+            QVERIFY2(second.endsWith(QStringLiteral("SignedCount -9007199254740993")), qPrintable(second));
+            QVERIFY(!read(2).contains("SignedCount"));
+            QVERIFY(read(3).endsWith("SignedCount 0"));
+        } else {
+            QVERIFY(first.endsWith(QStringLiteral("Calibrated 3")));
+            QVERIFY(second.endsWith(QStringLiteral("Calibrated 3.125")));
+            QVERIFY(read(2).endsWith("Calibrated 3.25"));
+            QVERIFY(read(3).endsWith("Calibrated 3.375"));
+        }
+    }
+
     void scalarImageShowsItsValues()
     {
         OffscreenTarget fixture;
@@ -3756,7 +4145,7 @@ private slots:
         QCOMPARE(vertexAt(56, 56), -1);
         const auto pick = core.inspect(QPointF(51, 51), logicalSize);
         QVERIFY(std::get<ge::rhi::PickedGeometryVertex>(*pick).scalars
-                == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 4.0}}));
+                == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 4.0)}));
 
         core.setSurfaceOptions({});
         QCOMPARE(vertexAt(120, 90), -1);

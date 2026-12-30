@@ -42,6 +42,12 @@ namespace GraphicsLoadFormatPlan
 Route routeForPath(const QString& path, const Context context)
 {
     const QString extension = QFileInfo(path).suffix().toLower();
+    // PNM is a family of formats: our color Save writes PPM. Only general
+    // Open uses the existing Qt PPM decoder when it recognizes the content.
+    // The explicit depth route, and grayscale PNM, remain PGM.
+    if (context == Context::File && extension == QLatin1String("pnm")
+        && QImageReader::imageFormat(path) == QByteArrayLiteral("ppm"))
+        return Route::Image;
     for (const auto& format : formats)
     {
         if (extension == QLatin1String(format.extension))
@@ -57,7 +63,8 @@ bool available(const Route route, const QString& extension)
     case Route::Unsupported:
         return false;
     case Route::Image:
-        return QImageReader::supportedImageFormats().contains(extension.toLatin1());
+        return QImageReader::supportedImageFormats().contains(
+            extension == QLatin1String("pnm") ? QByteArrayLiteral("ppm") : extension.toLatin1());
     case Route::Ply: case Route::Stl: case Route::Obj:
     case Route::Vtp: case Route::Vti: case Route::Vts: case Route::DepthPng:
 #if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)

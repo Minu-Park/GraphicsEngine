@@ -1957,8 +1957,8 @@ void PlotViewWidget::setProjectionAxis(const Qt::Orientation axis)
     m_hoveredRangeIndex = -1;
     m_viewRangeActive = false;
     refreshAxisRange();
-    m_readout->clearReadout();
     updateInteractionModeControls();
+    updateReadout(); // Restored completed intervals already have a comparison, without any new hover.
     update();
 }
 
@@ -3029,8 +3029,13 @@ void PlotViewWidget::selectHoverAtX(double xValue)
 
 int PlotViewWidget::inspectIndexAtX(const AnalysisSeries& series, double x) const
 {
-    return m_data.mode == AnalysisMode::Histogram && series.hasExactBins ? histogramBinIndexAtX(series, x)
-        : m_data.mode == AnalysisMode::ProjectionProfile ? nearestSampleIndexByX(series, x) : nearestFiniteSampleIndex(series, x);
+    if (m_data.mode == AnalysisMode::Histogram && series.hasExactBins)
+        return histogramBinIndexAtX(series, x);
+    // Both profiles preserve a sample's X even when its Y measurement is
+    // unavailable. Skipping an explicit gap would borrow another position.
+    if (m_data.mode == AnalysisMode::ProjectionProfile || m_data.mode == AnalysisMode::LineProfile)
+        return nearestSampleIndexByX(series, x);
+    return nearestFiniteSampleIndex(series, x);
 }
 
 PlotInteractionState PlotViewWidget::interactionState() const

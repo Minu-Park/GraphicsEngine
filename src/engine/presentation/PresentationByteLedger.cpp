@@ -435,17 +435,23 @@ void PresentationByteLedger::markTaken(const std::uint64_t sequence)
     updatePeaks();
 }
 
-void PresentationByteLedger::releaseInFlight(const std::uint64_t sequence)
+PresentationByteLedger::Storage PresentationByteLedger::takeInFlight(const std::uint64_t sequence)
 {
     const auto inFlight = m_inFlightFrames.find(sequence);
     if (inFlight == m_inFlightFrames.end())
     {
-        return;
+        return {};
     }
     Storage storage = std::move(inFlight->second);
     m_inFlightFrames.erase(inFlight);
     releaseInFlightRefs(storage);
     updatePeaks();
+    return storage;
+}
+
+void PresentationByteLedger::releaseInFlight(const std::uint64_t sequence)
+{
+    (void)takeInFlight(sequence);
 }
 
 void PresentationByteLedger::markApplied(const std::uint64_t sequence, const std::string& sourceId)

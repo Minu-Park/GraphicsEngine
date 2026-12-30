@@ -50,7 +50,10 @@ Grid participation is a deterministic two-pass claim over attached tabs
 (`TabLayout::recomputeClaims`): Image/Range-anchored tabs claim their own anchor first,
 then 3D-anchored tabs in stable strip order claim at most one unclaimed cohort
 2D target (Image2D before Range2D); genuinely 3D-only tabs never participate, and
-`sourceLayoutAvailable` requires at least two claimed cells. Tab-local mode,
+`sourceLayoutAvailable` requires at least two claimed cells. An image anchor's explicit
+registration target is part of the allocation-free warm topology comparison. A changed
+registration re-enters reconciliation, including representative revocation and
+Grid claims, without replacing surviving tab identities. Tab-local mode,
 preference, channel, color view, visual options, appearances and saved 3D camera
 live on the tab entry and are mirrored into the host only for the active tab
 (`syncActiveTabState`, `loadTabState`, `switchActiveTab`), so editing one tab
@@ -111,7 +114,11 @@ detach of A stays `[A,B,C]`. On attach, the 2D page is reparented through
 with the page widget), while 3D state binds directly to the destination host's
 single preinitialized `View3DBackend` (GE-07) via `loadTabState`; analysis
 results are reprojected with `presentResults` as shared immutable handles and
-captured Live bindings rebind onto the destination panel. Commits forward the
+captured Live bindings rebind onto the destination panel by exact retained plot
+result ID, not the latest result of a shared region and mode. Live recalculation
+may clear the exposed immutable result ID; its binding remembers the exact
+retained record for transfer, without changing Live history or recalculation
+policy. Commits forward the
 exact shared root to every Detached GV hosting a tab of the committed source
 (`applyAuthoritativeRevisionToDetachedHost`) regardless of the originating host's
 visibility, and `forwardSourcePagePayloads` resolves pages by anchor identity so

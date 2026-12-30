@@ -65,6 +65,8 @@ struct PageEntry
     std::string resourceId;
     std::string displayName;
     std::string groupId;
+    /** Explicit image registration target when this anchor was reconciled. */
+    std::string registeredResourceId;
     DataTabAnchorKind anchorKind = DataTabAnchorKind::Image;
     bool range = false;
     /** Authoritative source revision forwarded to this page by its latest commit. */
@@ -162,7 +164,7 @@ void bindTabCohort(const SourceSlot& slot, PageEntry& tab);
 
 /**
  * @brief True when the slot root needs no tab change for a commit of this admission sequence.
- * @details The same resources in the same order with the same groups reuse every tab. A closed
+ * @details The same resources in the same order with the same groups and image registrations reuse every tab. A closed
  *          tab that this commit may recreate needs `reconcileTabs()`. Allocates nothing.
  */
 [[nodiscard]] bool tabsMatchRoot(const SourceSlot& slot, std::uint64_t admissionSequence);
