@@ -57,6 +57,24 @@ namespace graphics_frame_detail
         && (identity.authority == GraphicsFormatAuthority::Pfnc || identity.authority == GraphicsFormatAuthority::GigEVision);
 }
 
+/**
+ * Why this version cannot read the samples of a channel although their description is complete, or null: a later version
+ * described them with an enumerator that this one does not have. The channel has a position in an existing part.
+ */
+[[nodiscard]] inline const char* laterKindProblem(const GraphicsSampleComponentLayout& layout,
+                                                  const GraphicsChannel& channel) noexcept
+{
+    const auto& position = *channel.position;
+    const auto& part = layout.parts[position.part];
+    if (part.kind > GraphicsSampleStorageKind::Opaque) return "this version does not know how the part is stored";
+    if (part.raster && part.raster->boundary > GraphicsSampleRowBoundary::ImageContinuous)
+        return "this version does not know how the rows of the part follow each other";
+    if (channel.type > GraphicsSampleType::Float) return "this version does not know the type of the samples";
+    if (position.byteOrder > GraphicsSampleByteOrder::NotApplicable) return "this version does not know the byte order";
+    if (position.bitOrder > GraphicsSampleBitOrder::NotApplicable) return "this version does not know the bit order";
+    return nullptr;
+}
+
 /** Whether the channels that a producer declares are complete enough to be stored and read. */
 [[nodiscard]] inline const char* declaredChannelProblem(const GraphicsSampleComponentLayout& layout) noexcept
 {
@@ -79,6 +97,8 @@ namespace graphics_frame_detail
         if (part.kind == GraphicsSampleStorageKind::Encoded || part.encoding)
             return "compressed samples have no position";
         if (position.bitRanges.size() > kMaximumBitRanges) return "a channel has too many bit ranges";
+        // The frame keeps what a later version describes. The reader of the channel tells the reason.
+        if (laterKindProblem(layout, channel) != nullptr) continue;
         if (const char* const problem = channelProblem(channel, position)) return problem;
     }
     return nullptr;
@@ -104,33 +124,18 @@ namespace graphics_frame_detail
             return "the documented standard part layout needs a canonical standard identity";
         if (!extentValid(part.extent)) return "the part extent is not positive";
         if (part.firstBitOffset > 7U) return "the first sample bit is outside its first byte";
-        switch (part.kind)
-        {
-        case GraphicsSampleStorageKind::Raster:
-        case GraphicsSampleStorageKind::Array:
-        case GraphicsSampleStorageKind::Encoded:
-        case GraphicsSampleStorageKind::Opaque:
-            break;
-        default: return "a source part has an unknown storage kind";
-        }
-        if (part.raster)
+        // A later storage kind or row boundary has rules that this version does not know.
+        if (part.raster && part.kind <= GraphicsSampleStorageKind::Opaque)
         {
             if (part.kind != GraphicsSampleStorageKind::Raster)
                 return "a non-raster part has a row layout";
-            switch (part.raster->boundary)
-            {
-            case GraphicsSampleRowBoundary::LinePadded:
-                if (part.raster->rowStrideBits && *part.raster->rowStrideBits == 0U)
-                    return "a declared row stride is zero";
-                break;
-            case GraphicsSampleRowBoundary::ImageContinuous:
-                if (part.raster->rowStrideBits)
-                    return "an image-continuous part cannot declare line-padded row strides";
-                break;
-            default: return "a source part has an unknown row boundary";
-            }
+            if (part.raster->boundary == GraphicsSampleRowBoundary::LinePadded && part.raster->rowStrideBits
+                && *part.raster->rowStrideBits == 0U)
+                return "a declared row stride is zero";
+            if (part.raster->boundary == GraphicsSampleRowBoundary::ImageContinuous && part.raster->rowStrideBits)
+                return "an image-continuous part cannot declare line-padded row strides";
         }
-        // Missing source facts may prevent interpretation. They do not prevent retaining the bytes.
+        // Missing or later source facts may prevent interpretation. They do not prevent retaining the bytes.
     }
     return declaredChannelProblem(layout);
 }
@@ -145,8 +150,8 @@ namespace graphics_frame_detail
         const auto& part = source.layout.parts[i];
         const auto& bytes = source.partBytes[i];
         if (bytes.empty()) return "a source part has no readable bytes";
-        if (part.raster && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded
-            && part.raster->rowStrideBits && part.extent && part.extent->height)
+        if (part.kind == GraphicsSampleStorageKind::Raster && part.raster
+            && part.raster->boundary == GraphicsSampleRowBoundary::LinePadded && part.raster->rowStrideBits && part.extent && part.extent->height)
         {
             // A shortened transfer can end anywhere. The samples behind the end are missing.
             if (!part.rowStartBit(*part.extent->height - 1U)) return "the declared rows are too far apart";

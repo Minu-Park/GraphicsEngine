@@ -401,12 +401,6 @@ void refusedDeclarations()
         assert(!result && result.error() == GraphicsFrameError::InvalidInput);
         assert(std::string(result.reason()).find(reason) != std::string::npos);
     };
-    refuse("a standard format has its own channels", [](Layout& layout) {
-        layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
-    });
-    refuse("a standard format has its own channels", [](Layout& layout) {
-        layout.standardLayoutFormat = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
-    });
     refuse("a channel refers to a part that does not exist", [](Layout& layout) { layout.channels[0].position->part = 1U; });
     refuse("compressed samples have no position",
            [](Layout& layout) { layout.parts[0].kind = GraphicsSampleStorageKind::Encoded; });
@@ -426,6 +420,75 @@ void refusedDeclarations()
         layout.channels.clear();
         layout.mosaic = GraphicsMosaicPattern{1U, 1U, {GraphicsChannelRole::Red}};
     });
+}
+
+/** A later version can describe a format that a producer had to describe itself. Its frames must keep their meaning. */
+void declaredChannelsCount()
+{
+    const GraphicsFormatIdentity mono8{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+    for (const bool reported : {true, false})
+    {
+        auto layout = vendorLayout(2, 1);
+        if (reported) layout.format = mono8;
+        else layout.standardLayoutFormat = mono8;
+        layout.channels.push_back(wordChannel<std::int8_t>(GraphicsChannelRole::CoordinateC, 2));
+        layout.channels.push_back(wordChannel<std::uint8_t>(GraphicsChannelRole::Confidence, 2));
+        layout.channels[1].position->firstBit = 16U;
+        Producer producer;
+        producer.add("source", layout, std::vector<std::uint8_t>{0xFFU, 0x80U, 7U, 9U});
+        const GraphicsFrame frame = producer.publish();
+        const auto channels = graphicsChannelLayout(frame.sourceComponents()[0].payload.layout);
+        assert(channels.problem == nullptr && channels.channels.size() == 2U);
+        assert(channels.channels[0].role == GraphicsChannelRole::CoordinateC);
+        const auto height = frame.read(GraphicsChannelRef{"source", 0U});
+        const auto confidence = frame.read(GraphicsChannelRef{"source", 1U});
+        assert(height && height.value(0, 0) == -1.0 && height.value(1, 0) == -128.0);
+        assert(confidence && confidence.value(0, 0) == 7.0 && confidence.value(1, 0) == 9.0);
+    }
+}
+
+/** What a later version describes in a way that this one does not know is kept and is not read. */
+void laterDescriptionsAreKept()
+{
+    using Layout = GraphicsSampleComponentLayout;
+    const auto keep = [](const std::string_view reason, const bool standard, const std::function<void(Layout&)>& change) {
+        auto layout = vendorLayout(2, 1);
+        layout.parts[0].kind = GraphicsSampleStorageKind::Raster;
+        layout.parts[0].raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 16U};
+        if (standard) layout.format = GraphicsFormatIdentity{GraphicsFormatAuthority::Pfnc, 0x01080001U, std::nullopt, {}};
+        else layout.channels.push_back(wordChannel<std::uint8_t>(GraphicsChannelRole::CoordinateC, 2));
+        change(layout);
+        Producer producer;
+        producer.add("later", layout, std::vector<std::uint8_t>{1U, 2U});
+        producer.add<std::uint8_t>("known", 2, 1, {3U, 4U});
+        const GraphicsFrame frame = producer.publish();
+        const auto& kept = frame.sourceComponents()[0].payload;
+        assert(kept.partBytes[0].size() == 2U && kept.partBytes[0][1] == 2U);
+        assert(kept.layout.parts[0].kind == layout.parts[0].kind);
+        assert(kept.layout.parts[0].raster->boundary == layout.parts[0].raster->boundary);
+        const auto channels = graphicsChannelLayout(kept.layout);
+        assert(channels.problem == reason && channels.channels.size() == 1U && !channels.channels[0].position);
+        GraphicsField field;
+        field.samples = {"later", 0U};
+        checkUnreadable(frame.read(field), reason);
+        assert(frame.read(field.samples).problem() == reason);
+        assert(frame.read(GraphicsChannelRef{"known", 0U}).value(1, 0) == 4.0);
+    };
+    const auto kind = static_cast<GraphicsSampleStorageKind>(200);
+    const auto boundary = static_cast<GraphicsSampleRowBoundary>(200);
+    for (const bool standard : {false, true})
+    {
+        keep("this version does not know how the part is stored", standard,
+             [=](Layout& layout) { layout.parts[0].kind = kind; });
+        keep("this version does not know how the rows of the part follow each other", standard,
+             [=](Layout& layout) { layout.parts[0].raster->boundary = boundary; });
+    }
+    keep("this version does not know the type of the samples", false,
+         [](Layout& layout) { layout.channels[0].type = static_cast<GraphicsSampleType>(200); });
+    keep("this version does not know the byte order", false,
+         [](Layout& layout) { layout.channels[0].position->byteOrder = static_cast<GraphicsSampleByteOrder>(200); });
+    keep("this version does not know the bit order", false,
+         [](Layout& layout) { layout.channels[0].position->bitOrder = static_cast<GraphicsSampleBitOrder>(200); });
 }
 
 void declaredMosaicIsKept()
@@ -541,6 +604,8 @@ int main()
     unreadableFieldsTellWhy();
     channelsOfOneComponentAreIndependent();
     refusedDeclarations();
+    declaredChannelsCount();
+    laterDescriptionsAreKept();
     declaredMosaicIsKept();
     imagesHaveWholeColors();
     gigeVisionSharesPfncFormats();

@@ -15,7 +15,8 @@ has no Qt, VTK or operating system dependency.
 - A record is a sequence of fields: `u32 id`, `u32 size`, then `size` bytes. Everything is little-endian.
 - A number has 8 bytes: a two's complement integer or an IEEE 754 double. A boolean and an enumerator are integers.
   Several doubles follow each other in one field.
-- A text is UTF-8 without a terminator, at most 65536 bytes unless a format sets another limit.
+- A text is UTF-8 without a terminator, at most 65536 bytes unless a format sets another limit. A frame can have no other
+  text: publishing it refuses one and names it.
 - A field can be a record of its own, also one that another function writes and reads.
 
 These rules permit additive tagged fields without changing the record syntax:
@@ -68,7 +69,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Source part samples | 1 samples (bytes) |
 | Source layout | 1 schema (1), 2 reported format identity (optional), 3 reported format name, 4 extent (optional), 5 component address, 6 part layout (list), 7 documented standard physical format (optional), 8 declared channel (list), 9 declared mosaic pattern (optional) |
 | Channel | 1 role, 2 sample type, 3 bits, 4 columns per sample, 5 rows per sample, 6 sample position (optional) |
-| Sample position | 1 part index, 2 first bit, 3 group step in bits, 4 columns of a group, 5 row step in bits (signed), 6 word bits, 7 byte order, 8 bit order, 9 bit range (list): 1 first bit, 2 bits |
+| Sample position | 1 part index, 2 first bit, 3 group step in bits, 4 columns of a group, 5 row step in bits (signed), 6 word bits, 7 byte order, 8 bit order, 9 bit range (list): 1 first bit, 2 bits, 10 a group of columns continues in the next row |
 | Mosaic pattern | 1 columns, 2 rows, 3 color (list): 1 channel role |
 | Format identity | 1 authority, 2 code (u64), 3 namespace code (optional u64), 4 vendor authority |
 | Extent | 1 width, 2 height (optional u64) |
@@ -79,9 +80,8 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Optional u64 | 1 number (may be zero; presence is conveyed by the containing record) |
 | Samples | 1 storage, 2 offset in bytes, 3 count of values |
 
-An enumerator has the value that it has in the frame types, so an enumerator never gets another value either. One that
-the reader does not know passes through in the capture information. Elsewhere it decides how samples are read, so
-publishing refuses the frame. The Range coordinate mode 3 (`AffinePhysical`) uses fields 25 and 26 together with the
+An enumerator has the value that it has in the frame types, so an enumerator never gets another value either.
+The Range coordinate mode 3 (`AffinePhysical`) uses fields 25 and 26 together with the
 X/Y scales and offsets, and a consumer must understand that complete basis.
 
 A record holds at most 4096 resources of a kind, 65535 scalar fields of a resource, 65535 ordered parts of a source
@@ -100,11 +100,27 @@ mandatory even in a standalone record.
 `writeGraphicsSampleLayoutRecord()` and `readGraphicsSampleLayoutRecord()` expose exactly this same nested record
 when a consumer needs layout facts independently of the physical storage references.
 
+## Later versions
+
+A record of a later 1.x version can have enumerators that the reader does not know. The frame is still published. What
+depends on such a value stays as it is, and the rest can be used:
+
+| Unknown | Effect |
+| --- | --- |
+| Storage kind of a part, row boundary, sample type, byte order or bit order of a declared channel | The bytes are kept. The channels in that part, or that channel, cannot be read, and their readers tell the reason |
+| Role of a channel | The channel can be read. An image with several channels of which one has such a role is not shown |
+| Matrix or range of a YCbCr image | Each channel can be read. The image is not shown, because its colors would be guessed |
+| Position of chroma, domain and sample kind of a field, clock, content, distortion model, type of an attribute | Kept, no effect |
+| Length unit, X/Y coordinate mode, registration, state of a coverage region | Publishing refuses the frame, because its geometry could be misread |
+
+A value inside the known ones that contradicts the others is a mistake of the producer and is refused as before. A later
+version therefore gives a new way to store or to read samples a new enumerator. A new field alone would be skipped, and the
+samples would be read in the old way.
+
 ## Writing and reading
 
 - `writeGraphicsFrameRecord()` appends the record of a frame. It asks a `GraphicsSampleLocator` for the storage index and
-  offset of each sample array. It refuses a text that is not UTF-8 or too long, because no reader would take it, and then
-  leaves the output as it was.
+  offset of each sample array. If it refuses one, the output stays as it was.
 - `readGraphicsFrameRecord()` publishes the frame of a record on the context of the caller. It asks a
   `GraphicsSampleProvider` for the samples at each place, which refuses a place outside its storage. The samples of the
   frame are that storage, not copies. The error of the provider is passed on.

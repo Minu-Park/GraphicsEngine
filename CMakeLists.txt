@@ -98,6 +98,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsSourceFormat.h
     include/GraphicsEngine/frame/GraphicsSpan.h
     include/GraphicsEngine/frame/GraphicsStandardChannels.h
+    include/GraphicsEngine/frame/GraphicsText.h
     include/GraphicsEngine/frame/GraphicsWriteLayout.h
     include/GraphicsEngine/frame/GraphicsWriteRegion.h
     include/GraphicsEngine/frame/MeasurementField.h
@@ -235,11 +236,13 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     set_target_properties(GraphicsEngineFrameWireTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_include_directories(GraphicsEngineFrameWireTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_features(GraphicsEngineFrameWireTests PRIVATE cxx_std_17)
+    target_link_libraries(GraphicsEngineFrameWireTests PRIVATE GraphicsEngine::Contracts)
     add_test(NAME GraphicsEngineFrameWireTests COMMAND GraphicsEngineFrameWireTests)
     add_executable(GraphicsEngineTaggedRecordTests tests/TaggedRecordTests.cpp)
     set_target_properties(GraphicsEngineTaggedRecordTests PROPERTIES AUTOMOC OFF AUTORCC OFF AUTOUIC OFF)
     target_include_directories(GraphicsEngineTaggedRecordTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_features(GraphicsEngineTaggedRecordTests PRIVATE cxx_std_17)
+    target_link_libraries(GraphicsEngineTaggedRecordTests PRIVATE GraphicsEngine::Contracts)
     add_test(NAME GraphicsEngineTaggedRecordTests COMMAND GraphicsEngineTaggedRecordTests)
     add_executable(GraphicsEngineFrameRecordTests
         tests/GraphicsFrameRecordTests.cpp tests/GraphicsCaptureFixture.h tests/GraphicsJpegSourceFixture.h)

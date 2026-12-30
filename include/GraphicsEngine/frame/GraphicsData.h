@@ -280,15 +280,12 @@ struct InitialView3D
 
 namespace graphics_frame_detail
 {
+/** How many scalar fields a resource can have. */
+inline constexpr std::size_t kMaximumScalarFields = 65535U;
+
 [[nodiscard]] inline bool isKnown(const GraphicsLengthUnit unit) noexcept
 {
     return static_cast<unsigned>(unit) <= static_cast<unsigned>(GraphicsLengthUnit::Unspecified);
-}
-
-[[nodiscard]] inline bool isKnown(const MeasurementFieldDescriptor& field) noexcept
-{
-    return static_cast<unsigned>(field.domain) <= static_cast<unsigned>(MeasurementValueDomain::Displayed)
-        && static_cast<unsigned>(field.sampleKind) <= static_cast<unsigned>(MeasurementSampleKind::Scalar);
 }
 
 /** Why a field cannot be used, or null. An empty field is not a problem. */
@@ -303,9 +300,7 @@ namespace graphics_frame_detail
 [[nodiscard]] inline const char* scalarFieldProblem(const ScalarField& field) noexcept
 {
     if (!field.values) return "a scalar field has no samples";
-    if (const char* const problem = fieldProblem(field.values)) return problem;
-    if (!isKnown(field.descriptor)) return "a scalar field has an unknown domain or sample kind";
-    return nullptr;
+    return fieldProblem(field.values);
 }
 
 /** Whether a scalar field of a Range cannot have this name, because a field that every Range can have uses it. */
@@ -332,8 +327,7 @@ namespace graphics_frame_detail
         return "explicit X/Y coordinates are missing";
     if (range.xyCoordinateMode != RangeFrameXYCoordinateMode::ExplicitXY && range.x)
         return "X and Y samples need the ExplicitXY coordinate mode";
-    if (!isKnown(range.rangeField) || !isKnown(range.intensityField) || !isKnown(range.confidenceField))
-        return "a field descriptor has an unknown domain or sample kind";
+    if (range.scalarFields.size() > kMaximumScalarFields) return "there are too many scalar fields";
     for (std::size_t index = 0U; index < range.scalarFields.size(); ++index)
     {
         const std::string& name = range.scalarFields[index].name;
@@ -372,6 +366,7 @@ namespace graphics_frame_detail
     if (points.color && !(points.color.red && points.color.green && points.color.blue))
         return "a color needs red, green and blue";
     if (!isKnown(points.lengthUnit)) return "the length unit is unknown";
+    if (points.scalarFields.size() > kMaximumScalarFields) return "there are too many scalar fields";
     for (const ScalarField& field : points.scalarFields)
         if (const char* const problem = scalarFieldProblem(field)) return problem;
     return nullptr;

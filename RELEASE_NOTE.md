@@ -9,6 +9,12 @@
 
 - A frame that a host still holds can be offered to a reader, for example a script, after its device released the buffers or its process ended. Such an offer was refused as `StaleBacking` before, so a script could fail once when it was applied to the image that was still shown after Live had stopped.
 
+- `publish()` refuses a text that is not UTF-8 or longer than 64 KiB, and more than 4096 resources of one kind, and names what is wrong. Such a frame was published before and could then not be handed to a script or another process.
+
+- Channels that a producer declares always count, also for a standard format. A frame with declared channels therefore keeps its meaning when a later version describes the format itself. `publish()` refused them for a known format before, so an old file could have become unreadable.
+
+- A frame of a later version that uses an enumerator this version does not know, for example a new storage kind or sample type, is no longer refused as a whole. The bytes stay, and only the channels concerned cannot be read. See [later versions](docs/architecture/frame-record.md#later-versions).
+
 - An image keeps its colors when its samples are edited. `GraphicsFrameBuilder::edit()` writes the matrix and the range that the name of a `YCbCr601`, `YCbCr709` or `YCbCr2020` format means to `GraphicsImage::color`. Previously the edited copy was shown with BT.601 and the full range.
 
 - A Range has any number of further measurements besides intensity and confidence, for example a reflectance, a width or a second echo. `RangeFrame::scalarFields` names them, and `addScalarField<T>()` adds one with a type, calibration, unit and validity of its own. The channel menu of the 2D view and the Rainbow field in the settings offer them by name; hover, statistics, histograms and profiles read their original numbers. Derived points keep them, and so do GFD, VTI and VTS files, including those in VTI and VTS files of other programs. The Rainbow field also offers the named fields of point clouds and surfaces. `RangeFrameChannel` is no longer a public type.

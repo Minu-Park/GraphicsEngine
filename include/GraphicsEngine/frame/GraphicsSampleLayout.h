@@ -196,7 +196,8 @@ struct GraphicsSampleComponentLayout
      */
     std::optional<GraphicsFormatIdentity> standardLayoutFormat;
     /** How to read a format that GraphicsEngine does not know. Leave this empty for a standard format, whose channels
-     * GraphicsEngine derives itself. The size of the component is `extent`.
+     * GraphicsEngine derives itself. Channels that are given here always count, also when a later version knows the
+     * format. The size of the component is `extent`.
      */
     std::vector<GraphicsChannel> channels;
     /** The filter of a declared channel with the role Mosaic. */

@@ -4,7 +4,8 @@
 
 `GraphicsFrame::isValid()` and `validationFailureReason()` share an allocation-free
 rule evaluator returning an error enum and borrowed resource context. Only the
-rejection formatter constructs strings; valid admission copies no IDs. Duplicate
+rejection formatter constructs strings; valid admission copies no IDs. Every text must be UTF-8 and at most 64 KiB
+long, and a frame has at most 4096 resources of one kind and 65535 scalar fields in a resource. Duplicate
 IDs retain quadratic comparisons over normally small resource collections.
 `graphics_frame_detail::payloadProblem()` holds the rules of one payload and the text for
 each. A frame that passes can be written to a GFD file and to the frame wire, apart from the
@@ -23,7 +24,8 @@ include for the frame types. The rules that a producer sees are in [the API desi
 - `GraphicsFrameBuilder` is the public class. It calculates sizes and offsets and leaves
   storage and publication to `GraphicsFrameAssembler`, which places samples through
   `reserve<T>()`, `copy()`, `adopt()` and `borrow()`.
-- Names that no consumer needs are in the namespace `graphics_frame_detail`: the assembler,
+- Names that no consumer needs are in the namespaces `graphics_frame_detail`, `graphics_channel_table` and
+  `graphics_channel_detail`, which can change in any version: the assembler,
   allocations, contexts, content pools, write regions and layout planning. GraphicsEngine
   code and a host that supplies frame memory include `src/engine/GraphicsFrameInternals.h`,
   which brings them into the global namespace and is not installed.
@@ -238,9 +240,11 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   deprecated identities.
 - For any other format the producer declares `layout.channels`, and
   `layout.mosaic` for a color filter. `publish()` refuses a declaration that is
-  not complete or that belongs to a standard format, and tells why. A channel
-  without a position is kept as known but unreadable. Frame records and GFD
-  files store declared channels with the layout.
+  not complete, and tells why. A channel without a position is kept as known but
+  unreadable. Frame records and GFD files store declared channels with the layout.
+- Declared channels always count, also for a standard format. A later version can
+  describe a format that a producer had to describe itself, and a stored frame must
+  keep its meaning. A producer leaves them out for a format that GraphicsEngine knows.
 - A missing fact, such as the distance between rows or the byte order of 16-bit
   words, is a `problem` with a text. It is never guessed.
 - A sample beyond the received bytes is missing: `value()` returns nothing and a
@@ -343,6 +347,10 @@ From 1.0.0 the following stays within a major version:
 
 - Source that uses the public names keeps compiling. A new member of a structure is therefore appended.
 - An enumerator that a frame record or a GFD file stores keeps its value, and a new one is only appended.
+- A new way to store samples gets a new enumerator, for example of `GraphicsSampleStorageKind` or `GraphicsSampleType`,
+  and never only a new field. An older reader skips a field that it does not know, but it does not read samples whose
+  enumerator it does not know. See [later versions](frame-record.md#later-versions).
+- Declared channels of a source component keep their meaning when the table of standard formats grows.
 
 The headers need C++17 or newer, and files of different language modes can meet in one program. A header therefore has no
 `static const` object of a class type: use `graphics_frame_detail::defaultValue<T>()`, which explains why.

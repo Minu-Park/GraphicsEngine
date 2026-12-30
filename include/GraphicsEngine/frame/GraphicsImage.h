@@ -85,9 +85,6 @@ namespace graphics_frame_detail
     if (!image.channels.front()) return "there are no samples";
     for (std::size_t i = 1U; i < image.channels.size(); ++i)
         if (image.channels[i] && !image.channels[i - 1U]) return "there is a gap between the channels";
-    if (image.color.matrix > GraphicsColorMatrix::Bt2020 || image.color.range > GraphicsColorRange::Limited
-        || image.color.chromaPosition > GraphicsChromaPosition::Centered)
-        return "the description of the colors is unknown";
     return image.significantBits <= 64U ? nullptr : "a sample cannot have so many bits";
 }
 

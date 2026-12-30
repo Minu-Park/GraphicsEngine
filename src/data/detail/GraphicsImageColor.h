@@ -25,6 +25,12 @@ namespace graphics::detail {
     return color;
 }
 
+/** Whether this version can turn luma and chroma into red, green and blue; a later one can describe other colors. */
+[[nodiscard]] inline bool isKnownColor(const GraphicsColorDescription& color) noexcept
+{
+    return color.matrix <= GraphicsColorMatrix::Bt2020 && color.range <= GraphicsColorRange::Limited;
+}
+
 [[nodiscard]] inline bool isFullRangeBt601(const GraphicsColorDescription& color) noexcept
 {
     return color.matrix == GraphicsColorMatrix::Bt601 && color.range == GraphicsColorRange::Full;

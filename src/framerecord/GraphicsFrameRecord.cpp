@@ -13,8 +13,8 @@ namespace
 using TaggedRecord::FieldId;
 using TaggedRecord::Problem;
 
-inline constexpr std::size_t kMaximumResources = 4096U;
-inline constexpr std::size_t kMaximumScalarFields = 65535U;
+using graphics_frame_detail::kMaximumResources;
+using graphics_frame_detail::kMaximumScalarFields;
 
 [[nodiscard]] GraphicsFrameError errorOf(const Problem problem) noexcept
 {

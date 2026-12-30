@@ -3056,10 +3056,10 @@ void GraphicsSceneFileLoaderTests::gfdHasNoFixedArraySizeLimit()
 
 void GraphicsSceneFileLoaderTests::gfdHasNoFixedItemCountLimit()
 {
-    // Above the former caps of 1024 sources, 64 scalar fields and 1 MiB strings.
+    // The file has no limit of its own. A text can be as long as a frame permits.
     constexpr int sourceCount = 1100;
     constexpr int fieldCount = 100;
-    const std::string longName(3U * 1024U * 1024U, 'n');
+    const std::string longName(65536U, 'n');
     GraphicsFrameAssembler builder;
     CloudSamples cloud = makePointCloud();
     for (int index = 0; index < fieldCount; ++index)
@@ -3712,7 +3712,8 @@ void GraphicsSceneFileLoaderTests::gfdStoresEveryFrameThatCanBePublished()
     if (field == QLatin1String("image color"))
         builder.content().images.back().payload.color.matrix = static_cast<GraphicsColorMatrix>(200);
     const auto published = std::move(builder).publish();
-    const bool valid = field == QLatin1String("none");
+    // What this version does not know about colors and fields does not change how samples are read.
+    const bool valid = QStringList{"none", "field domain", "field sample kind", "image color"}.contains(field);
     QCOMPARE(published.hasValue(), valid);
     QCOMPARE(published.reason().empty(), valid);
     if (!valid) return;
@@ -3722,7 +3723,13 @@ void GraphicsSceneFileLoaderTests::gfdStoresEveryFrameThatCanBePublished()
     const QString path = directory.filePath(QStringLiteral("scene.gfd"));
     const auto saved = GraphicsSceneFileIO::saveGraphicsFrame(published.value(), path);
     QVERIFY2(saved.success, qPrintable(saved.error));
-    QVERIFY(GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local()).succeeded());
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const RangeFrame& before = published.value().ranges()[0].payload;
+    const RangeFrame& after = loaded.frame.ranges()[0].payload;
+    QVERIFY(after.rangeField.domain == before.rangeField.domain);
+    QVERIFY(after.rangeField.sampleKind == before.rangeField.sampleKind);
+    QVERIFY(loaded.frame.images()[0].payload.color.matrix == published.value().images()[0].payload.color.matrix);
 }
 
 void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()

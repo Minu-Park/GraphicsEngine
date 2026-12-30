@@ -808,9 +808,6 @@ void errorsSayWhatIsWrong()
            }) == "range resource=range: the X/Y coordinate mode is unknown");
     assert(rejected([](auto&, Range& range) { range->xyCoordinateMode = RangeFrameXYCoordinateMode::ExplicitXY; })
            == "range resource=range: explicit X/Y coordinates are missing");
-    assert(rejected([](auto&, Range& range) {
-               range->intensityField.domain = static_cast<MeasurementValueDomain>(9);
-           }) == "range resource=range: a field descriptor has an unknown domain or sample kind");
     assert(rejected([](auto&, Range& range) { range.initialView() = InitialView3D{{0.0, nan, 1.0}}; })
            == "range resource=range has an initial view that is not finite");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) {

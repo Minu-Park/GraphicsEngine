@@ -177,6 +177,37 @@ private slots:
         compareCopy(publishedImage(generic), Format::RGB8, {255, 255, 255, 255, 255, 255});
     }
 
+    void colorsOfALaterVersionAreNotGuessed()
+    {
+        using namespace GraphicsStandardYcbcr420SourceFixture;
+        const std::array<int, 2> strides{6, 8};
+        const auto parts = bytes(strides);
+        const auto refused = [&](const GraphicsColorDescription& color, const Role chroma) {
+            GraphicsSampleComponentLayout described = layout(strides);
+            described.channels = graphicsChannelLayout(described).channels;
+            described.channels[1].role = chroma;
+            GraphicsFrameBuilder builder;
+            const auto original = builder.addSourceComponent("original", described,
+                {{parts[0].data(), parts[0].size()}, {parts[1].data(), parts[1].size()}});
+            builder.addImage("image", original)->color = color;
+            const auto frame = builder.publish();
+            if (!frame) return false;
+            const auto image = imageHandle(frame.value());
+            // Each channel can still be read.
+            return !GraphicsImageReader(image).isValid() && frame.value().read(image->channels[0]).value(0, 0).has_value();
+        };
+        const auto matrix = static_cast<GraphicsColorMatrix>(200);
+        const auto range = static_cast<GraphicsColorRange>(200);
+        QVERIFY(!refused({}, Role::ChromaBlue));
+        QVERIFY(refused({matrix, GraphicsColorRange::Full, {}}, Role::ChromaBlue));
+        QVERIFY(refused({GraphicsColorMatrix::Bt601, range, {}}, Role::ChromaBlue));
+        QVERIFY(refused({}, static_cast<Role>(200)));
+        // Red, green and blue need no matrix.
+        ImageSamples rgb{1, 1, Format::RGB8, {1, 2, 3}};
+        rgb.color.matrix = matrix;
+        QCOMPARE(imageCodes(displayableImage(publishedImage(rgb))), Codes({1, 2, 3}));
+    }
+
     void editedColorsKeepMatrixAndRange()
     {
         using Matrix = GraphicsColorMatrix;

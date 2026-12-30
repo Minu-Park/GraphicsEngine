@@ -1904,25 +1904,130 @@ void refusalsOfTheStorageArePassedOn()
     assert(read(good, fixed).error() == GraphicsFrameError::InvalidInput);
 }
 
-void writerTellsWhyItRefuses()
+/** Neither a file nor another process would take these texts, so no frame has them. */
+void everyTextIsCheckedWhenPublishing()
 {
     const Storage storage;
     const auto refusal = [&storage](const auto& change) {
         GraphicsFrameAssembler builder;
         addStoredMonoImage(builder, "i", storage.put<std::uint8_t>(0U, 0U, {42}));
-        change(builder.content());
+        GraphicsFrameContent& content = builder.content();
+        content.metadata.attributes.setText("Station", "seven");
+        content.images[0].descriptor.capture.attributes.setReal("Gain", 1.0, "dB");
+        GraphicsSampleComponent& source = content.sourceComponents[0].payload;
+        const std::string sourceId = content.sourceComponents[0].descriptor.id;
+        source.layout.parts[0].format = source.layout.format;
+        RangeFrame range;
+        range.width = range.height = 1;
+        range.z.samples = {sourceId, 0U};
+        range.scalarFields.push_back({"Width", range.z, {}});
+        content.ranges.push_back({named("r"), range, std::nullopt});
+        PointCloudData cloud;
+        cloud.pointCount = 1U;
+        cloud.x = cloud.y = cloud.z = range.z;
+        cloud.scalarFields.push_back({"Width", range.z, {}});
+        content.pointClouds.push_back({named("c"), cloud, std::nullopt});
+        change(content);
         const auto frame = std::move(builder).publish();
-        assert(frame);
-        Bytes output{5U, 6U};
-        const auto written = writeGraphicsFrameRecord(frame.value(), storage, output);
-        assert(!written && (output == Bytes{5U, 6U}) && !written.reason().empty());
-        return written.error();
+        if (frame) return std::string();
+        assert(frame.error() == GraphicsFrameError::InvalidInput);
+        return std::string(frame.reason());
     };
-    assert(refusal([](GraphicsFrameContent& c) { c.metadata.sourceName = "\xED\xA0\x80"; }) == GraphicsFrameError::InvalidInput);
-    assert(refusal([](GraphicsFrameContent& c) { c.images[0].descriptor.displayName.assign(65537U, 'x'); })
-           == GraphicsFrameError::Capacity);
+    assert(refusal([](GraphicsFrameContent&) {}).empty());
+    const auto check = [&](const std::string& subject, const auto& textOf) {
+        const std::string longest(65536U, 'x');
+        const auto with = [&](const std::string& text) {
+            return refusal([&](GraphicsFrameContent& content) { const_cast<std::string&>(textOf(content)) = text; });
+        };
+        assert(with("\xED\xA0\x80") == subject + " is not UTF-8");
+        assert(with(longest + "x") == subject + " is longer than 64 KiB");
+        assert(with(longest) != subject + " is longer than 64 KiB");
+    };
+    using Content = GraphicsFrameContent;
+    using Text = const std::string&;
+    check("frame: the source name", [](Content& c) -> Text { return c.metadata.sourceName; });
+    check("frame: the cohort id", [](Content& c) -> Text { return c.metadata.cohortId; });
+    check("frame: the frame id", [](Content& c) -> Text { return c.metadata.frameId; });
+    check("frame: the name of an attribute", [](Content& c) -> Text { return c.metadata.attributes[0].name; });
+    check("frame: the text of an attribute", [](Content& c) -> Text { return c.metadata.attributes[0].text; });
+
+    check("image resource: the id", [](Content& c) -> Text { return c.images[0].descriptor.id; });
+    const std::string image = "image resource=i: ";
+    check(image + "the display name", [](Content& c) -> Text { return c.images[0].descriptor.displayName; });
+    check(image + "the group id", [](Content& c) -> Text { return c.images[0].descriptor.groupId; });
+    check(image + "the id of the registered resource",
+          [](Content& c) -> Text { return c.images[0].descriptor.registeredResourceId; });
+    check(image + "the id of the source grid", [](Content& c) -> Text { return c.images[0].descriptor.sourceGridResourceId; });
+    check(image + "the pose reference id", [](Content& c) -> Text { return c.images[0].descriptor.capture.poseReferenceId; });
+    check(image + "the camera vendor", [](Content& c) -> Text { return c.images[0].descriptor.capture.camera.vendor; });
+    check(image + "the camera model", [](Content& c) -> Text { return c.images[0].descriptor.capture.camera.model; });
+    check(image + "the camera serial number",
+          [](Content& c) -> Text { return c.images[0].descriptor.capture.camera.serialNumber; });
+    check(image + "the unit of an attribute",
+          [](Content& c) -> Text { return c.images[0].descriptor.capture.attributes[0].unit; });
+
+    const std::string range = "range resource=r: ";
+    check(range + "the sensor type", [](Content& c) -> Text { return c.ranges[0].payload.sensorType; });
+    check(range + "the frame id", [](Content& c) -> Text { return c.ranges[0].payload.frameId; });
+    check(range + "the id of a field", [](Content& c) -> Text { return c.ranges[0].payload.rangeField.id; });
+    check(range + "the display name of a field", [](Content& c) -> Text { return c.ranges[0].payload.intensityField.displayName; });
+    check(range + "the unit of a field", [](Content& c) -> Text { return c.ranges[0].payload.confidenceField.unitSymbol; });
+    check(range + "the name of a scalar field", [](Content& c) -> Text { return c.ranges[0].payload.scalarFields[0].name; });
+    check(range + "the unit of a field",
+          [](Content& c) -> Text { return c.ranges[0].payload.scalarFields[0].descriptor.unitSymbol; });
+    check("point-cloud resource=c: the name of a scalar field",
+          [](Content& c) -> Text { return c.pointClouds[0].payload.scalarFields[0].name; });
+    check("point-cloud resource=c: the display name of a field",
+          [](Content& c) -> Text { return c.pointClouds[0].payload.scalarFields[0].descriptor.displayName; });
+
+    const std::string source = "source-component resource=i.samples: ";
+    check(source + "the name of a format", [](Content& c) -> Text { return c.sourceComponents[0].payload.layout.reportedFormatName; });
+    check(source + "the vendor of a format",
+          [](Content& c) -> Text { return c.sourceComponents[0].payload.layout.format->vendorAuthority; });
+    check(source + "the authority of a format",
+          [](Content& c) -> Text { return c.sourceComponents[0].payload.layout.parts[0].format->authority; });
+    check(source + "the name of a format",
+          [](Content& c) -> Text { return c.sourceComponents[0].payload.layout.parts[0].reportedFormatName; });
+
+    assert(refusal([](GraphicsFrameContent& c) {
+        while (c.images.size() <= 4096U)
+        {
+            auto next = c.images[0];
+            next.descriptor.id = "i" + std::to_string(c.images.size());
+            c.images.push_back(std::move(next));
+        }
+    }) == "frame has too many image resources");
+
     Bytes output;
     assert(writeGraphicsFrameRecord(GraphicsFrame{}, storage, output).error() == GraphicsFrameError::InvalidInput);
+}
+
+/** Records of a later version: one resource that this version cannot interpret does not cost the others. */
+void laterDescriptionsCrossARecord()
+{
+    const Storage storage;
+    GraphicsFrameAssembler builder;
+    addStoredMonoImage(builder, "i", storage.put<std::uint8_t>(0U, 0U, {42}));
+    GraphicsSampleComponent later = builder.content().sourceComponents[0].payload;
+    later.layout.parts[0].kind = static_cast<GraphicsSampleStorageKind>(200);
+    builder.content().sourceComponents.push_back({named("later"), later, std::nullopt});
+    GraphicsSampleComponent declared = builder.content().sourceComponents[0].payload;
+    declared.layout.channels = graphicsChannelLayout(declared.layout).channels;
+    declared.layout.channels[0].role = static_cast<GraphicsChannelRole>(200);
+    builder.content().sourceComponents.push_back({named("role"), declared, std::nullopt});
+    builder.content().images[0].payload.color.chromaPosition = static_cast<GraphicsChromaPosition>(200);
+    const auto published = builder.publish();
+    assert(published);
+    const Bytes bytes = write(published.value(), storage);
+    assert(errorOf(bytes, storage) == GraphicsFrameError::None);
+    const auto restored = read(bytes, storage);
+    assert(restored && write(restored.value(), storage) == bytes);
+    const GraphicsFrame& frame = restored.value();
+    assert(frame.read(frame.images()[0].payload.channels[0]).value(0, 0) == 42.0);
+    assert(!frame.read(GraphicsChannelRef{"later", 0U}));
+    assert(frame.sourceComponents()[1].payload.partBytes[0][0] == 42U);
+    // A role says what is measured. It does not matter for reading the samples, also of a standard format.
+    assert(frame.read(GraphicsChannelRef{"role", 0U}).value(0, 0) == 42.0);
 }
 
 /** A steady stream reuses the storage of earlier frames, and the size of the samples plays no role. */
@@ -2204,7 +2309,8 @@ int main(int argc, char** argv)
     damagedRecordsAreRefused();
     triangleRuleNeedsTheSamples();
     refusalsOfTheStorageArePassedOn();
-    writerTellsWhyItRefuses();
+    everyTextIsCheckedWhenPublishing();
+    laterDescriptionsCrossARecord();
     steadyStreamAllocatesNothing();
     oneBlockHoldsTheArraysOfAFrame();
     samplesMoveIntoOneBlock();

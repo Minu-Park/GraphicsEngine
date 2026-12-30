@@ -111,6 +111,10 @@ inline GraphicsImageReader::GraphicsImageReader(const GraphicsImageHandle& sourc
     }
     count = references;
     info.type = channels[0].type;
+    // Several channels are a picture only if their colors are known. Each of them can still be read as a channel.
+    const bool rgb = find(Role::Red) && find(Role::Green) && find(Role::Blue);
+    const bool ycbcr = find(Role::Luma) && find(Role::ChromaBlue) && find(Role::ChromaRed);
+    if (count > 1U && !rgb && !(ycbcr && graphics::detail::isKnownColor(image.color))) return;
     if (count == 1 && channels[0].role == Role::Mosaic && info.type == GraphicsSampleType::Unsigned
         && layouts[0].mosaic)
         info.cfa = bayerPattern(*layouts[0].mosaic);

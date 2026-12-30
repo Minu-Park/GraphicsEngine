@@ -551,6 +551,8 @@ private:
         if (width == 0U || height == 0U || width > kMaximumSize || height > kMaximumSize)
             return "the size of the component is not supported";
         if (position.part >= component.partBytes.size()) return "the part of the channel is missing";
+        if (position.part < component.layout.parts.size())
+            if (const char* const problem = graphics_frame_detail::laterKindProblem(component.layout, m_channel)) return problem;
         m_bytes = component.partBytes[position.part];
         if (m_bytes.size() > static_cast<std::size_t>(kMaximumBit / 8)) return "the part is too large";
 

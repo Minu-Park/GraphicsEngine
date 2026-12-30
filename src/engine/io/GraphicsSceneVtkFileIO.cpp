@@ -250,17 +250,18 @@ void readVtkDescriptor(vtkFieldData* fieldData, const VtkDescriptorNames& names,
     const auto text = [&](const std::string& name, std::string& member) {
         if (const auto value = vtkStringField(fieldData, name.c_str())) member = value->toStdString();
     };
-    const auto number = [&](const std::string& name, const unsigned largest, auto& member) {
+    const auto number = [&](const std::string& name, auto& member) {
         bool isNumber = false;
         const unsigned value = vtkStringField(fieldData, name.c_str()).value_or(QString()).toUInt(&isNumber);
-        if (isNumber && value <= largest) member = static_cast<std::decay_t<decltype(member)>>(value);
+        // A later version can write a domain or a kind that this one does not know.
+        if (isNumber && value <= std::numeric_limits<std::uint8_t>::max()) member = static_cast<std::decay_t<decltype(member)>>(value);
     };
     text(names.id, descriptor.id);
     text(names.displayName, descriptor.displayName);
     text(names.unit, descriptor.unitSymbol);
-    number(names.domain, static_cast<unsigned>(MeasurementValueDomain::Displayed), descriptor.domain);
-    number(names.sampleKind, static_cast<unsigned>(MeasurementSampleKind::Scalar), descriptor.sampleKind);
-    number(names.bitsPerSample, std::numeric_limits<std::uint8_t>::max(), descriptor.bitsPerSample);
+    number(names.domain, descriptor.domain);
+    number(names.sampleKind, descriptor.sampleKind);
+    number(names.bitsPerSample, descriptor.bitsPerSample);
 }
 
 void addRangeMetadata(vtkFieldData* fieldData, const RangeFrame& frame)
