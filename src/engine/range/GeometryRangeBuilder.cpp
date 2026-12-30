@@ -32,13 +32,13 @@ GraphicsRangeGeometry::ProjectionOptions pointProjectionOptions(const Projection
 
 }
 
-GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::restoreGrid(
+GraphicsResult<GraphicsRestoredGrid> GeometryRangeBuilder::restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsPointCloudHandle& cloud)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, cloud);
 }
 
-GraphicsResult<GraphicsHeightGrid> GeometryRangeBuilder::restoreGrid(
+GraphicsResult<GraphicsRestoredGrid> GeometryRangeBuilder::restoreGrid(
     GraphicsFrameAssembler& builder, const GraphicsSurfaceHandle& mesh)
 {
     return GraphicsRangeGeometry::restoreGrid(builder, mesh);
@@ -89,7 +89,13 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
         auto group = descriptor.groupId.empty() ? id : descriptor.groupId;
         addGraphicsRange(builder, id, std::move(range).value(), "Projected Range", group);
         // The samples still come from the same capture, but no longer lie on the pixels of the camera.
-        GraphicsCaptureInfo& capture = builder.content().ranges.back().descriptor.capture;
+        GraphicsResourceDescriptor& added = builder.content().ranges.back().descriptor;
+        GraphicsPointSet positions; // A projection uses nothing else of the points.
+        positions.x = source.payload.x;
+        positions.y = source.payload.y;
+        positions.z = source.payload.z;
+        addGraphicsOrigins(added, positions);
+        GraphicsCaptureInfo& capture = added.capture;
         capture = descriptor.capture;
         capture.content = GraphicsContentKind::Range;
         capture.region.reset();

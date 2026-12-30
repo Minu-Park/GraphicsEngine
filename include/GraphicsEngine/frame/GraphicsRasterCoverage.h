@@ -46,7 +46,8 @@ using GraphicsRasterCoverage = std::variant<std::vector<GraphicsRasterCoverageRe
  * owning component's declared grid, or the standalone / independently derived
  * image's own grid. An image without a report uses the one of the component with
  * its samples. Dimensions and source identity remain on the owning resource;
- * they are not repeated in this value.
+ * they are not repeated in this value. A frame refuses a report for a grid or a
+ * part that its resource does not have, and one with a region outside the grid.
  */
 struct GraphicsRasterCoverageReport
 {

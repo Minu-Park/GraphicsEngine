@@ -181,7 +181,8 @@ source.
   type and the row padding are. Several resources can use the same samples.
 - `derivedFromSources` of a descriptor names the component, and optionally its ordered part, from which a producer
   calculated the samples of a resource. It is provenance only: such a resource has samples of its own. A resource that
-  refers to a component needs no such entry.
+  refers to a component needs no such entry. A Range that GraphicsEngine restores or projects from points names the
+  components with the samples that it used.
 - The content that a producer reports, such as Range, Disparity, Confidence or Intensity, names the numbers of an image in
   the readout. Neither it nor a standard identity establishes a unit, a calibration or a number that marks a missing
   measurement. A Range states those.
@@ -413,7 +414,11 @@ are disjoint. Each region is Measured,
 Unavailable or Unknown; unreported cells in a region description are Unknown.
 The report does not fabricate measurement coverage from sample values or
 transport lengths. A frame whose report breaks these region rules is refused
-when it is published, as it is when a record or a file is read.
+when it is published, as it is when a record or a file is read. So is a report
+that does not describe the grid of its resource: one for a part that the
+component does not have, a part index on anything but an original source
+component, a region that reaches outside the grid, or a report for a resource
+that declares no rows and columns. The reason names the resource and the rule.
 
 The original source resource owns its explicit report. An optional ordered
 source part index identifies that part's explicitly declared grid; index
