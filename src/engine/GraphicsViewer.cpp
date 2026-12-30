@@ -68,6 +68,7 @@ void logGraphicsDiagnostic(const QString& event, const QJsonObject& fields) {
 #include <QtConcurrent>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <limits>
@@ -7115,8 +7116,6 @@ void GraphicsViewer::activateFrameResource(const QString& resourceId)
         return;
     }
 
-    // F2a: pin the active tab's own anchor kind and prefer retained cohort
-    // representatives for other 3D kinds over the array-order first match.
     SourceSlot* activeSlot = m_activeView.activeSlot < m_sourceState.sourceSlots.size()
         ? &m_sourceState.sourceSlots[m_activeView.activeSlot] : nullptr;
     PageEntry* activeTab = activeSlot != nullptr ? findTabEntry(*activeSlot, m_activeView.activeTabId) : nullptr;
@@ -7126,17 +7125,31 @@ void GraphicsViewer::activateFrameResource(const QString& resourceId)
         fallbackSlot.root = m_activeView.root;
         activeSlot = &fallbackSlot;
     }
-    PageEntry selectedTab;
-    const PageEntry* tab = activeTab;
-    if (tab == nullptr)
+    // F2a: the active tab decides which resources belong together. A resource that is not among them, such as the
+    // cloud of a closed tab, decides for itself and leaves the tab as it is.
+    graphics::source::TabCohort cohort;
+    if (activeTab != nullptr)
     {
+        cohort = graphics::source::resolveTabCohort(*activeSlot, *activeTab);
+        const std::array<bool, 4> selected{selectedImage != nullptr, selectedRange != nullptr,
+                                           selectedCloud != nullptr, selectedSurface != nullptr};
+        for (std::size_t kind = 0U; kind < selected.size(); ++kind)
+        {
+            if (selected[kind] && QStringView(resourceId).compare(QUtf8StringView(cohort[kind].data(), cohort[kind].size())) != 0)
+            {
+                activeTab = nullptr;
+            }
+        }
+    }
+    if (activeTab == nullptr)
+    {
+        PageEntry selectedTab;
         selectedTab.resourceId = resourceId.toStdString();
         selectedTab.anchorKind = selectedImage != nullptr ? DataTabAnchorKind::Image
             : selectedRange != nullptr ? DataTabAnchorKind::Range
             : selectedCloud != nullptr ? DataTabAnchorKind::PointCloud : DataTabAnchorKind::Surface;
-        tab = &selectedTab;
+        cohort = graphics::source::resolveTabCohort(*activeSlot, selectedTab);
     }
-    const graphics::source::TabCohort cohort = graphics::source::resolveTabCohort(*activeSlot, *tab);
     const auto cohortResource = [&cohort](const auto& resources, const std::size_t index)
         -> const typename std::decay_t<decltype(resources)>::value_type*
     {

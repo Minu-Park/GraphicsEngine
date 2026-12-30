@@ -3459,6 +3459,7 @@ private slots:
     void selectsExactResourceCohorts();
     void excludesResourcesFromOtherGroups();
     void registrationTargetGroupOwnsCohortAndLeafSave();
+    void selectedResourceWithoutATabIsShown();
     void preservesResourceLocalViewsInSaveSnapshot();
     void reusesSourceBackendsAcrossFrameRevisions();
     void defaultsMultipleSourcesToTabsAndPreservesGridChoice();
@@ -18330,6 +18331,48 @@ void GraphicsEngineFrameRoutingTests::f4PlacementGatedButtonsDetachAttachBackAnd
         QVERIFY(tabIdOf(engine, "image.b").isEmpty());
         QCOMPARE(tabIdOf(engine, "range.a"), tabA);
     }
+}
+
+void GraphicsEngineFrameRoutingTests::selectedResourceWithoutATabIsShown()
+{
+    QImage image(2, 2, QImage::Format_RGB888);
+    image.fill(Qt::red);
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    f2aShownViewer(engine);
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
+    const auto frame = buildFrame([&](GraphicsFrameAssembler& builder) {
+        addQImage(builder, "image.a", image, "Image A", "a");
+        builder.addPointCloud("cloud.a", makeCloud(builder), "Cloud A", "a")
+            .addPointCloud("cloud.c", makeCloud(builder), "Cloud C", "");
+    });
+    QVERIFY(engine.setFrame(frame).admitted());
+    const auto tabIdOf = [](const GraphicsViewer& viewer, const std::string& resourceId) {
+        for (const auto& slot : viewer.m_sourceState.sourceSlots)
+            for (const auto& entry : slot.pages)
+                if (entry.resourceId == resourceId) return entry.pageId;
+        return QString();
+    };
+    const QString imageTab = tabIdOf(engine, "image.a");
+    const QString cloudTab = tabIdOf(engine, "cloud.c");
+    QVERIFY(!imageTab.isEmpty() && !cloudTab.isEmpty());
+    engine.setDetachedViewPlacement([](GraphicsViewer*, const QString&) { return true; });
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c")));
+    QVERIFY(engine.closeAttachedTabForUserAction(cloudTab));
+    QVERIFY(tabIdOf(engine, "cloud.c").isEmpty());
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
+    QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.a"));
+
+    // The view shows what was selected, not the cloud of the tab that is still active.
+    QVERIFY(selectResourceById(engine, QStringLiteral("cloud.c")));
+    QCOMPARE(engine.displayMode(), GraphicsDisplayMode::PointCloud3D);
+    QCOMPARE(engine.m_activeView.activeFrameResourceId, QStringLiteral("cloud.c"));
+    QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.c"));
+    QVERIFY(engine.m_activeView.activeImageResourceId.isEmpty());
+
+    // The tab keeps its own resources.
+    QVERIFY(selectResourceById(engine, QStringLiteral("image.a")));
+    QCOMPARE(engine.m_activeView.activeTabId, imageTab);
+    QCOMPARE(engine.m_activeView.activePointCloudResourceId, QStringLiteral("cloud.a"));
 }
 
 void GraphicsEngineFrameRoutingTests::f4AttachedAndDetachedCloseRecreationOrderingFence()
