@@ -349,7 +349,10 @@ The headers need C++17 or newer, and files of different language modes can meet 
 
 `GraphicsResourceDescriptor::capture` holds when, by which camera, from which position
 and under which conditions a resource was taken. `GraphicsCaptureInfo.h` declares it.
-Every part is optional, and an empty value means that it is not known.
+Every part is optional, and an empty value means that it is not known. Zero is such an
+empty value only where it cannot be an answer: a tick rate, for example. `region`, `pose`,
+the calibration and its `stereoBaseline` are `std::optional`, and a distortion model can be
+`Unspecified`, which differs from `None`.
 The append-only `GraphicsContentKind::DisparityError` (value 10) describes a
 reported disparity-error diagnostic. Its code is independent of disparity,
 Confidence, Intensity, inferred physical units and raster coverage. Capture
@@ -357,10 +360,16 @@ content does not establish a source encoding or decoder.
 
 - A producer sets only what the device reported with the frame, or a setting that cannot
   have changed since. Otherwise it leaves the value out.
-- `time` is the start of the capture in the ticks of the device. A device with an unknown
+- `time` is the time stamp that the device reported for the capture. Devices mean
+  different moments by it, and the frame does not say which. Times of the clock `Device`
+  can be compared only for one device that did not restart its clock. `Tai` and `Utc` can
+  be compared between devices, but the frame does not say how well these were
+  synchronized.
+- The time is kept in the ticks of the device. A device with an unknown
   tick rate still gives an order; `nanoseconds()` returns a value only when the rate and
   the clock are known.
-- `region` is the position of the first pixel on the sensor. Cropping moves `region` and
+- `region` is the position of the first pixel on the sensor. The first pixel of the sensor is
+  `(0, 0)`; without a value the position is not known. Cropping moves `region` and
   `principalPoint`; other values stay.
 - `pose` maps a point of the resource into the system that `poseReferenceId` names. Its
   translation has the length unit of the resource. The pose of an image is that of the
@@ -371,7 +380,7 @@ content does not establish a source encoding or decoder.
   holds at most 256 attributes. `GraphicsFrameMetadata::attributes` is the same list for
   values of the whole frame.
 - Publishing refuses a pose or calibration that is not finite, a rotation that is not a
-  unit quaternion, a focal length that is not positive, and an empty or repeated
+  unit quaternion, a focal length that is not positive, a baseline that is not finite, and an empty or repeated
   attribute name. An attribute may hold a non-finite number, because a device can report
   one. An enumerator that the reader does not know is kept.
 - GFD files and [frame records](frame-record.md) carry every field.

@@ -92,7 +92,7 @@ GraphicsResult<std::string> GeometryRangeBuilder::projectIntoFrame(
         GraphicsCaptureInfo& capture = builder.content().ranges.back().descriptor.capture;
         capture = descriptor.capture;
         capture.content = GraphicsContentKind::Range;
-        capture.region = {};
+        capture.region.reset();
         capture.camera.calibration.reset();
         if (options.plane != GeometryRangeBuilder::Plane::XY)
         {

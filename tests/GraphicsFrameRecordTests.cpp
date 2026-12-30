@@ -327,19 +327,19 @@ Bytes triangleComponent(const int storage, const int offset)
 Bytes fullRecord(const int triangles = 1)
 {
     const Bytes attributes = join({
-        record(13U, {text(1U, "ExposureTime"), text(2U, "us"), reals(5U, {1500.75})}),
-        record(13U, {text(1U, "EncoderValue"), number(3U, 1), number(4U, -9'000'000'000'000'000'000)}),
-        record(13U, {text(1U, "ReverseX"), number(3U, 2), number(4U, 1)}),
-        record(13U, {text(1U, "illumination-recipe-of-this-inspection-step"), number(3U, 3),
+        record(12U, {text(1U, "ExposureTime"), text(2U, "us"), reals(5U, {1500.75})}),
+        record(12U, {text(1U, "EncoderValue"), number(3U, 1), number(4U, -9'000'000'000'000'000'000)}),
+        record(12U, {text(1U, "ReverseX"), number(3U, 2), number(4U, 1)}),
+        record(12U, {text(1U, "illumination-recipe-of-this-inspection-step"), number(3U, 3),
                      text(6U, "dark field, \xC2\xB5m, left and right")})});
     const Bytes capture = record(7U, {
         number(1U, 9'000'000'000'000'000'001), number(2U, 125'000'000), number(3U, 2), number(4U, 5),
-        number(5U, 4'000'000'000), number(6U, 17),
-        record(7U, {reals(1U, {0.5, -0.5, 0.5, -0.5}), reals(2U, {1.25, -2.5, 1e-9})}),
-        text(8U, "reference-system-of-the-whole-station"), text(9U, "A vendor with a rather long company name"),
-        text(10U, "a-model-name-that-is-longer-than-a-small-string"), text(11U, "0123456789-0123456789-0123456789"),
-        record(12U, {reals(1U, {1200.5, 1201.25}), reals(2U, {640.125, -3.5}), number(3U, 1),
-                     reals(4U, {0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8}), reals(5U, {65.5})}),
+        record(5U, {number(1U, 4'000'000'000), number(2U, 17)}),
+        record(6U, {reals(1U, {0.5, -0.5, 0.5, -0.5}), reals(2U, {1.25, -2.5, 1e-9})}),
+        text(7U, "reference-system-of-the-whole-station"), text(8U, "A vendor with a rather long company name"),
+        text(9U, "a-model-name-that-is-longer-than-a-small-string"), text(10U, "0123456789-0123456789-0123456789"),
+        record(11U, {reals(1U, {1200.5, 1201.25}), reals(2U, {640.125, -3.5}), number(3U, 2),
+                     reals(4U, {0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7, -0.8}), record(5U, {reals(1U, {65.5})})}),
         attributes});
     const auto channel = [](const std::uint32_t id, const std::int64_t index) {
         // Channel 0 is left out like any other zero.
@@ -1636,6 +1636,23 @@ void laterFieldsAreSkipped()
     assert(errorOf(unsupportedLayout, storage) == GraphicsFrameError::InvalidInput);
 }
 
+/** What a device did not report stays different from a reported zero. */
+void unreportedFactsStayUnreported()
+{
+    const Storage storage;
+    const auto captures = GraphicsCaptureFixture::unreportedAndZero();
+    for (std::size_t index = 0; index < captures.size(); ++index)
+    {
+        GraphicsFrameAssembler builder;
+        addStoredMonoImage(builder, "i", storage.put<std::uint8_t>(0U, 0U, {42}));
+        builder.content().images.back().descriptor.capture = captures[index];
+        const auto result = read(write(std::move(builder).publish().value(), storage), storage);
+        assert(result);
+        const auto& kept = result.value().images().front().descriptor.capture;
+        for (std::size_t other = 0; other < captures.size(); ++other) assert(same(kept, captures[other]) == (index == other));
+    }
+}
+
 void contradictingNumbersAreRefused()
 {
     const Storage storage;
@@ -1903,7 +1920,8 @@ static_assert(numbered({GraphicsContentKind::Unspecified, GraphicsContentKind::I
     GraphicsContentKind::Infrared, GraphicsContentKind::Ultraviolet, GraphicsContentKind::Range,
     GraphicsContentKind::Reflectance, GraphicsContentKind::Confidence, GraphicsContentKind::Scatter,
     GraphicsContentKind::Disparity, GraphicsContentKind::Multispectral, GraphicsContentKind::DisparityError}));
-static_assert(numbered({GraphicsDistortionModel::None, GraphicsDistortionModel::BrownConrady}));
+static_assert(numbered({GraphicsDistortionModel::Unspecified, GraphicsDistortionModel::None,
+    GraphicsDistortionModel::BrownConrady}));
 static_assert(numbered({GraphicsAttributeType::Real, GraphicsAttributeType::Integer, GraphicsAttributeType::Boolean,
     GraphicsAttributeType::Text}));
 static_assert(numberOf(graphics_frame_detail::GraphicsFrameComponent::Image) == 1
@@ -2114,6 +2132,7 @@ int main(int argc, char** argv)
     frameNumberZeroIsANumber();
     smallFrameHasFewBytes();
     laterFieldsAreSkipped();
+    unreportedFactsStayUnreported();
     contradictingNumbersAreRefused();
     damagedRecordsAreRefused();
     triangleRuleNeedsTheSamples();

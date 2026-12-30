@@ -9031,6 +9031,23 @@ void GraphicsSceneFileLoaderTests::gfdKeepsCaptureInformation()
     QVERIFY(same(loaded.frame.firstPointCloud()->descriptor.capture, frame.firstPointCloud()->descriptor.capture));
     QVERIFY(same(loaded.frame.firstSurface()->descriptor.capture, frame.firstSurface()->descriptor.capture));
     QVERIFY(same(loaded.frame.metadata().attributes, frame.metadata().attributes));
+
+    // What was not reported stays different from a reported zero.
+    const auto captures = GraphicsCaptureFixture::unreportedAndZero();
+    GraphicsFrameAssembler builder;
+    for (std::size_t index = 0; index < captures.size(); ++index)
+    {
+        addGraphicsImage(builder, "image " + std::to_string(index),
+                         graphicsImageFromQImage(builder, makeImage()).value(), "Image");
+        builder.content().images.back().descriptor.capture = captures[index];
+    }
+    QVERIFY(GraphicsSceneFileIO::saveGraphicsFrame(std::move(builder).publish().value(), path).success);
+    const auto images = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(images.succeeded(), qPrintable(images.diagnostic));
+    QCOMPARE(images.frame.images().size(), captures.size());
+    for (std::size_t index = 0; index < captures.size(); ++index)
+        for (std::size_t other = 0; other < captures.size(); ++other)
+            QCOMPARE(same(images.frame.images()[index].descriptor.capture, captures[other]), index == other);
 }
 
 void GraphicsSceneFileLoaderTests::gfdRefusesDamagedCaptureInformation()
@@ -9102,7 +9119,7 @@ void GraphicsSceneFileLoaderTests::projectedRangeKeepsItsCapture()
         QVERIFY(GraphicsCaptureFixture::same(capture.attributes, original.attributes));
         QVERIFY(capture.content == GraphicsContentKind::Range);
         // The samples no longer lie on camera pixels, and only XY keeps the axes that the pose describes.
-        QVERIFY(!capture.camera.calibration && capture.region.x == 0U && capture.region.y == 0U);
+        QVERIFY(!capture.camera.calibration && !capture.region);
         QCOMPARE(capture.pose.has_value(), plane == Plane::XY);
         QCOMPARE(capture.poseReferenceId.empty(), plane != Plane::XY);
         QVERIFY(GraphicsCaptureFixture::same(projected.firstSurface()->descriptor.capture, original));

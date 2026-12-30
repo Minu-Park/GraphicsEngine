@@ -41,15 +41,26 @@ enum class GraphicsClock : std::uint8_t
     // Frame records store these values: only append.
     /** No capture time. */
     None,
-    /** Starts at an arbitrary moment chosen by the device. */
+    /**
+     * Starts at an arbitrary moment chosen by the device. Compare it only with times of the same device, as long as the
+     * device did not restart its clock.
+     */
     Device,
-    /** Since 1970-01-01 00:00:00 TAI, as in PTP (IEEE 1588). */
+    /**
+     * Since 1970-01-01 00:00:00 TAI, as in PTP (IEEE 1588). Times of several devices can be compared; how well their
+     * clocks were synchronized is not known here. This also applies to Utc.
+     */
     Tai,
     /** Since 1970-01-01 00:00:00 UTC, without leap seconds. */
     Utc
 };
 
-/** Start of the capture, in the ticks that the device reported. */
+/**
+ * Time stamp of the capture as the device reported it.
+ *
+ * Devices mean different moments by it, for example the start of the exposure, of the readout or of the transfer. This
+ * structure does not tell which one it is.
+ */
 struct GraphicsCaptureTime
 {
     std::uint64_t ticks = 0;
@@ -121,6 +132,9 @@ struct GraphicsPose
 enum class GraphicsDistortionModel : std::uint8_t
 {
     // Frame records store these values: only append.
+    /** The producer did not report whether and how the lens distorts. */
+    Unspecified,
+    /** The image has no distortion. */
     None,
     /** Radial and tangential, with the coefficients k1, k2, p1, p2, k3, k4, k5, k6. */
     BrownConrady
@@ -132,10 +146,10 @@ struct GraphicsCameraCalibration
     /** Horizontal and vertical focal length in pixels. */
     std::array<double, 2> focalLength{};
     std::array<double, 2> principalPoint{};
-    GraphicsDistortionModel distortionModel = GraphicsDistortionModel::None;
+    GraphicsDistortionModel distortionModel = GraphicsDistortionModel::Unspecified;
     std::array<double, 8> distortion{};
-    /** Distance between the cameras of a stereo pair in millimeters; zero for a single camera. */
-    double stereoBaseline = 0.0;
+    /** Distance between the cameras of a stereo pair in millimeters. Zero is a single camera; nothing is not reported. */
+    std::optional<double> stereoBaseline;
 
     [[nodiscard]] bool isValid() const noexcept
     {
@@ -145,7 +159,7 @@ struct GraphicsCameraCalibration
             if (!std::isfinite(value)) return false;
         for (const double value : distortion)
             if (!std::isfinite(value)) return false;
-        return std::isfinite(stereoBaseline);
+        return !stereoBaseline || std::isfinite(*stereoBaseline);
     }
 };
 
@@ -355,13 +369,15 @@ private:
 
 /**
  * Capture information of one resource. Every part is optional, and a producer sets only what
- * the device reported for this capture or what cannot have changed since it was read.
+ * the device reported for this capture or what cannot have changed since it was read. Where zero is a possible answer, a
+ * value that was not reported is absent, not zero.
  */
 struct GraphicsCaptureInfo
 {
     GraphicsCaptureTime time;
     GraphicsContentKind content = GraphicsContentKind::Unspecified;
-    GraphicsRegionOffset region;
+    /** Nothing if the position on the sensor is not known. */
+    std::optional<GraphicsRegionOffset> region;
     std::optional<GraphicsPose> pose;
     /** Reference system of the pose. Poses with the same nonempty id share one system. */
     std::string poseReferenceId;
