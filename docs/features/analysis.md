@@ -48,6 +48,10 @@ native ROI/menu seeding, and validation checks.
 Analysis measures the accepted `GraphicsFrame`. A native image snapshot keeps a `GraphicsImageHandle`. The operation opens its channels once. Scalar profiles retain the original non-finite values in sequence. Only finite observations contribute to statistics or histogram counts.
 
 `AnalysisSourceResolver` binds Histogram/Measure/Profile to a present `RangeFrame` or `GraphicsImage`; display mode only supplies the default component. Explicit mesh/cloud operations stay undefined. Range Line Profile series and statistic names use the same producer-defined field label as the Y axis.
+A standalone measured Luma channel contributes a single native Y series, irrespective of direct or generic reader selection;
+it does not create chroma fields. A verified BiColor row arrangement contributes Green and the actually measured alternating
+Red/Blue codes, including when only generic channel reads can represent its received samples. Interpolated display colors
+and duplicated subsampled group codes are not additional measurements.
 
 - Measure table interaction selects a complete output row for both left-click and right-click. The table exposes `interactionMode="row"`, disables wrapping, and uses a fixed single-line row height; DesignSystem paints one continuous row surface instead of independent selected-cell pills. The row contract is `Target | Field | Unit | Valid / Total samples | Min | Max | Mean | StdDev (population) | Time`; units appear only when declared, and `native` remains a value domain rather than a unit. The viewport handles the context-menu event directly so row-scoped Delete and table-scoped Clear Measure Rows remain available when the host applies a custom table style.
 
