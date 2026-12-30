@@ -281,7 +281,7 @@ template <typename Fields, typename Capture>
 {
     return io.value(capture.time.ticks) && io.value(capture.time.ticksPerSecond) && io.value(capture.time.clock)
         && io.value(capture.content)
-        && io.value(capture.region.x) && io.value(capture.region.y)
+        && io.optional(capture.region, [&io](auto& region) { return io.value(region.x) && io.value(region.y); })
         && io.optional(capture.pose, [&io](auto& pose) {
                return io.value(pose.rotation) && io.value(pose.translation);
            })
@@ -291,7 +291,7 @@ template <typename Fields, typename Capture>
         && io.optional(capture.camera.calibration, [&io](auto& calibration) {
                return io.value(calibration.focalLength) && io.value(calibration.principalPoint)
                    && io.value(calibration.distortionModel) && io.value(calibration.distortion)
-                   && io.value(calibration.stereoBaseline);
+                   && io.optional(calibration.stereoBaseline, [&io](auto& baseline) { return io.value(baseline); });
            })
         && visitAttributes(io, capture.attributes);
 }

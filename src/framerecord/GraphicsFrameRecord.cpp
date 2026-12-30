@@ -149,24 +149,26 @@ void describeCapture(Io& io, Capture& capture)
     io.value(2U, capture.time.ticksPerSecond);
     io.value(3U, capture.time.clock);
     io.value(4U, capture.content);
-    io.value(5U, capture.region.x);
-    io.value(6U, capture.region.y);
-    io.optional(7U, capture.pose, [&io](auto& pose) {
+    io.optional(5U, capture.region, [&io](auto& region) {
+        io.value(1U, region.x);
+        io.value(2U, region.y);
+    });
+    io.optional(6U, capture.pose, [&io](auto& pose) {
         io.values(1U, pose.rotation);
         io.values(2U, pose.translation);
     });
-    io.text(8U, capture.poseReferenceId);
-    io.text(9U, capture.camera.vendor);
-    io.text(10U, capture.camera.model);
-    io.text(11U, capture.camera.serialNumber);
-    io.optional(12U, capture.camera.calibration, [&io](auto& calibration) {
+    io.text(7U, capture.poseReferenceId);
+    io.text(8U, capture.camera.vendor);
+    io.text(9U, capture.camera.model);
+    io.text(10U, capture.camera.serialNumber);
+    io.optional(11U, capture.camera.calibration, [&io](auto& calibration) {
         io.values(1U, calibration.focalLength);
         io.values(2U, calibration.principalPoint);
         io.value(3U, calibration.distortionModel);
         io.values(4U, calibration.distortion);
-        io.value(5U, calibration.stereoBaseline);
+        io.optional(5U, calibration.stereoBaseline, [&io](auto& baseline) { io.value(1U, baseline); });
     });
-    describeAttributes(io, 13U, capture.attributes);
+    describeAttributes(io, 12U, capture.attributes);
 }
 
 template <typename Io, typename References>

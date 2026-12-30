@@ -2,6 +2,8 @@
 
 #include <GraphicsEngine/GraphicsFrame.h>
 
+#include <array>
+
 /** Capture information with a distinct value in every field, for the codec round trips. */
 namespace GraphicsCaptureFixture
 {
@@ -10,7 +12,7 @@ inline void fill(GraphicsCaptureInfo& capture, const std::uint64_t seed)
 {
     capture.time = {9'000'000'000'000'000'000U + seed, 125'000'000U, GraphicsClock::Tai};
     capture.content = GraphicsContentKind::Reflectance;
-    capture.region = {4'000'000'000U, 17U};
+    capture.region = GraphicsRegionOffset{4'000'000'000U, 17U};
     capture.pose = GraphicsPose{{0.5, -0.5, 0.5, -0.5}, {1.25, -2.5, 1e-9}};
     capture.poseReferenceId = "reference-system-of-the-whole-station";
     capture.camera.vendor = "A vendor with a rather long company name";
@@ -26,6 +28,18 @@ inline void fill(GraphicsCaptureInfo& capture, const std::uint64_t seed)
     capture.attributes.setText("illumination-recipe-of-this-inspection-step", "dark field, \xC2\xB5m, left and right");
 }
 
+/** The same facts not reported, and reported as zero or none. No two of them are equal. */
+inline std::array<GraphicsCaptureInfo, 4> unreportedAndZero()
+{
+    std::array<GraphicsCaptureInfo, 4> captures;
+    for (auto& capture : captures)
+        capture.camera.calibration = GraphicsCameraCalibration{{1200.0, 1200.0}, {}, {}, {}, {}};
+    captures[1].region = GraphicsRegionOffset{};
+    captures[2].camera.calibration->stereoBaseline = 0.0;
+    captures[3].camera.calibration->distortionModel = GraphicsDistortionModel::None;
+    return captures;
+}
+
 inline bool same(const GraphicsAttributeList& a, const GraphicsAttributeList& b)
 {
     if (a.size() != b.size()) return false;
@@ -38,6 +52,10 @@ inline bool same(const GraphicsAttributeList& a, const GraphicsAttributeList& b)
 
 inline bool same(const GraphicsCaptureInfo& a, const GraphicsCaptureInfo& b)
 {
+    const auto sameRegion = [&] {
+        return a.region.has_value() == b.region.has_value()
+            && (!a.region || (a.region->x == b.region->x && a.region->y == b.region->y));
+    };
     const auto samePose = [&] {
         return a.pose.has_value() == b.pose.has_value()
             && (!a.pose || (a.pose->rotation == b.pose->rotation && a.pose->translation == b.pose->translation));
@@ -51,8 +69,7 @@ inline bool same(const GraphicsCaptureInfo& a, const GraphicsCaptureInfo& b)
                        && x->stereoBaseline == y->stereoBaseline));
     };
     return a.time.ticks == b.time.ticks && a.time.ticksPerSecond == b.time.ticksPerSecond
-        && a.time.clock == b.time.clock && a.content == b.content && a.region.x == b.region.x
-        && a.region.y == b.region.y && samePose() && a.poseReferenceId == b.poseReferenceId
+        && a.time.clock == b.time.clock && a.content == b.content && sameRegion() && samePose() && a.poseReferenceId == b.poseReferenceId
         && a.camera.vendor == b.camera.vendor && a.camera.model == b.camera.model
         && a.camera.serialNumber == b.camera.serialNumber && sameCalibration() && same(a.attributes, b.attributes);
 }

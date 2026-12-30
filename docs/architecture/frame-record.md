@@ -55,9 +55,10 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Surface | the fields of a point cloud, 25 number of triangles, 26 channel of the triangles |
 | Scalar field | 1 name, 2 values (calibrated field), 3 field descriptor |
 | Field descriptor | 1 id, 2 display name, 3 unit symbol, 4 domain, 5 sample kind, 6 bits per sample |
-| Capture information | 1 ticks, 2 ticks per second, 3 clock, 4 content, 5 region X, 6 region Y, 7 pose (optional), 8 pose reference id, 9 vendor, 10 model, 11 serial number, 12 calibration (optional), 13 attribute (list) |
+| Capture information | 1 ticks, 2 ticks per second, 3 clock, 4 content, 5 region (optional), 6 pose (optional), 7 pose reference id, 8 vendor, 9 model, 10 serial number, 11 calibration (optional), 12 attribute (list) |
+| Region | 1 X, 2 Y |
 | Pose | 1 rotation, 2 translation |
-| Calibration | 1 focal length, 2 principal point, 3 distortion model, 4 distortion, 5 stereo baseline |
+| Calibration | 1 focal length, 2 principal point, 3 distortion model, 4 distortion, 5 stereo baseline (optional number) |
 | Attribute | 1 name, 2 unit, 3 type, 4 integer, 5 real, 6 text |
 | Initial view | 1 look direction, 2 view up, 3 distance scale, 4 parallel projection |
 | Raster coverage | 1 schema (1), 2 ordered source part index (optional number), 3 explicit complete, 4 reported region (list) |
