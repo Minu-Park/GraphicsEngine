@@ -10,6 +10,7 @@
 
 #include <QWidget>
 
+#include <string>
 #include <vector>
 
 class GraphicsFrameBufferBar;
@@ -61,6 +62,9 @@ public:
      */
     void setPresentationConfigState(const GraphicsPresentationConfigState& state);
 
+    /** Names the scalar fields of the current frame, which can be chosen for the Rainbow colors. GUI thread. */
+    void setScalarFields(std::vector<std::string> names);
+
     /** Sets acquisition applicability and seeds the requested capacity when the binding identity changes. GUI thread. */
     void setFrameResourceBinding(bool applicable, std::uint64_t bindingGeneration,
         std::optional<std::uint64_t> peerEpoch, std::uint32_t initialCapacity = 16U);
@@ -101,6 +105,7 @@ private:
     QWidget* createDiagnosticsPage(QWidget* parent);
     QWidget* createSurfacePage(QWidget* parent);
     QWidget* createPointCloudPage(QWidget* parent);
+    void populateRainbowFields(const ScalarFieldChoice& choice, const MappingControls& controls);
     void populateMappingControls(const GraphicsColorOptions& settings,
                                  MappingControls& controls);
     void readMappingControls(const MappingControls& controls,
@@ -185,6 +190,7 @@ private:
     RainbowRangeKey m_selectedRainbowRangeKey = RainbowRangeKey::Height;
     QTabWidget* m_tabs = nullptr;
     MappingControls m_colorMapping;
+    std::vector<std::string> m_scalarFields;
     QComboBox* m_surfaceShading = nullptr;
     QDoubleSpinBox* m_surfaceOpacity = nullptr;
     QCheckBox* m_surfaceShowEdges = nullptr;

@@ -1172,6 +1172,9 @@ private slots:
     void loadsPointOnlyObj();
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();
+    void rangeScalarFieldsSurviveFiles();
+    void arraysOfOtherProgramsAreScalarFields();
+    void vtpRefusesNamesThatAreNotXml();
     void integersThatDoubleRoundsSurviveFiles();
     void integersThatAFileCannotHoldAreRefused();
     void imagesOfWideIntegersKeepTheirNumbers();
@@ -10144,6 +10147,113 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
     const QString path=directory.filePath("flipped.tif"); QVERIFY(writeScalarTiff(path,{u},{32},{1},2));
     const auto flipped=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(flipped.succeeded());
     QCOMPARE(graphicsImageScalarAt(imageHandle(flipped.frame, 0),0,0),4294967295.0);
+}
+
+void GraphicsSceneFileLoaderTests::rangeScalarFieldsSurviveFiles()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<float, 4> z{1, 2, 3, 4}, width{0.1F, 0.2F, std::numeric_limits<float>::quiet_NaN(), 0.4F};
+    const std::array<std::uint16_t, 4> reflectance{10, 20, 30, 65535};
+    const std::array<std::uint8_t, 4> valid{1, 0, 1, 1};
+    const std::array<std::int64_t, 4> count{-1, 9007199254740993, 2, 3};
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 2, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.addZ(z.data());
+    // The file has arrays of its own with the second and the third name, and the last one is that of an array for validity.
+    const std::array<std::string, 5> names{"Reflectance \xC2\xB5<&>\"", "Range", "RGB", "Echo", "EchoValidMask"};
+    range.addScalarField(names[0], reflectance.data(), {"r", "Reflectance of the surface", "%"});
+    range.addValidity(range->scalarFields[0].values, valid.data());
+    range->scalarFields[0].values.scale = 0.5;
+    range->scalarFields[0].values.offset = 1.0;
+    range->scalarFields[0].values.invalidValue = 65535;
+    range.addScalarField(names[1], width.data());
+    range.addScalarField(names[2], count.data());
+    range->scalarFields[2].values.invalidValue = -1;
+    range.addScalarField(names[3], reflectance.data());
+    range.addValidity(range->scalarFields[3].values, valid.data());
+    range.addScalarField(names[4], width.data());
+    const auto published = builder.publish();
+    QVERIFY2(published, published.reason().c_str());
+
+    for (const auto& saved : {GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("range.gfd")),
+                              GraphicsSceneFileIO::saveVti(published.value(), directory.filePath("range.vti")),
+                              GraphicsSceneFileIO::saveVts(published.value(), directory.filePath("range.vts"))})
+    {
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const RangeFrame& frame = loaded.frame.firstRange()->payload;
+        QCOMPARE(frame.scalarFields.size(), names.size());
+        for (std::size_t index = 0U; index < names.size(); ++index) QCOMPARE(frame.scalarFields[index].name, names[index]);
+        const ScalarField& first = frame.scalarFields[0];
+        QCOMPARE(first.descriptor.id, std::string("r"));
+        QCOMPARE(first.descriptor.displayName, std::string("Reflectance of the surface"));
+        QCOMPARE(first.descriptor.unitSymbol, std::string("%"));
+        QVERIFY(first.values.scale == 0.5 && first.values.offset == 1.0 && first.values.invalidValue == 65535);
+        const auto percent = loaded.frame.read(first.values);
+        QCOMPARE(percent.samples().channel().bits, 16U);
+        QCOMPARE(percent.physical(0, 0), std::optional(6.0));
+        QVERIFY(!percent.physical(1, 0) && !percent.physical(1, 1));
+        QCOMPARE(percent.physical(0, 1), std::optional(16.0));
+        const auto widths = loaded.frame.read(frame.scalarFields[1].values);
+        QCOMPARE(widths.physical(1, 1), std::optional(static_cast<double>(0.4F)));
+        QVERIFY(!widths.physical(0, 1));
+        const auto counts = loaded.frame.read(frame.scalarFields[2].values);
+        QVERIFY(!counts.physical(0, 0) && counts.samples().exactValue(1, 0) == GraphicsNumber(count[1]));
+        QVERIFY(!loaded.frame.read(frame.scalarFields[3].values).physical(1, 0));
+        QVERIFY(loaded.frame.read(frame.scalarFields[4].values).physical(1, 0).has_value());
+    }
+
+    // Formats for points have the fields of the Range next to the height.
+    const auto vtp = GraphicsSceneFileIO::saveVtp(published.value(), directory.filePath("range.vtp"), GraphicsDisplayMode::PointCloud3D);
+    QVERIFY(!vtp.success && vtp.error.contains("GFD")); // 2^53 + 1 is not a floating-point number.
+}
+
+void GraphicsSceneFileLoaderTests::vtpRefusesNamesThatAreNotXml()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<float, 3> xyz{1, 2, 3}, value{4, 0, 0};
+    for (const bool isPlain : {true, false})
+    {
+        GraphicsFrameBuilder builder;
+        const auto cloud = builder.addPointCloud("cloud", 1U);
+        cloud.addXyz(xyz.data());
+        cloud.addScalarField(isPlain ? "Width \xC2\xB5" : "Width <1>", value.data());
+        const auto saved = GraphicsSceneFileIO::saveVtp(builder.publish().value(), directory.filePath("cloud.vtp"),
+                                                        GraphicsDisplayMode::PointCloud3D);
+        QCOMPARE(saved.success, isPlain);
+        if (!isPlain) QVERIFY(saved.error.contains("GFD"));
+        else QVERIFY(GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local()).succeeded());
+    }
+}
+
+void GraphicsSceneFileLoaderTests::arraysOfOtherProgramsAreScalarFields()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("grid.vti");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray content = R"(<VTKFile type="ImageData" version="1.0" byte_order="LittleEndian">
+<ImageData WholeExtent="0 1 0 1 0 0" Origin="0 0 0" Spacing="2 2 1">
+<Piece Extent="0 1 0 1 0 0"><PointData>
+<DataArray type="Float32" Name="Height" format="ascii">1 2 3 4</DataArray>
+<DataArray type="Float32" Name="Z" format="ascii">10 11 12 13</DataArray>
+<DataArray type="Int16" Name="temperature" format="ascii">-5 6 7 8</DataArray>
+<DataArray type="Float32" Name="Normals" NumberOfComponents="3" format="ascii">0 0 1 0 0 1 0 0 1 0 0 1</DataArray>
+</PointData></Piece></ImageData></VTKFile>)";
+    QCOMPARE(file.write(content), content.size());
+    file.close();
+    const auto loaded = GraphicsSceneFileLoader::load(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const RangeFrame& range = loaded.frame.firstRange()->payload;
+    QCOMPARE(loaded.frame.read(range.z).physical(0, 0), std::optional(10.0));
+    QCOMPARE(range.scalarFields.size(), std::size_t(2));
+    QCOMPARE(range.scalarFields[0].name, std::string("Height_"));
+    QCOMPARE(range.scalarFields[1].name, std::string("temperature"));
+    QCOMPARE(loaded.frame.read(range.scalarFields[1].values).physical(0, 0), std::optional(-5.0));
 }
 
 void GraphicsSceneFileLoaderTests::integersThatDoubleRoundsSurviveFiles()

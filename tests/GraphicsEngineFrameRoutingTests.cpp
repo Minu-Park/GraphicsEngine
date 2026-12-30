@@ -1984,6 +1984,39 @@ private slots:
         QTest::qWait(50);
     }
 
+    void scalarFieldsOfARangeCanBeChosenByName()
+    {
+        const auto frameWith = [](const std::vector<PointFieldSamples>& fields) {
+            RangeSamples range(2, 2, {1, 2, 3, 4});
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range.scalarValues = fields;
+            GraphicsFrameAssembler builder;
+            range.addTo(builder);
+            return std::move(builder).publish().value();
+        };
+        const PointFieldSamples width{"Width", {1, 2, 3, 4}, {}}, echo{"echo & more", {5, 6, 7, 8}, {"e", "Second echo & more", ""}};
+        const auto chosen = RangeFrameChannel::scalar(echo.name);
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(engine.setFrame(frameWith({width, echo})).admitted());
+        QCOMPARE(engine.displayMode(), GraphicsDisplayMode::Range2D);
+        QVERIFY((engine.viewState().availableRangeChannels
+                 == std::vector<RangeFrameChannel>{RangeFrameChannel::Range, RangeFrameChannel::scalar("Width"), chosen}));
+        const auto actionOf = [&engine](const QString& text) -> QAction* {
+            for (auto* const action : engine.findChildren<QAction*>())
+                if (action->text() == text && action->isCheckable()) return action;
+            return nullptr;
+        };
+        const QString text = QStringLiteral("Second echo && more");
+        QVERIFY(actionOf(text) != nullptr && !actionOf(text)->isChecked());
+        actionOf(text)->trigger(); // Its menu is made again meanwhile.
+        QVERIFY(engine.activeChannel() == chosen);
+        QVERIFY(actionOf(text) != nullptr && actionOf(text)->isChecked());
+
+        // The same field wherever it is in the next frame.
+        QVERIFY(engine.setFrame(frameWith({echo, width})).admitted());
+        QVERIFY(engine.activeChannel() == chosen && actionOf(text)->isChecked());
+    }
+
     void manualRendererOptionsPreserveFirstFramePreference_data()
     {
         QTest::addColumn<bool>("firstFrame");

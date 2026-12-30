@@ -133,21 +133,6 @@ void visitAnalysisSamples(const AnalysisRegion& region,
     visitRectangleSamples(region, width, height, std::forward<Callback>(callback));
 }
 
-[[nodiscard]] QString rangeChannelName(const RangeFrameChannel channel)
-{
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        return QStringLiteral("Range");
-    case RangeFrameChannel::Intensity:
-        return QStringLiteral("Intensity");
-    case RangeFrameChannel::Confidence:
-        return QStringLiteral("Confidence");
-    }
-
-    return QStringLiteral("Range");
-}
-
 /** @brief Returns whether the QImage storage contract is monochrome, independent of pixel content. */
 [[nodiscard]] bool isMonoImage(const QImage& image)
 {
@@ -482,32 +467,10 @@ struct NativeImageFormatInfo
 }
 
 [[nodiscard]] MeasurementFieldDescriptor rangeFieldDescriptor(const RangeFrame& frame,
-                                                               const RangeFrameChannel channel,
+                                                               const RangeFrameChannel& channel,
                                                                const GraphicsLengthUnit outputUnit)
 {
-    MeasurementFieldDescriptor field;
-    switch (channel)
-    {
-    case RangeFrameChannel::Range:
-        field = frame.rangeField;
-        break;
-    case RangeFrameChannel::Intensity:
-        field = frame.intensityField;
-        break;
-    case RangeFrameChannel::Confidence:
-        field = frame.confidenceField;
-        break;
-    }
-
-    if (!field.isValid())
-    {
-        field.id = channel == RangeFrameChannel::Range
-            ? "range"
-            : (channel == RangeFrameChannel::Intensity ? "intensity" : "confidence");
-        field.displayName = rangeChannelName(channel).toStdString();
-        field.sampleKind = MeasurementSampleKind::GridSample;
-    }
-
+    MeasurementFieldDescriptor field = rangeFrameDescriptor(frame, channel);
     if (channel == RangeFrameChannel::Range)
     {
         field.domain = MeasurementValueDomain::Calibrated;
@@ -1026,7 +989,7 @@ void appendStatistics(AnalysisDataset& data, const AnalysisSeries& series)
 }
 
 [[nodiscard]] AnalysisDataset buildLineProfile(const GraphicsRangeHandle& frameHandle,
-                                         const RangeFrameChannel channel,
+                                         const RangeFrameChannel& channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
@@ -1205,7 +1168,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
 }
 
 [[nodiscard]] AnalysisDataset buildHistogram(const GraphicsRangeHandle& frameHandle,
-                                          const RangeFrameChannel channel,
+                                          const RangeFrameChannel& channel,
                                           const AnalysisRequest& request,
                                           const GraphicsLengthUnit outputUnit)
 {
@@ -1236,9 +1199,7 @@ void appendSampledHistogram(AnalysisDataset& data, const HistogramBinPlanInput& 
     }
 
     const GraphicsRangeReader range(frameHandle);
-    if (request.region.shape == AnalysisRegionShape::Rectangle
-        && (channel == RangeFrameChannel::Range || channel == RangeFrameChannel::Intensity
-            || channel == RangeFrameChannel::Confidence))
+    if (request.region.shape == AnalysisRegionShape::Rectangle)
     {
         const auto result = GraphicsCpu::histogramRectangle(range, channel, outputUnit, rectangleRoi(request.region),
             request.histogramBinMode, request.bins, width);
@@ -1329,7 +1290,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
 }
 
 [[nodiscard]] AnalysisDataset buildProjectionProfile(const GraphicsRangeHandle& frameHandle,
-                                                       const RangeFrameChannel channel,
+                                                       const RangeFrameChannel& channel,
                                                        const AnalysisRequest& request,
                                                        const GraphicsLengthUnit outputUnit)
 {
@@ -1408,7 +1369,7 @@ void appendProjectionAxis(AnalysisDataset& data, const GraphicsCpu::ProjectionAx
 }
 
 [[nodiscard]] AnalysisDataset buildMeasure(const GraphicsRangeHandle& frameHandle,
-                                         const RangeFrameChannel channel,
+                                         const RangeFrameChannel& channel,
                                          const AnalysisRequest& request,
                                          const GraphicsLengthUnit outputUnit)
 {
@@ -1543,7 +1504,7 @@ AnalysisDataset AnalysisCalculator::fromSnapshotImage(
 }
 
 AnalysisDataset AnalysisCalculator::fromRangeFrame(const GraphicsRangeHandle& frame,
-                                           const RangeFrameChannel channel,
+                                           const RangeFrameChannel& channel,
                                            const AnalysisRequest& request,
                                            const GraphicsLengthDisplayUnit displayUnit)
 {

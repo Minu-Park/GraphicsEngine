@@ -1672,6 +1672,7 @@ private slots:
         frame.intensityValidMask = {0U, 1U, 1U, 0U};
         frame.confidenceValues = {1.0F, 2.0F, 3.0F, 4.0F};
         frame.confidenceValidMask = {0U, 0U, 1U, 0U};
+        frame.scalarValues = {{"Reflectance", {5.0F, 6.0F, 7.0F, 8.0F}, {"r", "Reflectance", "%"}}};
         QVERIFY(publishedRange(frame).isValid());
 
         AnalysisRequest request;
@@ -1711,6 +1712,13 @@ private slots:
         QCOMPARE(confidence.statistics.front().total, std::uint64_t(4));
         QCOMPARE(confidence.statistics.front().count, std::uint64_t(1));
         QCOMPARE(confidence.statistics.front().mean, 3.0);
+        const AnalysisDataset reflectance = measure(RangeFrameChannel::scalar("Reflectance"));
+        QVERIFY(!reflectance.statisticsUnit.has_value());
+        QCOMPARE(reflectance.statistics.size(), 1);
+        QCOMPARE(reflectance.statistics.front().field.id, std::string("r"));
+        QCOMPARE(reflectance.statistics.front().field.unitSymbol, std::string("%"));
+        QCOMPARE(reflectance.statistics.front().count, std::uint64_t(4));
+        QCOMPARE(reflectance.statistics.front().mean, 6.5);
     }
 
     void measureUsesSharedReducerAndKeepsMeasureMode()

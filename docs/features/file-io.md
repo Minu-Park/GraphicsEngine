@@ -55,14 +55,14 @@ values exactly, with NaN for a missing one. VTP also keeps 64-bit integers. PLY 
 such type and writes them as `double`. If that would round one, or if one of the
 integers in a VTP field is invalid and another needs its 64 bits, the save fails with a
 GFD recommendation. The same holds for points derived from a Range with such an Intensity
-or Confidence. PLY names must be distinct single
+Confidence or scalar field. PLY names must be distinct single
 property tokens and must not collide with the reader's built-in vertex
-attributes. A name that the format cannot represent, a second field with the
-same name, or a VTP field named `RGB` next to colors causes the save to fail
+attributes. A name that the format cannot represent, which for VTP is one with `<`, `>`, `&` or a quotation
+mark, a second field with the same name, or a VTP field named `RGB` next to colors causes the save to fail
 with a GFD recommendation rather than silently omitting the field. Neither
 format retains the full GE measurement descriptors.
 A physical Range exported as a mesh has its calibrated `Height` and
-the same independent Intensity and Confidence point fields as a point-cloud
+the same independent Intensity, Confidence and named point fields as a point-cloud
 export. Missing auxiliary observations become NaN without removing valid
 geometry; complete original field descriptors and masks remain in GFD.
 GFD remains the native format for complete resource metadata.
@@ -117,6 +117,11 @@ VTI and VTS hold the stored numbers of a Range in the arrays `Range`, `Intensity
 smallest VTK type that keeps every value. `PlaygroundZScale`, `PlaygroundZOffset` and `PlaygroundZInvalidValue`, and the
 same names for the other two, tell what the numbers mean, and `ValidMask` arrays hold the declared validity. Only colors
 are converted: `RGB` has bytes, because programs that read VTK files expect them.
+
+A scalar field is an array with its own name. Characters that VTK cannot write become `_`, and `_` is appended to a name
+that the file uses for something else. `PlaygroundScalarField0Array` names the array of the first field, and
+`PlaygroundScalarField0Name`, `…Id`, `…DisplayName`, `…Unit`, `…Scale`, `…Offset` and `…InvalidValue` hold the rest.
+Every other array with one number for each sample, as other programs write them, is loaded as a scalar field too.
 
 `GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order, default suffixes and writer dispatch. The `.gfd` writer receives the whole scene from the click-time snapshot (every source root in descriptor order) and the geometry writers receive the active resource cohort. A missing path suffix uses the selected filter, then the mode default; an explicit suffix wins. `resolvedDestination()` gives this final path to both the writer and the Save action. The Save dialog asks before it replaces only the name as typed, so the Save action asks through `GraphicsEngineMessageBox::confirmReplace()` when the final path differs and already exists; a refusal saves nothing. A host supplies the question in its message presenter, and Qt's standard question is the fallback. Image aliases, filter patterns and concrete writer selection share the image writer's catalog. Image-aware filters resolve PNM availability from the source color model.
 

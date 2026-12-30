@@ -1211,7 +1211,7 @@ private slots:
         range.confidenceValues = makeSpan<float>(std::vector<float>(9, 12345));
         range.validMask = makeSpan<std::uint8_t>(std::vector<std::uint8_t>(9, valid ? 1 : 0));
         range.intensityValidMask = range.confidenceValidMask = range.validMask;
-        const auto field = static_cast<RangeFrameChannel>(channel);
+        const RangeFrameChannel field = static_cast<RangeFrameChannel::Kind>(channel);
         const QString label = ImageHoverSampler::rangePixelValueText(
             GraphicsRangeReader(publishedRange(range)), field, GraphicsLengthDisplayUnit::Automatic, QPoint(1, 1));
         if (!valid) QCOMPARE(label, QString::fromUtf8("—"));
@@ -2560,6 +2560,7 @@ private slots:
         range.rangeField.displayName = "Height";
         range.intensityField.displayName = "Reflectance";
         range.confidenceField.displayName = "Quality";
+        range.scalarValues = {{"Width", {1, 2, 3, 4}, {}}, {"echo", {5, 6, 7, std::numeric_limits<float>::quiet_NaN()}, {"e", "Second echo", ""}}};
         QVERIFY(publishedRange(range).isValid());
 
         // Independently known calibrated and native measurements, distinct
@@ -2570,7 +2571,9 @@ private slots:
             std::array<double, 4> values;
             std::array<bool, 4> valid;
         };
-        const std::array<Field, 3> fields{{
+        const std::array<Field, 5> fields{{
+            {RangeFrameChannel::scalar("Width"), "Width", {1, 2, 3, 4}, {true, true, true, true}},
+            {RangeFrameChannel::scalar("echo"), "Second echo", {5, 6, 7, 0}, {true, true, true, false}},
             {RangeFrameChannel::Range, "Height", {20, 45, 70, 95}, {true, false, true, true}},
             {RangeFrameChannel::Intensity, "Reflectance", {12.5, 0, 20.25, 33}, {true, true, false, true}},
             {RangeFrameChannel::Confidence, "Quality", {0.25, 0.5, 0.75, 1}, {false, true, true, true}}}};

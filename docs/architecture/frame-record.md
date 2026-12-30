@@ -47,7 +47,7 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 derived source reference (list), 10 raster coverage (optional) |
 | Image | 16 width, 17 height, 18–21 channel references, 22 color description, 23 significant bits |
 | Color description | 1 matrix, 2 range, 3 position of chroma |
-| Range | 16 width, 17 height, 18 length unit, 19 Z, 20 X/Y coordinate mode, 21–22 X and Y scale, 23–24 X and Y offset, 25 X row step, 26 Y column step, 27 X, 28 Y, 29 intensity, 30 confidence, 31–33 red, green and blue channel, 34 range field, 35 intensity field, 36 confidence field, 37 sensor type, 38 frame id |
+| Range | 16 width, 17 height, 18 length unit, 19 Z, 20 X/Y coordinate mode, 21–22 X and Y scale, 23–24 X and Y offset, 25 X row step, 26 Y column step, 27 X, 28 Y, 29 intensity, 30 confidence, 31–33 red, green and blue channel, 34 range field, 35 intensity field, 36 confidence field, 37 sensor type, 38 frame id, 39 scalar field (list) |
 | Calibrated field | 1 channel of the samples, 2 scale, 3 offset, 4 invalid stored value (exact number, optional), 5 channel of the validity |
 | Exact number | 1 integer from 0 to 2^64 - 1, 2 integer below zero, 3 any other number. At most one of them is there; without any, the number is zero |
 | Channel reference | 1 source component resource id, 2 channel index; without a component id there is no channel |

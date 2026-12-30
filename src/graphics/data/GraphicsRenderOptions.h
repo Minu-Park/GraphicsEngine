@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <string>
 
 /**
  * @brief Selects whether color comes from the original RGB payload or a scalar
@@ -32,10 +33,28 @@ enum class ResolvedColorSource
 enum class ScalarFieldSource
 {
     Height,
-    Scalar, // Named/active scalar field; retained for generic and Range2D compatibility.
+    Scalar, // The field that ScalarFieldChoice::scalarField names.
     Intensity,
     Confidence
 };
+
+/** @brief Which measured field the Rainbow colors show. */
+struct ScalarFieldChoice
+{
+    ScalarFieldSource scalarSource = ScalarFieldSource::Height;
+    /**
+     * Name of the scalar field, only for `ScalarFieldSource::Scalar`. Without a name a Range in 2D shows its selected
+     * channel, and points in 3D show their first field.
+     */
+    std::string scalarField;
+};
+
+[[nodiscard]] inline bool operator==(const ScalarFieldChoice& a, const ScalarFieldChoice& b) noexcept
+{
+    return a.scalarSource == b.scalarSource
+        && (a.scalarSource != ScalarFieldSource::Scalar || a.scalarField == b.scalarField);
+}
+[[nodiscard]] inline bool operator!=(const ScalarFieldChoice& a, const ScalarFieldChoice& b) noexcept { return !(a == b); }
 
 enum class ScalarRangeMode
 {
@@ -54,14 +73,18 @@ using RangeImageScalarRangeMode = ScalarRangeMode;
  * Range policy and field availability are synchronized by GraphicsEngine;
  * this type contains only the user-facing source selection.
  */
-struct GraphicsColorOptions
+struct GraphicsColorOptions : ScalarFieldChoice
 {
     /** Normalized RGB components used by render appearance. */
     static constexpr double kMinimumRgbComponent = 0.0;
     static constexpr double kMaximumRgbComponent = 1.0;
     ColorMode colorMode = ColorMode::Automatic;
-    ScalarFieldSource scalarSource = ScalarFieldSource::Height;
 };
+
+[[nodiscard]] inline bool operator==(const GraphicsColorOptions& a, const GraphicsColorOptions& b) noexcept
+{
+    return a.colorMode == b.colorMode && static_cast<const ScalarFieldChoice&>(a) == static_cast<const ScalarFieldChoice&>(b);
+}
 
 /**
  * @brief Render-path mirror of the shared color-selection policy.
@@ -79,7 +102,7 @@ struct ColorMappingSettings : GraphicsColorOptions
 /** @brief Compares effective scalar/color policy without renderer state. */
 [[nodiscard]] inline bool operator==(const ColorMappingSettings& a, const ColorMappingSettings& b) noexcept
 {
-    return a.colorMode == b.colorMode && a.scalarSource == b.scalarSource
+    return static_cast<const GraphicsColorOptions&>(a) == static_cast<const GraphicsColorOptions&>(b)
         && a.scalarRangeMode == b.scalarRangeMode && a.rainbowRanges == b.rainbowRanges;
 }
 

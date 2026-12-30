@@ -40,24 +40,16 @@ namespace
 /** One measured field of a Range, copied for the points that a cloud or a mesh gets from it. */
 struct RangeAuxiliaryField
 {
-    /** One of them is open, if the Range has the field. `double` is for values that `float` would round. */
+    RangeFrameChannel channel;
+    const GraphicsFieldReader* reader;
+    /** One of them is open after reserve(). `double` is for values that `float` would round. */
     GraphicsWriteRegion<float> values32;
     GraphicsWriteRegion<double> values64;
     MeasurementFieldDescriptor descriptor;
 
-    GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const RangeFrame& frame, const GraphicsRangeReader& range,
-                               const RangeFrameChannel channel, const std::size_t pointCount)
+    GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const RangeFrame& frame, const std::size_t pointCount)
     {
-        const auto& reader = range.field(channel);
-        if (!reader) return GraphicsFrameError::None;
-        const bool isIntensity = channel == RangeFrameChannel::Intensity;
-        descriptor = isIntensity ? frame.intensityField : frame.confidenceField;
-        if (!descriptor.isValid())
-        {
-            descriptor = {isIntensity ? "intensity" : "confidence",
-                          isIntensity ? "Intensity" : "Confidence",
-                          "", MeasurementValueDomain::Native, MeasurementSampleKind::Point, 0U};
-        }
+        descriptor = rangeFrameDescriptor(frame, channel);
         descriptor.sampleKind = MeasurementSampleKind::Point;
         const auto open = [&](auto& region) {
             using Value = std::remove_reference_t<decltype(region[0U])>;
@@ -66,22 +58,25 @@ struct RangeAuxiliaryField
             region = std::move(reserved).value();
             return GraphicsFrameError::None;
         };
-        return graphicsValuesFitFloat(rangeFrameField(frame, channel), reader) ? open(values32) : open(values64);
+        return graphicsValuesFitFloat(*rangeFrameField(frame, channel), *reader) ? open(values32) : open(values64);
     }
 
     /** Writes `count` points from the samples in `columns`. An invalid value becomes NaN without removing the point. */
-    void write(const GraphicsFieldReader& reader, const int* const columns, const int row, const std::size_t point,
-               const std::size_t count) const
+    void write(const int* const columns, const int row, const std::size_t point, const std::size_t count) const
     {
-        if (values32.isOpen()) copy(reader, values32.data() + point, columns, row, count);
-        if (values64.isOpen()) copy(reader, values64.data() + point, columns, row, count);
+        if (values32.isOpen()) copy(*reader, values32.data() + point, columns, row, count);
+        if (values64.isOpen()) copy(*reader, values64.data() + point, columns, row, count);
     }
 
-    void seal(GraphicsFrameAssembler& builder, GraphicsResourceSamples& samples, const char* const name,
-              const GraphicsChannelRole role, GraphicsPointSet& points)
+    void seal(GraphicsFrameAssembler& builder, GraphicsResourceSamples& samples, GraphicsPointSet& points)
     {
-        if (!values32.isOpen() && !values64.isOpen()) return;
-        points.scalarFields.push_back({name, {}, std::move(descriptor)});
+        const bool isIntensity = channel == RangeFrameChannel::Intensity;
+        const bool isConfidence = channel == RangeFrameChannel::Confidence;
+        const auto role = isIntensity ? GraphicsChannelRole::Intensity
+            : isConfidence            ? GraphicsChannelRole::Confidence
+                                      : GraphicsChannelRole::Unknown;
+        points.scalarFields.push_back({isIntensity ? "Intensity" : isConfidence ? "Confidence" : channel.name(), {},
+                                       std::move(descriptor)});
         auto& reference = points.scalarFields.back().values.samples;
         if (values32.isOpen()) samples.add(builder.seal(std::move(values32)), role, reference);
         else samples.add(builder.seal(std::move(values64)), role, reference);
@@ -103,8 +98,8 @@ struct RangePointRegions
 {
     GraphicsWriteRegion<double> xyz;
     GraphicsWriteRegion<std::uint8_t> rgb;
-    RangeAuxiliaryField intensity;
-    RangeAuxiliaryField confidence;
+    /** What the Range has besides the height. */
+    std::vector<RangeAuxiliaryField> fields;
 
     GraphicsFrameError reserve(GraphicsFrameAssembler& builder, const RangeFrame& frame, const GraphicsRangeReader& range,
                                const std::size_t pointCount, const bool includeColors, const bool includeScalarFields)
@@ -119,9 +114,15 @@ struct RangePointRegions
             rgb = std::move(colors).value();
         }
         if (!includeScalarFields) return GraphicsFrameError::None;
-        const auto error = intensity.reserve(builder, frame, range, RangeFrameChannel::Intensity, pointCount);
-        return error != GraphicsFrameError::None ? error
-            : confidence.reserve(builder, frame, range, RangeFrameChannel::Confidence, pointCount);
+        for (const RangeFrameChannel& channel : rangeFrameChannels(frame))
+        {
+            const auto& reader = range.field(channel);
+            if (channel == RangeFrameChannel::Range || !reader) continue;
+            fields.push_back({channel, &reader, {}, {}, {}});
+            if (const auto error = fields.back().reserve(builder, frame, pointCount); error != GraphicsFrameError::None)
+                return error;
+        }
+        return GraphicsFrameError::None;
     }
 
     /** Writes the samples of one row that have a position; the first one becomes `point`. */
@@ -156,8 +157,7 @@ struct RangePointRegions
                     target[2] = color.blue;
                 }
             }
-            intensity.write(range.field(RangeFrameChannel::Intensity), columns.data(), row, point, count);
-            confidence.write(range.field(RangeFrameChannel::Confidence), columns.data(), row, point, count);
+            for (const RangeAuxiliaryField& field : fields) field.write(columns.data(), row, point, count);
             point += count;
         }
     }
@@ -172,8 +172,7 @@ struct RangePointRegions
         GraphicsResourceSamples samples(builder, resourceId, {}, points);
         samples.addXyz(builder.seal(std::move(xyz)), points);
         if (rgb.isOpen()) samples.addColor(builder.seal(std::move(rgb)), points.color);
-        intensity.seal(builder, samples, "Intensity", GraphicsChannelRole::Intensity, points);
-        confidence.seal(builder, samples, "Confidence", GraphicsChannelRole::Confidence, points);
+        for (RangeAuxiliaryField& field : fields) field.seal(builder, samples, points);
     }
 };
 

@@ -25,7 +25,10 @@ exists. Source measurements, ROI/hover values and analysis never use that raster
 - Preserve native sample values, invalid markers, scale, offset, distance unit, and physical X/Y calibration.
 - Set `UniformPhysical` or `ExplicitXY` where X/Y distances are known. The default `PixelGrid` claims none.
 - Keep display-unit conversion out of the measurement representation.
-- Verify Range, Intensity, and Confidence routing independently.
+- Verify Range, Intensity, Confidence and scalar field routing independently.
+- `RangeFrameChannel` names the field that a view shows or a tool measures. A scalar field is chosen by its name, so the
+  choice stays the same wherever the field is in the next frame. A frame without it has no values to show or measure;
+  it does not change the choice. `rangeFrameChannels()` lists what a frame has.
 - Avoid an unconditional full-frame copy or scan on the GUI thread.
 - Range-derived Surface and PointCloud share one worker. Cover exact topology,
   independent auxiliary masks, immutable shared topology, superseded results,

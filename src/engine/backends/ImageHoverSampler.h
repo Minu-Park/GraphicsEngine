@@ -64,7 +64,7 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
                                           const QPoint& pixel,
                                           const std::optional<GraphicsRasterCoverageView>& coverage = std::nullopt);
 /** @brief Formats a valid range field in the selected unit, or an em dash for missing data. */
-[[nodiscard]] QString rangePixelValueText(const GraphicsRangeReader& range, RangeFrameChannel channel,
+[[nodiscard]] QString rangePixelValueText(const GraphicsRangeReader& range, const RangeFrameChannel& channel,
                                          GraphicsLengthDisplayUnit unit, const QPoint& pixel);
 /**
  * @brief Formats the readout of one native image pixel.
@@ -89,7 +89,7 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * @param pixel Grid sample under the pointer.
  */
 [[nodiscard]] QString rangeHoverText(const GraphicsRangeHandle& frame,
-                                     RangeFrameChannel channel,
+                                     const RangeFrameChannel& channel,
                                      GraphicsLengthDisplayUnit lengthDisplayUnit,
                                      const QPoint& pixel);
 
@@ -98,9 +98,9 @@ using RasterCoverageSnapshotPtr = std::shared_ptr<const RasterCoverageSnapshot>;
  * @return No value outside the frame or for a masked or non-finite sample.
  */
 [[nodiscard]] std::optional<double> rangeChannelValueAt(const GraphicsRangeHandle& frame,
-                                                        RangeFrameChannel channel,
+                                                        const RangeFrameChannel& channel,
                                                         const QPoint& pixel);
 
 /** @brief Returns the producer's field name for @p channel, or the channel's default name. */
-[[nodiscard]] QString rangeChannelName(const GraphicsRangeHandle& frame, RangeFrameChannel channel);
+[[nodiscard]] QString rangeChannelName(const GraphicsRangeHandle& frame, const RangeFrameChannel& channel);
 }

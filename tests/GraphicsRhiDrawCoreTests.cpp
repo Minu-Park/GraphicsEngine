@@ -2990,6 +2990,68 @@ private slots:
         QCOMPARE(middle(3.f), QColor(0, 255, 0));
     }
 
+    void namedFieldsHaveTheirOwnColorsAndFirstRange_data()
+    {
+        QTest::addColumn<bool>("surface");
+        QTest::newRow("surface") << true;
+        QTest::newRow("cloud") << false;
+    }
+
+    void namedFieldsHaveTheirOwnColorsAndFirstRange()
+    {
+        QFETCH(bool, surface);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        // Three columns; "Width" grows and "Reflectance" falls, or neither is there.
+        const auto show = [&](const float widthStep, const bool withFields = true) {
+            RangeSamples range(3, 2, std::vector<float>(6U, 0.F));
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range.xScale = 5.0;
+            range.yScale = 10.0;
+            range.xOffset = range.yOffset = -5.0;
+            if (withFields)
+                range.scalarValues = {{"Width", {0, widthStep, 2 * widthStep, 0, widthStep, 2 * widthStep}, {}},
+                                      {"Reflectance", {9, 5, 1, 9, 5, 1}, {}}};
+            const auto handle = publishedRange(range);
+            if (surface) {
+                const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
+                core.setPayload(*ge::rhi::makeDrawPayload(*geometry, handle, 91));
+            } else {
+                const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(handle, nullptr);
+                core.setPayload(*ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{handle, *rows, 91, {}, {}}));
+            }
+        };
+        const auto shows = [&](const int column, const std::array<int, 3>& color) {
+            bool ok = false;
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            return ok && showsColor(image, column, surface, color, &why);
+        };
+        constexpr std::array<int, 3> blue{0, 0, 255}, green{0, 255, 0}, red{255, 0, 0}, black{0, 0, 0};
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Scalar;
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        settings.scalarField = "Width";
+        applyColors(core, settings);
+        show(1.F);
+        QVERIFY2(shows(0, blue) && shows(1, green) && shows(2, red), qPrintable(why));
+        show(2.F); // The first frame ends at 2.
+        QVERIFY2(shows(1, red), qPrintable(why));
+        settings.scalarField = "Reflectance";
+        applyColors(core, settings);
+        QVERIFY2(shows(0, red) && shows(1, green) && shows(2, blue), qPrintable(why));
+
+        // Without the field the points are black, as without any other chosen field, and it comes back with its range.
+        show(2.F, false);
+        QVERIFY2(shows(0, black) && shows(2, black), qPrintable(why));
+        show(2.F);
+        QVERIFY2(shows(0, red) && shows(2, blue), qPrintable(why));
+    }
+
     void firstFrameRangeSurvivesAMissingChannel_data()
     {
         QTest::addColumn<int>("kind");

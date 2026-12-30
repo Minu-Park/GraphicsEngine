@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -83,6 +84,15 @@ enum class RangeFrameXYCoordinateMode
     AffinePhysical
 };
 
+/** One more value for each sample of a Range or for each point, for example a reflectance. */
+struct ScalarField
+{
+    std::string name;
+    GraphicsField values;
+    /** Optional: the name to show, the unit and more. */
+    MeasurementFieldDescriptor descriptor;
+};
+
 /**
  * @brief A grid of measured heights, and what else was measured at the same places.
  *
@@ -123,6 +133,11 @@ struct RangeFrame
     GraphicsField intensity;
     GraphicsField confidence;
     GraphicsColorField color;
+    /**
+     * Other measurements. Each has a name that no other has. Height, Intensity and Confidence are not possible, because
+     * the points that are derived from a Range call its own fields so.
+     */
+    std::vector<ScalarField> scalarFields;
 
     /** Semantic descriptor for z/range samples. */
     MeasurementFieldDescriptor rangeField{
@@ -199,41 +214,6 @@ struct RangeFrame
 
     /** True when this grid may be shown as a Surface3D height map. */
     [[nodiscard]] bool canDeriveSurface() const noexcept { return isValid(); }
-};
-
-/**
- * @brief RangeFrame field used by numeric and presentation consumers.
- *
- * @details Range is the height or depth value, Intensity the measured light or
- *          reflectance, and Confidence the producer's per-sample quality value.
- */
-enum class RangeFrameChannel
-{
-    Range,
-    Intensity,
-    Confidence
-};
-
-/** The field of a Range; it can be empty. */
-[[nodiscard]] inline const GraphicsField& rangeFrameField(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
-{
-    return channel == RangeFrameChannel::Intensity ? frame.intensity
-        : channel == RangeFrameChannel::Confidence ? frame.confidence
-                                                   : frame.z;
-}
-
-[[nodiscard]] inline bool rangeFrameHasChannel(const RangeFrame& frame, const RangeFrameChannel channel) noexcept
-{
-    return frame.isValid() && rangeFrameField(frame, channel);
-}
-
-/** One more value for each point, for example an intensity. */
-struct ScalarField
-{
-    std::string name;
-    GraphicsField values;
-    /** Optional semantic metadata for the scalar field. */
-    MeasurementFieldDescriptor descriptor;
 };
 
 /**
@@ -319,6 +299,21 @@ namespace graphics_frame_detail
     return nullptr;
 }
 
+/** Why a scalar field cannot be used, or null. */
+[[nodiscard]] inline const char* scalarFieldProblem(const ScalarField& field) noexcept
+{
+    if (!field.values) return "a scalar field has no samples";
+    if (const char* const problem = fieldProblem(field.values)) return problem;
+    if (!isKnown(field.descriptor)) return "a scalar field has an unknown domain or sample kind";
+    return nullptr;
+}
+
+/** Whether a scalar field of a Range cannot have this name, because a field that every Range can have uses it. */
+[[nodiscard]] inline bool isRangeFieldName(const std::string_view name) noexcept
+{
+    return name == "Height" || name == "Intensity" || name == "Confidence";
+}
+
 /** Why a frame cannot hold @p range, or null. The frame also checks the channels that the fields name. */
 [[nodiscard]] inline const char* payloadProblem(const RangeFrame& range) noexcept
 {
@@ -339,6 +334,16 @@ namespace graphics_frame_detail
         return "X and Y samples need the ExplicitXY coordinate mode";
     if (!isKnown(range.rangeField) || !isKnown(range.intensityField) || !isKnown(range.confidenceField))
         return "a field descriptor has an unknown domain or sample kind";
+    for (std::size_t index = 0U; index < range.scalarFields.size(); ++index)
+    {
+        const std::string& name = range.scalarFields[index].name;
+        if (name.empty()) return "a scalar field needs a name";
+        if (isRangeFieldName(name))
+            return "a scalar field has the name of a field that every Range can have";
+        for (std::size_t other = 0U; other < index; ++other)
+            if (range.scalarFields[other].name == name) return "two scalar fields have the same name";
+        if (const char* const problem = scalarFieldProblem(range.scalarFields[index])) return problem;
+    }
     for (const double value : {range.xScale, range.yScale, range.xOffset, range.yOffset})
         if (!std::isfinite(value)) return "scales and offsets must be finite";
     if (range.xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid
@@ -368,11 +373,7 @@ namespace graphics_frame_detail
         return "a color needs red, green and blue";
     if (!isKnown(points.lengthUnit)) return "the length unit is unknown";
     for (const ScalarField& field : points.scalarFields)
-    {
-        if (!field.values) return "a scalar field has no samples";
-        if (const char* const problem = fieldProblem(field.values)) return problem;
-        if (!isKnown(field.descriptor)) return "a scalar field has an unknown domain or sample kind";
-    }
+        if (const char* const problem = scalarFieldProblem(field)) return problem;
     return nullptr;
 }
 
@@ -404,8 +405,7 @@ void forEachChannelRef(Payload& payload, Visitor&& visit)
         for (auto* const field : {&payload.z, &payload.x, &payload.y}) visitField(*field);
         if constexpr (std::is_same_v<std::remove_const_t<Payload>, RangeFrame>)
             for (auto* const field : {&payload.intensity, &payload.confidence}) visitField(*field);
-        else
-            for (auto& field : payload.scalarFields) visitField(field.values);
+        for (auto& field : payload.scalarFields) visitField(field.values);
         for (auto* const reference : {&payload.color.red, &payload.color.green, &payload.color.blue})
             if (*reference) visit(*reference);
         if constexpr (std::is_same_v<std::remove_const_t<Payload>, SurfaceMeshData>)

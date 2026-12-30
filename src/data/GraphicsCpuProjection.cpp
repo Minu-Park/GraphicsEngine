@@ -80,7 +80,7 @@ struct RangeProjectionAxes
 } // namespace
 
 std::optional<RectangleProjection> projectRectangle(const GraphicsRangeReader& range,
-    RangeFrameChannel field, GraphicsLengthUnit outputUnit, const RectangleRoi& roi)
+    const RangeFrameChannel& field, GraphicsLengthUnit outputUnit, const RectangleRoi& roi)
 {
     if (!range) return std::nullopt;
     const auto axes = rangeProjectionAxes(range, roi, outputUnit);

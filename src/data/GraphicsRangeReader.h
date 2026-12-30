@@ -6,6 +6,7 @@
  */
 
 #include "GraphicsResourceHandle.h"
+#include "RangeFrameChannel.h"
 
 #include <GraphicsEngine/GraphicsFrame.h>
 
@@ -16,8 +17,10 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 /**
  * X and Y, or a distance in X and Y.
@@ -151,6 +154,8 @@ public:
                   numbers(range.x, m_x), numbers(range.y, m_y)};
         m_intensity = open(range.intensity);
         m_confidence = open(range.confidence);
+        m_scalars.reserve(range.scalarFields.size());
+        for (const ScalarField& scalar : range.scalarFields) m_scalars.push_back({scalar.name, open(scalar.values)});
         if (range.color) m_color = GraphicsColorReader(frame, range.color);
     }
 
@@ -164,18 +169,25 @@ public:
     [[nodiscard]] GraphicsLengthUnit lengthUnit() const noexcept { return m_unit; }
 
     /** The samples of a field in the unit of the Range. A field that the Range does not have cannot be read. */
-    [[nodiscard]] const GraphicsFieldReader& field(const RangeFrameChannel channel) const noexcept
+    [[nodiscard]] const GraphicsFieldReader& field(const RangeFrameChannel& channel) const noexcept
     {
-        return channel == RangeFrameChannel::Intensity ? m_intensity
-            : channel == RangeFrameChannel::Confidence ? m_confidence
-                                                       : m_z;
+        switch (channel.kind())
+        {
+        case RangeFrameChannel::Range: return m_z;
+        case RangeFrameChannel::Intensity: return m_intensity;
+        case RangeFrameChannel::Confidence: return m_confidence;
+        case RangeFrameChannel::Scalar: break;
+        }
+        for (const NamedField& scalar : m_scalars)
+            if (scalar.name == channel.name()) return scalar.reader;
+        return m_none;
     }
 
     /** The colors. They cannot be read if the Range has none. */
     [[nodiscard]] const GraphicsColorReader& color() const noexcept { return m_color; }
 
     /** The value of one sample; heights are in `unit`. Nothing for an invalid sample and outside the Range. */
-    [[nodiscard]] std::optional<double> value(const RangeFrameChannel channel, const int column, const int row,
+    [[nodiscard]] std::optional<double> value(const RangeFrameChannel& channel, const int column, const int row,
                                               const GraphicsLengthUnit unit) const noexcept
     {
         const auto stored = field(channel).physical(column, row);
@@ -191,7 +203,7 @@ public:
      * wait for the memory of the previous one.
      */
     template <typename Body>
-    void visit(const RangeFrameChannel channel, const GraphicsLengthUnit unit, Body&& body) const
+    void visit(const RangeFrameChannel& channel, const GraphicsLengthUnit unit, Body&& body) const
     {
         const auto& samples = field(channel);
         if (m_problem != nullptr) return;
@@ -256,6 +268,12 @@ public:
     }
 
 private:
+    struct NamedField
+    {
+        std::string_view name;
+        GraphicsFieldReader reader;
+    };
+
     /** Where the samples are in X and Y, in the unit of the Range. */
     struct Grid
     {
@@ -341,5 +359,8 @@ private:
     GraphicsFieldReader m_y;
     GraphicsFieldReader m_intensity;
     GraphicsFieldReader m_confidence;
+    std::vector<NamedField> m_scalars;
+    /** For a field that the Range does not have. */
+    GraphicsFieldReader m_none;
     GraphicsColorReader m_color;
 };

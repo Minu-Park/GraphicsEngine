@@ -360,6 +360,7 @@ void measureCalibratedRangeFields()
     range.intensityValidMask = {0, 1, 1, 0};
     range.confidenceValues = {1, 2, 3, 4};
     range.confidenceValidMask = {0, 0, 1, 0};
+    range.scalarValues = {{"Width", {0.5F, 1.5F, 2.5F, 3.5F}, {}}, {"Reflectance", {7, 8, 9, 10}, {}}};
     const auto handle = publishedRange(range);
 
     const auto calibrated = GraphicsCpu::measureRectangle(GraphicsRangeReader(handle), RangeFrameChannel::Range, millimeters, {}).value();
@@ -378,8 +379,13 @@ void measureCalibratedRangeFields()
     const auto absent = GraphicsCpu::measureRectangle(GraphicsRangeReader(publishedRange(withoutIntensity)),
         RangeFrameChannel::Intensity, millimeters, {}).value();
     assert(absent.total == 4 && absent.count == 0);
-    assert(GraphicsCpu::measureRectangle(GraphicsRangeReader(handle), static_cast<RangeFrameChannel>(7), millimeters, {}).error()
-        == GraphicsFrameError::InvalidInput);
+    // A scalar field is found by its name, wherever it is.
+    const auto reflectance = GraphicsCpu::measureRectangle(GraphicsRangeReader(handle), RangeFrameChannel::scalar("Reflectance"),
+                                                           millimeters, {}).value();
+    assert(reflectance.count == 4 && reflectance.mean == 8.5 && reflectance.minimum == 7 && reflectance.maximum == 10);
+    const auto unknown = GraphicsCpu::measureRectangle(GraphicsRangeReader(handle), RangeFrameChannel::scalar("Unknown"),
+                                                       millimeters, {}).value();
+    assert(unknown.total == 4 && unknown.count == 0);
     RangeSamples wrongSize = range;
     wrongSize.width = 3;
     assert(GraphicsCpu::measureRectangle(GraphicsRangeReader(publishedRange(wrongSize)), RangeFrameChannel::Range, millimeters, {}).error()

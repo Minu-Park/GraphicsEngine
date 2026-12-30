@@ -43,7 +43,7 @@ MeasurementSnapshot MeasurementSnapshot::fromGraphicsImage(
 MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
     const QString& sourceId, const std::uint64_t generation,
     GraphicsRangeHandle frame, const QString& sourceFormat,
-    const std::optional<RangeFrameChannel> rangeChannel)
+    const std::optional<RangeFrameChannel>& rangeChannel)
 {
     MeasurementSnapshot snapshot = snapshotMetadata(MeasurementSnapshotKind::RangeFrame, sourceId, generation, sourceFormat);
     if (frame) snapshot.producerFrameId = QString::fromStdString(frame->frameId);
@@ -54,7 +54,7 @@ MeasurementSnapshot MeasurementSnapshot::fromRangeFrame(
 
 std::optional<MeasurementSnapshot> MeasurementSnapshot::fromGraphicsFrame(
     std::shared_ptr<const GraphicsFrame> frame, const QString& resourceId, AnalysisSourceKind kind,
-    const QString& sourceId, std::optional<RangeFrameChannel> channel)
+    const QString& sourceId, const std::optional<RangeFrameChannel>& channel)
 {
     if (!frame || (kind != AnalysisSourceKind::Image && kind != AnalysisSourceKind::RangeFrame)) return {};
     std::optional<MeasurementSnapshot> result;

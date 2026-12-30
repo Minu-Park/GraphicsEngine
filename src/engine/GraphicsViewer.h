@@ -408,6 +408,8 @@ public:
     [[nodiscard]] GraphicsPresentationStats presentationStats() const;
     /** @brief Reads the requested and effective ingress configuration on any thread. */
     [[nodiscard]] GraphicsPresentationConfigState presentationConfigState() const;
+    /** The names of the scalar fields in the shown frame, each once. GUI thread only. */
+    [[nodiscard]] std::vector<std::string> scalarFieldNames() const;
     void resetPresentationStats();
     /** @brief Enables optional CPU timing; GUI thread only, disabled by default. */
     void setDiagnosticsEnabled(bool enabled);
@@ -455,7 +457,7 @@ public:
      * @param channel Range, Intensity, or Confidence; ignored when the
      *        current RangeFrame does not carry it.
      */
-    void setActiveChannel(RangeFrameChannel channel);
+    void setActiveChannel(const RangeFrameChannel& channel);
     void setColorView(ImageColorView view);
 
     /**
@@ -1236,7 +1238,7 @@ private:
     [[nodiscard]] std::optional<MeasurementSnapshot> captureLiveSnapshot(
         const QString& sourceId,
         AnalysisSourceKind kind,
-        std::optional<RangeFrameChannel> rangeChannel) const;
+        const std::optional<RangeFrameChannel>& rangeChannel) const;
     /** Root that owns an analysis source; `resourceId` receives the page's resource, or stays empty for the default source. */
     [[nodiscard]] std::shared_ptr<const GraphicsFrame> liveSourceFrame(const QString& sourceId,
                                                                         QString* resourceId = nullptr) const noexcept;

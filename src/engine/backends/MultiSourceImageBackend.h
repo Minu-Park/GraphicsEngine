@@ -291,19 +291,19 @@ public:
     /** Removes missing sources, restores the preferred source, and schedules one presentation pass. */
     void endSourceUpdate();
 
-    void setRangeFrame(GraphicsRangeHandle frame, RangeFrameChannel channel);
+    void setRangeFrame(GraphicsRangeHandle frame, const RangeFrameChannel& channel);
     /** Adds or replaces one named range resource for the multi-resource preview. */
     void setRangeFrame(GraphicsRangeHandle frame,
-                       RangeFrameChannel channel,
+                       const RangeFrameChannel& channel,
                        const QString& sourceId,
                        const QString& sourceTitle);
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options);
     /** Applies range options to one page only; the stored options still seed new pages. */
     void setRangeDisplayOptions(const RangeImageDisplayOptions& options, const QString& sourceId);
     /** Changes the displayed range channel without copying retained range payloads. */
-    void setRangeChannel(RangeFrameChannel channel);
+    void setRangeChannel(const RangeFrameChannel& channel);
     /** Changes one page's displayed range channel only. */
-    void setRangeChannel(RangeFrameChannel channel, const QString& sourceId);
+    void setRangeChannel(const RangeFrameChannel& channel, const QString& sourceId);
     /** Drops one page's converted display buffers while preserving its logical view state. */
     void releaseDisplayBuffers(const QString& sourceId);
     void resetRangeDisplayState();

@@ -74,12 +74,10 @@ GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsImageReader& 
     return scalarHistogram(image, request, &roi);
 }
 
-GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsRangeReader& range, RangeFrameChannel field,
+GraphicsResult<HistogramAnalysis> histogramRectangle(const GraphicsRangeReader& range, const RangeFrameChannel& field,
     GraphicsLengthUnit outputUnit, const RectangleRoi& roi, HistogramBinMode mode, int bins, double binWidth)
 {
-    if (!range || (field != RangeFrameChannel::Range
-        && field != RangeFrameChannel::Intensity && field != RangeFrameChannel::Confidence))
-        return GraphicsFrameError::InvalidInput;
+    if (!range) return GraphicsFrameError::InvalidInput;
     HistogramBinPlanInput request;
     request.rules = HistogramBinRules::RangeField;
     request.domain = HistogramDomainRule::ObservedValues;

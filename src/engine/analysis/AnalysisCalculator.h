@@ -66,7 +66,7 @@ public:
      * @return Plot or statistics data carrying the requested region identity.
      */
     [[nodiscard]] static AnalysisDataset fromRangeFrame(const GraphicsRangeHandle& frame,
-                                                     RangeFrameChannel channel,
+                                                     const RangeFrameChannel& channel,
                                                      const AnalysisRequest& request,
                                                      GraphicsLengthDisplayUnit displayUnit =
                                                          GraphicsLengthDisplayUnit::Automatic);

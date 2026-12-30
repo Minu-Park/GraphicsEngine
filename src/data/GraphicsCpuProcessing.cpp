@@ -81,12 +81,10 @@ GraphicsResult<SampleStatistics> measureRectangle(const GraphicsImageReader& ima
     return finiteStatistics(accumulator);
 }
 
-GraphicsResult<SampleStatistics> measureRectangle(const GraphicsRangeReader& range, RangeFrameChannel field,
+GraphicsResult<SampleStatistics> measureRectangle(const GraphicsRangeReader& range, const RangeFrameChannel& field,
     GraphicsLengthUnit outputUnit, const RectangleRoi& roi) noexcept
 {
-    if (!range || (field != RangeFrameChannel::Range && field != RangeFrameChannel::Intensity
-        && field != RangeFrameChannel::Confidence))
-        return GraphicsFrameError::InvalidInput;
+    if (!range) return GraphicsFrameError::InvalidInput;
     detail::StatisticsAccumulator accumulator;
     range.visit(field, outputUnit, [&](const auto& values) {
         detail::StatisticsAccumulator local;

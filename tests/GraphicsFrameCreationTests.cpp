@@ -380,6 +380,37 @@ void everyResourceSharesOneBlock()
     assert(used == host.requestedBytes);
 }
 
+/** A Range has any number of measurements next to the height, each with a type, calibration and validity of its own. */
+void rangeScalarFieldsUseTheSameHostBlock()
+{
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    const auto range = builder.addRange("range", 2, 2);
+    const auto z = range.addZ<float>();
+    const auto reflectance = range.addScalarField<std::uint16_t>("Reflectance", {"r", "Reflectance", "%"});
+    const auto valid = range.addValidity(range->scalarFields.back().values);
+    const auto count = range.addScalarField<std::uint64_t>("Count");
+    range->scalarFields[0].values.scale = 0.5;
+    range->scalarFields[1].values.invalidValue = std::uint64_t{0U};
+    constexpr std::uint64_t kLarge = 9'007'199'254'740'993U;
+    for (int index = 0; index < 4; ++index)
+    {
+        z.data()[index] = 1.0F;
+        reflectance.data()[index] = static_cast<std::uint16_t>(index + 1);
+        valid.data()[index] = index == 2 ? 0U : 1U;
+        count.data()[index] = index == 0 ? 0U : kLarge;
+    }
+    const GraphicsFrame frame = published(builder);
+    assert(host.requests == 1 && frame.sourceComponents().size() == 1U);
+    const RangeFrame& sealed = frame.firstRange()->payload;
+    assert(sealed.scalarFields.size() == 2U && sealed.scalarFields[0].name == "Reflectance"
+           && sealed.scalarFields[0].descriptor.unitSymbol == "%" && sealed.scalarFields[1].name == "Count");
+    const auto percent = frame.read(sealed.scalarFields[0].values);
+    assert(percent.physical(1, 1) == 2.0 && !percent.physical(0, 1));
+    const auto counts = frame.read(sealed.scalarFields[1].values);
+    assert(!counts.physical(0, 0) && counts.samples().exactValue(1, 1) == GraphicsNumber(kLarge));
+}
+
 void pointScalarFieldsUseTheSameHostBlock()
 {
     HostSource host;
@@ -486,6 +517,21 @@ void pointDeclarationErrorsHaveReasons()
            }) == "point-cloud resource=cloud: a scalar field name is already used");
     assert(reason([](const Cloud& cloud, const Xyz&) { cloud.addColor<float>(nullptr); })
            == "point-cloud resource=cloud: there are no samples to add");
+    const auto rangeReason = [](const std::string_view first, const std::string_view second) {
+        const std::array<float, 2> samples{1.0F, 2.0F};
+        GraphicsFrameBuilder builder;
+        const auto range = builder.addRange("range", 2, 1);
+        range.addZ(samples.data());
+        range.addScalarField(first, samples.data());
+        if (!second.empty()) range.addScalarField(second, samples.data());
+        const auto frame = builder.publish();
+        return frame ? std::string() : std::string(frame.reason());
+    };
+    assert(rangeReason("Reflectance", "Width").empty());
+    assert(rangeReason("", {}) == "range resource=range: a scalar field needs a non-empty name");
+    assert(rangeReason("Width", "Width") == "range resource=range: a scalar field name is already used");
+    for (const char* const name : {"Height", "Intensity", "Confidence"})
+        assert(rangeReason(name, {}).find("the name of a field that every Range can have") != std::string::npos);
     // The host gives its memory once.
     assert(reason([](const Cloud& cloud, const Xyz& xyz) {
                assert(xyz.data() != nullptr);
@@ -2417,6 +2463,7 @@ int main(int argc, char** argv)
     shortImagesKeepBytesOfOtherResources();
     oneCallCreatesAFrame();
     everyResourceSharesOneBlock();
+    rangeScalarFieldsUseTheSameHostBlock();
     pointScalarFieldsUseTheSameHostBlock();
     existingPointsStayInAFixedBuffer();
     pointDeclarationErrorsHaveReasons();

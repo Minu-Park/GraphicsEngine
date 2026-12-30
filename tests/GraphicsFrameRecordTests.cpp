@@ -247,6 +247,9 @@ GraphicsFrame fullFrame(const Storage& storage)
     range.confidenceField = {"c", "Confidence", "%", MeasurementValueDomain::Derived, MeasurementSampleKind::Scalar, 8};
     range.sensorType = "sensor";
     range.frameId = "range frame";
+    range.scalarFields.push_back({"Reflectance", {{"samples", 3U}, 2.0, 0.0, -1.0, {"samples", 9U}},
+        {"r", "Reflectance", "%", MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 16}});
+    range.scalarFields.push_back({"Width", {{"samples", 4U}, 1.0, 0.0, std::nullopt, {}}, {}});
     descriptor = named("range");
     descriptor.groupId = "group";
     content.ranges.push_back({descriptor, range, std::nullopt});
@@ -367,7 +370,11 @@ Bytes fullRecord(const int triangles = 1)
         record(34U, {text(1U, "z"), text(2U, "Height"), text(3U, "\xC2\xB5m"), number(4U, 2), number(5U, 1), number(6U, 14)}),
         record(35U, {text(1U, "i"), text(2U, "Intensity"), text(3U, "lx"), number(4U, 1), number(5U, 1), number(6U, 12)}),
         record(36U, {text(1U, "c"), text(2U, "Confidence"), text(3U, "%"), number(4U, 3), number(5U, 3), number(6U, 8)}),
-        text(37U, "sensor"), text(38U, "range frame")});
+        text(37U, "sensor"), text(38U, "range frame"),
+        record(39U, {text(1U, "Reflectance"),
+                     record(2U, {channel(1U, 3), reals(2U, {2.0}), record(4U, {number(2U, -1)}), channel(5U, 9)}),
+                     record(3U, {text(1U, "r"), text(2U, "Reflectance"), text(3U, "%"), number(4U, 2), number(5U, 1), number(6U, 16)})}),
+        record(39U, {text(1U, "Width"), record(2U, {channel(1U, 4), reals(2U, {1.0})}), record(3U, {number(5U, 1)})})});
     Bytes layout = join({number(1U, 1), record(4U, {number(1U, 2), record(2U, {number(1U, 1)})}), record(6U, {number(3U, 3)})});
     for (const int role : {13, 11, 12, 14, 15, 4, 5, 6, 16, 16})
         layout = join({layout, record(8U, {number(1U, role), number(4U, 1), number(5U, 1)})});

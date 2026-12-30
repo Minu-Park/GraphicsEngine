@@ -453,6 +453,16 @@ void describeColorRefs(Io& io, const FieldId first, Color& color)
     describeChannelRef(io, static_cast<FieldId>(first + 2U), color.blue);
 }
 
+template <typename Io, typename Fields>
+void describeScalarFields(Io& io, const FieldId id, Fields& fields)
+{
+    io.list(id, fields, kMaximumScalarFields, [&io](auto& field) {
+        io.text(1U, field.name);
+        describeCalibratedField(io, 2U, field.values);
+        describeField(io, 3U, field.descriptor);
+    });
+}
+
 template <typename Io, typename Range>
 void describeRange(Io& io, Range& range)
 {
@@ -477,6 +487,7 @@ void describeRange(Io& io, Range& range)
     describeField(io, 36U, range.confidenceField);
     io.text(37U, range.sensorType);
     io.text(38U, range.frameId);
+    describeScalarFields(io, 39U, range.scalarFields);
 }
 
 /** The fields that point clouds and surfaces share. */
@@ -489,11 +500,7 @@ void describePoints(Io& io, Points& points)
     describeCalibratedField(io, 19U, points.y);
     describeCalibratedField(io, 20U, points.z);
     describeColorRefs(io, 21U, points.color);
-    io.list(24U, points.scalarFields, kMaximumScalarFields, [&io](auto& field) {
-        io.text(1U, field.name);
-        describeCalibratedField(io, 2U, field.values);
-        describeField(io, 3U, field.descriptor);
-    });
+    describeScalarFields(io, 24U, points.scalarFields);
 }
 
 template <typename Io, typename Surface>
