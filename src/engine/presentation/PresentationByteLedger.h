@@ -4,13 +4,12 @@
  * @file PresentationByteLedger.h
  * @brief Internal distinct-allocation accounting for presentation admission.
  *
- * The ledger tracks every GraphicsSpan's GraphicsAllocation by its
- * (address, generation) identity and backing capacity, retaining a
- * GraphicsAllocationRef in every pending, in-flight, current, and
- * Live-analysis Storage entry while that allocation is counted. Holding a
- * reference guarantees a counted allocation cannot be freed and its control-
- * block address cannot be reused (preventing ABA aliasing on generation-0
- * allocations) until all ledger counts for it are released.
+ * The ledger tracks distinct backing capacities. An allocation with a
+ * trusted private broker-local backing identity is counted by that identity;
+ * every other allocation keeps its exact (address, generation) identity.
+ * Each pending, in-flight, current and Live-analysis Storage entry retains
+ * every distinct allocation wrapper, even when several share one backing.
+ * That keeps each original lease alive and prevents control-block ABA reuse.
  *
  * `collect()` enumerates one frame once; admission then reuses the returned
  * `Storage` for the byte total, the distinct delta and the queue transition.
@@ -21,10 +20,13 @@
  */
 
 #include "engine/GraphicsFrameInternals.h"
+#include "engine/GraphicsBackingAccountingIdentity.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -35,7 +37,7 @@ namespace graphics::presentation
 class PresentationByteLedger final
 {
 public:
-    /** One frame's distinct allocation identities, collected once at admission. */
+    /** One frame's distinct backing groups and their wrapper refs, collected once at admission. */
     class Storage final
     {
     public:
@@ -52,14 +54,17 @@ public:
         {
             const GraphicsAllocation* address = nullptr;
             std::uint32_t generation = 0;
+            std::optional<graphics::storage::BrokerBackingIdentity> broker;
 
             friend bool operator==(const AllocationKey& lhs, const AllocationKey& rhs) noexcept
             {
+                if (lhs.broker || rhs.broker) return lhs.broker == rhs.broker;
                 return lhs.address == rhs.address && lhs.generation == rhs.generation;
             }
             friend bool operator<(const AllocationKey& lhs, const AllocationKey& rhs) noexcept
             {
-                if (lhs.address != rhs.address) return lhs.address < rhs.address;
+                if (lhs.broker || rhs.broker) return lhs.broker < rhs.broker;
+                if (lhs.address != rhs.address) return std::less<const GraphicsAllocation*>{}(lhs.address, rhs.address);
                 return lhs.generation < rhs.generation;
             }
         };
@@ -68,6 +73,8 @@ public:
             GraphicsAllocationRef allocation;
             AllocationKey owner;
             std::uint64_t bytes = 0;
+            /** Additional distinct wrappers for the same physical key; ordinary storage allocates none. */
+            std::vector<GraphicsAllocationRef> aliases;
         };
         std::vector<Ref> refs;
     };
