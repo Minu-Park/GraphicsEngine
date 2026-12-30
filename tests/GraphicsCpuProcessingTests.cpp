@@ -72,6 +72,48 @@ void prepareExactScalarSurfaceCoordinatesAndSamples()
 
     const auto line = image<std::uint8_t>(GraphicsPixelFormat::Mono8, 2, 1, 2, {5,6});
     assert(!prepareScalarImageSurface(line) && !holeSurface->pixel(line,1));
+
+    // Explicit coverage excludes Unavailable and Unknown cells from vertices,
+    // triangles and picking while a measured zero remains a vertex.
+    ImageSamples covered;
+    covered.width = 4;
+    covered.height = 2;
+    covered.format = GraphicsPixelFormat::Mono8;
+    covered.bytes = {1, 2, 3, 4, 0, 6, 7, 8};
+    GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+    covered.addTo(builder);
+    builder.content().images.back().descriptor.rasterCoverage = GraphicsRasterCoverageReport{
+        std::nullopt,
+        GraphicsRasterCoverage{std::vector<GraphicsRasterCoverageRegion>{
+            {0, 0, 1, 2, GraphicsRasterSampleCoverage::Measured},
+            {1, 0, 1, 1, GraphicsRasterSampleCoverage::Unavailable},
+            {1, 1, 1, 1, GraphicsRasterSampleCoverage::Measured},
+            {2, 0, 1, 1, GraphicsRasterSampleCoverage::Measured},
+            {2, 1, 1, 1, GraphicsRasterSampleCoverage::Unknown},
+            {3, 0, 1, 2, GraphicsRasterSampleCoverage::Measured}}}};
+    const auto published = builder.publish();
+    assert(published);
+    const GraphicsImageHandle coveredImage(published.value(), published.value().images().front());
+    const GraphicsImageReader coveredReader(coveredImage);
+    const auto coverage = coveredImage.frame().imageRasterCoverage(coveredImage.descriptor().id);
+    assert(coverage && coverage->report);
+    const auto coveredSurface = prepareScalarImageSurface(
+        coveredImage, nullptr, coverage->report);
+    assert(coveredSurface);
+    assert((coveredSurface->samples == std::vector<std::size_t>{0, 2, 3, 4, 5, 7}));
+    assert((coveredSurface->pointIds == std::vector<std::int64_t>{0, -1, 1, 2, 3, 4, -1, 5}));
+    std::vector<std::int64_t> coveredTriangles;
+    coveredSurface->visitTriangles([&](auto a, auto b, auto c) {
+        coveredTriangles.insert(coveredTriangles.end(), {a, b, c});
+    });
+    assert((coveredTriangles == std::vector<std::int64_t>{0, 4, 3, 1, 2, 5}));
+    for (std::size_t point = 0; point < coveredSurface->samples.size(); ++point)
+        assert(coveredSurface->pixel(coveredReader, point));
+    // The excluded cells and the zero measured value are not picked there.
+    assert(!coveredSurface->pixel(coveredReader, coveredSurface->samples.size()));
+    const auto withoutReport = prepareScalarImageSurface(coveredImage);
+    assert(withoutReport && withoutReport->samples.size() == 8);
+    assert(withoutReport->pixel(coveredReader, 1)->value == 2.0);
 }
 
 void interpolatePrivateBayerRowsWithOddBorders()

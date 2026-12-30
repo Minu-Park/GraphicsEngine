@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -89,12 +90,31 @@ struct GeometryVertexSource
 
 using InspectionSource = std::variant<OrganizedSource, ScalarImageSource, GeometryVertexSource>;
 
+/** Numeric limits of a scalar field, in double or exact 64-bit integer form. */
+struct ScalarRange
+{
+    bool hasRange = false;
+    double minimum = 0.0;
+    double maximum = 0.0;
+    bool exactInteger = false;
+    bool exactSigned = false;
+    // Two's-complement bits for signed values, unsigned value otherwise.
+    std::uint64_t exactMinimum = 0;
+    std::uint64_t exactMaximum = 0;
+};
+
 /** One measured value per vertex, for the Rainbow colors. */
 struct ScalarChannel
 {
     ScalarFieldChoice source;
+    // Position in the Rainbow color table for each vertex, in [0, 1].
+    // invalidScalar marks a sample that is not a finite measurement.
     std::vector<float> values;
-    // Of the finite values; without one the channel has no range.
+    // Observed source limits; also the range pinned by FirstFrame.
+    ScalarRange originalRange;
+    // The range that produced the stored color-table positions.
+    ScalarRange displayRange;
+    // Mirrors of originalRange for existing callers.
     bool hasRange = false;
     double minimum = 0.0;
     double maximum = 0.0;
@@ -348,8 +368,8 @@ private:
     QRhi* m_rhi = nullptr;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_cloudOptions;
-    PinnedRainbowRanges m_surfacePins;
-    PinnedRainbowRanges m_cloudPins;
+    std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange> m_surfacePins;
+    std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange> m_cloudPins;
     std::size_t m_geometryUploads = 0;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;

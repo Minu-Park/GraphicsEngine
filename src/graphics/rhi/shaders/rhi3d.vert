@@ -45,9 +45,13 @@ vec3 mappedColor()
 {
     if (ubuf.style.x < 0.5) return inColor.rgb;
     if (ubuf.style.x > 2.5) return ubuf.solidColor.rgb;
-    float value = ubuf.style.x < 1.5 ? inScalar : inPosition.z;
-    if (ubuf.style.x < 1.5 && value > ubuf.range.w) return ubuf.solidColor.rgb;
-    return rainbow((value * ubuf.range.x - ubuf.range.y) * ubuf.range.z - ubuf.rangeLow.x);
+    if (ubuf.style.x < 1.5) {
+        // Auxiliary scalars store their position in the color table; values
+        // outside [0, 1] mark a missing or invalid measurement.
+        if (!(inScalar >= 0.0 && inScalar <= 1.0)) return ubuf.solidColor.rgb;
+        return rainbow(inScalar);
+    }
+    return rainbow((inPosition.z * ubuf.range.x - ubuf.range.y) * ubuf.range.z - ubuf.rangeLow.x);
 }
 
 void main()

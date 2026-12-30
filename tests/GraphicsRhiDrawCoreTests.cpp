@@ -588,6 +588,72 @@ std::optional<ge::rhi::DrawPayload> makeColorPayload(int kind, bool withRgb, boo
     return ge::rhi::makeDrawPayload(publishedPoints(cloud), revision);
 }
 
+
+template <typename T>
+std::optional<ge::rhi::DrawPayload> makeTypedScalarPayload(
+    const int kind, const std::array<T, 3>& columns, const char* const fieldName, const std::uint64_t revision)
+{
+    std::array<T, 6> values{};
+    for (int row = 0; row < 2; ++row)
+        for (int column = 0; column < 3; ++column)
+            values[static_cast<std::size_t>(row * 3 + column)] = columns[static_cast<std::size_t>(column)];
+    if (kind < 2) {
+        GraphicsFrameBuilder builder;
+        auto range = builder.addRange("range", 3, 2);
+        range->lengthUnit = GraphicsLengthUnit::Millimeter;
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range->xScale = 5.0;
+        range->yScale = 10.0;
+        range->xOffset = range->yOffset = -5.0;
+        const std::array<float, 6> z{};
+        range.addZ(z.data());
+        range.addScalarField(fieldName, values.data());
+        const auto published = builder.publish();
+        if (!published) return std::nullopt;
+        const GraphicsRangeHandle handle(published.value(), published.value().ranges().front());
+        if (kind == 0) {
+            const auto geometry = GraphicsRangeGeometry::detail::prepareRangeSurface(handle);
+            return geometry ? ge::rhi::makeDrawPayload(*geometry, handle, revision) : std::nullopt;
+        }
+        const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(handle, nullptr);
+        if (!rows) return std::nullopt;
+        return ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{handle, *rows, revision, {}, {}});
+    }
+    std::array<float, 18> xyz{};
+    for (int row = 0; row < 2; ++row)
+        for (int column = 0; column < 3; ++column) {
+            const std::size_t base = static_cast<std::size_t>((row * 3 + column) * 3);
+            xyz[base] = -5.f + 5.f * column;
+            xyz[base + 1] = -5.f + 10.f * row;
+            xyz[base + 2] = 0.f;
+        }
+    GraphicsFrameBuilder builder;
+    if (kind == 2) {
+        auto mesh = builder.addSurface("points", 6, 4);
+        mesh->lengthUnit = GraphicsLengthUnit::Millimeter;
+        mesh.addXyz(xyz.data());
+        static constexpr std::array<std::uint32_t, 12> triangles{0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4};
+        mesh.addTriangles(triangles.data());
+        mesh.addScalarField(fieldName, values.data());
+    } else {
+        auto cloud = builder.addPointCloud("points", 6);
+        cloud->lengthUnit = GraphicsLengthUnit::Millimeter;
+        cloud.addXyz(xyz.data());
+        cloud.addScalarField(fieldName, values.data());
+    }
+    const auto published = builder.publish();
+    if (!published) return std::nullopt;
+    if (kind == 2) return ge::rhi::makeDrawPayload(GraphicsSurfaceHandle(published.value(), published.value().surfaces().front()), revision);
+    return ge::rhi::makeDrawPayload(GraphicsPointCloudHandle(published.value(), published.value().pointClouds().front()), revision);
+}
+
+std::array<int, 3> expectedRainbowBytes(const double normalized)
+{
+    const auto rgb = sampleRainbow(normalized);
+    return {static_cast<int>(std::lround(rgb[0] * 255.0)), static_cast<int>(std::lround(rgb[1] * 255.0)),
+            static_cast<int>(std::lround(rgb[2] * 255.0))};
+}
+
 void applyColors(ge::rhi::DrawCore& core, const ColorMappingSettings& settings)
 {
     SurfaceRenderOptions surface;
@@ -806,7 +872,7 @@ private slots:
         QVERIFY(first);
         QVERIFY(ge::rhi::selectScalars(*first, options, nullptr));
         QVERIFY(first->scalars);
-        QCOMPARE(first->scalars->values, (std::vector<float>{3.f,4.f,5.f,6.f}));
+        QCOMPARE(first->scalars->values, (std::vector<float>{0.f, 1.f / 3.f, 2.f / 3.f, 1.f}));
         core.setPayload(std::move(*first));
         bool ok = false;
         const auto draw = [&](bool submit) -> QImage {
@@ -2894,7 +2960,7 @@ private slots:
             built = buildDerivedGeometry(request, &stop);
             QVERIFY(built.drawPayload && built.drawPayload->payload && built.drawPayload->payload->scalars);
             const auto& scalars = *built.drawPayload->payload->scalars;
-            QCOMPARE(scalars.values, (std::vector<float>{4, 5, 6, 7}));
+            QCOMPARE(scalars.values, (std::vector<float>{0.f, 1.f / 3.f, 2.f / 3.f, 1.f}));
             QVERIFY(scalars.hasRange && scalars.minimum == 4.0 && scalars.maximum == 7.0);
         }
     }
@@ -2952,6 +3018,58 @@ private slots:
         }
         settings.colorMode = ColorMode::Original;
         QCOMPARE(redMinusBlue(settings, 138), 0);
+    }
+
+    void scalarImageCoverageExcludesUnavailableAndUnknownCells()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        ImageSamples covered;
+        covered.width = 4;
+        covered.height = 2;
+        covered.format = GraphicsPixelFormat::Mono8;
+        covered.bytes = {1, 2, 3, 4, 0, 6, 7, 8};
+        GraphicsFrameAssembler builder(GraphicsFrameContext::local());
+        covered.addTo(builder);
+        builder.content().images.back().descriptor.rasterCoverage = GraphicsRasterCoverageReport{
+            std::nullopt,
+            GraphicsRasterCoverage{std::vector<GraphicsRasterCoverageRegion>{
+                {0, 0, 1, 2, GraphicsRasterSampleCoverage::Measured},
+                {1, 0, 1, 1, GraphicsRasterSampleCoverage::Unavailable},
+                {1, 1, 1, 1, GraphicsRasterSampleCoverage::Measured},
+                {2, 0, 1, 1, GraphicsRasterSampleCoverage::Measured},
+                {2, 1, 1, 1, GraphicsRasterSampleCoverage::Unknown},
+                {3, 0, 1, 2, GraphicsRasterSampleCoverage::Measured}}}};
+        const auto published = builder.publish();
+        QVERIFY(published);
+        const GraphicsImageHandle image(published.value(), published.value().images().front());
+        auto payload = ge::rhi::makeScalarImagePayload(image, 208);
+        QVERIFY(payload);
+        QCOMPARE(payload->vertices.size(), std::size_t{6});
+        QCOMPARE(payload->indices.size(), std::size_t{6});
+
+        ge::rhi::DrawCore core;
+        GraphicsCameraState camera = makeCamera(false, 2.5);
+        camera.position = {1.0, .5, 1000.0};
+        camera.focalPoint = {1.0, .5, 100.0};
+        camera.clippingRange = {1.0, 2000.0};
+        QVERIFY(core.setCamera(camera));
+        core.setPayload(std::move(*payload));
+        bool ok = false;
+        static_cast<void>(fixture.render(core, logicalSize, true, ok));
+        QVERIFY(ok);
+        // Column 1 row 0 is Unavailable and column 2 row 1 is Unknown.
+        QVERIFY(!core.inspect(QPointF(100, 120), logicalSize).has_value());
+        QVERIFY(!core.inspect(QPointF(140, 80), logicalSize).has_value());
+        // Measured zero at column 0 row 1 is still a pickable vertex.
+        const auto zero = core.inspect(QPointF(60, 80), logicalSize);
+        QVERIFY(zero.has_value());
+        const auto* pixel = std::get_if<ge::rhi::PickedScalarImagePixel>(&*zero);
+        QVERIFY(pixel);
+        QCOMPARE(pixel->pixel.x, 0);
+        QCOMPARE(pixel->pixel.y, 1);
+        QCOMPARE(pixel->pixel.value, 0.0);
     }
 
     void firstFrameRangeStaysUntilClearedOrChanged()
@@ -3518,6 +3636,141 @@ private slots:
         for (int frame = 0; frame < 4; ++frame) image = fixture.render(core, logicalSize, true, ok);
         QVERIFY(ok && !core.uploading());
         QVERIFY(qRed(image.pixel(145, 100)) > 200 && qBlue(image.pixel(145, 100)) < 20);
+    }
+
+    void auxiliaryDoubleScalarsKeepNearbyValues()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        const std::array<double, 3> base{1000000.0, 1000000.0005, 1000000.001};
+        const std::array<double, 3> shifted{1000000.00025, 1000000.0005, 1000000.00075};
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Scalar;
+        settings.scalarField = "Signal";
+        for (int kind = 0; kind < 4; ++kind) {
+            const bool surface = kind == 0 || kind == 2;
+            const auto show = [&](const ge::rhi::DrawCore&, const QImage& image, const std::array<double, 3>& normalized) {
+                for (int column = 0; column < 3; ++column) {
+                    QString detail;
+                    const bool ok = showsColor(image, column, surface,
+                        expectedRainbowBytes(normalized[static_cast<std::size_t>(column)]), &detail);
+                    if (!ok) return detail;
+                }
+                return QString();
+            };
+            // Automatic range.
+            {
+                auto payload = makeTypedScalarPayload<double>(kind, base, "Signal", 201);
+                QVERIFY(payload);
+                ge::rhi::DrawCore core;
+                QVERIFY(core.setCamera(makeCamera()));
+                settings.scalarRangeMode = ScalarRangeMode::FrameAuto;
+                applyColors(core, settings);
+                core.setPayload(std::move(*payload));
+                bool ok = false;
+                const QImage image = fixture.render(core, logicalSize, true, ok);
+                QVERIFY(ok);
+                const QString failure = show(core, image, {0.0, 0.5, 1.0});
+                QVERIFY2(failure.isEmpty(), qPrintable(QStringLiteral("kind %1 auto: %2").arg(kind).arg(failure)));
+            }
+            // Fixed range.
+            {
+                auto payload = makeTypedScalarPayload<double>(kind, base, "Signal", 202);
+                QVERIFY(payload);
+                ge::rhi::DrawCore core;
+                QVERIFY(core.setCamera(makeCamera()));
+                settings.scalarRangeMode = ScalarRangeMode::Fixed;
+                settings.rainbowRanges.at(RainbowRangeKey::Scalar) = {1000000.0, 1000000.001};
+                applyColors(core, settings);
+                core.setPayload(std::move(*payload));
+                bool ok = false;
+                const QImage image = fixture.render(core, logicalSize, true, ok);
+                QVERIFY(ok);
+                const QString failure = show(core, image, {0.0, 0.5, 1.0});
+                QVERIFY2(failure.isEmpty(), qPrintable(QStringLiteral("kind %1 fixed: %2").arg(kind).arg(failure)));
+            }
+            // FirstFrame pins the first range and applies it to the next frame.
+            {
+                auto first = makeTypedScalarPayload<double>(kind, base, "Signal", 203);
+                auto second = makeTypedScalarPayload<double>(kind, shifted, "Signal", 204);
+                QVERIFY(first && second);
+                ge::rhi::DrawCore core;
+                QVERIFY(core.setCamera(makeCamera()));
+                settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+                applyColors(core, settings);
+                core.setPayload(std::move(*first));
+                bool ok = false;
+                static_cast<void>(fixture.render(core, logicalSize, true, ok));
+                QVERIFY(ok);
+                core.setPayload(std::move(*second));
+                const QImage image = fixture.render(core, logicalSize, true, ok);
+                QVERIFY(ok);
+                const QString failure = show(core, image, {0.25, 0.5, 0.75});
+                QVERIFY2(failure.isEmpty(), qPrintable(QStringLiteral("kind %1 first: %2").arg(kind).arg(failure)));
+            }
+        }
+    }
+
+    void exactWideIntegerScalarsKeepDistinctColors()
+    {
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        constexpr std::uint64_t largest = (std::numeric_limits<std::uint64_t>::max)();
+        const std::array<std::uint64_t, 3> base{largest - 2U, largest - 1U, largest};
+        const std::array<std::uint64_t, 3> shifted{largest - 3U, largest - 2U, largest - 1U};
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Scalar;
+        settings.scalarField = "Counts";
+        for (int kind = 0; kind < 4; ++kind) {
+            const bool surface = kind == 0 || kind == 2;
+            auto payload = makeTypedScalarPayload<std::uint64_t>(kind, base, "Counts", 205);
+            QVERIFY(payload);
+            ge::rhi::DrawCore core;
+            QVERIFY(core.setCamera(makeCamera()));
+            settings.scalarRangeMode = ScalarRangeMode::FrameAuto;
+            applyColors(core, settings);
+            core.setPayload(std::move(*payload));
+            bool ok = false;
+            const QImage image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok);
+            const std::array<double, 3> normalized{0.0, 0.5, 1.0};
+            for (int column = 0; column < 3; ++column) {
+                QString detail;
+                QVERIFY2(showsColor(image, column, surface,
+                    expectedRainbowBytes(normalized[static_cast<std::size_t>(column)]), &detail),
+                    qPrintable(QStringLiteral("kind %1 auto column %2: %3").arg(kind).arg(column).arg(detail)));
+            }
+        }
+        // FirstFrame also keeps the exact integer limits of the pinned range.
+        for (const int kind : {0, 1}) {
+            auto first = makeTypedScalarPayload<std::uint64_t>(kind, base, "Counts", 206);
+            auto second = makeTypedScalarPayload<std::uint64_t>(kind, shifted, "Counts", 207);
+            QVERIFY(first && second);
+            ge::rhi::DrawCore core;
+            QVERIFY(core.setCamera(makeCamera()));
+            settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+            applyColors(core, settings);
+            core.setPayload(std::move(*first));
+            bool ok = false;
+            static_cast<void>(fixture.render(core, logicalSize, true, ok));
+            QVERIFY(ok);
+            core.setPayload(std::move(*second));
+            const QImage image = fixture.render(core, logicalSize, true, ok);
+            QVERIFY(ok);
+            // largest-3 is below the pinned minimum, largest-2 is its
+            // minimum, and largest-1 is halfway to largest.
+            const std::array<double, 3> normalized{0.0, 0.0, 0.5};
+            for (int column = 0; column < 3; ++column) {
+                QString detail;
+                QVERIFY2(showsColor(image, column, kind == 0,
+                    expectedRainbowBytes(normalized[static_cast<std::size_t>(column)]), &detail),
+                    qPrintable(QStringLiteral("kind %1 first column %2: %3").arg(kind).arg(column).arg(detail)));
+            }
+        }
     }
 
     void fixedAndPinnedLargeRangesKeepDoublePrecision_data()

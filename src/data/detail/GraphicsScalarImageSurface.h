@@ -15,6 +15,20 @@
 
 namespace GraphicsGeometryDetail
 {
+// The one rule for which cells of a scalar image take part in 3D geometry
+// and picking. Explicit coverage excludes cells that are not Measured; an
+// absent report keeps the existing finite-sample rule.
+[[nodiscard]] inline bool scalarImageCellTakesPart(
+    const GraphicsImageReader& image,
+    const GraphicsRasterCoverageReport* const coverage,
+    const int x, const int y) noexcept
+{
+    if (!std::isfinite(graphicsImageScalarAt(image, x, y))) return false;
+    if (coverage == nullptr) return true;
+    return graphicsRasterCoverageAt(coverage->coverage, static_cast<std::uint64_t>(x),
+        static_cast<std::uint64_t>(y)) == GraphicsRasterSampleCoverage::Measured;
+}
+
 struct ScalarSurfacePixel
 {
     int x = 0;
@@ -33,6 +47,7 @@ struct ScalarImageSurface
     int height = 0;
     std::vector<Index> pointIds;
     std::vector<std::size_t> samples;
+    const GraphicsRasterCoverageReport* coverage = nullptr;
 
     [[nodiscard]] std::optional<ScalarSurfacePixel> pixel(
         const GraphicsImageReader& source, const std::size_t point) const noexcept
@@ -42,10 +57,9 @@ struct ScalarImageSurface
         const auto columns = static_cast<std::size_t>(width);
         const int x = static_cast<int>(samples[point] % columns);
         const int y = static_cast<int>(samples[point] / columns);
+        if (!scalarImageCellTakesPart(source, coverage, x, y)) return std::nullopt;
         // Do not recover this measurement from a transformed Float32 vertex.
-        const double value = graphicsImageScalarAt(source, x, y);
-        if (!std::isfinite(value)) return std::nullopt;
-        return ScalarSurfacePixel{x, y, value};
+        return ScalarSurfacePixel{x, y, graphicsImageScalarAt(source, x, y)};
     }
 
     template<class Append>
@@ -63,13 +77,15 @@ struct ScalarImageSurface
 
 template<class Index = std::int64_t>
 [[nodiscard]] std::optional<ScalarImageSurface<Index>> prepareScalarImageSurface(
-    const GraphicsImageReader& image, const std::atomic<bool>* cancelled = nullptr)
+    const GraphicsImageReader& image, const std::atomic<bool>* cancelled = nullptr,
+    const GraphicsRasterCoverageReport* const coverage = nullptr)
 {
     if (!graphicsImageCanFormSurface(image)) return std::nullopt;
 
     ScalarImageSurface<Index> result;
     result.width = image.width;
     result.height = image.height;
+    result.coverage = coverage;
     const auto count = static_cast<std::size_t>(image.width) * image.height;
     result.pointIds.resize(count, Index{-1});
     result.samples.reserve(count);
@@ -77,7 +93,7 @@ template<class Index = std::int64_t>
         if (cancelled && cancelled->load(std::memory_order_relaxed)) return std::nullopt;
         for (int x = 0; x < image.width; ++x) {
             const auto sample = static_cast<std::size_t>(y) * image.width + x;
-            if (std::isfinite(graphicsImageScalarAt(image, x, y))) {
+            if (scalarImageCellTakesPart(image, coverage, x, y)) {
                 result.pointIds[sample] = static_cast<Index>(result.samples.size());
                 result.samples.push_back(sample);
             }
