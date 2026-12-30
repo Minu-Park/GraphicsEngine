@@ -8895,8 +8895,9 @@ QString GraphicsViewer::activeImagePageId() const
 
 QString GraphicsViewer::displaySettingsPageId() const
 {
-    // Grid presents the claimed tab page, not necessarily the selected cohort resource.
-    if (m_tabLayout.isGrid() && !m_activeView.activeTabId.isEmpty())
+    // An effective 2D Grid claim owns its materialized page, including a Grid-only
+    // page of a 3D-anchored tab. A 3D mode still uses the companion selection below.
+    if (isTwoDimensionalMode() && m_tabLayout.isGrid() && !m_activeView.activeTabId.isEmpty())
         return m_activeView.activeTabId;
     if (m_displayMode == GraphicsDisplayMode::Image2D && !m_activeView.activeImageResourceId.isEmpty())
         return activeImagePageId();
