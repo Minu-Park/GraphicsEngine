@@ -1354,6 +1354,90 @@ void testIntegersThatDoubleRounds() {
     require(!reader.isComplete() && reader.exactValue(0, 0)->as<u64>() == maskForBits(64) && !reader.exactValue(1, 0)
         && !reader.value(1, 0) && !reader.readRow(0, 0, row, 2) && reader.readRow(0, 0, row, 1), "missing samples differ");
 }
+/** Fixed-seed layouts compare isComplete() with reading every sample, including the fast-loop paths. */
+void testCompletenessMatchesEverySample() {
+    g_context = "generated completeness";
+    Rng rng{0xC0FFEE123456789ULL};
+    const auto next = [&rng] { return rng.next(); };
+    const auto pick = [&](const int count) { return int(next() % u64(count)); };
+    const std::array<int, 8> sampleBits{1, 2, 4, 5, 8, 10, 12, 16};
+    const std::array<i64, 30> rowSteps{-80, -64, -48, -40, -33, -32, -24, -17, -16, -12, -9, -8, -7,
+        -5, -4, -3, -1, 0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 24, 32};
+    const std::array<u64, 8> firstBits{0, 1, 3, 4, 7, 8, 12, 16};
+    const std::array<u64, 4> words{8, 16, 32, 64};
+    const std::array<int, 4> groupCounts{1, 1, 2, 3};
+    for (int iteration = 0; iteration < 4096; ++iteration) {
+        const int width = 1 + pick(4), height = 1 + pick(4);
+        const int kind = pick(3);
+        const GraphicsSampleType type = kind == 0 ? GraphicsSampleType::Unsigned
+            : kind == 1 ? GraphicsSampleType::Signed : GraphicsSampleType::Float;
+        const int bits = kind == 2 ? std::array<int, 3>{16, 32, 64}[pick(3)] : sampleBits[std::size_t(pick(8))];
+        const u8 wordBits = static_cast<u8>(words[std::size_t(pick(4))]);
+        GraphicsSampleBitOrder bitOrder = pick(2) == 0
+            ? GraphicsSampleBitOrder::LeastSignificantFirst : GraphicsSampleBitOrder::MostSignificantFirst;
+        if (wordBits != 8U) bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
+        const GraphicsSampleByteOrder byteOrder = wordBits == 8U ? GraphicsSampleByteOrder::LittleEndian
+            : pick(2) == 0 ? GraphicsSampleByteOrder::LittleEndian : GraphicsSampleByteOrder::BigEndian;
+        const u32 columnsPerSample = static_cast<u32>(pick(2) == 0 ? 2 : 1);
+        const bool continuous = pick(4) == 0;
+        const u32 rowsPerSample = continuous ? 1U : static_cast<u32>(pick(3) == 0 ? 2 : 1);
+        const u32 groupColumns = static_cast<u32>(groupCounts[std::size_t(pick(4))]);
+        const int rangeCount = bits == 1 ? 1 : (pick(3) == 0 ? 2 : 1);
+        std::vector<GraphicsBitRange> ranges;
+        std::vector<int> parts;
+        int remaining = bits;
+        for (int part = 0; part < rangeCount; ++part) {
+            const int left = rangeCount - part - 1;
+            const int widthPart = left == 0 ? remaining : 1 + pick(remaining - left > 0 ? remaining - left : 1);
+            parts.push_back(widthPart);
+            remaining -= widthPart;
+        }
+        if (remaining != 0) parts.back() += remaining;
+        // Build the ranges of each group column; the low part comes first.
+        for (u32 slot = 0; slot < groupColumns; ++slot) {
+            u64 offset = rangeCount > 1 ? static_cast<u64>(pick(3)) : 0U;
+            for (const int part : parts) {
+                ranges.push_back(GraphicsBitRange{static_cast<u32>(offset), static_cast<u8>(part)});
+                offset += static_cast<u64>(part) + (rangeCount > 1 ? static_cast<u64>(pick(3)) : 0U);
+            }
+        }
+        u64 groupBits = 0U;
+        for (const int part : parts) groupBits += static_cast<u64>(part);
+        groupBits *= groupColumns;
+        if (pick(2) == 0) groupBits += static_cast<u64>(pick(12));
+        const u64 firstBit = bitOrder == GraphicsSampleBitOrder::MostSignificantFirst ? 0U : firstBits[std::size_t(pick(8))];
+        const i64 rowStep = continuous ? 0 : rowSteps[std::size_t(pick(int(rowSteps.size())))];
+        const int size = 1 + pick(40);
+        std::vector<u8> bytes(static_cast<usize>(size));
+        for (u8& byte : bytes) byte = static_cast<u8>(next());
+        auto position = GraphicsSamplePosition{0U, firstBit, groupBits, groupColumns, std::move(ranges), rowStep,
+                                               wordBits, byteOrder, bitOrder};
+        if (groupColumns == 1U && rangeCount == 1 && pick(4) == 0) {
+            position.bitRanges.clear();
+            position.firstBit = 0;
+        }
+        position.continuousRows = continuous;
+        const auto channel = makeChannel(GraphicsChannelRole::Mono, type, bits, position, columnsPerSample, rowsPerSample);
+        const HandFixture fixture = makeHandSingle(width, height, std::move(bytes), channel);
+        const GraphicsChannelReader reader = fixture.reader();
+        bool everySample = true;
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+                const bool present = reader.value(x, y).has_value();
+                require(reader.exactValue(x, y).has_value() == present, "value() and exactValue() disagree on presence");
+                if (!present) everySample = false;
+            }
+        if (reader.isComplete() != everySample) {
+            std::fprintf(stderr, "iteration %d: isComplete=%d but everySample=%d (width %d height %d bits %d word %u first %llu group %u/%llu row %lld size %d)\n",
+                iteration, int(reader.isComplete()), int(everySample), width, height, bits, unsigned(wordBits),
+                static_cast<unsigned long long>(position.firstBit), position.groupColumns,
+                static_cast<unsigned long long>(position.groupStepBits), static_cast<long long>(position.rowStepBits), size);
+            reportFailure("isComplete() disagrees with reading every sample");
+            return;
+        }
+    }
+}
+
 int main() {
     usize registered = 0U, described = 0U, undescribed = 0U;
     for (const auto* it = GraphicsFormatRegistry::begin(); it != GraphicsFormatRegistry::end(); ++it) {
@@ -1387,6 +1471,7 @@ int main() {
     testChannelWithoutBitRanges();
     testInvalidHandWrittenLayouts();
     testReaderOutlivesFrame();
+    testCompletenessMatchesEverySample();
     std::printf("all sample channel checks passed\n");
     return 0;
 }

@@ -119,7 +119,10 @@ What the readout shows:
 
 - Hover and zoom labels show the stored numbers of every channel, in all their bits, whatever the display does with them.
   A one-bit image shows 0 and 1 while its pixels are black and white. Signed and floating-point samples keep their sign
-  and precision; a sample that is missing or not finite is shown as missing.
+  and precision; a sample that is missing or not finite is shown as missing. A detailed readout of a stored `double`
+  shows the shortest text that reads back as that same number, for example `0.30000000000000004` and `0.3`. Stored
+  `float` samples keep nine significant digits and compact pixel labels keep their few digits. Calibrated Range values
+  keep fifteen significant digits.
 - A mono image of up to 8 bits is displayed with all of its bits. A deeper one goes through the selectable 8-bit window.
 - Bayer shows the code and the color of the filter, and hover adds the interpolated RGB. BiColor shows the two measured
   codes, green and red or blue, and never the interpolated color.

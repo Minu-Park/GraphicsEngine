@@ -176,13 +176,14 @@ struct RangeFrame
         return xyCoordinateMode == RangeFrameXYCoordinateMode::PixelGrid;
     }
 
-    /** True when X/Y are a regular UniformPhysical pitch in `lengthUnit`. */
+    /** True when X/Y are a regular UniformPhysical grid in `lengthUnit`. The sign of a scale is its orientation. */
     [[nodiscard]] bool hasUniformPhysicalXY() const noexcept
     {
         return xyCoordinateMode == RangeFrameXYCoordinateMode::UniformPhysical
             && std::isfinite(xScale) && std::isfinite(yScale)
             && std::isfinite(xOffset) && std::isfinite(yOffset)
-            && xScale > 0.0 && yScale > 0.0;
+            && std::fabs(xScale) >= (std::numeric_limits<double>::min)()
+            && std::fabs(yScale) >= (std::numeric_limits<double>::min)();
     }
 
     /** True when the physical grid has a finite, non-degenerate affine basis. */

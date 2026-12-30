@@ -1210,6 +1210,8 @@ private slots:
     void refusesTiltedVtiPlane();
     void savesOrthogonalAffineRangeAsVti_data();
     void savesOrthogonalAffineRangeAsVti();
+    void savesSignedSpacingRangeAsVti_data();
+    void savesSignedSpacingRangeAsVti();
     void rangeGeometryPreservesLengthUnit_data();
     void rangeGeometryPreservesLengthUnit();
     void affineRangeMeasurementIsTranslationInvariant();
@@ -2050,6 +2052,107 @@ void GraphicsSceneFileLoaderTests::savesOrthogonalAffineRangeAsVti()
     request.destination = directory.filePath("selected.vti");
     request.selectedFilter = QStringLiteral("VTI (VTK XML ImageData) (*.vti)");
     checkFile(GraphicsSaveFormatPlan::execute(request));
+}
+
+void GraphicsSceneFileLoaderTests::savesSignedSpacingRangeAsVti_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<double>("xScale");
+    QTest::addColumn<double>("yScale");
+    QTest::addColumn<double>("xRowStep");
+    QTest::addColumn<double>("yColumnStep");
+    QTest::addColumn<int>("lengthUnit");
+    QTest::newRow("uniform-negative-x") << int(RangeFrameXYCoordinateMode::UniformPhysical)
+        << -0.25 << 1.5 << 0.0 << 0.0 << int(GraphicsLengthUnit::Micrometer);
+    QTest::newRow("uniform-negative-y") << int(RangeFrameXYCoordinateMode::UniformPhysical)
+        << 0.25 << -1.5 << 0.0 << 0.0 << int(GraphicsLengthUnit::Unspecified);
+    QTest::newRow("reflected-affine") << int(RangeFrameXYCoordinateMode::AffinePhysical)
+        << 150.0 << -900.0 << 1200.0 << 200.0 << int(GraphicsLengthUnit::Micrometer);
+}
+
+void GraphicsSceneFileLoaderTests::savesSignedSpacingRangeAsVti()
+{
+    QFETCH(int, mode);
+    QFETCH(double, xScale);
+    QFETCH(double, yScale);
+    QFETCH(double, xRowStep);
+    QFETCH(double, yColumnStep);
+    QFETCH(int, lengthUnit);
+    const auto unit = static_cast<GraphicsLengthUnit>(lengthUnit);
+    RangeSamples range;
+    range.width = 3; range.height = 2;
+    range.lengthUnit = unit;
+    range.xyCoordinateMode = static_cast<RangeFrameXYCoordinateMode>(mode);
+    range.xOffset = 12.5; range.yOffset = -7.25;
+    range.xScale = xScale; range.yScale = yScale;
+    range.xRowStep = xRowStep; range.yColumnStep = yColumnStep;
+    range.zValues = {1, 2, 3, 4, 5, 6};
+    GraphicsFrameAssembler builder;
+    range.addTo(builder, "signed", "Range");
+    const auto published = std::move(builder).publish();
+    QVERIFY(published);
+    const GraphicsFrame frame = published.value();
+    const GraphicsRangeHandle original(frame, *frame.firstRange());
+    const GraphicsRangeReader originalReader(original);
+
+    GraphicsSaveFormatPlan::Request request;
+    request.snapshot.frame = std::make_shared<const GraphicsFrame>(frame);
+    request.snapshot.selected.rangeId = "signed";
+    request.plan = GraphicsSaveFormatPlan::prepare(GraphicsDisplayMode::Range2D,
+        GraphicsSaveFormatPlan::Action::FrameOrImage2D, request.snapshot);
+    QVERIFY(request.plan.offer.hasVti);
+    QVERIFY(request.plan.filters.contains(QStringLiteral("VTI (VTK XML ImageData) (*.vti)")));
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto saved = GraphicsSceneFileIO::saveVti(frame, directory.filePath(QStringLiteral("signed.vti")));
+    QVERIFY2(saved.success, qPrintable(saved.error));
+
+    // Independent VTK world coordinates and signed column/row steps.
+    auto reader = vtkSmartPointer<vtkXMLImageDataReader>::New();
+    reader->SetFileName(QFile::encodeName(saved.filePath).constData());
+    reader->Update();
+    auto* image = reader->GetOutput();
+    QVERIFY(image && image->GetNumberOfPoints() == 6);
+    double originCorner[3]{}, columnCorner[3]{}, rowCorner[3]{};
+    image->GetPoint(0, originCorner);
+    image->GetPoint(1, columnCorner);
+    image->GetPoint(3, rowCorner);
+    for (std::size_t sample = 0; sample < 6U; ++sample)
+    {
+        double point[3]{};
+        image->GetPoint(vtkIdType(sample), point);
+        const int column = int(sample % 3U), row = int(sample / 3U);
+        const auto expected = xyOf(originalReader, sample, GraphicsLengthUnit::Millimeter);
+        QVERIFY(std::abs(point[0] - expected[0]) < 1.e-12);
+        QVERIFY(std::abs(point[1] - expected[1]) < 1.e-12);
+    }
+    const auto columnStep = originalReader.stepXY(1.0, 0.0, GraphicsLengthUnit::Millimeter);
+    const auto rowStep = originalReader.stepXY(0.0, 1.0, GraphicsLengthUnit::Millimeter);
+    QCOMPARE(std::signbit(columnCorner[0] - originCorner[0]), std::signbit(columnStep.x));
+    QCOMPARE(std::signbit(columnCorner[1] - originCorner[1]), std::signbit(columnStep.y));
+    QCOMPARE(std::signbit(rowCorner[0] - originCorner[0]), std::signbit(rowStep.x));
+    QCOMPARE(std::signbit(rowCorner[1] - originCorner[1]), std::signbit(rowStep.y));
+
+    // GE keeps the coordinates and the signs of the calibration after reopening.
+    auto context = GraphicsFrameContext::local();
+    const auto opened = configuredGraphicsViewerFileService()->load(saved.filePath, context);
+    QVERIFY2(opened.succeeded(), qPrintable(opened.diagnostic));
+    QCOMPARE(opened.sources.size(), std::size_t{1});
+    const auto root = opened.sources.front().root;
+    QVERIFY(root && root->hasRangeFrame());
+    const auto restored = rangeSamples(*root);
+    QCOMPARE(restored.xyCoordinateMode, static_cast<RangeFrameXYCoordinateMode>(mode));
+    QCOMPARE(restored.lengthUnit, unit);
+    QCOMPARE(restored.xOffset, range.xOffset);
+    QCOMPARE(restored.yOffset, range.yOffset);
+    QCOMPARE(restored.xScale, range.xScale);
+    QCOMPARE(restored.yScale, range.yScale);
+    QCOMPARE(restored.xRowStep, range.xRowStep);
+    QCOMPARE(restored.yColumnStep, range.yColumnStep);
+    const GraphicsRangeReader restoredReader(openedRange(*root));
+    for (std::size_t sample = 0; sample < 6U; ++sample)
+        QCOMPARE(xyOf(restoredReader, sample, unit), xyOf(originalReader, sample, unit));
 }
 
 void GraphicsSceneFileLoaderTests::rangeGeometryPreservesLengthUnit_data()

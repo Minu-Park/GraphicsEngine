@@ -4,6 +4,7 @@
 #include "engine/GraphicsFrameInternals.h"
 #include "graphics/LengthReadout.h"
 #include "graphics/PresentationCompletion.h"
+#include "graphics/StoredValueText.h"
 
 #include <QAction>
 #include <QApplication>
@@ -556,7 +557,8 @@ QString RhiViewerWidget::rangeInspectionText(const PickedRangeSample& point) con
     else if (!symbol.isEmpty()) detail += QStringLiteral(" (%1)").arg(symbol);
     detail += tr("  Z %1").arg(graphics::lengthReadoutNumber(point.position[2], unit));
     if (!symbol.isEmpty()) detail += QLatin1Char(' ') + symbol;
-    if (point.depthIsCalibrated) detail += tr("  Raw %1").arg(point.depthSample, 0, 'g', 9);
+    if (point.depthIsCalibrated)
+        detail += tr("  Raw %1").arg(graphics::storedValueText(point.depthSample));
     if (point.intensity) detail += tr("  Intensity %1").arg(*point.intensity, 0, 'g', 9);
     if (point.confidence) detail += tr("  Confidence %1").arg(*point.confidence, 0, 'g',
         std::numeric_limits<float>::max_digits10);
@@ -579,7 +581,8 @@ QString RhiViewerWidget::inspectionText(const InspectionSample& sample) const
 {
     if (const auto* scalar = std::get_if<PickedScalarImagePixel>(&sample))
         return tr("Pixel [%1, %2]  Value %3")
-            .arg(scalar->pixel.x).arg(scalar->pixel.y).arg(scalar->pixel.value,0,'g',17);
+            .arg(scalar->pixel.x).arg(scalar->pixel.y)
+            .arg(graphics::storedValueText(scalar->sample));
     if (const auto* point = std::get_if<PickedRangeSample>(&sample)) return rangeInspectionText(*point);
 
     const auto& vertex = std::get<PickedGeometryVertex>(sample);

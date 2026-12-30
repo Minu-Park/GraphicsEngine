@@ -4771,6 +4771,13 @@ private slots:
         range.xRowStep = range.yColumnStep = 0.0;
         verifyAccepted(range, 2.0, unitless ? QStringLiteral("X1 Y2 | Intensity 28")
             : QString::fromUtf8("X1 µm Y2 µm | Intensity 28"));
+        // A reversed spacing keeps its magnitude for the aspect ratio.
+        range.xScale = -1.0; range.yScale = 2.0;
+        verifyAccepted(range, 2.0, unitless ? QStringLiteral("X-1 Y2 | Intensity 28")
+            : QString::fromUtf8("X-1 µm Y2 µm | Intensity 28"));
+        range.xScale = 1.0; range.yScale = -2.0;
+        verifyAccepted(range, 2.0, unitless ? QStringLiteral("X1 Y-2 | Intensity 28")
+            : QString::fromUtf8("X1 µm Y-2 µm | Intensity 28"));
     }
 
     void rangeTileHoverWaitsForAcceptedChannel()

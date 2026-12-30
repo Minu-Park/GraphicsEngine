@@ -243,7 +243,7 @@ public:
     [[nodiscard]] int height() const noexcept { return m_height; }
     [[nodiscard]] const GraphicsChannel& channel() const noexcept { return m_channel; }
 
-    /** Whether the component holds every sample of this channel. A shortened transfer can end earlier. */
+    /** Whether every sample of this channel can be read from the bytes of the part. A shortened transfer can end earlier. */
     [[nodiscard]] bool isComplete() const noexcept { return m_complete; }
 
     /**
@@ -580,35 +580,11 @@ private:
             || !within(static_cast<std::uint64_t>(lastRow), rowDistance))
             return "the samples are too far apart";
 
-        // The first and the last bit of all samples decide whether the loops need to look at the end of the part.
-        std::int64_t least = kMaximumBit;
-        std::int64_t end = 0;
-        const auto include = [&](const std::uint64_t group, const std::size_t columns) {
-            const auto first = static_cast<std::int64_t>(position.firstBit + group * position.groupStepBits);
-            for (std::size_t i = 0U; i < columns * m_rangesPerSample; ++i)
-            {
-                const std::int64_t begin = first + ranges()[i].firstBit;
-                least = begin < least ? begin : least;
-                end = begin + ranges()[i].bits > end ? begin + ranges()[i].bits : end;
-            }
-        };
-        const auto lastColumns = static_cast<std::size_t>(lastColumn % position.groupColumns) + 1U;
-        include(0U, lastGroup == 0U ? lastColumns : position.groupColumns);
-        if (lastGroup != 0U)
-        {
-            include(lastGroup - 1U, position.groupColumns);
-            include(lastGroup, lastColumns);
-        }
-        const std::int64_t rows = lastRow * m_rowStepBits;
-        const std::int64_t unit = m_swap != 0U ? word : 1;
-        const auto endOfWord = [unit](const std::int64_t bit) { return (bit + unit - 1) / unit * unit; };
-        const std::int64_t below = rows > 0 ? rows : 0;
-        least += rows < 0 ? rows : 0;
-        end = rowsBeginAtBytes() ? endOfWord(end) + below : endOfWord(end + below);
-        m_complete = least >= 0 && end <= static_cast<std::int64_t>(m_bytes.size()) * 8;
+        m_complete = everySampleIsReadable(lastRow, static_cast<std::int64_t>(lastColumn));
 
         m_firstBit = static_cast<std::int64_t>(position.firstBit) + ranges()[0].firstBit;
         m_columnStepBits = static_cast<std::int64_t>(position.groupStepBits / position.groupColumns);
+        const std::int64_t rows = lastRow * m_rowStepBits;
         const std::int64_t firstGroup = static_cast<std::int64_t>(position.firstBit) + (rows < 0 ? rows : 0);
         chooseLoop(most, firstGroup >= 0);
         return nullptr;
@@ -696,6 +672,63 @@ private:
 
     /** Then the words, whose bytes can be in the other order, are counted from the start of their row. */
     [[nodiscard]] bool rowsBeginAtBytes() const noexcept { return m_rowStepBits % 8 == 0; }
+
+    /**
+     * Whether every sample can be read, up to the last ones of a row and of a group of columns.
+     * A group whose words lie in the part is readable, and then so are the groups between it and the other end of the
+     * part. The samples of the other groups are tried, because a swapped word can have its missing bytes in unused bits.
+     */
+    [[nodiscard]] bool everySampleIsReadable(const std::int64_t lastRow, const std::int64_t lastSample) const noexcept
+    {
+        const auto& position = *m_channel.position;
+        const auto groupColumns = static_cast<std::int64_t>(position.groupColumns);
+        const std::int64_t unit = m_swap != 0U ? position.wordBits : 8;
+        std::int64_t least = kMaximumBit;
+        std::int64_t end = 0;
+        for (std::size_t i = 0U; i < rangeCount(); ++i)
+        {
+            const std::int64_t begin = ranges()[i].firstBit;
+            least = begin < least ? begin : least;
+            end = begin + ranges()[i].bits > end ? begin + ranges()[i].bits : end;
+        }
+        const auto isInside = [&](const std::int64_t row, const std::int64_t group) {
+            const std::int64_t rowBit = row * m_rowStepBits;
+            const std::int64_t wordsBegin = rowsBeginAtBytes() ? rowBit : 0;
+            const std::int64_t first = static_cast<std::int64_t>(position.firstBit) + rowBit - wordsBegin
+                + group * static_cast<std::int64_t>(position.groupStepBits);
+            return first + least >= 0 && wordsBegin + (first + least) / unit * unit >= 0
+                && wordsBegin + (first + end + unit - 1) / unit * unit <= static_cast<std::int64_t>(m_bytes.size()) * 8;
+        };
+        const auto isReadable = [&](const std::int64_t row, const std::int64_t group) {
+            std::uint64_t code = 0U;
+            for (std::int64_t sample = group * groupColumns; sample <= lastSample && sample < (group + 1) * groupColumns; ++sample)
+            {
+                const std::int64_t pixel = sample * m_channel.columnsPerSample;
+                const bool readable = position.continuousRows
+                    ? read(static_cast<int>(pixel % m_width), static_cast<int>(pixel / m_width), code)
+                    : read(static_cast<int>(pixel), static_cast<int>(row * m_channel.rowsPerSample), code);
+                if (!readable) return false;
+            }
+            return true;
+        };
+        const std::int64_t lastGroup = lastSample / groupColumns;
+        for (const bool fromEnd : {true, false})
+        {
+            for (std::int64_t i = 0; i <= lastRow; ++i)
+            {
+                const std::int64_t row = fromEnd == (m_rowStepBits >= 0) ? lastRow - i : i;
+                std::int64_t tried = 0;
+                for (; tried <= lastGroup; ++tried)
+                {
+                    const std::int64_t group = fromEnd ? lastGroup - tried : tried;
+                    if (isInside(row, group)) break;
+                    if (!isReadable(row, group)) return false;
+                }
+                if (tried == 0) break;
+            }
+        }
+        return true;
+    }
 
     /** Collects the bits of one sample. Returns false if one of them is beyond the readable bytes. */
     [[nodiscard]] bool read(const int column, const int row, std::uint64_t& code) const noexcept
