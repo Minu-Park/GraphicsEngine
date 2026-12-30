@@ -66,6 +66,6 @@ namespace GraphicsImageFileWriter
  *       their supported source precision without display-view transforms.
  */
 [[nodiscard]] GraphicsFileSaveResult saveImage(const QImage& image, const QString& filePath);
-/** @brief Saves a native 32-bit scalar as TIFF without display conversion; other destinations are rejected. */
+/** @brief Saves a native 32-bit or 64-bit scalar as TIFF without display conversion; other destinations are rejected. */
 [[nodiscard]] GraphicsFileSaveResult saveImage(const GraphicsImageHandle& image, const QString& filePath);
 }

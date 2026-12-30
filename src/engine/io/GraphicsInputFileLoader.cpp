@@ -214,6 +214,7 @@ GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, co
         if (sampleFormat == SAMPLEFORMAT_UINT && bits == 32) format = GraphicsPixelFormat::Mono32;
         if (sampleFormat == SAMPLEFORMAT_INT && bits == 32) format = GraphicsPixelFormat::Data32s;
         if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 32) format = GraphicsPixelFormat::Mono32f;
+        if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 64) format = GraphicsPixelFormat::Data64f;
     }
     if (sampleFormat == SAMPLEFORMAT_UINT && photo == PHOTOMETRIC_RGB && (samples == 3 || samples == 4)) {
         if (bits == 8) format = samples == 3 ? GraphicsPixelFormat::RGB8 : GraphicsPixelFormat::RGBa8;

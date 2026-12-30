@@ -518,14 +518,14 @@ GraphicsFileSaveResult saveImage(const GraphicsImageHandle& source,const QString
     GraphicsFileSaveResult result;
     result.filePath = GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("tif"));
     const QString suffix=QFileInfo(result.filePath).suffix().toLower();
-    if(!image.isValid() || !graphicsImageHasWideScalar(image.info) || (suffix!="tif" && suffix!="tiff")) {
-        result.error=QStringLiteral("Native 32-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
+    if(!image.isValid() || graphicsImageWideScalarBits(image.info) == 0 || (suffix!="tif" && suffix!="tiff")) {
+        result.error=QStringLiteral("Native 32-bit and 64-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
     }
 #ifdef GRAPHICSENGINE_HAS_TIFF
     const uint16_t sampleFormat = image.info.type == GraphicsSampleType::Float
         ? SAMPLEFORMAT_IEEEFP : (image.info.type == GraphicsSampleType::Signed
             ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
-    const TiffLayout layout{image.width, image.height, 1, 32, sampleFormat,
+    const TiffLayout layout{image.width, image.height, 1, static_cast<uint16_t>(image.info.componentBits), sampleFormat,
                             PHOTOMETRIC_MINISBLACK, COMPRESSION_NONE};
     result = writeTiff(result.filePath, layout, [&image](const int y)
     { return image.data() + static_cast<std::size_t>(y) * image.stride; });

@@ -160,7 +160,8 @@ auto edited = builder.publish();                              // `frame` has not
 ```
 
 The type must be able to hold every stored number of the channel, so nothing is rounded. The original samples stay in
-the new frame, and the edited resource names them in `derivedFromSources`.
+the new frame, and the edited resource names them in `derivedFromSources`. An edited image keeps the
+[raster coverage](frame.md#raster-coverage-metadata) that applied to it.
 
 A source component preserves the actual reported encoding identity, when available, and every declared
 readable part (including reported row padding). A source with an unrecognized or unreported encoding

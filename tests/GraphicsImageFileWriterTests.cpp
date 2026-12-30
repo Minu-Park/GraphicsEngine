@@ -15,7 +15,10 @@
 #include <QImageWriter>
 #include <QRegularExpression>
 #include <array>
+#include <cmath>
+#include <limits>
 #include <memory>
+#include <vector>
 
 #ifndef Q_OS_WIN
 #include <unistd.h>
@@ -125,6 +128,74 @@ private slots:
         QImage oversized(4097, 4096, QImage::Format_Grayscale8); oversized.fill(0);
         const auto rejected = makeGraphicsImagePreview(storedImageHandle(graphicsImageFromQImage(previewBuilder, oversized).value()), oversized.rect());
         QVERIFY(rejected.image.isNull()); QVERIFY(rejected.error.contains("64 MiB"));
+    }
+    /** The preview needs the samples, not their usual place in memory. */
+    void previewsDependOnTheSamplesNotOnTheirStorage()
+    {
+        using Format = GraphicsPixelFormat;
+        using Role = GraphicsChannelRole;
+        const auto preview = [](const GraphicsImageHandle& image) {
+            return makeGraphicsImagePreview(image, QRect(0, 0, image->width, image->height));
+        };
+        const auto grays = [](const QImage& image) {
+            std::vector<int> values;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    values.push_back(image.format() == QImage::Format_Grayscale16
+                        ? reinterpret_cast<const quint16*>(image.constScanLine(y))[x] : image.constScanLine(y)[x]);
+            return values;
+        };
+
+        // The last samples did not arrive. They are zero here and stay missing in the frame.
+        const auto mono8 = publishedImage({3, 2, Format::Mono8, {1, 2, 3, 4}});
+        const auto small = preview(mono8);
+        QVERIFY2(small.error.isEmpty(), qPrintable(small.error));
+        QCOMPARE(small.image.format(), QImage::Format_Grayscale8);
+        QCOMPARE(grays(small.image), std::vector<int>({1, 2, 3, 4, 0, 0}));
+        QCOMPARE(imageBytes(mono8).size(), std::size_t(4));
+        QVERIFY(std::isnan(imageCodes(mono8).back()));
+        QCOMPARE(grays(makeGraphicsImagePreview(mono8, QRect(0, 1, 2, 1)).image), std::vector<int>({4, 0}));
+        const auto words = preview(publishedImage({3, 1, Format::Mono16, bytesOf<std::uint16_t>({258, 65535})}));
+        QCOMPARE(words.image.format(), QImage::Format_Grayscale16);
+        QCOMPARE(grays(words.image), std::vector<int>({258, 65535, 0}));
+        const auto colors = preview(publishedImage({2, 1, Format::BGR8, {30, 20, 10, 60}}));
+        QCOMPARE(colors.image.pixelColor(0, 0), QColor(10, 20, 30));
+        QCOMPARE(colors.image.pixelColor(1, 0), QColor(0, 0, 60));
+
+        // Another byte order, and another order of the channels.
+        const std::array<std::uint8_t, 4> big{0x01, 0x02, 0xA0, 0x0B};
+        GraphicsImageSource source{big.data(), 2, 1, Format::Mono16, 0, big.size()};
+        source.byteOrder = GraphicsSampleByteOrder::BigEndian;
+        const auto frame = GraphicsFrame::fromImage(source);
+        QVERIFY(frame);
+        QCOMPARE(grays(preview(imageHandle(frame.value())).image), std::vector<int>({0x0102, 0xA00B}));
+        ImageSamples mixed{1, 1, Format::Unknown, {1, 2, 3, 4}};
+        mixed.arrangement = SampleArrangement{{Role::Blue, Role::Alpha, Role::Red, Role::Green}};
+        const auto alpha = preview(publishedImage(mixed));
+        QCOMPARE(alpha.image.format(), QImage::Format_RGBA8888);
+        QCOMPARE(alpha.image.pixelColor(0, 0), QColor(3, 4, 1, 2));
+
+        // Samples that a PNG file cannot hold as they are.
+        for (const auto& other : {ImageSamples{2, 1, Format::Mono12, {1, 0, 2, 0}}, ImageSamples{2, 1, Format::Mono8s, {1, 2}},
+                                  ImageSamples{2, 2, Format::BayerRG8, {1, 2, 3, 4}}, ImageSamples{2, 1, Format::YCbCr422_8, {1, 2, 3, 4}},
+                                  ImageSamples{1, 1, Format::RGB16, {1, 0, 2, 0, 3, 0}}, ImageSamples{1, 1, Format::Mono32f, bytesOf({1.0F})}})
+        {
+            const auto refused = preview(publishedImage(other));
+            QVERIFY(refused.image.isNull() && refused.error.startsWith("Preview supports"));
+        }
+    }
+    void nativeTiffKeepsDoubles()
+    {
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const std::vector<double> values{16777216.0, 16777217.0, -0.1, std::numeric_limits<double>::infinity()};
+        const auto saved = GraphicsImageFileWriter::saveImage(
+            publishedImage(paddedImage(GraphicsPixelFormat::Data64f, 2, 2, 19, values)), directory.filePath("doubles.tif"));
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsInputFileLoader::loadFrame(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        QCOMPARE(imageFormat(imageHandle(loaded.frame)), GraphicsPixelFormat::Data64f);
+        QCOMPARE(imageCodes(imageHandle(loaded.frame)), values);
+        QVERIFY(!GraphicsImageFileWriter::saveImage(imageHandle(loaded.frame), directory.filePath("doubles.png")).success);
     }
     void advertisedImageAliasesMatchConcreteWriters()
     {

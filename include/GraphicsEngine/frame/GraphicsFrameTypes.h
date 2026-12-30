@@ -938,6 +938,37 @@ private:
         });
     }
 };
+
+/** The report that applies to an image: its own, or the one of the only component with its samples for the same grid. */
+template <typename Components>
+[[nodiscard]] std::optional<GraphicsRasterCoverageView> rasterCoverage(const GraphicsImageResource& image,
+                                                                       const Components& components) noexcept
+{
+    if (const auto& report = image.descriptor.rasterCoverage)
+    {
+        if (report->sourcePartIndex) return std::nullopt;
+        return GraphicsRasterCoverageView{image.descriptor.id, &*report};
+    }
+    const std::string& componentId = image.payload.channels.front().componentId;
+    for (const auto& channel : image.payload.channels)
+        if (channel && channel.componentId != componentId) return std::nullopt;
+    for (const auto& source : components)
+    {
+        if (source.descriptor.id != componentId) continue;
+        const auto& report = source.descriptor.rasterCoverage;
+        if (!report) return std::nullopt;
+        const auto& layout = source.payload.layout;
+        // A report about one of several parts says nothing about the others.
+        if (report->sourcePartIndex && (layout.parts.size() != 1U || *report->sourcePartIndex != 0U))
+            return std::nullopt;
+        const auto& extent = report->sourcePartIndex ? layout.parts.front().extent : layout.extent;
+        if (!extent || !extent->height || extent->width != static_cast<std::uint64_t>(image.payload.width)
+            || *extent->height != static_cast<std::uint64_t>(image.payload.height))
+            return std::nullopt;
+        return GraphicsRasterCoverageView{source.descriptor.id, &*report};
+    }
+    return std::nullopt;
+}
 } // namespace graphics_frame_detail
 
 /**
@@ -1018,31 +1049,8 @@ public:
     {
         for (const auto& image : images())
         {
-            if (image.descriptor.id != imageResourceId) continue;
-            if (const auto& report = image.descriptor.rasterCoverage)
-            {
-                if (report->sourcePartIndex) return std::nullopt;
-                return GraphicsRasterCoverageView{image.descriptor.id, &*report};
-            }
-            const std::string& componentId = image.payload.channels.front().componentId;
-            for (const auto& channel : image.payload.channels)
-                if (channel && channel.componentId != componentId) return std::nullopt;
-            for (const auto& source : sourceComponents())
-            {
-                if (source.descriptor.id != componentId) continue;
-                const auto& report = source.descriptor.rasterCoverage;
-                if (!report) return std::nullopt;
-                const auto& layout = source.payload.layout;
-                // A report about one of several parts says nothing about the others.
-                if (report->sourcePartIndex && (layout.parts.size() != 1U || *report->sourcePartIndex != 0U))
-                    return std::nullopt;
-                const auto& extent = report->sourcePartIndex ? layout.parts.front().extent : layout.extent;
-                if (!extent || !extent->height || extent->width != static_cast<std::uint64_t>(image.payload.width)
-                    || *extent->height != static_cast<std::uint64_t>(image.payload.height))
-                    return std::nullopt;
-                return GraphicsRasterCoverageView{source.descriptor.id, &*report};
-            }
-            return std::nullopt;
+            if (image.descriptor.id == imageResourceId)
+                return graphics_frame_detail::rasterCoverage(image, sourceComponents());
         }
         return std::nullopt;
     }

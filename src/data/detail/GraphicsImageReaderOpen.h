@@ -194,7 +194,7 @@ inline bool GraphicsImageReader::openRows(const GraphicsSampleComponent& source,
     base -= shift;
     if (slot == 0U || slot < bits || base % 8U != 0U || pixelStep % slot != 0U || pixelStep > 256U) return false;
 
-    const bool wide = bits == 32U && single;
+    const bool wide = single && (bits == 32U || (bits == 64U && type == Type::Float));
     const bool deep = bits == 10U || bits == 12U || bits == 14U;
     if (type != Type::Unsigned && !wide) return false;
     ImageSampleOrder order = ImageSampleOrder::Packed;
@@ -238,7 +238,7 @@ inline bool GraphicsImageReader::openRows(const GraphicsSampleComponent& source,
         found.family = found.cfa != Cfa::None ? Family::Bayer : bits == 1U ? Family::Binary : Family::Mono;
         // A filter needs at least eight bits; fewer are shown through a copy.
         if (found.family == Family::Bayer && bits < 8U) return false;
-        found.scalar = found.mono(8) || found.mono(16) || found.mono(32);
+        found.scalar = found.mono(8) || found.mono(16) || found.mono(32) || found.mono(64);
         place(0, channels[0].role, 0U);
     }
     else if (chroma)

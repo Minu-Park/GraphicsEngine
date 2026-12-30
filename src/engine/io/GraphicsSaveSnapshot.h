@@ -46,7 +46,7 @@ struct GraphicsSaveImageSource
     ImageColorView scalarWindow;
 
     [[nodiscard]] bool isValid() const noexcept;
-    [[nodiscard]] bool isWideScalar() const noexcept;
+    [[nodiscard]] int wideScalarBits() const noexcept;
     [[nodiscard]] bool isGrayscale() const;
     [[nodiscard]] QSize size() const;
     /** Renders the full-resolution export image. */

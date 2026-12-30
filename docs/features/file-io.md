@@ -264,7 +264,7 @@ polarity field and larger samples are brighter everywhere: an unsigned 8, 16 or
 32-bit `PHOTOMETRIC_MINISWHITE` mono page loads as `maximum - sample` (per page,
 for strips and tiles alike), so the frame is min-is-black, matching the low-bit
 RGBA path. This polarity rule does not apply to `PHOTOMETRIC_MINISBLACK`, RGB
-or palette pages. Signed int32 and float32 MINISWHITE pages have no well-defined
+or palette pages. Signed int32, float32 and float64 MINISWHITE pages have no well-defined
 white point, so their samples load unchanged. The writers write
 `PHOTOMETRIC_MINISBLACK`, so a load-then-save round trip keeps the displayed
 appearance.
@@ -289,7 +289,7 @@ remains separate. No presentation queue or OpenMP budget is changed.
 | Entry/action | Export or analysis contract |
 | --- | --- |
 | `GraphicsEngine::saveCurrentData()` image formats in 2D | Active source at full source resolution, current scalar window and color view; excludes viewport zoom, overlays and ROI decoration. Range uses its resolved display mapping. |
-| `GraphicsEngine::saveCurrentImage()` wide native scalar TIFF | Exact original uint32/int32/float32 samples and type; display window is ignored. Other formats are not offered for this numeric action. |
+| `GraphicsEngine::saveCurrentImage()` wide native scalar TIFF | Exact original uint32/int32/float32/float64 samples and type; display window is ignored. Other formats are not offered for this numeric action. |
 | `GraphicsEngine::saveCurrentImage()` other images | Full-resolution rendered source with current color view. |
 | `saveCurrentData()` `.gfd`, PLY/VTP/VTI/VTS | Native frame/selected geometry according to each format; no scalar display-window mutation. |
 | Numerical analysis and hover | Native image/Range payload and field validity; original precision, independent of scalar display window. |

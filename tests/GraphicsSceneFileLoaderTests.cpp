@@ -1172,6 +1172,7 @@ private slots:
     void loadsPointOnlyObj();
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();
+    void coverageOfAnEditedImageSurvivesAFile();
     void tiffMiniswhitePolarityIsNormalizedAtDecode();
     void tiffAssociatedAlphaMatchesStraightColor_data();
     void tiffAssociatedAlphaMatchesStraightColor();
@@ -9944,10 +9945,43 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
         QCOMPARE(graphicsImageScalarAt(imageHandle(loaded.frame, 0),3,0),4294967295.0);
         QCOMPARE(graphicsImageScalarAt(imageHandle(loaded.frame, 1),0,0),-2147483648.0);
         QCOMPARE(graphicsImageScalarAt(imageHandle(loaded.frame, 1),3,0),2147483647.0);
+
+        const std::vector<double> doubles{16777216.0,16777217.0,-0.1,1.0e300};
+        const QString widePath=directory.filePath(bigEndian?"big64.tif":"little64.tif");
+        QVERIFY(writeScalarTiff(widePath,{sampleBytes(doubles)},{64},{3},1,bigEndian));
+        const auto wide=GraphicsInputFileLoader::loadFrame(widePath, GraphicsFrameContext::local()); QVERIFY2(wide.succeeded(),qPrintable(wide.diagnostic));
+        QCOMPARE(imageFormat(imageHandle(wide.frame)),GraphicsPixelFormat::Data64f);
+        QCOMPARE(imageCodes(imageHandle(wide.frame)),doubles);
     }
     const QString path=directory.filePath("flipped.tif"); QVERIFY(writeScalarTiff(path,{u},{32},{1},2));
     const auto flipped=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local()); QVERIFY(flipped.succeeded());
     QCOMPARE(graphicsImageScalarAt(imageHandle(flipped.frame, 0),0,0),4294967295.0);
+}
+
+void GraphicsSceneFileLoaderTests::coverageOfAnEditedImageSurvivesAFile()
+{
+    using State=GraphicsRasterSampleCoverage;
+    const std::vector<GraphicsRasterCoverageRegion> regions{{0,0,1,2,State::Measured},{1,0,1,2,State::Unavailable}};
+    const std::array<std::uint8_t,6> pixels{1,2,3,4,5,6};
+    GraphicsFrameBuilder first;
+    first.addImage("camera",GraphicsImageSource{pixels.data(),3,2,GraphicsPixelFormat::Mono8});
+    auto reported=first.publish(); QVERIFY(reported);
+    GraphicsFrameBuilder builder(reported.value());
+    builder.image("camera").descriptor().rasterCoverage=GraphicsRasterCoverageReport{std::nullopt,regions};
+    const auto original=builder.publish(); QVERIFY(original);
+    GraphicsFrameBuilder edit(original.value());
+    edit.edit<std::uint8_t>(original.value().firstImage()->payload).data()[0]=9;
+    const auto edited=edit.publish(); QVERIFY(edited);
+
+    QTemporaryDir directory; const QString path=directory.filePath("edited.gfd");
+    const auto saved=GraphicsSceneFileIO::saveGraphicsFrame(edited.value(),path); QVERIFY2(saved.success,qPrintable(saved.error));
+    const auto loaded=GraphicsSceneFileLoader::load(path,GraphicsFrameContext::local()); QVERIFY2(loaded.succeeded(),qPrintable(loaded.diagnostic));
+    const auto coverage=loaded.frame.imageRasterCoverage("camera"); QVERIFY(coverage);
+    QCOMPARE(coverage->resourceId,std::string_view("camera"));
+    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage,0,1),State::Measured);
+    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage,1,1),State::Unavailable);
+    QCOMPARE(graphicsRasterCoverageAt(coverage->report->coverage,2,1),State::Unknown);
+    QCOMPARE(graphicsImageScalarAt(imageHandle(loaded.frame),0,0),9.0);
 }
 
 void GraphicsSceneFileLoaderTests::tiffAssociatedAlphaMatchesStraightColor_data()
@@ -10242,7 +10276,7 @@ void GraphicsSceneFileLoaderTests::tiffMiniswhitePolarityIsNormalizedAtDecode()
 void GraphicsSceneFileLoaderTests::unsupportedOrBrokenPageRejectsTheEntireFile()
 {
     QTemporaryDir directory; const QString path=directory.filePath("unsupported.tif");
-    QVERIFY(writeScalarTiff(path,{sampleBytes<float>({1,2,3,4}),sampleBytes<double>({1,2,3,4})},{32,64},{3,3}));
+    QVERIFY(writeScalarTiff(path,{sampleBytes<float>({1,2,3,4}),sampleBytes<std::uint64_t>({1,2,3,4})},{32,64},{3,1}));
     auto result=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
     QVERIFY(!result.succeeded()); QVERIFY(result.frame.images().empty()); QVERIFY(result.diagnostic.contains("page 2")); QVERIFY(result.diagnostic.contains("64"));
     const QString broken=directory.filePath("broken.tif");

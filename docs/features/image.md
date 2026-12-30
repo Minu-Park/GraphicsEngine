@@ -12,15 +12,16 @@ The pixel grid is an inspection overlay painted over the current tile at a minim
 
 `ImageDisplayPlan` owns the 2D display decisions for native, QImage, and Range2D sources. It resolves the decoder, raster formats, color transform, native crop alignment, adaptive rendering profile, Mono row reader, and hover readout from the source and current view. JPEG resolves its raster transform after Qt determines the decoded format. `ImageViewBackend` retains the plan and copies it with native and range tile requests. `NativeImageConversion` decodes the full frame or crop, `ImageDisplayTransform` applies the selected raster stage, and `ImageHoverSampler` reads the original source using the selected readout. `NativeTileScheduler` maintains one running conversion, one latest-wins pending slot, generation and source revision guards, and the displayed tile that covered requests reuse. `NativePixelDecoding` supplies component, CFA, and YCbCr readers. The operation opens a `GraphicsImageReader` from a `GraphicsImageHandle`. Only the handle persists across operations. It retains the resource and its immutable frame, including when a tile worker or a zero-copy raster outlives the view.
 
-`GraphicsImageReader` recognizes the arrangement of the channels that an image names. The usual ones, which are Mono,
-Bayer, BiColor, RGB with or without alpha and YCbCr 4:2:2 in one plane, have a family of their own, and the plan selects a
+`GraphicsImageReader` recognizes the arrangement of the channels that an image names. The usual ones, which are Mono
+(also `float` and `double`), Bayer, BiColor, RGB with or without alpha and YCbCr 4:2:2 in one plane, have a family of their own, and the plan selects a
 specialized row kernel that reads the original rows. Every other arrangement has the family `Channels`: planes, 4:4:4,
-4:2:0 and 4:1:1, other bit depths, signed numbers, `double`, the byte order of another computer, rows that do not begin at
+4:2:0 and 4:1:1, other bit depths, signed numbers below 32 bits, the byte order of another computer, rows that do not begin at
 a byte, declared vendor formats, and images with missing samples.
 
 `displayableImage()` in `ImageChannelConversion` copies such an image once, when the backend installs it, into an
-arrangement that the kernels read. Numbers and filter samples keep their value if 32 bits hold it, and colors become 8-bit
-RGB. YCbCr uses matrix and range of `GraphicsImage::color` or of the name of the format. Only the display uses the copy.
+arrangement that the kernels read. Numbers and filter samples keep their value, and colors become 8-bit
+RGB. The scalar window is evaluated from these numbers in double precision, and only the shade has 8 bits, so two
+`double` samples that are the same as `float` keep their contrast. YCbCr uses matrix and range of `GraphicsImage::color` or of the name of the format. Only the display uses the copy.
 Readouts and analysis open the original, so they show its numbers, and a missing sample is shown as missing. A GFD file
 stores the original; an exported image file is written from what the display reads. A
 paint pass opens one reader for all pixel labels.
@@ -141,4 +142,4 @@ Live frames show only the resources that their producer added.
 - Do not convert a live native frame to `QImage` merely to enter the renderer.
 - Test malformed sizes, overflow, padding, and retained-frame lifetime.
 
-The interactive Float32 scalar image viewer marks explicit non-finite values in magenta, distinct from any valid grayscale shade. Numeric readout and finite-only measurements keep their existing unavailable-value semantics; the marker is not part of the original data or saved scalar raster. Fully finite images keep the unchanged grayscale presentation.
+The interactive viewer of Float32 and Float64 scalar images marks explicit non-finite values in magenta, distinct from any valid grayscale shade. Numeric readout and finite-only measurements keep their existing unavailable-value semantics; the marker is not part of the original data or saved scalar raster. Fully finite images keep the unchanged grayscale presentation.

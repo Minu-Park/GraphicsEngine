@@ -465,7 +465,7 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
 }
 
 /** Maps exact source scalars to a finite grayscale display window. */
-[[nodiscard]] QImage convertMono32Image(const GraphicsImageReader& frame, const QImage::Format sampleFormat,
+[[nodiscard]] QImage convertWideScalarImage(const GraphicsImageReader& frame, const QImage::Format sampleFormat,
                                        const QSize& presentationSize,
                                        const ImageColorView& view, const bool markUnavailableSamples)
 {
@@ -893,7 +893,7 @@ QImage convertGraphicsImageToQImage(
     case Decoder::PackedMono:
         return convertPackedMonoImage(frame, plan, presentationSize, maxWorkerThreads);
     case Decoder::WideScalar:
-        return convertMono32Image(frame, plan.sampleFormat, presentationSize, scalarView,
+        return convertWideScalarImage(frame, plan.sampleFormat, presentationSize, scalarView,
                                  plan.markUnavailableSamples && plan.floatingScalar);
     case Decoder::Binary:
         return convertBinaryImage(frame, plan.sampleFormat, presentationSize, maxWorkerThreads);

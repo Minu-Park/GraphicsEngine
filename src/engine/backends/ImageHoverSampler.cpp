@@ -287,11 +287,7 @@ QString nativeHoverText(const GraphicsImageReader& image, const Plan& plan, cons
     }
     case Hover::WideScalar:
     {
-        const double value = graphicsImageScalarAt(image, pixel.x(), pixel.y());
-        const auto text = std::isfinite(value)
-            ? QString::number(value, 'g', plan.floatingScalar ? 9 : 12)
-            : QStringLiteral("--");
-        return tr("X%1 Y%2 | %3 %4").arg(pixel.x()).arg(pixel.y()).arg(contentName(image, content)).arg(text);
+        return tr("X%1 Y%2 | %3 %4").arg(pixel.x()).arg(pixel.y()).arg(contentName(image, content), sampleText(image, 0U, pixel));
     }
     case Hover::BayerRaw:
     {

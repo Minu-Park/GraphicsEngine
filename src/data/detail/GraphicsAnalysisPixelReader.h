@@ -35,6 +35,10 @@ public:
         }
         data_ = image.data();
         stride_ = static_cast<std::size_t>(image.stride);
+        if (image.info.mono(64)) {
+            if (channel == Channel::Raw) sample_ = nativeWord<double>;
+            return;
+        }
         if (image.info.mono(32)) {
             if (channel == Channel::Raw) {
                 switch (image.info.type) {

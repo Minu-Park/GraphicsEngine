@@ -166,7 +166,7 @@ Plan resolveNative(const GraphicsImageReader& source, ImageColorView& view,
             if (info.componentBits == 16)
                 plan.monoRows = MonoRows::LittleEndian16;
         }
-        else if (info.componentBits == 32)
+        else if (info.componentBits >= 32)
         {
             plan.decoder = Decoder::WideScalar;
             plan.hover = Hover::WideScalar;

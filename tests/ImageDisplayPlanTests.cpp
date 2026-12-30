@@ -1,6 +1,7 @@
 #include "GraphicsImageFixture.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "data/GraphicsCpuProcessing.h"
+#include "engine/backends/ImageChannelConversion.h"
 #include "engine/backends/ImageDisplayTransform.h"
 #include "engine/backends/ImageHoverSampler.h"
 #include "engine/backends/NativeImageConversion.h"
@@ -1204,6 +1205,36 @@ private slots:
                     .arg(actualHover, hover, actualLabel, label);
                 QVERIFY2(actualHover == hover && actualLabel == label, qPrintable(diagnostic));
             }
+    }
+
+    /** Two numbers that are the same as float have the two ends of the window, and are read as they are. */
+    void doublesKeepTheirContrast()
+    {
+        const auto image = publishedImage(paddedImage(GraphicsPixelFormat::Data64f, 3, 1, 27,
+            std::vector<double>{16777216.0, 16777217.0, std::numeric_limits<double>::quiet_NaN()}));
+        QVERIFY(image);
+        const auto stored = imageBytes(image);
+        const std::vector<std::uint8_t> before(stored.begin(), stored.end());
+        const GraphicsImageReader reader(displayableImage(image));
+        QCOMPARE(reader.data(), stored.data());
+        ImageColorView view;
+        view.scalarAutoRange = true;
+        const auto plan = resolve(reader, view);
+        QCOMPARE(plan.decoder, Decoder::WideScalar);
+        QImage buffer;
+        const QImage display = convertGraphicsImageToQImage(reader, plan, buffer, {}, 1, view);
+        QCOMPARE(display.pixelColor(0, 0), QColor(0, 0, 0));
+        QCOMPARE(display.pixelColor(1, 0), QColor(255, 255, 255));
+
+        QVERIFY(ImageHoverSampler::nativeHoverText(reader, plan, QPoint(0, 0)).endsWith(QStringLiteral(" 16777216")));
+        QVERIFY(ImageHoverSampler::nativeHoverText(reader, plan, QPoint(1, 0)).endsWith(QStringLiteral(" 16777217")));
+        QVERIFY(ImageHoverSampler::nativeHoverText(reader, plan, QPoint(2, 0)).endsWith(QStringLiteral(" --")));
+        QCOMPARE(GraphicsCpu::sampleAnalysisPixel(reader, 1, 0, GraphicsCpu::AnalysisPixelChannel::Raw), std::optional<double>(16777217.0));
+        const auto measured = GraphicsCpu::measureRectangle(reader, {1.0, 0.0, 3.0, 1.0, 0.0});
+        QVERIFY(measured);
+        QCOMPARE(measured.value().count, std::uint64_t(2));
+        QCOMPARE(measured.value().mean, 16777216.5);
+        QVERIFY(std::equal(before.begin(), before.end(), stored.begin()));
     }
 
     void qimageMonoWindowRasterIdentity()

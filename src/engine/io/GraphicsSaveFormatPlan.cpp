@@ -134,10 +134,11 @@ Prepared prepare(const GraphicsDisplayMode mode,
         {
             return prepared;
         }
-        if (snapshot.image.isWideScalar())
+        if (const int bits = snapshot.image.wideScalarBits())
         {
             prepared.defaultExtension = QStringLiteral("tif");
-            prepared.filters = {translateFilter("TIFF (native 32-bit) (*.tif *.tiff)")};
+            prepared.filters = {bits == 64 ? translateFilter("TIFF (native 64-bit) (*.tif *.tiff)")
+                                           : translateFilter("TIFF (native 32-bit) (*.tif *.tiff)")};
         }
         else
         {
@@ -207,7 +208,7 @@ GraphicsFileSaveResult execute(const Request& request)
             result.error = translateFilter("The selected format is not available for the current data.");
             return result;
         }
-        if (snapshot.image.isWideScalar())
+        if (snapshot.image.wideScalarBits() != 0)
         {
             if (!snapshot.image.nativeImage)
             {

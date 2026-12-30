@@ -28,7 +28,8 @@ struct GraphicsImagePreview {
     std::array<int, 3> invalidColor{0, 0, 0};
 };
 
-/** @brief Previews common unpacked images through the owning native conversion path.
+/** @brief Previews the stored codes of 8-bit and 16-bit numbers and of 8-bit RGB with or without alpha.
+ * How the image stores them does not matter. A sample that did not arrive has no code and is zero in the preview.
  * @note Bounds use source pixels. Zero maximumDimension preserves native dimensions;
  *       1..2048 explicitly requests downscaling. Crop conversion
  *       is limited to 64 MiB at four bytes per pixel. No automatic contrast or source mutation.

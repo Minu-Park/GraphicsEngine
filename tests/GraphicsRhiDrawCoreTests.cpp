@@ -3658,6 +3658,7 @@ private slots:
         QTest::newRow("Mono32 float") << quint32(GraphicsPixelFormat::Mono32f) << false;
         QTest::newRow("PFNC-Mono32-unsigned-original") << quint32(GraphicsPixelFormat::Mono32) << true;
         QTest::newRow("PFNC-Mono32f-original") << quint32(GraphicsPixelFormat::Mono32f) << true;
+        QTest::newRow("Data64 float") << quint32(GraphicsPixelFormat::Data64f) << false;
     }
 
     void scalarImageExactValuesThroughDrawAndPick()
@@ -3674,6 +3675,9 @@ private slots:
             for (int i = 0; i < width * height; ++i) expected.push_back(4294967295.0 - i);
         } else if (format == GraphicsPixelFormat::Data32s) {
             for (int i = 0; i < width * height; ++i) expected.push_back(-2147483648.0 + i);
+        } else if (format == GraphicsPixelFormat::Data64f) {
+            // Every other number is the same as float.
+            for (int i = 0; i < width * height; ++i) expected.push_back(16777216.0 + i);
         } else if (fromOriginal) {
             // Ordinary finite Float32 neighbors differ by one representable
             // code near 1.0, although both compact labels may read as 1.
@@ -3689,7 +3693,7 @@ private slots:
         QString why;
         GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
 
-        const int bytes = format == GraphicsPixelFormat::Mono16 ? 2 : 4;
+        const int bytes = format == GraphicsPixelFormat::Mono16 ? 2 : format == GraphicsPixelFormat::Data64f ? 8 : 4;
         const int stride = width * bytes + 4;
         std::vector<std::uint8_t> storage(std::size_t(stride) * height, 0xEE);
         for (int y = 0; y < height; ++y)
@@ -3706,6 +3710,8 @@ private slots:
                 } else if (format == GraphicsPixelFormat::Data32s) {
                     const auto bits = static_cast<std::int32_t>(value);
                     std::memcpy(target, &bits, sizeof(bits));
+                } else if (format == GraphicsPixelFormat::Data64f) {
+                    std::memcpy(target, &value, sizeof(value));
                 } else {
                     const auto bits = static_cast<float>(format == GraphicsPixelFormat::Mono32f
                         && std::isnan(value) ? std::numeric_limits<double>::quiet_NaN() : value);
