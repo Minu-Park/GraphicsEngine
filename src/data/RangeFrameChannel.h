@@ -140,19 +140,12 @@ private:
         break;
     }
     const GraphicsField* const field = rangeFrameField(*range, channel);
-    descriptor.calibrated = field != nullptr && (field->scale != 1.0 || field->offset != 0.0);
+    if (field != nullptr) descriptor = measurementFieldIdentity(range.frame(), *field, std::move(descriptor));
     if (!descriptor.isValid())
     {
         if (descriptor.id.empty()) descriptor.id = channel.text();
         descriptor.displayName = name;
         descriptor.sampleKind = MeasurementSampleKind::GridSample;
-        if (descriptor.calibrated) descriptor.domain = MeasurementValueDomain::Calibrated;
-    }
-    if (field != nullptr)
-    {
-        const GraphicsChannel stored = range.frame().read(field->samples).channel();
-        descriptor.numberType = stored.type;
-        if (descriptor.bitsPerSample == 0U) descriptor.bitsPerSample = stored.bits;
     }
     return descriptor;
 }

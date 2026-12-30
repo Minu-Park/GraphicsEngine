@@ -50,7 +50,7 @@ public:
 
 private:
     ImageBufferPair m_buffers;
-    PinnedRainbowRanges m_pinnedRanges;
+    FirstRanges<RainbowRange> m_pinnedRanges;
     RangeImageDisplayOptions m_resolvedOptions;
     std::uint64_t m_cachedRevision = 0;
     RangeFrameChannel m_cachedChannel = RangeFrameChannel::Range;

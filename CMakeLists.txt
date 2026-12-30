@@ -771,6 +771,7 @@ qt_add_library(GraphicsViewer ${GRAPHICSENGINE_LIBRARY_TYPE}
     src/engine/analysis/AnalysisTypes.h
     src/engine/analysis/MeasurementSnapshot.h
     src/graphics/data/GraphicsLengthDisplayUnit.h
+    src/graphics/data/FirstRanges.h
     src/graphics/data/GraphicsRainbowRange.h
     src/graphics/data/GraphicsRenderOptions.h
     src/graphics/data/GraphicsViewportState.h

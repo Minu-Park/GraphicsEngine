@@ -70,18 +70,20 @@ When the file I/O add-on is enabled (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`),
 
 `ScalarFieldChoice` selects the quantity: height, intensity, confidence or, with `ScalarFieldSource::Scalar`, the scalar
 field with the name in `scalarField`. Without a name a Range in 2D shows its selected channel, and points show their first
-field; everything that belongs to one field, such as its first range, then belongs to the field that is shown.
-`resolveColorSource()` selects RGB, a scalar field or height for every view. When the selected quantity
+field. `resolveColorSource()` selects RGB, a scalar field or height for every view. When the selected quantity
 is missing, an explicit Original or Rainbow choice draws the black invalid-data color, and
 Automatic takes another available one. A vertex whose scalar is not a number is black too; an
 infinite scalar takes the end color of the ramp.
 
 - **Range.** `FrameAuto` spans the finite values of the shown frame. `FirstFrame` keeps the range of
   the first frame with values until the color settings change or the view is cleared. Surface and
-  Point Cloud have their own, and so do each quantity and each named scalar field. A frame without the
-  selected quantity therefore does not change its range: the colors are the same when the quantity
-  returns. `Fixed` uses the configured range of the quantity, which all named scalar fields share. The 2D
-  Range view follows the same rules.
+  Point Cloud have their own, and so do each quantity and each named scalar field that is shown. A frame
+  without the selected quantity therefore does not change its range: the colors are the same when the
+  quantity returns. Numbers with another meaning are another quantity, also under the same name: another
+  unit, codes instead of calibrated values, or codes of another type or bit count. `sameMeasurementScale()`
+  decides this as it does for the [comparison of results](analysis.md); a changed display name does not matter.
+  `Fixed` uses the configured range of the quantity, which all named scalar fields share. The 2D Range view
+  follows the same rules.
 - **Surface.** Flat shading lights each triangle, Gouraud each vertex and Phong each pixel. Edges
   are drawn over the surface in the edge color. Wireframe draws only the lines, in the mapped colors,
   and takes precedence over edges. Both need `QRhi::NonFillPolygonMode`; a device without it draws

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "graphics/data/FirstRanges.h"
 #include "graphics/data/GraphicsRainbowRange.h"
 
 #include <algorithm>
@@ -7,7 +8,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -130,8 +130,7 @@ struct ScalarRange
     }
 };
 
-/** The range of the first frame for each quantity; the text is the name of a scalar field and empty for the others. */
-using PinnedScalarRanges = std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange>;
+using PinnedScalarRanges = FirstRanges<ScalarRange>;
 
 /** What decides the scalar colors of one 3D geometry. */
 struct ScalarColors

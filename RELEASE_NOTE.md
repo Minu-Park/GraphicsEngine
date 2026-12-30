@@ -41,7 +41,7 @@
 
 - `publish()` refuses point clouds and surfaces with two scalar fields of the same name or one without a name, as it does for a Range. Only the first of two such fields could be shown before.
 
-- With the range of the first frame, 3D colors that show a scalar field without naming it keep one range for each field. A new first field took over the range of the previous one before.
+- With the range of the first frame, 2D and 3D colors keep one range for each field and each meaning of its numbers. A field with another unit, calibrated values instead of codes, or codes of another type gets its own range, also under the same name, and finds the earlier one when it returns. A changed display name keeps the range. The same holds for height, Intensity, Confidence and the values of an image in 3D. The name alone decided before, and in 3D a new first field took over the range of the previous one if the settings named none.
 
 - The lists of scalar fields show those of the visible tab and follow a changed display name. A chosen field that the frame does not have stays in the list as unavailable.
 
