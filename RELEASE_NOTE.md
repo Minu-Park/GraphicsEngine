@@ -40,6 +40,7 @@
 - A frame that a host still holds can be offered to a reader, for example a script, after its device released the buffers or its process ended. Such an offer was refused as `StaleBacking` before, so a script could fail once when it was applied to the image that was still shown after Live had stopped.
 
 - `publish()` refuses a text that is not UTF-8 or longer than 64 KiB, and more than 4096 resources of one kind, and names what is wrong. Such a frame was published before and could then not be handed to a script or another process.
+- Generated sample, triangle and edit IDs now use a free suffix across all resource kinds already present when the component is added, so an existing valid producer ID such as `camera.edited` does not prevent editing. Assigned component IDs and channel references stay intact; later declarations must avoid them.
 
 - Channels that a producer declares always count, also for a standard format. A frame with declared channels therefore keeps its meaning when a later version describes the format itself. `publish()` refused them for a known format before, so an old file could have become unreadable.
 
