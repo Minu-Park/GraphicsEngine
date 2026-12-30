@@ -32,3 +32,22 @@ struct GraphicsSaveSnapshot;
  * resource handle and names the failure in its capture error.
  */
 [[nodiscard]] GRAPHICSENGINE_EXPORT bool detachFixedBufferSaveSnapshot(GraphicsSaveSnapshot& snapshot);
+
+
+#ifdef GRAPHICSENGINE_TESTING
+namespace graphics_fixed_detach_testing
+{
+/** Scoped, calling-thread allocation context for the normal Save detachment path only. */
+class GRAPHICSENGINE_EXPORT ScopedSaveCopyContext final
+{
+public:
+    explicit ScopedSaveCopyContext(graphics_frame_detail::GraphicsFrameContext& context) noexcept;
+    ~ScopedSaveCopyContext();
+    ScopedSaveCopyContext(const ScopedSaveCopyContext&) = delete;
+    ScopedSaveCopyContext& operator=(const ScopedSaveCopyContext&) = delete;
+
+private:
+    graphics_frame_detail::GraphicsFrameContext* m_previous;
+};
+} // namespace graphics_fixed_detach_testing
+#endif
