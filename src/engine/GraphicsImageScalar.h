@@ -11,13 +11,6 @@
 #include <limits>
 #include <utility>
 
-/** @brief Bits of the numbers that keep the value of single samples which Mono16 cannot hold: 32, 64, or 0 for others. */
-[[nodiscard]] inline int graphicsImageWideScalarBits(const GraphicsImageLayout& info) noexcept
-{
-    if (!info.scalar || (info.type == GraphicsSampleType::Unsigned && info.componentBits <= 16)) return 0;
-    return info.componentBits <= 32 ? 32 : 64;
-}
-
 /** @brief Bits of the integer or floating-point TIFF container for a native scalar image, or 0 if others use the rendered path. */
 [[nodiscard]] inline int graphicsImageNativeScalarBits(const GraphicsImageLayout& info) noexcept
 {
