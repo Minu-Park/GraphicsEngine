@@ -94,8 +94,10 @@ PLY uses the declared scalar types of named RGB vertex properties; VTP uses a
 named RGB array for colors wider than UInt8. GE preserves these explicit
 typed values, but other applications may expect conventional UInt8 RGB.
 Legacy UInt8 VTP color detection
-and mixed-type PLY byte-color import remain compatible. Alpha is not part of
-the geometry color field. Save refuses other direct color contracts with a GFD
+and mixed-type PLY byte-color import remain compatible. In VTP, an array named
+`RGB` or `RGBA` with a supported color type takes precedence over every other
+array; unnamed byte-color inference is used only when no such array exists.
+Alpha is not part of the geometry color field. Save refuses other direct color contracts with a GFD
 recommendation rather than silently quantizing them. Range-derived geometry
 continues to export display RGB8; use GFD for original Range color channels.
 VTI and VTS retain their existing RGB8 interchange behavior. An ASCII PLY number outside its declared integer type is
@@ -135,8 +137,8 @@ Every other array with one number for each sample, as other programs write them,
 two explicit contexts. General file input reads PNG as images and PGM/PNM as
 depth; explicit scene import reads PNG as depth when the VTK add-on is enabled.
 TIFF uses the native image
-decoder in both contexts. It reads and writes single numbers of 32 and 64 bits as
-unsigned and signed integers and as floating-point numbers. General-file dialog image and scene/range groups are
+decoder in both contexts. It reads 8, 16, 32 and 64-bit unsigned integers, 8, 16,
+32 and 64-bit signed integers, and 32 and 64-bit floating-point numbers. General-file dialog image and scene/range groups are
 derived from that context's routes, so choosing a filter does not imply a change
 in raster meaning. Format recognition is suffix-based and does not guarantee
 successful decoding or runtime plugin availability. Payload parsing and import
@@ -300,24 +302,33 @@ appearance.
 For 8- and 16-bit RGB+A TIFF pages, the native decoder converts explicitly
 associated alpha (premultiplied RGB) to straight RGBA at the original bit depth
 before publishing the frame. Fully transparent associated pixels have no
-recoverable RGB; unassociated samples are left unchanged. The Viewer and the
-singular QImage reader see the same straight-alpha source. This also applies to
+recoverable RGB; unassociated samples are left unchanged. A fourth RGB sample is
+alpha only when the ExtraSamples tag declares associated or unassociated alpha.
+A missing tag or an unspecified fourth sample keeps RGB and the fourth sample as
+a channel of unknown role; it is not opacity and does not affect the color. The
+Viewer and the singular QImage reader see the same straight-alpha source. This also applies to
 8-bit contiguous MINISBLACK Gray+A strips and tiles with explicitly declared
 alpha. The native scanline and tile reader expands the stored gray sample into
 RGB, preserves alpha, and straightens associated colors. It does not depend
 on libtiff's RGBA convenience reader for these pages.
 
 The save snapshot keeps the image and its frame in a `GraphicsImageHandle`.
-The native writer opens a `GraphicsImageReader` and uses the channel type for
-unsigned, signed and floating-point TIFF samples. Display windows live in copied display options and do not
-modify samples. Cropped native tiles use the full source window. The image
-writer has an explicit native scalar TIFF path; regular preview conversion
-remains separate. No presentation queue or OpenMP budget is changed.
+The native writer reads the scalar channel with `GraphicsChannelReader`. An
+integer channel is written as an integer TIFF in the smallest 8, 16, 32 or
+64-bit container that holds its declared bits, signed or unsigned as declared;
+values stay exact, and a declared width between those containers is widened to
+the container width, which is the width a reopened file reports. Floating-point
+channels keep 32 or 64 bits. The native save refuses missing samples and any
+coverage report that leaves a cell Unavailable or Unknown, with a reason that
+recommends GFD. The rendered image save keeps its existing display conversion.
+Display windows live in copied display options and do not modify samples.
+Cropped native tiles use the full source window. No presentation queue or OpenMP
+budget is changed.
 
 | Entry/action | Export or analysis contract |
 | --- | --- |
 | `GraphicsEngine::saveCurrentData()` image formats in 2D | Active source at full source resolution, current scalar window and color view; excludes viewport zoom, overlays and ROI decoration. Range uses its resolved display mapping. |
-| `GraphicsEngine::saveCurrentImage()` wide native scalar TIFF | Exact original uint32/int32/float32/float64 samples and type; display window is ignored. Other formats are not offered for this numeric action. |
+| `GraphicsEngine::saveCurrentImage()` wide native scalar TIFF | Exact original scalar samples and declared integer type in its smallest 8, 16, 32 or 64-bit integer TIFF container (widened between containers), or 32/64-bit floating-point type; missing samples or non-Measured coverage refuse with a GFD recommendation; display window is ignored. Other formats are not offered for this numeric action. |
 | `GraphicsEngine::saveCurrentImage()` other images | Full-resolution rendered source with current color view. |
 | `saveCurrentData()` `.gfd`, PLY/VTP/VTI/VTS | Native frame/selected geometry according to each format; no scalar display-window mutation. |
 | Numerical analysis and hover | Native image/Range payload and field validity; original precision, independent of scalar display window. |

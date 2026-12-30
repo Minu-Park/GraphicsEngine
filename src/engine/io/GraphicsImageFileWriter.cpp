@@ -1,6 +1,5 @@
 #include "GraphicsImageFileWriter.h"
 
-#include "engine/backends/ImageChannelConversion.h"
 #include "engine/io/GraphicsFileIOUtilities.h"
 #include "engine/io/GraphicsSaveProfiler.h"
 #include "engine/GraphicsImageScalar.h"
@@ -407,7 +406,13 @@ GraphicsFileSaveResult writeTiff(const QString& path, const TiffLayout& layout, 
         GraphicsSaveProfiler::StageTimer stage("writer.tiff.scanlines");
         for (int y = 0; ok && y < layout.height; ++y)
         {
-            std::memcpy(row.data(), rowAt(y), rowBytes);
+            const auto* const source = rowAt(y);
+            if (!source)
+            {
+                ok = false;
+                break;
+            }
+            std::memcpy(row.data(), source, rowBytes);
             ok = TIFFWriteScanline(tiff.get(), row.data(), static_cast<uint32_t>(y), 0) >= 0;
         }
     }
@@ -431,6 +436,34 @@ GraphicsFileSaveResult writeTiff(const QString& path, const TiffLayout& layout, 
     }
     return result;
 }
+/** @brief Whether a coverage report marks every cell of the TIFF grid as measured. */
+bool tiffCanRepresentCoverage(const GraphicsRasterCoverageReport& report, const int width, const int height) noexcept
+{
+    if (std::holds_alternative<GraphicsCompleteRasterCoverage>(report.coverage)) return true;
+    const auto& regions = std::get<std::vector<GraphicsRasterCoverageRegion>>(report.coverage);
+    std::uint64_t covered = 0U;
+    for (const auto& region : regions)
+    {
+        if (region.state != GraphicsRasterSampleCoverage::Measured) return false;
+        covered += region.width * region.height;
+    }
+    return covered == static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
+}
+
+/** @brief Writes scalar rows as one native integer or floating-point TIFF sample type. */
+template <typename T>
+GraphicsFileSaveResult writeNativeScalarTiff(const QString& path, const int width, const int height,
+                                             const uint16_t bits, const uint16_t sampleFormat,
+                                             const GraphicsChannelReader& samples)
+{
+    std::vector<T> row(static_cast<std::size_t>(width));
+    const TiffLayout layout{width, height, 1U, bits, sampleFormat, PHOTOMETRIC_MINISBLACK, COMPRESSION_NONE};
+    return writeTiff(path, layout, [&](const int y) -> const unsigned char* {
+        if (!samples.readRow(y, 0, row.data(), width, GraphicsSampleConversion::Exact)) return nullptr;
+        return reinterpret_cast<const unsigned char*>(row.data());
+    });
+}
+
 /**
  * @brief Writes an image through libtiff with lossless LZW compression.
  * @param sourceImage Source image to normalize and write.
@@ -512,44 +545,58 @@ namespace GraphicsImageFileWriter
 {
 GraphicsFileSaveResult saveImage(const GraphicsImageHandle& source,const QString& filePath)
 {
-    // The copy of a wide number keeps its value.
-    const GraphicsImageReader image(NativeImageConversion::displayableImage(source));
     GraphicsSaveProfiler::StageTimer totalStage("writer.native.total");
     GraphicsFileSaveResult result;
     result.filePath = GraphicsFileIO::withDefaultExtension(filePath, QStringLiteral("tif"));
     const QString suffix=QFileInfo(result.filePath).suffix().toLower();
-    if(!image.isValid() || graphicsImageWideScalarBits(image.info) == 0 || (suffix!="tif" && suffix!="tiff")) {
+    const GraphicsImageReader original(source);
+    if(!original.isValid() || graphicsImageNativeScalarBits(original.info) == 0) {
+        result.error=QStringLiteral("Native 32-bit and 64-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
+    }
+    const GraphicsChannelReader samples = source.frame().read(source->channels.front());
+    if (!samples || !samples.isComplete()) {
+        result.error=QStringLiteral("Native TIFF cannot preserve missing samples. Save as GFD instead."); return result;
+    }
+    if (const auto coverage = source.frame().imageRasterCoverage(source.descriptor().id);
+        coverage && coverage->report && !tiffCanRepresentCoverage(*coverage->report, source->width, source->height)) {
+        result.error=QStringLiteral("Native TIFF cannot preserve unavailable or unknown coverage. Save as GFD instead."); return result;
+    }
+    if(suffix!="tif" && suffix!="tiff") {
         result.error=QStringLiteral("Native 32-bit and 64-bit scalar images require a TIFF destination. No display conversion was saved."); return result;
     }
 #ifdef GRAPHICSENGINE_HAS_TIFF
-    const uint16_t sampleFormat = image.info.type == GraphicsSampleType::Float
-        ? SAMPLEFORMAT_IEEEFP : (image.info.type == GraphicsSampleType::Signed
-            ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
-    const TiffLayout layout{image.width, image.height, 1, static_cast<uint16_t>(image.info.componentBits), sampleFormat,
-                            PHOTOMETRIC_MINISBLACK, COMPRESSION_NONE};
-    const GraphicsImageReader original(source);
-    if (original.info.family == GraphicsImagePixelFamily::Channels && original.samples(0U).hasWideIntegers())
+    const auto& channel = samples.channel();
+    if (channel.type == GraphicsSampleType::Float)
     {
-        // The copy has rounded these integers.
-        const auto& samples = original.samples(0U);
-        const bool isSigned = samples.channel().type == GraphicsSampleType::Signed;
-        std::vector<std::uint64_t> row(static_cast<std::size_t>(image.width));
-        TiffLayout integers = layout;
-        integers.sampleFormat = isSigned ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT;
-        result = writeTiff(result.filePath, integers, [&](const int y) {
-            for (int x = 0; x < image.width; ++x)
-            {
-                // A missing sample has no code, as in every other image file.
-                const GraphicsNumber stored = samples.exactValue(x, y).value_or(GraphicsNumber());
-                row[static_cast<std::size_t>(x)] = isSigned
-                    ? static_cast<std::uint64_t>(stored.as<std::int64_t>().value_or(0)) : stored.as<std::uint64_t>().value_or(0U);
-            }
-            return row.data();
-        });
+        if (channel.bits > 32U)
+            result = writeNativeScalarTiff<double>(result.filePath, source->width, source->height, 64U, SAMPLEFORMAT_IEEEFP, samples);
+        else
+            result = writeNativeScalarTiff<float>(result.filePath, source->width, source->height, 32U, SAMPLEFORMAT_IEEEFP, samples);
+    }
+    else if (channel.type == GraphicsSampleType::Signed)
+    {
+        if (channel.bits > 32U)
+            result = writeNativeScalarTiff<std::int64_t>(result.filePath, source->width, source->height, 64U, SAMPLEFORMAT_INT, samples);
+        else if (channel.bits > 16U)
+            result = writeNativeScalarTiff<std::int32_t>(result.filePath, source->width, source->height, 32U, SAMPLEFORMAT_INT, samples);
+        else if (channel.bits > 8U)
+            result = writeNativeScalarTiff<std::int16_t>(result.filePath, source->width, source->height, 16U, SAMPLEFORMAT_INT, samples);
+        else
+            result = writeNativeScalarTiff<std::int8_t>(result.filePath, source->width, source->height, 8U, SAMPLEFORMAT_INT, samples);
+    }
+    else if (channel.type == GraphicsSampleType::Unsigned)
+    {
+        if (channel.bits > 32U)
+            result = writeNativeScalarTiff<std::uint64_t>(result.filePath, source->width, source->height, 64U, SAMPLEFORMAT_UINT, samples);
+        else if (channel.bits > 16U)
+            result = writeNativeScalarTiff<std::uint32_t>(result.filePath, source->width, source->height, 32U, SAMPLEFORMAT_UINT, samples);
+        else if (channel.bits > 8U)
+            result = writeNativeScalarTiff<std::uint16_t>(result.filePath, source->width, source->height, 16U, SAMPLEFORMAT_UINT, samples);
+        else
+            result = writeNativeScalarTiff<std::uint8_t>(result.filePath, source->width, source->height, 8U, SAMPLEFORMAT_UINT, samples);
     }
     else
-        result = writeTiff(result.filePath, layout, [&image](const int y)
-        { return image.data() + static_cast<std::size_t>(y) * image.stride; });
+        result.error = QStringLiteral("Native TIFF does not support this number type. Save as GFD instead.");
 #else
     result.error=QStringLiteral("Native TIFF support is unavailable.");
 #endif

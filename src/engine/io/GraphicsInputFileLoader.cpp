@@ -212,15 +212,29 @@ GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, co
         if (sampleFormat == SAMPLEFORMAT_UINT && bits == 8) format = GraphicsPixelFormat::Mono8;
         if (sampleFormat == SAMPLEFORMAT_UINT && bits == 16) format = GraphicsPixelFormat::Mono16;
         if (sampleFormat == SAMPLEFORMAT_UINT && bits == 32) format = GraphicsPixelFormat::Mono32;
+        if (sampleFormat == SAMPLEFORMAT_INT && bits == 8) format = GraphicsPixelFormat::Data8s;
+        if (sampleFormat == SAMPLEFORMAT_INT && bits == 16) format = GraphicsPixelFormat::Data16s;
         if (sampleFormat == SAMPLEFORMAT_INT && bits == 32) format = GraphicsPixelFormat::Data32s;
         if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 32) format = GraphicsPixelFormat::Mono32f;
         if (sampleFormat == SAMPLEFORMAT_UINT && bits == 64) format = GraphicsPixelFormat::Data64;
         if (sampleFormat == SAMPLEFORMAT_INT && bits == 64) format = GraphicsPixelFormat::Data64s;
         if (sampleFormat == SAMPLEFORMAT_IEEEFP && bits == 64) format = GraphicsPixelFormat::Data64f;
     }
+    bool rgbWithUnknown = false;
     if (sampleFormat == SAMPLEFORMAT_UINT && photo == PHOTOMETRIC_RGB && (samples == 3 || samples == 4)) {
-        if (bits == 8) format = samples == 3 ? GraphicsPixelFormat::RGB8 : GraphicsPixelFormat::RGBa8;
-        if (bits == 16) format = samples == 3 ? GraphicsPixelFormat::RGB16 : GraphicsPixelFormat::RGBa16;
+        if (samples == 3) {
+            if (bits == 8) format = GraphicsPixelFormat::RGB8;
+            if (bits == 16) format = GraphicsPixelFormat::RGB16;
+        } else {
+            uint16_t extraCount = 0;
+            uint16_t* extraKinds = nullptr;
+            const bool declaredAlpha = TIFFGetField(tiff, TIFFTAG_EXTRASAMPLES, &extraCount, &extraKinds)
+                && extraCount == 1 && extraKinds != nullptr
+                && (extraKinds[0] == EXTRASAMPLE_ASSOCALPHA || extraKinds[0] == EXTRASAMPLE_UNASSALPHA);
+            if (bits == 8) format = declaredAlpha ? GraphicsPixelFormat::RGBa8 : GraphicsPixelFormat::RGB8;
+            if (bits == 16) format = declaredAlpha ? GraphicsPixelFormat::RGBa16 : GraphicsPixelFormat::RGB16;
+            rgbWithUnknown = !declaredAlpha;
+        }
     }
     // Explicit 8-bit MINISBLACK Gray+A is already an RGBA presentation. Decode
     // the two stored channels through the shared native scanline/tile path:
@@ -383,8 +397,14 @@ GraphicsStoredImage loadTiffPage(TIFF* tiff, GraphicsFrameAssembler& builder, co
                 straightenTiffAlpha<std::uint16_t>(storage.data(), size);
         }
     }
-    return {builder.seal(std::move(storage)), static_cast<int>(outWidth), static_cast<int>(outHeight),
-            static_cast<std::size_t>(outWidth) * pixelBytes, format};
+    GraphicsStoredImage stored;
+    stored.samples = builder.seal(std::move(storage));
+    stored.width = static_cast<int>(outWidth);
+    stored.height = static_cast<int>(outHeight);
+    stored.stride = static_cast<std::size_t>(outWidth) * pixelBytes;
+    stored.format = format;
+    stored.rgbWithUnknown = rgbWithUnknown && (format == GraphicsPixelFormat::RGB8 || format == GraphicsPixelFormat::RGB16);
+    return stored;
 }
 
 GraphicsFrameFileLoadResult loadTiff(const QString& path, GraphicsFrameContext& context)
@@ -861,13 +881,24 @@ QImage GraphicsInputFileLoader::loadImage(const QString& filePath)
     else if(color && info.componentBits==16 && info.alpha) format=QImage::Format_RGBA64;
     else if(color && info.componentBits==16) {
         QImage rgbImage(image.width,image.height,QImage::Format_RGBX64);
+        const std::size_t pixelBytes = static_cast<std::size_t>(info.componentCount) * 2U;
         for(int y=0;y<image.height;++y) {
             auto* target=reinterpret_cast<QRgba64*>(rgbImage.scanLine(y));
             const auto* line=image.data()+static_cast<std::size_t>(y)*image.stride;
             for(int x=0;x<image.width;++x) {
-                std::uint16_t channels[3]; std::memcpy(channels,line+static_cast<std::size_t>(x)*6U,6);
+                std::uint16_t channels[3]; std::memcpy(channels,line+static_cast<std::size_t>(x)*pixelBytes,6);
                 target[x]=QRgba64::fromRgba64(channels[0],channels[1],channels[2],65535);
             }
+        }
+        return rgbImage;
+    }
+    else if (color && info.componentBits==8 && !info.alpha && info.componentCount==4) {
+        QImage rgbImage(image.width,image.height,QImage::Format_RGB888);
+        for(int y=0;y<image.height;++y) {
+            const auto* source=image.data()+static_cast<std::size_t>(y)*image.stride;
+            auto* target=rgbImage.scanLine(y);
+            for(int x=0;x<image.width;++x) std::memcpy(target+static_cast<std::size_t>(x)*3U,
+                                                       source+static_cast<std::size_t>(x)*4U,3);
         }
         return rgbImage;
     }

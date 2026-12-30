@@ -65,7 +65,7 @@ bool GraphicsSaveImageSource::isValid() const noexcept
 int GraphicsSaveImageSource::wideScalarBits() const noexcept
 {
     return kind == GraphicsSaveImageKind::NativeImage && nativeImage
-        ? graphicsImageWideScalarBits(GraphicsImageReader(nativeImage).info) : 0;
+        ? graphicsImageNativeScalarBits(GraphicsImageReader(nativeImage).info) : 0;
 }
 
 bool GraphicsSaveImageSource::isGrayscale() const
