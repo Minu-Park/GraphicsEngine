@@ -98,7 +98,7 @@ void LiveAnalysisBindings::recordResult(const AnalysisResult& result)
 
 void LiveAnalysisBindings::forgetResult(const QUuid& resultId)
 {
-    if (m_resultEpochs.remove(resultId) > 0)
+    if (m_resultEpochs.remove(resultId))
     {
         pruneEpochs();
     }

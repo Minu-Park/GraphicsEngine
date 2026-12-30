@@ -639,7 +639,8 @@ public:
 
     /**
      * Releases fixed set @p setId: free buffers are retired and freed at once; buffers still held by readers stay
-     * readable until their last reader drops and are then freed without ever being regranted.
+     * readable until their last reader drops and are then freed without ever being regranted. Until then share() and
+     * createLocalReaderView() can add readers.
      */
     [[nodiscard]] GraphicsBrokerResult<void> releaseBufferSet(
         GraphicsBufferSetId setId,
@@ -656,7 +657,7 @@ public:
 
     /**
      * Identifies @p allocation as a host-local read-only view this broker created (see createLocalReaderView()) of a
-     * backing that is still Published or Shared at the view's generation, so a retained frame's storage is recognized
+     * backing whose samples can still have further readers at the view's generation, so a retained frame's storage is recognized
      * as already broker-visible by the broker's own record and never by address. InvalidInput means the allocation is
      * not a view this broker created (another broker's, a peer's or plain storage): it has no identity here. Any other
      * error means it is this broker's view but the backing is no longer current (StaleGeneration, InvalidState,
