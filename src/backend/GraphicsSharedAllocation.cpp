@@ -657,6 +657,26 @@ GraphicsSharedAllocation::~GraphicsSharedAllocation()
     }
 }
 
+bool GraphicsSharedAllocation::brokerBackingIdentity(
+    graphics::storage::BrokerBackingIdentity& identity) const noexcept
+{
+    // A host-local reader view's provenance, layout and generation are
+    // established together at binding and never change over this view's life.
+    // In particular, shareability checks against a live broker (including a
+    // temporarily uncertain epoch) must not change an accounting identity.
+    const auto& p = m_provenance;
+    if (!isReadOnlyView() || state() != GraphicsAllocationState::Published
+        || p.kind != GraphicsSharedProvenance::Kind::BrokerLocalView
+        || domainId() == 0U || p.issuerId == 0U || p.allocationId == 0U
+        || p.generation == 0U || generation() != p.generation)
+    {
+        return false;
+    }
+    identity = {domainId(), p.issuerId, p.allocationId, p.generation,
+                mappedBytes(), payloadOffset(), capacity(), payloadAlignment()};
+    return true;
+}
+
 std::size_t GraphicsSharedAllocation::mappedBytes() const noexcept
 {
     return m_region && m_region->size() > 0 ? static_cast<std::size_t>(m_region->size()) : 0U;

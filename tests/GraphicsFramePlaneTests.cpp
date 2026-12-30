@@ -848,6 +848,7 @@ private slots:
     void sessionEndDuringBufferSetReleaseDoesNotDeadlock();
     void bufferSetRequestFromItsOwnCallbackIsRefused();
     void fixedBufferSetFailedPublishLeavesSlotUnsealed();
+    void fixedBufferSetLargeAtomicBatch_data();
     void fixedBufferSetLargeAtomicBatch();
     void retirementLetsMoreThanClassLimitShapesDeliver();
     void retirementReturnsWriterSlotBudget();
@@ -12025,16 +12026,29 @@ void GraphicsFramePlaneTests::fixedBufferSetFailedPublishLeavesSlotUnsealed()
     hostSession.close();
 }
 
+void GraphicsFramePlaneTests::fixedBufferSetLargeAtomicBatch_data()
+{
+    QTest::addColumn<int>("slotCount");
+    QTest::newRow("single") << 1;
+    QTest::newRow("previous-limit") << 16;
+    QTest::newRow("above-previous-limit") << 17;
+    // One backing per frame, at the documented Publish limit of 256 frames.
+    QTest::newRow("wire-frame-limit") << 256;
+}
+
 void GraphicsFramePlaneTests::fixedBufferSetLargeAtomicBatch()
 {
+    QFETCH(int, slotCount);
     constexpr std::size_t kSlotBytes = 4096U;
-    constexpr std::size_t kSlots = 17U;
-    constexpr std::size_t kBudget = 4U * 1024U * 1024U;
+    const auto kSlots = static_cast<std::size_t>(slotCount);
+    constexpr std::size_t kBudget = 16U * 1024U * 1024U;
+    const std::vector<std::uint8_t> route{0x12U, 0U, 0xFFU, 0x34U, 0x56U};
     GraphicsEngine engine({kBudget});
     auto producer = engine.registerProducer({"fp-fixed-batch", 0U, kBudget}).value();
     GraphicsSharedBroker broker(engine);
     HostObserver observer;
     observer.retainFrames = true;
+    observer.captureRoutes = true;
     auto callbacks = observer.callbacks();
     auto onFrame = std::move(callbacks.onFrame);
     std::atomic<std::size_t> deliveredBatches{0};
@@ -12052,15 +12066,15 @@ void GraphicsFramePlaneTests::fixedBufferSetLargeAtomicBatch()
     QVERIFY(connected.acc && connected.conn);
     auto& peer = *connected.conn.session;
     auto& session = *connected.acc.session;
-    std::array<std::atomic<unsigned>, kSlots> returned{};
+    std::vector<std::atomic<unsigned>> returned(kSlots);
     for (auto& count : returned) count.store(0U);
     auto created = peer.createBufferSet(kSlotBytes, 4096U, kSlots,
         [&](std::size_t slot) { ++returned.at(slot); });
     QVERIFY2(created.hasValue(), created.reason().c_str());
     auto set = std::move(created).value();
-    std::array<void*, kSlots> addresses{};
-    std::array<GraphicsFrame, kSlots> frames{};
-    std::array<const GraphicsFrame*, kSlots> batch{};
+    std::vector<void*> addresses(kSlots);
+    std::vector<GraphicsFrame> frames(kSlots);
+    std::vector<const GraphicsFrame*> batch(kSlots);
     for (std::size_t i = 0; i < kSlots; ++i) {
         addresses[i] = set->data(i);
         QVERIFY(addresses[i] != nullptr);
@@ -12074,15 +12088,21 @@ void GraphicsFramePlaneTests::fixedBufferSetLargeAtomicBatch()
         frames[i] = std::move(built).value();
         batch[i] = &frames[i];
     }
-    QCOMPARE(peer.publishBatch(batch), GraphicsPublishResult::Sent);
-    frames = {};
+    QCOMPARE(peer.publishBatch({batch.data(), batch.size()}, route), GraphicsPublishResult::Sent);
+    frames.clear();
     QVERIFY(waitUntil([&] { return observer.frameCount() == kSlots; }));
     QCOMPARE(deliveredBatches.load(), std::size_t{1U});
+    {
+        std::lock_guard<std::mutex> lock(observer.mutex);
+        QCOMPARE(observer.routes.size(), std::size_t{1U});
+        QCOMPARE(observer.routes.front(), route);
+    }
     for (std::size_t i = 0; i < kSlots; ++i) {
         const auto pixels = imageBytesRef(observer.retainedFrame(i));
         QCOMPARE(pixels.size(), kSlotBytes);
-        QCOMPARE(pixels.data()[0], static_cast<std::uint8_t>(i + 1U));
-        QCOMPARE(pixels.data()[kSlotBytes - 1U], static_cast<std::uint8_t>(i + 1U));
+        const auto expected = static_cast<std::uint8_t>(i + 1U);
+        QVERIFY(std::all_of(pixels.data(), pixels.data() + pixels.size(),
+            [expected](std::uint8_t pixel) { return pixel == expected; }));
         QCOMPARE(returned[i].load(), 0U);
     }
     observer.dropRetainedFrames();

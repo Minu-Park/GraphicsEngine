@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-- Editing 2D contrast, Fit on update and display mapping applies to the visible image or Range page (the active claim in Grid), rather than an unrelated registered companion.
-
+- Presentation admission counts separate host-local views of one broker backing only once while retaining each view’s own lifetime, so a reference-only frame no longer adds duplicate pending bytes.
 - Fixed-buffer publication accepts atomic batches using more than sixteen distinct granted slots, within the existing frame and storage-reference limits.
 
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
@@ -54,6 +53,7 @@
 - With the range of the first frame, 2D and 3D colors keep one range for each field and each meaning of its numbers. A field with another unit, calibrated values instead of codes, or codes of another type gets its own range, also under the same name, and finds the earlier one when it returns. A changed display name keeps the range. The same holds for height, Intensity, Confidence and the values of an image in 3D. The name alone decided before, and in 3D a new first field took over the range of the previous one if the settings named none.
 
 - The lists of scalar fields show those of the visible tab and follow a changed display name. A chosen field that the frame does not have stays in the list as unavailable.
+- Editing 2D contrast, Fit on update and display mapping applies to the visible image or Range page (the active claim in Grid), rather than an unrelated registered companion.
 
 - The frame headers can be included after X11 headers, which define `None` as a macro. The enumerators have their own names now: `GraphicsFrameError::NoError`, `GraphicsMaterializeReason::NotCopied`, `GraphicsClock::NoClock` and `GraphicsDistortionModel::NoDistortion`. The stored values are unchanged.
 
