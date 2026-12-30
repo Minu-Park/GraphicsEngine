@@ -6613,6 +6613,10 @@ GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
     if (m_commitItemHookForTest) m_commitItemHookForTest(item);
 #endif
     CommitReceipt receipt;
+    // A callback may clear or replace the source after the commit. Hold only
+    // its retired accounting owners until this transaction has returned from
+    // the scheduler and finished its ordinary notifications.
+    graphics::presentation::PresentationByteLedger::Storage retiredStorage;
     const QPointer<GraphicsViewer> self(this);
     // #844: the route is restored on exit only while this viewer survives and still
     // holds this commit's own route; a nested commit restores the outer route.
@@ -6637,7 +6641,10 @@ GraphicsViewer::CommitReceipt GraphicsViewer::commitItem(SchedulerItem& item)
                                                                        : item.request.source);
         if (slot != nullptr) receipt.root = slot->root;
         if (isDocument) m_presentationScheduler->markAppliedDocument(item.admissionSequence, item);
-        else m_presentationScheduler->markApplied(item.admissionSequence, slotIndex);
+        else if (slot != nullptr && slot->root && slot->committedAdmissionSequence == item.admissionSequence)
+            m_presentationScheduler->markApplied(item.admissionSequence, slotIndex);
+        else
+            retiredStorage = m_presentationScheduler->retireAppliedSource(item.admissionSequence, slotIndex);
     }
     else
     {
