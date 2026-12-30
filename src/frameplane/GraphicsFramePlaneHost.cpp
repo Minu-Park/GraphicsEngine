@@ -825,6 +825,7 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         GraphicsOfferId offerId = 0;
         bool targeted = false;
+        bool unstartedAtReap = false;
         std::vector<std::uint8_t> encodedFrame;
         OutboundLink frameLink;
         std::vector<GraphicsLeaseId> leaseIds;
@@ -1533,6 +1534,9 @@ struct GraphicsFramePlaneHostSession::Impl
             PlaneChannel::IpcFailure failure{};
 #ifdef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
             GraphicsFramePlaneTestProbe::observePumpBoundary();
+            if (GraphicsFramePlaneTestProbe::hostBeforePumpPeer.load() == peerId) {
+                GraphicsFramePlaneTestProbe::hostBeforePump.wait();
+            }
 #endif
             const auto events = channel->pumpDuplex(
                 startedLink != nullptr ? &activeTx : nullptr, &rx, {receiveSlice}, &failure);
@@ -1575,6 +1579,9 @@ struct GraphicsFramePlaneHostSession::Impl
     {
         outbox.closeAllAdmission();
         channel->close();
+        // An enqueue that already acquired transactionMutex must finish its commit or rollback before
+        // closeEpoch. Later enqueues observe closed admission before sharing any backing.
+        std::unique_lock<std::mutex> txLock(transactionMutex);
         if (activeTx != nullptr) {
             activeTx->reset();
         }
@@ -1589,6 +1596,13 @@ struct GraphicsFramePlaneHostSession::Impl
             std::lock_guard<std::mutex> readerLock(readerMutex);
             std::lock_guard<std::mutex> msgLock(controlMessagesMutex);
             std::lock_guard<std::mutex> outLock(outbox.mutex());
+            if (endSet && endReason == GraphicsSessionEndReason::CleanGoodbye) {
+                // Only a still-Linked Frame has never been selected for transport. Do not infer receipt
+                // from a started cursor or release a completed Frame. unlinkAllLocked resets every link.
+                for (const auto& offer : offerRecords) {
+                    offer->unstartedAtReap = offer->frameLink.state == OutboundState::Linked;
+                }
+            }
             OutboundLink* detached = outbox.unlinkAllLocked();
             while (detached != nullptr) {
                 OutboundLink* const nxt = detached->batchNext;
@@ -1608,6 +1622,15 @@ struct GraphicsFramePlaneHostSession::Impl
         {
             std::lock_guard<std::mutex> bufLock(readerBufferMutex);
             freeReaderFrameBuffers.clear();
+        }
+        txLock.unlock();
+        // All remaining Reader leases still have their original identity in the index. Reconcile only
+        // never-started offers on a clean Goodbye. closeEpoch removes installation marks; started
+        // or completed frames and failed releases retain the existing outstanding-holder handling.
+        for (const auto& [leaseId, lease] : droppedReaderLeases) {
+            if (lease.offer != nullptr && lease.offer->unstartedAtReap) {
+                (void)shared->broker.releaseLease(leaseId, lease.generation, peerId, epoch);
+            }
         }
         droppedControlMessages.clear();
         droppedReaderLeases.clear();
@@ -4119,6 +4142,10 @@ struct GraphicsFramePlaneHostSession::Impl
         if (ended.load(std::memory_order_acquire)) return {Status::SessionEnded, 0U};
         std::lock_guard<std::mutex> txLock(transactionMutex);
         if (ended.load(std::memory_order_acquire)) return {Status::SessionEnded, 0U};
+        {
+            std::lock_guard<std::mutex> outLock(outbox.mutex());
+            if (outbox.isClosedLocked()) return {Status::SessionEnded, 0U};
+        }
 
         readerShareLeasesScratch.clear();
         readerColdInstallsScratch.clear();
