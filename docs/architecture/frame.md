@@ -122,7 +122,7 @@ builder.addImage("image", original);                                            
   computer. The frame keeps the order of the source.
 - A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and Bayer.
 - `significantBits` tells that a sensor delivers fewer bits than its samples have, for example 12 in `Mono16`. `publish()`
-  refuses more bits than the samples have. A copy by `edit()` in a smaller type has no such statement.
+  refuses more bits than the samples have. `edit()` keeps the statement, because its copy holds every stored value.
 - `color` describes matrix, range and position of chroma where the name of the format does not. A frame never says what a
   view assumes without either.
 - Samples behind the readable bytes are missing, not zero. A shortened transfer can end anywhere, also before the last rows.

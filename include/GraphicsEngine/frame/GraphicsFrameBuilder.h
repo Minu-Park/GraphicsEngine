@@ -962,7 +962,7 @@ private:
      * grid takes their place: the colors that the name of the format means, and the coverage report that applies.
      * Neither depends on the values of the pixels.
      */
-    void keepImageMeaning(const GraphicsChannelRef* const edited, const std::size_t count, const std::size_t copyBits)
+    void keepImageMeaning(const GraphicsChannelRef* const edited, const std::size_t count)
     {
         auto& content = m_assembler.content();
         for (auto& image : content.images)
@@ -974,8 +974,6 @@ private:
                 });
             });
             if (!changes) continue;
-            // The bits of the sensor no longer describe samples that cannot hold them.
-            if (image.payload.significantBits > copyBits) image.payload.significantBits = 0U;
             for (const auto& component : content.sourceComponents)
             {
                 if (component.descriptor.id != channels[0U].componentId) continue;
@@ -1074,7 +1072,7 @@ private:
         const std::size_t part = graphics_frame_detail::declareCopiedPart<T>(component, width, height, channels.data(),
                                                                              copies.data(), count);
         component.payload.layout.mosaic = std::move(mosaic);
-        keepImageMeaning(originals.data(), count, sizeof(T) * 8U);
+        keepImageMeaning(originals.data(), count);
         for (std::size_t i = 0U; i < count; ++i)
         {
             const bool images = redirect<GraphicsImage>(originals[i], copies[i]);

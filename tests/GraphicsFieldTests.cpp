@@ -524,6 +524,39 @@ void declaredMosaicIsKept()
 }
 
 /** An image is one channel, or the channels of one color. */
+/** An edit keeps every stored value, so its copy never has fewer bits than the sensor delivered. */
+void editsKeepTheBitsOfTheSensor()
+{
+    using Role = GraphicsChannelRole;
+    // Colors of a 12-bit sensor in words of sixteen bits, and an opacity of eight.
+    const std::array<std::uint16_t, 3> colors{100U, 200U, 4095U};
+    const std::uint8_t opacity = 7U;
+    GraphicsFrameBuilder builder;
+    auto layout = vendorLayout(1, 1);
+    layout.parts.resize(4U);
+    for (const Role role : {Role::Red, Role::Green, Role::Blue})
+        layout.channels.push_back(wordChannel<std::uint16_t>(role, 1, static_cast<std::uint32_t>(layout.channels.size())));
+    layout.channels.push_back(wordChannel<std::uint8_t>(Role::Alpha, 1, 3U));
+    const std::vector<GraphicsSamplePartSource> parts{{&colors[0], 2U}, {&colors[1], 2U}, {&colors[2], 2U}, {&opacity, 1U}};
+    const auto source = builder.addSourceComponent("source", layout, parts.data(), parts.size());
+    builder.addImage("image", source)->significantBits = 12U;
+    const auto frame = builder.publish();
+    assert(frame);
+    const GraphicsImage& image = frame.value().images().front().payload;
+
+    const auto bitsAfter = [&](const auto& edit) {
+        GraphicsFrameBuilder edited(frame.value());
+        edit(edited);
+        const auto result = edited.publish();
+        return result ? int(result.value().images().front().payload.significantBits) : -1;
+    };
+    assert(bitsAfter([&](GraphicsFrameBuilder& edited) { (void)edited.edit<std::uint8_t>(image.channels[3U]).data(); }) == 12);
+    assert(bitsAfter([&](GraphicsFrameBuilder& edited) { (void)edited.edit<std::uint16_t>(image.channels[0U]).data(); }) == 12);
+    assert(bitsAfter([&](GraphicsFrameBuilder& edited) { (void)edited.edit<float>(image).data(); }) == 12);
+    // Refused: eight bits cannot hold every value of sixteen.
+    assert(bitsAfter([&](GraphicsFrameBuilder& edited) { (void)edited.edit<std::uint8_t>(image.channels[0U]).data(); }) == -1);
+}
+
 void imagesHaveWholeColors()
 {
     using Role = GraphicsChannelRole;
@@ -626,6 +659,7 @@ int main()
     declaredChannelsCount();
     laterDescriptionsAreKept();
     declaredMosaicIsKept();
+    editsKeepTheBitsOfTheSensor();
     imagesHaveWholeColors();
     gigeVisionSharesPfncFormats();
     compressedImageHasOneChannel();
