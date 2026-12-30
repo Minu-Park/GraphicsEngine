@@ -280,6 +280,21 @@ public:
         return copied;
     }
 
+    /** A color is a channel, not a field with a validity mask. A missing integer suffix stays missing in the copy. */
+    [[nodiscard]] std::optional<GraphicsChannelCopy> copyColor(const GraphicsChannelRef& reference,
+                                                               const std::size_t count)
+    {
+        if (m_error != GraphicsFrameError::NoError) return std::nullopt;
+        const auto reader = m_frame.read(GraphicsField{reference});
+        if (!reader || !m_grid.agree(reader)) return std::nullopt;
+        std::optional<GraphicsChannelCopy> copied(std::in_place, reader.samples());
+        m_error = copied->reserve(m_builder, count);
+        if (m_error != GraphicsFrameError::NoError) return std::nullopt;
+        copied->write(m_grid.points.data(), 0, 0U, count);
+        copied->seal(m_builder);
+        return copied;
+    }
+
 private:
     GraphicsFrameAssembler& m_builder;
     const GraphicsFrame& m_frame;
@@ -287,15 +302,41 @@ private:
     GraphicsFrameError m_error = GraphicsFrameError::NoError;
 };
 
-/** Whether a scalar field only repeats the Z coordinate, as the one of a mesh that was made from a Range does. */
-bool repeatsHeight(const GraphicsFrame& frame, const GraphicsPointSet& points, const ScalarField& field)
+/** Only an alias of the same measurement, with no additional descriptor, is redundant. */
+bool repeatsHeight(const GraphicsPointSet& points, const ScalarField& field)
 {
-    if (field.values.samples == points.z.samples) return true;
-    const GraphicsFieldReader values = frame.read(field.values);
-    const GraphicsFieldReader heights = frame.read(points.z);
-    for (int point = 0; point < values.width(); ++point)
-        if (values.physical(point, 0) != heights.physical(point, 0)) return false;
-    return true;
+    const auto& height = field.values;
+    const auto& z = points.z;
+    if (height.samples != z.samples || height.scale != z.scale || height.offset != z.offset
+        || height.invalidValue != z.invalidValue || height.validity != z.validity)
+        return false;
+    const auto& descriptor = field.descriptor;
+    const bool unspecified = descriptor.id.empty() && descriptor.displayName.empty() && descriptor.unitSymbol.empty()
+        && descriptor.domain == MeasurementValueDomain::Native && descriptor.sampleKind == MeasurementSampleKind::GridSample
+        && descriptor.bitsPerSample == 0U;
+    // This is the descriptor that buildSurfaceMesh gives its alias of Z.
+    const bool canonical = descriptor.id == "height" && descriptor.displayName == "Height"
+        && descriptor.unitSymbol == graphicsLengthUnitSymbol(points.lengthUnit)
+        && descriptor.domain == MeasurementValueDomain::Calibrated && descriptor.sampleKind == MeasurementSampleKind::Point
+        && descriptor.bitsPerSample == 0U;
+    return unspecified || canonical;
+}
+
+/** Integer channels cannot express an isolated missing color as a stored value or a separate mask. A prefix can. */
+std::optional<std::size_t> colorPrefix(const GraphicsChannelReader& channel, const GridPoints& grid)
+{
+    if (channel.isComplete() || channel.channel().type == GraphicsSampleType::Float) return grid.points.size();
+    std::size_t count = 0U;
+    for (std::size_t i = 0U; i < grid.points.size(); ++i)
+    {
+        if (channel.exactValue(grid.points[i], 0))
+        {
+            if (count != i) return std::nullopt;
+            ++count;
+        }
+    }
+    // An entirely unavailable channel has no sample storage to copy.
+    return count != 0U ? std::optional<std::size_t>(count) : std::nullopt;
 }
 
 GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, const GraphicsFrame& frame,
@@ -342,6 +383,21 @@ GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, co
     if (!gridPoints.assign(cells, width * height) || !gridPoints.agree(frame.read(source.z)))
         return GraphicsFrameError::InvalidInput;
 
+    std::array<std::size_t, 3> colorCounts{};
+    bool incompleteIntegerColor = false;
+    if (source.color)
+    {
+        for (std::size_t part = 0U; part < colorCounts.size(); ++part)
+        {
+            const auto& channel = points.color().samples(part);
+            const auto count = colorPrefix(channel, gridPoints);
+            if (!count)
+                return {GraphicsFrameError::InvalidInput, "Integer color has missing samples that cannot be stored in the restored grid."};
+            colorCounts[part] = *count;
+            incompleteIntegerColor = incompleteIntegerColor || *count != gridPoints.points.size();
+        }
+    }
+
     GridFields fields(builder, frame, gridPoints);
     GraphicsRestoredGrid grid;
     RangeFrame& range = grid.range;
@@ -366,11 +422,14 @@ GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, co
 
     if (source.color)
     {
-        grid.red = fields.copy({source.color.red});
-        grid.green = fields.copy({source.color.green});
-        grid.blue = fields.copy({source.color.blue});
+        grid.red = fields.copyColor(source.color.red, colorCounts[0]);
+        grid.green = fields.copyColor(source.color.green, colorCounts[1]);
+        grid.blue = fields.copyColor(source.color.blue, colorCounts[2]);
         if (!grid.red || !grid.green || !grid.blue)
         {
+            if (fields.error() != GraphicsFrameError::NoError) return fields.error();
+            if (incompleteIntegerColor)
+                return {GraphicsFrameError::InvalidInput, "Incomplete integer colors do not agree at every restored grid location."};
             grid.red.reset();
             grid.green.reset();
             grid.blue.reset();
@@ -378,7 +437,7 @@ GraphicsResult<GraphicsRestoredGrid> restore(GraphicsFrameAssembler& builder, co
     }
     for (const ScalarField& field : source.scalarFields)
     {
-        if (field.name == "Height" && repeatsHeight(frame, source, field)) continue;
+        if (field.name == "Height" && repeatsHeight(source, field)) continue;
         auto values = fields.copy(field.values);
         if (!values) continue;
         MeasurementFieldDescriptor descriptor = field.descriptor;

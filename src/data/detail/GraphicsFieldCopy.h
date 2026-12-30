@@ -212,9 +212,9 @@ struct GraphicsRestoredGrid
     std::optional<GraphicsFieldCopy> y;
     std::optional<GraphicsFieldCopy> intensity;
     std::optional<GraphicsFieldCopy> confidence;
-    std::optional<GraphicsFieldCopy> red;
-    std::optional<GraphicsFieldCopy> green;
-    std::optional<GraphicsFieldCopy> blue;
+    std::optional<GraphicsChannelCopy> red;
+    std::optional<GraphicsChannelCopy> green;
+    std::optional<GraphicsChannelCopy> blue;
     /** In the order of `range.scalarFields`. */
     std::vector<GraphicsFieldCopy> scalars;
 };
@@ -233,11 +233,9 @@ inline void addGraphicsRange(GraphicsFrameAssembler& builder, const std::string_
     add(grid.y, Role::CoordinateB, range.y);
     add(grid.intensity, Role::Intensity, range.intensity);
     add(grid.confidence, Role::Confidence, range.confidence);
-    GraphicsField red, green, blue;
-    add(grid.red, Role::Red, red);
-    add(grid.green, Role::Green, green);
-    add(grid.blue, Role::Blue, blue);
-    range.color = {red.samples, green.samples, blue.samples};
+    if (grid.red) grid.red->addTo(samples, Role::Red, range.color.red);
+    if (grid.green) grid.green->addTo(samples, Role::Green, range.color.green);
+    if (grid.blue) grid.blue->addTo(samples, Role::Blue, range.color.blue);
     for (std::size_t index = 0U; index < grid.scalars.size(); ++index)
         grid.scalars[index].addTo(samples, Role::Unknown, range.scalarFields[index].values);
     builder.addRange(id, std::move(range), displayName, groupId);

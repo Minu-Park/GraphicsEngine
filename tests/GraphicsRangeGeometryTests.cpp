@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -628,15 +629,16 @@ void restoredGridHasEverythingThatThePointsHave()
         assert(range.intensity.validity && !made.read(range.intensity).physical(2, 0));
         assert(range.intensityField.id == "laser" && range.intensityField.bitsPerSample == 12
                && range.intensityField.sampleKind == MeasurementSampleKind::GridSample);
-        // Height repeats Z, and `conflicting` has two values for one cell.
-        assert(range.scalarFields.size() == 3U);
-        assert(range.scalarFields[0].name == "counts" && range.scalarFields[1].name == "width");
-        assert(range.scalarFields[2].name == "echo");
-        same(points.scalarFields[1].values, range.scalarFields[0].values);
-        same(points.scalarFields[2].values, range.scalarFields[1].values);
-        same(points.scalarFields[6].values, range.scalarFields[2].values);
-        assert(!made.read(range.scalarFields[1].values).physical(0, 1));
-        const MeasurementFieldDescriptor& width = range.scalarFields[1].descriptor;
+        // Coincident Height is independent, and `conflicting` has two values for one cell.
+        assert(range.scalarFields.size() == 4U);
+        assert(range.scalarFields[0].name == "Height_" && range.scalarFields[1].name == "counts"
+            && range.scalarFields[2].name == "width" && range.scalarFields[3].name == "echo");
+        same(points.scalarFields[0].values, range.scalarFields[0].values);
+        same(points.scalarFields[1].values, range.scalarFields[1].values);
+        same(points.scalarFields[2].values, range.scalarFields[2].values);
+        same(points.scalarFields[6].values, range.scalarFields[3].values);
+        assert(!made.read(range.scalarFields[2].values).physical(0, 1));
+        const MeasurementFieldDescriptor& width = range.scalarFields[2].descriptor;
         assert(width.id == "vendor.width" && width.displayName == "Width" && width.unitSymbol == "um"
                && width.domain == MeasurementValueDomain::Calibrated && width.bitsPerSample == 14
                && width.sampleKind == MeasurementSampleKind::GridSample);
@@ -651,6 +653,193 @@ void restoredGridHasEverythingThatThePointsHave()
     GraphicsFrameAssembler output;
     const auto grid = GraphicsRangeGeometry::restoreGrid(output, publishedPoints(cloud));
     assert(grid && grid.value().range.scalarFields.size() == 1U && grid.value().range.scalarFields[0].name == "Height_");
+}
+
+/** A name or the values of Z do not establish that a scalar field is the same measurement. */
+void restoredHeightKeepsIndependentContract()
+{
+    const std::array<std::int16_t, 12> xyz{0, 0, 10, 1, 0, 20, 0, 1, 30, 1, 1, 40};
+    const std::array<std::uint16_t, 4> coincident{10, 20, 30, 40};
+    const std::array<std::uint8_t, 4> validity{1, 1, 0, 1};
+    const std::array<std::uint32_t, 6> triangles{0, 1, 3, 0, 3, 2};
+    const auto check = [&](const auto& addPoints, bool mesh, int variant) {
+        GraphicsFrameBuilder source;
+        const auto points = addPoints(source);
+        points->lengthUnit = GraphicsLengthUnit::Millimeter;
+        points.addXyz(xyz.data());
+        const MeasurementFieldDescriptor canonical{"height", "Height", "mm", MeasurementValueDomain::Calibrated,
+                                                    MeasurementSampleKind::Point, 0};
+        if (variant == 4)
+            points.addScalarField("Height", coincident.data(), {"vendor.height", "Independent height", "um",
+                MeasurementValueDomain::Native, MeasurementSampleKind::Point, 16});
+        else
+        {
+            points->scalarFields.push_back({"Height", points->z, canonical});
+            auto& height = points->scalarFields.back();
+            if (variant == 0) { height.values.scale = 2.; height.values.offset = 1.; }
+            if (variant == 1) height.values.invalidValue = 20;
+            if (variant == 2) points.addValidity(height.values, validity.data());
+            if (variant == 3) { height.descriptor.id = "vendor.height"; height.descriptor.unitSymbol = "um"; }
+            if (variant == 6) height.descriptor = {};
+        }
+        // Force a collision of the restored name without giving up either measurement.
+        points.addScalarField("Height_", coincident.data());
+        const auto published = source.publish();
+        assert(published);
+        const auto verify = [&](const auto& resource) {
+            const auto& frame = published.value();
+            GraphicsFrameAssembler output;
+            auto grid = GraphicsRangeGeometry::restoreGrid(output,
+                GraphicsResourceHandle<std::decay_t<decltype(resource.payload)>>(frame, resource));
+            assert(grid);
+            addGraphicsRange(output, "range", std::move(grid).value(), {});
+            const auto made = std::move(output).publish();
+            assert(made);
+            const auto& range = made.value().ranges().front().payload;
+            assert(range.width == 2 && range.height == 2);
+            const auto& original = resource.payload;
+            sameField(frame, original.z, made.value(), range.z, {0, 1, 2, 3}, 2);
+            if (variant >= 5)
+            {
+                assert(range.scalarFields.size() == 1 && range.scalarFields[0].name == "Height_");
+                return;
+            }
+            assert(range.scalarFields.size() == 2);
+            const auto& independent = range.scalarFields[0];
+            assert(independent.name == "Height_" && range.scalarFields[1].name == "Height__");
+            sameField(frame, original.scalarFields[0].values, made.value(), independent.values, {0, 1, 2, 3}, 2);
+            const auto& originalDescriptor = original.scalarFields[0].descriptor;
+            assert(independent.descriptor.id == originalDescriptor.id
+                && independent.descriptor.displayName == originalDescriptor.displayName
+                && independent.descriptor.unitSymbol == originalDescriptor.unitSymbol
+                && independent.descriptor.domain == originalDescriptor.domain
+                && independent.descriptor.bitsPerSample == originalDescriptor.bitsPerSample
+                && independent.descriptor.sampleKind == MeasurementSampleKind::GridSample);
+            const auto height = made.value().read(independent.values);
+            if (variant == 0) assert(height.physical(0, 0) == 21. && height.physical(1, 1) == 81.);
+            if (variant == 1) assert(!height.physical(1, 0) && height.physical(0, 1) == 30.
+                && height.samples().exactValue(1, 0) == GraphicsNumber(20) && !independent.values.validity);
+            if (variant == 2) assert(height.physical(1, 0) == 20. && !height.physical(0, 1)
+                && height.samples().exactValue(0, 1) == GraphicsNumber(30) && independent.values.validity);
+        };
+        if (mesh) verify(published.value().surfaces().front());
+        else verify(published.value().pointClouds().front());
+    };
+    for (int variant = 0; variant <= 6; ++variant)
+    {
+        check([](GraphicsFrameBuilder& source) { return source.addPointCloud("points", 4); }, false, variant);
+        check([&](GraphicsFrameBuilder& source) {
+            auto points = source.addSurface("points", 4, 2);
+            points.addTriangles(triangles.data());
+            return points;
+        }, true, variant);
+    }
+
+    // The actual Range-derived Surface still has only the canonical synthetic alias of Z.
+    RangeSamples range;
+    range.width = range.height = 2;
+    range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range.lengthUnit = GraphicsLengthUnit::Millimeter;
+    range.zValues = {10, 20, 30, 40};
+    const auto mesh = GraphicsRangeGeometry::buildSurfaceMesh(GraphicsFrameContext::local(), publishedRange(range));
+    assert(mesh && mesh.value()->scalarFields.size() == 1);
+    GraphicsFrameAssembler output;
+    auto restored = GraphicsRangeGeometry::restoreGrid(output, mesh.value());
+    assert(restored && restored.value().range.scalarFields.empty());
+}
+
+/** A producer's measured zero is not the color of an unreceived sample. */
+void restoredColorKeepsMissingSamplesDistinct()
+{
+    const std::array<double, 12> ordered{0, 0, 10, 1, 0, 20, 0, 1, 30, 1, 1, 40};
+    const std::array<double, 12> shuffled{0, 0, 10, 0, 1, 30, 1, 1, 40, 1, 0, 20};
+    const std::array<std::uint8_t, 4> red{0, 11, 12, 0}, green{20, 20, 20, 20}, blue{30, 30, 30, 30};
+    const std::array<std::uint32_t, 6> orderedTriangles{0, 1, 3, 0, 3, 2};
+    const std::array<std::uint32_t, 6> shuffledTriangles{0, 3, 2, 0, 2, 1};
+    const auto check = [&](const auto& addPoints, bool mesh, bool reorder, bool incomplete) {
+        GraphicsFrameBuilder source;
+        auto points = addPoints(source);
+        points.addXyz((reorder ? shuffled : ordered).data());
+        GraphicsSampleComponentLayout layout;
+        layout.extent = GraphicsSampleExtent{4, 1};
+        layout.parts.resize(1);
+        auto& channel = layout.channels.emplace_back();
+        channel.type = GraphicsSampleType::Unsigned;
+        channel.bits = 8;
+        channel.position.emplace();
+        channel.position->groupStepBits = 8;
+        channel.position->rowStepBits = 32;
+        (void)source.addSourceComponent("red", layout, {{red.data(), incomplete ? 3U : 4U}});
+        (void)source.addSourceComponent("green", layout, {{green.data(), green.size()}});
+        (void)source.addSourceComponent("blue", layout, {{blue.data(), blue.size()}});
+        points->color = {{"red", 0}, {"green", 0}, {"blue", 0}};
+        const auto published = source.publish();
+        assert(published);
+        const auto verify = [&](const auto& resource) {
+            const auto& frame = published.value();
+            const auto original = frame.read(resource.payload.color.red);
+            assert(original.value(0, 0) == 0. && original.value(3, 0).has_value() == !incomplete);
+            GraphicsFrameAssembler output;
+            auto grid = GraphicsRangeGeometry::restoreGrid(output,
+                GraphicsResourceHandle<std::decay_t<decltype(resource.payload)>>(frame, resource));
+            assert(original.value(0, 0) == 0. && original.value(3, 0).has_value() == !incomplete);
+            if (reorder && incomplete)
+            {
+                // The missing red lands in the middle; the integer RGB grid has no per-channel validity field.
+                assert(!grid && grid.error() == GraphicsFrameError::InvalidInput && !grid.reason().empty());
+                assert(output.openWriteRegions() == 0);
+                return;
+            }
+            assert(grid);
+            addGraphicsRange(output, "range", std::move(grid).value(), {});
+            auto made = std::move(output).publish();
+            assert(made);
+            const auto& range = made.value().ranges().front().payload;
+            assert(range.color && range.width == 2 && range.height == 2);
+            sameField(frame, {resource.payload.color.red}, made.value(), {range.color.red},
+                      reorder ? std::vector<int>{0, 3, 1, 2} : std::vector<int>{0, 1, 2, 3}, 2);
+            sameField(frame, {resource.payload.color.green}, made.value(), {range.color.green},
+                      {0, 1, 2, 3}, 2);
+            sameField(frame, {resource.payload.color.blue}, made.value(), {range.color.blue},
+                      {0, 1, 2, 3}, 2);
+            const GraphicsColorReader color(made.value(), range.color);
+            assert(color.at(0, 0) && color.samples(0).value(0, 0) == 0.);
+            assert(static_cast<bool>(color.at(1, 1)) == !incomplete);
+            if (incomplete) assert(!color.samples(0).value(1, 1) && color.samples(1).value(1, 1) == 20.);
+        };
+        if (mesh) verify(published.value().surfaces().front());
+        else verify(published.value().pointClouds().front());
+    };
+    for (bool reorder : {false, true}) for (bool incomplete : {false, true})
+    {
+        check([](GraphicsFrameBuilder& source) { return source.addPointCloud("points", 4); }, false, reorder, incomplete);
+        check([&](GraphicsFrameBuilder& source) {
+            auto points = source.addSurface("points", 4, 2);
+            points.addTriangles((reorder ? shuffledTriangles : orderedTriangles).data());
+            return points;
+        }, true, reorder, incomplete);
+    }
+
+    // Floating-point colors can express a missing value at any grid location as NaN.
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const std::array<float, 12> colors{0.f, .2f, .3f, .1f, .2f, .3f, .2f, .2f, .3f, nan, .2f, .3f};
+    GraphicsFrameBuilder source;
+    auto points = source.addPointCloud("points", 4);
+    points.addXyz(shuffled.data());
+    points.addColor(colors.data());
+    auto published = source.publish();
+    assert(published);
+    GraphicsFrameAssembler output;
+    auto grid = GraphicsRangeGeometry::restoreGrid(output, GraphicsPointCloudHandle(published.value(),
+        published.value().pointClouds().front()));
+    assert(grid);
+    addGraphicsRange(output, "range", std::move(grid).value(), {});
+    auto made = std::move(output).publish();
+    assert(made);
+    const GraphicsColorReader color(made.value(), made.value().ranges().front().payload.color);
+    assert(color.at(0, 0) && color.samples(0).value(0, 0) == 0.);
+    assert(!color.at(1, 0) && std::isnan(color.samples(0).value(1, 0).value()));
+    assert(color.at(0, 1) && color.at(1, 1));
 }
 
 /** Steps are equal only within the rounding of the stored type. A grid that is not has its original coordinates. */
@@ -847,8 +1036,27 @@ void rejectsPointProjectionAndReleasesReservations()
 
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--restore-height-identity")
+    {
+        restoredHeightKeepsIndependentContract();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--restore-color-availability")
+    {
+        restoredColorKeepsMissingSamplesDistinct();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--restore-positive")
+    {
+        restoresShuffledUniformGridAndMesh();
+        restoredGridHasEverythingThatThePointsHave();
+        restoredCoordinatesAreTheOriginalOnes();
+        restoredHeightKeepsIndependentContract();
+        restoredColorKeepsMissingSamplesDistinct();
+        return 0;
+    }
     signedReferencePlaneDistanceUsesCalibratedMillimetres();
     orientedReferencePlaneFromThreeSamples();
     calibratedGeometryAndLifetime();
@@ -865,6 +1073,8 @@ int main()
     restoresShuffledUniformGridAndMesh();
     gridRestoreRejectsWithoutRetainingABacking();
     restoredGridHasEverythingThatThePointsHave();
+    restoredHeightKeepsIndependentContract();
+    restoredColorKeepsMissingSamplesDistinct();
     restoredCoordinatesAreTheOriginalOnes();
     derivedPointsKeepTheStoredFields();
     projectsUnorganizedPointsWithoutRetainingTheirBacking();
