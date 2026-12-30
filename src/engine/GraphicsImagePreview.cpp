@@ -2,7 +2,6 @@
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
 #include "engine/io/GraphicsSaveScratchAccounting.h"
-#include "engine/backends/NativeImageConversion.h"
 #include "engine/range/RangeFrameImageConverter.h"
 #include "graphics/data/GraphicsRenderOptions.h"
 
@@ -22,6 +21,56 @@ bool exceedsPreviewBound(const QRect& rect) {
 }
 }
 
+namespace {
+using Role = GraphicsChannelRole;
+
+/** The channels in the order of the components of the preview: one number, or colors with or without alpha. */
+struct PreviewSamples {
+    std::array<std::size_t, 4> channels{};
+    int count = 0;
+    QImage::Format format = QImage::Format_Invalid;
+};
+
+/** Finds samples that a PNG file holds as they are. How the image stores them, and whether all arrived, does not matter. */
+PreviewSamples previewSamples(const GraphicsImageReader& source) {
+    if (source.info.cfa != GraphicsImageCfaPattern::None || source.info.family == GraphicsImagePixelFamily::BiColor) return {};
+    for (std::size_t i = 0; i < source.channelCount(); ++i)
+        if (source.channel(i).type != GraphicsSampleType::Unsigned || (source.channel(i).bits != 8U && source.channel(i).bits != 16U)) return {};
+    if (source.channelCount() == 1U)
+        return {{0U}, 1, source.channel(0U).bits == 8U ? QImage::Format_Grayscale8 : QImage::Format_Grayscale16};
+    PreviewSamples result;
+    for (const Role role : {Role::Red, Role::Green, Role::Blue, Role::Alpha}) {
+        const auto channel = source.find(role);
+        if (!channel && role == Role::Alpha) break;
+        if (!channel || source.channel(*channel).bits != 8U) return {};
+        result.channels[static_cast<std::size_t>(result.count++)] = *channel;
+    }
+    if (static_cast<std::size_t>(result.count) != source.channelCount()) return {};
+    result.format = result.count == 4 ? QImage::Format_RGBA8888 : QImage::Format_RGB888;
+    return result;
+}
+
+/** Copies the codes of a crop. A missing sample has no code and gets zero, as in the display. */
+template <typename Code>
+QImage copyCodes(const GraphicsImageReader& source, const PreviewSamples& samples, const QRect& rect) {
+    QImage image(rect.size(), samples.format);
+    if (image.isNull()) return image;
+    auto* const pixels = image.bits();
+    const auto stride = image.bytesPerLine();
+    for (int component = 0; component < samples.count; ++component)
+        source.visit(samples.channels[static_cast<std::size_t>(component)], [&](const auto& values) {
+            for (int y = 0; y < rect.height(); ++y) {
+                auto* const row = reinterpret_cast<Code*>(pixels + y * stride) + component;
+                for (int x = 0; x < rect.width(); ++x) {
+                    const auto value = static_cast<double>(values(rect.x() + x, rect.y() + y));
+                    row[qsizetype(x) * samples.count] = std::isnan(value) ? Code{0} : static_cast<Code>(value);
+                }
+            }
+        });
+    return image;
+}
+}
+
 GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImageReader& source, const QRect& rect, int maximumDimension) {
     GraphicsImagePreview result; result.sourceRect = rect;
     if (!source.isValid() || !validPreviewExtent(rect, source.width, source.height, maximumDimension)) {
@@ -30,13 +79,12 @@ GraphicsImagePreview makeGraphicsImagePreview(const GraphicsImageReader& source,
     if (exceedsPreviewBound(rect)) {
         result.error = "Preview crop exceeds the 64 MiB conversion bound."; return result;
     }
-    if (!source.info.raster() && !source.info.rgba32()) {
-        result.error = "Preview supports unpacked Mono8/Mono16/RGB8/BGR8/RGBa8; use native scene export for other formats."; return result;
+    const PreviewSamples samples = previewSamples(source);
+    if (samples.count == 0) {
+        result.error = "Preview supports one number of 8 or 16 unsigned bits, and RGB with or without alpha of 8 bits; use native scene export for other formats."; return result;
     }
-    QImage storage;
-    const auto decoded = NativeImageConversion::convertGraphicsImageToQImage(source, storage, {}, 1);
-    if (decoded.isNull()) { result.error = "The owning native decoder could not produce a preview."; return result; }
-    result.image = decoded.copy(rect);
+    result.image = samples.format == QImage::Format_Grayscale16 ? copyCodes<std::uint16_t>(source, samples, rect)
+                                                              : copyCodes<std::uint8_t>(source, samples, rect);
     if (maximumDimension > 0 && (result.image.width() > maximumDimension || result.image.height() > maximumDimension))
         result.image = result.image.scaled(maximumDimension, maximumDimension, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     if (result.image.isNull()) result.error = "Preview allocation failed.";

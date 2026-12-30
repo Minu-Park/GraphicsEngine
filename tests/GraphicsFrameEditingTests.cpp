@@ -11,8 +11,11 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace
@@ -365,6 +368,98 @@ void anErrorOfAFixedBufferReachesTheProducer()
     GraphicsFrameBuilder builder(source);
     assert(source.errors == 2U && builder.publish().error() == Error::Capacity && source.errors == 2U);
 }
+
+/** What is known about the measurement of three pixels in a row, and which resource says so. */
+std::string coverageOf(const GraphicsFrame& frame, const std::string& image = "image")
+{
+    const auto coverage = frame.imageRasterCoverage(image);
+    if (!coverage) return "none";
+    std::string text(coverage->resourceId);
+    if (std::holds_alternative<GraphicsCompleteRasterCoverage>(coverage->report->coverage)) return text + " complete";
+    text += ' ';
+    for (int x = 0; x < 3; ++x)
+        switch (graphicsRasterCoverageAt(coverage->report->coverage, x, 0))
+        {
+        case GraphicsRasterSampleCoverage::Measured: text += 'm'; break;
+        case GraphicsRasterSampleCoverage::Unavailable: text += '-'; break;
+        default: text += '?'; break;
+        }
+    return text;
+}
+
+/** One RGB pixel row of a producer that reports for the original samples which pixels it measured. */
+GraphicsFrame colorsWithCoverage(std::optional<GraphicsRasterCoverageReport> report)
+{
+    const std::array<std::uint8_t, 9> pixels{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    GraphicsSampleComponentLayout layout;
+    layout.standardLayoutFormat = GraphicsFormatIdentity{
+        GraphicsFormatAuthority::Pfnc, static_cast<std::uint32_t>(GraphicsPixelFormat::RGB8), std::nullopt, {}};
+    layout.extent = GraphicsSampleExtent{3U, 1U};
+    auto& part = layout.parts.emplace_back();
+    part.kind = GraphicsSampleStorageKind::Raster;
+    part.extent = layout.extent;
+    part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, 72U};
+    GraphicsFrameBuilder builder;
+    const auto original = builder.addSourceComponent("original", layout, {{pixels.data(), pixels.size()}});
+    original.descriptor().rasterCoverage = std::move(report);
+    builder.addImage("image", original);
+    return published(builder);
+}
+
+void coverageStaysWithTheEditedImage()
+{
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    using Report = GraphicsRasterCoverageReport;
+    const Regions partly{{0, 0, 1, 1, State::Measured}, {1, 0, 1, 1, State::Unavailable}};
+    const struct
+    {
+        std::optional<Report> report;
+        std::string known;
+    } cases[] = {{Report{std::nullopt, partly}, " m-?"}, {Report{0U, partly}, " m-?"}, {Report{std::nullopt, Regions{}}, " ???"},
+                 {Report{std::nullopt, GraphicsCompleteRasterCoverage{}}, " complete"}, {std::nullopt, {}}};
+    for (const auto& [report, known] : cases)
+    {
+        const GraphicsFrame original = colorsWithCoverage(report);
+        const GraphicsImage& image = original.firstImage()->payload;
+        const std::string before = report ? "original" + known : "none";
+        const std::string after = report ? "image" + known : "none";
+        assert(coverageOf(original) == before);
+
+        GraphicsFrameBuilder all(original);
+        all.edit<std::uint8_t>(image).data()[0] = 90;
+        const GraphicsFrame edited = published(all);
+        assert(coverageOf(edited) == after && values(edited, edited.firstImage()->payload.channels[0])[0] == 90.0);
+        assert(coverageOf(original) == before && values(original, image.channels[0])[0] == 1.0);
+        // The original is still in the frame, with its own report.
+        assert(edited.sourceComponents().front().descriptor.rasterCoverage.has_value() == report.has_value());
+
+        // One color alone, after which the image refers to two components.
+        GraphicsFrameBuilder one(original);
+        one.edit<std::uint8_t>(image.channels[1]).data()[0] = 90;
+        assert(coverageOf(published(one)) == after);
+
+        GraphicsFrameBuilder again(edited);
+        again.edit<float>(edited.firstImage()->payload).data()[1] = 0.5F;
+        assert(coverageOf(published(again)) == after);
+    }
+
+    // An image with a report of its own keeps it, and one without an edited channel gets none.
+    const GraphicsFrame original = colorsWithCoverage(Report{std::nullopt, partly});
+    GraphicsFrameBuilder more(original);
+    const auto own = more.addImage("own", 3, 1, GraphicsPixelFormat::Mono8);
+    for (int i = 0; i < 3; ++i) own.data()[i] = 7;
+    own->channels[0] = original.firstImage()->payload.channels[0];
+    own.descriptor().rasterCoverage = Report{std::nullopt, Regions{{2, 0, 1, 1, State::Measured}}};
+    const GraphicsFrame both = published(more);
+    GraphicsFrameBuilder green(both);
+    green.edit<std::uint8_t>(both.firstImage()->payload.channels[1]).data()[0] = 1;
+    const GraphicsFrame greenEdited = published(green);
+    assert(coverageOf(greenEdited) == "image m-?" && coverageOf(greenEdited, "own") == "own ??m");
+    GraphicsFrameBuilder red(both);
+    red.edit<std::uint8_t>(both.firstImage()->payload.channels[0]).data()[0] = 1;
+    assert(coverageOf(published(red), "own") == "own ??m");
+}
 } // namespace
 
 int main()
@@ -381,5 +476,6 @@ int main()
     anExistingResourceGetsMoreSamples();
     aSourceCanThrowErrorsAndGiveMoreMemory();
     anErrorOfAFixedBufferReachesTheProducer();
+    coverageStaysWithTheEditedImage();
     return 0;
 }

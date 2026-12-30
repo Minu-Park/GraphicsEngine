@@ -15,6 +15,12 @@
 
 - The 2D view shows every described format: planes, YCbCr 4:4:4, 4:2:2, 4:2:0 and 4:1:1 with the colors of BT.601, BT.709 or BT.2020, bit depths from 1 to 32, signed and floating-point samples, words of the other byte order, rows that do not begin at a byte and declared vendor formats. Hover, pixel labels and analysis read the original numbers of all of them. A missing sample of a shortened image is shown as missing and no longer as zero. An original whose last rows did not arrive is no longer refused. The status uses the official name of the format. See [format coverage](docs/features/pfnc-coverage.md).
 
+- A Float64 image is displayed from its own numbers without a copy, so samples that differ by less than Float32 can express keep their contrast. Its hover, its 3D surface and its analysis read the same numbers. Saving its samples writes a native 64-bit TIFF file, and such a file can be opened. Previously the display used Float32, and only a rendered image could be saved.
+
+- The preview of an image depends on its samples and no longer on their place in memory: one number of 8 or 16 unsigned bits, or RGB with or without alpha of 8 bits. An image whose last samples did not arrive has a preview again, in which they are zero. Only the requested part of an image is read.
+
+- An image that is edited with `GraphicsFrameBuilder::edit()` keeps the raster coverage that its original reported, because the grid does not change.
+
 - Opening a GFD file with one original component shows it as an image without a copy whenever an image can name its channels.
 
 - Channels with big-endian words and a row length that is not a multiple of the word are read correctly.

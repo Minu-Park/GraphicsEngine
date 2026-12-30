@@ -5,6 +5,7 @@
 
 #include <QtTest/QtTest>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -64,7 +65,7 @@ private slots:
                  ImageSamples{2, 1, Format::Mono12Packed, {1, 2, 3}}, ImageSamples{2, 1, Format::BGR8, {1, 2, 3, 4, 5, 6}},
                  ImageSamples{2, 1, Format::RGB8a32, {1, 2, 3, 0, 4, 5, 6, 0}},
                  ImageSamples{2, 1, Format::YCbCr422_8, {1, 2, 3, 4}}, ImageSamples{2, 2, Format::BayerRG8, {1, 2, 3, 4}},
-                 ImageSamples{1, 1, Format::Mono32f, bytesOf({1.5F})}})
+                 ImageSamples{1, 1, Format::Mono32f, bytesOf({1.5F})}, ImageSamples{1, 1, Format::Data64f, bytesOf({1.5})}})
         {
             const auto handle = publishedImage(image);
             QVERIFY(handle);
@@ -78,7 +79,6 @@ private slots:
         compareCopy(publishedImage({4, 1, Format::Mono4p, {0x21, 0xF3}}), Format::Mono16, {1, 2, 3, 15}, 4);
         compareCopy(publishedImage({3, 1, Format::Mono8s, {0x80, 0xFF, 0x7F}}), Format::Data32s, {-128, -1, 127});
         compareCopy(publishedImage({2, 1, Format::Data16s, bytesOf<std::int16_t>({-32768, 77})}), Format::Data32s, {-32768, 77});
-        compareCopy(publishedImage({2, 1, Format::Data64f, bytesOf({-0.5, 2.25})}), Format::Mono32f, {-0.5, 2.25});
         compareCopy(publishedImage({3, 1, Format::Confidence1, {0, 1, 1}}), Format::Mono1p, {0, 1, 1});
         // Big-endian words with a padding that shifts the second row by an odd number of bytes.
         ImageSamples words{2, 2, Format::Mono12, {0x01, 0x23, 0x0A, 0xBC, 0xEE, 0x0F, 0xFF, 0x00, 0x01}, 5};
@@ -89,6 +89,18 @@ private slots:
         const auto frame = builder.publish();
         QVERIFY(frame);
         compareCopy(imageHandle(frame.value()), Format::Mono16, {0x123, 0xABC, 0xFFF, 0x001}, 12);
+        // Two numbers that are the same as float.
+        const std::vector<double> close{16777216.0, 16777217.0};
+        auto swapped = bytesOf(close);
+        for (std::size_t i = 0U; i < swapped.size(); i += sizeof(double))
+            std::reverse(swapped.begin() + static_cast<std::ptrdiff_t>(i), swapped.begin() + static_cast<std::ptrdiff_t>(i + sizeof(double)));
+        GraphicsFrameBuilder doubles;
+        GraphicsImageSource big{swapped.data(), 2, 1, Format::Data64f, 0, swapped.size()};
+        big.byteOrder = GraphicsSampleByteOrder::BigEndian;
+        doubles.addImage("image", big);
+        const auto doubleFrame = doubles.publish();
+        QVERIFY(doubleFrame);
+        compareCopy(imageHandle(doubleFrame.value()), Format::Data64f, close);
     }
 
     void missingNumbersAreZeroOrInvalid()
@@ -101,6 +113,12 @@ private slots:
         QVERIFY(shown);
         const auto codes = imageCodes(shown);
         QVERIFY(codes[0] == 1.0 && codes[1] == 2.0 && std::isnan(codes[2]));
+        auto doubles = bytesOf({16777217.0, 2.0});
+        doubles.resize(8U);
+        const auto wide = displayableImage(publishedImage({2, 1, Format::Data64f, doubles}));
+        QVERIFY(wide);
+        QCOMPARE(quint32(imageFormat(wide)), quint32(Format::Data64f));
+        QVERIFY(imageCodes(wide)[0] == 16777217.0 && std::isnan(imageCodes(wide)[1]));
     }
 
     void filterSamplesKeepTheirFilter()

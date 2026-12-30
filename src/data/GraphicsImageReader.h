@@ -129,6 +129,7 @@ public:
             else if (info.type == GraphicsSampleType::Float) body(Words<float>{data(), stride});
             else body(Words<std::uint32_t>{data(), stride});
         }
+        else if (info.mono(64)) body(Words<double>{data(), stride});
         else readers.front().visit(body);
     }
 

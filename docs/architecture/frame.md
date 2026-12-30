@@ -410,6 +410,13 @@ returns the borrowed applicable report and its authoritative resource ID
 from the same immutable frame; keep that frame while using the borrowed view.
 An absent result is not implicit Complete.
 
+`GraphicsFrameBuilder::edit()` replaces samples by a copy with the same grid. An
+image without its own report keeps the one that applied to it: the builder copies it
+from the original to the image, whether it is Complete, a list of regions or all Unknown.
+Without a report there is still none. An own report and the report of the
+original do not change. New samples of another size, such as a crop, have no
+report until the producer supplies one for the new grid.
+
 [FrameRecord](frame-record.md) and [GFR3](../features/file-io.md) retain the
 same metadata without changing the original sample arrays. The data-only
 selected-image analysis path excludes explicit unavailable/unknown cells from

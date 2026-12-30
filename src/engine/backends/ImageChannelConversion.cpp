@@ -79,7 +79,11 @@ void writeCodes(const double* const samples, std::uint8_t* const output, const i
             writeCodes<decltype(code)>(rows[0], output, width);
         });
     };
-    if (samples.type == Type::Float || samples.bits > 32U)
+    if (samples.bits > 32U)
+        return convertRows(source, Format::Data64f, 0U, {channel}, [width](const Samples& rows, std::uint8_t* const output) {
+            std::memcpy(output, rows[0], static_cast<std::size_t>(width) * sizeof(double));
+        });
+    if (samples.type == Type::Float)
         return convertRows(source, Format::Mono32f, 0U, {channel}, [width](const Samples& rows, std::uint8_t* const output) {
             for (int x = 0; x < width; ++x)
             {

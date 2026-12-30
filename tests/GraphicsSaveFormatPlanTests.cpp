@@ -1,5 +1,6 @@
 #include "engine/io/GraphicsSaveFormatPlan.h"
 #include "backend/GraphicsEngine.h"
+#include "GraphicsImageFixture.h"
 #include "GraphicsResourceFixture.h"
 #include "data/GraphicsRangeReader.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -17,6 +18,7 @@
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 
@@ -84,6 +86,8 @@ private slots:
     void threeDDefaultsToGfdThenInterchange();
     void twoDWithoutImageFallsBackToGfd();
     void threeDRejectsTypedImage();
+    void wideNumbersAreSavedInTheirType_data();
+    void wideNumbersAreSavedInTheirType();
     void resolvesSelectedFilterExtension();
     void imageDestinationFollowsSelection_data();
     void imageDestinationFollowsSelection();
@@ -168,6 +172,43 @@ void GraphicsSaveFormatPlanTests::threeDRejectsTypedImage()
         QCOMPARE(result.error, QStringLiteral("Image export is unavailable in 3D mode."));
         QVERIFY(!QFile::exists(request.destination));
     }
+}
+
+void GraphicsSaveFormatPlanTests::wideNumbersAreSavedInTheirType_data()
+{
+    QTest::addColumn<quint32>("format");
+    QTest::addColumn<QByteArray>("samples");
+    QTest::addColumn<QString>("filter");
+    const auto bytes = [](const auto& values) { return QByteArray(reinterpret_cast<const char*>(values.data()), sizeof(values)); };
+    QTest::newRow("float") << quint32(GraphicsPixelFormat::Mono32f) << bytes(std::array<float, 2>{-0.5F, 2.25F})
+                           << QStringLiteral("TIFF (native 32-bit) (*.tif *.tiff)");
+    QTest::newRow("double") << quint32(GraphicsPixelFormat::Data64f) << bytes(std::array<double, 2>{16777216.0, 16777217.0})
+                            << QStringLiteral("TIFF (native 64-bit) (*.tif *.tiff)");
+}
+
+void GraphicsSaveFormatPlanTests::wideNumbersAreSavedInTheirType()
+{
+    QFETCH(quint32, format);
+    QFETCH(QByteArray, samples);
+    QFETCH(QString, filter);
+    ImageSamples image{2, 1, static_cast<GraphicsPixelFormat>(format), {samples.begin(), samples.end()}};
+    GraphicsSaveFormatPlan::Request request;
+    request.snapshot.image.kind = GraphicsSaveImageKind::NativeImage;
+    request.snapshot.image.nativeImage = publishedImage(image);
+    request.plan = GraphicsSaveFormatPlan::prepare(
+        GraphicsDisplayMode::Image2D, GraphicsSaveFormatPlan::Action::CurrentImage, request.snapshot);
+    QCOMPARE(request.plan.filters, QStringList{filter});
+    QCOMPARE(request.plan.defaultExtension, QStringLiteral("tif"));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    request.destination = directory.filePath(QStringLiteral("numbers.tif"));
+    request.selectedFilter = filter;
+    const auto saved = GraphicsSaveFormatPlan::execute(request);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    QCOMPARE(quint32(imageFormat(imageHandle(loaded.frame))), format);
+    QCOMPARE(imageCodes(imageHandle(loaded.frame)), imageCodes(request.snapshot.image.nativeImage));
 }
 
 void GraphicsSaveFormatPlanTests::twoDWithoutImageFallsBackToGfd()

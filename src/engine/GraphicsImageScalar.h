@@ -11,11 +11,11 @@
 #include <limits>
 #include <utility>
 
-/** @brief Whether the samples are single numbers that Mono16 cannot hold, but a 32-bit number can. */
-[[nodiscard]] inline bool graphicsImageHasWideScalar(const GraphicsImageLayout& info) noexcept
+/** @brief Bits of the numbers that keep the value of single samples which Mono16 cannot hold: 32, 64, or 0 for others. */
+[[nodiscard]] inline int graphicsImageWideScalarBits(const GraphicsImageLayout& info) noexcept
 {
-    return info.scalar && info.componentBits <= 32
-        && (info.type != GraphicsSampleType::Unsigned || info.componentBits > 16);
+    if (!info.scalar || (info.type == GraphicsSampleType::Unsigned && info.componentBits <= 16)) return 0;
+    return info.componentBits <= 32 ? 32 : 64;
 }
 
 [[nodiscard]] inline bool graphicsImageHasScalar(const GraphicsImageLayout& info) noexcept

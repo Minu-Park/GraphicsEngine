@@ -104,7 +104,7 @@ GraphicsResult<GraphicsImageHandle> compose(GraphicsFrameContext& context, int w
     using Format = GraphicsPixelFormat;
     const auto& info = first.info;
     const auto format = info.mono(8) ? Format::Mono8 : info.mono(16) ? Format::Mono16
-        : !info.mono(32) ? Format::Unknown : info.type == GraphicsSampleType::Signed ? Format::Data32s
+        : info.mono(64) ? Format::Data64f : !info.mono(32) ? Format::Unknown : info.type == GraphicsSampleType::Signed ? Format::Data32s
         : info.type == GraphicsSampleType::Float ? Format::Mono32f : Format::Mono32;
     if (format == Format::Unknown || width <= 0 || height <= 0 || !info.sameFormat(second.info)
         || first.significantBits != second.significantBits || !first.isValid() || !second.isValid()
