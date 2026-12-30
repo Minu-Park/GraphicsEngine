@@ -71,10 +71,11 @@ public:
         , m_validity(std::move(validity))
         , m_scale(field.scale)
         , m_offset(field.offset)
-        , m_invalid(field.invalidValue.value_or(std::numeric_limits<double>::quiet_NaN()))
+        , m_invalid(invalidDouble(field.invalidValue))
         , m_problem(m_samples.problem())
     {
         if (m_problem != nullptr) return;
+        if (m_samples.hasWideIntegers()) m_wideInvalid = field.invalidValue;
         if (!std::isfinite(m_scale) || !std::isfinite(m_offset)) m_problem = "the scale and the offset must be finite";
         else if (static_cast<bool>(field.validity) != m_validity.has_value()) m_problem = "the validity channel was not opened";
         else if (!m_validity) return;
@@ -95,7 +96,10 @@ public:
     /** The channel itself, for its type and for stored values whether they are valid or not. */
     [[nodiscard]] const GraphicsChannelReader& samples() const noexcept { return m_samples; }
 
-    /** The value as the producer stored it. Nothing for a missing sample; an invalid one keeps its value. */
+    /**
+     * The value as the producer stored it. Nothing for a missing sample; an invalid one keeps its value.
+     * GraphicsChannelReader::value() explains integers of more than 53 bits.
+     */
     [[nodiscard]] std::optional<double> value(const int column, const int row) const noexcept
     {
         return m_problem == nullptr ? m_samples.value(column, row) : std::nullopt;
@@ -105,7 +109,8 @@ public:
     [[nodiscard]] std::optional<double> physical(const int column, const int row) const noexcept
     {
         const auto stored = value(column, row);
-        if (!stored || *stored == m_invalid) return std::nullopt;
+        if (!stored || (m_wideInvalid ? m_samples.exactValue(column, row) == m_wideInvalid : *stored == m_invalid))
+            return std::nullopt;
         if (m_mask.data != nullptr)
         {
             if (m_mask(column, row) == 0U) return std::nullopt;
@@ -128,9 +133,8 @@ public:
     void visit(Body&& body) const
     {
         if (m_problem != nullptr) return;
-        if (m_validity && m_mask.data == nullptr)
+        if (!hasLoop())
         {
-            // Validity that is not one byte for each sample is rare, so it has no loop of its own.
             body([this](const int column, const int row) noexcept {
                 return physical(column, row).value_or(std::numeric_limits<double>::quiet_NaN());
             });
@@ -152,13 +156,26 @@ public:
             if (samples) calibrate(*samples, body);
             return samples.has_value();
         };
-        if ((!m_validity || m_mask.data != nullptr) && (tryType(T{}) || ...)) return;
+        if (hasLoop() && (tryType(T{}) || ...)) return;
         body([this](const int column, const int row) noexcept {
             return physical(column, row).value_or(std::numeric_limits<double>::quiet_NaN());
         });
     }
 
 private:
+    /** The invalid value for a comparison with samples that `double` holds: NaN, which equals nothing, if there is none. */
+    [[nodiscard]] static double invalidDouble(const std::optional<GraphicsNumber>& invalid) noexcept
+    {
+        const auto value = invalid ? invalid->as<double>() : std::nullopt;
+        return value.value_or(std::numeric_limits<double>::quiet_NaN());
+    }
+
+    /**
+     * Whether CalibratedSamples can read the field. Validity that is not one byte for each sample, and an invalid value
+     * among integers that `double` rounds, are rare and are examined sample by sample.
+     */
+    [[nodiscard]] bool hasLoop() const noexcept { return (!m_validity || m_mask.data != nullptr) && !m_wideInvalid; }
+
     template <typename Samples, typename Body>
     void calibrate(const Samples& samples, Body& body) const
     {
@@ -175,5 +192,7 @@ private:
     double m_scale = 1.0;
     double m_offset = 0.0;
     double m_invalid = std::numeric_limits<double>::quiet_NaN();
+    /** The invalid value if the samples are integers that `double` can round. */
+    std::optional<GraphicsNumber> m_wideInvalid;
     const char* m_problem = "no field was opened";
 };

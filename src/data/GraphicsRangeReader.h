@@ -69,7 +69,7 @@ public:
         {
             const auto& channel = m_parts[part].channel();
             m_scales[part] = channel.type == GraphicsSampleType::Float
-                ? 255.0 : 255.0 / static_cast<double>((std::uint64_t{1U} << std::min<unsigned>(channel.bits, 53U)) - 1U);
+                ? 255.0 : 255.0 / (std::ldexp(1.0, channel.bits) - 1.0);
         }
         const auto red = m_parts[0].view<std::uint8_t>();
         const auto green = m_parts[1].view<std::uint8_t>();

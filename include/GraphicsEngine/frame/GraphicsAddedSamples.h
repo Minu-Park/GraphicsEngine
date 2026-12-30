@@ -138,8 +138,8 @@ std::size_t declareNumbers(GraphicsSampleComponentResource& target, const int wi
                            const std::size_t channels)
 {
     static_assert(std::is_arithmetic_v<T> && !std::is_same_v<T, bool>
-                      && (std::is_floating_point_v<T> ? sizeof(T) <= 8U : sizeof(T) <= 4U),
-                  "samples are integers of up to 32 bits, float or double");
+                      && sizeof(T) <= 8U,
+                  "samples are integers of up to 64 bits, float or double");
     auto& layout = target.payload.layout;
     layout.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(width), static_cast<std::uint64_t>(height)};
     auto& part = layout.parts.emplace_back();

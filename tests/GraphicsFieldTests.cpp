@@ -161,6 +161,60 @@ void largeNumbersStayDistinct()
     }
 }
 
+void numbersKeepTheirValue()
+{
+    constexpr auto kLargest = (std::numeric_limits<std::uint64_t>::max)();
+    constexpr auto kLeast = (std::numeric_limits<std::int64_t>::min)();
+    constexpr double kTwoTo64 = 18446744073709551616.0;
+    static_assert(GraphicsNumber(kLargest) != GraphicsNumber(kLargest - 1U) && GraphicsNumber(kLargest) != GraphicsNumber(kTwoTo64));
+    static_assert(GraphicsNumber(kLeast) == GraphicsNumber(-9223372036854775808.0) && GraphicsNumber(kLeast).as<std::int64_t>() == kLeast);
+    static_assert(GraphicsNumber(-1) != GraphicsNumber(kLargest) && GraphicsNumber(-1) == GraphicsNumber(-1.0F));
+    static_assert(GraphicsNumber(-0.0) == GraphicsNumber(0) && GraphicsNumber() == GraphicsNumber(0U));
+    static_assert(GraphicsNumber(9007199254740993) != GraphicsNumber(9007199254740992.0));
+    static_assert(!GraphicsNumber(kLargest).as<double>() && !GraphicsNumber(kLargest).as<std::int64_t>()
+                  && GraphicsNumber(kLargest).toDouble() == kTwoTo64);
+    static_assert(!GraphicsNumber(-1).as<std::uint8_t>() && !GraphicsNumber(-129).as<std::int8_t>()
+                  && GraphicsNumber(-128.0).as<std::int8_t>() == std::int8_t{-128} && !GraphicsNumber(256).as<std::uint8_t>());
+    static_assert(GraphicsNumber(0.5).as<double>() == 0.5 && !GraphicsNumber(0.5).as<int>() && !GraphicsNumber(1.0e300).as<std::uint64_t>());
+    assert(GraphicsNumber(kNaN) != GraphicsNumber(kNaN) && std::isnan(*GraphicsNumber(kNaN).as<double>()));
+    assert(GraphicsNumber(std::numeric_limits<double>::infinity()).as<double>() == std::numeric_limits<double>::infinity());
+}
+
+/** The largest number is the usual mark for "no value", and its neighbor is a measurement. */
+void invalidIntegersAreComparedExactly()
+{
+    constexpr auto kLargest = (std::numeric_limits<std::uint64_t>::max)();
+    constexpr auto kLeast = (std::numeric_limits<std::int64_t>::min)();
+    Producer producer;
+    producer.add<std::uint64_t>("unsigned", 3, 1, {kLargest, kLargest - 1U, 5U});
+    producer.add<std::int64_t>("signed", 3, 1, {kLeast, kLeast + 1, -5});
+    producer.add<double>("real", 3, 1, {18446744073709551616.0, 1.0, 5.0});
+    producer.add<std::uint8_t>("valid", 3, 1, {1U, 1U, 0U}, GraphicsChannelRole::Validity);
+    const GraphicsFrame frame = producer.publish();
+    GraphicsField field;
+    field.samples = {"unsigned", 0U};
+    checkPhysical(frame.read(field), {18446744073709551616.0, 18446744073709551616.0, 5.0});
+    field.invalidValue = kLargest;
+    checkPhysical(frame.read(field), {kNaN, 18446744073709551616.0, 5.0});
+    assert(frame.read(field).value(0, 0) == 18446744073709551616.0);
+    // The nearest double is no value of this channel.
+    field.invalidValue = 18446744073709551616.0;
+    checkPhysical(frame.read(field), {18446744073709551616.0, 18446744073709551616.0, 5.0});
+    field.invalidValue = kLargest;
+    field.validity = {"valid", 0U};
+    checkPhysical(frame.read(field), {kNaN, 18446744073709551616.0, kNaN});
+    field = {};
+    field.samples = {"signed", 0U};
+    field.scale = 2.0;
+    field.invalidValue = kLeast;
+    checkPhysical(frame.read(field), {kNaN, -18446744073709551616.0, -10.0});
+    // An integer that double does not hold marks nothing among doubles.
+    field = {};
+    field.samples = {"real", 0U};
+    field.invalidValue = kLargest;
+    checkPhysical(frame.read(field), {18446744073709551616.0, 1.0, 5.0});
+}
+
 void valuesThatAreNotFiniteAreInvalid()
 {
     Producer producer;
@@ -433,6 +487,8 @@ int main()
 {
     calibrationIsAppliedWhenReading();
     largeNumbersStayDistinct();
+    numbersKeepTheirValue();
+    invalidIntegersAreComparedExactly();
     valuesThatAreNotFiniteAreInvalid();
     validityChannelDecides();
     unreadableFieldsTellWhy();

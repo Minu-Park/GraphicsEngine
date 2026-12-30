@@ -5,6 +5,8 @@
  * @brief How a resource refers to stored samples and what their values mean.
  */
 
+#include "GraphicsNumber.h"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -37,8 +39,8 @@ struct GraphicsField
     GraphicsChannelRef samples;
     double scale = 1.0;
     double offset = 0.0;
-    /** Stored value that marks an invalid sample. */
-    std::optional<double> invalidValue;
+    /** Stored value that marks an invalid sample, compared exactly. */
+    std::optional<GraphicsNumber> invalidValue;
     /** Zero marks an invalid sample. For a rule that `invalidValue` cannot express. */
     GraphicsChannelRef validity;
 

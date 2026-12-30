@@ -51,7 +51,11 @@ surface PLY exports validate their own inputs before one shared serializer. PLY
 and VTP exports include every scalar field of the points, in its order and in
 the type of its samples: an 8-bit field stays 8 bits. A field with a scale, an
 offset or missing samples is written as a floating-point number that holds its
-values exactly, with NaN for a missing one. PLY names must be distinct single
+values exactly, with NaN for a missing one. VTP also keeps 64-bit integers. PLY has no
+such type and writes them as `double`. If that would round one, or if one of the
+integers in a VTP field is invalid and another needs its 64 bits, the save fails with a
+GFD recommendation. The same holds for points derived from a Range with such an Intensity
+or Confidence. PLY names must be distinct single
 property tokens and must not collide with the reader's built-in vertex
 attributes. A name that the format cannot represent, a second field with the
 same name, or a VTP field named `RGB` next to colors causes the save to fail
@@ -68,7 +72,9 @@ properties with nine significant digits if `float` holds every coordinate, and
 otherwise `double` with 17; VTP follows the same rule, and VTS stores Float64
 points. A 1 nm pitch therefore survives far from the origin. The VTI origin
 and spacing are Float64, and the organized-range `Z` point array exported in
-VTI and VTS is Float64 as well. A mesh saved as points keeps its coordinate unit. PLY
+VTI and VTS is Float64 as well. The stored samples of a Range keep their integer type of
+up to 64 bits in both, together with the invalid value. A missing 64-bit integer is zero
+with a zero in the validity array. A mesh saved as points keeps its coordinate unit. PLY
 records a known unit in a comment and loads files without it as `Unspecified`.
 When a physical Range has no declared unit, its derived point cloud and surface
 keep bare coordinates and export no fabricated millimetre unit; known Range
@@ -108,7 +114,8 @@ are converted: `RGB` has bytes, because programs that read VTK files expect them
 two explicit contexts. General file input reads PNG as images and PGM/PNM as
 depth; explicit scene import reads PNG as depth when the VTK add-on is enabled.
 TIFF uses the native image
-decoder in both contexts. General-file dialog image and scene/range groups are
+decoder in both contexts. It reads and writes single numbers of 32 and 64 bits as
+unsigned and signed integers and as floating-point numbers. General-file dialog image and scene/range groups are
 derived from that context's routes, so choosing a filter does not imply a change
 in raster meaning. Format recognition is suffix-based and does not guarantee
 successful decoding or runtime plugin availability. Payload parsing and import

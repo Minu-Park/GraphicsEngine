@@ -527,8 +527,29 @@ GraphicsFileSaveResult saveImage(const GraphicsImageHandle& source,const QString
             ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT);
     const TiffLayout layout{image.width, image.height, 1, static_cast<uint16_t>(image.info.componentBits), sampleFormat,
                             PHOTOMETRIC_MINISBLACK, COMPRESSION_NONE};
-    result = writeTiff(result.filePath, layout, [&image](const int y)
-    { return image.data() + static_cast<std::size_t>(y) * image.stride; });
+    const GraphicsImageReader original(source);
+    if (original.info.family == GraphicsImagePixelFamily::Channels && original.samples(0U).hasWideIntegers())
+    {
+        // The copy has rounded these integers.
+        const auto& samples = original.samples(0U);
+        const bool isSigned = samples.channel().type == GraphicsSampleType::Signed;
+        std::vector<std::uint64_t> row(static_cast<std::size_t>(image.width));
+        TiffLayout integers = layout;
+        integers.sampleFormat = isSigned ? SAMPLEFORMAT_INT : SAMPLEFORMAT_UINT;
+        result = writeTiff(result.filePath, integers, [&](const int y) {
+            for (int x = 0; x < image.width; ++x)
+            {
+                // A missing sample has no code, as in every other image file.
+                const GraphicsNumber stored = samples.exactValue(x, y).value_or(GraphicsNumber());
+                row[static_cast<std::size_t>(x)] = isSigned
+                    ? static_cast<std::uint64_t>(stored.as<std::int64_t>().value_or(0)) : stored.as<std::uint64_t>().value_or(0U);
+            }
+            return row.data();
+        });
+    }
+    else
+        result = writeTiff(result.filePath, layout, [&image](const int y)
+        { return image.data() + static_cast<std::size_t>(y) * image.stride; });
 #else
     result.error=QStringLiteral("Native TIFF support is unavailable.");
 #endif

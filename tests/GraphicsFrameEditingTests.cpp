@@ -133,6 +133,33 @@ GraphicsFrame heights()
     return published(builder);
 }
 
+void wideIntegersStayExact()
+{
+    constexpr auto kLargest = (std::numeric_limits<std::uint64_t>::max)();
+    constexpr auto kLeast = (std::numeric_limits<std::int64_t>::min)();
+    const std::array<std::uint64_t, 3> counts{kLargest, kLargest - 1U, 9007199254740993U};
+    const std::array<std::int64_t, 3> offsets{kLeast, kLeast + 1, -9007199254740993};
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 3, 1);
+    range->z.invalidValue = kLeast;
+    range.addZ(offsets.data());
+    range.addIntensity(counts.data());
+    const GraphicsFrame original = published(builder);
+    const auto check = [&](const GraphicsFrame& frame, const std::uint64_t last) {
+        const RangeFrame& payload = frame.firstRange()->payload;
+        const auto z = frame.read(payload.z.samples).view<std::int64_t>();
+        const auto intensity = frame.read(payload.intensity.samples).view<std::uint64_t>();
+        assert(z && intensity);
+        assert((*z)(0, 0) == kLeast && (*z)(1, 0) == kLeast + 1 && (*z)(2, 0) == offsets[2]);
+        assert((*intensity)(0, 0) == kLargest && (*intensity)(1, 0) == kLargest - 1U && (*intensity)(2, 0) == last);
+        assert(!frame.read(payload.z).physical(0, 0) && frame.read(payload.z).physical(1, 0));
+    };
+    check(original, counts[2]);
+    GraphicsFrameBuilder again(original);
+    again.edit<std::uint64_t>(original.firstRange()->payload.intensity).data()[2] = 9007199254740995U;
+    check(published(again), 9007199254740995U);
+}
+
 void onlyTheEditedChannelIsCopied()
 {
     const GraphicsFrame original = heights();
@@ -465,6 +492,7 @@ void coverageStaysWithTheEditedImage()
 int main()
 {
     onlyTheEditedChannelIsCopied();
+    wideIntegersStayExact();
     aFrameWithoutChangesSharesEverything();
     packedImagesBecomeNumbers();
     colorsStayTogether();

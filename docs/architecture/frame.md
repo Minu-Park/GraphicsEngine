@@ -60,7 +60,7 @@ include for the frame types. The rules that a producer sees are in [the API desi
 - A `RangeFrame` holds no samples. Its fields refer to channels of source components in the
   same frame: to the original that a camera delivered, or to samples that the producer adds
   with `addZ<T>()`, `addX<T>()`, `addIntensity<T>()`, `addColor<T>()`, `addValidity()` and
-  so on. T is the type of the stored numbers, and `scale` and `offset` of the field tell what
+  so on. T is the type of the stored numbers, any integer, `float` or `double`, and `scale` and `offset` of the field tell what
   they mean, so nothing is converted. Added samples lie in the component `<range id>.samples`,
   one part for each call. `addX()` and `addY()` select the `ExplicitXY` mode.
   A regular grid in `AffinePhysical` mode has metadata only: the six double
@@ -205,7 +205,8 @@ Reading a file in general, frame records and live frames add nothing.
 ([`GraphicsSampleChannels.h`](../../include/GraphicsEngine/frame/GraphicsSampleChannels.h)).
 A channel says what the stored numbers are (role, unsigned, signed or floating
 point, number of bits, pixels that share a sample) and where each of them is.
-`GraphicsChannelReader` reads them, whatever the format is:
+`GraphicsChannelReader` reads them, whatever the format is. An integer has 1 to 64 bits, a
+floating-point number 16, 32 or 64:
 
 ```cpp
 const GraphicsSampleComponent& source = frame.sourceComponents()[0].payload;
@@ -219,6 +220,10 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
 ```
 
 - Values are the numbers that the producer stored. Calibration is not applied.
+- `value()` and `visit()` give a `double`, which holds integers of up to 53 bits. A
+  larger one becomes the nearest `double`; `exactValue()` returns it as a
+  `GraphicsNumber`, and `readRow<std::int64_t>()`, `readRow<std::uint64_t>()` and `view()`
+  do not round either. `hasWideIntegers()` tells that a channel has such samples.
 - `readRow()` converts a row and refuses a type that cannot hold every value,
   unless the caller allows the loss. `view<T>()` gives the samples themselves if
   the memory already holds aligned numbers of that type. `visit()` compiles a
@@ -255,7 +260,7 @@ GraphicsField height;
 height.samples = {"range", 0};      // source component and channel
 height.scale = 0.001;
 height.offset = 100.0;
-height.invalidValue = -32768;       // compared with the stored value
+height.invalidValue = -32768;       // compared exactly with the stored value
 
 const GraphicsFieldReader z = frame.read(height);
 if (!z) return z.problem();

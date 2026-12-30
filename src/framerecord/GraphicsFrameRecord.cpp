@@ -67,8 +67,6 @@ public:
         record(id, [&] { describePlace(*this, place, count); });
     }
 
-    void invalidLayout() { fail(Problem::Damaged); }
-
     /** What the locator answered when it refused samples. */
     [[nodiscard]] GraphicsFrameError sampleError() const noexcept { return m_error; }
 
@@ -110,8 +108,6 @@ public:
         if (!typed) return refuse(typed.error());
         span = std::move(typed).value();
     }
-
-    void invalidLayout() { fail(Problem::Damaged); }
 
     /** What the provider answered when it refused samples. */
     [[nodiscard]] GraphicsFrameError sampleError() const noexcept { return m_error; }
@@ -403,6 +399,23 @@ void describeChannelRef(Io& io, const FieldId id, Reference& reference)
     });
 }
 
+/** At most one of the fields is there; without any, the number is zero. */
+template <typename Io, typename Number>
+void describeExactNumber(Io& io, Number& number)
+{
+    auto positive = number.template as<std::uint64_t>().value_or(0U);
+    auto negative = positive == 0U ? number.template as<std::int64_t>().value_or(0) : 0;
+    auto other = positive == 0U && negative == 0 ? number.toDouble() : 0.0;
+    io.value(1U, positive);
+    io.value(2U, negative);
+    io.value(3U, other);
+    if constexpr (!std::is_const_v<Number>)
+    {
+        if ((positive != 0U) + (negative != 0) + (other != 0.0) > 1) return io.invalidLayout();
+        number = positive != 0U ? Number(positive) : negative != 0 ? Number(negative) : Number(other);
+    }
+}
+
 template <typename Io, typename Field>
 void describeCalibratedField(Io& io, const FieldId id, Field& field)
 {
@@ -410,7 +423,7 @@ void describeCalibratedField(Io& io, const FieldId id, Field& field)
         describeChannelRef(io, 1U, field.samples);
         io.value(2U, field.scale);
         io.value(3U, field.offset);
-        describeOptionalNumber(io, 4U, field.invalidValue);
+        io.optional(4U, field.invalidValue, [&io](auto& invalid) { describeExactNumber(io, invalid); });
         describeChannelRef(io, 5U, field.validity);
     });
 }

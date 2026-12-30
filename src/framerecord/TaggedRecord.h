@@ -224,6 +224,9 @@ public:
     [[nodiscard]] Problem problem() const noexcept { return m_problem; }
     [[nodiscard]] std::size_t size() const noexcept { return m_output.size() - m_start; }
 
+    /** For fields that contradict each other. */
+    void invalidLayout() { fail(Problem::Damaged); }
+
 protected:
     void fail(const Problem problem)
     {
@@ -372,6 +375,9 @@ public:
         return m_problem;
     }
     [[nodiscard]] Problem problem() const noexcept { return m_problem; }
+
+    /** For fields that contradict each other. */
+    void invalidLayout() { fail(Problem::Damaged); }
 
 protected:
     void fail(const Problem problem) noexcept

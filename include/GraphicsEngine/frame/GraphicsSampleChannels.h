@@ -184,7 +184,7 @@ inline constexpr std::size_t kMaximumMosaicColors = 4096U;
     }
     else if (channel.type != Type::Unsigned && channel.type != Type::Signed)
         return "the type of the samples is not described";
-    else if (bits == 0U || bits > 53U) return "samples of this size are not supported";
+    else if (bits == 0U || bits > 64U) return "samples of this size are not supported";
 
     if (channel.columnsPerSample == 0U || channel.rowsPerSample == 0U || position.groupColumns == 0U
         || channel.columnsPerSample > kMaximumCount || channel.rowsPerSample > kMaximumCount

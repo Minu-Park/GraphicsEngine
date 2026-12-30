@@ -1172,6 +1172,9 @@ private slots:
     void loadsPointOnlyObj();
     void floatTiffStackKeepsEveryResourceAndMeasurement();
     void scalarTiffTypesAndByteOrderAreExact();
+    void integersThatDoubleRoundsSurviveFiles();
+    void integersThatAFileCannotHoldAreRefused();
+    void imagesOfWideIntegersKeepTheirNumbers();
     void coverageOfAnEditedImageSurvivesAFile();
     void tiffMiniswhitePolarityIsNormalizedAtDecode();
     void tiffAssociatedAlphaMatchesStraightColor_data();
@@ -9958,6 +9961,198 @@ void GraphicsSceneFileLoaderTests::scalarTiffTypesAndByteOrderAreExact()
     QCOMPARE(graphicsImageScalarAt(imageHandle(flipped.frame, 0),0,0),4294967295.0);
 }
 
+void GraphicsSceneFileLoaderTests::integersThatDoubleRoundsSurviveFiles()
+{
+    constexpr auto kLargest = (std::numeric_limits<std::uint64_t>::max)();
+    constexpr auto kLeast = (std::numeric_limits<std::int64_t>::min)();
+    const std::array<std::uint64_t, 4> counts{kLargest, kLargest - 1U, 9007199254740993U, 0U};
+    const std::array<std::int64_t, 4> offsets{kLeast, kLeast + 1, -9007199254740993, 9007199254740993};
+    const std::array<float, 4> z{1, 2, 3, 4};
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    GraphicsFrameBuilder builder;
+    const auto range = builder.addRange("range", 2, 2);
+    range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    range->intensity.invalidValue = kLargest;
+    range->confidence.invalidValue = kLeast;
+    range.addZ(z.data());
+    range.addIntensity(counts.data());
+    range.addConfidence(offsets.data());
+    const auto published = builder.publish();
+    QVERIFY(published);
+    for (const auto& saved : {GraphicsSceneFileIO::saveVti(published.value(), directory.filePath("range.vti")),
+                              GraphicsSceneFileIO::saveVts(published.value(), directory.filePath("range.vts")),
+                              GraphicsSceneFileIO::saveGraphicsFrame(published.value(), directory.filePath("range.gfd"))})
+    {
+        QVERIFY2(saved.success, qPrintable(saved.error));
+        const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        const RangeFrame& frame = loaded.frame.firstRange()->payload;
+        QVERIFY(frame.intensity.invalidValue == kLargest && frame.confidence.invalidValue == kLeast);
+        std::array<std::uint64_t, 4> readCounts{};
+        std::array<std::int64_t, 4> readOffsets{};
+        for (int row = 0; row < 2; ++row)
+        {
+            QVERIFY(loaded.frame.read(frame.intensity.samples).readRow(row, 0, readCounts.data() + row * 2, 2));
+            QVERIFY(loaded.frame.read(frame.confidence.samples).readRow(row, 0, readOffsets.data() + row * 2, 2));
+        }
+        QCOMPARE(readCounts, counts);
+        QCOMPARE(readOffsets, offsets);
+        QVERIFY(!loaded.frame.read(frame.intensity).physical(0, 0) && loaded.frame.read(frame.intensity).physical(1, 0));
+        QVERIFY(!loaded.frame.read(frame.confidence).physical(0, 0) && loaded.frame.read(frame.confidence).physical(1, 0));
+    }
+
+    GraphicsFrameBuilder points;
+    const std::array<double, 12> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1};
+    const auto cloud = points.addPointCloud("cloud", 4);
+    cloud.addXyz(xyz.data());
+    cloud.addScalarField("counts", counts.data());
+    cloud.addScalarField("offsets", offsets.data());
+    const auto publishedCloud = points.publish();
+    QVERIFY(publishedCloud);
+    const auto saved = GraphicsSceneFileIO::saveVtp(publishedCloud.value(), directory.filePath("cloud.vtp"),
+                                                    GraphicsDisplayMode::PointCloud3D);
+    QVERIFY2(saved.success, qPrintable(saved.error));
+    const auto loaded = GraphicsSceneFileLoader::load(saved.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto& fields = loaded.frame.firstPointCloud()->payload.scalarFields;
+    QCOMPARE(fields.size(), std::size_t(2));
+    std::array<std::uint64_t, 4> readCounts{};
+    std::array<std::int64_t, 4> readOffsets{};
+    QVERIFY(loaded.frame.read(fields[0].values.samples).readRow(0, 0, readCounts.data(), 4));
+    QVERIFY(loaded.frame.read(fields[1].values.samples).readRow(0, 0, readOffsets.data(), 4));
+    QCOMPARE(readCounts, counts);
+    QCOMPARE(readOffsets, offsets);
+
+    // A transfer that ended early: the array has no number for "missing", so the validity tells it.
+    GraphicsSampleComponentLayout layout;
+    layout.extent = GraphicsSampleExtent{2U, 2U};
+    layout.parts.resize(1U);
+    auto& channel = layout.channels.emplace_back();
+    channel.type = GraphicsSampleType::Unsigned;
+    channel.bits = 64U;
+    channel.position.emplace();
+    channel.position->groupStepBits = 64U;
+    channel.position->rowStepBits = 128;
+    GraphicsFrameBuilder cut;
+    const auto partial = cut.addRange("range", 2, 2);
+    partial->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+    partial.addZ(z.data());
+    (void)cut.addSourceComponent("counts", layout, {{reinterpret_cast<const std::uint8_t*>(counts.data()), 24U}});
+    partial->intensity.samples = {"counts", 0U};
+    const auto publishedCut = cut.publish();
+    QVERIFY(publishedCut);
+    const auto savedCut = GraphicsSceneFileIO::saveVti(publishedCut.value(), directory.filePath("cut.vti"));
+    QVERIFY2(savedCut.success, qPrintable(savedCut.error));
+    const auto loadedCut = GraphicsSceneFileLoader::load(savedCut.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loadedCut.succeeded(), qPrintable(loadedCut.diagnostic));
+    const auto intensity = loadedCut.frame.read(loadedCut.frame.firstRange()->payload.intensity);
+    QVERIFY(intensity.samples().exactValue(1, 0) == GraphicsNumber(kLargest - 1U));
+    QVERIFY(intensity.physical(0, 1) && !intensity.physical(1, 1));
+}
+
+void GraphicsSceneFileLoaderTests::integersThatAFileCannotHoldAreRefused()
+{
+    constexpr std::uint64_t kExact = std::uint64_t{1U} << 60U;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const std::array<double, 9> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const auto save = [&](const std::array<std::uint64_t, 3>& counts, const std::optional<GraphicsNumber> invalid, const bool ply) {
+        GraphicsFrameBuilder builder;
+        const auto cloud = builder.addPointCloud("cloud", 3);
+        cloud.addXyz(xyz.data());
+        cloud.addScalarField("counts", counts.data());
+        cloud->scalarFields[0].values.invalidValue = invalid;
+        const auto frame = builder.publish();
+        return ply ? GraphicsSceneFileIO::savePly(frame.value(), directory.filePath("cloud.ply"), GraphicsDisplayMode::PointCloud3D)
+                   : GraphicsSceneFileIO::saveVtp(frame.value(), directory.filePath("cloud.vtp"), GraphicsDisplayMode::PointCloud3D);
+    };
+    // PLY has double: enough for some of these integers.
+    const auto exact = save({kExact, 1U, 0U}, std::nullopt, true);
+    QVERIFY2(exact.success, qPrintable(exact.error));
+    const auto loaded = GraphicsSceneFileLoader::load(exact.filePath, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto values = loaded.frame.read(loaded.frame.firstPointCloud()->payload.scalarFields[0].values);
+    QVERIFY(values.physical(0, 0) == static_cast<double>(kExact) && values.physical(1, 0) == 1.0);
+    const auto rounded = save({kExact + 1U, 1U, 0U}, std::nullopt, true);
+    QVERIFY(!rounded.success && rounded.error.contains("GFD"));
+    // The invalid value itself is not written.
+    QVERIFY(save({kExact + 1U, 1U, 0U}, GraphicsNumber(kExact + 1U), true).success);
+    // VTP has the integers, but no way to say that one of them is invalid.
+    QVERIFY(save({kExact + 1U, 1U, 0U}, std::nullopt, false).success);
+    QVERIFY(save({kExact, 1U, 0U}, GraphicsNumber(1U), false).success);
+    const auto invalid = save({kExact + 1U, 1U, 0U}, GraphicsNumber(1U), false);
+    QVERIFY(!invalid.success && invalid.error.contains("GFD"));
+
+    // Points of a Range have its other measurements as floating-point numbers.
+    const std::array<float, 4> z{1, 2, 3, 4};
+    std::array<std::uint64_t, 4> confidence{kExact, 0U, 1U, 2U};
+    for (const bool isExact : {true, false})
+    {
+        confidence[1] = isExact ? 0U : kExact + 1U;
+        GraphicsFrameBuilder builder;
+        const auto range = builder.addRange("range", 2, 2);
+        range->xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+        range.addZ(z.data());
+        range.addConfidence(confidence.data());
+        const auto frame = builder.publish();
+        QVERIFY(frame);
+        for (const auto mode : {GraphicsDisplayMode::PointCloud3D, GraphicsDisplayMode::Surface3D})
+        {
+            QCOMPARE(GraphicsSceneFileIO::savePly(frame.value(), directory.filePath("range.ply"), mode).success, isExact);
+            QCOMPARE(GraphicsSceneFileIO::saveVtp(frame.value(), directory.filePath("range.vtp"), mode).success, isExact);
+        }
+    }
+}
+
+void GraphicsSceneFileLoaderTests::imagesOfWideIntegersKeepTheirNumbers()
+{
+    constexpr auto kLargest = (std::numeric_limits<std::uint64_t>::max)();
+    constexpr auto kLeast = (std::numeric_limits<std::int64_t>::min)();
+    const auto u = sampleBytes<std::uint64_t>({kLargest, kLargest - 1U, 9007199254740993U, 0U});
+    const auto i = sampleBytes<std::int64_t>({kLeast, kLeast + 1, -1, 9007199254740993});
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    for (const bool bigEndian : {false, true})
+    {
+        const QString path = directory.filePath(bigEndian ? "big.tif" : "little.tif");
+        QVERIFY(writeScalarTiff(path, {u, i}, {64, 64}, {1, 2}, 1, bigEndian));
+        const auto loaded = GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
+        QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+        for (const int page : {0, 1})
+        {
+            const auto image = imageHandle(loaded.frame, static_cast<std::size_t>(page));
+            const bool isSigned = page == 1;
+            QCOMPARE(imageFormat(image), isSigned ? GraphicsPixelFormat::Data64s : GraphicsPixelFormat::Data64);
+            const auto saved = GraphicsImageFileWriter::saveImage(image, directory.filePath("saved.tif"));
+            QVERIFY2(saved.success, qPrintable(saved.error));
+            const auto again = GraphicsInputFileLoader::loadFrame(saved.filePath, GraphicsFrameContext::local());
+            QVERIFY2(again.succeeded(), qPrintable(again.diagnostic));
+            QCOMPARE(imageFormat(imageHandle(again.frame)), imageFormat(image));
+            QCOMPARE(QByteArray(reinterpret_cast<const char*>(imageBytes(again.frame).data()), 32), isSigned ? i : u);
+
+            // The readout has every digit; the display is content with the nearest double.
+            const auto plan = ImageDisplayPlan::resolve(image, {});
+            const auto text = [&](const int x) { return ImageHoverSampler::nativeHoverText(image, plan, QPoint(x, 0)); };
+            QVERIFY2(text(0).contains(isSigned ? "-9223372036854775808" : "18446744073709551615"), qPrintable(text(0)));
+            QVERIFY2(text(1).contains(isSigned ? "-9223372036854775807" : "18446744073709551614"), qPrintable(text(1)));
+            QImage buffer;
+            const auto display = NativeImageConversion::convertGraphicsImageToQImage(
+                NativeImageConversion::displayableImage(image), buffer, QSize());
+            QCOMPARE(display.pixelColor(isSigned ? 3 : 0, 0).value(), 255);
+            QCOMPARE(display.pixelColor(isSigned ? 0 : 3, 0).value(), 0);
+        }
+    }
+    // White is zero in this file; larger numbers are brighter in a frame.
+    const QString white = directory.filePath("white.tif");
+    QVERIFY(writeScalarTiff(white, {u}, {64}, {1}, 1, false, {0}));
+    const auto inverted = GraphicsInputFileLoader::loadFrame(white, GraphicsFrameContext::local());
+    QVERIFY2(inverted.succeeded(), qPrintable(inverted.diagnostic));
+    QCOMPARE(QByteArray(reinterpret_cast<const char*>(imageBytes(inverted.frame).data()), 32),
+             sampleBytes<std::uint64_t>({0U, 1U, kLargest - 9007199254740993U, kLargest}));
+}
+
 void GraphicsSceneFileLoaderTests::coverageOfAnEditedImageSurvivesAFile()
 {
     using State=GraphicsRasterSampleCoverage;
@@ -10276,9 +10471,9 @@ void GraphicsSceneFileLoaderTests::tiffMiniswhitePolarityIsNormalizedAtDecode()
 void GraphicsSceneFileLoaderTests::unsupportedOrBrokenPageRejectsTheEntireFile()
 {
     QTemporaryDir directory; const QString path=directory.filePath("unsupported.tif");
-    QVERIFY(writeScalarTiff(path,{sampleBytes<float>({1,2,3,4}),sampleBytes<std::uint64_t>({1,2,3,4})},{32,64},{3,1}));
+    QVERIFY(writeScalarTiff(path,{sampleBytes<float>({1,2,3,4}),QByteArray(12,1)},{32,24},{3,1}));
     auto result=GraphicsInputFileLoader::loadFrame(path, GraphicsFrameContext::local());
-    QVERIFY(!result.succeeded()); QVERIFY(result.frame.images().empty()); QVERIFY(result.diagnostic.contains("page 2")); QVERIFY(result.diagnostic.contains("64"));
+    QVERIFY(!result.succeeded()); QVERIFY(result.frame.images().empty()); QVERIFY(result.diagnostic.contains("page 2")); QVERIFY(result.diagnostic.contains("24"));
     const QString broken=directory.filePath("broken.tif");
     QVERIFY(writeScalarTiff(broken,{sampleBytes<float>({1,2,3,4}),sampleBytes<float>({1,2,3,4})},{32,32},{3,3}));
     QFile file(broken); QVERIFY(file.open(QIODevice::ReadWrite)); QVERIFY(file.resize(file.size()-12)); file.close();

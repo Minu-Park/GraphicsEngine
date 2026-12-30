@@ -89,6 +89,7 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsImage.h
     include/GraphicsEngine/frame/GraphicsPixelFormat.h
     include/GraphicsEngine/frame/GraphicsImageSource.h
+    include/GraphicsEngine/frame/GraphicsNumber.h
     include/GraphicsEngine/frame/GraphicsSampleChannels.h
     include/GraphicsEngine/frame/GraphicsSampleComponent.h
     include/GraphicsEngine/frame/GraphicsRasterCoverage.h

@@ -463,7 +463,8 @@ void checkChannel(const GraphicsChannelReader& reader, const Grid& expected) {
     require(visited, "visit() did not call the body");
     std::vector<double> row(static_cast<usize>(width));
     for (int y = 0; y < height; ++y) {
-        require(reader.readRow(y, 0, row.data(), width), "readRow<double> refused an exact row");
+        require(reader.readRow(y, 0, row.data(), width) != reader.hasWideIntegers(), "readRow<double> must be exact");
+        require(reader.readRow(y, 0, row.data(), width, GraphicsSampleConversion::AllowLoss), "readRow<double> failed");
         for (int x = 0; x < width; ++x) {
             const double want = expected[usize(y)][usize(x)];
             if (!sameNumber(want, row[usize(x)])) failValue("readRow<double>", x, y, want, row[usize(x)]);
@@ -534,19 +535,12 @@ void checkStandardFormat(const GraphicsRegisteredFormat& registered, const int p
         && layout.channels.size() == encoded.channels.size(), "standard layout metadata differs");
     require(format.mosaic.empty() != layout.mosaic.has_value(), "mosaic presence differs");
     if (!format.mosaic.empty()) checkMosaic(layout, format.mosaic);
-    const bool refused64 = std::string(registered.name) == "Data64" || std::string(registered.name) == "Data64s";
     for (usize i = 0U; i < layout.channels.size(); ++i) {
         const auto& expected = encoded.channels[i];
         const auto& actual = layout.channels[i];
         require(actual.role == expected.role && actual.type == expected.type && actual.bits == expected.bits
             && actual.columnsPerSample == expected.columnsPerSample && actual.rowsPerSample == expected.rowsPerSample,
             "channel description differs");
-        if (refused64) {
-            const GraphicsChannelReader reader(component, layout, i);
-            require(!reader && reader.problem() != nullptr && *reader.problem() != '\0'
-                && reader.width() == 0 && reader.height() == 0, "64-bit integer format refusal differs");
-            continue;
-        }
         const GraphicsChannelReader reader = openReader(component, layout, i);
         require(reader.channel().role == actual.role && reader.channel().bits == actual.bits, "reader channel differs");
         require(reader.isComplete(), "a complete standard image is incomplete");
@@ -1281,6 +1275,85 @@ void testReaderOutlivesFrame() {
     checkChannel(*kept, expected);
 }
 } // namespace
+/** Integers that differ only in bits that a double does not have, with every depth and arrangement. */
+void testIntegersThatDoubleRounds() {
+    constexpr int width = 6;
+    const auto check = [](const GraphicsChannelReader& reader, const std::vector<u64>& codes, const int bits, const bool isSigned) {
+        require(reader.hasWideIntegers() == (bits > 53), "hasWideIntegers() differs");
+        std::vector<u64> positive(codes.size());
+        std::vector<i64> negative(codes.size());
+        require(reader.readRow(0, 0, positive.data(), width) == !isSigned, "readRow<uint64_t> accepts the wrong samples");
+        require(reader.readRow(0, 0, negative.data(), width) == (isSigned || bits < 64), "readRow<int64_t> accepts the wrong samples");
+        for (int x = 0; x < width; ++x) {
+            const u64 code = codes[usize(x)];
+            const auto exact = reader.exactValue(x, 0);
+            require(exact.has_value(), "exactValue() is absent");
+            if (isSigned) {
+                const u64 sign = u64{1U} << (bits - 1);
+                const i64 number = static_cast<i64>((code ^ sign) - sign);
+                require(exact->as<i64>() == number && negative[usize(x)] == number, "a signed integer was rounded");
+                require(reader.value(x, 0) == static_cast<double>(number), "value() is not the nearest double");
+            } else {
+                require(exact->as<u64>() == code && positive[usize(x)] == code, "an unsigned integer was rounded");
+                require(reader.value(x, 0) == static_cast<double>(code), "value() is not the nearest double");
+            }
+        }
+        require(!reader.exactValue(-1, 0) && !reader.exactValue(width, 0) && !reader.exactValue(0, 1), "outside has a value");
+        std::int32_t limited[width] = {};
+        require(!reader.readRow(0, 0, limited, width)
+            && reader.readRow(0, 0, limited, width, GraphicsSampleConversion::AllowLoss), "limiting differs");
+        const i64 first = isSigned ? negative[1] : 0;
+        if (isSigned && first < std::numeric_limits<std::int32_t>::min())
+            require(limited[1] == std::numeric_limits<std::int32_t>::min(), "a small integer was not limited");
+        std::uint16_t narrow[width] = {};
+        require(reader.readRow(0, 0, narrow, width, GraphicsSampleConversion::AllowLoss), "limiting to uint16 failed");
+        if (isSigned) require(narrow[1] == 0U, "a negative integer was not limited to zero");
+        else require(narrow[0] == 65535U, "a large integer was not limited");
+    };
+    for (const int bits : {53, 54, 57, 61, 63, 64}) {
+        const u64 mask = maskForBits(bits), top = u64{1U} << (bits - 1);
+        for (const bool isSigned : {false, true}) {
+            g_context = std::to_string(bits) + (isSigned ? "-bit signed integers" : "-bit unsigned integers");
+            const std::vector<u64> codes{isSigned ? top - 1U : mask, isSigned ? top : mask - 1U, top + 1U, top | 2U,
+                                         (u64{1U} << 52U) + 1U, 0U};
+            const auto type = isSigned ? GraphicsSampleType::Signed : GraphicsSampleType::Unsigned;
+            const auto role = GraphicsChannelRole::Mono;
+            for (const int firstBit : {0, 3}) { // Side by side without padding.
+                std::vector<u8> bytes(usize(firstBit + bits * width + 7) / 8U);
+                for (int x = 0; x < width; ++x) writeBitsLSB(bytes, u64(firstBit + x * bits), codes[usize(x)], bits);
+                const auto packed = makeHandSingle(width, 1, bytes, makeChannel(role, type, bits, position(0U, u64(firstBit),
+                    u64(bits), 1U, {}, i64(bytes.size()) * 8)));
+                check(packed.reader(), codes, bits, isSigned);
+            }
+            for (const bool big : {false, true}) { // Low bits of a 64-bit word, with another sample between them.
+                std::vector<u8> bytes(usize(width) * 16U);
+                for (int x = 0; x < width; ++x) writeWord(bytes, usize(x) * 16U, codes[usize(x)], 64, big);
+                const auto order = big ? GraphicsSampleByteOrder::BigEndian : GraphicsSampleByteOrder::LittleEndian;
+                const auto words = makeHandSingle(width, 1, bytes, makeChannel(role, type, bits,
+                    position(0U, 0U, 128U, 1U, {}, width * 128, 64, order)));
+                check(words.reader(), codes, bits, isSigned);
+            }
+            { // The high bits before the low ones.
+                std::vector<u8> bytes(usize(width) * 8U);
+                for (int x = 0; x < width; ++x) {
+                    writeBitsLSB(bytes, u64(x) * 64U, codes[usize(x)] >> 20U, bits - 20);
+                    writeBitsLSB(bytes, u64(x) * 64U + u64(bits - 20), codes[usize(x)] & 0xFFFFFU, 20);
+                }
+                const auto split = makeHandSingle(width, 1, bytes, makeChannel(role, type, bits, position(0U, 0U, 64U, 1U,
+                    {{u32(bits - 20), 20U}, {0U, static_cast<u8>(bits - 20)}}, width * 64)));
+                check(split.reader(), codes, bits, isSigned);
+            }
+        }
+    }
+    g_context = "missing 64-bit integers";
+    std::vector<u8> cut(15U, u8{0xFFU});
+    const auto missing = makeHandSingle(2, 1, cut, makeChannel(GraphicsChannelRole::Mono, GraphicsSampleType::Unsigned, 64,
+        position(0U, 0U, 64U, 1U, {}, 128, 64)));
+    const auto reader = missing.reader();
+    u64 row[2] = {};
+    require(!reader.isComplete() && reader.exactValue(0, 0)->as<u64>() == maskForBits(64) && !reader.exactValue(1, 0)
+        && !reader.value(1, 0) && !reader.readRow(0, 0, row, 2) && reader.readRow(0, 0, row, 1), "missing samples differ");
+}
 int main() {
     usize registered = 0U, described = 0U, undescribed = 0U;
     for (const auto* it = GraphicsFormatRegistry::begin(); it != GraphicsFormatRegistry::end(); ++it) {
@@ -1309,6 +1382,7 @@ int main() {
     testMissingOrContradictoryFacts();
     testTruncation();
     testReadRowRules();
+    testIntegersThatDoubleRounds();
     testViews();
     testChannelWithoutBitRanges();
     testInvalidHandWrittenLayouts();
