@@ -3048,6 +3048,49 @@ private slots:
         QCOMPARE(physicalReader.position(1, 1).x, 0.102);
     }
 
+    void pointScalarFieldNamesUseTheRangeRule()
+    {
+        CloudSamples duplicate;
+        duplicate.xyz = {0, 0, 0, 1, 0, 0};
+        duplicate.scalarFields = {{"Width", {1, 2}, {}}, {"Width", {3, 4}, {}}};
+        GraphicsFrameAssembler cloudBuilder;
+        duplicate.addTo(cloudBuilder, "cloud");
+        const auto cloud = std::move(cloudBuilder).publish();
+        QVERIFY(!cloud);
+        QVERIFY(cloud.reason().find("cloud") != std::string::npos);
+        QVERIFY(cloud.reason().find("two scalar fields have the same name") != std::string::npos);
+
+        CloudSamples unnamed;
+        unnamed.xyz = {0, 0, 0, 1, 0, 0};
+        unnamed.scalarFields = {{"", {1, 2}, {}}};
+        GraphicsFrameAssembler unnamedBuilder;
+        unnamed.addTo(unnamedBuilder, "cloud");
+        const auto unnamedFrame = std::move(unnamedBuilder).publish();
+        QVERIFY(!unnamedFrame);
+        QVERIFY(unnamedFrame.reason().find("cloud") != std::string::npos);
+        QVERIFY(unnamedFrame.reason().find("a scalar field needs a name") != std::string::npos);
+
+        SurfaceSamples duplicateSurface;
+        duplicateSurface.xyz = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        duplicateSurface.triangles = {0, 1, 2};
+        duplicateSurface.scalarFields = {{"Echo", {1, 2, 3}, {}}, {"Echo", {4, 5, 6}, {}}};
+        GraphicsFrameAssembler surfaceBuilder;
+        duplicateSurface.addTo(surfaceBuilder, "mesh");
+        const auto surface = std::move(surfaceBuilder).publish();
+        QVERIFY(!surface);
+        QVERIFY(surface.reason().find("mesh") != std::string::npos);
+        QVERIFY(surface.reason().find("two scalar fields have the same name") != std::string::npos);
+
+        CloudSamples named;
+        named.xyz = {0, 0, 0, 1, 0, 0};
+        named.scalarFields = {{"Height", {1, 2}, {}}, {"Intensity", {3, 4}, {}},
+                              {"Confidence", {5, 6}, {}}};
+        GraphicsFrameAssembler namedBuilder;
+        named.addTo(namedBuilder, "named");
+        const auto allowed = std::move(namedBuilder).publish();
+        QVERIFY(allowed && allowed.value().isValid());
+    }
+
     void micrometerUsesSiSymbol()
     {
         QCOMPARE(QString::fromUtf8(graphicsLengthUnitSymbol(GraphicsLengthUnit::Micrometer)),

@@ -478,12 +478,24 @@ ResolvedColorSource resolvedColorSource(const DrawPayload& payload, const ColorM
     return resolveColorSource(settings, payload.hasRgb, hasScalarSource(payload, settings), true);
 }
 
-// The channel that has to be packed for `settings`, if any.
+// The field that has to be packed for `settings`, if any. Settings that show a scalar field without naming it get the
+// name of the one that this payload shows, so that a range is never taken for that of another field.
 std::optional<ScalarFieldChoice> packedScalarSource(const DrawPayload& payload, const ColorMappingSettings& settings)
 {
     if (isScalarImage(payload) || resolvedColorSource(payload, settings) != ResolvedColorSource::Scalar)
         return std::nullopt;
-    return settings;
+    if (settings.scalarSource != ScalarFieldSource::Scalar || !settings.scalarField.empty()) return settings;
+    std::string name;
+    if (const auto* geometry = std::get_if<GeometryVertexSource>(&*payload.source)) {
+        name = geometryScalar(*geometry, settings)->name;
+    } else {
+        const auto channel = *rangeChannel(std::get<OrganizedSource>(*payload.source), settings);
+        name = channel == RangeFrameChannel::Intensity ? "Intensity"
+            : channel == RangeFrameChannel::Confidence ? "Confidence" : channel.name();
+    }
+    if (name == "Intensity") return ScalarFieldChoice{ScalarFieldSource::Intensity, {}};
+    if (name == "Confidence") return ScalarFieldChoice{ScalarFieldSource::Confidence, {}};
+    return ScalarFieldChoice{ScalarFieldSource::Scalar, std::move(name)};
 }
 
 // Columns and rows of samples that are asked for in ascending order. A division for each sample would be slower.
@@ -723,12 +735,23 @@ std::optional<ScalarChannel> packScalars(const DrawPayload& payload, const Scala
     return channel;
 }
 
-// The range that the settings give the colors, or no value for that of the shown values.
-[[nodiscard]] std::optional<ScalarRange> chosenScalarRange(const ScalarColors& colors)
+// The key of a pinned range. Every named scalar field has its own.
+PinnedScalarRanges::key_type pinKey(const ScalarFieldChoice& source)
 {
-    if (colors.settings.scalarRangeMode == ScalarRangeMode::FirstFrame) return colors.pinnedRange;
-    if (colors.settings.scalarRangeMode != ScalarRangeMode::Fixed) return std::nullopt;
-    const RainbowRange& fixed = colors.settings.rainbowRanges.at(rainbowRangeKeyFor(colors.settings.scalarSource));
+    return {rainbowRangeKeyFor(source.scalarSource),
+            source.scalarSource == ScalarFieldSource::Scalar ? source.scalarField : std::string()};
+}
+
+// The range that the settings give the colors of `field`, or no value for that of the shown values.
+[[nodiscard]] std::optional<ScalarRange> chosenScalarRange(const ColorMappingSettings& settings,
+                                                           const PinnedScalarRanges& pins, const ScalarFieldChoice& field)
+{
+    if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame) {
+        const auto pin = pins.find(pinKey(field));
+        return pin != pins.end() ? std::optional(pin->second) : std::nullopt;
+    }
+    if (settings.scalarRangeMode != ScalarRangeMode::Fixed) return std::nullopt;
+    const RainbowRange& fixed = settings.rainbowRanges.at(rainbowRangeKeyFor(settings.scalarSource));
     ScalarRange range;
     range.hasRange = true;
     range.minimum = fixed.minimum;
@@ -1003,20 +1026,10 @@ bool selectScalars(DrawPayload& payload, const ScalarColors& colors, const std::
 {
     const auto wanted = packedScalarSource(payload, colors.settings);
     if (!wanted) return true;
-    const auto chosen = chosenScalarRange(colors);
+    const auto chosen = chosenScalarRange(colors.settings, colors.pinnedRanges, *wanted);
     if (showsScalars(payload.scalars, *wanted, chosen)) return true;
     payload.scalars = packScalars(payload, *wanted, chosen ? &*chosen : nullptr, cancelled);
     return payload.scalars.has_value();
-}
-
-namespace
-{
-// The key of a pinned range. Every named scalar field has its own.
-std::pair<RainbowRangeKey, std::string> pinKey(const ScalarFieldChoice& source)
-{
-    return {rainbowRangeKeyFor(source.scalarSource),
-            source.scalarSource == ScalarFieldSource::Scalar ? source.scalarField : std::string()};
-}
 }
 
 DrawCore::DrawCore() = default;
@@ -1103,22 +1116,13 @@ void DrawCore::changeColorSettings(const bool surface)
         if (*scene && (*scene)->indexed() == surface) applyColorSettings(**scene);
 }
 
-std::optional<ScalarRange> DrawCore::pinnedScalarRange(const bool surface) const
-{
-    const ColorMappingSettings& settings = surface ? static_cast<const ColorMappingSettings&>(m_surfaceOptions) : m_cloudOptions;
-    if (settings.scalarRangeMode != ScalarRangeMode::FirstFrame) return std::nullopt;
-    const auto& pins = surface ? m_surfacePins : m_cloudPins;
-    const auto pin = pins.find(pinKey(settings));
-    return pin != pins.end() ? std::optional(pin->second) : std::nullopt;
-}
-
 void DrawCore::applyColorSettings(Scene& scene)
 {
     const auto& settings = colorSettings(scene);
     auto& pins = scene.indexed() ? m_surfacePins : m_cloudPins;
     const bool pinsFirst = settings.scalarRangeMode == ScalarRangeMode::FirstFrame;
     if (const auto wanted = packedScalarSource(*scene.payload, settings)) {
-        const auto chosen = chosenScalarRange({settings, pinnedScalarRange(scene.indexed())});
+        const auto chosen = chosenScalarRange(settings, pins, *wanted);
         if (!showsScalars(scene.scalars, *wanted, chosen)) {
             // Only after a change of the settings or of the first range; a worker packs the scalars of new frames.
             scene.scalars.reset();
@@ -1141,7 +1145,7 @@ void DrawCore::applyColorSettings(Scene& scene)
     range.hasRange = true;
     range.minimum = color.minimum;
     range.maximum = color.maximum;
-    pins.try_emplace({color.key, color.field}, range);
+    pins.try_emplace({color.key, std::string()}, range);
 }
 
 DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
@@ -1150,16 +1154,11 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
     const auto& payload = *scene.payload;
     ResolvedColor color;
     color.source = resolvedColorSource(payload, settings);
-    if (color.source == ResolvedColorSource::Scalar && !isScalarImage(payload)
-        && (!scene.scalars || scene.scalars->source != settings))
-        color.source = ResolvedColorSource::Unavailable;
-    if (color.source == ResolvedColorSource::Rgb || color.source == ResolvedColorSource::Unavailable) return color;
-
-    if (color.source == ResolvedColorSource::Scalar) {
-        color.key = isScalarImage(payload) ? RainbowRangeKey::Scalar : rainbowRangeKeyFor(settings.scalarSource);
-        if (color.key == RainbowRangeKey::Scalar && !isScalarImage(payload)) color.field = settings.scalarField;
-    }
-    if (color.source == ResolvedColorSource::Scalar && !isScalarImage(payload)) {
+    if (const auto wanted = packedScalarSource(payload, settings)) {
+        if (!scene.scalars || scene.scalars->source != *wanted) {
+            color.source = ResolvedColorSource::Unavailable;
+            return color;
+        }
         const auto& range = scene.scalars->displayRange;
         color.hasRange = range.hasRange;
         if (range.hasRange) {
@@ -1168,6 +1167,9 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
         }
         return color;
     }
+    if (color.source == ResolvedColorSource::Rgb || color.source == ResolvedColorSource::Unavailable) return color;
+
+    if (color.source == ResolvedColorSource::Scalar) color.key = RainbowRangeKey::Scalar; // Only a scalar image is left.
     const double origin = renderOrigin(payload)[2];
     color.hasRange = true;
     color.minimum = origin + payload.boundsMinimum[2];
@@ -1178,7 +1180,7 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
         color.minimum = fixed.minimum;
         color.maximum = fixed.maximum;
     } else if (settings.scalarRangeMode == ScalarRangeMode::FirstFrame) {
-        if (const auto pin = pins.find({color.key, color.field}); pin != pins.end()) {
+        if (const auto pin = pins.find({color.key, std::string()}); pin != pins.end()) {
             color.minimum = pin->second.minimum;
             color.maximum = pin->second.maximum;
         }

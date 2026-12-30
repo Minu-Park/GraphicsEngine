@@ -943,20 +943,18 @@ void GraphicsViewer::syncSettingsDialogTitle()
 std::vector<std::string> GraphicsViewer::scalarFieldNames() const
 {
     std::vector<std::string> names;
-    const auto add = [&names](const auto& resources) {
-        for (const auto& resource : resources)
-            for (const ScalarField& field : resource.payload.scalarFields)
-                // The list has the fields of a Range on its own.
-                if (!graphics_frame_detail::isRangeFieldName(field.name)
-                    && std::find(names.begin(), names.end(), field.name) == names.end())
-                    names.push_back(field.name);
+    const auto add = [&names](const std::vector<ScalarField>& fields) {
+        for (const ScalarField& field : fields)
+            // The list has the fields of a Range on its own.
+            if (!graphics_frame_detail::isRangeFieldName(field.name)
+                && std::find(names.begin(), names.end(), field.name) == names.end())
+                names.push_back(field.name);
     };
-    if (m_activeView.root != nullptr)
-    {
-        add(m_activeView.root->ranges());
-        add(m_activeView.root->pointClouds());
-        add(m_activeView.root->surfaces());
-    }
+    if (m_activeView.root == nullptr) return names;
+    // The resources that the views of the shown tab use, not everything in the frame.
+    if (const auto range = currentFrameView().rangeFrame) add(range->scalarFields);
+    if (m_activeView.pointCloud) add(m_activeView.pointCloud->scalarFields);
+    if (m_activeView.surfaceMesh) add(m_activeView.surfaceMesh->scalarFields);
     return names;
 }
 
@@ -1523,8 +1521,8 @@ bool GraphicsViewer::submitDerivedBuild(graphics::presentation::DerivedBuildRequ
     }
     request.conversionRevision = submitView3DConversionForResource();
     using Kind = graphics::presentation::DerivedBuildKind;
-    request.colors = {colorMapping(), m_view3DBackend->pinnedScalarRange(
-        request.kind == Kind::Surface || request.kind == Kind::DirectSurfaceMesh)};
+    const bool surface = request.kind == Kind::Surface || request.kind == Kind::DirectSurfaceMesh;
+    request.colors = {colorMapping(), m_view3DBackend->pinnedScalarRanges(surface)};
     if (const PageEntry* entry = activeTabEntry())
     {
         request.fence.tabId = entry->pageId;
@@ -9220,8 +9218,7 @@ void GraphicsViewer::updateModeActions()
         const RangeFrame& frame = *currentFrameView().rangeFrame;
         std::vector<std::pair<std::string, QString>> scalarFields;
         for (const ScalarField& field : frame.scalarFields)
-            scalarFields.emplace_back(field.name, QString::fromStdString(
-                rangeFrameDescriptor(frame, RangeFrameChannel::scalar(field.name)).displayName));
+            scalarFields.emplace_back(field.name, QString::fromStdString(scalarFieldLabel(field)));
         m_chrome->updateRangeChannelMenu(m_activeChannel,
                                          scalarFields,
                                          rangeFrameHasChannel(frame, RangeFrameChannel::Intensity),

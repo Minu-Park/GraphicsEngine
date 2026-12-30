@@ -132,7 +132,8 @@ are converted: `RGB` has bytes, because programs that read VTK files expect them
 A scalar field is an array with its own name. Characters that VTK cannot write become `_`, and `_` is appended to a name
 that the file uses for something else. `PlaygroundScalarField0Array` names the array of the first field, and
 `PlaygroundScalarField0Name`, `…Id`, `…DisplayName`, `…Unit`, `…Scale`, `…Offset` and `…InvalidValue` hold the rest.
-Every other array with one number for each sample, as other programs write them, is loaded as a scalar field too.
+Every other array with one number for each sample, as other programs write them, is loaded as a scalar field too. An
+array of a VTP file without a name gets one, and `_` is appended to a name that is already used.
 
 `GraphicsSaveFormatPlan` owns scene-format definitions, offer gates, dialog order, default suffixes and writer dispatch. The `.gfd` writer receives the whole scene from the click-time snapshot (every source root in descriptor order) and the geometry writers receive the active resource cohort. A missing path suffix uses the selected filter, then the mode default; an explicit suffix wins. `resolvedDestination()` gives this final path to both the writer and the Save action. The Save dialog asks before it replaces only the name as typed, so the Save action asks through `GraphicsEngineMessageBox::confirmReplace()` when the final path differs and already exists; a refusal saves nothing. A host supplies the question in its message presenter, and Qt's standard question is the fallback. Image aliases, filter patterns and concrete writer selection share the image writer's catalog. Image-aware filters resolve PNM availability from the source color model.
 

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -129,16 +130,19 @@ struct ScalarRange
     }
 };
 
+/** The range of the first frame for each quantity; the text is the name of a scalar field and empty for the others. */
+using PinnedScalarRanges = std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange>;
+
 /** What decides the scalar colors of one 3D geometry. */
 struct ScalarColors
 {
     ColorMappingSettings settings;
-    /** The range of the first frame, if the settings show one and it is known. */
-    std::optional<ScalarRange> pinnedRange;
+    /** Empty unless the settings show the range of the first frame. */
+    PinnedScalarRanges pinnedRanges;
 
     ScalarColors() = default;
-    ScalarColors(ColorMappingSettings colors, std::optional<ScalarRange> pinned = {})
-        : settings(std::move(colors)), pinnedRange(std::move(pinned)) {}
+    ScalarColors(ColorMappingSettings colors, PinnedScalarRanges pinned = {})
+        : settings(std::move(colors)), pinnedRanges(std::move(pinned)) {}
 };
 
 inline constexpr std::array<double, 3> kInvalidDataColor{0.0, 0.0, 0.0};

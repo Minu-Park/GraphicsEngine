@@ -31,6 +31,9 @@ appears directly under Frame capacity (`Not accepted by the device` in the error
 in the caption role); it stays hidden when the request applied completely. For each active source of the viewer,
 readback shows Reception (`Direct, no copy`, `One copy`, or a muted `—` when unknown — reflecting what actually happened to delivered frames), Buffers (`count × size`), a thin buffer occupancy bar (`Camera` / `In use` / `Free`, omitting any part that is not known, such as `Camera` for ordinary elastic frame memory) with a text legend, and Copied frames (`x of y` shortage copies out of delivered frames; hidden for `One copy` reception). Multiple sources render one compact named group per source using `GraphicsFrameSourceSnapshot::sourceName`; a single source omits its name. Global memory appears as one line (`used of budget`). Missing values display as a muted `—` without shifting layout geometry across refreshes. Readback leaves the editable request intact, and persistence is consumer-owned.
 
+The Rainbow field list offers the scalar fields of the resources that the shown tab uses. A chosen field that they do not
+have stays chosen and is marked as unavailable.
+
 Invalid manual image-scalar bounds remain an editor draft. The shared
 `graphicsDisplayOptionsInvalidField` validator admits a new scalar window only
 when valid; unrelated controls immediately emit a valid snapshot using the last

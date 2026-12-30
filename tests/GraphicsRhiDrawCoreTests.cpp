@@ -3058,7 +3058,7 @@ private slots:
             for (const bool surface : {true, false}) {
                 ge::rhi::DrawCore core;
                 applyColors(core, settings);
-                QVERIFY(!core.pinnedScalarRange(surface));
+                QVERIFY(core.pinnedScalarRanges(surface).empty());
                 const auto install = [&](std::vector<float> intensities) {
                     CloudSamples cloud;
                     cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
@@ -3066,7 +3066,7 @@ private slots:
                     cloud.scalarFields.push_back(PointFieldSamples{"Intensity", std::move(intensities), {}});
                     auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), 1);
                     if (surface) payload->indices = {0, 1, 2};
-                    if (!ge::rhi::selectScalars(*payload, {settings, core.pinnedScalarRange(surface)})) return false;
+                    if (!ge::rhi::selectScalars(*payload, {settings, core.pinnedScalarRanges(surface)})) return false;
                     const float* const packed = payload->scalars->values.data();
                     core.setPayload(std::move(*payload));
                     bool kept = false;
@@ -3076,13 +3076,47 @@ private slots:
                     return kept;
                 };
                 QVERIFY(install({4, 5, 6, 8}));
-                const auto pinned = core.pinnedScalarRange(surface);
-                QCOMPARE(pinned.has_value(), mode == ScalarRangeMode::FirstFrame);
-                if (pinned) QVERIFY(pinned->minimum == 4.0 && pinned->maximum == 8.0);
+                const auto pinned = core.pinnedScalarRanges(surface);
+                QCOMPARE(pinned.size(), mode == ScalarRangeMode::FirstFrame ? std::size_t{1} : std::size_t{0});
+                for (const auto& [key, range] : pinned)
+                    QVERIFY(key.first == RainbowRangeKey::Intensity && range.minimum == 4.0 && range.maximum == 8.0);
                 QVERIFY(install({0, 5, 6, 90}));
-                QVERIFY(core.pinnedScalarRange(surface) == pinned);
+                QVERIFY(core.pinnedScalarRanges(surface) == pinned);
             }
         }
+    }
+
+    // Settings without a name show the first field of each frame. The worker packs it with the range of that field.
+    void workerPinsTheFieldThatTheFrameShows()
+    {
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Scalar;
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        ge::rhi::DrawCore core;
+        applyColors(core, settings);
+        const auto install = [&](const char* const name, std::vector<float> values, const double minimum, const double maximum) {
+            CloudSamples cloud;
+            cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+            cloud.xyz = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+            cloud.scalarFields.push_back(PointFieldSamples{name, std::move(values), {}});
+            auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), 1);
+            if (!ge::rhi::selectScalars(*payload, {settings, core.pinnedScalarRanges(false)})) return false;
+            const float* const packed = payload->scalars->values.data();
+            core.setPayload(std::move(*payload));
+            bool kept = false;
+            core.visitRetained([&](const ge::rhi::DrawPayload&, const ge::rhi::ScalarChannel* scalars) {
+                kept = kept || (scalars && scalars->values.data() == packed && scalars->displayRange.minimum == minimum
+                                && scalars->displayRange.maximum == maximum);
+            });
+            return kept;
+        };
+        QVERIFY(install("Width", {4, 5, 6, 8}, 4.0, 8.0));
+        QVERIFY(install("Echo", {100, 200, 300, 400}, 100.0, 400.0));
+        QVERIFY(install("Width", {0, 5, 6, 90}, 4.0, 8.0));
+        QVERIFY(install("Echo", {0, 1, 2, 3}, 100.0, 400.0));
+        QVERIFY(install("Intensity", {1, 2, 3, 4}, 1.0, 4.0));
+        QCOMPARE(core.pinnedScalarRanges(false).size(), std::size_t{3});
     }
 
     void scalarPackingObservesCancellation()
@@ -3226,6 +3260,85 @@ private slots:
         settings.scalarRangeMode = ScalarRangeMode::FrameAuto;
         applyColors(core, settings);
         QCOMPARE(middle(3.f), QColor(0, 255, 0));
+    }
+
+    void unnamedScalarFirstFrameFollowsTheResolvedField_data()
+    {
+        QTest::addColumn<bool>("direct");
+        QTest::newRow("range cloud") << false;
+        QTest::newRow("direct cloud") << true;
+    }
+
+    void unnamedScalarFirstFrameFollowsTheResolvedField()
+    {
+        QFETCH(bool, direct);
+        OffscreenTarget fixture;
+        QString why;
+        GE_REQUIRE_OFFSCREEN_DEVICE(fixture.create(logicalSize, why), why);
+        ge::rhi::DrawCore core;
+        QVERIFY(core.setCamera(makeCamera()));
+        const std::vector<PointFieldSamples> widthThenReflectance{
+            {"Width", {0, 1, 2, 0, 1, 2}, {}}, {"Reflectance", {9, 5, 1, 9, 5, 1}, {}}};
+        const std::vector<PointFieldSamples> reflectanceThenWidth{
+            {"Reflectance", {9, 5, 1, 9, 5, 1}, {}}, {"Width", {0, 2, 4, 0, 2, 4}, {}}};
+        const std::vector<PointFieldSamples> widthChanged{
+            {"Width", {0, 2, 4, 0, 2, 4}, {}}, {"Reflectance", {9, 5, 1, 9, 5, 1}, {}}};
+        const std::vector<PointFieldSamples> reflectanceOnly{
+            {"Reflectance", {9, 5, 1, 9, 5, 1}, {}}};
+        const auto show = [&](const std::vector<PointFieldSamples>& fields, const std::uint64_t revision) {
+            if (direct) {
+                CloudSamples cloud;
+                cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+                cloud.xyz = {-5, -5, 0, 0, -5, 0, 5, -5, 0, -5, 5, 0, 0, 5, 0, 5, 5, 0};
+                cloud.scalarFields = fields;
+                const auto payload = ge::rhi::makeDrawPayload(publishedPoints(cloud), revision);
+                if (payload) core.setPayload(*payload);
+            } else {
+                RangeSamples range(3, 2, std::vector<float>(6U, 0.F));
+                range.lengthUnit = GraphicsLengthUnit::Millimeter;
+                range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+                range.xScale = 5.0;
+                range.yScale = 10.0;
+                range.xOffset = range.yOffset = -5.0;
+                range.scalarValues = fields;
+                const auto handle = publishedRange(range);
+                const auto rows = GraphicsRangeGeometry::detail::buildPointRowStarts(handle, nullptr);
+                core.setPayload(*ge::rhi::makeDrawPayload(ge::rhi::OrganizedSource{handle, *rows, revision, {}, {}}));
+            }
+        };
+        const auto shows = [&](const int column, const std::array<int, 3>& color) {
+            bool ok = false;
+            const auto image = fixture.render(core, logicalSize, true, ok);
+            return ok && showsColor(image, column, false, color, &why);
+        };
+        constexpr std::array<int, 3> blue{0, 0, 255}, green{0, 255, 0}, red{255, 0, 0}, black{0, 0, 0};
+        ColorMappingSettings settings;
+        settings.colorMode = ColorMode::Rainbow;
+        settings.scalarSource = ScalarFieldSource::Scalar;
+        settings.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        applyColors(core, settings);
+
+        // Unnamed Scalar shows the first field; its own range is pinned.
+        show(widthThenReflectance, 210);
+        QVERIFY2(shows(0, blue) && shows(1, green) && shows(2, red), qPrintable(why));
+
+        // Reordering the fields must not give the new first field the old field's pinned range.
+        show(reflectanceThenWidth, 211);
+        QVERIFY2(shows(0, red) && shows(1, green) && shows(2, blue), qPrintable(why));
+
+        // Returning to the former first field restores its own pinned range [0, 2].
+        show(widthChanged, 212);
+        QVERIFY2(shows(0, blue) && shows(1, red) && shows(2, red), qPrintable(why));
+
+        // A frame without the field is black; the former field keeps its own range when it returns.
+        show({}, 213);
+        QVERIFY2(shows(0, black) && shows(2, black), qPrintable(why));
+        show(widthChanged, 214);
+        QVERIFY2(shows(0, blue) && shows(1, red) && shows(2, red), qPrintable(why));
+
+        // A frame with only another named field gets that field's own range.
+        show(reflectanceOnly, 215);
+        QVERIFY2(shows(0, red) && shows(1, green) && shows(2, blue), qPrintable(why));
     }
 
     void namedFieldsHaveTheirOwnColorsAndFirstRange_data()

@@ -43,8 +43,9 @@ struct RangeAuxiliaryField
 {
     RangeFrameChannel channel;
     GraphicsFieldCopy values;
+    MeasurementFieldIdentity descriptor;
 
-    void addTo(GraphicsResourceSamples& samples, const RangeFrame& frame, GraphicsPointSet& points) const
+    void addTo(GraphicsResourceSamples& samples, GraphicsPointSet& points) const
     {
         const bool isIntensity = channel == RangeFrameChannel::Intensity;
         const bool isConfidence = channel == RangeFrameChannel::Confidence;
@@ -53,7 +54,7 @@ struct RangeAuxiliaryField
                                       : GraphicsChannelRole::Unknown;
         ScalarField& field = points.scalarFields.emplace_back();
         field.name = isIntensity ? "Intensity" : isConfidence ? "Confidence" : channel.name();
-        field.descriptor = rangeFrameDescriptor(frame, channel);
+        field.descriptor = descriptor;
         field.descriptor.sampleKind = MeasurementSampleKind::Point;
         values.addTo(samples, role, field.values);
     }
@@ -87,7 +88,7 @@ struct RangePointRegions
             GraphicsFieldCopy values(source.frame(), *rangeFrameField(*source, channel));
             if (!values) continue;
             if (const auto error = values.reserve(builder, pointCount); error != GraphicsFrameError::None) return error;
-            fields.push_back({channel, std::move(values)});
+            fields.push_back({channel, std::move(values), rangeFrameDescriptor(source, channel)});
         }
         return GraphicsFrameError::None;
     }
@@ -142,7 +143,7 @@ struct RangePointRegions
         for (RangeAuxiliaryField& field : fields)
         {
             field.values.seal(builder);
-            field.addTo(samples, frame, points);
+            field.addTo(samples, points);
         }
     }
 };

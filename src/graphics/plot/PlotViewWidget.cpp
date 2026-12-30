@@ -99,9 +99,9 @@ using PlotSeriesSummary::hasAuthoritativeHistogramCounts;
             ? left.statistics[index].name : left.series[index].name;
         const QString rightName = right.series.isEmpty()
             ? right.statistics[index].name : right.series[index].name;
-        const MeasurementFieldDescriptor& leftField = left.series.isEmpty()
+        const MeasurementFieldIdentity& leftField = left.series.isEmpty()
             ? left.statistics[index].field : left.series[index].field;
-        const MeasurementFieldDescriptor& rightField = right.series.isEmpty()
+        const MeasurementFieldIdentity& rightField = right.series.isEmpty()
             ? right.statistics[index].field : right.series[index].field;
         if (leftName != rightName || !sameMeasurementNumericIdentity(leftField, rightField))
         {

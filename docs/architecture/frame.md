@@ -477,4 +477,5 @@ measurement reports require their own normal acceptance.
   number of named scalar fields. The samples lie in source components of the same frame.
 - `PointCloudData` and `SurfaceMeshData`: points with a unit, coordinates, colors and named scalar fields, and the
   triangles of a surface. Their samples lie in source components of the same frame too, one row with a sample for each
-  point; the triangles are a component of their own with three columns.
+  point; the triangles are a component of their own with three columns. Every scalar field of a Range, cloud or surface
+  has a name that occurs once in its resource; a Range also keeps `Height`, `Intensity` and `Confidence` for itself.

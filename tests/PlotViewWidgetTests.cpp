@@ -728,8 +728,8 @@ private slots:
         AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         AnalysisSeries series;
-        series.field = {"depth", "Depth", "mm", MeasurementValueDomain::Calibrated,
-                        MeasurementSampleKind::GridSample, 32};
+        series.field = MeasurementFieldDescriptor{"depth", "Depth", "mm", MeasurementValueDomain::Calibrated,
+                                                  MeasurementSampleKind::GridSample, 32};
         series.x = {0.0, 1.0};
         series.y = {1.0, 2.0};
         data.series = {series};
@@ -753,8 +753,8 @@ private slots:
         AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         AnalysisSeries series;
-        series.field = {"depth", "Depth", "mm", MeasurementValueDomain::Calibrated,
-                        MeasurementSampleKind::GridSample, 32};
+        series.field = MeasurementFieldDescriptor{"depth", "Depth", "mm", MeasurementValueDomain::Calibrated,
+                                                  MeasurementSampleKind::GridSample, 32};
         series.x = {0.0, 1.0};
         series.y = {1.0, 2.0};
         data.series = {series};
@@ -778,8 +778,8 @@ private slots:
         AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
         AnalysisSeries series;
-        series.field = {"image.gray", "Gray value", "", MeasurementValueDomain::Native,
-                        MeasurementSampleKind::Pixel, 8};
+        series.field = MeasurementFieldDescriptor{"image.gray", "Gray value", "", MeasurementValueDomain::Native,
+                                                  MeasurementSampleKind::Pixel, 8};
         series.x = {0.0, 1.0};
         series.y = {1.0, 2.0};
         data.series = {series};
@@ -809,9 +809,8 @@ private slots:
         valid.xLabel = QStringLiteral("Range");
         valid.yLabel = QStringLiteral("Sample count");
         valid.xField = rangeField;
-        valid.yField = {"sample-count", "Sample count", "",
-                        MeasurementValueDomain::Native,
-                        MeasurementSampleKind::Scalar, 64};
+        valid.yField = MeasurementFieldDescriptor{"sample-count", "Sample count", "", MeasurementValueDomain::Native,
+                                                  MeasurementSampleKind::Scalar, 64};
         valid.hasXRange = true;
         valid.minX = 0.0;
         valid.maxX = 4.0;
@@ -907,9 +906,9 @@ private slots:
         QCOMPARE(widget.axisRange().maxY, 30.0);
 
         AnalysisDataset changedPopulatedField = valid;
-        changedPopulatedField.xField = {"intensity", "Intensity", "",
-                                        MeasurementValueDomain::Native,
-                                        MeasurementSampleKind::GridSample, 16};
+        changedPopulatedField.xField = MeasurementFieldDescriptor{"intensity", "Intensity", "",
+                                                                  MeasurementValueDomain::Native,
+                                                                  MeasurementSampleKind::GridSample, 16};
         changedPopulatedField.xLabel = QStringLiteral("Intensity");
         changedPopulatedField.series.front().name = QStringLiteral("Intensity");
         changedPopulatedField.series.front().field = changedPopulatedField.xField;
@@ -1330,10 +1329,10 @@ private slots:
 
         AnalysisDataset line;
         line.mode = AnalysisMode::LineProfile;
-        line.xField = {"range.path", "Distance from start", "", MeasurementValueDomain::Derived,
-                       MeasurementSampleKind::GridSample, 0};
-        line.yField = {"range", "Range", "", MeasurementValueDomain::Calibrated,
-                       MeasurementSampleKind::GridSample, 0};
+        line.xField = MeasurementFieldDescriptor{"range.path", "Distance from start", "",
+                                                 MeasurementValueDomain::Derived, MeasurementSampleKind::GridSample, 0};
+        line.yField = MeasurementFieldDescriptor{"range", "Range", "", MeasurementValueDomain::Calibrated,
+                                                 MeasurementSampleKind::GridSample, 0};
         line.xUnit = GraphicsLengthUnit::Unspecified;
         line.yUnit = GraphicsLengthUnit::Unspecified;
         line.lineCoordinateUnit = GraphicsLengthUnit::Unspecified;
@@ -1352,8 +1351,8 @@ private slots:
         AnalysisDataset histogram;
         histogram.mode = AnalysisMode::Histogram;
         histogram.xUnit = GraphicsLengthUnit::Unspecified;
-        histogram.xField = {"range", "Range", "", MeasurementValueDomain::Calibrated,
-                            MeasurementSampleKind::GridSample, 0};
+        histogram.xField = MeasurementFieldDescriptor{"range", "Range", "", MeasurementValueDomain::Calibrated,
+                                                      MeasurementSampleKind::GridSample, 0};
         histogram.hasXRange = true;
         histogram.minX = 10.0;
         histogram.maxX = 20.0;
@@ -1650,10 +1649,10 @@ private slots:
 
         AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
-        data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
-                       MeasurementSampleKind::Pixel, 8};
-        data.yField = {"histogram.pixel-count", "Pixel count", "", MeasurementValueDomain::Derived,
-                       MeasurementSampleKind::Scalar, 0};
+        data.xField = MeasurementFieldDescriptor{"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
+                                                 MeasurementSampleKind::Pixel, 8};
+        data.yField = MeasurementFieldDescriptor{"histogram.pixel-count", "Pixel count", "",
+                                                 MeasurementValueDomain::Derived, MeasurementSampleKind::Scalar, 0};
         data.hasXRange = true;
         data.minX = 0.0;
         data.maxX = 2.0;
@@ -1724,10 +1723,10 @@ private slots:
 
         AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
-        data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
-                       MeasurementSampleKind::Pixel, 8};
-        data.yField = {"histogram.pixel-count", "Pixel count", "", MeasurementValueDomain::Derived,
-                       MeasurementSampleKind::Scalar, 0};
+        data.xField = MeasurementFieldDescriptor{"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
+                                                 MeasurementSampleKind::Pixel, 8};
+        data.yField = MeasurementFieldDescriptor{"histogram.pixel-count", "Pixel count", "",
+                                                 MeasurementValueDomain::Derived, MeasurementSampleKind::Scalar, 0};
         data.hasXRange = true;
         data.minX = -0.5;
         data.maxX = 1.5;
@@ -1806,14 +1805,10 @@ private slots:
         PlotViewWidget widget;
         AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
-        data.xField = {"image.gray", "Gray value", "",
-                       MeasurementValueDomain::Decoded,
-                       MeasurementSampleKind::Pixel,
-                       8};
-        data.yField = {"histogram.pixel-count", "Pixel count", "",
-                       MeasurementValueDomain::Derived,
-                       MeasurementSampleKind::Scalar,
-                       0};
+        data.xField = MeasurementFieldDescriptor{"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
+                                                 MeasurementSampleKind::Pixel, 8};
+        data.yField = MeasurementFieldDescriptor{"histogram.pixel-count", "Pixel count", "",
+                                                 MeasurementValueDomain::Derived, MeasurementSampleKind::Scalar, 0};
 
         AnalysisSeries series;
         series.name = QStringLiteral("Gray");
@@ -1841,10 +1836,10 @@ private slots:
 
         AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
-        data.xField = {"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
-                       MeasurementSampleKind::Pixel, 16};
-        data.yField = {"histogram.pixel-count", "Pixel count", "", MeasurementValueDomain::Derived,
-                       MeasurementSampleKind::Scalar, 0};
+        data.xField = MeasurementFieldDescriptor{"image.gray", "Gray value", "", MeasurementValueDomain::Decoded,
+                                                 MeasurementSampleKind::Pixel, 16};
+        data.yField = MeasurementFieldDescriptor{"histogram.pixel-count", "Pixel count", "",
+                                                 MeasurementValueDomain::Derived, MeasurementSampleKind::Scalar, 0};
         data.hasXRange = true;
         data.minX = 0.0;
         data.maxX = 65535.0;
@@ -2195,10 +2190,10 @@ private slots:
 
         AnalysisDataset data;
         data.mode = AnalysisMode::LineProfile;
-        data.xField = {"profile.distance", "Distance from start", "px",
-                       MeasurementValueDomain::Decoded, MeasurementSampleKind::Pixel, 0};
-        data.yField = {"image.value", "Intensity", "counts", MeasurementValueDomain::Decoded,
-                       MeasurementSampleKind::Pixel, 8};
+        data.xField = MeasurementFieldDescriptor{"profile.distance", "Distance from start", "px",
+                                                 MeasurementValueDomain::Decoded, MeasurementSampleKind::Pixel, 0};
+        data.yField = MeasurementFieldDescriptor{"image.value", "Intensity", "counts", MeasurementValueDomain::Decoded,
+                                                 MeasurementSampleKind::Pixel, 8};
         data.hasXRange = true;
         data.minX = 0.0;
         data.maxX = 2.0;
@@ -2249,10 +2244,10 @@ private slots:
         PlotViewWidget widget;
         AnalysisDataset data;
         data.mode = AnalysisMode::ProjectionProfile;
-        data.xField = {"projection.x", "Position along ROI width", "px",
-                       MeasurementValueDomain::Derived, MeasurementSampleKind::Pixel, 0};
-        data.yField = {"image.gray.mean", "Mean Gray value", "",
-                       MeasurementValueDomain::Derived, MeasurementSampleKind::Pixel, 8};
+        data.xField = MeasurementFieldDescriptor{"projection.x", "Position along ROI width", "px",
+                                                 MeasurementValueDomain::Derived, MeasurementSampleKind::Pixel, 0};
+        data.yField = MeasurementFieldDescriptor{"image.gray.mean", "Mean Gray value", "",
+                                                 MeasurementValueDomain::Derived, MeasurementSampleKind::Pixel, 8};
         AnalysisSeries series;
         series.name = QStringLiteral("Gray X");
         series.role = AnalysisSeriesRole::ProjectionX;
@@ -2518,10 +2513,11 @@ private slots:
         data.region.line = QLine(0, 0, 2, 0);
         data.xUnit = GraphicsLengthUnit::Millimeter;
         data.yUnit = GraphicsLengthUnit::Millimeter;
-        data.xField = {"range.path-distance", "Distance from start", "mm",
-                       MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 0};
-        data.yField = {"range", "Range", "mm",
-                       MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 0};
+        data.xField = MeasurementFieldDescriptor{"range.path-distance", "Distance from start", "mm",
+                                                 MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample,
+                                                 0};
+        data.yField = MeasurementFieldDescriptor{"range", "Range", "mm", MeasurementValueDomain::Calibrated,
+                                                 MeasurementSampleKind::GridSample, 0};
         AnalysisSeries series;
         series.name = QStringLiteral("Range");
         series.field = data.yField;
@@ -2559,10 +2555,10 @@ private slots:
         AnalysisDataset data;
         data.mode = AnalysisMode::Histogram;
         data.xUnit = GraphicsLengthUnit::Millimeter;
-        data.xField = {"range", "Range", "mm",
-                       MeasurementValueDomain::Calibrated, MeasurementSampleKind::GridSample, 0};
-        data.yField = {"histogram.count", "Count", "",
-                       MeasurementValueDomain::Derived, MeasurementSampleKind::GridSample, 0};
+        data.xField = MeasurementFieldDescriptor{"range", "Range", "mm", MeasurementValueDomain::Calibrated,
+                                                 MeasurementSampleKind::GridSample, 0};
+        data.yField = MeasurementFieldDescriptor{"histogram.count", "Count", "", MeasurementValueDomain::Derived,
+                                                 MeasurementSampleKind::GridSample, 0};
         data.hasXRange = true;
         data.minX = 1.0;
         data.maxX = 3.0;

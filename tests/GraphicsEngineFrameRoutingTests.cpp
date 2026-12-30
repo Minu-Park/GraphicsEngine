@@ -1985,6 +1985,79 @@ private slots:
         QTest::qWait(50);
     }
 
+    void rangeFieldMenuRefreshesLabelsAndKeepsMissingChoice()
+    {
+        const auto frameWith = [](const std::string& label, const bool include) {
+            RangeSamples range(2, 2, {1, 2, 3, 4});
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            if (include)
+                range.scalarValues = {{"Width", {1, 2, 3, 4},
+                    {"width", label, "", MeasurementValueDomain::Native, MeasurementSampleKind::GridSample, 0}}};
+            GraphicsFrameAssembler builder;
+            range.addTo(builder, "range");
+            return std::move(builder).publish().value();
+        };
+        const auto actionOf = [](GraphicsViewer& engine, const QString& text) -> QAction* {
+            for (auto* const action : engine.findChildren<QAction*>())
+                if (action->text() == text && action->isCheckable()) return action;
+            return nullptr;
+        };
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(engine.setFrame(frameWith("Old label", true)).admitted());
+        QAction* const first = actionOf(engine, QStringLiteral("Old label"));
+        QVERIFY(first != nullptr && !first->isChecked());
+
+        // An unchanged frame keeps the same menu action.
+        QVERIFY(engine.setFrame(frameWith("Old label", true)).admitted());
+        QCOMPARE(actionOf(engine, QStringLiteral("Old label")), first);
+
+        // A changed label of the same field rebuilds the menu.
+        QVERIFY(engine.setFrame(frameWith("New label", true)).admitted());
+        QVERIFY(actionOf(engine, QStringLiteral("New label")) != nullptr);
+        QVERIFY(actionOf(engine, QStringLiteral("Old label")) == nullptr);
+
+        // A requested field that a frame lacks stays requested and is shown as chosen but unavailable.
+        engine.setActiveChannel(RangeFrameChannel::scalar("Width"));
+        QCOMPARE(engine.activeChannel(), RangeFrameChannel::scalar("Width"));
+        QVERIFY(engine.setFrame(frameWith("", false)).admitted());
+        QCOMPARE(engine.activeChannel(), RangeFrameChannel::scalar("Width"));
+        QAction* missing = actionOf(engine, QStringLiteral("Width"));
+        QVERIFY(missing != nullptr && missing->isCheckable() && missing->isChecked() && !missing->isEnabled());
+    }
+
+    void scalarFieldNamesUseTheShownTabCohort()
+    {
+        GraphicsFrameAssembler builder;
+        const auto addRange = [&builder](const std::string& id, const std::string& field, const std::string& group) {
+            RangeSamples range(2, 2, {1, 2, 3, 4});
+            range.lengthUnit = GraphicsLengthUnit::Millimeter;
+            range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+            range.scalarValues = {{field, {1, 2, 3, 4}, {}}};
+            range.addTo(builder, id, id, group);
+        };
+        const auto addCloud = [&builder](const std::string& id, const std::string& field, const std::string& group) {
+            CloudSamples cloud;
+            cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+            cloud.xyz = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+            cloud.scalarFields = {{field, {1, 2, 3}, {}}};
+            cloud.addTo(builder, id, id, group);
+        };
+        addRange("range.a", "WidthA", "group-a");
+        addRange("range.b", "WidthB", "group-b");
+        addCloud("cloud.a", "CloudA", "group-a");
+        addCloud("cloud.b", "CloudB", "group-b");
+        const auto frame = std::move(builder).publish();
+        QVERIFY(frame);
+
+        GraphicsViewer engine(GraphicsFrameContext::local());
+        QVERIFY(engine.setFrame(frame.value()).admitted());
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.a")));
+        QCOMPARE(engine.scalarFieldNames(), (std::vector<std::string>{"WidthA", "CloudA"}));
+        QVERIFY(selectResourceById(engine, QStringLiteral("range.b")));
+        QCOMPARE(engine.scalarFieldNames(), (std::vector<std::string>{"WidthB", "CloudB"}));
+    }
+
     void scalarFieldsOfARangeCanBeChosenByName()
     {
         const auto frameWith = [](const std::vector<PointFieldSamples>& fields) {

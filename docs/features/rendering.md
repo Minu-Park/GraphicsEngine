@@ -69,7 +69,8 @@ When the file I/O add-on is enabled (`GRAPHICSENGINE_BUILD_VIEWER_FILE_CODECS`),
 ### Colors and appearance
 
 `ScalarFieldChoice` selects the quantity: height, intensity, confidence or, with `ScalarFieldSource::Scalar`, the scalar
-field with the name in `scalarField`. Without a name a Range in 2D shows its selected channel, and points show their first field.
+field with the name in `scalarField`. Without a name a Range in 2D shows its selected channel, and points show their first
+field; everything that belongs to one field, such as its first range, then belongs to the field that is shown.
 `resolveColorSource()` selects RGB, a scalar field or height for every view. When the selected quantity
 is missing, an explicit Original or Rainbow choice draws the black invalid-data color, and
 Automatic takes another available one. A vertex whose scalar is not a number is black too; an

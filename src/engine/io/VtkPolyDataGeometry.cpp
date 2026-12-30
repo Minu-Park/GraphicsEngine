@@ -71,6 +71,10 @@ GraphicsFrameError addPoints(GraphicsFrameAssembler& builder, const std::string&
         ScalarField field;
         const char* const name = array->GetName();
         field.name = name && *name ? name : ("scalar_" + std::to_string(index));
+        // Another array of the file may already use this name; every field gets a name of its own.
+        while (std::any_of(points.scalarFields.begin(), points.scalarFields.end(),
+                           [&field](const ScalarField& other) { return other.name == field.name; }))
+            field.name += '_';
         field.descriptor = {
             "geometry." + field.name,
             field.name,

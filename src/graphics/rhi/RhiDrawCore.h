@@ -225,9 +225,9 @@ public:
     // wireframe need a device with line polygons; without it the fill is drawn.
     void setSurfaceOptions(const SurfaceRenderOptions&);
     void setPointCloudOptions(const PointCloudRenderOptions&);
-    // The first range of the scalar field that the settings show with FirstFrame.
-    // A worker that packs the next frame needs it.
-    [[nodiscard]] std::optional<ScalarRange> pinnedScalarRange(bool surface) const;
+    // The first range of every field that FirstFrame has shown. A worker that packs the
+    // next frame needs all of them, because only that frame tells which field it shows.
+    [[nodiscard]] const PinnedScalarRanges& pinnedScalarRanges(bool surface) const { return surface ? m_surfacePins : m_cloudPins; }
     bool setCamera(const GraphicsCameraState&);
     void setScreenProjection(GraphicsScreenProjection::Transform);
     // Geometry above uploadPieceBytes reaches the GPU over several draws. Until
@@ -290,7 +290,6 @@ private:
     {
         ResolvedColorSource source = ResolvedColorSource::Unavailable;
         RainbowRangeKey key = RainbowRangeKey::Height;
-        std::string field; // The name of a scalar field, for its pinned range.
         bool hasRange = false;
         double minimum = 0.0;
         double maximum = 1.0;
@@ -354,8 +353,8 @@ private:
     QRhi* m_rhi = nullptr;
     SurfaceRenderOptions m_surfaceOptions;
     PointCloudRenderOptions m_cloudOptions;
-    std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange> m_surfacePins;
-    std::map<std::pair<RainbowRangeKey, std::string>, ScalarRange> m_cloudPins;
+    PinnedScalarRanges m_surfacePins;
+    PinnedScalarRanges m_cloudPins;
     std::size_t m_geometryUploads = 0;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;
