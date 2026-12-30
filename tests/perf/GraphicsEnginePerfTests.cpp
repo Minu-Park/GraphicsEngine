@@ -15,6 +15,7 @@
  */
 
 #include "../GraphicsImageFixture.h"
+#include "data/GraphicsWorkerPool.h"
 #include "engine/GraphicsViewer.h"
 #include "PerfPresentation.h"
 #include "engine/GraphicsFileDialog.h"
@@ -44,15 +45,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
-#include <QProcessEnvironment>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
-
-#include <omp.h>
 
 #include <algorithm>
 #include <array>
@@ -79,7 +77,6 @@
 #include <windows.h>
 #include <psapi.h>
 #else
-#include <dlfcn.h>
 #include <sys/resource.h>
 #endif
 #if defined(__APPLE__)
@@ -182,8 +179,8 @@ std::uint64_t peakRssBytes()
 }
 
 // ---------------------------------------------------------------------------
-// Platform metadata. OpenMP runtimes and schedulers differ across platforms,
-// so a report records what actually ran instead of what the build requested.
+// Platform metadata. Schedulers and core classes differ across platforms, so a
+// report records what actually ran instead of what the build requested.
 // ---------------------------------------------------------------------------
 QString compilerText()
 {
@@ -195,41 +192,6 @@ QString compilerText()
     return QStringLiteral("gcc %1.%2.%3").arg(__GNUC__).arg(__GNUC_MINOR__).arg(__GNUC_PATCHLEVEL__);
 #else
     return QStringLiteral("unknown");
-#endif
-}
-
-/** Path of the loaded OpenMP runtime, e.g. vcomp140.dll or libomp.dylib. */
-QString openMpLibraryPath()
-{
-    const void* const symbol = reinterpret_cast<const void*>(&omp_get_max_threads);
-#if defined(_WIN32)
-    HMODULE module = nullptr;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           static_cast<LPCWSTR>(symbol), &module) != 0)
-    {
-        wchar_t path[MAX_PATH]{};
-        const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
-        if (length > 0U)
-        {
-            return QString::fromWCharArray(path, static_cast<int>(length));
-        }
-    }
-    // The address may resolve to this executable when the runtime is linked statically.
-    for (const wchar_t* name : {L"vcomp140.dll", L"vcomp140d.dll", L"libomp140.x86_64.dll", L"libomp.dll"})
-    {
-        if (GetModuleHandleW(name) != nullptr)
-        {
-            return QString::fromWCharArray(name);
-        }
-    }
-    return {};
-#else
-    Dl_info info{};
-    if (dladdr(symbol, &info) != 0 && info.dli_fname != nullptr)
-    {
-        return QString::fromLocal8Bit(info.dli_fname);
-    }
-    return {};
 #endif
 }
 
@@ -267,7 +229,7 @@ QString cpuModelText()
 
 /**
  * Core classes, fastest first where the OS reports it. Hybrid CPUs matter
- * because a static OpenMP split waits for the slowest core's share.
+ * because a worker that gets a slow core can hold up its share of the work.
  */
 QJsonArray coreClasses()
 {
@@ -349,16 +311,17 @@ QJsonObject platformMetadata()
 {
     QJsonObject platform;
     platform[QStringLiteral("compiler")] = compilerText();
-#if defined(_OPENMP)
-    platform[QStringLiteral("openmpSpec")] = static_cast<double>(_OPENMP);
-#endif
-    platform[QStringLiteral("openmpLibrary")] = QFileInfo(openMpLibraryPath()).fileName();
-    platform[QStringLiteral("openmpLibraryPath")] = openMpLibraryPath();
-    platform[QStringLiteral("ompDynamic")] = omp_get_dynamic() != 0;
     platform[QStringLiteral("cpuModel")] = cpuModelText();
     platform[QStringLiteral("coreClasses")] = coreClasses();
 #if defined(__APPLE__)
     platform[QStringLiteral("threadQos")] = QStringLiteral("USER_INTERACTIVE");
+#elif defined(_WIN32)
+    PROCESS_POWER_THROTTLING_STATE throttling{};
+    throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    const bool fullSpeed = GetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling)) != 0
+        && (throttling.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0
+        && (throttling.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) == 0;
+    platform[QStringLiteral("threadQos")] = fullSpeed ? QStringLiteral("HIGH") : QStringLiteral("default");
 #else
     platform[QStringLiteral("threadQos")] = QStringLiteral("default");
 #endif
@@ -369,18 +332,6 @@ QJsonObject platformMetadata()
         platform[QStringLiteral("acPower")] = power.ACLineStatus == 1U;
     }
 #endif
-    // Runtime tuning variables (OMP_WAIT_POLICY, KMP_BLOCKTIME, ...) change spin and wake behavior.
-    QJsonObject environment;
-    const QProcessEnvironment system = QProcessEnvironment::systemEnvironment();
-    for (const QString& key : system.keys())
-    {
-        if (key.startsWith(QStringLiteral("OMP_")) || key.startsWith(QStringLiteral("KMP_"))
-            || key.startsWith(QStringLiteral("GOMP_")))
-        {
-            environment[key] = system.value(key);
-        }
-    }
-    platform[QStringLiteral("openmpEnvironment")] = environment;
     return platform;
 }
 
@@ -771,8 +722,8 @@ public:
         meta[QStringLiteral("os")] = QSysInfo::prettyProductName();
         meta[QStringLiteral("cpuArchitecture")] = QSysInfo::currentCpuArchitecture();
         meta[QStringLiteral("idealThreadCount")] = QThread::idealThreadCount();
-        meta[QStringLiteral("ompMaxThreads")] = omp_get_max_threads();
-        // Platform facts that change OpenMP behavior; compare_perf.py warns when they differ.
+        meta[QStringLiteral("workerThreads")] = GraphicsCpu::workerPoolThreads();
+        // Platform facts; compare_perf.py warns when they differ.
         meta[QStringLiteral("platform")] = platformMetadata();
         meta[QStringLiteral("qpaPlatform")] = QGuiApplication::platformName();
         meta[QStringLiteral("timestamp")] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
@@ -1791,7 +1742,7 @@ void runSaveWorkload(Runner& runner)
 }
 
 // ---------------------------------------------------------------------------
-// W4: concurrent OpenMP users (GE-41)
+// W4: concurrent worker pool users (GE-41)
 // ---------------------------------------------------------------------------
 void runConcurrentWorkload(Runner& runner)
 {
@@ -2119,9 +2070,16 @@ void runIngressWorkload(Runner& runner)
 int main(int argc, char* argv[])
 {
 #if defined(__APPLE__)
-    // Ask for performance cores. Threads created later (OpenMP workers, the
-    // tile pool, producers) inherit this QoS class from the creating thread.
+    // Ask for performance cores. Threads created later (the tile pool,
+    // producers) inherit this QoS class from the creating thread.
     (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(_WIN32)
+    // Without a visible window Windows can keep the process on efficiency cores. Ask for full speed, which a
+    // visible Viewer gets by itself.
+    PROCESS_POWER_THROTTLING_STATE throttling{};
+    throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    (void)SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
 #endif
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
     {

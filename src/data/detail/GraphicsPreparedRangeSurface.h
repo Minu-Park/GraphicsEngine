@@ -3,12 +3,14 @@
 #include "data/detail/GraphicsOrganizedQuad.h"
 #include "data/detail/GraphicsRangeSurfaceStorage.h"
 #include "data/GraphicsRangeReader.h"
+#include "data/GraphicsWorkerPool.h"
 #include "graphics/data/GraphicsFiniteRange.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -18,6 +20,9 @@ namespace GraphicsRangeGeometry::detail
 {
 using NativeRangeSurfaceGeometry = RangeSurfaceGeometryStorage<
     RangeSurfaceTopologyStorage<std::int64_t, std::int32_t, std::int64_t>>;
+
+/** A surface with fewer samples is calculated on the calling thread alone. */
+inline constexpr std::size_t kParallelSurfaceSamples = 65536U;
 
 // The renderer needs the original sample IDs and the same topology regardless
 // of how vertices are materialized. Building topology alone does not produce
@@ -34,7 +39,7 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
     const GraphicsRangeReader range(frameHandle);
     const int width = frame.width, height = frame.height;
     const auto samples = static_cast<std::size_t>(width) * height;
-    [[maybe_unused]] const bool parallel = samples >= 65536U;
+    const int threads = samples >= kParallelSurfaceSamples ? 0 : 1;
     const bool explicitCoordinates = range.hasPhysicalXY() && !range.hasEvenXY();
     auto topology = std::make_shared<Topology>();
     topology->width = width; topology->height = height;
@@ -42,16 +47,13 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
     topology->renderable.resize(samples);
     auto* flags = topology->renderable.data();
     range.visitPositions([&](const auto& positions) {
-        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
-        [[maybe_unused]] const bool parallelRows = parallel;
-#pragma omp parallel for schedule(static) if(parallelRows)
-        for (int y = 0; y < height; ++y) {
-            if (stopped()) continue;
+        GraphicsCpu::parallelRows(height, threads, [&](const int y) {
+            if (stopped()) return;
             for (int x = 0; x < width; ++x) {
                 if ((x & 4095) == 0 && stopped()) break;
                 flags[static_cast<std::size_t>(y) * width + x] = static_cast<bool>(positions(x, y));
             }
-        }
+        });
     });
     if (stopped()) return {};
     if (previous && previous->width == width && previous->height == height
@@ -60,20 +62,18 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
         topology = std::move(previous);
     } else {
         std::vector<PointId> starts(static_cast<std::size_t>(height) + 1, 0);
-#pragma omp parallel for schedule(static) if(parallel)
-        for (int y = 0; y < height; ++y) {
-            if (stopped()) continue;
+        GraphicsCpu::parallelRows(height, threads, [&](const int y) {
+            if (stopped()) return;
             PointId count = 0;
             for (int x = 0; x < width; ++x) count += flags[static_cast<std::size_t>(y) * width + x] != 0;
             starts[static_cast<std::size_t>(y) + 1] = count;
-        }
+        });
         if (stopped()) return {};
         for (int y = 0; y < height; ++y) starts[static_cast<std::size_t>(y) + 1] += starts[y];
         topology->pointIds.resize(samples);
         topology->validIndices.resize(static_cast<std::size_t>(starts.back()));
-#pragma omp parallel for schedule(static) if(parallel)
-        for (int y = 0; y < height; ++y) {
-            if (stopped()) continue;
+        GraphicsCpu::parallelRows(height, threads, [&](const int y) {
+            if (stopped()) return;
             PointId point = starts[y];
             for (int x = 0; x < width; ++x) {
                 if ((x & 4095) == 0 && stopped()) break;
@@ -81,7 +81,7 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
                 topology->pointIds[index] = flags[index] ? point : -1;
                 if (flags[index]) topology->validIndices[static_cast<std::size_t>(point++)] = index;
             }
-        }
+        });
         if (stopped()) return {};
         const auto& ids = topology->pointIds;
         const auto visitRow = [&](int y, auto appendTriangle) {
@@ -94,13 +94,12 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
         };
         const int rows = std::max(0, height - 1);
         std::vector<PointId> cellStarts(static_cast<std::size_t>(rows) + 1, 0);
-#pragma omp parallel for schedule(static) if(parallel)
-        for (int y = 0; y < rows; ++y) {
-            if (stopped()) continue;
+        GraphicsCpu::parallelRows(rows, threads, [&](const int y) {
+            if (stopped()) return;
             PointId count = 0;
             visitRow(y, [&](auto, auto, auto) { ++count; });
             cellStarts[static_cast<std::size_t>(y) + 1] = count;
-        }
+        });
         if (stopped()) return {};
         for (int y = 0; y < rows; ++y) cellStarts[static_cast<std::size_t>(y) + 1] += cellStarts[y];
         const PointId count = cellStarts.back();
@@ -110,18 +109,15 @@ template<class Topology = NativeRangeSurfaceGeometry::Topology>
         std::visit([&](auto& cells) {
             cells.offsets.resize(static_cast<std::size_t>(count) + 1);
             cells.connectivity.resize(static_cast<std::size_t>(count) * 3);
-            // Use a local variable: MSVC does not infer captures from OpenMP clauses.
-            [[maybe_unused]] const bool parallelCells = parallel;
-#pragma omp parallel for schedule(static) if(parallelCells)
-            for (int y = 0; y < rows; ++y) {
-                if (stopped()) continue;
+            GraphicsCpu::parallelRows(rows, threads, [&](const int y) {
+                if (stopped()) return;
                 PointId cell = cellStarts[y];
                 visitRow(y, [&](PointId a, PointId b, PointId c) {
                     const auto at = static_cast<std::size_t>(cell) * 3;
                     cells.offsets[static_cast<std::size_t>(cell++)] = at;
                     cells.connectivity[at] = a; cells.connectivity[at + 1] = b; cells.connectivity[at + 2] = c;
                 });
-            }
+            });
             cells.offsets[static_cast<std::size_t>(count)] = count * 3;
         }, topology->cells);
     }
@@ -154,7 +150,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     const GraphicsRangeReader source(frameHandle);
     const int width = frame.width;
     const auto samples = static_cast<std::size_t>(width) * frame.height;
-    [[maybe_unused]] const bool parallel = samples >= 65536U;
+    const int threads = samples >= kParallelSurfaceSamples ? 0 : 1;
     output.topology = std::move(topology);
     const auto points = output.topology->validIndices.size();
     output.xyz.resize(points * 3); output.heights.resize(points);
@@ -163,14 +159,12 @@ template<class Geometry = NativeRangeSurfaceGeometry>
     const bool rgb = bool(source.color());
     output.intensity.resize(intensity ? points : 0); output.confidence.resize(confidence ? points : 0);
     output.rgb.resize(rgb ? points * 3 : 0);
-    // Same row-major points and fields as the synchronous renderer, with fewer
-    // team launches. No additional simultaneous derived OpenMP job is allowed.
+    // One pass over the points for all fields, in blocks of the row-major order.
     source.visitPositions([&](const auto& positions) {
-        // Use a local variable: MSVC does not infer captures from OpenMP clauses.
-        [[maybe_unused]] const bool parallelBlocks = parallel;
-#pragma omp parallel for schedule(static) if(parallelBlocks)
-        for (std::ptrdiff_t block = 0; block < static_cast<std::ptrdiff_t>(points); block += 4096) {
-            if (stopped()) continue;
+        const auto blocks = (static_cast<std::ptrdiff_t>(points) + 4095) / 4096;
+        GraphicsCpu::parallelRows(blocks, threads, [&](const std::ptrdiff_t index) {
+            if (stopped()) return;
+            const std::ptrdiff_t block = index * 4096;
             const auto count = std::min<std::ptrdiff_t>(4096, static_cast<std::ptrdiff_t>(points) - block);
             const auto* const indices = output.topology->validIndices.data() + block;
             std::array<int, 4096> columns, rows;
@@ -195,7 +189,7 @@ template<class Geometry = NativeRangeSurfaceGeometry>
                     auto* const target = output.rgb.data() + (block + i) * 3;
                     target[0] = color.red; target[1] = color.green; target[2] = color.blue;
                 }
-        }
+        });
     });
     if (stopped()) return std::nullopt;
     const auto rangeOf = [&](const std::vector<float>& values) -> std::optional<Range> {

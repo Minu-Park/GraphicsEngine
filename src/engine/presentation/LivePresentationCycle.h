@@ -259,6 +259,8 @@ public:
 #ifdef GRAPHICSENGINE_TESTING
     /** Test-only: the resume timer, for inspection of its state. */
     [[nodiscard]] QTimer* resumeTimer() const noexcept { return m_resumeTimer; }
+    /** Test-only: an ordinary timer observation on a deterministic cycle clock. */
+    void resumeTimeoutAtElapsedForTest(qint64 elapsedNs) { onResumeTimeoutAtElapsed(elapsedNs); }
     /** Test-only: the single-threaded analysis pool, for worker gating. */
     [[nodiscard]] QThreadPool& analysisPool() noexcept { return m_analysisPool; }
     /** Test-only: the calculation watcher, for inspection of its state. */
@@ -269,8 +271,17 @@ public:
     {
         return m_diagnosticTiming;
     }
-    /** Drops every recorded cycle timing sample. */
-    void resetDiagnosticTiming() { m_diagnosticTiming = {}; }
+    /** Capped timer notifications received before their cycle deadline, in this diagnostic epoch. */
+    [[nodiscard]] quint64 diagnosticEarlyResumeWakes() const noexcept { return m_diagnosticEarlyResumeWakes; }
+    /** Greatest remaining time at such a notification, in nanoseconds. */
+    [[nodiscard]] quint64 diagnosticEarlyResumeMaxNs() const noexcept { return m_diagnosticEarlyResumeMaxNs; }
+    /** Drops every recorded cycle timing sample and early notification count. */
+    void resetDiagnosticTiming()
+    {
+        m_diagnosticTiming = {};
+        m_diagnosticEarlyResumeWakes = 0;
+        m_diagnosticEarlyResumeMaxNs = 0;
+    }
 
     /**
      * Slack after a settled cycle: 25% of the measured processing wall time,
@@ -297,12 +308,14 @@ private:
         std::uint64_t serial = 0;
         quint64 diagnosticEpoch = 0;
         QElapsedTimer elapsed;
+        qint64 resumeNotBeforeNs = 0; // minimum cycle elapsed time, captured when capped slack is planned
         bool applied = false;
         bool hadLiveAnalysis = false;
         std::shared_ptr<BarrierState> barrier;
     };
 
     void onCalculationFinished();
+    void onResumeTimeoutAtElapsed(qint64 elapsedNs);
     void tryResumeAfterBarrier();
 
     Callbacks m_callbacks;
@@ -315,6 +328,8 @@ private:
     qint64 m_lastCostUs = 0;
     int m_resumeDelayMs = 0;
     GraphicsDiagnosticTiming m_diagnosticTiming;
+    quint64 m_diagnosticEarlyResumeWakes = 0;
+    quint64 m_diagnosticEarlyResumeMaxNs = 0;
     QTimer* m_resumeTimer = nullptr;
     // Declared pool before watcher: the watcher is destroyed first, so no
     // finished signal reaches the owner; the pool destructor then joins.

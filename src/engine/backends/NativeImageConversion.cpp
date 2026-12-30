@@ -1,5 +1,6 @@
 #include "engine/backends/NativeImageConversion.h"
 
+#include "data/GraphicsWorkerPool.h"
 #include "data/detail/BayerRasterRows.h"
 #include "data/detail/ColorDecodeRows.h"
 
@@ -11,7 +12,6 @@
 
 #include <QBitArray>
 #include <QCoreApplication>
-#include <QThread>
 
 #include <algorithm>
 #include <array>
@@ -19,7 +19,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <omp.h>
 #include <utility>
 #include <vector>
 
@@ -66,13 +65,6 @@ struct WritableImageRows
     const std::size_t width = static_cast<std::size_t>(size.width());
     const std::size_t requiredRows = (pixelThreshold + width - 1U) / width;
     return static_cast<std::size_t>(size.height()) >= requiredRows;
-}
-
-[[nodiscard]] int conversionWorkerThreadCount(const int requestedLimit) noexcept
-{
-    return requestedLimit > 0
-        ? requestedLimit
-        : std::max(1, QThread::idealThreadCount());
 }
 
 [[nodiscard]] uchar scaleToByte(const std::uint32_t value, const int bitCount)
@@ -371,7 +363,7 @@ struct MonoWindow
 // Resolve the reader and writer before entering the loop. The same walk
 // handles full rasters, clipped/aligned tiles and nearest-source sampling.
 template<int PackedBits = 0, typename ReadCode, typename MapCode>
-void writeMonoRows(const MonoSourceRows& source, QImage& output, const int workerThreadCount,
+void writeMonoRows(const MonoSourceRows& source, QImage& output, const int maxWorkerThreads,
                    const std::size_t parallelThreshold, const ReadCode readCode, const MapCode mapCode)
 {
     using Pixel = decltype(mapCode(0U));
@@ -381,9 +373,9 @@ void writeMonoRows(const MonoSourceRows& source, QImage& output, const int worke
     const bool oneToOne = size == source.size;
     const int width = size.width();
     const int height = size.height();
+    const int threadLimit = shouldParallelizeRows(size, parallelThreshold) ? maxWorkerThreads : 1;
 
-#pragma omp parallel for schedule(static) num_threads(workerThreadCount) if(workerThreadCount > 1 && shouldParallelizeRows(size, parallelThreshold))
-    for (int y = 0; y < height; ++y)
+    GraphicsCpu::parallelRows(height, threadLimit, [=](const int y)
     {
         const int sourceY = oneToOne ? y : sourceCoordinate(y, height, source.size.height());
         const auto* row = source.bits + static_cast<qsizetype>(sourceY) * source.stride;
@@ -409,7 +401,7 @@ void writeMonoRows(const MonoSourceRows& source, QImage& output, const int worke
             const int sourceX = oneToOne ? x : sourceCoordinate(x, width, source.size.width());
             target[x] = mapCode(readCode(row, sourceX));
         }
-    }
+    });
 }
 
 template<typename MapCode>
@@ -421,11 +413,9 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
     const auto* firstRow = frame.data() + static_cast<std::size_t>(rect.y()) * frame.stride;
     const MonoSourceRows rows{firstRow + offset, frame.stride, rect.size()};
     const bool packedFormat = plan.decoder == Decoder::PackedMono;
-    const auto threshold = packedFormat ? kLightweightOpenMpPixelThreshold : kStandardOpenMpPixelThreshold;
-    const int threads = maxWorkerThreads > 0 || packedFormat
-        ? conversionWorkerThreadCount(maxWorkerThreads) : omp_get_max_threads();
+    const auto threshold = packedFormat ? kLightweightParallelPixelThreshold : kStandardParallelPixelThreshold;
     const auto run = [&](auto readCode) {
-        writeMonoRows(rows, output, threads, threshold, readCode, mapCode);
+        writeMonoRows(rows, output, maxWorkerThreads, threshold, readCode, mapCode);
     };
 
     switch (plan.monoRows)
@@ -433,7 +423,7 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
     case MonoRows::Packed:
         if (plan.componentBits == 12)
         {
-            writeMonoRows<12>(rows, output, threads, threshold, packedMonoCode<12>, mapCode);
+            writeMonoRows<12>(rows, output, maxWorkerThreads, threshold, packedMonoCode<12>, mapCode);
             break;
         }
         [[fallthrough]];
@@ -543,9 +533,9 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
     const WritableImageRows outputRows(converted);
     if (!outputRows)
         return {};
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kLightweightOpenMpPixelThreshold))
-    for (int y = 0; y < conversionSize.height(); ++y)
+    GraphicsCpu::parallelRows(conversionSize.height(),
+        shouldParallelizeRows(conversionSize, kLightweightParallelPixelThreshold) ? maxWorkerThreads : 1,
+        [=, &frame](const int y)
     {
         const int sourceY = sourceCoordinate(
             y, conversionSize.height(), frame.height);
@@ -560,7 +550,7 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
                 ? 255
                 : 0;
         }
-    }
+    });
     return converted;
 }
 
@@ -588,9 +578,9 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
     const WritableImageRows outputRows(converted);
     if (!outputRows)
         return {};
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
-    for (int y = 0; y < conversionSize.height(); ++y)
+    GraphicsCpu::parallelRows(conversionSize.height(),
+        shouldParallelizeRows(conversionSize, kStandardParallelPixelThreshold) ? maxWorkerThreads : 1,
+        [=, &frame](const int y)
     {
         const int sourceY = area.y() + sourceCoordinate(
             y, conversionSize.height(), area.height());
@@ -609,7 +599,7 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
             if (hasAlpha)
                 pixel[3] = scaleToByte(codes.alpha, componentBits);
         }
-    }
+    });
     return converted;
 }
 
@@ -638,9 +628,9 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
     const WritableImageRows outputRows(converted);
     if (!outputRows)
         return {};
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
-    for (int y = 0; y < conversionSize.height(); ++y)
+    GraphicsCpu::parallelRows(conversionSize.height(),
+        shouldParallelizeRows(conversionSize, kStandardParallelPixelThreshold) ? maxWorkerThreads : 1,
+        [=, &frame](const int y)
     {
         const int sourceY = sourceCoordinate(
             y, conversionSize.height(), frame.height);
@@ -659,7 +649,7 @@ void writeNativeMonoRows(const GraphicsImageReader& frame, const Plan& plan, con
             if (hasAlpha)
                 pixel[3] = scaleToByte(codes.alpha, componentBits);
         }
-    }
+    });
     return converted;
 }
 
@@ -689,12 +679,12 @@ bool convertBayer8FullInto(
     const graphics::detail::Bayer8Rows rows{
         frame.data(), static_cast<std::size_t>(frame.stride), frame.width, frame.height,
         graphics::detail::bayer8Cell(bayerPhase(pattern))};
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(size, kExpensiveOpenMpPixelThreshold))
-    for (int y = 0; y < frame.height; ++y)
+    GraphicsCpu::parallelRows(frame.height,
+        shouldParallelizeRows(size, kExpensiveParallelPixelThreshold) ? maxWorkerThreads : 1,
+        [&](const int y)
     {
         graphics::detail::demosaicBayer8Row(rows, y, outputRows[y]);
-    }
+    });
     return true;
 }
 
@@ -748,18 +738,18 @@ bool convertBayer8FullInto(
             return fast;
     }
     QImage converted(conversionSize, sampleFormat);
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
     const WritableImageRows outputRows(converted);
     if (!outputRows)
         return {};
     const graphics::detail::BayerRasterRows rows(frame, bayerPhase(pattern), componentBits,
         {region.x(), region.y(), region.width(), region.height(),
          conversionSize.width(), conversionSize.height(), rgbMask});
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
-    for (int y = 0; y < conversionSize.height(); ++y)
+    GraphicsCpu::parallelRows(conversionSize.height(),
+        shouldParallelizeRows(conversionSize, kExpensiveParallelPixelThreshold) ? maxWorkerThreads : 1,
+        [&](const int y)
     {
         rows.write(y, outputRows[y]);
-    }
+    });
     return converted;
 }
 
@@ -799,10 +789,12 @@ bool convertBayer8FullInto(
     }();
     const graphics::detail::BiColorRows rows(frame, phase, componentBits,
         {0, 0, frame.width, frame.height, conversionSize.width(), conversionSize.height(), rgbMask});
-    const int workerThreadCount = conversionWorkerThreadCount(maxWorkerThreads);
-#pragma omp parallel for num_threads(workerThreadCount) if(shouldParallelizeRows(conversionSize, kExpensiveOpenMpPixelThreshold))
-    for (int y = 0; y < conversionSize.height(); ++y)
+    GraphicsCpu::parallelRows(conversionSize.height(),
+        shouldParallelizeRows(conversionSize, kExpensiveParallelPixelThreshold) ? maxWorkerThreads : 1,
+        [&](const int y)
+    {
         rows.write(y, outputBase + static_cast<qsizetype>(y) * outputStride);
+    });
     return converted;
 }
 
@@ -841,26 +833,12 @@ bool convertBayer8FullInto(
 
     const graphics::detail::Ycbcr422Rows rows(sourceData, static_cast<std::size_t>(stride), cbFirst,
         {0, 0, width, height, conversionSize.width(), conversionSize.height(), rgbMask});
-    const auto convertRow = [&](const int y)
+    GraphicsCpu::parallelRows(conversionSize.height(),
+        shouldParallelizeRows(conversionSize, kStandardParallelPixelThreshold) ? maxWorkerThreads : 1,
+        [&](const int y)
     {
         rows.write(y, outputBase + static_cast<qsizetype>(y) * outputStride);
-    };
-    if (maxWorkerThreads > 0)
-    {
-#pragma omp parallel for schedule(static) num_threads(maxWorkerThreads) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
-        for (int y = 0; y < conversionSize.height(); ++y)
-        {
-            convertRow(y);
-        }
-    }
-    else
-    {
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(conversionSize, kStandardOpenMpPixelThreshold))
-        for (int y = 0; y < conversionSize.height(); ++y)
-        {
-            convertRow(y);
-        }
-    }
+    });
     return conversionBuffer;
 }
 
@@ -961,7 +939,7 @@ QImage windowMonoRaster(const QImage& source, const Plan& plan, ImageBufferPair&
     if (!output.isNull())
     {
         const MonoSourceRows rows{source.constBits(), source.bytesPerLine(), source.size()};
-        writeMonoRows(rows, output, omp_get_max_threads(), kStandardOpenMpPixelThreshold,
+        writeMonoRows(rows, output, 0, kStandardParallelPixelThreshold,
                       [](const uchar* row, const int x) { return reinterpret_cast<const quint16*>(row)[x]; },
                       MonoWindow(plan.view));
     }

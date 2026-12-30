@@ -17,7 +17,7 @@
 namespace
 {
 /**
- * Initial OpenMP budget for one save conversion. A save worker must leave CPU
+ * Initial worker thread limit for one save conversion. A save worker must leave CPU
  * for live presentation; tune only with #428 S4 p95/FPS/RSS evidence.
  */
 constexpr int kSaveRenderThreads = 2;

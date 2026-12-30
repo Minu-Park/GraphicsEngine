@@ -12,6 +12,15 @@
 
 namespace graphics::presentation
 {
+namespace
+{
+constexpr qint64 kNanosecondsPerMillisecond = 1'000'000;
+
+int minimumCyclePeriodMs(const int maxHz) noexcept
+{
+    return maxHz > 0 ? (1000 + maxHz - 1) / maxHz : 0;
+}
+}
 
 LivePresentationCycle::LivePresentationCycle(Callbacks callbacks, QObject* parent)
     : QObject(parent)
@@ -22,7 +31,10 @@ LivePresentationCycle::LivePresentationCycle(Callbacks callbacks, QObject* paren
     m_resumeTimer = new QTimer(this);
     m_resumeTimer->setSingleShot(true);
     m_resumeTimer->setTimerType(Qt::PreciseTimer);
-    connect(m_resumeTimer, &QTimer::timeout, this, [this]() { finishAndResumeIngress(); });
+    connect(m_resumeTimer, &QTimer::timeout, this, [this]() {
+        if (m_activeWork)
+            onResumeTimeoutAtElapsed(m_activeWork->elapsed.nsecsElapsed());
+    });
     connect(&m_analysisWatcher, &QFutureWatcher<std::any>::finished, this,
             &LivePresentationCycle::onCalculationFinished);
 }
@@ -247,6 +259,29 @@ void LivePresentationCycle::setMaxHz(const int maxHz)
                          GraphicsLiveAnalysisLimits::kMaximumHz);
 }
 
+void LivePresentationCycle::onResumeTimeoutAtElapsed(const qint64 elapsedNs)
+{
+    if (!m_activeWork)
+        return;
+    // The timer is a wake-up, not a clock. Its notification cannot shorten
+    // the configured minimum period of this already-settled cycle.
+    const qint64 remainingNs = m_activeWork->resumeNotBeforeNs - elapsedNs;
+    if (remainingNs > 0)
+    {
+        if (m_callbacks.diagnosticsEnabled && m_callbacks.diagnosticsEnabled()
+            && m_callbacks.diagnosticEpoch && m_activeWork->diagnosticEpoch == m_callbacks.diagnosticEpoch())
+        {
+            ++m_diagnosticEarlyResumeWakes;
+            m_diagnosticEarlyResumeMaxNs = std::max(m_diagnosticEarlyResumeMaxNs,
+                                                    static_cast<quint64>(remainingNs));
+        }
+        m_resumeTimer->start(static_cast<int>((remainingNs + kNanosecondsPerMillisecond - 1)
+                                               / kNanosecondsPerMillisecond));
+        return;
+    }
+    finishAndResumeIngress();
+}
+
 bool LivePresentationCycle::resumeTimerActive() const
 {
     return m_resumeTimer && m_resumeTimer->isActive();
@@ -260,7 +295,7 @@ int LivePresentationCycle::decideSlackDelayMs(const qint64 costUs, const int max
     if (maxHz > 0)
     {
         delayMs = std::max(delayMs,
-                           (1000 + maxHz - 1) / maxHz - static_cast<int>(costUs / 1000));
+                           minimumCyclePeriodMs(maxHz) - static_cast<int>(costUs / 1000));
     }
     return delayMs;
 }
@@ -323,6 +358,10 @@ void LivePresentationCycle::tryResumeAfterBarrier()
         return;
     }
     m_resumeDelayMs = decideSlackDelayMs(m_lastCostUs, m_maxHz);
+    // Capture the same cap used to plan slack for this cycle. A zero cap
+    // keeps the existing adaptive-only timer behavior. Explicit finishes
+    // (for example hiding/clearing) do not go through this timer callback.
+    m_activeWork->resumeNotBeforeNs = minimumCyclePeriodMs(m_maxHz) * kNanosecondsPerMillisecond;
     if (m_resumeTimer)
     {
         m_resumeTimer->start(m_resumeDelayMs);

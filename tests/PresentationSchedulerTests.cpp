@@ -850,6 +850,65 @@ private slots:
         QCOMPARE(Cycle::decideSlackDelayMs(0, -5), 2);
     }
 
+    void cappedCycleWaitsForMonotonicDeadline_data()
+    {
+        QTest::addColumn<bool>("diagnostics");
+        QTest::newRow("diagnostics-off") << false;
+        QTest::newRow("diagnostics-on") << true;
+    }
+
+    void cappedCycleWaitsForMonotonicDeadline()
+    {
+        QFETCH(bool, diagnostics);
+        Harness harness;
+        harness.diagnostics = diagnostics;
+        harness.diagnosticEpochValue = 5;
+        harness.cycle.setMaxHz(20);
+        harness.begin();
+        const auto serial = harness.cycle.activeSerial();
+        harness.armAndComplete({});
+        QVERIFY(harness.cycle.resumeTimerActive());
+        QCOMPARE(harness.pauses, 1);
+
+        // A timer observation may precede the monotonic deadline.
+        // Keep this ordinary 20 Hz cycle active until its measured period has elapsed.
+        harness.cycle.resumeTimeoutAtElapsedForTest(45'500'000);
+        QCOMPARE(harness.resumes, 0);
+        QVERIFY(harness.cycle.isActive());
+        QCOMPARE(harness.cycle.activeSerial(), serial);
+        QCOMPARE(harness.cycle.resumeTimer()->interval(), 5);
+        QVERIFY(harness.cycle.resumeTimerActive());
+
+        harness.cycle.resumeTimeoutAtElapsedForTest(49'999'999);
+        QCOMPARE(harness.resumes, 0);
+        QCOMPARE(harness.cycle.activeSerial(), serial);
+        QCOMPARE(harness.cycle.resumeTimer()->interval(), 1);
+        QVERIFY(harness.cycle.resumeTimerActive());
+
+        harness.cycle.resumeTimeoutAtElapsedForTest(50'000'000);
+        QCOMPARE(harness.resumes, 1);
+        QVERIFY(!harness.cycle.isActive());
+        QVERIFY(!harness.cycle.resumeTimerActive());
+        QCOMPARE(harness.cycle.diagnosticEarlyResumeWakes(), quint64(diagnostics ? 2 : 0));
+        QCOMPARE(harness.cycle.diagnosticEarlyResumeMaxNs(), quint64(diagnostics ? 4'500'000 : 0));
+        harness.cycle.resetDiagnosticTiming();
+        QCOMPARE(harness.cycle.diagnosticEarlyResumeWakes(), quint64(0));
+        QCOMPARE(harness.cycle.diagnosticEarlyResumeMaxNs(), quint64(0));
+    }
+
+    void cappedCycleExplicitFinishDoesNotWaitForDeadline()
+    {
+        Harness harness;
+        harness.cycle.setMaxHz(20);
+        harness.begin();
+        harness.armAndComplete({});
+        QVERIFY(harness.cycle.resumeTimerActive());
+        QVERIFY(harness.cycle.finishAndResumeIngress());
+        QCOMPARE(harness.resumes, 1);
+        QVERIFY(!harness.cycle.isActive());
+        QVERIFY(!harness.cycle.resumeTimerActive());
+    }
+
     void noLiveBindingLeftFinishesWithoutSlack()
     {
         Harness harness;

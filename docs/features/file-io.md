@@ -274,7 +274,7 @@ For file inputs, both 3D views of one organized grid follow the row and column d
 
 The internal `GraphicsViewerFileOperations` owns the Open and Save operations of one viewer: the dialogs, the decode worker with its one waiting Open, the save coordinator and the save progress text. The viewer commits a decoded scene and captures the data to save.
 
-`GraphicsSaveCoordinator` admits one engine save at a time. The toolbar action `GraphicsEngine::saveCurrentData()` and the numeric image action `GraphicsEngine::saveCurrentImage()` share one request path: after the dialog the immutable request moves to the coordinator and the call returns to the GUI event loop; a dedicated single worker executes rendered conversion, format encoding and staged publication. The 2D backends only supply the save source and no longer own a save entry point. The engine checks the occupied slot before capturing a snapshot or opening the dialog and returns silently; the coordinator still rejects a reentrant submission as `Busy`, and neither path starts a second writer or presents a refusal. The coordinator retains the request on the submitting thread until completion, so shared source owners are released there rather than on the worker. Save conversion uses a bounded OpenMP team.
+`GraphicsSaveCoordinator` admits one engine save at a time. The toolbar action `GraphicsEngine::saveCurrentData()` and the numeric image action `GraphicsEngine::saveCurrentImage()` share one request path: after the dialog the immutable request moves to the coordinator and the call returns to the GUI event loop; a dedicated single worker executes rendered conversion, format encoding and staged publication. The 2D backends only supply the save source and no longer own a save entry point. The engine checks the occupied slot before capturing a snapshot or opening the dialog and returns silently; the coordinator still rejects a reentrant submission as `Busy`, and neither path starts a second writer or presents a refusal. The coordinator retains the request on the submitting thread until completion, so shared source owners are released there rather than on the worker. Save conversion uses a bounded worker thread limit.
 
 An accepted save emits `saveStarted(jobId, path)` after `GraphicsEngineChrome` shows a status-bar bubble immediately after the summary label. The bubble contains a GE-local palette-painted wait spinner and the elided file name, exposes the full destination through its tooltip and accessible description, and disables Save until completion. On the GUI thread the engine hides the bubble and restores normal Save availability before emitting exactly one `saveFinished(jobId, path, success, error)`. Success then has no result UI and keeps the existing `qInfo` record. Failure keeps the existing `qWarning`, and after `saveFinished` a live engine shows `GraphicsEngineMessageBox::saveFailed()`: the critical box names the chosen destination, states that any existing file there was not changed, and carries the writer error as detail. The Open and Save dialogs run nested event loops; if the viewer is closed inside one, the request is dropped and the engine is not used afterwards. A save is not a long task: it emits neither `longTaskStarted` nor `longTaskFinished`, so a consumer's long-task presentation does not cover the viewer while a file is written and an overlapping load or derived build keeps its own begin/end pairing. The request holds the data captured when Save was invoked; `clearData()`, frame replacement and source switching during the write do not change the file. Destroying the engine rejects new submissions and waits for the active save before the rest of teardown, so the published file is complete, staging siblings are removed, and no completion is presented for a destroyed viewer. That wait lasts as long as the remaining encode; saves cannot be cancelled.
 
@@ -337,8 +337,8 @@ channels keep 32 or 64 bits. The native save refuses missing samples and any
 coverage report that leaves a cell Unavailable or Unknown, with a reason that
 recommends GFD. The rendered image save keeps its existing display conversion.
 Display windows live in copied display options and do not modify samples.
-Cropped native tiles use the full source window. No presentation queue or OpenMP
-budget is changed.
+Cropped native tiles use the full source window. No presentation queue or worker
+thread budget is changed.
 
 | Entry/action | Export or analysis contract |
 | --- | --- |
@@ -382,7 +382,7 @@ payload derives its status from triangle cells: zero polygons report
 `No 3D frame`, including sparse finite samples with retained points/picking maps.
 At least one triangle restores the pixel/value summary. Other render paths keep
 their existing data-presence rules. This path adds no RangeFrame, physical
-units, presentation queue, or OpenMP region.
+units, presentation queue or parallel region.
 
 
 ### File Loading

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- All parallel loops of GraphicsEngine use a worker pool whose idle threads sleep: the geometry of organized Ranges (surfaces, point clouds and their row index), and image and range conversion. A surface with fewer than 65,536 samples stays on the calling thread. The headless profile uses the pool too. GraphicsEngine no longer needs an OpenMP runtime.
 - Presentation admission counts separate host-local views of one broker backing only once while retaining each view’s own lifetime, so a reference-only frame no longer adds duplicate pending bytes.
 - A completed source commit that a synchronous display callback clears or replaces no longer reinstates the old frame's presentation byte accounting. Applied outcomes remain counted, and current retained bytes reflect the actual source root.
 - Fixed-buffer publication accepts atomic batches using more than sixteen distinct granted slots, within the existing frame and storage-reference limits.
@@ -143,6 +144,7 @@
 - Settings preserves the precise manual Height, other Rainbow field, and 32-bit image display ranges when unrelated options change. Range inputs accept fine decimal and scientific notation.
 
 - The Y-axis range editor of a plot takes a complete number such as `1.5` before it applies it. A Live histogram no longer replaces a bin width or bin count while it is being edited.
+- A configured Live analysis rate cap keeps each normally paced cycle active until its monotonic minimum period has elapsed, even if the resume timer notifies early.
 
 - Rectangle ROI Projection on uniform calibrated Range grids now uses the actual rotated angle for physical profile distances instead of rounding the local directions to integer grid steps.
 

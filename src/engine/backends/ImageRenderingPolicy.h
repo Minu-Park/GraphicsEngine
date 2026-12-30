@@ -21,7 +21,7 @@ struct Profile
 };
 
 // One profile per format applies on every platform. Release builds with
-// OpenMP and Qt 6.12 were measured on a 15-core Apple M5 Pro (Cocoa, DPR 2)
+// Qt 6.12 was measured on a 15-core Apple M5 Pro (Cocoa, DPR 2)
 // and a 12-core Intel i7-12700KF (Windows 11, DPR 1).
 // - GUI submit p95 (setup, ms/MP) takes the larger of the two fits for each
 //   term. For 8-bit Bayer both terms are the Windows fit. For packed Mono12

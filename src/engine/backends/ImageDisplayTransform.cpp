@@ -1,5 +1,6 @@
 #include "ImageDisplayTransform.h"
 
+#include "data/GraphicsWorkerPool.h"
 #include "engine/backends/ImageConversionPolicy.h"
 #include "engine/backends/NativeImageConversion.h"
 #include "engine/backends/NativePixelDecoding.h"
@@ -20,7 +21,7 @@ namespace
 {
     return size.width() > 0 && size.height() > 0
         && static_cast<std::size_t>(size.width()) * static_cast<std::size_t>(size.height())
-            >= kStandardOpenMpPixelThreshold;
+            >= kStandardParallelPixelThreshold;
 }
 
 }
@@ -160,8 +161,7 @@ QImage ImageDisplayTransform::buildMaskedRgbImage()
     const qsizetype outputStride = output.bytesPerLine();
     const int width = size.width();
 
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(size))
-    for (int y = 0; y < size.height(); ++y)
+    GraphicsCpu::parallelRows(size.height(), shouldParallelizeRows(size) ? 0 : 1, [=](const int y)
     {
         const uchar* const input = sourceBits + static_cast<qsizetype>(y) * sourceStride;
         uchar* const line = outputBits + static_cast<qsizetype>(y) * outputStride;
@@ -177,7 +177,7 @@ QImage ImageDisplayTransform::buildMaskedRgbImage()
                 dst[3] = src[3];
             }
         }
-    }
+    });
     return output;
 }
 
@@ -195,8 +195,7 @@ QImage ImageDisplayTransform::buildLayerImage()
     const int width = size.width();
 
     // QColor conversions are pure value operations, so rows are independent.
-#pragma omp parallel for schedule(static) if(shouldParallelizeRows(size))
-    for (int y = 0; y < size.height(); ++y)
+    GraphicsCpu::parallelRows(size.height(), shouldParallelizeRows(size) ? 0 : 1, [=](const int y)
     {
         const auto* sourceLine = reinterpret_cast<const QRgb*>(sourceBits + static_cast<qsizetype>(y) * sourceStride);
         auto* targetLine = reinterpret_cast<QRgb*>(outputBits + static_cast<qsizetype>(y) * outputStride);
@@ -276,7 +275,7 @@ QImage ImageDisplayTransform::buildLayerImage()
             }
             targetLine[x] = filtered.rgba();
         }
-    }
+    });
 
     return output;
 }

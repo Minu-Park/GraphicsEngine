@@ -39,7 +39,7 @@ Apply [AGENTS.md](../AGENTS.md) once. Consult [MEMORY.md](../MEMORY.md) only for
 | Standalone Workbench and portable consumer | [Workbench architecture](../workbench/ARCHITECTURE.md), [build and run](../workbench/README.md) | [portable consumer](../workbench/portable/README.md), [ownership](architecture/ownership.md) |
 | Build, native and headless SDK validation | [build](operations/build.md) | [validation](operations/validation.md) |
 | Native live harness and measurement acceptance | [live-harness](operations/live-harness.md) | [validation](operations/validation.md) |
-| Performance, OpenMP, 127 MP, native comparison | [performance](operations/performance.md) | [presentation](architecture/presentation.md) |
+| Performance, worker pool, 127 MP, native comparison | [performance](operations/performance.md) | [presentation](architecture/presentation.md) |
 | Frame-plane benchmark | [frame-plane-benchmark](operations/frame-plane-benchmark.md) | [frame-plane](architecture/frame-plane.md) |
 | Existing architectural and compatibility constraints | [boundary-debt](architecture/boundary-debt.md) | [ownership](architecture/ownership.md) |
 

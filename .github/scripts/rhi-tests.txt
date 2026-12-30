@@ -51,6 +51,7 @@ GraphicsEngineSettingsPanelTests
 GraphicsEngineSharedBrokerTests
 GraphicsEngineSnapshotAnalysisTests
 GraphicsEngineSourceTabsTests
+GraphicsEngineWorkerPoolTests
 GraphicsFrameSliceTests
 GraphicsRhiDrawCoreTests
 IpcChannelTests

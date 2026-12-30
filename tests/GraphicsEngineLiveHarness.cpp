@@ -8,6 +8,8 @@
  */
 
 #include "GraphicsImageFixture.h"
+#include "data/GraphicsWorkerPool.h"
+
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFileDialog.h"
 #include "engine/GraphicsFrameInternals.h"
@@ -135,8 +137,7 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
     float* const intensityData = intensityRegion.data();
     const double phase = static_cast<double>(frameIndex) * 0.2;
     const int band = static_cast<int>(((frameIndex / 10U) * 200U) % static_cast<std::uint64_t>(kLargeRangeHeight));
-#pragma omp parallel for schedule(static)
-    for (int y = 0; y < kLargeRangeHeight; ++y)
+    GraphicsCpu::parallelRows(kLargeRangeHeight, 0, [=](const int y)
     {
         const bool invalidRow = std::abs(y - band) < 40;
         for (int x = 0; x < kLargeRangeWidth; ++x)
@@ -147,7 +148,7 @@ RangeFrame makeLargeRangeFrame(GraphicsFrameAssembler& builder, const std::uint6
                 : static_cast<float>(3.0 * std::sin(x * 0.004 + phase) + 2.0 * std::cos(y * 0.003));
             intensityData[index] = static_cast<float>((x / 16 + y / 16) % 256);
         }
-    }
+    });
     GraphicsResourceSamples samples(
         builder, "live.range." + std::to_string(builder.content().sourceComponents.size()), {},
         kLargeRangeWidth, kLargeRangeHeight);

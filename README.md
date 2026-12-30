@@ -22,7 +22,6 @@ and the independent portable consumer. Both use real GraphicsEngine frame data a
 - CMake 3.21 or newer and a C++17 compiler.
 - Qt 6.12 or newer for the full visualization target, with Widgets, Xml, Concurrent, GuiPrivate, and ShaderTools.
 - VTK file I/O modules (data-model, geometry/image I/O, XML/PLY) only when the optional VTK file codecs are enabled; the 3D Viewer itself needs no VTK or Qt OpenGL modules.
-- OpenMP C++ support for the full visualization target. The contracts target does not export OpenMP.
 - libtiff development files are required for TIFF loading and lossless TIFF saving.
   Set `GRAPHICSENGINE_TIFF_ROOT` or add the installation prefix to `CMAKE_PREFIX_PATH`.
   If no `TIFF::TIFF` target is found, CMake fetches and builds libtiff v4.7.1 from
@@ -39,7 +38,7 @@ target_link_libraries(consumer PRIVATE GraphicsEngine::Viewer)
 
 ### Frame types only
 
-A consumer that only reads or creates frames, such as a device plugin, links `GraphicsEngine::Contracts` and includes one header. It needs no Qt, VTK, OpenMP or compiled GraphicsEngine library.
+A consumer that only reads or creates frames, such as a device plugin, links `GraphicsEngine::Contracts` and includes one header. It needs no Qt, VTK or compiled GraphicsEngine library.
 
 ```cpp
 #include <GraphicsEngine/GraphicsFrame.h>
@@ -102,7 +101,6 @@ Live producers submit a `GraphicsFrame` through `GraphicsViewer::setFrame()` wit
 
 - The RHI 3D child is preinitialized with every engine instance so a later 2D-to-3D switch does not create a native rendering context during the visible transition; reuse that child rather than recreating it.
 - Surface conversion materializes the full organized `RangeFrame` grid for 3D presentation so rendered geometry remains exact; peak-memory and apply-time measurement remain open performance work.
-- Several conversion/render loops use OpenMP without a module-owned concurrency budget.
 - Range analysis can copy and process a complete frame on the GUI thread.
 
 These are active hardening items, not accepted performance claims. See [architecture constraints](docs/architecture/boundary-debt.md) and the [documentation index](docs/INDEX.md).

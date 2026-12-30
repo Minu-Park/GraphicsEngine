@@ -2,6 +2,7 @@
  * @brief Private continuous native ingress measurement; no product policy changes.
  */
 #include "../GraphicsImageFixture.h"
+#include "data/GraphicsWorkerPool.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/GraphicsFrameInternals.h"
 #include <QApplication>
@@ -16,7 +17,6 @@
 #include <QSysInfo>
 #include <QWindow>
 #include <QTimer>
-#include <omp.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -206,7 +206,7 @@ int main(int argc, char** argv)
     QJsonObject report{{"schema", 1}, {"errors", errors}, {"sources", sources},
         {"meta", QJsonObject{{"gitDescribe", GRAPHICSENGINE_PERF_GIT_DESCRIBE}, {"qt", qVersion()},
             {"buildType", GRAPHICSENGINE_PERF_BUILD_TYPE}, {"os", QSysInfo::prettyProductName()},
-            {"qpaPlatform", QGuiApplication::platformName()}, {"openmpThreads", omp_get_max_threads()},
+            {"qpaPlatform", QGuiApplication::platformName()}, {"workerThreads", GraphicsCpu::workerPoolThreads()},
             {"dpr", engine.devicePixelRatioF()}, {"mixed", mixed}, {"seconds", seconds}, {"warmupSeconds", warmup},
             {"pendingCapBytes", double(options.presentation.maxPendingBytes)},
             {"normalBytes", double(imageBytes(normal).size())}, {"largeBytes", double(largeBytes)},
