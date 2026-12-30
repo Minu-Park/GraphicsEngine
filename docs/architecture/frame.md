@@ -239,7 +239,11 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   `GraphicsFieldReader::physical()` and its loops apply the scale and the offset of a field to
   the integer itself, so 2^53 + 1 with the offset -2^53 is 1.
 - `readRow()` converts a row and refuses a type that cannot hold every value,
-  unless the caller allows the loss. `view<T>()` gives the samples themselves if
+  unless the caller allows the loss. An exact floating destination whose
+  significand can hold the wide integer channel receives the stored integer
+  directly, without conversion through double; missing samples remain NaN.
+  A floating `AllowLoss` read retains the double-valued conversion.
+  `view<T>()` gives the samples themselves if
   the memory already holds aligned numbers of that type. `visit()` compiles a
   loop for the kind of storage and is meant for whole images.
 - The channels of a standard format come from the table in

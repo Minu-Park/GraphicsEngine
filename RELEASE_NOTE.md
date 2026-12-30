@@ -3,6 +3,7 @@
 ## Unreleased
 
 - VTI and VTS preserve signed and unsigned Range fields, including incomplete integer channels and complete 33–53-bit channels. Their arrays use the smallest exact integer container, widened containers retain the original significant bits separately from the measurement descriptor, and missing integer samples have invalid marks rather than changing the field to Float64.
+- Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
 
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
 

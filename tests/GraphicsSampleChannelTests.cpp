@@ -1354,6 +1354,66 @@ void testIntegersThatDoubleRounds() {
     require(!reader.isComplete() && reader.exactValue(0, 0)->as<u64>() == maskForBits(64) && !reader.exactValue(1, 0)
         && !reader.value(1, 0) && !reader.readRow(0, 0, row, 2) && reader.readRow(0, 0, row, 1), "missing samples differ");
 }
+/** Exact floating destinations must retain wide codes when their own
+ * significand is sufficient, independently of value()/AllowLoss's double. */
+void testExactWideFloatingRows() {
+    constexpr int width = 4;
+    constexpr int digits = std::numeric_limits<long double>::digits;
+    for (const int bits : {54, 64}) {
+        const u64 mask = maskForBits(bits), sign = u64{1} << (bits - 1);
+        for (const bool isSigned : {false, true}) {
+            const auto type = isSigned ? GraphicsSampleType::Signed : GraphicsSampleType::Unsigned;
+            const std::vector<u64> codes{
+                isSigned ? sign - 1U : mask,
+                isSigned ? sign + 1U : (u64{1} << 53U) + 1U,
+                bits == 64 ? (u64{1} << 53U) + 1U : (u64{1} << 52U) + 1U,
+                0U};
+            const bool representable = bits - (isSigned ? 1 : 0) <= digits;
+            for (const bool big : {false, true}) {
+                const auto order = big ? GraphicsSampleByteOrder::BigEndian : GraphicsSampleByteOrder::LittleEndian;
+                for (const bool missingFinal : {false, true}) {
+                    g_context = std::string("exact long double ") + std::to_string(bits)
+                        + (isSigned ? " signed" : " unsigned") + (big ? " BE" : " LE")
+                        + (missingFinal ? " one unreceived sample" : " complete");
+                    // A valid producer observation of a wide scalar row.
+                    // The final sample may be wholly unreceived.
+                    const int present = width - int(missingFinal);
+                    std::vector<u8> bytes(usize(present) * 8U);
+                    for (int x = 0; x < present; ++x)
+                        writeWord(bytes, usize(x) * 8U, codes[usize(x)], 64, big);
+                    const auto fixture = makeHandSingle(width, 1, bytes, makeChannel(GraphicsChannelRole::Mono,
+                        type, bits, position(0U, 0U, 64U, 1U, {}, width * 64, 64, order)));
+                    const auto reader = fixture.reader();
+                    require(static_cast<bool>(reader), "valid declared scalar observation was refused");
+                    long double exact[width]{}, lossy[width]{};
+                    require(reader.readRow(0, 0, exact, width) == representable,
+                        "Exact did not respect destination precision");
+                    require(reader.readRow(0, 0, lossy, width, GraphicsSampleConversion::AllowLoss),
+                        "AllowLoss refused a valid floating destination");
+                    for (int x = 0; x < present; ++x) {
+                        const auto code = codes[usize(x)];
+                        const auto signedCode = code < sign ? static_cast<i64>(code)
+                            : -static_cast<i64>(mask - code) - 1;
+                        const long double expected = isSigned ? static_cast<long double>(signedCode)
+                                                              : static_cast<long double>(code);
+                        const double rounded = isSigned ? static_cast<double>(signedCode) : static_cast<double>(code);
+                        require(reader.value(x, 0) == rounded && lossy[x] == static_cast<long double>(rounded),
+                            "AllowLoss or value no longer uses the nearest double");
+                        if (representable)
+                            require(exact[x] == expected, "successful Exact floating result rounded a native code");
+                    }
+                    if (missingFinal) {
+                        require(std::isnan(lossy[width - 1]), "a missing floating sample was not NaN");
+                        if (representable)
+                            require(std::isnan(exact[width - 1]), "a missing Exact floating sample was not NaN");
+                    }
+                }
+            }
+        }
+    }
+    std::printf("exact wide floating rows passed (long double digits=%d)\n", digits);
+}
+
 /** Fixed-seed layouts compare isComplete() with reading every sample, including the fast-loop paths. */
 void testCompletenessMatchesEverySample() {
     g_context = "generated completeness";
@@ -1438,7 +1498,11 @@ void testCompletenessMatchesEverySample() {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--exact-wide-floating") {
+        testExactWideFloatingRows();
+        return 0;
+    }
     usize registered = 0U, described = 0U, undescribed = 0U;
     for (const auto* it = GraphicsFormatRegistry::begin(); it != GraphicsFormatRegistry::end(); ++it) {
         ++registered; if (isUndescribed(it->name)) { ++undescribed;
@@ -1467,6 +1531,7 @@ int main() {
     testTruncation();
     testReadRowRules();
     testIntegersThatDoubleRounds();
+    testExactWideFloatingRows();
     testViews();
     testChannelWithoutBitRanges();
     testInvalidHandWrittenLayouts();

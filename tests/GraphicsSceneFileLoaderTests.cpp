@@ -10739,10 +10739,12 @@ void GraphicsSceneFileLoaderTests::storedRangeIntegersKeepTheirType_data()
     QTest::addColumn<bool>("withValidity");
     for (const QString& extension : {QStringLiteral("vti"), QStringLiteral("vts")})
     {
-        for (const int bits : {8, 16, 32, 33, 53})
+        for (const int bits : {8, 10, 12, 16, 32, 33, 53})
             for (const bool signedSamples : {false, true})
                 QTest::newRow(qPrintable(QString("%1-%2%3").arg(extension, signedSamples ? "i" : "u").arg(bits)))
                     << extension << bits << signedSamples << (bits <= 32) << (bits == 53) << signedSamples;
+        QTest::newRow(qPrintable(extension + "-u33-partial")) << extension << 33 << false << true << false << false;
+        QTest::newRow(qPrintable(extension + "-i33-partial")) << extension << 33 << true << true << true << true;
         QTest::newRow(qPrintable(extension + "-u16-with-validity")) << extension << 16 << false << true << false << true;
         QTest::newRow(qPrintable(extension + "-u16-complete")) << extension << 16 << false << false << false << false;
     }
@@ -10853,7 +10855,13 @@ void GraphicsSceneFileLoaderTests::storedRangeIntegersKeepTheirType()
         QCOMPARE(beforeRow, afterRow);
         QVERIFY(before.samples().readRow(1, 0, beforeRow.data(), 2));
         QVERIFY(after.samples().readRow(1, 0, afterRow.data(), 2));
-        QCOMPARE(beforeRow, afterRow);
+        if (partial)
+        {
+            QCOMPARE(afterRow[0], beforeRow[0]);
+            QVERIFY(std::isnan(beforeRow[1]));
+            QCOMPARE(afterRow[1], 0.0); // VTK placeholder, masked out below.
+        }
+        else QCOMPARE(beforeRow, afterRow);
     }
 
     int beforeValid = 0, afterValid = 0;
