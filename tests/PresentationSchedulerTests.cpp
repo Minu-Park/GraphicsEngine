@@ -8,6 +8,10 @@
 #include "GraphicsResourceFixture.h"
 #include "GraphicsImageFixture.h"
 #include "engine/GraphicsFrameInternals.h"
+#include "engine/GraphicsBackingAccountingIdentity.h"
+#include "backend/GraphicsEngine.h"
+#include "backend/GraphicsSharedAllocation.h"
+#include "backend/GraphicsSharedBroker.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -91,6 +95,69 @@ GraphicsSpan<std::uint8_t> makeSizedSpan(
     const std::size_t size = static_cast<std::size_t>((std::max)(declaredBytes, std::uint64_t(64)));
     GraphicsFrameAssembler builder;
     return builder.borrow<std::uint8_t>(std::move(owner), data, size, GraphicsBorrow::Immutable).value();
+}
+
+// Test-only implementation of the private capability. Two immutable
+// wrappers over the same real owner carry an explicitly assigned identity.
+// This exercises cross-module RTTI and ownership, not native broker pinning.
+class FixtureBackingView final : public GraphicsAllocation,
+                                 public graphics::storage::BackingAccountingIdentityProvider
+{
+public:
+    FixtureBackingView(std::shared_ptr<const std::vector<std::uint8_t>> owner,
+                       graphics::storage::BrokerBackingIdentity identity)
+        : GraphicsAllocation(reinterpret_cast<std::byte*>(
+              const_cast<std::uint8_t*>(owner->data())), owner->size(),
+              GraphicsAllocationOrigin::Borrowed, identity.generation,
+              GraphicsAllocationState::Published, identity.domain)
+        , m_owner(std::move(owner)), m_identity(identity) {}
+
+    bool brokerBackingIdentity(graphics::storage::BrokerBackingIdentity& identity) const noexcept override
+    {
+        identity = m_identity;
+        return true;
+    }
+
+private:
+    void destroy() noexcept override { delete this; }
+    std::shared_ptr<const std::vector<std::uint8_t>> m_owner;
+    graphics::storage::BrokerBackingIdentity m_identity;
+};
+
+class FixtureBackingAllocator final : public GraphicsFrameAllocator
+{
+public:
+    FixtureBackingAllocator(std::shared_ptr<const std::vector<std::uint8_t>> owner,
+                            graphics::storage::BrokerBackingIdentity identity)
+        : m_owner(std::move(owner)), m_identity(identity) {}
+
+    GraphicsResult<GraphicsAllocationSlice> allocate(std::size_t, std::size_t) noexcept override
+    {
+        return GraphicsFrameError::InvalidInput;
+    }
+
+    GraphicsResult<GraphicsAllocationRef> admitExternal(
+        GraphicsAllocationOrigin origin, std::size_t bytes, ExternalAllocationFactory, void*) noexcept override
+    {
+        if (origin != GraphicsAllocationOrigin::Borrowed || bytes != 16U)
+            return GraphicsFrameError::InvalidInput;
+        auto* view = new (std::nothrow) FixtureBackingView(m_owner, m_identity);
+        if (!view) return GraphicsFrameError::Allocation;
+        return GraphicsAllocationRef::adoptNew(view);
+    }
+
+private:
+    std::shared_ptr<const std::vector<std::uint8_t>> m_owner;
+    graphics::storage::BrokerBackingIdentity m_identity;
+};
+
+GraphicsSpan<std::uint8_t> fixtureBackingSpan(
+    const std::shared_ptr<const std::vector<std::uint8_t>>& owner,
+    const graphics::storage::BrokerBackingIdentity& identity, std::size_t offset)
+{
+    GraphicsFrameContext context(std::make_shared<FixtureBackingAllocator>(owner, identity));
+    GraphicsFrameAssembler builder(context);
+    return builder.borrow(owner, owner->data() + offset, 16U, GraphicsBorrow::Immutable).value();
 }
 
 void addSizedImage(
@@ -533,6 +600,9 @@ private slots:
     void oversizeExclusiveWhenEmpty();
     void oversizeRejectedWhenNotEmpty();
     void sharedStorageCountedOnce();
+    void capabilityBackingAccountingRetainsDistinctWrappers();
+    void nativeBrokerBackingAccountingRetainsDistinctPins();
+    void nativeBrokerBackingNamespacesStayDistinct();
     void sharedSlicesAndExclusiveZeroCredit();
     void latestSlotsAreNotBoundedByFifoDepth();
     void paintCountersStayStableAndReset();
@@ -2427,6 +2497,311 @@ void PresentationSchedulerTests::sharedStorageCountedOnce()
         PresentationScheduler::Mode::Configured).submission.admitted());
     QCOMPARE(scheduler.stats().pendingBytes, 60U * kMiB);
     QCOMPARE(scheduler.stats().peakPendingBytes, 60U * kMiB);
+}
+
+void PresentationSchedulerTests::capabilityBackingAccountingRetainsDistinctWrappers()
+{
+    using graphics::storage::BrokerBackingIdentity;
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    registerSources(scheduler, {"a", "b", "c"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 3, 64)));
+
+    auto owner = std::make_shared<const std::vector<std::uint8_t>>(60U * kMiB, 0x42);
+    const BrokerBackingIdentity identity{123, 1, 7, 9, 60U * kMiB, 0, 60U * kMiB, 1};
+    auto first = fixtureBackingSpan(owner, identity, 0);
+    auto second = fixtureBackingSpan(owner, identity, 16);
+    auto third = fixtureBackingSpan(owner, identity, 32);
+    QVERIFY(first.allocation().get() != second.allocation().get());
+    QVERIFY(second.allocation().get() != third.allocation().get());
+    const auto firstLife = first.allocation()->life();
+    const auto secondLife = second.allocation()->life();
+    const auto thirdLife = third.allocation()->life();
+
+    QVERIFY(submitWorker(scheduler, sizedFrame(1, "a", first),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    first = {};
+    auto applied = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(applied.has_value());
+    scheduler.markApplied(*applied);
+    applied.reset();
+    QCOMPARE(scheduler.stats().retainedBytes, 60U * kMiB);
+    QVERIFY(firstLife.alive());
+
+    GraphicsFrameAssembler unrelatedBuilder;
+    const auto unrelated = unrelatedBuilder.adopt(std::vector<std::uint8_t>(20U * kMiB)).value();
+    QVERIFY(submitWorker(scheduler, sizedFrame(2, "b", unrelated),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+
+    auto same = sizedFrame(3, "c", second);
+    {
+        GraphicsFrameAssembler builder;
+        builder.revise(same.payload);
+        addSizedImage(builder, "another", third);
+        same.payload = std::move(builder).publish().value();
+    }
+    second = {};
+    third = {};
+    QVERIFY(submitWorker(scheduler, std::move(same),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().pendingBytes, 20U * kMiB);
+    QCOMPARE(scheduler.stats().retainedBytes, 60U * kMiB);
+    QCOMPARE(scheduler.stats().physicalBytes, 80U * kMiB);
+    QVERIFY(secondLife.alive() && thirdLife.alive());
+
+    // The current root releases, but both pending wrapper owners survive.
+    scheduler.releaseCurrent();
+    QVERIFY(!firstLife.alive());
+    QVERIFY(secondLife.alive() && thirdLife.alive());
+    QCOMPARE(scheduler.stats().pendingBytes, 80U * kMiB);
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(0));
+    auto unrelatedItem = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(unrelatedItem.has_value());
+    scheduler.releaseInFlight(*unrelatedItem);
+    unrelatedItem.reset();
+    auto sameItem = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(sameItem.has_value());
+    scheduler.markApplied(*sameItem);
+    sameItem.reset();
+    QCOMPARE(scheduler.stats().retainedBytes, 60U * kMiB);
+    QVERIFY(secondLife.alive() && thirdLife.alive());
+    scheduler.releaseCurrent();
+    QVERIFY(!secondLife.alive() && !thirdLife.alive());
+    QCOMPARE(scheduler.stats().physicalBytes, std::uint64_t(0));
+
+    // A full document collects the backing once for the transaction, then
+    // each committed source owns its own wrapper. Repeated analysis retains
+    // the exact storage and does not duplicate the physical count.
+    auto rootA = fixtureBackingSpan(owner, identity, 0);
+    auto rootB = fixtureBackingSpan(owner, identity, 16);
+    const auto rootLifeA = rootA.allocation()->life();
+    const auto rootLifeB = rootB.allocation()->life();
+    PresentationScheduler::Request document;
+    document.source = scheduler.bindingForSlot(0);
+    document.document.push_back({*scheduler.bindingForId("a"), sizedFrame(6, "a", rootA).payload});
+    document.document.push_back({*scheduler.bindingForId("b"), sizedFrame(6, "b", rootB).payload});
+    rootA = {};
+    rootB = {};
+    QVERIFY(scheduler.submitWorker(std::move(document), PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().pendingBytes, 60U * kMiB);
+    auto documentItem = scheduler.take(PresentationScheduler::WakeClass::Fifo);
+    QVERIFY(documentItem.has_value());
+    auto& analysisRoot = documentItem->request.document.front().frame;
+    scheduler.retainAnalysis(analysisRoot, documentItem->admissionSequence);
+    scheduler.retainAnalysis(analysisRoot, documentItem->admissionSequence);
+    QCOMPARE(scheduler.stats().physicalBytes, 60U * kMiB);
+    scheduler.markApplied(*documentItem);
+    QCOMPARE(scheduler.stats().retainedBytes, 60U * kMiB);
+    scheduler.releaseAnalysis(analysisRoot);
+    scheduler.releaseAnalysis(analysisRoot);
+    documentItem.reset();
+    QVERIFY(rootLifeA.alive() && rootLifeB.alive());
+    scheduler.releaseCurrent();
+    QVERIFY(!rootLifeA.alive() && !rootLifeB.alive());
+    QCOMPARE(scheduler.stats().physicalBytes, std::uint64_t(0));
+
+    // Same raw address and shared owner without a trusted capability do
+    // not prove that two externally borrowed wrappers share accounting.
+    const auto ordinary = std::make_shared<const std::vector<std::uint8_t>>(64, 0);
+    const auto ordinaryOwner = std::shared_ptr<const std::uint8_t>(ordinary, ordinary->data());
+    auto ordinaryA = sizedFrame(7, "a", makeSizedSpan(64, ordinaryOwner));
+    auto ordinaryB = sizedFrame(7, "b", makeSizedSpan(64, ordinaryOwner));
+    scheduler.retainAnalysis(ordinaryA.payload);
+    scheduler.retainAnalysis(ordinaryB.payload);
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(128));
+    scheduler.releaseAnalysis(ordinaryA.payload);
+    scheduler.releaseAnalysis(ordinaryB.payload);
+    QCOMPARE(scheduler.stats().physicalBytes, std::uint64_t(0));
+
+    // Different domains, brokers, backings, generations and layout
+    // witnesses must never coalesce. These are capability-boundary controls,
+    // not a simulation of concurrently live generations of a real slot.
+    auto smallOwner = std::make_shared<const std::vector<std::uint8_t>>(64, 0);
+    const BrokerBackingIdentity base{123, 1, 1, 1, 64, 0, 64, 1};
+    auto original = fixtureBackingSpan(smallOwner, base, 0);
+    for (auto distinctKey : {BrokerBackingIdentity{124, 1, 1, 1, 64, 0, 64, 1},
+                            BrokerBackingIdentity{123, 2, 1, 1, 64, 0, 64, 1},
+                            BrokerBackingIdentity{123, 1, 2, 1, 64, 0, 64, 1},
+                            BrokerBackingIdentity{123, 1, 1, 2, 64, 0, 64, 1},
+                            BrokerBackingIdentity{123, 1, 1, 1, 128, 64, 64, 1}}) {
+        auto independent = std::make_shared<const std::vector<std::uint8_t>>(64, 0x44);
+        auto distinct = fixtureBackingSpan(independent, distinctKey, 0);
+        auto originalFrame = sizedFrame(4, "a", original);
+        auto distinctFrame = sizedFrame(5, "b", distinct);
+        scheduler.retainAnalysis(originalFrame.payload);
+        scheduler.retainAnalysis(distinctFrame.payload);
+        QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(128));
+        scheduler.releaseAnalysis(originalFrame.payload);
+        scheduler.releaseAnalysis(distinctFrame.payload);
+        QCOMPARE(scheduler.stats().physicalBytes, std::uint64_t(0));
+    }
+}
+
+void PresentationSchedulerTests::nativeBrokerBackingAccountingRetainsDistinctPins()
+{
+    constexpr auto bytes = 60U * kMiB;
+    constexpr GraphicsPeerId peer = 101;
+    constexpr GraphicsConnectionEpoch epoch = 9601;
+    GraphicsEngine engine({128U * kMiB});
+    auto producer = engine.registerProducer({"presentation-broker", 0U, 128U * kMiB}).value();
+    GraphicsSharedBroker broker(engine);
+    QVERIFY(broker.registerPeer(peer, epoch, producer, {}).hasValue());
+    auto returned = std::make_shared<std::vector<GraphicsBufferSetReturnedSlot>>();
+    returned->reserve(2);
+    auto reg = broker.setFixedSlotReturnedCallback({
+        returned, [](void* context, GraphicsBufferSetReturnedSlot slot) noexcept {
+            static_cast<std::vector<GraphicsBufferSetReturnedSlot>*>(context)->push_back(slot);
+        }});
+    QVERIFY(reg.hasValue());
+    GraphicsResourceEvidence evidence;
+    const auto created = broker.createBufferSet(peer, epoch, {bytes, 4096U, 1U}, &evidence);
+    QVERIFY2(created.hasValue(), qPrintable(QStringLiteral("fixed setup lease=%1 cause=%2")
+        .arg(static_cast<unsigned>(created.error())).arg(static_cast<unsigned>(evidence.cause))));
+    const auto& set = created.value();
+    const auto grant = set.grants.front().grant;
+    {
+        const auto writable = broker.writableView(grant.leaseId, grant.generation, peer, epoch);
+        QVERIFY(writable.hasValue());
+        std::fill_n(writable.value().data, 64, std::byte{0x42});
+    }
+    QVERIFY(broker.publish(grant.leaseId, grant.generation, peer, epoch).hasValue());
+    auto a = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+    auto b = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+    auto c = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+    QVERIFY(a.get() != b.get() && b.get() != c.get() && a.get() != c.get());
+    const auto aliveA = a->life();
+    const auto aliveB = b->life();
+    const auto aliveC = c->life();
+    QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, peer, epoch).hasValue());
+
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    std::vector<PresentationScheduler::Item> cancelled;
+    registerSources(scheduler, {"a", "b", "c"}, cancelled);
+    QVERIFY(scheduler.setConfig(configFor(GraphicsDisplayQueuePolicy::LatestOnly, 3, 64)));
+
+    auto first = GraphicsSharedAllocation::importReadOnlyBytes(a, 0, 16).value();
+    QVERIFY(submitWorker(scheduler, sizedFrame(1, "a", first),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    a = {};
+    first = {};
+    auto current = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(current.has_value());
+    scheduler.markApplied(*current);
+    current.reset();
+    QCOMPARE(scheduler.stats().retainedBytes, bytes);
+
+    GraphicsFrameAssembler unrelatedBuilder;
+    auto unrelated = unrelatedBuilder.adopt(std::vector<std::uint8_t>(20U * kMiB)).value();
+    QVERIFY(submitWorker(scheduler, sizedFrame(2, "b", unrelated),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    unrelated = {};
+
+    auto second = GraphicsSharedAllocation::importReadOnlyBytes(b, 16, 16).value();
+    auto third = GraphicsSharedAllocation::importReadOnlyBytes(c, 32, 16).value();
+    auto same = sizedFrame(3, "c", second);
+    {
+        GraphicsFrameAssembler builder;
+        builder.revise(same.payload);
+        addSizedImage(builder, "another", third);
+        same.payload = std::move(builder).publish().value();
+    }
+    b = {};
+    c = {};
+    second = {};
+    third = {};
+    QVERIFY(submitWorker(scheduler, std::move(same),
+        PresentationScheduler::Mode::Configured).submission.admitted());
+    QCOMPARE(scheduler.stats().retainedBytes, bytes);
+    QCOMPARE(scheduler.stats().pendingBytes, 20U * kMiB);
+    QCOMPARE(scheduler.stats().physicalBytes, 80U * kMiB);
+    QCOMPARE(returned->size(), std::size_t(0));
+
+    scheduler.releaseCurrent();
+    QVERIFY(!aliveA.alive());
+    QVERIFY(aliveB.alive() && aliveC.alive());
+    QCOMPARE(returned->size(), std::size_t(0));
+    QCOMPARE(scheduler.stats().pendingBytes, 80U * kMiB);
+    auto other = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(other.has_value());
+    scheduler.releaseInFlight(*other);
+    other.reset();
+    auto next = scheduler.take(PresentationScheduler::WakeClass::Latest);
+    QVERIFY(next.has_value());
+    scheduler.markApplied(*next);
+    next.reset();
+    QCOMPARE(scheduler.stats().retainedBytes, bytes);
+    QVERIFY(aliveB.alive() && aliveC.alive());
+    QCOMPARE(returned->size(), std::size_t(0));
+    scheduler.releaseCurrent();
+    QVERIFY(!aliveB.alive() && !aliveC.alive());
+    QCOMPARE(scheduler.stats().physicalBytes, std::uint64_t(0));
+    QCOMPARE(returned->size(), std::size_t(1));
+    QCOMPARE(returned->front().allocationId, grant.allocationId);
+
+    const auto regrant = broker.regrantBufferSetSlot(set.setId, 0, peer, epoch);
+    QVERIFY(regrant.hasValue());
+    QCOMPARE(regrant.value().allocationId, grant.allocationId);
+    QCOMPARE(regrant.value().generation, grant.generation + 1U);
+    QVERIFY(broker.releaseLease(regrant.value().leaseId, regrant.value().generation, peer, epoch).hasValue());
+    QVERIFY(broker.releaseBufferSet(set.setId, peer, epoch).hasValue());
+    reg.value().unregister();
+}
+
+void PresentationSchedulerTests::nativeBrokerBackingNamespacesStayDistinct()
+{
+    constexpr GraphicsPeerId peer = 101;
+    constexpr GraphicsConnectionEpoch epoch = 9601;
+    GraphicsEngine engine({64U * 1024U});
+    GraphicsEngine foreignEngine({64U * 1024U});
+    auto producer = engine.registerProducer({"local", 0U, 64U * 1024U}).value();
+    auto foreignProducer = foreignEngine.registerProducer({"foreign", 0U, 64U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    GraphicsSharedBroker sameArenaBroker(engine);
+    GraphicsSharedBroker foreignBroker(foreignEngine);
+    QVERIFY(broker.registerPeer(peer, epoch, producer, {}).hasValue());
+    QVERIFY(sameArenaBroker.registerPeer(peer, epoch, producer, {}).hasValue());
+    QVERIFY(foreignBroker.registerPeer(peer, epoch, foreignProducer, {}).hasValue());
+
+    auto firstGrant = broker.grantWriterExact(peer, epoch, 512, 64);
+    auto secondGrant = broker.grantWriterExact(peer, epoch, 512, 64);
+    auto sameArenaGrant = sameArenaBroker.grantWriterExact(peer, epoch, 512, 64);
+    auto foreignGrant = foreignBroker.grantWriterExact(peer, epoch, 512, 64);
+    QVERIFY(firstGrant && secondGrant && sameArenaGrant && foreignGrant);
+    // Independent brokers start their allocation ID counters independently.
+    QCOMPARE(firstGrant.value().allocationId, foreignGrant.value().allocationId);
+    QCOMPARE(firstGrant.value().generation, foreignGrant.value().generation);
+
+    auto makeFrame = [&](GraphicsSharedBroker& owner, const GraphicsWriterGrant& grant)
+        -> std::optional<TestFrame> {
+        {
+            auto writable = owner.writableView(grant.leaseId, grant.generation, peer, epoch);
+            if (!writable) return std::nullopt;
+            std::fill_n(writable.value().data, 16, std::byte{0x31});
+        }
+        if (!owner.publish(grant.leaseId, grant.generation, peer, epoch)) return std::nullopt;
+        auto view = owner.createLocalReaderView(grant.allocationId, grant.generation);
+        if (!view) return std::nullopt;
+        if (!owner.releaseLease(grant.leaseId, grant.generation, peer, epoch)) return std::nullopt;
+        auto span = GraphicsSharedAllocation::importReadOnlyBytes(view.value(), 0, 16);
+        if (!span) return std::nullopt;
+        return sizedFrame(1, {}, span.value());
+    };
+    auto first = makeFrame(broker, firstGrant.value());
+    auto second = makeFrame(broker, secondGrant.value());
+    auto sameArena = makeFrame(sameArenaBroker, sameArenaGrant.value());
+    auto foreign = makeFrame(foreignBroker, foreignGrant.value());
+    QVERIFY(first && second && sameArena && foreign);
+
+    SchedulerHarness harness;
+    auto& scheduler = harness.scheduler;
+    for (auto* frame : {&*first, &*second, &*sameArena, &*foreign})
+        scheduler.retainAnalysis(frame->payload);
+    QCOMPARE(scheduler.stats().retainedBytes, std::uint64_t(4 * 512));
+    for (auto* frame : {&*first, &*second, &*sameArena, &*foreign})
+        scheduler.releaseAnalysis(frame->payload);
+    QCOMPARE(scheduler.stats().physicalBytes, std::uint64_t(0));
 }
 
 void PresentationSchedulerTests::sharedStoragePendingAndCurrentNotDoubleSubtracted()

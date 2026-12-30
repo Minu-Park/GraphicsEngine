@@ -14,6 +14,7 @@
 #include "GraphicsEngineBackendExport.h"
 #include "backend/ManagedArenaBlock.h"
 #include "engine/GraphicsFrameInternals.h"
+#include "engine/GraphicsBackingAccountingIdentity.h"
 #include "backend/GraphicsRegionBinding.h"
 
 #include <atomic>
@@ -258,7 +259,9 @@ struct GraphicsSharedProvenance final
     bool fixedBufferSet = false;
 };
 
-class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final : public graphics_backend_detail::ManagedArenaBlock
+class GRAPHICSENGINEBACKEND_EXPORT GraphicsSharedAllocation final
+    : public graphics_backend_detail::ManagedArenaBlock,
+      public graphics::storage::BackingAccountingIdentityProvider
 {
 public:
     static constexpr std::size_t kHeaderAlignment = 64U;
@@ -362,6 +365,7 @@ public:
      */
     [[nodiscard]] bool belongsToReleaseOwner(const std::weak_ptr<const void>& expectedOwner) const noexcept;
     [[nodiscard]] const GraphicsSharedProvenance& provenance() const noexcept { return m_provenance; }
+    [[nodiscard]] bool brokerBackingIdentity(graphics::storage::BrokerBackingIdentity&) const noexcept override;
     [[nodiscard]] std::size_t payloadOffset() const noexcept { return m_payloadOffset; }
     [[nodiscard]] std::size_t payloadAlignment() const noexcept { return m_alignment; }
     [[nodiscard]] std::size_t mappedBytes() const noexcept;
