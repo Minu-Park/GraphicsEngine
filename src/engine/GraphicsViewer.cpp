@@ -6814,7 +6814,6 @@ bool GraphicsViewer::commitSourceFrame(SchedulerItem& item, std::optional<Graphi
         {
             return false;
         }
-        m_activeView.imageSourcePixelText.clear();
     }
     // #854 F2b: after ordinary selection maintenance, apply Grid eligibility
     // fallback/displacement and refresh the attached-tab strip. Only a
@@ -7043,7 +7042,6 @@ bool GraphicsViewer::commitDocument(SchedulerItem& item, std::optional<GraphicsS
     {
         return false;
     }
-    m_activeView.imageSourcePixelText.clear();
     {
         QVector<QString> pageIds;
         for (const SourceSlot& slot : std::as_const(m_sourceState.sourceSlots))
@@ -7108,135 +7106,49 @@ void GraphicsViewer::activateFrameResource(const QString& resourceId)
         });
         return it == resources.end() ? nullptr : &*it;
     };
-    const GraphicsImageResource* image = findById(m_activeView.root->images());
-    const GraphicsRangeResource* range = findById(m_activeView.root->ranges());
-    const GraphicsPointCloudResource* cloud = findById(m_activeView.root->pointClouds());
-    const GraphicsSurfaceResource* surface = findById(m_activeView.root->surfaces());
-    if (image == nullptr && range == nullptr && cloud == nullptr && surface == nullptr)
+    const GraphicsImageResource* selectedImage = findById(m_activeView.root->images());
+    const GraphicsRangeResource* selectedRange = findById(m_activeView.root->ranges());
+    const GraphicsPointCloudResource* selectedCloud = findById(m_activeView.root->pointClouds());
+    const GraphicsSurfaceResource* selectedSurface = findById(m_activeView.root->surfaces());
+    if (selectedImage == nullptr && selectedRange == nullptr && selectedCloud == nullptr && selectedSurface == nullptr)
     {
         return;
     }
 
-    std::string_view groupId;
-    const auto inheritGroup = [&groupId](const auto* resource)
-    {
-        if (resource != nullptr && groupId.empty())
-        {
-            groupId = resource->descriptor.groupId;
-        }
-    };
-    inheritGroup(image);
-    inheritGroup(range);
-    inheritGroup(cloud);
-    inheritGroup(surface);
-
-    if (image != nullptr && !image->descriptor.registeredResourceId.empty())
-    {
-        const std::string& targetId = image->descriptor.registeredResourceId;
-        const auto target = std::find_if(
-            m_activeView.root->ranges().begin(), m_activeView.root->ranges().end(), [&targetId](const auto& resource)
-            {
-                return resource.descriptor.id == targetId;
-            });
-        if (target != m_activeView.root->ranges().end())
-        {
-            range = &*target;
-            inheritGroup(range);
-        }
-    }
-    if (range != nullptr && image == nullptr)
-    {
-        const auto registered = std::find_if(
-            m_activeView.root->images().begin(), m_activeView.root->images().end(), [range](const auto& resource)
-            {
-                return resource.descriptor.registeredResourceId == range->descriptor.id;
-            });
-        if (registered != m_activeView.root->images().end())
-        {
-            image = &*registered;
-            inheritGroup(image);
-        }
-    }
-
     // F2a: pin the active tab's own anchor kind and prefer retained cohort
     // representatives for other 3D kinds over the array-order first match.
-    PageEntry* activeTab = nullptr;
-    if (m_activeView.activeSlot < m_sourceState.sourceSlots.size())
+    SourceSlot* activeSlot = m_activeView.activeSlot < m_sourceState.sourceSlots.size()
+        ? &m_sourceState.sourceSlots[m_activeView.activeSlot] : nullptr;
+    PageEntry* activeTab = activeSlot != nullptr ? findTabEntry(*activeSlot, m_activeView.activeTabId) : nullptr;
+    SourceSlot fallbackSlot;
+    if (activeSlot == nullptr || activeSlot->root == nullptr)
     {
-        SourceSlot& activeSlot = m_sourceState.sourceSlots[m_activeView.activeSlot];
-        if (PageEntry* tab = findTabEntry(activeSlot, m_activeView.activeTabId))
-        {
-            activeTab = tab;
-            const auto findPinned = [&tab](const auto& resources)
-                -> const typename std::decay_t<decltype(resources)>::value_type*
-            {
-                const auto it = std::find_if(resources.begin(), resources.end(),
-                    [&tab](const auto& resource) { return resource.descriptor.id == tab->resourceId; });
-                return it == resources.end() ? nullptr : &*it;
-            };
-            switch (tab->anchorKind)
-            {
-            case DataTabAnchorKind::Image:
-                if (const auto* pinned = findPinned(m_activeView.root->images())) image = pinned;
-                break;
-            case DataTabAnchorKind::Range:
-                if (const auto* pinned = findPinned(m_activeView.root->ranges())) range = pinned;
-                break;
-            case DataTabAnchorKind::PointCloud:
-                if (const auto* pinned = findPinned(m_activeView.root->pointClouds())) cloud = pinned;
-                break;
-            case DataTabAnchorKind::Surface:
-                if (const auto* pinned = findPinned(m_activeView.root->surfaces())) surface = pinned;
-                break;
-            }
-            const auto findRepresentative = [&activeSlot, &groupId](DataTabAnchorKind kind, const auto& resources)
-                -> const typename std::decay_t<decltype(resources)>::value_type*
-            {
-                if (groupId.empty()) return nullptr;
-                const std::string* repId = nullptr;
-                for (const auto& [key, rep] : activeSlot.cohortRepresentatives)
-                {
-                    if (std::string_view(key.first) == groupId && key.second == static_cast<int>(kind))
-                    {
-                        repId = &rep;
-                        break;
-                    }
-                }
-                if (repId == nullptr) return nullptr;
-                const auto it = std::find_if(resources.begin(), resources.end(),
-                    [&repId](const auto& resource) { return resource.descriptor.id == *repId; });
-                return it == resources.end() ? nullptr : &*it;
-            };
-            if (tab->anchorKind != DataTabAnchorKind::PointCloud && cloud == nullptr)
-            {
-                if (const auto* pinned = findRepresentative(DataTabAnchorKind::PointCloud, m_activeView.root->pointClouds()))
-                    cloud = pinned;
-            }
-            if (tab->anchorKind != DataTabAnchorKind::Surface && surface == nullptr)
-            {
-                if (const auto* pinned = findRepresentative(DataTabAnchorKind::Surface, m_activeView.root->surfaces()))
-                    surface = pinned;
-            }
-        }
+        fallbackSlot.root = m_activeView.root;
+        activeSlot = &fallbackSlot;
     }
-
-    const auto chooseGroup = [&groupId](const auto& resources)
+    PageEntry selectedTab;
+    const PageEntry* tab = activeTab;
+    if (tab == nullptr)
+    {
+        selectedTab.resourceId = resourceId.toStdString();
+        selectedTab.anchorKind = selectedImage != nullptr ? DataTabAnchorKind::Image
+            : selectedRange != nullptr ? DataTabAnchorKind::Range
+            : selectedCloud != nullptr ? DataTabAnchorKind::PointCloud : DataTabAnchorKind::Surface;
+        tab = &selectedTab;
+    }
+    const graphics::source::TabCohort cohort = graphics::source::resolveTabCohort(*activeSlot, *tab);
+    const auto cohortResource = [&cohort](const auto& resources, const std::size_t index)
         -> const typename std::decay_t<decltype(resources)>::value_type*
     {
-        if (groupId.empty())
-        {
-            return nullptr;
-        }
-        const auto it = std::find_if(resources.begin(), resources.end(), [&groupId](const auto& resource)
-        {
-            return std::string_view(resource.descriptor.groupId) == groupId;
-        });
+        if (cohort[index].empty()) return nullptr;
+        const auto it = std::find_if(resources.begin(), resources.end(),
+            [&cohort, index](const auto& resource) { return resource.descriptor.id == cohort[index]; });
         return it == resources.end() ? nullptr : &*it;
     };
-    if (image == nullptr) image = chooseGroup(m_activeView.root->images());
-    if (range == nullptr) range = chooseGroup(m_activeView.root->ranges());
-    if (cloud == nullptr) cloud = chooseGroup(m_activeView.root->pointClouds());
-    if (surface == nullptr) surface = chooseGroup(m_activeView.root->surfaces());
+    const GraphicsImageResource* image = cohortResource(m_activeView.root->images(), 0U);
+    const GraphicsRangeResource* range = cohortResource(m_activeView.root->ranges(), 1U);
+    const GraphicsPointCloudResource* cloud = cohortResource(m_activeView.root->pointClouds(), 2U);
+    const GraphicsSurfaceResource* surface = cohortResource(m_activeView.root->surfaces(), 3U);
 
     // Reassigning the same ID every frame would allocate a fresh QString;
     // keep the existing string when the resolved ID is unchanged.
@@ -9697,7 +9609,7 @@ GraphicsSaveSnapshot GraphicsViewer::captureSave(const bool currentImageOnly)
     }
     GraphicsSaveProfiler::StageTimer stage("snapshot.image");
     if (currentImageOnly || !isThreeDimensionalMode()) snapshot.image = m_imageBackend->saveImageSource();
-    detachFixedBufferSaveSnapshot(snapshot);
+    (void)detachFixedBufferSaveSnapshot(snapshot);
     return snapshot;
 }
 
@@ -9721,15 +9633,6 @@ std::uint64_t GraphicsViewer::measurementGeneration(const QString& sourceId) con
 AnalysisSourceResolver GraphicsViewer::analysisSourceResolver() const
 {
     auto scene = currentFrameView();
-    std::optional<MeasurementSnapshot::OwnedRasterCoverage> rasterCoverage;
-    if (scene.nativeImage)
-    {
-        if (const auto coverage = m_activeView.root->imageRasterCoverage(m_activeView.activeImageResourceId.toStdString()))
-        {
-            rasterCoverage = MeasurementSnapshot::OwnedRasterCoverage{
-                std::string(coverage->resourceId), *coverage->report};
-        }
-    }
     const bool hasStandaloneGeometry = !scene.hasValidImage()
         && !scene.hasValidRangeFrame()
         && (hasSurfaceMeshPayload() || m_activeView.pointCloud);
@@ -9738,11 +9641,9 @@ AnalysisSourceResolver GraphicsViewer::analysisSourceResolver() const
         std::move(scene),
         m_imageBackend->activeSource(),
         measurementGeneration(AnalysisSourceResolver::canonicalSourceId(m_imageBackend->activeSource())),
-        m_activeView.imageSourcePixelText,
         m_imageBackend->analysisRangeChannel(),
         m_activeChannel,
-        hasStandaloneGeometry,
-        std::move(rasterCoverage)
+        hasStandaloneGeometry
     });
 }
 
@@ -9886,16 +9787,6 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
             {
                 snapshot = MeasurementSnapshot::fromGraphicsImage(
                     canonicalSource, generation, GraphicsImageHandle(*frame, resource));
-                if (const auto coverage = frame->imageRasterCoverage(resource.descriptor.id))
-                {
-                    snapshot->rasterCoverage = MeasurementSnapshot::OwnedRasterCoverage{
-                        std::string(coverage->resourceId), *coverage->report};
-                }
-                const GraphicsFrame* const sourceFrame = sourceProvenanceFrame(canonicalSource);
-                if (sourceFrame != nullptr)
-                {
-                    snapshot->producerFrameId = QString::fromStdString(sourceFrame->metadata().frameId);
-                }
                 matched = true;
                 break;
             }
@@ -9914,9 +9805,6 @@ std::optional<MeasurementSnapshot> GraphicsViewer::captureLiveSnapshot(
                     canonicalSource,
                     generation,
                     GraphicsRangeHandle(*frame, resource),
-                    resource.payload.sensorType.empty()
-                        ? QStringLiteral("RangeFrame")
-                        : QString::fromStdString(resource.payload.sensorType),
                     rangeChannel);
                 matched = true;
                 break;
@@ -10302,15 +10190,6 @@ AnalysisResult GraphicsViewer::calculateAnalysisRequest(AnalysisRequest request)
             snapshot,
             AnalysisErrorCode::UnsupportedSource,
             QStringLiteral("The requested source is not the active accepted source.")));
-    }
-
-    if (snapshot->kind == AnalysisSourceKind::Image)
-    {
-        const GraphicsFrame* const sourceFrame = sourceProvenanceFrame(snapshot->sourceId);
-        if (sourceFrame != nullptr)
-        {
-            snapshot->producerFrameId = QString::fromStdString(sourceFrame->metadata().frameId);
-        }
     }
 
     return withLiveBinding(calculateCapturedAnalysis(std::move(request), std::move(snapshot)));

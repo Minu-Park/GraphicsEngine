@@ -1409,7 +1409,6 @@ private:
         std::size_t pointCloudPointCount = 0;
         std::size_t surfaceMeshPointCount = 0;
         std::size_t surfaceMeshTriangleCount = 0;
-        QString imageSourcePixelText;
     };
 
     GraphicsFrameContext m_frameContext;

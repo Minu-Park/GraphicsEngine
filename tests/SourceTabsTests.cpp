@@ -20,6 +20,7 @@ struct Resource
     DataTabAnchorKind kind;
     std::string id;
     std::string group;
+    std::string registeredTo;
 };
 
 constexpr auto kImage = DataTabAnchorKind::Image;
@@ -69,6 +70,16 @@ std::shared_ptr<const GraphicsFrame> makeRoot(const std::vector<Resource>& resou
             mesh.addTo(builder, resource.id, {}, resource.group);
             break;
         }
+        }
+    }
+    for (const Resource& resource : resources)
+    {
+        if (resource.kind != kImage || resource.registeredTo.empty()) continue;
+        for (auto& image : builder.content().images)
+        {
+            if (image.descriptor.id != resource.id) continue;
+            image.descriptor.registration = GraphicsImageRegistration::RegisteredToRange;
+            image.descriptor.registeredResourceId = resource.registeredTo;
         }
     }
     auto frame = std::move(builder).publish();
@@ -200,6 +211,45 @@ private slots:
         QCOMPARE(source.tabOf("a"), QStringLiteral("reserved"));
         QVERIFY(source.tabOf("b") != QStringLiteral("reserved"));
         QVERIFY(source.slot.reservedPageId.isEmpty());
+    }
+
+    void registrationTargetGroupDecidesTheCohort()
+    {
+        Source source;
+        source.commit({{kImage, "image.a", "a", "range.b"}, {kRange, "range.b", "b"},
+                       {kCloud, "cloud.a", "a"}, {kCloud, "cloud.b", "b"},
+                       {kSurface, "surface.a", "a"}, {kSurface, "surface.b", "b"}});
+        const auto cohortOf = [&source](const std::string& id) {
+            const PageEntry* tab = nullptr;
+            for (const PageEntry& entry : source.slot.pages)
+                if (entry.resourceId == id) tab = &entry;
+            return tab == nullptr ? TabCohort{} : resolveTabCohort(source.slot, *tab);
+        };
+        const TabCohort imageCohort = cohortOf("image.a");
+        QCOMPARE(imageCohort[0], std::string("image.a"));
+        QCOMPARE(imageCohort[1], std::string("range.b"));
+        QCOMPARE(imageCohort[2], std::string("cloud.b"));
+        QCOMPARE(imageCohort[3], std::string("surface.b"));
+        const TabCohort rangeCohort = cohortOf("range.b");
+        QCOMPARE(rangeCohort[0], std::string("image.a"));
+        QCOMPARE(rangeCohort[1], std::string("range.b"));
+        QCOMPARE(rangeCohort[2], std::string("cloud.b"));
+        QCOMPARE(rangeCohort[3], std::string("surface.b"));
+        // Group A geometry is unrelated to the registered cohort and keeps its own tabs.
+        QCOMPARE(source.tabs(), (Ids{"image.a", "range.b", "cloud.a", "surface.a"}));
+
+        // An image without a registration target keeps its own group.
+        Source own;
+        own.commit({{kImage, "image.a", "a"}, {kRange, "range.b", "b"},
+                    {kCloud, "cloud.a", "a"}, {kCloud, "cloud.b", "b"},
+                    {kSurface, "surface.a", "a"}, {kSurface, "surface.b", "b"}});
+        const PageEntry& ownImageTab = own.slot.pages.front();
+        QCOMPARE(ownImageTab.resourceId, std::string("image.a"));
+        const TabCohort ownCohort = resolveTabCohort(own.slot, ownImageTab);
+        QCOMPARE(ownCohort[0], std::string("image.a"));
+        QVERIFY(ownCohort[1].empty());
+        QCOMPARE(ownCohort[2], std::string("cloud.a"));
+        QCOMPARE(ownCohort[3], std::string("surface.a"));
     }
 
     void a3DResourceKeepsItsEarlierRole()

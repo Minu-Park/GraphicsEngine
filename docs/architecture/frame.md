@@ -50,7 +50,12 @@ include for the frame types. The rules that a producer sees are in [the API desi
   partly outside the buffer are an error.
 - A frame in a fixed buffer keeps a device buffer busy. Whatever keeps a frame without a
   bound, such as a viewer snapshot or Save, first copies it with `detachFixedBufferFrame()`;
-  display and frames in ordinary or elastic shared memory are not copied.
+  display and frames in ordinary or elastic shared memory are not copied. A Save snapshot
+  also detaches each selected image or Range into a frame with only that resource, its
+  source components and, for an image, its explicit registration target Range. Registration,
+  coverage and bytes stay the same, elastic and local samples stay shared, and a copy or
+  publication failure clears the handles and reports the failure instead of keeping the
+  device buffer.
 - A `GraphicsImage` holds no samples. Its `channels` refer to a source component of the same frame. `addImage()` with a
   `GraphicsImageSource` or a shape adds that component as `<image id>.samples`; `addImage()` with a component uses an
   original that the producer declared.

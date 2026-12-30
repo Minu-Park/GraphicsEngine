@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -213,3 +214,15 @@ private:
 };
 
 #include "detail/GraphicsImageReaderOpen.h"
+
+/** The standard name of the format of @p image, or what its samples are and how many bits each has. */
+[[nodiscard]] inline std::string graphicsImageFormatDescription(const GraphicsImageReader& image)
+{
+    std::string text(image.name());
+    if (!image.isStandardFormat() && image.info.componentBits != 0)
+    {
+        text += ' ';
+        text += std::to_string(image.info.componentBits);
+    }
+    return text;
+}

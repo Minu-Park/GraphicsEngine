@@ -1980,7 +1980,6 @@ private slots:
             QStringLiteral("invalid-range"),
             1,
             publishedRange(frame),
-            QStringLiteral("RangeFrame"),
             RangeFrameChannel::Range);
 
         AnalysisRequest request;

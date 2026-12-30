@@ -25,12 +25,9 @@ public:
         GraphicsFrameView scene;
         QString activeSourceId;
         std::uint64_t generation = 0;
-        QString imageSourceFormat;
         std::optional<RangeFrameChannel> hoverChannel;
         RangeFrameChannel activeChannel = RangeFrameChannel::Range;
         bool hasStandaloneGeometry = false;
-        /** Coverage of scene.nativeImage, resolved from the same selected resource. */
-        std::optional<MeasurementSnapshot::OwnedRasterCoverage> rasterCoverage;
     };
 
     explicit AnalysisSourceResolver(Context context);
