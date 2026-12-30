@@ -20,6 +20,9 @@
 #include <QTimer>
 #include "engine/backends/View3DBackend.h"
 #include "backend/GraphicsEngine.h"
+#include "backend/GraphicsSharedAllocation.h"
+#include "backend/GraphicsSharedBroker.h"
+#include "engine/io/GraphicsFixedFrameDetach.h"
 #include "graphics/PresentationCompletion.h"
 #include "engine/GraphicsViewer.h"
 #include "engine/presentation/DerivedBuildPipeline.h"
@@ -1383,6 +1386,160 @@ private slots:
         QCOMPARE(longTaskFinished.size(), 2);
         QVERIFY(overlay->isHidden());
         engine.setLongTaskOverlaySuppressed(false);
+    }
+
+    void fixedBufferSaveAllocationRefusalReleasesTheFailedSnapshot()
+    {
+        class CopyAllocator final : public GraphicsFrameAllocator
+        {
+        public:
+            explicit CopyAllocator(const std::size_t refuse) : failAt(refuse) {}
+            GraphicsResult<GraphicsAllocationSlice> allocate(const std::size_t bytes,
+                                                              const std::size_t alignment) noexcept override
+            {
+                if (++calls == failAt) return GraphicsFrameError::Allocation;
+                auto result = GraphicsFrameContext::local().allocate(bytes, alignment);
+                if (result && calls <= successful.size()) successful[calls - 1U] = result.value().backing;
+                return result;
+            }
+            const std::size_t failAt;
+            std::size_t calls = 0U;
+            std::array<GraphicsAllocationRef, 2> successful;
+        };
+
+        constexpr std::size_t kSlotBytes = 4096U;
+        GraphicsEngine owner({kSlotBytes * 8U});
+        const auto producer = owner.registerProducer({"save-copy-refusal", 0U, kSlotBytes * 8U}).value();
+        GraphicsSharedBroker broker(owner);
+        constexpr GraphicsPeerId peer = 77U;
+        constexpr GraphicsConnectionEpoch epoch = 88U;
+        QVERIFY(broker.registerPeer(peer, epoch, producer, {{kSlotBytes, 64U, 2U}}).hasValue());
+        auto returned = std::make_shared<std::vector<GraphicsBufferSetReturnedSlot>>();
+        returned->reserve(2U);
+        auto registration = broker.setFixedSlotReturnedCallback({
+            returned, [](void* ctx, const GraphicsBufferSetReturnedSlot info) noexcept {
+                static_cast<std::vector<GraphicsBufferSetReturnedSlot>*>(ctx)->push_back(info);
+            }});
+        QVERIFY(registration.hasValue());
+        GraphicsResourceEvidence evidence;
+        const auto set = broker.createBufferSet(peer, epoch, {kSlotBytes, 4096U, 2U}, &evidence);
+        QVERIFY2(set.hasValue(), qPrintable(QStringLiteral("Fixed set setup refusal: lease=%1, cause=%2")
+            .arg(static_cast<int>(set.error())).arg(static_cast<int>(evidence.cause))));
+
+        GraphicsViewer viewer(GraphicsFrameContext::local());
+        viewer.resize(640, 480);
+        viewer.show();
+        auto options = viewer.displayOptions();
+        options.limitToMonitorRefresh = false;
+        viewer.setDisplayOptions(options);
+        QVERIFY(viewer.setSources({{0U, "a", "A"}, {1U, "b", "B"}}));
+        for (std::size_t index = 0; index < 2; ++index)
+        {
+            const auto& grant = set.value().grants[index].grant;
+            const std::array<float, 4> heights{1, 2, 3, 4};
+            {
+                const auto w = broker.writableView(grant.leaseId, grant.generation, peer, epoch).value();
+                std::memset(w.data, 0x5A, 16U);
+                std::memcpy(w.data + 64U, heights.data(), sizeof(heights));
+            }
+            QVERIFY(broker.publish(grant.leaseId, grant.generation, peer, epoch).hasValue());
+            auto reader = broker.createLocalReaderView(grant.allocationId, grant.generation).value();
+            QVERIFY(broker.releaseLease(grant.leaseId, grant.generation, peer, epoch).hasValue());
+            const auto bytes = GraphicsSharedAllocation::importReadOnlyBytes(reader, 0U, kSlotBytes, 64U).value();
+            GraphicsFrameAssembler assembler;
+            ImageSamples image;
+            image.width = 4; image.height = 4; image.format = GraphicsPixelFormat::Mono8; image.stride = 4;
+            image.addTo(assembler, GraphicsFrameAssembler::slice<std::uint8_t>(bytes, 0U, 16U).value(),
+                        index == 0 ? "image.a" : "image.b");
+            if (index == 0)
+            {
+                GraphicsHeightGrid grid;
+                grid.range.width = 2; grid.range.height = 2;
+                grid.range.lengthUnit = GraphicsLengthUnit::Millimeter;
+                grid.range.xyCoordinateMode = RangeFrameXYCoordinateMode::UniformPhysical;
+                grid.heights = GraphicsFrameAssembler::slice<float>(bytes, 64U, heights.size()).value();
+                addGraphicsRange(assembler, "range.a", std::move(grid), "Range");
+            }
+            auto frame = assembler.publish();
+            QVERIFY(frame);
+            QVERIFY(setFrameForSource(viewer, index == 0 ? "a" : "b", {}, frame.value()));
+        }
+        QCOMPARE(returned->size(), std::size_t{0U}); // the active source roots still own both slots
+        QVERIFY(selectResourceById(viewer, QStringLiteral("image.a")));
+        {
+            // The ordinary Save capture is valid and contains both distinct fixed roots.
+            const auto normal = viewer.captureSave(false);
+            QVERIFY(normal.captureError.isEmpty() && normal.hasFrame() && normal.image.nativeImage);
+            QCOMPARE(normal.scene.sources.size(), std::size_t{2U});
+            QCOMPARE(returned->size(), std::size_t{0U});
+        }
+
+        const QString diagnostic = QStringLiteral("The data to save could not be copied out of the device buffer.");
+        for (const auto mode : {GraphicsDisplayMode::Image2D, GraphicsDisplayMode::Range2D})
+        {
+            QVERIFY(selectResourceById(viewer, mode == GraphicsDisplayMode::Image2D ? "image.a" : "range.a"));
+            QCOMPARE(viewer.displayMode(), mode);
+            {
+                const auto captured = viewer.captureSave(false);
+                QVERIFY(captured.captureError.isEmpty());
+                if (mode == GraphicsDisplayMode::Image2D) QVERIFY(captured.image.nativeImage);
+                else QVERIFY(captured.image.rangeFrame);
+            }
+            for (const std::size_t refusal : {1U, 2U})
+            {
+                auto allocator = std::make_shared<CopyAllocator>(refusal);
+                GraphicsFrameContext context(allocator);
+                graphics_fixed_detach_testing::ScopedSaveCopyContext failCopy(context);
+                const auto failed = viewer.captureSave(false);
+                QCOMPARE(allocator->calls, refusal);
+                QCOMPARE(failed.captureError, diagnostic);
+                QVERIFY(!failed.frame && !failed.image.nativeImage && !failed.image.rangeFrame);
+                QCOMPARE(failed.scene.sources.size(), std::size_t{2U});
+                for (const auto& source : failed.scene.sources) QVERIFY(!source.root);
+                if (refusal == 2U)
+                {
+                    QVERIFY(allocator->successful[0]);
+                    // Our one witness reference is the only remaining owner of the partial local copy.
+                    QCOMPARE(allocator->successful[0]->referenceCount(), std::uint32_t{1U});
+                }
+                QCOMPARE(returned->size(), std::size_t{0U});
+            }
+        }
+
+        // The real Save command stops before opening the dialog or submitting a writer.
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString output = directory.filePath("must-not-be-written.gfd");
+        int dialogs = 0;
+        GraphicsEngineFileDialog::setPresenter({{}, [&](QWidget*, const QString&, const QString&, const QString&, QString*) {
+            ++dialogs;
+            return output;
+        }});
+        const auto restorePresenter = qScopeGuard([] { GraphicsEngineFileDialog::setPresenter({}); });
+        QSignalSpy started(&viewer, &GraphicsViewer::saveStarted);
+        QSignalSpy finished(&viewer, &GraphicsViewer::saveFinished);
+        {
+            auto allocator = std::make_shared<CopyAllocator>(2U);
+            GraphicsFrameContext context(allocator);
+            graphics_fixed_detach_testing::ScopedSaveCopyContext failCopy(context);
+            viewer.saveCurrentData();
+            QCOMPARE(allocator->calls, std::size_t{2U});
+        }
+        QCOMPARE(dialogs, 0);
+        QVERIFY(started.isEmpty() && finished.isEmpty());
+        QVERIFY(!QFileInfo::exists(output));
+        QVERIFY(viewer.m_viewportMessageText.contains(diagnostic));
+
+        viewer.clearData();
+        QTRY_COMPARE(returned->size(), std::size_t{2U});
+        for (std::uint32_t slot = 0; slot < 2; ++slot)
+        {
+            const auto next = broker.regrantBufferSetSlot(set.value().setId, slot, peer, epoch);
+            QVERIFY(next.hasValue());
+            QVERIFY(broker.releaseLease(next.value().leaseId, next.value().generation, peer, epoch).hasValue());
+        }
+        QVERIFY(broker.releaseBufferSet(set.value().setId, peer, epoch).hasValue());
+        registration.value().unregister();
     }
 
     void saveFailureIsReportedOnce()

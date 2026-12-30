@@ -6,6 +6,8 @@
 - Planar-separate 8-bit MINISBLACK Gray+A TIFF strips and tiles decode to straight alpha just like contiguous ones, preventing double premultiplication.
 - General Open recognizes color PNM (P3/P6 with `maxval=255`), including files saved by the color PNM writer. Other color sample ranges are refused rather than silently quantized; grayscale PNM and explicit depth import retain their previous behavior.
 
+- Fixed-buffer publication accepts atomic batches using more than sixteen distinct granted slots, within the existing frame and storage-reference limits.
+
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
 
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.
@@ -30,6 +32,8 @@
 
 - The frame headers can describe the samples of an original source component as channels and read their exact stored values through one reader, `GraphicsChannelReader`, for all published PFNC and GigE Vision formats whose arrangement is documented. A producer that calculates samples opens the received bytes with `readGraphicsSamples()`, without a copy.
 - Integers of up to 64 bits are read, added, edited and stored exactly. `GraphicsChannelReader::value()` stays `double` and gives the nearest one for more than 53 bits; `exactValue()`, `readRow()` and `view()` give the integer. `GraphicsField::invalidValue` is a `GraphicsNumber`, which holds any 64-bit integer or `double` and is compared exactly; assigning an ordinary number works as before. `Data64` and `Data64s` images are shown, measured and read out. GFD, VTI, VTS, VTP and TIFF files keep these integers. VTK files with 64-bit integers were rounded without a message before. PLY refuses integers that its `double` would round, and so do PLY, VTP and VTS for coordinates. A scale and an offset apply to the integer itself, so the difference between a large number and a large offset is right.
+
+- A clean reader Goodbye no longer leaves outstanding leases from Frame messages that were still queued and had never started transmission; started and completed Frame leases retain the original disconnect handling.
 
 - A frame that a host still holds can be offered to a reader, for example a script, after its device released the buffers or its process ended. Such an offer was refused as `StaleBacking` before, so a script could fail once when it was applied to the image that was still shown after Live had stopped.
 

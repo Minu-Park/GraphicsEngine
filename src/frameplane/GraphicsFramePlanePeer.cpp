@@ -840,6 +840,14 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::size_t txnInFlight = 0;
     std::size_t txnInFlightPeak = 0;
 
+    struct FixedSlotMatch final
+    {
+        FixedBufferSetState* state = nullptr;
+        std::size_t slotIndex = 0;
+        GraphicsLeaseId leaseId = 0;
+        std::uint32_t generation = 0;
+    };
+
     std::mutex publishMutex;
     // Transaction scratch (publishMutex): reused across transactions, so a steady stream allocates only on growth.
     std::vector<TxnEntry> txnEntries;
@@ -849,6 +857,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
     std::vector<GraphicsSubmittedLease> txnLeases;
     std::size_t publishScratchCap = 0;
     std::vector<GraphicsSubmittedLease> publishLeasesScratch;
+    std::vector<const GraphicsAllocation*> fixedAllocationsScratch;
+    std::vector<FixedSlotMatch> fixedMatchesScratch;
+    std::vector<GraphicsAllocationRef> sealedFixedRefsScratch;
     std::vector<LeaseSampleLocator::Range> publishRangesScratch;
     std::vector<const GraphicsFrame*> publishFramesScratch;
     GraphicsSharedAllocationPool allocPool;
@@ -949,6 +960,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
             publishScratchCap = totalSlots;
             publishLeasesScratch.resize(publishScratchCap);
             publishRangesScratch.reserve(publishScratchCap);
+            fixedAllocationsScratch.resize(publishScratchCap);
+            fixedMatchesScratch.resize(publishScratchCap);
+            sealedFixedRefsScratch.reserve(publishScratchCap * 2U);
         }
         const std::size_t bufCount = std::max<std::size_t>(totalSlots + 2U, 4U);
         const std::size_t wantedWireBytes = std::max<std::size_t>(4096U, 16U + publishScratchCap * 24U + kMaxRouteBytes + 1024U);
@@ -1690,14 +1704,13 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         std::lock_guard<std::mutex> pubLock(publishMutex);
         std::size_t leaseCount = wallet->takeSubmittedLeasesBatch(
             frames.data(), frames.size(), publishLeasesScratch.data(), publishScratchCap);
-        std::array<FixedSlotMatch, 16U> fixedMatches{};
         std::size_t fixedMatchCount = 0U;
         if (leaseCount == 0U) {
             // Inspect fixed buffer slots without sealing them: encode and validate the full wire
             // payload first, and seal only when the outbox commit succeeds.
             leaseCount = inspectFixedSetLeases(
                 frames.data(), frames.size(), publishLeasesScratch.data(), publishScratchCap,
-                fixedMatches, fixedMatchCount);
+                fixedMatchCount);
         }
         if (leaseCount == 0U) return GraphicsPublishResult::NoGrantedStorage;
 
@@ -1757,12 +1770,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         Outbox::CommitStatus commitStatus = Outbox::CommitStatus::Closed;
         const GraphicsLeaseId leaderLeaseId = publishLeasesScratch[0].leaseId;
         const std::uint32_t leaderGeneration = publishLeasesScratch[0].generation;
-        std::vector<GraphicsAllocationRef> sealedFixedRefs;
+        auto& sealedFixedRefs = sealedFixedRefsScratch;
         if (fixedMatchCount > 0U) {
             std::lock_guard<std::mutex> setLock(bufferSetMutex);
             bool allStillReady = true;
             for (std::size_t k = 0U; k < fixedMatchCount; ++k) {
-                const FixedSlotMatch& m = fixedMatches[k];
+                const FixedSlotMatch& m = fixedMatchesScratch[k];
                 if (activeBufferSets.find(m.state->setId) == activeBufferSets.end()) {
                     allStillReady = false;
                     break;
@@ -1800,9 +1813,8 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                     }
                 }
                 if (commitStatus == Outbox::CommitStatus::Committed) {
-                    sealedFixedRefs.reserve(fixedMatchCount * 2U);
                     for (std::size_t k = 0U; k < fixedMatchCount; ++k) {
-                        const FixedSlotMatch& m = fixedMatches[k];
+                        const FixedSlotMatch& m = fixedMatchesScratch[k];
                         std::lock_guard<std::mutex> slotLock(m.state->slotMutex);
                         FixedBufferSlot& slot = m.state->slots[m.slotIndex];
                         slot.inFlight = true;
@@ -1850,17 +1862,9 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         return GraphicsPublishResult::Sent;
     }
 
-    struct FixedSlotMatch final
-    {
-        FixedBufferSetState* state = nullptr;
-        std::size_t slotIndex = 0;
-        GraphicsLeaseId leaseId = 0;
-        std::uint32_t generation = 0;
-    };
-
     struct FixedAllocationCollect final
     {
-        std::array<const GraphicsAllocation*, 16U> items{};
+        Span<const GraphicsAllocation*> items;
         std::size_t count = 0;
         bool overflow = false;
 
@@ -1889,13 +1893,12 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
         const std::size_t frameCount,
         GraphicsSubmittedLease* const outLeases,
         const std::size_t maxLeases,
-        std::array<FixedSlotMatch, 16U>& outMatches,
         std::size_t& outMatchCount) noexcept
     {
         outMatchCount = 0U;
         if (frames == nullptr || frameCount == 0U || outLeases == nullptr || maxLeases == 0U) return 0U;
 
-        FixedAllocationCollect collected;
+        FixedAllocationCollect collected{{fixedAllocationsScratch.data(), maxLeases}};
         for (std::size_t i = 0; i < frameCount; ++i) {
             if (frames[i] == nullptr) return 0U;
             const std::size_t before = collected.count;
@@ -1917,7 +1920,7 @@ struct GraphicsFramePlanePeerSession::Core : std::enable_shared_from_this<Core>,
                         const FixedBufferSlot& slot = statePtr->slots[idx];
                         if (!slot.inFlight && slot.writableAlias
                             && slot.writableAlias.get() == collected.items[k]) {
-                            outMatches[outMatchCount++] = FixedSlotMatch{
+                            fixedMatchesScratch[outMatchCount++] = FixedSlotMatch{
                                 statePtr.get(), idx, slot.leaseId, slot.generation};
                             outLeases[outCount++] = GraphicsSubmittedLease{
                                 slot.allocationId, slot.leaseId, slot.generation};
