@@ -763,6 +763,7 @@ private slots:
     void retireDropsPeerMappingsAndTheCountStaysBounded();
     void hostilePublishClosesTheSessionWithANamedError();
     void goodbyeClosesCleanlyAndLeftoverLeasesAreUncertain();
+    void queuedReaderOfferGoodbye();
     void goodbyeReleasesAllUnusedCreditsBeforeClose();
     void disconnectQuarantinesUntilPinnedProcessExit();
     void pinnedProcessExitProducesValidProofWithExitCode();
@@ -916,6 +917,16 @@ void GraphicsFramePlaneTests::stalledReaderDoesNotBlockProducerOrOtherReader()
     QVERIFY(partialSent.load() < partialTotal.load());
     QVERIFY(prod.acc.session->stats().frames >= 9U);
     QVERIFY(waitUntil([&] { return live.acc.session->stats().releases >= 9U; }, graphics_test::hangLimitMs));
+    QVERIFY(!prod.acc.session->hasEnded());
+    QVERIFY(!live.acc.session->hasEnded());
+
+    // Goodbye while the first Frame is provably partial, with eight later frames waiting behind it:
+    // keep the uncertain started backing quarantined, but not the eight that never started transport.
+    QVERIFY(stalled.peer.send(encodeGoodbye()));
+    const auto ended = observer.waitEvent(GraphicsSessionEvent::Kind::Ended, 300U);
+    QVERIFY(ended.has_value());
+    QCOMPARE(ended->reason, GraphicsSessionEndReason::LeftoverLeases);
+    QCOMPARE(broker.quarantinedBackingCount(), std::size_t{1U});
     QVERIFY(!prod.acc.session->hasEnded());
     QVERIFY(!live.acc.session->hasEnded());
 }
@@ -9411,6 +9422,63 @@ struct MaterializeRig
 };
 
 } // namespace
+
+void GraphicsFramePlaneTests::queuedReaderOfferGoodbye()
+{
+#ifndef GRAPHICSENGINE_FRAMEPLANE_TEST_PROBES
+    QSKIP("Requires deterministic Host pump gate.");
+#else
+    using namespace GraphicsFramePlaneTestProbe;
+    for (const bool fullySent : {false, true}) {
+        constexpr GraphicsPeerId peerId = 300U;
+        MaterializeRig rig(1024U * 1024U, 1024U * 1024U);
+        QVERIFY(rig.host != nullptr && rig.materializer != nullptr);
+        std::string err;
+        auto invitation = rig.host->createOfferedReaderInvitation(peerId, &err);
+        QVERIFY2(invitation != nullptr, err.c_str());
+        if (!fullySent) {
+            hostBeforePumpPeer.store(peerId);
+            hostBeforePump.close();
+        }
+        RawConnected reader;
+        const auto resetGate = qScopeGuard([] {
+            hostBeforePump.open();
+            hostBeforePumpPeer.store(0U);
+        });
+        reader = connectRaw(*rig.host, *invitation, GraphicsPeerRole::Reader);
+        QVERIFY(reader.ok);
+        if (!fullySent) QVERIFY(waitUntil([] { return hostBeforePump.entered.load(); }));
+        GraphicsFrame frame = makeFilledImageFrame(GraphicsFrameContext::local(), 0x77U, 4096U);
+        QVERIFY(frame.isValid());
+        QCOMPARE(reader.acc.session->offerFrame(frame, {}, rig.materializer.get()).status, GraphicsOfferStatus::Enqueued);
+        if (fullySent) {
+            // A reader that actually received its Frame, but did not send Release, must still be uncertain.
+            Ipc::native::IpcChannel::Message msg;
+            QCOMPARE(reader.peer.channel->receive(&msg, graphics_test::hangLimitMs, &err), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            InstallMessage install;
+            QVERIFY(decodeInstall(msg.payload, &install));
+            msg.descriptor.reset();
+            QCOMPARE(reader.peer.channel->receive(&msg, graphics_test::hangLimitMs, &err), Ipc::native::IpcChannel::ReceiveStatus::Message);
+            MessageType type{};
+            QCOMPARE(peekMessageHeader(msg.payload, &type), MessageHeaderStatus::Ok);
+            QCOMPARE(type, MessageType::Frame);
+        }
+        QVERIFY(reader.peer.send(encodeGoodbye()));
+        hostBeforePump.open();
+        const auto ended = rig.hostObserver.waitEvent(GraphicsSessionEvent::Kind::Ended, peerId);
+        QVERIFY(ended.has_value());
+        QCOMPARE(ended->reason, fullySent ? GraphicsSessionEndReason::LeftoverLeases : GraphicsSessionEndReason::CleanGoodbye);
+        if (!fullySent) {
+            QCOMPARE(reader.acc.session->stats().frames, std::uint64_t{0U});
+            QCOMPARE(rig.broker.quarantinedBackingCount(), std::size_t{0U});
+            rig.materializer->evictAll();
+            QCOMPARE(rig.engine.stats().writableBytes, std::size_t{0U});
+        } else {
+            QVERIFY(rig.broker.quarantinedBackingCount() >= 1U);
+        }
+    }
+#endif
+}
 
 void GraphicsFramePlaneTests::heapFrameIsMaterializedOnceIntoBrokerVisibleStorageChargedToTheHostProducer()
 {
