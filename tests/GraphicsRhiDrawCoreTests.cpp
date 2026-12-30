@@ -657,6 +657,16 @@ std::array<int, 3> expectedRainbowBytes(const double normalized)
             static_cast<int>(std::lround(rgb[2] * 255.0))};
 }
 
+ge::rhi::PickedScalar floatPick(QString name, const double value)
+{
+    return {std::move(name), {value, graphics::StoredSample{GraphicsNumber(value), GraphicsSampleType::Float, 32U}}};
+}
+
+std::optional<double> physicalPick(const std::optional<ge::rhi::PickedValue>& value)
+{
+    return value ? std::optional(value->physical) : std::nullopt;
+}
+
 void applyColors(ge::rhi::DrawCore& core, const ColorMappingSettings& settings)
 {
     SurfaceRenderOptions surface;
@@ -824,7 +834,7 @@ private slots:
         QVERIFY(std::abs(vertex->position[0] + 5.0) < 1e-9
                 && std::abs(vertex->position[1] - 5.0) < 1e-9
                 && std::abs(vertex->position[2]) < 1e-9);
-        QVERIFY(vertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
+        QVERIFY(vertex->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 44.125)}));
         QVERIFY(vertex->rgb.has_value()
                 && *vertex->rgb == (std::array<std::uint8_t, 3>{250, 220, 10}));
         QVERIFY(!core.inspect(QPointF(190, 10), logicalSize).has_value());
@@ -902,7 +912,7 @@ private slots:
         QVERIFY(ok);
         if (!logicalOnly)
             QVERIFY(intensity.pixelColor(click).red() > intensity.pixelColor(click).blue());
-        check(41, {{QStringLiteral("Intensity"), 6.0}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0)});
         const auto firstUploadCount = core.geometryUploads();
         QCOMPARE(firstUploadCount, std::size_t(1));
         auto previous = sample();
@@ -916,13 +926,13 @@ private slots:
         QVERIFY(ok);
         if (!logicalOnly)
             QVERIFY(confidence.pixelColor(click).blue() > confidence.pixelColor(click).red());
-        check(41, {{QStringLiteral("Intensity"), 6.0}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0)});
         core.didSubmit();
-        check(41, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.125)});
         auto* picked = std::get_if<ge::rhi::PickedGeometryVertex>(&*previous);
         QVERIFY(picked && core.updatePointScalar(*picked));
         QVERIFY(picked->scalars == (std::vector<ge::rhi::PickedScalar>{
-            {QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}}));
+            floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.125)}));
         QCOMPARE(core.geometryUploads(), firstUploadCount);
 
         // A newer source has a primary legacy scalar and a different measured
@@ -932,16 +942,16 @@ private slots:
         core.setPayload(std::move(*second));
         static_cast<void>(draw(false));
         QVERIFY(ok);
-        check(41, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.125}});
+        check(41, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.125)});
         core.didSubmit();
-        check(42, {{QStringLiteral("Height"), 44.125}}); // Existing primary S; absent selected Confidence.
+        check(42, {floatPick(QStringLiteral("Height"), 44.125)}); // Existing primary S; absent selected Confidence.
         QVERIFY(!core.updatePointScalar(*picked)); // A direct pick cannot follow a different source revision.
         options.scalarSource = ScalarFieldSource::Intensity;
         options.rainbowRanges.at(RainbowRangeKey::Intensity) = {13.,16.};
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Height"), 44.125}, {QStringLiteral("Intensity"), 16.0}});
+        check(42, {floatPick(QStringLiteral("Height"), 44.125), floatPick(QStringLiteral("Intensity"), 16.0)});
         auto secondPick = sample();
         QVERIFY(secondPick);
 
@@ -950,17 +960,17 @@ private slots:
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Height"), 44.125}}); // Explicit Scalar selects the legacy primary first.
+        check(42, {floatPick(QStringLiteral("Height"), 44.125)}); // Explicit Scalar selects the legacy primary first.
         auto* secondVertex = std::get_if<ge::rhi::PickedGeometryVertex>(&*secondPick);
         QVERIFY(secondVertex && core.updatePointScalar(*secondVertex));
-        QVERIFY(secondVertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
+        QVERIFY(secondVertex->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 44.125)}));
         QCOMPARE(secondVertex->vertex, std::size_t(3));
 
         options.colorMode = ColorMode::Original;
         core.setSurfaceOptions(options);
         static_cast<void>(draw(true));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Height"), 44.125}}); // Same legacy scalar, no selected named field.
+        check(42, {floatPick(QStringLiteral("Height"), 44.125)}); // Same legacy scalar, no selected named field.
 
         // A missing primary measurement is represented by NaN on an otherwise
         // valid mesh vertex. Keep that original value and its displayed meaning,
@@ -989,7 +999,7 @@ private slots:
         static_cast<void>(draw(true));
         QVERIFY(ok);
         QVERIFY(core.updatePointScalar(*missingVertex));
-        QVERIFY(missingVertex->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Intensity"), 26.0}}));
+        QVERIFY(missingVertex->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Intensity"), 26.0)}));
         static_cast<void>(draw(true));
         QVERIFY(ok);
         const bool namedChanged = core.updatePointScalar(*missingVertex);
@@ -1095,18 +1105,18 @@ private slots:
         auto image = draw(true);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::blue)));
-        check(42, {{QStringLiteral("Intensity"), 6.0}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0)});
         // Recoloring the same geometry changes the point's quantitative field
         // only when its new draw is actually submitted.
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
-        check(42, {{QStringLiteral("Intensity"), 6.0}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0)});
         image = draw(false);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::red)));
-        check(42, {{QStringLiteral("Intensity"), 6.0}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0)});
         core.didSubmit();
-        check(42, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.75}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.75)});
 
         // An encoded but not submitted new revision is also not the source of a pick.
         options.scalarSource = ScalarFieldSource::Intensity;
@@ -1116,16 +1126,16 @@ private slots:
         core.setPayload(std::move(*second));
         static_cast<void>(draw(false));
         QVERIFY(ok);
-        check(42, {{QStringLiteral("Intensity"), 6.0}, {QStringLiteral("Confidence"), 0.75}});
+        check(42, {floatPick(QStringLiteral("Intensity"), 6.0), floatPick(QStringLiteral("Confidence"), 0.75)});
         core.didSubmit();
-        check(43, {{QStringLiteral("Intensity"), 16.0}});
+        check(43, {floatPick(QStringLiteral("Intensity"), 16.0)});
         options.scalarSource = ScalarFieldSource::Confidence;
         core.setPointCloudOptions(options);
-        check(43, {{QStringLiteral("Intensity"), 16.0}});
+        check(43, {floatPick(QStringLiteral("Intensity"), 16.0)});
         image = draw(true);
         QVERIFY(ok);
         if (!logicalOnly) QVERIFY(colorNear(image.pixelColor(click.toPoint()), QColor(Qt::black)));
-        check(43, {{QStringLiteral("Intensity"), 16.0}});
+        check(43, {floatPick(QStringLiteral("Intensity"), 16.0)});
     }
 
     void affineRangeUsesOriginalGridForLogicalDrawAndPick()
@@ -1190,7 +1200,7 @@ private slots:
             QCOMPARE(sample->position[0], 1.500000125 - 1.5);
             QCOMPARE(sample->position[1], 0.0);
             QCOMPARE(sample->position[2], 0.0);
-            QCOMPARE(sample->intensity, std::optional<float>(intensity));
+            QCOMPARE(physicalPick(sample->intensity), std::optional<float>(intensity));
             const auto marker = core.submittedMarkerPosition(*hit, logicalSize);
             QVERIFY(marker);
             QVERIFY(std::abs(marker->x() - pixel.x()) < 1.e-3);
@@ -1350,8 +1360,8 @@ private slots:
                 QVERIFY(near(pick.position[axis], positions[sample][axis] * factor));
             QCOMPARE(pick.depthSample.value.toDouble(), double(float(10 * (sample + 1))));
             QVERIFY(pick.depthIsCalibrated);
-            QCOMPARE(pick.intensity, intensities[sample]);
-            QCOMPARE(pick.confidence, confidences[sample]);
+            QCOMPARE(physicalPick(pick.intensity), intensities[sample]);
+            QCOMPARE(physicalPick(pick.confidence), confidences[sample]);
             const auto n = std::uint8_t(sample + 1);
             QCOMPARE(pick.rgb, (std::optional<std::array<std::uint8_t, 3>>{{n, std::uint8_t(n + 10), std::uint8_t(n + 20)}}));
         };
@@ -1597,8 +1607,8 @@ private slots:
                 && std::abs(sample->position[2] - 12.0) < 1e-9);
         QVERIFY(std::abs(sample->depthSample.value.toDouble() - 4.f) < 1e-6);
         QVERIFY(sample->depthIsCalibrated);
-        QVERIFY(sample->intensity.has_value() && std::abs(*sample->intensity - 11.f) < 1e-6);
-        QVERIFY(sample->confidence && *sample->confidence == .5f);
+        QVERIFY(sample->intensity.has_value() && std::abs(sample->intensity->physical - 11.f) < 1e-6);
+        QVERIFY(sample->confidence && sample->confidence->physical == .5f);
         QVERIFY(sample->rgb.has_value()
                 && *sample->rgb == (std::array<std::uint8_t, 3>{10, 250, 10}));
         QCOMPARE(sample->anchor.resource, QStringLiteral("range-resource"));
@@ -1613,10 +1623,10 @@ private slots:
             QVERIFY(hit);
             const auto* picked = std::get_if<ge::rhi::PickedRangeSample>(&*hit);
             QVERIFY(picked && picked->revision == revision && picked->sample == 1U);
-            QVERIFY(picked->confidence == expected);
+            QVERIFY(physicalPick(picked->confidence) == expected);
             const auto followed = core.followRangePick(anchor);
             QVERIFY(followed.sameResource && followed.sample && followed.sample->revision == revision);
-            QVERIFY(followed.sample->confidence == expected);
+            QVERIFY(physicalPick(followed.sample->confidence) == expected);
             QCOMPARE(followed.sample->position, sample->position);
         };
         const auto nextPayload = [&](std::uint64_t revision, std::optional<float> confidence, bool valid) {
@@ -1736,7 +1746,7 @@ private slots:
         const auto* staged = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
         QVERIFY(staged);
         QCOMPARE(staged->revision, 51);
-        QVERIFY(staged->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 44.125}}));
+        QVERIFY(staged->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 44.125)}));
 
         core.didSubmit();
         pick = core.inspect(QPointF(58, 58), logicalSize);
@@ -1744,7 +1754,7 @@ private slots:
         const auto* submitted = std::get_if<ge::rhi::PickedGeometryVertex>(&*pick);
         QVERIFY(submitted);
         QCOMPARE(submitted->revision, 52);
-        QVERIFY(submitted->scalars == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 99.5}}));
+        QVERIFY(submitted->scalars == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 99.5)}));
     }
 
     void pointFootprintScalesWithDevicePixelRatio_data()
@@ -3419,6 +3429,7 @@ private slots:
         QTest::newRow("float64-confidence") << 1;
         QTest::newRow("uint64-named") << 2;
         QTest::newRow("calibrated-and-missing") << 3;
+        QTest::newRow("int64-named") << 4;
     }
 
     void rangeAuxiliaryReadoutKeepsOriginalDigits()
@@ -3428,6 +3439,7 @@ private slots:
         const std::array<std::uint32_t, 4> intensity{4294967294U, 4294967295U, 17U, 0U};
         const std::array<double, 4> confidence{.3, std::nextafter(.3, 1.), .5, 0.};
         const std::array<std::uint64_t, 4> counts{9007199254740992ULL, 9007199254740993ULL, 17U, 0U};
+        const std::array<std::int64_t, 4> signedCounts{-9007199254740992LL, -9007199254740993LL, -17, 0};
         const std::array<std::uint16_t, 4> calibrated{20, 21, 22, 23};
         const std::array<std::uint8_t, 4> valid{1, 1, 0, 1};
         GraphicsFrameBuilder builder;
@@ -3441,6 +3453,8 @@ private slots:
         range.addValidity(range->confidence, valid.data());
         range.addScalarField("Count", counts.data());
         range->scalarFields.back().values.invalidValue = 17U;
+        range.addScalarField("SignedCount", signedCounts.data());
+        range->scalarFields.back().values.invalidValue = -17;
         range.addScalarField("Calibrated", calibrated.data());
         range->scalarFields.back().values.scale = .125;
         range->scalarFields.back().values.offset = .5;
@@ -3474,6 +3488,9 @@ private slots:
         } else if (kind == 2) {
             QVERIFY2(first.contains(QStringLiteral("Count 9007199254740992  ")), qPrintable(first));
             QVERIFY2(second.contains(QStringLiteral("Count 9007199254740993  ")), qPrintable(second));
+        } else if (kind == 4) {
+            QVERIFY2(first.contains(QStringLiteral("SignedCount -9007199254740992  ")), qPrintable(first));
+            QVERIFY2(second.contains(QStringLiteral("SignedCount -9007199254740993  ")), qPrintable(second));
         } else {
             QVERIFY(first.endsWith(QStringLiteral("Calibrated 3")));
             QVERIFY(second.endsWith(QStringLiteral("Calibrated 3.125")));
@@ -3482,7 +3499,7 @@ private slots:
             QVERIFY(!missing.contains("Intensity") && !missing.contains("Confidence") && !missing.contains("Count"));
             QVERIFY(missing.endsWith(QStringLiteral("Calibrated 3.25")));
             const auto zero = text(1, 1);
-            QVERIFY(zero.contains("Intensity 0  Confidence 0  Count 0  Calibrated 3.375"));
+            QVERIFY(zero.contains("Intensity 0  Confidence 0  Count 0  SignedCount 0  Calibrated 3.375"));
         }
     }
 
@@ -3491,7 +3508,7 @@ private slots:
         QTest::addColumn<bool>("surface");
         QTest::addColumn<int>("kind");
         for (const bool surface : {false, true})
-            for (const int kind : {0, 1, 2, 3})
+            for (const int kind : {0, 1, 2, 3, 4})
                 QTest::newRow(qPrintable(QString("%1-%2").arg(surface ? "surface" : "cloud").arg(kind)))
                     << surface << kind;
     }
@@ -3505,6 +3522,7 @@ private slots:
         const std::array<std::uint32_t, 4> intensity{4294967294U, 4294967295U, 17U, 0U};
         const std::array<double, 4> confidence{.3, std::nextafter(.3, 1.), .5, 0.};
         const std::array<std::uint64_t, 4> counts{9007199254740992ULL, 9007199254740993ULL, 17U, 0U};
+        const std::array<std::int64_t, 4> signedCounts{-9007199254740992LL, -9007199254740993LL, -17, 0};
         const std::array<std::uint16_t, 4> calibrated{20, 21, 22, 23};
         const std::array<std::uint8_t, 4> valid{1, 1, 0, 1};
         GraphicsFrameBuilder builder;
@@ -3517,6 +3535,8 @@ private slots:
             geometry.addValidity(geometry->scalarFields.back().values, valid.data());
             geometry.addScalarField("Count", counts.data());
             geometry->scalarFields.back().values.invalidValue = 17U;
+            geometry.addScalarField("SignedCount", signedCounts.data());
+            geometry->scalarFields.back().values.invalidValue = -17;
             geometry.addScalarField("Calibrated", calibrated.data());
             geometry->scalarFields.back().values.scale = .125;
             geometry->scalarFields.back().values.offset = .5;
@@ -3540,7 +3560,8 @@ private slots:
         ColorMappingSettings settings;
         settings.colorMode = ColorMode::Rainbow;
         settings.scalarSource = ScalarFieldSource::Scalar;
-        settings.scalarField = kind == 0 ? "Intensity" : kind == 1 ? "Confidence" : kind == 2 ? "Count" : "Calibrated";
+        settings.scalarField = kind == 0 ? "Intensity" : kind == 1 ? "Confidence" : kind == 2 ? "Count"
+            : kind == 3 ? "Calibrated" : "SignedCount";
         applyColors(core, settings);
         core.setPayload(std::move(*payload));
         QVERIFY(fixture.recordLogical(core, logicalSize, true));
@@ -3569,6 +3590,11 @@ private slots:
             QVERIFY2(second.endsWith(QStringLiteral("Count 9007199254740993")), qPrintable(second));
             QVERIFY(!read(2).contains("Count"));
             QVERIFY(read(3).endsWith("Count 0"));
+        } else if (kind == 4) {
+            QVERIFY2(first.endsWith(QStringLiteral("SignedCount -9007199254740992")), qPrintable(first));
+            QVERIFY2(second.endsWith(QStringLiteral("SignedCount -9007199254740993")), qPrintable(second));
+            QVERIFY(!read(2).contains("SignedCount"));
+            QVERIFY(read(3).endsWith("SignedCount 0"));
         } else {
             QVERIFY(first.endsWith(QStringLiteral("Calibrated 3")));
             QVERIFY(second.endsWith(QStringLiteral("Calibrated 3.125")));
@@ -4119,7 +4145,7 @@ private slots:
         QCOMPARE(vertexAt(56, 56), -1);
         const auto pick = core.inspect(QPointF(51, 51), logicalSize);
         QVERIFY(std::get<ge::rhi::PickedGeometryVertex>(*pick).scalars
-                == (std::vector<ge::rhi::PickedScalar>{{QStringLiteral("Height"), 4.0}}));
+                == (std::vector<ge::rhi::PickedScalar>{floatPick(QStringLiteral("Height"), 4.0)}));
 
         core.setSurfaceOptions({});
         QCOMPARE(vertexAt(120, 90), -1);

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explicit Rainbow no longer substitutes scalar-image pixels for a missing named Range measurement or Confidence; Automatic and the existing pixel/Intensity selections retain their behavior.
+- Organized Surface3D inspection hides an isolated sample's marker until an incident triangle returns, while PointCloud3D keeps valid isolated points available. Detailed 3D auxiliary readouts retain exact native integer and Float64 digits without changing calibrated formatting.
+
 - Exact floating row reads no longer round a wide integer through double when the destination type can hold the original code.
 
 - Single Luma measurements and continuous-row samples keep their declared meaning in direct and generic readers. Incomplete BiColor views keep the measured green and alternating color codes, and interpolate fully received neighborhoods consistently.

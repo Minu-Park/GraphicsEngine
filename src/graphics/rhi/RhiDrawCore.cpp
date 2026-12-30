@@ -1,6 +1,7 @@
 #include "RhiDrawCore.h"
 
 #include "data/GraphicsRangeReader.h"
+#include "data/detail/GraphicsOrganizedQuad.h"
 #include "data/detail/GraphicsRangePointIdentity.h"
 
 #include <GraphicsEngine/GraphicsFrame.h>
@@ -470,11 +471,22 @@ bool hasScalarSource(const DrawPayload& payload, const ScalarFieldChoice& source
         return geometryScalar(*geometry, source) != nullptr;
     if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
         return rangeChannel(*organized, source).has_value();
+    // A scalar image has one numeric channel, not the Range's named fields.
+    // Preserve the historical Intensity synonym for image pixels.
+    if (source.scalarSource == ScalarFieldSource::Scalar) return source.scalarField.empty();
+    if (source.scalarSource == ScalarFieldSource::Confidence) {
+        const auto& image = std::get<ScalarImageSource>(*payload.source).image;
+        const auto content = image.descriptor().capture.content;
+        return content != GraphicsContentKind::Unspecified ? content == GraphicsContentKind::Confidence
+            : GraphicsImageReader(image).channel(0U).role == GraphicsChannelRole::Confidence;
+    }
     return true;
 }
 
 ResolvedColorSource resolvedColorSource(const DrawPayload& payload, const ColorMappingSettings& settings)
 {
+    // Automatic falls back to the scalar image's own pixel quantity and range.
+    if (settings.colorMode == ColorMode::Automatic && isScalarImage(payload)) return ResolvedColorSource::Scalar;
     return resolveColorSource(settings, payload.hasRgb, hasScalarSource(payload, settings), true);
 }
 
@@ -1638,6 +1650,41 @@ std::optional<QPointF> DrawCore::submittedMarkerPosition(const InspectionSample&
 }
 
 namespace {
+// A surface can contain a packed finite vertex that no triangle draws. The only possible
+// incident triangles are those of its four adjacent quads, using the same topology rule as preparation.
+bool surfaceDrawsSample(const NativeRangeSurface::Topology& topology, const int column, const int row)
+{
+    const auto sample = static_cast<std::size_t>(row) * topology.width + column;
+    const auto point = topology.pointIds[sample];
+    if (point < 0) return false;
+    const auto& ids = topology.pointIds;
+    for (int y = std::max(0, row - 1); y <= std::min(row, topology.height - 2); ++y)
+        for (int x = std::max(0, column - 1); x <= std::min(column, topology.width - 2); ++x) {
+            const auto top = static_cast<std::size_t>(y) * topology.width + x;
+            bool drawn = false;
+            GraphicsGeometryDetail::visitOrganizedQuadTriangles(
+                ids[top], ids[top + 1], ids[top + topology.width], ids[top + topology.width + 1],
+                [&](auto a, auto b, auto c) { drawn = drawn || a == point || b == point || c == point; });
+            if (drawn) return true;
+        }
+    return false;
+}
+
+std::optional<PickedValue> readPickedValue(const GraphicsField& field, const GraphicsFieldReader& reader,
+                                           const int column, const int row)
+{
+    // The field reader owns independent validity, invalid value and calibration semantics.
+    const auto physical = reader.physical(column, row);
+    if (!physical) return std::nullopt;
+    PickedValue value{*physical, std::nullopt};
+    if (field.scale == 1.0 && field.offset == 0.0) {
+        const auto& samples = reader.samples();
+        if (const auto exact = samples.exactValue(column, row))
+            value.stored = graphics::StoredSample{*exact, samples.channel().type, samples.channel().bits};
+    }
+    return value;
+}
+
 std::optional<PickedRangeSample> readRangePick(const OrganizedSource& source, const GraphicsRangeReader& reader,
                                                std::size_t sample)
 {
@@ -1652,11 +1699,11 @@ std::optional<PickedRangeSample> readRangePick(const OrganizedSource& source, co
     const auto& depthChannel = depthSamples.channel();
     PickedRangeSample result{source.revision, sample, position.xyz(), !reader.hasPhysicalXY(), range.lengthUnit,
         graphics::StoredSample{*depthSample, depthChannel.type, depthChannel.bits}, range.z.scale != 1.0 || range.z.offset != 0.0,
-        reader.value(RangeFrameChannel::Intensity, column, row, range.lengthUnit),
-        reader.value(RangeFrameChannel::Confidence, column, row, range.lengthUnit), std::nullopt,
+        readPickedValue(range.intensity, reader.field(RangeFrameChannel::Intensity), column, row),
+        readPickedValue(range.confidence, reader.field(RangeFrameChannel::Confidence), column, row), std::nullopt,
         {source.inspectionResource, column, row}, {}};
     for (const ScalarField& field : range.scalarFields)
-        if (const auto value = reader.value(RangeFrameChannel::scalar(field.name), column, row, range.lengthUnit))
+        if (const auto value = readPickedValue(field.values, reader.field(RangeFrameChannel::scalar(field.name)), column, row))
             result.scalars.push_back({QString::fromStdString(field.name), *value});
     if (const GraphicsColorBytes color = reader.color() ? reader.color().at(column, row) : GraphicsColorBytes{})
         result.rgb = std::array<std::uint8_t, 3>{color.red, color.green, color.blue};
@@ -1674,10 +1721,10 @@ RangePickUpdate DrawCore::followRangePick(const RangePickAnchor& anchor) const
         return {true, std::nullopt};
     const auto sample = static_cast<std::size_t>(anchor.row) * range.width() + anchor.column;
     // This is a source identity lookup, not a second screen-space hit test.
-    // Surface sample IDs are sorted; the cloud uses its geometry predicate.
+    // The surface needs an incident triangle; the cloud draws every renderable point.
     const auto* surface = std::get_if<OrganizedSource::SurfaceTopology>(&source->identity);
     const bool rendered = surface
-        ? std::binary_search((*surface)->validIndices.begin(), (*surface)->validIndices.end(), sample)
+        ? surfaceDrawsSample(**surface, anchor.column, anchor.row)
         : static_cast<bool>(range.position(anchor.column, anchor.row));
     return {true, rendered ? readRangePick(*source, range, sample) : std::nullopt};
 }
@@ -1694,7 +1741,7 @@ bool DrawCore::updatePointScalar(PickedGeometryVertex& pick) const
     std::vector<PickedScalar> scalars;
     for (const auto* const field : {first, shown == first ? nullptr : shown})
         if (field)
-            if (const auto value = source->frame().read(field->values).physical(static_cast<int>(pick.vertex), 0))
+            if (const auto value = readPickedValue(field->values, source->frame().read(field->values), static_cast<int>(pick.vertex), 0))
                 scalars.push_back({QString::fromStdString(field->name), *value});
     if (scalars == pick.scalars) return false;
     pick.scalars = std::move(scalars);
