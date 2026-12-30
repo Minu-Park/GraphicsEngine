@@ -1277,7 +1277,7 @@ void testReaderOutlivesFrame() {
 } // namespace
 /** Integers that differ only in bits that a double does not have, with every depth and arrangement. */
 void testIntegersThatDoubleRounds() {
-    constexpr int width = 6;
+    static constexpr int width = 6;
     const auto check = [](const GraphicsChannelReader& reader, const std::vector<u64>& codes, const int bits, const bool isSigned) {
         require(reader.hasWideIntegers() == (bits > 53), "hasWideIntegers() differs");
         std::vector<u64> positive(codes.size());
