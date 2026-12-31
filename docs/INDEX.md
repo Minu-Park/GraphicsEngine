@@ -13,6 +13,7 @@ Apply [AGENTS.md](../AGENTS.md) once. Consult [MEMORY.md](../MEMORY.md) only for
 | Publication, stack order, merge and cleanup | [publication](workflow/publication.md) | [review](workflow/review.md), [PR validation](workflow/validation.md) |
 | PR watch, CI and exact-head evidence | [PR validation](workflow/validation.md) | [test execution](operations/validation.md), [publication](workflow/publication.md) |
 | Agent delegation and implementation briefs | [delegation](workflow/delegation.md) | [review](workflow/review.md), [development](workflow/development.md) |
+| Release-note fragments and release preparation | [release notes](workflow/development.md#release-notes) | [publication](workflow/publication.md#merge) |
 | Documentation changes | [documentation](workflow/documentation.md) | — |
 | Test design and regression selection | [test-design](workflow/test-design.md) | [validation](operations/validation.md) |
 | Definitions of GF, GFD, Bridge, GE and GV; target API and layers | [engine-api](architecture/engine-api.md) | [engine](architecture/engine.md), [presentation](architecture/presentation.md) |
@@ -44,4 +45,4 @@ Apply [AGENTS.md](../AGENTS.md) once. Consult [MEMORY.md](../MEMORY.md) only for
 
 ## Evidence and history
 
-Current implementation is established by source and tests. Keep task status, dated validation reports and completed plans in the owning issue/PR or Git history. [Release notes](../RELEASE_NOTE.md) are module-local user-visible changes, not a development route. The former structure and development guides are compatibility navigation only, not additional contracts.
+Current implementation is established by source and tests. Keep task status, dated validation reports and completed plans in the owning issue/PR or Git history. [Collected release notes](../RELEASE_NOTE.md) and [pending fragments](../release-notes/README.md) record module-local user-visible changes; use the [release-note workflow](workflow/development.md#release-notes) for preparation. The former structure and development guides are compatibility navigation only, not additional contracts.

@@ -19,4 +19,4 @@
 
 ## Documentation routing
 
-Follow [documentation maintenance](docs/workflow/documentation.md). The index owns task-to-document routing; do not create client-specific copies. Completed plans and work history belong in Git, not another status document. `RELEASE_NOTE.md` records only module-local user-visible changes.
+Follow [documentation maintenance](docs/workflow/documentation.md). The index owns task-to-document routing; do not create client-specific copies. Completed plans and work history belong in Git, not another status document. Record module-local user-visible changes as independent [release-note fragments](docs/workflow/development.md#release-notes); the collected history is `RELEASE_NOTE.md`.
