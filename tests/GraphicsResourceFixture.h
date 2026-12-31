@@ -136,12 +136,12 @@ struct PointSamples
             isComplete = isComplete && !triangles.empty() && triangles.size() % 3U == 0U;
             if (isComplete)
                 addGraphicsTriangles(builder, id, groupId, builder.copy(triangles.data(), triangles.size()).value(), payload);
-            if (!isComplete) payload.pointCount = 0U;
+            if (!isComplete) payload.pointCount = (std::numeric_limits<std::size_t>::max)();
             builder.addSurface(id, std::move(payload), displayName, groupId, view);
         }
         else
         {
-            if (!isComplete) payload.pointCount = 0U;
+            if (!isComplete) payload.pointCount = (std::numeric_limits<std::size_t>::max)();
             builder.addPointCloud(id, std::move(payload), displayName, groupId, view);
         }
     }

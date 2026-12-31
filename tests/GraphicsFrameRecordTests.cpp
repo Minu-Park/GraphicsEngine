@@ -2142,6 +2142,28 @@ void absentPartsCrossARecord()
 }
 
 /** A steady stream reuses the storage of earlier frames, and the size of the samples plays no role. */
+/** A cloud and a surface of a device that measured nothing are results like any other. */
+void emptyGeometryCrossesARecord()
+{
+    const Storage storage;
+    GraphicsFrameAssembler builder;
+    PointCloudData cloud;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.scalarFields.push_back({"Intensity", {}, {}});
+    builder.addPointCloud("cloud", std::move(cloud));
+    builder.addSurface("surface", SurfaceMeshData{});
+    const auto published = builder.publish();
+    assert(published);
+    const Bytes bytes = write(published.value(), storage);
+    const auto restored = read(bytes, storage);
+    assert(restored && write(restored.value(), storage) == bytes);
+    assert(errorOf(bytes, storage) == GraphicsFrameError::NoError);
+    const auto& points = restored.value().pointClouds().front().payload;
+    assert(points.isValid() && points.pointCount == 0U && points.lengthUnit == GraphicsLengthUnit::Millimeter);
+    assert(points.scalarFields.size() == 1U && points.scalarFields[0].name == "Intensity" && !points.scalarFields[0].values);
+    assert(restored.value().surfaces().front().payload.isValid());
+}
+
 void steadyStreamAllocatesNothing()
 {
     const Storage storage;
@@ -2425,6 +2447,7 @@ int main(int argc, char** argv)
     everyTextIsCheckedWhenPublishing();
     laterDescriptionsCrossARecord();
     absentPartsCrossARecord();
+    emptyGeometryCrossesARecord();
     steadyStreamAllocatesNothing();
     oneBlockHoldsTheArraysOfAFrame();
     samplesMoveIntoOneBlock();

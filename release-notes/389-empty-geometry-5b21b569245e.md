@@ -1,0 +1,1 @@
+- A point cloud with 0 points and a surface with 0 points or 0 triangles are results. `publish()` keeps them with the rest of the frame, and the calls that add samples accept a null address then. Before, a measurement without a hit refused the whole frame, its image included.

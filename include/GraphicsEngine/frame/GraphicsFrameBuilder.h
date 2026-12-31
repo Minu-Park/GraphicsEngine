@@ -150,8 +150,14 @@ public:
     class Samples final
     {
     public:
-        /** The first sample. Null after an error, which publish() returns, and after publish(). */
-        [[nodiscard]] T* data() const { return m_builder->template writablePart<T>(m_component, m_part); }
+        /**
+         * The first sample. Null after an error, which publish() returns, after publish(), and if there are no samples
+         * because the resource has no points or no triangles.
+         */
+        [[nodiscard]] T* data() const
+        {
+            return m_rowSamples == 0U ? nullptr : m_builder->template writablePart<T>(m_component, m_part);
+        }
         /** The first sample of a row. */
         [[nodiscard]] T* row(const int y) const
         {
@@ -322,7 +328,8 @@ public:
 
     /**
      * What a point cloud and a surface have in common. Their fields refer to samples like those of a Range: set them to
-     * channels of a source component, or add new or existing samples here, with one entry for each point.
+     * channels of a source component, or add new or existing samples here, with one entry for each point. Without points
+     * the same calls add nothing.
      */
     template <typename Payload>
     class PointResource : public Resource<Payload>
@@ -376,10 +383,15 @@ public:
     protected:
         using Resource<Payload>::Resource;
 
+        /** Whether there are samples. An empty container has none to point to, so nothing needs no address. */
+        [[nodiscard]] bool hasSamples(const void* const samples, const std::size_t count) const
+        {
+            if (samples == nullptr && count != 0U) fail("there are no samples to add");
+            return samples != nullptr || count == 0U;
+        }
         [[nodiscard]] bool hasSamples(const void* const samples) const
         {
-            if (samples == nullptr) fail("there are no samples to add");
-            return samples != nullptr;
+            return hasSamples(samples, this->entry().payload.pointCount);
         }
         void fail(const char* const problem) const
         {
@@ -434,7 +446,7 @@ public:
         Samples<std::uint32_t> addTriangles() const { return addTrianglePart(nullptr); }
         void addTriangles(const std::uint32_t* const samples) const
         {
-            if (hasSamples(samples)) (void)addTrianglePart(samples);
+            if (hasSamples(samples, entry().payload.triangleCount)) (void)addTrianglePart(samples);
         }
 
     private:
@@ -679,7 +691,7 @@ public:
         PointCloudData cloud;
         cloud.pointCount = pointCount;
         const std::size_t index = append(id, std::move(cloud), displayName, groupId);
-        checkCount(Component::PointCloud, id, pointCount, "there are no points");
+        checkCount(Component::PointCloud, id, pointCount);
         return PointCloud(*this, index);
     }
 
@@ -691,8 +703,8 @@ public:
         surface.pointCount = pointCount;
         surface.triangleCount = triangleCount;
         const std::size_t index = append(id, std::move(surface), displayName, groupId);
-        checkCount(Component::Surface, id, pointCount, "there are no points");
-        checkCount(Component::Surface, id, triangleCount, "there are no triangles");
+        checkCount(Component::Surface, id, pointCount);
+        checkCount(Component::Surface, id, triangleCount);
         return Surface(*this, index);
     }
 
@@ -906,10 +918,12 @@ private:
         const char* const name = kindName(kind);
         if (m_assembler.isPublished())
             fail(GraphicsFrameError::InvalidInput, "The builder has already published its frame.");
-        if (width <= 0 || height <= 0) failResource(name, owner.id, "width and height must be positive");
+        const bool isEmpty = width == 0 || height == 0;
+        if (width < 0 || height < 0 || (isEmpty && kind != Component::PointCloud && kind != Component::Surface))
+            failResource(name, owner.id, "width and height must be positive");
         for (const AddedChannel& channel : channels)
             if (*channel.reference) failResource(name, owner.id, "a field already has samples");
-        if (m_error != GraphicsFrameError::NoError) return Samples<T>(*this, 0U, 0U, 0U);
+        if (isEmpty || m_error != GraphicsFrameError::NoError) return Samples<T>(*this, 0U, 0U, 0U);
 
         const std::size_t component = addedSamplesOf(kind, resource, owner, suffix);
         auto& target = m_assembler.content().sourceComponents[component];
@@ -1101,10 +1115,9 @@ private:
         return kind == Component::Range ? "range" : kind == Component::PointCloud ? "point-cloud" : "surface";
     }
 
-    void checkCount(const Component kind, const std::string_view id, const std::size_t count, const char* const none)
+    void checkCount(const Component kind, const std::string_view id, const std::size_t count)
     {
-        if (count == 0U) failResource(kindName(kind), id, none);
-        else if (count > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        if (count > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
             failResource(kindName(kind), id, "it is too large", GraphicsFrameError::Capacity);
     }
 
@@ -1610,7 +1623,7 @@ inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromRange(const float* const
 
 inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromPointCloud(const float* const xyz, const std::size_t pointCount)
 {
-    if (xyz == nullptr) return {GraphicsFrameError::InvalidInput, "There are no XYZ samples."};
+    if (xyz == nullptr && pointCount != 0U) return {GraphicsFrameError::InvalidInput, "There are no XYZ samples."};
     GraphicsFrameBuilder builder;
     const auto cloud = builder.addPointCloud("point-cloud", pointCount);
     cloud.addXyz(xyz);
@@ -1621,7 +1634,7 @@ inline GraphicsResult<GraphicsFrame> GraphicsFrame::fromSurface(
     const float* const xyz, const std::size_t pointCount, const std::uint32_t* const triangles,
     const std::size_t triangleCount)
 {
-    if (xyz == nullptr || triangles == nullptr)
+    if ((xyz == nullptr && pointCount != 0U) || (triangles == nullptr && triangleCount != 0U))
         return {GraphicsFrameError::InvalidInput, "There are no XYZ samples or no triangles."};
     GraphicsFrameBuilder builder;
     const auto surface = builder.addSurface("surface", pointCount, triangleCount);

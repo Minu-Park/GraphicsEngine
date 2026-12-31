@@ -274,10 +274,69 @@ void oneCallCreatesAFrame()
     assert(GraphicsFrame::fromImage({nullptr, 3, 2, Format::Mono8}).error() == Error::InvalidInput);
     assert(GraphicsFrame::fromRange(nullptr, 2, 3).error() == Error::InvalidInput);
     assert(GraphicsFrame::fromRange(z.data(), 0, 3).error() == Error::InvalidInput);
-    assert(GraphicsFrame::fromPointCloud(xyz.data(), 0U).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromPointCloud(nullptr, 3U).error() == Error::InvalidInput);
     assert(GraphicsFrame::fromPointCloud(xyz.data(), (std::numeric_limits<std::size_t>::max)()).error()
            == Error::Capacity);
-    assert(GraphicsFrame::fromSurface(xyz.data(), 3U, triangle.data(), 0U).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromSurface(xyz.data(), 3U, nullptr, 1U).error() == Error::InvalidInput);
+}
+
+/** A device that saw nothing reports 0 points. The frame says so and keeps what else was measured. */
+void nothingMeasuredIsAResult()
+{
+    // An empty container can have a null address.
+    const auto noPoints = GraphicsFrame::fromPointCloud(nullptr, 0U);
+    assert(noPoints && noPoints.value().firstPointCloud()->payload.isValid());
+    assert(noPoints.value().firstPointCloud()->payload.pointCount == 0U && noPoints.value().sourceComponents().empty());
+    const auto noSurface = GraphicsFrame::fromSurface(nullptr, 0U, nullptr, 0U);
+    assert(noSurface && noSurface.value().firstSurface()->payload.isValid());
+    const std::array<float, 9> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const auto noTriangles = GraphicsFrame::fromSurface(xyz.data(), 3U, nullptr, 0U);
+    assert(noTriangles && noTriangles.value().firstSurface()->payload.triangleCount == 0U);
+    assert(holds(noTriangles.value(), noTriangles.value().firstSurface()->payload.x.samples, xyz));
+
+    // The code of a producer is the same with and without points.
+    const std::array<std::uint8_t, 4> pixels{1, 2, 3, 4};
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    builder.addImage("image", {pixels.data(), 2, 2, Format::Mono8});
+    const auto cloud = builder.addPointCloud("cloud", 0U);
+    cloud->lengthUnit = GraphicsLengthUnit::Millimeter;
+    const auto points = cloud.addXyz<float>();
+    const auto validity = cloud.addValidity(cloud->z);
+    const auto color = cloud.addColor<std::uint8_t>();
+    const auto intensity = cloud.addScalarField<std::uint16_t>("Intensity");
+    cloud.addScalarField("Error", std::vector<float>().data());
+    const auto mesh = builder.addSurface("mesh", 0U, 0U);
+    const auto corners = mesh.addTriangles();
+    assert(cloud && mesh);
+    assert(points.data() == nullptr && validity.data() == nullptr && color.data() == nullptr);
+    assert(intensity.data() == nullptr && corners.data() == nullptr && corners.row(0) == nullptr);
+    const GraphicsFrame frame = published(builder);
+    const auto& payload = frame.firstPointCloud()->payload;
+    assert(payload.pointCount == 0U && payload.lengthUnit == GraphicsLengthUnit::Millimeter && !payload.x && !payload.color);
+    assert(payload.scalarFields.size() == 2U && payload.scalarFields[0].name == "Intensity" && !payload.scalarFields[0].values);
+    assert(frame.firstImage() != nullptr && frame.sourceComponents().size() == 1U);
+
+    // Fields cannot refer to samples that belong to nothing, and triangles need their points.
+    const auto reason = [&](const auto& change) {
+        GraphicsFrameBuilder refused;
+        change(refused);
+        return refused.publish().reason();
+    };
+    assert(reason([&](GraphicsFrameBuilder& refused) {
+               const auto measured = refused.addPointCloud("measured", 3U);
+               measured.addXyz(xyz.data());
+               const auto empty = refused.addPointCloud("empty", 0U);
+               empty->x = measured->x;
+           }) == "point-cloud resource=empty: a field refers to a channel of another size");
+    assert(reason([&](GraphicsFrameBuilder& refused) {
+               const std::array<std::uint32_t, 3> triangle{0, 1, 2};
+               refused.addSurface("mesh", 0U, 1U).addTriangles(triangle.data());
+           }) == "surface resource=mesh: a triangle refers to a point that does not exist");
+    assert(reason([](GraphicsFrameBuilder& refused) { (void)refused.addPointCloud("cloud", 0U).addScalarField<float>(""); })
+           == "point-cloud resource=cloud: a scalar field needs a non-empty name");
+    assert(reason([](GraphicsFrameBuilder& refused) { (void)refused.addRange("range", 0, 1).addZ<float>(); })
+           == "range resource=range: width and height must be positive");
 }
 
 void everyResourceSharesOneBlock()
@@ -945,9 +1004,9 @@ void errorsSayWhatIsWrong()
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addPointCloud("cloud", 1U); })
            == "point-cloud resource=cloud: X, Y and Z need samples");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 0U); })
-           == "surface resource=mesh: there are no triangles");
+           == "surface resource=mesh: X, Y and Z need samples");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 1U).addXyz<float>(); })
-           == "surface resource=mesh: there are no triangles");
+           == "surface resource=mesh: the triangles have no samples");
 
     // A range claims no X/Y distances by itself, and a mirrored axis is allowed.
     GraphicsFrameBuilder grid;
@@ -2683,6 +2742,7 @@ int main(int argc, char** argv)
     sourcesAreConverted();
     shortSourcesStayShort();
     defaultsStateNothing();
+    nothingMeasuredIsAResult();
     badDescriptionsAreRefused();
     imagesOfUnknownFormatsAreKept();
     theProducerFillsAnImage();

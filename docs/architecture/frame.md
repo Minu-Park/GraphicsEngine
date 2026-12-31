@@ -106,6 +106,10 @@ include for the frame types. The rules that a producer sees are in [the API desi
   geometry of a Range has Float64 coordinates if Float32 would round them. The corners of the
   triangles are integers of any size, three columns for each triangle, and publication checks
   that each of them is the index of a point.
+- A cloud with 0 points and a surface with 0 points or 0 triangles are results: the device looked and measured nothing.
+  Such a frame is published with everything else that belongs to it, so a producer needs no code of its own for the
+  case. The `add*()` calls add no samples then and accept a null address, the fields refer to none, and scalar fields
+  keep their names. A viewer shows an empty scene. An image and a Range always have a size; their samples can be invalid.
 
 ## Images
 
