@@ -139,12 +139,12 @@ struct RangeFrame
      */
     std::vector<ScalarField> scalarFields;
 
-    /** Semantic descriptor for z/range samples. */
+    /** Semantic descriptor for z/range samples. A producer with calibrated heights says so. */
     MeasurementFieldDescriptor rangeField{
         "range",
         "Range",
         "",
-        MeasurementValueDomain::Calibrated,
+        MeasurementValueDomain::Native,
         MeasurementSampleKind::GridSample,
         0};
     /** Semantic descriptor for the optional intensity samples. */

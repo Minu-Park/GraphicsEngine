@@ -270,6 +270,9 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   keep its meaning. A producer leaves them out for a format that GraphicsEngine knows.
 - A missing fact, such as the distance between rows or the byte order of 16-bit
   words, is a `problem` with a text. It is never guessed.
+- A default states nothing either. A declared position with words of more than 8 bits names their byte order, and
+  `publish()` refuses one without it or one that contradicts the order that its part reports. The height of a Range is
+  `Native` until its producer calls it calibrated, like every other field.
 - A sample beyond the received bytes is missing: `value()` returns nothing and a
   loop gets NaN. No read leaves the readable bytes of a part. `isComplete()` is true
   exactly when every sample of the channel can be read from those bytes, also for

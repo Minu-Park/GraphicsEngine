@@ -102,6 +102,9 @@ namespace graphics_frame_detail
         // The frame keeps what a later version describes. The reader of the channel tells the reason.
         if (laterKindProblem(layout, channel) != nullptr) continue;
         if (const char* const problem = channelProblem(channel, position)) return problem;
+        if (position.wordBits != 8U && position.byteOrder != part.byteOrder
+            && (part.byteOrder == GraphicsSampleByteOrder::LittleEndian || part.byteOrder == GraphicsSampleByteOrder::BigEndian))
+            return "the byte order of a channel contradicts its part";
     }
     return nullptr;
 }

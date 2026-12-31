@@ -55,6 +55,17 @@ using graphics_test::SharedOriginalImageFixture;
 static_assert(!std::is_copy_constructible_v<GraphicsFrameBuilder>);
 static_assert(!std::is_default_constructible_v<GraphicsFrameBuilder::Range>);
 static_assert(std::is_aggregate_v<GraphicsImageSource>);
+
+/** A default never states a fact that the producer did not report. */
+void defaultsStateNothing()
+{
+    const RangeFrame range;
+    for (const auto* const field : {&range.rangeField, &range.intensityField, &range.confidenceField})
+        assert(field->domain == MeasurementValueDomain::Native && field->unitSymbol.empty() && field->bitsPerSample == 0U);
+    assert(GraphicsSamplePosition{}.byteOrder == GraphicsSampleByteOrder::Unspecified);
+    assert(GraphicsSamplePartLayout{}.byteOrder == GraphicsSampleByteOrder::Unspecified);
+    assert(GraphicsImageSource{}.byteOrder == GraphicsSampleByteOrder::Unspecified);
+}
 static_assert(std::is_aggregate_v<RangeFrame> && std::is_aggregate_v<GraphicsField>);
 // A view comes only from a frame.
 static_assert(!std::is_constructible_v<GraphicsResourceView<GraphicsImageResource>, const GraphicsImageResource*, std::size_t>);
@@ -2669,6 +2680,7 @@ int main(int argc, char** argv)
     fieldsReferToAnyChannelOfTheFrame();
     sourcesAreConverted();
     shortSourcesStayShort();
+    defaultsStateNothing();
     badDescriptionsAreRefused();
     imagesOfUnknownFormatsAreKept();
     theProducerFillsAnImage();

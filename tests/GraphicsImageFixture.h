@@ -129,6 +129,7 @@ private:
             position.groupStepBits = groupBits / count;
             position.rowStepBits = static_cast<std::int64_t>(rowBits);
             position.wordBits = static_cast<std::uint8_t>(slot == 16U || slot == 32U || slot == 64U ? slot : 8U);
+            position.byteOrder = GraphicsSampleByteOrder::LittleEndian;
         }
         target.payload.partBytes.emplace_back();
         graphics_frame_detail::referToAllChannels(target, image);

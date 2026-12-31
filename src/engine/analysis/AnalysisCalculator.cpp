@@ -552,7 +552,8 @@ struct ContentChannelIdentity
     MeasurementFieldIdentity field = rangeFrameDescriptor(range, channel);
     if (channel == RangeFrameChannel::Range)
     {
-        field.domain = MeasurementValueDomain::Calibrated;
+        // Without a unit the values are what the producer says that they are, for example stored codes.
+        if (outputUnit != GraphicsLengthUnit::Unspecified) field.domain = MeasurementValueDomain::Calibrated;
         field.unitSymbol = graphicsLengthUnitSymbol(outputUnit);
     }
     return field;

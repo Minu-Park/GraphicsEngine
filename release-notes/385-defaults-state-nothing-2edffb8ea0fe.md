@@ -1,0 +1,2 @@
+- The height of a Range that nobody described is stored as `Native` and no longer as `Calibrated`, so stored codes of different types do not count as the same scale. A producer with calibrated heights sets `rangeField.domain`.
+- `GraphicsSamplePosition::byteOrder` has no default order any more. A producer that declares channels in words of more than 8 bits must set it, and `publish()` refuses an order that contradicts the one of the part. A forgotten order was read as little-endian before.

@@ -107,7 +107,8 @@ struct GraphicsSamplePosition
     std::int64_t rowStepBits = 0;
     /** Size of the units whose bytes `byteOrder` orders: 8, 16, 32 or 64. */
     std::uint8_t wordBits = 8U;
-    GraphicsSampleByteOrder byteOrder = GraphicsSampleByteOrder::LittleEndian;
+    /** Required for words of more than 8 bits. It must agree with the order that the part reports, if it reports one. */
+    GraphicsSampleByteOrder byteOrder = GraphicsSampleByteOrder::Unspecified;
     GraphicsSampleBitOrder bitOrder = GraphicsSampleBitOrder::LeastSignificantFirst;
     /** Whether a group of columns that a row does not fill continues in the next row. Then `rowStepBits` is not used. */
     bool continuousRows = false;

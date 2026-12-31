@@ -431,6 +431,20 @@ void refusedDeclarations()
         layout.channels[0].position->wordBits = 16U;
         layout.channels[0].position->byteOrder = GraphicsSampleByteOrder::Unspecified;
     });
+    // A forgotten order is not taken for the order of this computer.
+    refuse("the byte order is not described", [](Layout& layout) {
+        GraphicsSamplePosition position;
+        position.groupStepBits = 16U;
+        position.rowStepBits = 32;
+        position.wordBits = 16U;
+        layout.channels[0].bits = 16U;
+        layout.channels[0].position = position;
+    });
+    refuse("the byte order of a channel contradicts its part", [](Layout& layout) {
+        layout.channels[0].position->wordBits = 16U;
+        layout.channels[0].position->byteOrder = GraphicsSampleByteOrder::LittleEndian;
+        layout.parts[0].byteOrder = GraphicsSampleByteOrder::BigEndian;
+    });
     refuse("the mosaic pattern does not have columns * rows colors", [](Layout& layout) {
         layout.mosaic = GraphicsMosaicPattern{2U, 2U, {GraphicsChannelRole::Red}};
     });
