@@ -14,7 +14,9 @@
 #include <cstddef>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -92,15 +94,66 @@ void staysWithinTheThreadLimit()
 
 void aCallInsideABodyStaysOnItsThread()
 {
-    std::atomic<int> total{0};
-    parallelRows(64, 0, [&](int) {
-        const auto thread = std::this_thread::get_id();
-        parallelRows(10, 0, [&](int) {
-            assert(std::this_thread::get_id() == thread);
-            ++total;
+    for (const auto& [outerRows, outerLimit] : {std::pair{64, 0}, std::pair{1, 0}, std::pair{64, 1}})
+    {
+        std::atomic<int> total{0};
+        parallelRows(outerRows, outerLimit, [&](int) {
+            const auto thread = std::this_thread::get_id();
+            parallelRows(64, 0, [&](int) {
+                assert(std::this_thread::get_id() == thread);
+                ++total;
+                // Give any wrongly enlisted worker an opportunity to run; no timing verdict.
+                std::this_thread::yield();
+            });
         });
-    });
-    assert(total == 640);
+        assert(total == outerRows * 64);
+        workersHelpTheCaller(); // leaving the body must not leave the independent caller in serial mode
+    }
+}
+
+void nestedExceptionsKeepAndRestoreTheBodyContext()
+{
+    for (const auto& [outerRows, outerLimit] : {std::pair{64, 0}, std::pair{1, 0}, std::pair{64, 1}})
+    {
+        bool outerCaught = false;
+        std::atomic<int> innerCaught{0};
+        try
+        {
+            parallelRows(outerRows, outerLimit, [&](int) {
+                const auto thread = std::this_thread::get_id();
+                try
+                {
+                    parallelRows(64, 0, [&](int) {
+                        assert(std::this_thread::get_id() == thread);
+                        throw std::runtime_error("inner");
+                    });
+                    assert(false);
+                }
+                catch (const std::runtime_error& failure)
+                {
+                    assert(std::string_view(failure.what()) == "inner");
+                    ++innerCaught;
+                }
+                // Catching the inner exception must not make the enclosing body an independent caller.
+                int visited = 0;
+                parallelRows(64, 0, [&](int) {
+                    assert(std::this_thread::get_id() == thread);
+                    ++visited;
+                    std::this_thread::yield();
+                });
+                assert(visited == 64);
+                throw std::runtime_error("outer");
+            });
+        }
+        catch (const std::runtime_error& failure)
+        {
+            assert(std::string_view(failure.what()) == "outer");
+            outerCaught = true;
+        }
+        assert(outerCaught && innerCaught > 0);
+        // Use the same independent caller and the pool after unwinding, with a real two-thread rendezvous.
+        workersHelpTheCaller();
+    }
 }
 
 /** Bodies that occupy every worker do not keep another call from finishing. */
@@ -188,6 +241,7 @@ int main()
     workersHelpTheCaller();
     staysWithinTheThreadLimit();
     aCallInsideABodyStaysOnItsThread();
+    nestedExceptionsKeepAndRestoreTheBodyContext();
     aCallFinishesWhileAllWorkersAreBusy();
     simultaneousCallsKeepTheirOwnResults();
     anExceptionReachesTheCaller();

@@ -1,0 +1,1 @@
+- A calculation called inside a serial or single-item worker-pool body stays on the calling thread, as it already does inside a pooled body. Nested exceptions restore the enclosing calculation's thread context.
