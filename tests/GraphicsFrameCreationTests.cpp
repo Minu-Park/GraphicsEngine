@@ -598,7 +598,7 @@ void sourcesAreConverted()
 {
     const std::array<std::uint16_t, 4> wide{0x0102U, 0x00FFU, 0x0100U, 0xFFF0U};
     // Bytes are kept as they are; byteOrder describes how to read them, without a conversion copy.
-    const GraphicsImageSource bigEndian{wide.data(), 2, 2, Format::Mono16, 0, 0U, 0U,
+    const GraphicsImageSource bigEndian{wide.data(), 2, 2, Format::Mono16, 0, std::nullopt, 0U,
                                         GraphicsSampleByteOrder::BigEndian};
     const GraphicsFrame ordered = copiedFrame(bigEndian);
     assert(imageBytesRef(ordered).size() == sizeof(wide)
@@ -607,7 +607,7 @@ void sourcesAreConverted()
            == (std::vector<double>{0x0201, 0xFF00, 0x0001, 0xF0FF}));
 
     // significantBits is metadata on the image; the Mono16 samples are neither shifted nor normalized.
-    const GraphicsImageSource twelveBits{wide.data(), 2, 2, Format::Mono16, 0, 0U, 12U};
+    const GraphicsImageSource twelveBits{wide.data(), 2, 2, Format::Mono16, 0, std::nullopt, 12U};
     const GraphicsFrame described = copiedFrame(twelveBits);
     assert(described.firstImage()->payload.significantBits == 12U);
     assert(imageCodes(imageHandle(described))
@@ -624,7 +624,7 @@ void sourcesAreConverted()
     std::memcpy(bigEndianBytes.data(), value.data(), 4U);
     std::swap(bigEndianBytes[0], bigEndianBytes[3]);
     std::swap(bigEndianBytes[1], bigEndianBytes[2]);
-    const GraphicsFrame words = copiedFrame({bigEndianBytes.data(), 1, 1, Format::Mono32, 0, 0U, 0U,
+    const GraphicsFrame words = copiedFrame({bigEndianBytes.data(), 1, 1, Format::Mono32, 0, std::nullopt, 0U,
                                              GraphicsSampleByteOrder::BigEndian});
     assert(std::memcmp(imageBytesRef(words).data(), bigEndianBytes.data(), 4U) == 0);
     assert(imageCodes(imageHandle(words)) == (std::vector<double>{0x01020304U}));
@@ -689,10 +689,12 @@ void badDescriptionsAreRefused()
     refused({bytes.data(), 2, 2, Format::Mono8, -4}, "the rows are too long");
     refused({bytes.data(), 4, 2, Format::RGB8_Planar}, "a format with planes needs a source component");
     refused({bytes.data(), 4, 2, Format::Mono8, 3}, "the stride is smaller than one row");
+    // A transfer that delivered nothing is not a complete one, whatever the buffer still holds.
+    refused({bytes.data(), 2, 2, Format::Mono8, 0, 0U}, "no part of the source has readable bytes");
     refused({bytes.data(), 3, 2, Format::YCbCr422_8}, "the width does not fit the groups of the pixel format");
     {
         GraphicsFrameBuilder builder;
-        const auto image = builder.addImage("image", {bytes.data(), 4, 4, Format::Mono8, 0, 0U, 65U});
+        const auto image = builder.addImage("image", {bytes.data(), 4, 4, Format::Mono8, 0, std::nullopt, 65U});
         assert(image);
         const auto result = builder.publish();
         assert(!result && result.error() == Error::InvalidInput);
@@ -754,7 +756,7 @@ void imagesOfUnknownFormatsAreKept()
         {
             // The padding stays, but nothing behind the last row is read.
             GraphicsFrameBuilder builder;
-            assert(builder.addImage("image", {bytes.data(), 4, 3, format, 20, 0U, 0U, GraphicsSampleByteOrder::BigEndian}));
+            assert(builder.addImage("image", {bytes.data(), 4, 3, format, 20, std::nullopt, 0U, GraphicsSampleByteOrder::BigEndian}));
             const auto frame = published(builder);
             const auto stored = check(frame, expected, 20U);
             assert(stored.size() == 40U + expected.rowBytes && std::memcmp(stored.data(), bytes.data(), stored.size()) == 0);
@@ -1441,7 +1443,7 @@ void everyPackingKeepsItsSamples()
 
     // Big-endian words are described by byteOrder and are not swapped in storage.
     const std::uint8_t bigEndianBytes[]{0x0A, 0xBC, 0x01, 0x23};
-    const GraphicsImageSource words{bigEndianBytes, 2, 1, Format::BayerRG12, 0, 0U, 0U,
+    const GraphicsImageSource words{bigEndianBytes, 2, 1, Format::BayerRG12, 0, std::nullopt, 0U,
                                     GraphicsSampleByteOrder::BigEndian};
     const GraphicsFrame ordered = copiedFrame(words);
     assert(imageBytesRef(ordered).size() == sizeof(bigEndianBytes)
@@ -1562,7 +1564,7 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         arena[32U] = 0x12U; arena[33U] = 0x34U; arena[34U] = 0x56U; arena[35U] = 0x78U;
         arena[36U] = 0x9AU; arena[37U] = 0xBCU; arena[38U] = 0xDEU; arena[39U] = 0xF0U;
         GraphicsFrameBuilder converted(sub);
-        GraphicsImageSource ordered{arena.data() + 32U, 2, 2, Format::Mono16, 0, 0U, 0U,
+        GraphicsImageSource ordered{arena.data() + 32U, 2, 2, Format::Mono16, 0, std::nullopt, 0U,
                                     GraphicsSampleByteOrder::BigEndian};
         converted.addImage("ordered", ordered);
         const GraphicsFrame convOut = published(converted);
@@ -2617,7 +2619,7 @@ void significantBitsFitTheSamples()
     const std::array<std::uint8_t, 24> bytes{};
     const auto accepts = [&](const Format format, const int bits) {
         GraphicsFrameBuilder builder;
-        builder.addImage("image", {bytes.data(), 2, 2, format, 0, 0U, static_cast<std::uint8_t>(bits)});
+        builder.addImage("image", {bytes.data(), 2, 2, format, 0, std::nullopt, static_cast<std::uint8_t>(bits)});
         const auto result = builder.publish();
         assert(result || result.reason().find("the sensor cannot deliver more bits than the samples have") != std::string::npos);
         return result.hasValue();
@@ -2632,7 +2634,7 @@ void significantBitsFitTheSamples()
     assert(accepts(Format::Data32f, 32) && !accepts(Format::Data32f, 33));
 
     GraphicsFrameBuilder original;
-    original.addImage("image", {bytes.data(), 2, 2, Format::Mono16, 0, 0U, 12U});
+    original.addImage("image", {bytes.data(), 2, 2, Format::Mono16, 0, std::nullopt, 12U});
     const GraphicsFrame frame = published(original);
     const auto bitsAfter = [&](auto sample) {
         GraphicsFrameBuilder builder(frame);

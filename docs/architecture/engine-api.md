@@ -246,9 +246,10 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
   claims no physical XY. `publish()` refuses calibration or X/Y values without
   their mode, because a view would silently ignore them.
 - **An image source is read when the memory is obtained**, so it must stay valid until
-  `publish()` returns. `bytes` limits what is read; samples behind the end are missing. The source
-  also states the byte order, and nothing is converted. A null data pointer is an
-  error, so a camera that delivers no buffer cannot become an image with undefined samples.
+  `publish()` returns. `bytes` limits what is read; samples behind the end are missing, and without it
+  every row is complete. The source also states the byte order, and nothing is converted. A null data
+  pointer or zero bytes are an error, so a camera that delivers nothing cannot become an image with
+  undefined samples.
 - **Samples that nobody writes have no defined value.** The builder does not clear memory
   that the producer fills, because that would cost a write of every sample. A Range marks
   samples without a measurement with a validity channel, an invalid value or a NaN in Z.

@@ -1,0 +1,1 @@
+- `GraphicsImageSource::bytes` is optional. Left out, every row is complete, and 0 means that nothing arrived, so `publish()` refuses the image. Before, 0 meant complete, and an empty transfer showed the old content of the buffer as a measurement.

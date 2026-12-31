@@ -136,6 +136,8 @@ builder.addImage("image", original);                                            
 - `color` describes matrix, range and position of chroma where the name of the format does not. A frame never says what a
   view assumes without either.
 - Samples behind the readable bytes are missing, not zero. A shortened transfer can end anywhere, also before the last rows.
+  `GraphicsImageSource::bytes` is the number of bytes that arrived. Left out, every row is complete. Zero means that nothing
+  arrived, as in a source component, and `publish()` refuses such an image.
 - A part of a component that was not received at all has zero bytes: `{{y, yBytes}, {}}`. It keeps its place, so the numbers
   of the other parts and of the channels do not change, and all its samples are missing. At least one part needs bytes.
 - Compressed JPEG samples are a component with an encoded part, and the image names its channel 0.

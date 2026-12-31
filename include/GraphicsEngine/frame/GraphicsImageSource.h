@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 /**
  * @brief Existing image samples and their layout.
@@ -30,8 +31,11 @@ struct GraphicsImageSource
     GraphicsPixelFormat format = GraphicsPixelFormat::Unknown;
     /** Bytes from one row to the next; zero means no padding between rows. */
     int stride = 0;
-    /** Readable bytes behind `data`; zero means that every row is complete. Samples past the end are invalid. */
-    std::size_t bytes = 0;
+    /**
+     * Bytes received behind `data`. Samples past the end are missing, and zero bytes are no image. Leave it out when every
+     * row is complete.
+     */
+    std::optional<std::size_t> bytes;
     /** Bits that the sensor delivers, if the format has more: 12 for a 12-bit sensor whose samples come as Mono16. Zero if unknown. */
     std::uint8_t significantBits = 0;
     /** Order of the bytes in samples of 16 bits and more. Unspecified means the order of this computer. */

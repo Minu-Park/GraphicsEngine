@@ -514,6 +514,7 @@ public:
         graphics_frame_detail::StandardImagePlan plan;
         const std::size_t index = appendImage(id, source, plan, problem, displayName, groupId);
         if (problem == nullptr && source.data == nullptr) problem = "there are no samples to add";
+        if (problem == nullptr && source.bytes == std::size_t{0U}) problem = graphics_frame_detail::kNoReceivedBytes;
         if (problem != nullptr) failResource("image", id, problem);
         if (m_error != GraphicsFrameError::NoError) return Image(*this, index);
 
@@ -521,7 +522,7 @@ public:
         const std::size_t stride = source.stride != 0 ? static_cast<std::size_t>(source.stride) : plan.rowBytes;
         const auto rows = static_cast<std::size_t>(source.height);
         std::size_t bytes = stride * (rows - 1U) + plan.rowBytes;
-        if (source.bytes != 0U) bytes = (std::min)(bytes, source.bytes);
+        if (source.bytes) bytes = (std::min)(bytes, *source.bytes);
         const std::size_t component = graphics_frame_detail::appendAddedSamples(content, id, groupId);
         auto& target = content.sourceComponents[component];
         graphics_frame_detail::declareStandardImage(target, plan, source.format, stride, source.byteOrder, content.images[index].payload);
