@@ -79,9 +79,14 @@ A scalar-image Surface3D has its pixel values, not the named fields of a Range s
 Explicit Rainbow with a named scalar is unavailable, as is Confidence unless the image reports
 Confidence content or, without reported content, its single channel declares that role. Height and
 unnamed Scalar remain the height/pixel choices; Automatic falls back to that image's own pixel range.
-The historical Intensity synonym for scalar-image pixels remains unchanged. The image uses its
-existing Scalar range for non-height pixel choices; an unavailable explicit quantity does not pin a
-pixel range in its place.
+Explicit Intensity uses its own Intensity range when the selected image or its exact single-channel
+source reports Intensity content, or the selected stored channel declares that role. Conflicting
+reports and other declared channel roles or content (for example Confidence, coordinates,
+Disparity, DisparityError or Luma) make explicit Intensity unavailable. A compound source's content
+is not assigned to an individual channel. The historical Intensity alias remains for ordinary
+unreported monochrome/grayscale values and still uses Scalar bounds, including FirstFrame.
+Other non-height pixel choices retain their existing Scalar range. Automatic does not change to the
+Intensity range, and an unavailable explicit quantity does not pin a pixel range in its place.
 
 - **Range.** `FrameAuto` spans the finite values of the shown frame. `FirstFrame` keeps the range of
   the first frame with values until the color settings change or the view is cleared. Surface and

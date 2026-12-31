@@ -24,7 +24,8 @@
 - Finite extreme Float64 samples retain representable projection and Measure statistics, weighted plot means and wide scalar display contrast without overflowing intermediate sums, variances or window widths.
 - Tilted VTI planes are refused with a GFD recommendation instead of loading as an axis-aligned Range; in-plane oriented and axis-aligned VTI files keep their coordinates.
 - A detailed readout of a stored `double` shows the shortest text that reads back as the same number. Detailed 3D readouts show stored integers with all their digits, also above 2^53, and a stored `double` with the same shortest text; stored `float`, calibrated values and compact labels keep their existing digits.
-- Explicit Rainbow no longer substitutes scalar-image pixels for a missing named Range measurement or Confidence; Automatic and the existing pixel/Intensity selections retain their behavior.
+- Explicit Rainbow no longer substitutes scalar-image pixels for a missing named Range measurement or Confidence; Automatic and the existing pixel selections retain their behavior.
+- Scalar-image Surface3D keeps the ordinary unreported grayscale Intensity alias and Scalar bounds, uses Intensity bounds for genuine reported Intensity, and draws unavailable explicit Intensity black when the selected measurements have a different declared meaning.
 - Organized Surface3D inspection hides an isolated sample's marker until an incident triangle returns, while PointCloud3D keeps valid isolated points available. Detailed 3D auxiliary readouts retain exact native integer and Float64 digits without changing calibrated formatting.
 - A Range with a negative uniform X or Y spacing keeps its pixel aspect ratio and can be saved as VTI and reopened with the same coordinates and signs. Orthogonal reflected affine grids in the XY plane are also offered for VTI.
 - An unknown or out-of-range channel role never counts as another role when an image's color channels are validated.

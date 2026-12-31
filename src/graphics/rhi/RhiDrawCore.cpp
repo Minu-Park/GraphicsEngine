@@ -463,6 +463,44 @@ bool isScalarImage(const DrawPayload& payload)
     return payload.source && std::holds_alternative<ScalarImageSource>(*payload.source);
 }
 
+// Interpret only the channel the scalar image actually reads. A component's
+// capture content describes that channel unambiguously only when it is the
+// sole channel. A compound source can contain a separately declared Intensity
+// channel without the component as a whole being Intensity.
+ScalarImageSource::IntensityMeaning scalarImageIntensityMeaning(
+    const GraphicsImageHandle& image, const GraphicsImageReader& reader)
+{
+    using Meaning = ScalarImageSource::IntensityMeaning;
+    using Role = GraphicsChannelRole;
+    using Content = GraphicsContentKind;
+    const auto role = reader.channel(0U).role;
+    if (role != Role::Intensity && role != Role::Mono && role != Role::Unknown)
+        return Meaning::Unavailable;
+    bool reported = role == Role::Intensity;
+    const auto consider = [&](Content content) {
+        if (content == Content::Unspecified) return true;
+        if (content != Content::Intensity) return false;
+        reported = true;
+        return true;
+    };
+    if (!consider(image.descriptor().capture.content)) return Meaning::Unavailable;
+    for (const auto& component : image.frame().sourceComponents())
+        if (component.descriptor.id == image->channels[0].componentId) {
+            const auto content = component.descriptor.capture.content;
+            if (content != Content::Unspecified
+                && graphicsChannelLayout(component.payload.layout).channels.size() == 1U
+                && !consider(content))
+                return Meaning::Unavailable;
+            break;
+        }
+    if (reported) return Meaning::ReportedIntensity;
+    // Keep the historical alias only for ordinary unreported monochrome
+    // values, not an unknown channel merely because it is numeric.
+    if (role == Role::Mono || (role == Role::Unknown && reader.info.family == GraphicsImagePixelFamily::Mono))
+        return Meaning::LegacyScalar;
+    return Meaning::Unavailable;
+}
+
 // Whether the payload has values for `source`. The value of a scalar image is its height.
 bool hasScalarSource(const DrawPayload& payload, const ScalarFieldChoice& source)
 {
@@ -472,8 +510,9 @@ bool hasScalarSource(const DrawPayload& payload, const ScalarFieldChoice& source
     if (const auto* organized = std::get_if<OrganizedSource>(&*payload.source))
         return rangeChannel(*organized, source).has_value();
     // A scalar image has one numeric channel, not the Range's named fields.
-    // Preserve the historical Intensity synonym for image pixels.
     if (source.scalarSource == ScalarFieldSource::Scalar) return source.scalarField.empty();
+    if (source.scalarSource == ScalarFieldSource::Intensity)
+        return std::get<ScalarImageSource>(*payload.source).intensity != ScalarImageSource::IntensityMeaning::Unavailable;
     if (source.scalarSource == ScalarFieldSource::Confidence) {
         const auto& image = std::get<ScalarImageSource>(*payload.source).image;
         const auto content = image.descriptor().capture.content;
@@ -1056,7 +1095,8 @@ std::optional<DrawPayload> makeScalarImagePayload(GraphicsImageHandle handle, st
     });
 
     if (!accumulateSurfaceNormals(out, cancelled)) return std::nullopt;
-    out.source = ScalarImageSource{std::move(handle),std::move(*topology),revision,origin};
+    const auto intensity = scalarImageIntensityMeaning(handle, image);
+    out.source = ScalarImageSource{std::move(handle),std::move(*topology),revision,origin,intensity};
     return out;
 }
 
@@ -1207,7 +1247,12 @@ DrawCore::ResolvedColor DrawCore::resolveColor(const Scene& scene) const
     }
     if (color.source == ResolvedColorSource::Rgb || color.source == ResolvedColorSource::Unavailable) return color;
 
-    if (color.source == ResolvedColorSource::Scalar) color.key = RainbowRangeKey::Scalar; // Only a scalar image is left.
+    if (color.source == ResolvedColorSource::Scalar) { // Only a scalar image is left.
+        const auto& image = std::get<ScalarImageSource>(*payload.source);
+        color.key = settings.colorMode == ColorMode::Rainbow && settings.scalarSource == ScalarFieldSource::Intensity
+            && image.intensity == ScalarImageSource::IntensityMeaning::ReportedIntensity
+            ? RainbowRangeKey::Intensity : RainbowRangeKey::Scalar;
+    }
     const double origin = renderOrigin(payload)[2];
     color.hasRange = true;
     color.minimum = origin + payload.boundsMinimum[2];

@@ -66,10 +66,13 @@ struct OrganizedSource
 
 struct ScalarImageSource
 {
+    enum class IntensityMeaning { Unavailable, LegacyScalar, ReportedIntensity };
+
     GraphicsImageHandle image;
     GraphicsGeometryDetail::ScalarImageSurface<> topology;
     std::uint64_t revision = 0;
     std::array<double, 3> renderOrigin{};
+    IntensityMeaning intensity = IntensityMeaning::Unavailable;
 };
 
 /** Points that a frame supplies directly. A vertex of the draw is the point with the same index. */
