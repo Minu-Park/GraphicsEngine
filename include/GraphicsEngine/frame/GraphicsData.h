@@ -297,6 +297,8 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
 {
     if (!std::isfinite(field.scale) || !std::isfinite(field.offset)) return "scales and offsets must be finite";
     if (!field && field.validity) return "a field has validity but no samples";
+    // With it every sample would have the same value, whatever was measured.
+    if (field && field.scale == 0.0) return "the scale of a field must not be zero";
     return nullptr;
 }
 

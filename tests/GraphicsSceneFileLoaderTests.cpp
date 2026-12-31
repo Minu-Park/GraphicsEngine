@@ -13971,7 +13971,7 @@ void GraphicsSceneFileLoaderTests::rangeCalibrationModesRoundTrip()
         else
         {
             range.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
-            range.z.scale = 0.0;
+            range.z.scale = -0.5;
         }
         GraphicsFrameAssembler builder;
         range.addTo(builder, "range", "Range");
@@ -13995,7 +13995,7 @@ void GraphicsSceneFileLoaderTests::rangeCalibrationModesRoundTrip()
         }
         else
         {
-            QCOMPARE(actual.z.scale, 0.0);
+            QCOMPARE(actual.z.scale, -0.5);
         }
     }
 }

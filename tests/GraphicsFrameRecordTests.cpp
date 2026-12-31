@@ -2042,6 +2042,11 @@ void everyTextIsCheckedWhenPublishing()
     check("frame: the text of an attribute", [](Content& c) -> Text { return c.metadata.attributes[0].text; });
 
     check("image resource: the id", [](Content& c) -> Text { return c.images[0].descriptor.id; });
+    for (const std::string& id : {std::string("a\0b", 3U), std::string("a\nb"), std::string("\x7F")})
+        assert(refusal([&](Content& c) { c.images[0].descriptor.id = id; })
+               == "image resource: the id has a control character");
+    // A name for people can have more than one line.
+    assert(refusal([](Content& c) { c.images[0].descriptor.displayName = "Camera\nleft"; }).empty());
     const std::string image = "image resource=i: ";
     check(image + "the display name", [](Content& c) -> Text { return c.images[0].descriptor.displayName; });
     check(image + "the group id", [](Content& c) -> Text { return c.images[0].descriptor.groupId; });

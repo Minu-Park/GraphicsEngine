@@ -143,7 +143,10 @@ enum class GraphicsDistortionModel : std::uint8_t
     BrownConrady
 };
 
-/** Pinhole camera model. Pixel values count from the first pixel of this resource. */
+/**
+ * Pinhole camera model. Pixel values count from the first pixel of this resource, and 0 is the center of that pixel, not
+ * its edge. A device that counts from the edge therefore reports a principal point that is 0.5 larger.
+ */
 struct GraphicsCameraCalibration
 {
     /** Horizontal and vertical focal length in pixels. */

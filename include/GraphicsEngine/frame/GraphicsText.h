@@ -65,6 +65,20 @@ struct TextProblem
         if (problem != nullptr) subject = name;
     }
 
+    /** An id also stands in logs, lists and names of files, where a NUL or a line break would end it early. */
+    void checkId(const char* const name, const std::string_view id) noexcept
+    {
+        check(name, id);
+        if (problem != nullptr) return;
+        for (const char character : id)
+            if (const auto code = static_cast<unsigned char>(character); code < 0x20U || code == 0x7FU)
+            {
+                problem = " has a control character";
+                subject = name;
+                return;
+            }
+    }
+
     [[nodiscard]] explicit operator bool() const noexcept { return problem != nullptr; }
 };
 } // namespace graphics_frame_detail

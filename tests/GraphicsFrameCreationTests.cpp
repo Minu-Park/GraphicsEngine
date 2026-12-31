@@ -981,6 +981,13 @@ void errorsSayWhatIsWrong()
            }) == range("a field already has samples"));
     assert(refusedAdd([](const Range& target) { target.addZ(static_cast<const float*>(nullptr)); })
            == range("there are no samples to add"));
+    assert(rejected([](auto&, Range& range) { range->z.scale = 0.0; })
+           == "range resource=range: the scale of a field must not be zero");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
+               const auto cloud = builder.addPointCloud("cloud", 1U);
+               (void)cloud.addXyz<float>();
+               cloud->x.scale = -0.0;
+           }) == "point-cloud resource=cloud: the scale of a field must not be zero");
     assert(rejected([](auto&, Range& range) { range->lengthUnit = static_cast<GraphicsLengthUnit>(9); })
            == "range resource=range: the length unit is unknown");
     assert(rejected([](auto&, Range& range) {
@@ -1007,6 +1014,13 @@ void errorsSayWhatIsWrong()
            == "surface resource=mesh: X, Y and Z need samples");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 1U).addXyz<float>(); })
            == "surface resource=mesh: the triangles have no samples");
+
+    // A field that is not there has no scale that could be wrong.
+    GraphicsFrameBuilder heights;
+    const auto height = heights.addRange("range", 1, 1);
+    (void)height.addZ<float>();
+    height->confidence.scale = 0.0;
+    assert(heights.publish());
 
     // A range claims no X/Y distances by itself, and a mirrored axis is allowed.
     GraphicsFrameBuilder grid;

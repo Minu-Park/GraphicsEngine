@@ -280,6 +280,7 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   `publish()` refuses one without it or one that contradicts the order that its part reports. The height of a Range is
   `Native` until its producer calls it calibrated, like every other field. A distance of 0 between the rows or the
   samples of a declared channel is one that its producer left out, and is refused if there is more than one of them.
+- `publish()` refuses a field whose scale is 0, because every sample would then have the same value.
 - Some descriptions look odd and are accepted on purpose. `significantBits` can be 12 for `Mono32f` samples of a 12-bit
   sensor. The matrix of an RGB image has no effect. `lengthUnit` with a `PixelGrid` is the unit of Z. A mosaic channel
   without a pattern can be read, but its colors are unknown. Two scalar fields can have the same descriptor id, because
@@ -429,6 +430,8 @@ content does not establish a source encoding or decoder.
 - `region` is the position of the first pixel on the sensor. The first pixel of the sensor is
   `(0, 0)`; without a value the position is not known. Cropping moves `region` and
   `principalPoint`; other values stay.
+- `principalPoint` counts from the center of the first pixel, so `(0, 0)` is that center. A device that counts from the
+  edge of the pixel reports values that are 0.5 larger, and its producer subtracts them.
 - `pose` maps a point of the resource into the system that `poseReferenceId` names. Its
   translation has the length unit of the resource. The pose of an image is that of the
   camera, in millimeters, with X right, Y down and Z forward. A Range on a `PixelGrid`

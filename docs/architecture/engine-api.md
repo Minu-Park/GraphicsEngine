@@ -263,7 +263,7 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
   again. A host source gives the memory of a frame once, so there it is an error.
 - **A published frame can be stored.** Publishing refuses what a file or another process could
   not take: sizes that do not match, scales, offsets and initial views that are not finite,
-  uniform X/Y scales of zero, explicit X/Y without coordinates, texts that are not UTF-8 or
+  scales of zero, ids with a control character, explicit X/Y without coordinates, texts that are not UTF-8 or
   longer than 64 KiB, and an unknown unit, coordinate mode or registration.
 - **The builder is done after `publish()`.** Its resources and metadata can still be used
   without harm, but have no effect. Keep the frame while using what it returns: `images()`,
