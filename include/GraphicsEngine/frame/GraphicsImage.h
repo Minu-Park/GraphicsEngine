@@ -8,6 +8,7 @@
  */
 
 #include "GraphicsField.h"
+#include "GraphicsPlanarGrid.h"
 
 #include <array>
 #include <cstddef>
@@ -75,6 +76,18 @@ struct GraphicsImage
      */
     std::uint8_t significantBits = 0U;
 
+    /** Independently reported physical coordinates of this image's pixel centers. */
+    std::optional<GraphicsPlanarGrid> physicalGrid;
+    /** Local (empty) or reported coordinate reference, meaningful only with physicalGrid. */
+    std::string physicalGridReferenceId;
+
+    /** Remove the calibration, retaining reference string capacity for a later report. */
+    void clearPhysicalGrid() noexcept
+    {
+        physicalGrid.reset();
+        physicalGridReferenceId.clear();
+    }
+
     /** Whether size and channels are complete. The frame also checks that the channels exist. */
     [[nodiscard]] bool isValid() const noexcept;
 };
@@ -90,6 +103,8 @@ inline constexpr const char* kTooManySignificantBits = "the sensor cannot delive
     if (!image.channels.front()) return "there are no samples";
     for (std::size_t i = 1U; i < image.channels.size(); ++i)
         if (image.channels[i] && !image.channels[i - 1U]) return "there is a gap between the channels";
+    if (image.physicalGrid && !image.physicalGrid->isValid())
+        return "the physical grid needs a known unit, finite origin and non-collinear finite steps";
     return image.significantBits <= 64U ? nullptr : kTooManySignificantBits;
 }
 

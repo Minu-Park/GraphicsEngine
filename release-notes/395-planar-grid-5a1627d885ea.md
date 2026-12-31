@@ -1,0 +1,1 @@
+- Add optional calibrated affine image grids and a zero-copy read-only Range height view while retaining the original samples and pixel-only behavior when no grid is reported.

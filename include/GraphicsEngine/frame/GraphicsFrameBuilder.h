@@ -128,6 +128,16 @@ public:
         /** Bytes from one row of new samples to the next. */
         [[nodiscard]] std::size_t stride() const noexcept { return m_stride; }
 
+        /** Change this resource's coordinate mapping; the source samples remain unchanged. */
+        void setPhysicalGrid(const GraphicsPlanarGrid& grid, const std::string_view referenceId = {}) const
+        {
+            entry().payload.physicalGrid = grid;
+            entry().payload.physicalGridReferenceId.assign(referenceId);
+        }
+
+        /** A spatial edit with no known calibrated grid must remove the old calibration. */
+        void clearPhysicalGrid() const noexcept { entry().payload.clearPhysicalGrid(); }
+
     private:
         friend class GraphicsFrameBuilder;
         static constexpr std::size_t kNone = (std::numeric_limits<std::size_t>::max)();
@@ -724,7 +734,8 @@ public:
      * Replaces the samples of one channel of the frame that the builder began with by a copy, which the result writes.
      * Everything that refers to the channel refers to the copy afterwards and names the original in
      * `derivedFromSources`. The original samples and all other channels stay where they are. An image keeps its colors and
-     * the raster coverage that applied to it.
+     * the raster coverage that applied to it. It also keeps its explicit physical grid and reference: this is a
+     * same-grid sample edit. A spatial transformation must update or clear the physical grid explicitly.
      *
      * The copy holds the stored numbers, without the calibration of a field. T is the type of its samples and must be
      * able to hold every number of the channel. Missing samples need float or double, where they become NaN. Like

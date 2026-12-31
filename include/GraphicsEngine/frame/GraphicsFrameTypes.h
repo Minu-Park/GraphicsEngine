@@ -630,7 +630,10 @@ private:
         texts.check("the authority of a format", format->authority);
         texts.check("the vendor of a format", format->vendorAuthority);
     }
-    static void checkText(TextProblem&, const GraphicsImage&) noexcept {}
+    static void checkText(TextProblem& texts, const GraphicsImage& image) noexcept
+    {
+        if (image.physicalGrid) texts.check("the physical grid reference id", image.physicalGridReferenceId);
+    }
     static void checkText(TextProblem& texts, const GraphicsPointSet& points) noexcept { checkText(texts, points.scalarFields); }
     static void checkText(TextProblem& texts, const RangeFrame& range) noexcept
     {
@@ -1048,6 +1051,13 @@ public:
             target.initialView.reset();
         }, true);
         return *this;
+    }
+
+    /** An orphan reference has no coordinate meaning. Clear it before validation or serialization. */
+    void normalizeImageGrids() noexcept
+    {
+        for (auto& image : images)
+            if (!image.payload.physicalGrid) image.payload.physicalGridReferenceId.clear();
     }
 
     /** Drops every resource, span reference, and metadata value while keeping element and string capacity. */

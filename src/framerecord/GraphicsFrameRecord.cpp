@@ -443,6 +443,41 @@ void describeImage(Io& io, Image& image)
         io.value(3U, image.color.chromaPosition);
     });
     io.value(23U, image.significantBits);
+    io.optional(24U, image.physicalGrid, [&io](auto& grid) {
+        io.values(1U, grid.origin);
+        io.values(2U, grid.columnStep);
+        io.values(3U, grid.rowStep);
+        // The new field requires explicit presence even for millimeters (the legacy enum ordinal is zero).
+        std::optional<std::uint8_t> unit;
+        if constexpr (std::is_const_v<std::remove_reference_t<decltype(grid)>>)
+        {
+            switch (grid.lengthUnit)
+            {
+            case GraphicsLengthUnit::Millimeter: unit = 1U; break;
+            case GraphicsLengthUnit::Micrometer: unit = 2U; break;
+            case GraphicsLengthUnit::Nanometer: unit = 3U; break;
+            default: io.invalidLayout(); break;
+            }
+        }
+        io.optional(4U, unit, [&io](auto& code) { io.value(1U, code); });
+        if constexpr (!std::is_const_v<std::remove_reference_t<decltype(grid)>>)
+        {
+            switch (unit.value_or(0U))
+            {
+            case 1U: grid.lengthUnit = GraphicsLengthUnit::Millimeter; break;
+            case 2U: grid.lengthUnit = GraphicsLengthUnit::Micrometer; break;
+            case 3U: grid.lengthUnit = GraphicsLengthUnit::Nanometer; break;
+            default: io.invalidLayout(); break;
+            }
+        }
+    });
+    if (image.physicalGrid) io.text(25U, image.physicalGridReferenceId);
+    else if constexpr (!std::is_const_v<Image>)
+    {
+        // The orphan field is not a text of this image, even if its bytes would not be valid UTF-8.
+        // Like any unknown optional field it is skipped by the record reader.
+        image.physicalGridReferenceId.clear();
+    }
 }
 
 template <typename Io, typename Color>

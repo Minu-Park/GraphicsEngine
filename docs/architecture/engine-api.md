@@ -163,7 +163,9 @@ auto edited = builder.publish();                              // `frame` has not
 
 The type must be able to hold every stored number of the channel, so nothing is rounded. The original samples stay in
 the new frame, and the edited resource names them in `derivedFromSources`. An edited image keeps the
-[raster coverage](frame.md#raster-coverage-metadata) that applied to it.
+[raster coverage](frame.md#raster-coverage-metadata) that applied to it and its explicit
+[physical grid](frame.md#physical-image-grids-and-range-height-views). The edit is a same-grid declaration;
+a caller that changes spatial correspondence needs to update or remove that grid.
 
 A source component preserves the actual reported encoding identity, when available, and every declared
 readable part (including reported row padding). A source with an unrecognized or unreported encoding
@@ -239,12 +241,17 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
   `AffinePhysical` without adding XY planes. Its double-precision origin is
   `(xOffset, yOffset)`, column step `(xScale, yColumnStep)`, and row step
   `(xRowStep, yScale)`, all in `lengthUnit`. The independent basis vectors
-  must be finite and non-degenerate; the two new cross terms default to zero.
+  must be finite and non-degenerate under the shared normalized affine-basis rule; the two new cross terms default to zero.
   The existing float coordinate accessors keep their signatures;
   `precisePhysicalXYAt(sample, unit)` returns the double physical pair and
   does not depend on whether the Z observation is valid. `PixelGrid` still
   claims no physical XY. `publish()` refuses calibration or X/Y values without
   their mode, because a view would silently ignore them.
+- **An image can own a metric pixel-center grid without a Range.** Set the optional grid and coordinate reference
+  with `image.setPhysicalGrid()`; an absent grid is pixels, not millimeters. For a same-view registered image with
+  no explicit grid, `effectiveImageGrid(frame, id)` can return a scaled Range grid with distinct provenance.
+  `rangeHeightView(frame, id)` is an owning, read-only scalar height raster of a Range through the existing field
+  reader, without making a second image or copying Z samples. See the [coordinate contract](frame.md#physical-image-grids-and-range-height-views).
 - **An image source is read when the memory is obtained**, so it must stay valid until
   `publish()` returns. `bytes` limits what is read; samples behind the end are missing, and without it
   every row is complete. The source also states the byte order, and nothing is converted. A null data

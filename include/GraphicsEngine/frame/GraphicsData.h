@@ -10,6 +10,8 @@
 
 #include "GraphicsField.h"
 #include "GraphicsImage.h"
+#include "GraphicsLengthUnit.h"
+#include "GraphicsPlanarGrid.h"
 #include "MeasurementField.h"
 
 #include <array>
@@ -30,47 +32,6 @@
  * their required coordinate unit explicitly and numeric presentation may
  * select millimeters or micrometers.
  */
-/** Identifies the source length unit of RangeFrame geometry and samples. */
-enum class GraphicsLengthUnit : std::uint8_t
-{
-    // Frame records store these values: only append.
-    Millimeter,
-    Micrometer,
-    Nanometer,
-    Unspecified
-};
-
-[[nodiscard]] constexpr double convertGraphicsLength(
-    const double value,
-    const GraphicsLengthUnit sourceUnit,
-    const GraphicsLengthUnit targetUnit) noexcept
-{
-    // Unspecified means bare numbers, not an implicit millimeter source or
-    // target. No conversion in either direction keeps unitless data and its
-    // request metadata (for example a histogram bin width) on the same scale.
-    if (sourceUnit == targetUnit
-        || sourceUnit == GraphicsLengthUnit::Unspecified
-        || targetUnit == GraphicsLengthUnit::Unspecified)
-    {
-        return value;
-    }
-
-    const double millimeters = sourceUnit == GraphicsLengthUnit::Nanometer
-        ? value * 0.000001
-        : (sourceUnit == GraphicsLengthUnit::Micrometer ? value * 0.001 : value);
-    return targetUnit == GraphicsLengthUnit::Nanometer
-        ? millimeters * 1000000.0
-        : (targetUnit == GraphicsLengthUnit::Micrometer ? millimeters * 1000.0 : millimeters);
-}
-
-[[nodiscard]] constexpr const char* graphicsLengthUnitSymbol(const GraphicsLengthUnit unit) noexcept
-{
-    if (unit == GraphicsLengthUnit::Unspecified) return "";
-    return unit == GraphicsLengthUnit::Nanometer
-        ? "nm"
-        : (unit == GraphicsLengthUnit::Micrometer ? "\xC2\xB5m" : "mm");
-}
-
 enum class RangeFrameXYCoordinateMode
 {
     // Frame records store these values: only append.
@@ -189,12 +150,8 @@ struct RangeFrame
     /** True when the physical grid has a finite, non-degenerate affine basis. */
     [[nodiscard]] bool hasAffinePhysicalXY() const noexcept
     {
-        const double determinant = xScale * yScale - xRowStep * yColumnStep;
         return xyCoordinateMode == RangeFrameXYCoordinateMode::AffinePhysical
-            && std::isfinite(xScale) && std::isfinite(yScale)
-            && std::isfinite(xRowStep) && std::isfinite(yColumnStep)
-            && std::isfinite(xOffset) && std::isfinite(yOffset)
-            && std::isfinite(determinant) && determinant != 0.0;
+            && graphics_frame_detail::validPlanarBasis({xOffset, yOffset}, {xScale, yColumnStep}, {xRowStep, yScale});
     }
 
     /** True when X/Y are physical coordinates rather than pixel indices. */

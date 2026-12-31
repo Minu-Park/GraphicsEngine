@@ -153,6 +153,57 @@ NaN for a sample that is missing or not finite, and `visit()` selects a typed re
 [2D view](../features/image.md) shows an image of the family `Channels` through a converted copy; everything that reads
 values uses the original.
 
+### Physical image grids and Range height views
+
+An image can optionally own a calibrated `GraphicsPlanarGrid`, independently of the sample source, color, numerical
+validity, raster coverage, camera intrinsics and pose. The unit is stated explicitly (mm, µm or nm); there is no
+calibration when the optional grid is absent. A default-emplaced grid, unknown unit, non-finite origin or zero,
+non-finite or nearly collinear basis is refused. The same normalized direction test is used by affine Range
+validation: each step is scaled before normalization, and the absolute cross product of the two unit directions
+must exceed exactly 64 times double epsilon. The test concerns the reported double values, not an estimate of
+producer quantization. Extreme finite step ratios are not rejected because of an overflowing or underflowing
+unnormalized determinant.
+
+The origin is the center of pixel (0,0); the column and row steps are the independent physical displacements of
+one column and row, including rotation, reflection, scale and shear. `physicalAt()` and `pixelAt()` map fractional pixel
+centers without clipping, `distance()` returns a length and `area()` returns square length units. The latter two do
+not need rounded absolute physical positions; an unrepresentable result is absent. Scaled double intermediate
+products and cancellation-aware addition avoid losing a representable result merely because of an enormous
+opposing origin and step. The results have double precision; neither the grid nor its inverse restores subpixel
+information that has already rounded away from a supplied coordinate. `GraphicsLengthUnit.h` is
+independent of the resource definitions. The optional grid holds no samples and its coordinate reference is a
+separate string for pooled reuse. An empty reference means a local mapping; a reference is not a coordinate
+transform. An orphan reference is cleared before publication/record text validation and is not serialized.
+
+`GraphicsFrameBuilder::edit()` is a declared same-grid sample edit: the explicit calibration and reference stay.
+A crop, reflection, transpose, resize or other spatial change, even one preserving the dimensions, must explicitly
+compose its new mapping or call `image.clearPhysicalGrid()`. Use `image.setPhysicalGrid()` and
+`GraphicsPlanarGrid::reindexed(oldOrigin, oldColumn, oldRow)` to compose a new grid in old pixel-center coordinates.
+For a crop at (x,y), use origin (x,y) and steps (1,0),(0,1); for a horizontal flip, origin (width−1,0),
+steps (−1,0),(0,1); for transpose, origin (0,0), steps (0,1),(1,0). Newly added/derived images do not
+automatically inherit a calibration from the sample source.
+
+`effectiveImageGrid(frame, id)` uses an explicit image grid even where an independently calibrated Range has
+another reference or grid. It never compares or overwrites reported facts. In its absence only a same-view
+registered uniform/affine Range with a known metric unit can supply an effective grid. The corresponding
+Range column is `(imageColumn + 0.5) * rangeWidth / imageWidth - 0.5`, and likewise the row: pixel centers
+and outer pixel edges, not just endpoints, correspond. Provenance and the supplying resource ID distinguish
+this mapping from an explicit image calibration, and no Range reference ID is invented. With unreported
+unit, explicit irregular XY or no matching registration there is no effective affine map.
+
+`rangeHeightView(frame, rangeId)` returns a shallow-owning `GraphicsRangeHeightView` of an existing Range; it
+does not publish another resource or allocate an image sample array. Its dimensions, measurement description
+and length unit are the Range's; `read()` is the same calibrated field reader as `frame.read(range.z)`, exposing
+stored exact values, scale/offset, invalid value and validity channel. A pixel-grid or explicit-XY Range still
+has a height raster, but no uniform/affine grid is inferred. Its reported coverage is the Range's own
+report or, if none, an applicable report of the exact Z source part and identical raster grid (the report
+about a different part or smaller grid says nothing about it). No report remains unreported, independently
+of numerical validity. Borrowed descriptions and coverage live while the owning immutable frame/view lives.
+
+The public data and coordinate contract does not change the existing 2D pixel-domain UI, profile axes or
+ROI selection. Independent height-image measurement binding and any resampled/irregular-grid projection
+are separate features.
+
 ## Standard source format identities and layouts
 
 The source-description contract in `GraphicsSampleLayout.h` and the identity
