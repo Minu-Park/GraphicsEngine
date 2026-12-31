@@ -87,6 +87,9 @@ set(GRAPHICSENGINE_CONTRACT_HEADERS
     include/GraphicsEngine/frame/GraphicsFrameContext.h
     include/GraphicsEngine/frame/GraphicsFrameTypes.h
     include/GraphicsEngine/frame/GraphicsImage.h
+    include/GraphicsEngine/frame/GraphicsLengthUnit.h
+    include/GraphicsEngine/frame/GraphicsPlanarGrid.h
+    include/GraphicsEngine/frame/GraphicsRangeHeightView.h
     include/GraphicsEngine/frame/GraphicsPixelFormat.h
     include/GraphicsEngine/frame/GraphicsImageSource.h
     include/GraphicsEngine/frame/GraphicsNumber.h
@@ -276,7 +279,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
     add_test(NAME GraphicsEngineFrameBuilderContractTests
         COMMAND GraphicsEngineFrameBuilderContractTests)
     # Links only the installed frame types, so it also proves that those headers are complete.
-    add_executable(GraphicsEngineFrameCreationTests tests/GraphicsFrameCreationTests.cpp)
+    add_executable(GraphicsEngineFrameCreationTests
+        tests/GraphicsFrameCreationTests.cpp tests/GraphicsPlanarGridTests.cpp)
     target_link_libraries(GraphicsEngineFrameCreationTests PRIVATE GraphicsEngine::Contracts Threads::Threads)
     add_test(NAME GraphicsEngineFrameCreationTests COMMAND GraphicsEngineFrameCreationTests)
     add_executable(GraphicsEngineFrameEditingTests tests/GraphicsFrameEditingTests.cpp)
@@ -1167,7 +1171,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
             GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH}
             GFD_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-scene.gfd"
-            GFD_EXTENDED_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-scene-1.0.gfd")
+            GFD_EXTENDED_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-scene-1.0.gfd"
+            GFD_PLANAR_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-calibrated-image-1.0.gfd")
         target_link_libraries(
             GraphicsEngineSceneFileLoaderTests
             PRIVATE

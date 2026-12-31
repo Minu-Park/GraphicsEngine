@@ -697,6 +697,7 @@ private slots:
     void replayedHelloOnALiveSessionIsAProtocolError();
     void epochsNeverReusedAcrossReconnectsOfSamePeerId();
     void roundTripProducerToHostToReader();
+    void calibratedImageGridCrossesMatchedPeers();
     void readerReceivesInstallBeforeFrame();
     void creditsRefillAsynchronouslyAndExhaustionIsImmediateCapacity();
     void steadySupplyStaysToppedUpWithoutExcessCreditRequests();
@@ -1888,6 +1889,59 @@ void GraphicsFramePlaneTests::readerReceivesInstallBeforeFrame()
     const auto& lease = frame.readerLeases[0];
     QVERIFY(reader.peer.send(encodeRelease(ReleaseMessage{lease.leaseId, lease.generation})));
     QVERIFY(waitUntil([&] { return reader.acc.session->stats().releases == 1U; }));
+}
+
+void GraphicsFramePlaneTests::calibratedImageGridCrossesMatchedPeers()
+{
+    QCOMPARE(kProtocolVersion, std::uint32_t{10U});
+    GraphicsEngine engine({1024U * 1024U});
+    auto producer = engine.registerProducer({"planar-grid", 0U, 1024U * 1024U}).value();
+    GraphicsSharedBroker broker(engine);
+    HostObserver hostObserver;
+    hostObserver.retainFrames = true;
+    auto hostHolder = GraphicsFramePlaneHost::create(broker, hostObserver.callbacks());
+    QVERIFY(hostHolder.hasValue());
+    auto& host = *hostHolder.value();
+    ReaderObserver readerObserver;
+    readerObserver.retainFrames = true;
+    std::string err;
+    auto readerInvitation = host.createReaderInvitation(301U, &err);
+    QVERIFY2(readerInvitation != nullptr, err.c_str());
+    auto reader = connectPeer(host, *readerInvitation, GraphicsPeerRole::Reader, readerObserver.options());
+    QVERIFY(reader.acc && reader.conn);
+    auto producerInvitation = host.createProducerInvitation(101U, producer, {{256U,64U,1U}}, &err);
+    QVERIFY2(producerInvitation != nullptr, err.c_str());
+    auto prod = connectPeer(host, *producerInvitation, GraphicsPeerRole::Producer);
+    QVERIFY(prod.acc && prod.conn);
+    auto& session = *prod.conn.session;
+    QVERIFY(waitUntil([&] { return session.availableCredits() >= 1U; }));
+    {
+        GraphicsFrameBuilder builder(*session.context());
+        const std::uint8_t pixels[]{0,17,30,40};
+        auto image = builder.addImage("image",{pixels,2,2,GraphicsPixelFormat::Mono8});
+        image.setPhysicalGrid({{10,-5},{.02,.01},{-.01,.03},GraphicsLengthUnit::Millimeter},"stage-A");
+        const auto frame = builder.publish();
+        QVERIFY2(frame.hasValue(),frame.reason().c_str());
+        QCOMPARE(session.publish(frame.value()),GraphicsPublishResult::Sent);
+    }
+    QVERIFY(waitUntil([&] { return hostObserver.frameCount()==1U && readerObserver.frameCount()==1U; }));
+    const auto verify=[](const GraphicsFrame& frame) {
+        QVERIFY(frame.hasResources());
+        const auto grid=effectiveImageGrid(frame,"image");
+        QVERIFY(grid && grid->referenceId=="stage-A" && grid->grid.lengthUnit==GraphicsLengthUnit::Millimeter);
+        QVERIFY(grid->grid.origin==GraphicsPlanarGrid::Point({10,-5})
+            && grid->grid.columnStep==GraphicsPlanarGrid::Point({.02,.01})
+            && grid->grid.rowStep==GraphicsPlanarGrid::Point({-.01,.03}));
+        const auto channel=frame.read(frame.firstImage()->payload.channels[0]);
+        QVERIFY(channel.value(0,0)==0.0 && channel.value(1,1)==40.0);
+    };
+    verify(hostObserver.retainedFrame(0U));
+    {
+        std::lock_guard<std::mutex> lock(readerObserver.mutex);
+        verify(readerObserver.retained.front());
+        readerObserver.retained.clear();
+    }
+    hostObserver.dropRetainedFrames();
 }
 
 void GraphicsFramePlaneTests::roundTripProducerToHostToReader()

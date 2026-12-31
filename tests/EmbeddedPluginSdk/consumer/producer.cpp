@@ -245,3 +245,24 @@ bool produceCoverageSourceImages(GraphicsFrame& output)
     output = std::move(result).value();
     return true;
 }
+
+
+// An installed source SDK can author a calibrated image and an independent measured height grid without Qt.
+GraphicsResult<GraphicsFrame> producePlanarGridFrame()
+{
+    const std::uint8_t pixels[]{0,17,30,40};
+    const std::int16_t heights[]{1,-32768,2,3};
+    GraphicsFrameBuilder builder;
+    builder.addImage("calibrated",{pixels,2,2,GraphicsPixelFormat::Mono8})
+        .setPhysicalGrid({{10,-5},{.02,.01},{-.01,.03},GraphicsLengthUnit::Millimeter},"stage-A");
+    auto range=builder.addRange("height",2,2);
+    range.addZ(heights);
+    range->z.scale=.5;
+    range->z.offset=10;
+    range->z.invalidValue=-32768;
+    range->lengthUnit=GraphicsLengthUnit::Micrometer;
+    range->xyCoordinateMode=RangeFrameXYCoordinateMode::AffinePhysical;
+    range->xScale=2; range->yScale=3; range->xRowStep=.5;
+    range->rangeField={"height","Height","um",MeasurementValueDomain::Calibrated,MeasurementSampleKind::GridSample,16};
+    return builder.publish();
+}

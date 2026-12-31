@@ -1278,6 +1278,7 @@ private slots:
     void gfdStoresEveryFrameThatCanBePublished();
     void gfdGoldenSceneLoadsLiteralContent();
     void gfdExtendedGoldenSceneLoadsLiteralContent();
+    void gfdCalibratedImageGoldenAndRoundTrip();
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
     void gfdRasterCoverageRoundTrip();
@@ -3940,6 +3941,96 @@ void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()
     QCOMPARE(loaded.frame.metadata().attributes.size(), std::size_t(1));
     QCOMPARE(loaded.frame.metadata().attributes[0].name, std::string("Station"));
     QCOMPARE(loaded.frame.metadata().attributes[0].integer, std::int64_t{7});
+}
+
+void GraphicsSceneFileLoaderTests::gfdCalibratedImageGoldenAndRoundTrip()
+{
+    // Independently authored literal GFR3 scene. Its four image resources share one original;
+    // different coordinate mappings and the no-grid view leave those bytes unchanged.
+    const QString path = QStringLiteral(GFD_PLANAR_GOLDEN_PATH);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.read(5), QByteArray("GFR3\0", 5));
+    file.close();
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const auto verify = [](const GraphicsFrame& frame) {
+        QCOMPARE(frame.images().size(),std::size_t(4));
+        QCOMPARE(frame.sourceComponents().size(),std::size_t(1));
+        const std::vector<std::uint8_t> expected{17,0,0xee,99,201,0xab};
+        const auto& samples=frame.sourceComponents().front().payload.partBytes[0];
+        QCOMPARE(samples.size(),expected.size());
+        QVERIFY(std::equal(expected.begin(),expected.end(),samples.begin()));
+        const std::array<GraphicsPlanarGrid,3> grids{{
+            {{10,-5},{.02,.01},{-.01,.03},GraphicsLengthUnit::Millimeter},
+            {{20,30},{-2,1},{1,3},GraphicsLengthUnit::Micrometer},
+            {{0,0},{4,0},{0,8},GraphicsLengthUnit::Nanometer}}};
+        const std::array<std::string_view,4> ids{"mm","um","nm","pixels"};
+        const std::array<std::string_view,3> refs{"stage-A","stage-B",""};
+        for (std::size_t i=0; i<ids.size(); ++i)
+        {
+            const auto& image=frame.images()[i];
+            QVERIFY(image.descriptor.id==ids[i]);
+            QCOMPARE(image.payload.channels[0].componentId,std::string("native"));
+            const auto reader=frame.read(image.payload.channels[0]);
+            QVERIFY(reader.value(0,0)==17.0 && reader.value(1,0)==0.0 && reader.value(1,1)==201.0);
+            if (i==3)
+            {
+                QVERIFY(!effectiveImageGrid(frame,ids[i]) && image.payload.physicalGridReferenceId.empty());
+                continue;
+            }
+            const auto grid=effectiveImageGrid(frame,ids[i]);
+            QVERIFY(grid && grid->provenance==GraphicsImageGridProvenance::ExplicitImage && grid->referenceId==refs[i]);
+            QVERIFY(grid->grid.origin==grids[i].origin && grid->grid.columnStep==grids[i].columnStep
+                && grid->grid.rowStep==grids[i].rowStep && grid->grid.lengthUnit==grids[i].lengthUnit);
+        }
+        const auto coverage=frame.imageRasterCoverage("mm");
+        QVERIFY(coverage && graphicsRasterCoverageAt(coverage->report->coverage,1,0)==GraphicsRasterSampleCoverage::Measured);
+        QVERIFY(!frame.imageRasterCoverage("um"));
+    };
+    verify(loaded.frame);
+    // Same complete ordinary GFR3 scene and sample arrays, varying only the typed unit fact.
+    // An unknown unrelated tag also exercises an absent unit without changing record framing.
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray literal=file.readAll();
+    file.close();
+    const QByteArray mmUnit=QByteArray::fromHex("040000001000000001000000080000000100000000000000");
+    QCOMPARE(literal.count(mmUnit),1);
+    const auto unitAt=literal.indexOf(mmUnit);
+    for (const int code : {0,4,-1})
+    {
+        QByteArray declared=literal;
+        if (code<0) declared[unitAt]=char(26); // Unknown tag in place of unit, not a measurement.
+        else declared[unitAt+16]=char(code);
+        QBuffer input(&declared);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const auto rejected=GraphicsSceneFileIO::readGraphicsFrame(input,GraphicsFrameContext::local());
+        QVERIFY(!rejected.succeeded());
+    }
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto saved=GraphicsSceneFileIO::saveGraphicsFrame(loaded.frame,temp.filePath("calibrated.gfd"));
+    QVERIFY2(saved.success,qPrintable(saved.error));
+    const auto reopened=GraphicsSceneFileIO::loadGraphicsFrame(saved.filePath,GraphicsFrameContext::local());
+    QVERIFY2(reopened.succeeded(),qPrintable(reopened.diagnostic));
+    verify(reopened.frame);
+    // Absence of coverage uses the existing GFR2 envelope; an additive image record does not force a new container.
+    const std::uint8_t pixels[]{0,17};
+    GraphicsFrameBuilder builder;
+    builder.addImage("ordinary",{pixels,2,1,GraphicsPixelFormat::Mono8})
+        .setPhysicalGrid({{0,0},{.02,0},{0,.02},GraphicsLengthUnit::Millimeter});
+    const auto ordinary=builder.publish().value();
+    const auto standalone=GraphicsSceneFileIO::saveGraphicsFrame(ordinary,temp.filePath("ordinary.gfd"));
+    QVERIFY2(standalone.success,qPrintable(standalone.error));
+    QFile oldEnvelope(standalone.filePath);
+    QVERIFY(oldEnvelope.open(QIODevice::ReadOnly));
+    QCOMPARE(oldEnvelope.read(5),QByteArray("GFR2\0",5));
+    oldEnvelope.close();
+    const auto oldReopened=GraphicsSceneFileIO::loadGraphicsFrame(standalone.filePath,GraphicsFrameContext::local());
+    QVERIFY2(oldReopened.succeeded(),qPrintable(oldReopened.diagnostic));
+    QVERIFY(oldReopened.frame.firstImage()->payload.physicalGrid);
+    QCOMPARE(oldReopened.frame.firstImage()->payload.physicalGrid->lengthUnit,GraphicsLengthUnit::Millimeter);
 }
 
 void GraphicsSceneFileLoaderTests::gfdExtendedGoldenSceneLoadsLiteralContent()

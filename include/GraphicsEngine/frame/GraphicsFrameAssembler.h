@@ -342,6 +342,7 @@ public:
         if (m_published) return GraphicsFrameError::InvalidInput;
         if (m_openRegions != 0U) return GraphicsFrameError::UnsealedWrite;
         GraphicsFrameContent& content = ensureContent();
+        content.normalizeImageGrids();
         if (!content.isValid()) return {GraphicsFrameError::InvalidInput, content.validationFailureReason()};
         if (m_context->isManaged() && !allSpansBelongToManagedDomain(content))
         {

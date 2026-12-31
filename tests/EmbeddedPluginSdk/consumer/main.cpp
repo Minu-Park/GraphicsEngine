@@ -1,3 +1,4 @@
+#include <GraphicsEngine/frame/GraphicsLengthUnit.h>
 #include <GraphicsEngine/GraphicsFrame.h>
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <vector>
 
 GraphicsResult<GraphicsFrame> produceFrame();
+GraphicsResult<GraphicsFrame> producePlanarGridFrame();
 bool canDescribeStandardSampleLayout();
 bool canShowSourceComponent();
 bool produceAffineSourceRange(GraphicsLengthUnit unit, GraphicsFrame& output);
@@ -204,12 +206,36 @@ static int verifyCoverageSourceImages()
     return EXIT_SUCCESS;
 }
 
+static int verifyPlanarGridFrame()
+{
+    std::optional<GraphicsRangeHeightView> retained;
+    {
+        const auto produced=producePlanarGridFrame();
+        EXPECT(produced);
+        const auto& frame=produced.value();
+        const auto grid=effectiveImageGrid(frame,"calibrated");
+        EXPECT(grid && grid->referenceId=="stage-A" && grid->grid.lengthUnit==GraphicsLengthUnit::Millimeter);
+        EXPECT(grid->grid.physicalAt({0,0})==GraphicsPlanarGrid::Point({10,-5}));
+        EXPECT(std::abs(*grid->grid.distance({0,0},{100,0})-std::hypot(2.0,1.0))<1e-12);
+        EXPECT(frame.read(frame.firstImage()->payload.channels[0]).value(0,0)==0.0);
+        retained=rangeHeightView(frame,"height");
+        EXPECT(retained && retained->measurement().id=="height");
+    }
+    EXPECT(retained->physicalGrid()->physicalAt({1,1})==GraphicsPlanarGrid::Point({2.5,3}));
+    EXPECT(retained->read().samples().exactValue(1,0)==GraphicsNumber(-32768));
+    EXPECT(retained->read().physical(0,0)==10.5 && !retained->read().physical(1,0));
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char* argv[])
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--planar-grid-positive")
+        return verifyPlanarGridFrame();
     // Allow a focused positive installed-SDK preflight. The existing default
     // consumer still exercises every old case and this new fixture.
     if (argc == 2 && std::strcmp(argv[1], "--coverage-positive") == 0)
         return verifyCoverageSourceImages();
+    EXPECT(verifyPlanarGridFrame() == EXIT_SUCCESS);
     const auto affine = verifyAffineSourceRange();
     if (affine != EXIT_SUCCESS || (argc == 2 && std::strcmp(argv[1], "--affine-positive") == 0))
         return affine;

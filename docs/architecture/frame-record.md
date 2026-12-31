@@ -46,7 +46,9 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Frame | 1 source name, 2 cohort id, 3 frame id, 4 frame number (optional), 5 attribute (list), 6 loaded from a file, 7 kinds of resources in the file, 16 image (list), 17 Range (list), 18 point cloud (list), 19 surface (list), 20 source component (list) |
 | Frame number | 1 number; without this record the source gave none |
 | Every resource | 1 id, 2 display name, 3 group id, 4 registered resource id, 5 registration, 6 source grid resource id, 7 capture information, 8 initial view (optional), 9 derived source reference (list), 10 raster coverage (optional) |
-| Image | 16 width, 17 height, 18–21 channel references, 22 color description, 23 significant bits |
+| Image | 16 width, 17 height, 18–21 channel references, 22 color description, 23 significant bits, 24 physical grid (optional), 25 physical grid reference id (only with grid) |
+| Physical image grid | 1 origin, 2 column step, 3 row step (two doubles each), 4 explicit length unit (required optional subrecord) |
+| Physical image grid length unit | 1 positive local code (1 mm, 2 µm, 3 nm); missing, zero or unknown is refused |
 | Color description | 1 matrix, 2 range, 3 position of chroma |
 | Range | 16 width, 17 height, 18 length unit, 19 Z, 20 X/Y coordinate mode, 21–22 X and Y scale, 23–24 X and Y offset, 25 X row step, 26 Y column step, 27 X, 28 Y, 29 intensity, 30 confidence, 31–33 red, green and blue channel, 34 range field, 35 intensity field, 36 confidence field, 37 sensor type, 38 frame id, 39 scalar field (list) |
 | Calibrated field | 1 channel of the samples, 2 scale, 3 offset, 4 invalid stored value (exact number, optional), 5 channel of the validity |
@@ -81,6 +83,14 @@ with bytes written by hand from this table, and holds the values of the enumerat
 | Samples | 1 storage, 2 offset in bytes, 3 count of values |
 
 An enumerator has the value that it has in the frame types, so an enumerator never gets another value either.
+The new physical image grid's length-unit subrecord is an intentional field-specific exception: its positive
+local codes 1–3 distinguish millimeters from an omitted unit even though the existing enum's millimeter
+ordinal is zero. The record is required when the grid is present. The independent reference is ignored and
+cleared if the grid is absent, including orphan text that could not otherwise be decoded. An explicitly present
+grid's reference follows the ordinary text rules. The selected grid's numeric basis is validated in the same
+way as publication. A tagged reader that does not understand fields 24 and 25 can skip them, but that syntax alone does not
+promise interpretation or lossless rewriting of the grid. All participants of the pre-release 1.0 contract
+are built from the same final SDK; the existing FramePlane generation stays unchanged.
 The Range coordinate mode 3 (`AffinePhysical`) uses fields 25 and 26 together with the
 X/Y scales and offsets, and a consumer must understand that complete basis.
 
@@ -137,5 +147,9 @@ GFD files use their own aligned, streamed container for frame resources (without
 Source component layout records and source relation records use the same descriptor codec as FrameRecord, so their meaning
 does not depend on the container. The original-layout/typed-relation shape is introduced in the coordinated pre-release
 FramePlane protocol generation 8 and class retirement in generation 9. Generation 10 adds explicit raster
-coverage metadata; the same exact Hello-version rule keeps it from silently disappearing on older readers.
+coverage metadata. Calibrated standalone image grids are part of the finalized pre-release 1.0 contract,
+with no new FramePlane version; every participant uses the same final SDK. The additive fields do not
+change the GFR2/GFR3 envelope; the GFR3 magic still selects coverage records. The existing literal file
+fixtures remain unchanged. The Range-backed height view is not a serialized resource, since its owning
+Range and original field already cross the record.
 See [FramePlane](frame-plane.md) and [file I/O](../features/file-io.md).

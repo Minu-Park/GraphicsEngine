@@ -2718,8 +2718,15 @@ void significantBitsFitTheSamples()
 }
 } // namespace
 
+void runPlanarGridContractTests();
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--planar-grid")
+    {
+        runPlanarGridContractTests();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--shared-original-padding")
     {
         sharedOriginalImageKeepsPadding();
@@ -2778,5 +2785,6 @@ int main(int argc, char** argv)
     receivedSamplesAreReadInPlace();
     aPartThatWasNotReceivedKeepsItsPlace();
     significantBitsFitTheSamples();
+    runPlanarGridContractTests();
     return 0;
 }

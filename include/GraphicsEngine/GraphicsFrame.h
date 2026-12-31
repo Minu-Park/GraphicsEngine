@@ -12,5 +12,6 @@
 #include "frame/GraphicsFormatRegistry.h"
 #include "frame/GraphicsFrameBuilder.h"
 #include "frame/GraphicsFrameTypes.h"
+#include "frame/GraphicsRangeHeightView.h"
 #include "frame/GraphicsSourceDescriptor.h"
 #include "frame/GraphicsStandardChannels.h"

@@ -524,6 +524,75 @@ Bytes smallRecord()
         mono8SourceRecord("i.samples", 1, 1, 0, 0, 1)});
 }
 
+/** Literal 1.0 image-grid tags: mm is positive code 1, never the absence of a unit. */
+void planarImageRecordRoundTrip()
+{
+    const Storage storage;
+    const auto pixels = storage.put<std::uint8_t>(0U, 0U, {17, 0});
+    const Bytes basic = join({number(16U, 2), number(17U, 1), record(18U, {text(1U, "i.samples")})});
+    const auto gridRecord = [](const Bytes& unit) {
+        return record(24U, {reals(1U, {10.0, -5.0}), reals(2U, {0.02, 0.01}),
+            reals(3U, {-0.01, 0.03}), unit});
+    };
+    const auto sourceRecord = [&](const Bytes& payload) {
+        return join({field(16U, join({text(1U, "i"), payload})), mono8SourceRecord("i.samples", 2, 1, 0, 0, 2)});
+    };
+    const auto verify = [&](const Bytes& bytes, const std::optional<GraphicsLengthUnit> unit) {
+        const auto result = read(bytes, storage);
+        assert(result && checkGraphicsFrameRecord(bytes.data(), bytes.size(), storage, GraphicsFrameContext::local())
+            == GraphicsFrameError::NoError);
+        const auto& frame = result.value();
+        const auto& image = frame.firstImage()->payload;
+        assert(image.physicalGrid.has_value() == unit.has_value());
+        if (unit)
+        {
+            assert(image.physicalGrid->lengthUnit == *unit && image.physicalGridReferenceId == "stage-A");
+            assert(image.physicalGrid->physicalAt({0,0}) == GraphicsPlanarGrid::Point({10,-5}));
+        }
+        else assert(image.physicalGridReferenceId.empty());
+        assert(frame.sourceComponents()[0].payload.partBytes[0].data() == pixels.data());
+        assert(frame.read(image.channels[0]).value(1,0) == 0.0);
+        return frame;
+    };
+    const auto absent = sourceRecord(basic);
+    assert(write(verify(absent, std::nullopt), storage) == absent);
+    for (const auto unit : {GraphicsLengthUnit::Millimeter, GraphicsLengthUnit::Micrometer, GraphicsLengthUnit::Nanometer})
+    {
+        GraphicsFrameAssembler builder;
+        addStoredMonoImage(builder, "i", pixels);
+        auto& image = builder.content().images.front().payload;
+        image.physicalGrid = GraphicsPlanarGrid{{10,-5},{.02,.01},{-.01,.03},unit};
+        image.physicalGridReferenceId = "stage-A";
+        const auto frame = builder.publish().value();
+        const auto description = join({basic, gridRecord(record(4U,{number(1U, static_cast<int>(unit)+1)})),
+            text(25U,"stage-A")});
+        const auto literal = sourceRecord(description);
+        assert(literal != absent && write(frame,storage) == literal);
+        assert(write(verify(literal,unit), storage) == literal);
+        Bytes standalone;
+        assert(writeGraphicsPayloadRecord(frame.firstImage()->payload,standalone) && standalone == description);
+        const auto readPayload = readGraphicsPayloadRecord<GraphicsImage>(description.data(),description.size());
+        assert(readPayload && readPayload.value().physicalGrid->lengthUnit == unit);
+    }
+    // Only semantic unit values differ: complete, well-framed tagged records with a present grid need a real code.
+    for (const auto& missing : {Bytes{}, record(4U,{}), record(4U,{number(1U,0)}), record(4U,{number(1U,4)})})
+    {
+        const auto description = join({basic,gridRecord(missing)});
+        assert(!readGraphicsPayloadRecord<GraphicsImage>(description.data(),description.size()));
+        assert(errorOf(sourceRecord(description),storage) == GraphicsFrameError::InvalidInput);
+    }
+    for (const auto& ref : {std::string("orphan"), std::string(1, char(0xff))})
+    {
+        const auto description = join({basic,text(25U,ref)});
+        const auto parsed = readGraphicsPayloadRecord<GraphicsImage>(description.data(),description.size());
+        assert(parsed && !parsed.value().physicalGrid && parsed.value().physicalGridReferenceId.empty());
+        assert(write(verify(sourceRecord(description),std::nullopt),storage) == absent);
+    }
+    const auto invalidRef = join({basic,gridRecord(record(4U,{number(1U,1)})),text(25U,std::string(1,char(0xff)))});
+    assert(!readGraphicsPayloadRecord<GraphicsImage>(invalidRef.data(),invalidRef.size()));
+    assert(errorOf(sourceRecord(invalidRef),storage) == GraphicsFrameError::InvalidInput);
+}
+
 /** Channels that a producer declares cross a record with every fact that a reader needs. */
 void declaredChannelsRoundTrip()
 {
@@ -2380,6 +2449,11 @@ int main(int argc, char** argv)
         rasterCoverageRoundTrip();
         return 0;
     }
+    if (argc == 2 && std::string(argv[1]) == "--planar-grid")
+    {
+        planarImageRecordRoundTrip();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--affine-range")
     {
         affineRangeRoundTrip();
@@ -2421,6 +2495,7 @@ int main(int argc, char** argv)
         laterFieldsAreSkipped();
         return 0;
     }
+    planarImageRecordRoundTrip();
     rasterCoverageValueGeometry();
     rasterCoverageStandaloneContract();
     damagedRasterCoverageIsRefused();

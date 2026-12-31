@@ -591,7 +591,9 @@ GraphicsFrameError readDescription(QDataStream& stream, Payload& payload)
     if (!readSizedRecord(stream, encoded)) return GraphicsFrameError::InvalidInput;
     auto read = readGraphicsPayloadRecord<Payload>(encoded.data(), encoded.size());
     if (!read) return read.error();
-    payload = std::move(read).value();
+    if constexpr (std::is_same_v<Payload, GraphicsImage>)
+        payload = read.value(); // Keep capacity of the pooled physical-grid reference and channel IDs.
+    else payload = std::move(read).value();
     return GraphicsFrameError::NoError;
 }
 
