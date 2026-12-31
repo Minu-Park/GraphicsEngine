@@ -278,7 +278,13 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   words, is a `problem` with a text. It is never guessed.
 - A default states nothing either. A declared position with words of more than 8 bits names their byte order, and
   `publish()` refuses one without it or one that contradicts the order that its part reports. The height of a Range is
-  `Native` until its producer calls it calibrated, like every other field.
+  `Native` until its producer calls it calibrated, like every other field. A distance of 0 between the rows or the
+  samples of a declared channel is one that its producer left out, and is refused if there is more than one of them.
+- Some descriptions look odd and are accepted on purpose. `significantBits` can be 12 for `Mono32f` samples of a 12-bit
+  sensor. The matrix of an RGB image has no effect. `lengthUnit` with a `PixelGrid` is the unit of Z. A mosaic channel
+  without a pattern can be read, but its colors are unknown. Two scalar fields can have the same descriptor id, because
+  only their names tell them apart. The points of a cloud can be more or fewer than the cells of its source grid.
+  A viewer replaces a direction or a distance of an initial view that it cannot use.
 - A sample beyond the received bytes is missing: `value()` returns nothing and a
   loop gets NaN. No read leaves the readable bytes of a part. `isComplete()` is true
   exactly when every sample of the channel can be read from those bytes, also for
@@ -386,6 +392,9 @@ From 1.0.0 the following stays within a major version:
   and never only a new field. An older reader skips a field that it does not know, but it does not read samples whose
   enumerator it does not know. See [later versions](frame-record.md#later-versions).
 - Declared channels of a source component keep their meaning when the table of standard formats grows.
+- `publish()` and the readers of records and files accept everything that an earlier 1.x version accepted. A rule can
+  be dropped, but a new one would refuse the frames of a released producer and the files that it saved. A rule that is
+  dropped helps a producer only when it is built again, because the builder is compiled into it.
 
 The headers compile after system headers that define ordinary words as macros, such as `None` in X11 or `min` in
 Windows. A public name must therefore not be such a word; `GraphicsPlatformMacroCompileTests.cpp` defines the common ones.
@@ -430,8 +439,10 @@ content does not establish a source encoding or decoder.
   values of the whole frame.
 - Publishing refuses a pose or calibration that is not finite, a rotation that is not a
   unit quaternion, a focal length that is not positive, a baseline that is not finite, and an empty or repeated
-  attribute name. An attribute may hold a non-finite number, because a device can report
-  one. An enumerator that the reader does not know is kept.
+  attribute name. It also refuses values that contradict each other: ticks with `NoClock`, coefficients with
+  `NoDistortion`, a negative baseline, which is a distance, and a Boolean attribute that is neither 0 nor 1. An
+  attribute may hold a non-finite number, because a device can report one. An enumerator that the reader does not know
+  is kept.
 - GFD files and [frame records](frame-record.md) carry every field.
 - A Range that is projected from a mesh or point cloud keeps the capture information
   without `region` and calibration, because its samples no longer lie on camera pixels.

@@ -509,6 +509,9 @@ inline void addPlane(const Format& format, const std::string_view samples, const
     if (part.kind > GraphicsSampleStorageKind::Opaque) return "this version does not know how the part is stored";
     if (part.raster && part.raster->boundary > GraphicsSampleRowBoundary::ImageContinuous)
         return "this version does not know how the rows of the part follow each other";
+    // A later order is another way to store the samples, so also bytes would be read in the wrong one.
+    if (part.byteOrder > ByteOrder::NotApplicable) return "this version does not know the byte order";
+    if (part.bitOrder > GraphicsSampleBitOrder::NotApplicable) return "this version does not know the bit order";
 
     if (format.packing == Packing::Words)
     {

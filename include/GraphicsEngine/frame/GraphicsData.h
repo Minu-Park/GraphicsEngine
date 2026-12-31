@@ -260,6 +260,7 @@ struct SurfaceMeshData : GraphicsPointSet
     [[nodiscard]] bool isValid() const noexcept;
 };
 
+/** The first 3D view that the producer suggests. A viewer replaces a direction or a distance that it cannot use. */
 struct InitialView3D
 {
     std::array<double, 3> lookDirection{0.0, 0.0, 1.0};

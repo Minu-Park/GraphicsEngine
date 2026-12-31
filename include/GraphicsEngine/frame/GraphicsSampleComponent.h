@@ -8,6 +8,7 @@
 #include "GraphicsSampleLayout.h"
 #include "GraphicsSpan.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -72,8 +73,10 @@ namespace graphics_frame_detail
     if (part.raster && part.raster->boundary > GraphicsSampleRowBoundary::ImageContinuous)
         return "this version does not know how the rows of the part follow each other";
     if (channel.type > GraphicsSampleType::Float) return "this version does not know the type of the samples";
-    if (position.byteOrder > GraphicsSampleByteOrder::NotApplicable) return "this version does not know the byte order";
-    if (position.bitOrder > GraphicsSampleBitOrder::NotApplicable) return "this version does not know the bit order";
+    if ((std::max)(position.byteOrder, part.byteOrder) > GraphicsSampleByteOrder::NotApplicable)
+        return "this version does not know the byte order";
+    if ((std::max)(position.bitOrder, part.bitOrder) > GraphicsSampleBitOrder::NotApplicable)
+        return "this version does not know the bit order";
     return nullptr;
 }
 
@@ -105,6 +108,14 @@ namespace graphics_frame_detail
         if (position.wordBits != 8U && position.byteOrder != part.byteOrder
             && (part.byteOrder == GraphicsSampleByteOrder::LittleEndian || part.byteOrder == GraphicsSampleByteOrder::BigEndian))
             return "the byte order of a channel contradicts its part";
+        // Zero is a distance that the producer left out. The first row or sample would be shown again and again.
+        const auto& extent = layout.extent ? layout.extent : part.extent;
+        if (extent && position.groupStepBits == 0U
+            && extent->width > std::uint64_t{channel.columnsPerSample} * position.groupColumns)
+            return "the distance between the samples of a channel is zero";
+        if (extent && extent->height && position.rowStepBits == 0 && !position.continuousRows
+            && *extent->height > channel.rowsPerSample)
+            return "the distance between the rows of a channel is zero";
     }
     return nullptr;
 }
