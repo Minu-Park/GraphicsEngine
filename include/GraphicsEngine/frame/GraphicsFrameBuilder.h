@@ -524,7 +524,7 @@ public:
         if (source.bytes != 0U) bytes = (std::min)(bytes, source.bytes);
         const std::size_t component = graphics_frame_detail::appendAddedSamples(content, id, groupId);
         auto& target = content.sourceComponents[component];
-        graphics_frame_detail::declareStandardImage(target, plan, stride, source.byteOrder, content.images[index].payload);
+        graphics_frame_detail::declareStandardImage(target, plan, source.format, stride, source.byteOrder, content.images[index].payload);
         if (placeInput(source.data, bytes, plan.alignment, target.payload.partBytes.front(), "image", id))
             return Image(*this, index);
 
@@ -532,7 +532,7 @@ public:
         pending.inputSamples = source.data;
         pending.bytes = bytes;
         pending.alignment = plan.alignment;
-        if (stride != plan.rowBytes)
+        if (plan.described && stride != plan.rowBytes)
         {
             // Without the padding. An incomplete last row stays incomplete.
             pending.rowBytes = plan.rowBytes;
@@ -560,11 +560,12 @@ public:
         auto& content = m_assembler.content();
         const std::size_t rowStep = stride != 0 ? static_cast<std::size_t>(stride) : plan.rowBytes;
         const std::size_t component = graphics_frame_detail::appendAddedSamples(content, id, groupId);
-        graphics_frame_detail::declareStandardImage(content.sourceComponents[component], plan, rowStep,
+        graphics_frame_detail::declareStandardImage(content.sourceComponents[component], plan, format, rowStep,
                                                     GraphicsSampleByteOrder::Unspecified, content.images[index].payload);
         Pending pending;
         pending.bytes = rowStep * static_cast<std::size_t>(height);
-        pending.alignment = plan.alignment;
+        // The producer may write words of any size in a format that this version does not know.
+        pending.alignment = plan.described ? plan.alignment : alignof(std::uint64_t);
         declare(pending, component);
         return Image(*this, index, component, rowStep);
     }

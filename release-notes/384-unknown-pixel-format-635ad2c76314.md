@@ -1,0 +1,1 @@
+- `addImage()` keeps an image whose pixel format this version does not know, and its reader tells why it cannot be read. `publish()` refused the whole frame before, so a device with a newer format showed nothing.

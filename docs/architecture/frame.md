@@ -111,7 +111,7 @@ include for the frame types. The rules that a producer sees are in [the API desi
 
 A [`GraphicsImage`](../../include/GraphicsEngine/frame/GraphicsImage.h) has a size and names the channels that make up the
 picture: one channel, or red, green and blue with an optional alpha, or luma and both chroma channels. `publish()` refuses
-other combinations.. What the numbers are and where they lie belongs to the source component, so an image of any format and
+other combinations. What the numbers are and where they lie belongs to the source component, so an image of any format and
 an original of any format are the same thing, and nothing is stored twice.
 
 ```cpp
@@ -124,6 +124,10 @@ builder.addImage("image", original);                                            
 - `GraphicsPixelFormat` has the names and numbers of PFNC and GigE Vision. The name fixes the arrangement: `Mono12` has one
   sample in the low bits of each 16-bit word, `Mono12p` has no gaps, and `Mono12Packed` has two samples in three bytes.
   Nothing is guessed from the stride.
+- A code that this version does not know is kept with its image, because a device can report a format that is newer than
+  the producer. The reader of the image tells why it cannot read it, and a later version can. The size of a row follows
+  from the code, whose bits 16 to 23 state the bits of a pixel in both standards. Padding is not removed. Only the code 0
+  is refused, and so is a component that reports no format at all.
 - `GraphicsImageSource::byteOrder` states the order of the bytes of samples in words. Unspecified means the order of this
   computer. The frame keeps the order of the source.
 - A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and Bayer.

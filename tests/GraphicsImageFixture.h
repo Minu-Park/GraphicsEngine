@@ -84,7 +84,7 @@ struct ImageSamples
             auto& targetImage = builder.content().images.back().payload;
             if (arrangement) declareArrangement(component, targetImage);
             else
-                declareStandardImage(component, plan, stride != 0 ? static_cast<std::size_t>(stride) : plan.rowBytes,
+                declareStandardImage(component, plan, format, stride != 0 ? static_cast<std::size_t>(stride) : plan.rowBytes,
                                      GraphicsSampleByteOrder::Unspecified, targetImage);
             component.payload.partBytes.front() = samples;
         }

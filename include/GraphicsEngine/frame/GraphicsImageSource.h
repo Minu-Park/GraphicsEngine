@@ -23,7 +23,10 @@ struct GraphicsImageSource
     const void* data = nullptr;
     int width = 0;
     int height = 0;
-    /** A format in one plane. Planes and formats without a standard code need GraphicsFrameBuilder::addSourceComponent(). */
+    /**
+     * A format in one plane. Planes and formats without a standard code need GraphicsFrameBuilder::addSourceComponent().
+     * A code that this version does not know is kept, and the reader of the image tells that it cannot read the samples.
+     */
     GraphicsPixelFormat format = GraphicsPixelFormat::Unknown;
     /** Bytes from one row to the next; zero means no padding between rows. */
     int stride = 0;

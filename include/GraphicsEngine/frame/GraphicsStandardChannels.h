@@ -690,8 +690,12 @@ namespace graphics_frame_detail
     // Compressed samples have no channels before they are decoded, even if the format of the decoded ones is known. The
     // first one stands for all of them.
     if (component.parts.front().kind == GraphicsSampleStorageKind::Encoded) return 1U;
-    const auto* const format = describedFormat(component);
-    return format != nullptr ? graphics_channel_table::channelCount(*format) : component.channels.size();
+    if (!component.channels.empty()) return component.channels.size();
+    if (const auto* const format = describedFormat(component)) return graphics_channel_table::channelCount(*format);
+    // The same holds for a reported format that this version cannot read. A later one may.
+    return component.format || component.standardLayoutFormat || component.parts.front().format
+            || component.parts.front().standardLayoutFormat
+        ? 1U : 0U;
 }
 
 /** What a channel holds. Looked up without a channel layout, so that publishing a frame allocates nothing. */
@@ -702,14 +706,14 @@ namespace graphics_frame_detail
     return channel < component.channels.size() ? component.channels[channel].role : GraphicsChannelRole::Unknown;
 }
 
-/** Bits of a sample of an existing channel, or zero if they are not known, as before compressed samples are decoded. */
+/** Bits of a sample of an existing channel, or zero if they are not known, as in an unknown format or before decoding. */
 [[nodiscard]] inline unsigned channelBits(const GraphicsSampleComponentLayout& component, const std::size_t channel) noexcept
 {
     if (component.parts.front().kind == GraphicsSampleStorageKind::Encoded) return 0U;
     const auto* const format = describedFormat(component);
     if (format != nullptr)
         return graphics_channel_table::sampleBits(*format, graphics_channel_table::channelSample(*format, channel));
-    return component.channels[channel].bits;
+    return channel < component.channels.size() ? component.channels[channel].bits : 0U;
 }
 
 /**

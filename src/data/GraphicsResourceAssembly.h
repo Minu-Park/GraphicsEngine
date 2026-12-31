@@ -169,7 +169,7 @@ inline void addGraphicsImage(GraphicsFrameAssembler& builder, const std::string_
     {
         const std::size_t index = appendAddedSamples(builder.content(), id, groupId);
         auto& component = builder.content().sourceComponents[index];
-        declareStandardImage(component, plan, stored.stride, GraphicsSampleByteOrder::Unspecified, image);
+        declareStandardImage(component, plan, stored.format, stored.stride, GraphicsSampleByteOrder::Unspecified, image);
         component.payload.partBytes.front() = stored.samples;
     }
     // An image without samples makes publish() fail.

@@ -672,7 +672,9 @@ void badDescriptionsAreRefused()
     };
     refused({bytes.data(), 0, 2, Format::Mono8}, "width and height must be positive");
     refused({bytes.data(), 2, -1, Format::Mono8}, "width and height must be positive");
-    refused({bytes.data(), 2, 2, Format::Unknown}, "the pixel format is unknown");
+    refused({bytes.data(), 2, 2, Format::Unknown}, "the pixel format is missing");
+    refused({bytes.data(), 2, 2, static_cast<Format>(0x01000130U)}, "an unknown pixel format without a pixel size needs a stride");
+    refused({bytes.data(), 4, 2, static_cast<Format>(0x01100130U), 7}, "the stride is smaller than one row");
     refused({bytes.data(), 2, 2, Format::Mono8, -4}, "the rows are too long");
     refused({bytes.data(), 4, 2, Format::RGB8_Planar}, "a format with planes needs a source component");
     refused({bytes.data(), 4, 2, Format::Mono8, 3}, "the stride is smaller than one row");
@@ -700,6 +702,110 @@ void badDescriptionsAreRefused()
         assert(!result && result.error() == Error::InvalidInput && host.requests == 0);
         assert(result.reason().find("no part of the source has readable bytes") != std::string::npos);
     }
+}
+
+/** A device can report a format that is newer than this version. Its samples and the image stay for a later one. */
+void imagesOfUnknownFormatsAreKept()
+{
+    const char* const unknown = "the format is not a known standard format";
+    const char* const notDescribed = "the arrangement of this format is not described";
+    struct Case { std::uint32_t code; std::string_view authority; std::size_t rowBytes; const char* problem; };
+    const Case cases[] = {
+        {0x01100130U, GraphicsFormatAuthority::Pfnc, 8U, unknown},
+        {0x810C0001U, GraphicsFormatAuthority::Pfnc, 6U, unknown},
+        // Registered names whose arrangement the standard does not define.
+        {0x0220001CU, GraphicsFormatAuthority::GigEVision, 16U, notDescribed},
+        {0x02240034U, GraphicsFormatAuthority::GigEVision, 18U, notDescribed},
+    };
+    std::array<std::uint8_t, 96> bytes{};
+    for (std::size_t i = 0U; i < bytes.size(); ++i) bytes[i] = static_cast<std::uint8_t>(i + 1U);
+    const auto check = [](const GraphicsFrame& frame, const Case& expected, const std::size_t stride) {
+        assert(frame.images().size() == 1U && frame.sourceComponents().size() == 1U);
+        const GraphicsImage& image = frame.images()[0].payload;
+        assert(image.width == 4 && image.height == 3 && image.channels[0] && !image.channels[1]);
+        const auto& source = frame.sourceComponents()[0].payload;
+        assert(source.layout.format->authority == expected.authority && source.layout.format->code == expected.code);
+        assert(source.layout.parts[0].raster->rowStrideBits == stride * 8U);
+        const auto reader = frame.read(image.channels[0]);
+        assert(!reader && std::string_view(reader.problem()) == expected.problem);
+        return source.partBytes[0];
+    };
+    for (const Case& expected : cases)
+    {
+        const auto format = static_cast<Format>(expected.code);
+        {
+            GraphicsFrameBuilder builder;
+            assert(builder.addImage("image", {bytes.data(), 4, 3, format}));
+            const auto frame = published(builder);
+            const auto stored = check(frame, expected, expected.rowBytes);
+            assert(stored.size() == expected.rowBytes * 3U && std::memcmp(stored.data(), bytes.data(), stored.size()) == 0);
+        }
+        {
+            // The padding stays, but nothing behind the last row is read.
+            GraphicsFrameBuilder builder;
+            assert(builder.addImage("image", {bytes.data(), 4, 3, format, 20, 0U, 0U, GraphicsSampleByteOrder::BigEndian}));
+            const auto frame = published(builder);
+            const auto stored = check(frame, expected, 20U);
+            assert(stored.size() == 40U + expected.rowBytes && std::memcmp(stored.data(), bytes.data(), stored.size()) == 0);
+            assert(frame.sourceComponents()[0].payload.layout.parts[0].byteOrder == GraphicsSampleByteOrder::BigEndian);
+        }
+        {
+            GraphicsFrameBuilder builder;
+            const auto image = builder.addImage("image", 4, 3, format);
+            assert(image.stride() == static_cast<std::ptrdiff_t>(expected.rowBytes));
+            std::memcpy(image.data(), bytes.data(), expected.rowBytes * 3U);
+            const auto frame = published(builder);
+            const auto stored = check(frame, expected, expected.rowBytes);
+            assert(stored.size() == expected.rowBytes * 3U && stored[4] == 5U);
+        }
+        {
+            // The original of the device, and the image of it. Other resources of the frame stay too.
+            GraphicsFrameBuilder builder;
+            GraphicsSampleComponentLayout layout;
+            layout.format = GraphicsFormatIdentity{std::string(expected.authority), expected.code, std::nullopt, {}};
+            layout.extent = GraphicsSampleExtent{4U, 3U};
+            auto& part = layout.parts.emplace_back();
+            part.kind = GraphicsSampleStorageKind::Raster;
+            part.extent = layout.extent;
+            part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, expected.rowBytes * 8U};
+            const auto original = builder.addSourceComponent("original", layout, {{bytes.data(), expected.rowBytes * 3U}});
+            const auto image = builder.addImage("image", original);
+            image->significantBits = 12U;
+            const auto frame = published(builder);
+            (void)check(frame, expected, expected.rowBytes);
+        }
+    }
+    // The code needs no pixel size if the producer states the stride.
+    {
+        GraphicsFrameBuilder builder;
+        (void)builder.addImage("image", {bytes.data(), 4, 3, static_cast<Format>(0x01000130U), 5});
+        assert(published(builder).sourceComponents()[0].payload.partBytes[0].size() == 15U);
+    }
+    // A component that reports no format at all says nothing to a later version either.
+    {
+        GraphicsFrameBuilder builder;
+        GraphicsSampleComponentLayout layout;
+        layout.extent = GraphicsSampleExtent{4U, 3U};
+        layout.parts.resize(1U);
+        const auto original = builder.addSourceComponent("original", layout, {{bytes.data(), 12U}});
+        (void)builder.addImage("image", original);
+        const auto result = builder.publish();
+        assert(!result && result.reason().find("the format of the samples is not described") != std::string::npos);
+    }
+    // In every format with a known arrangement in one plane, the code states the size of a pixel that the table gives.
+    std::size_t compared = 0U;
+    for (const auto& registered : graphics_format_detail::kStandardFormats)
+    {
+        const auto* const described = graphics_channel_table::find(registered);
+        graphics_frame_detail::StandardImagePlan plan;
+        const int width = described != nullptr ? 8 * described->columns : 0;
+        if (described == nullptr
+            || graphics_frame_detail::planStandardImage(static_cast<Format>(registered.code), width, 1, 0, plan) != nullptr)
+            continue;
+        assert(plan.rowBytes * 8U == static_cast<std::size_t>(width) * ((registered.code >> 16U) & 0xFFU));
+        ++compared;
+    }
+    assert(compared > 200U);
 }
 
 void theProducerFillsAnImage()
@@ -2564,6 +2670,7 @@ int main(int argc, char** argv)
     sourcesAreConverted();
     shortSourcesStayShort();
     badDescriptionsAreRefused();
+    imagesOfUnknownFormatsAreKept();
     theProducerFillsAnImage();
     errorsSayWhatIsWrong();
     resourcesAfterPublishingAreHarmless();
