@@ -4951,11 +4951,15 @@ void GraphicsSceneFileLoaderTests::standardImageAliasesKeepCodesAndExistingDecod
             auto otherNamespace = transport;
             otherNamespace.format->namespaceCode = 4U;
             // This declared namespace is not a qualified GEV interpretation.
-            GraphicsFrameBuilder refused;
-            const auto refusedSource = refused.addSourceComponent("original", otherNamespace,
-                                                                  {{raw.data(), raw.size()}});
-            refused.addImage("view", refusedSource);
-            QVERIFY(!refused.publish());
+            // The image keeps the original, but its samples are not read.
+            GraphicsFrameBuilder unqualified;
+            const auto unknown = unqualified.addSourceComponent("original", otherNamespace,
+                                                                {{raw.data(), raw.size()}});
+            unqualified.addImage("view", unknown);
+            const auto kept = unqualified.publish();
+            QVERIFY2(kept, comment.constData());
+            QVERIFY(!kept.value().read(kept.value().images().front().payload.channels[0]));
+            QVERIFY(!GraphicsImageReader(imageHandle(kept.value())).isValid());
         }
 
         const GraphicsPixelFormat format = static_cast<GraphicsPixelFormat>(fixture.code);
