@@ -1166,7 +1166,8 @@ if(GRAPHICSENGINE_BUILD_TESTS)
             GRAPHICSENGINE_FILE_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
             GRAPHICSENGINE_FILE_VERSION_MINOR=${PROJECT_VERSION_MINOR}
             GRAPHICSENGINE_FILE_VERSION_PATCH=${PROJECT_VERSION_PATCH}
-            GFD_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-scene.gfd")
+            GFD_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-scene.gfd"
+            GFD_EXTENDED_GOLDEN_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gfd-scene-1.0.gfd")
         target_link_libraries(
             GraphicsEngineSceneFileLoaderTests
             PRIVATE
