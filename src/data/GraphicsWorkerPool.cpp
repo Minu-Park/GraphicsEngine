@@ -31,6 +31,25 @@ constexpr std::ptrdiff_t kPartsPerThread = 16;
 /** Whether this thread is inside a body. */
 thread_local bool insideBody = false;
 
+/** Establish the same body context for pooled and inline work, preserving it across nested calls and exceptions. */
+class BodyContext final
+{
+public:
+    BodyContext() noexcept : m_previous(insideBody) { insideBody = true; }
+    ~BodyContext() { insideBody = m_previous; }
+    BodyContext(const BodyContext&) = delete;
+    BodyContext& operator=(const BodyContext&) = delete;
+
+private:
+    const bool m_previous;
+};
+
+void runInline(const std::ptrdiff_t count, const detail::PartFunction call, void* const body)
+{
+    const BodyContext context;
+    call(body, 0, count);
+}
+
 /**
  * Lets a waiting thread run on this processor. A display that wakes up on Windows while all processors calculate waits
  * for a whole time slice otherwise. macOS runs the workers below the display (see serve()) and needs no such offer.
@@ -61,7 +80,7 @@ struct Job
     std::exception_ptr work(const bool helper) noexcept
     {
         std::exception_ptr caught;
-        insideBody = true;
+        const BodyContext context;
         try
         {
             for (;;)
@@ -77,7 +96,6 @@ struct Job
             caught = std::current_exception();
             next.store(count, std::memory_order_relaxed);
         }
-        insideBody = false;
         return caught;
     }
 };
@@ -201,7 +219,7 @@ void detail::runParts(const std::ptrdiff_t count, const int threadLimit, const P
     if (count <= 0) return;
     if (threadLimit == 1 || count == 1 || insideBody)
     {
-        call(body, 0, count);
+        runInline(count, call, body);
         return;
     }
     WorkerPool& pool = WorkerPool::instance();
@@ -209,7 +227,7 @@ void detail::runParts(const std::ptrdiff_t count, const int threadLimit, const P
     const auto threads = static_cast<int>(std::min<std::ptrdiff_t>(allowed, count));
     if (threads == 1)
     {
-        call(body, 0, count);
+        runInline(count, call, body);
         return;
     }
     Job job{count, std::max<std::ptrdiff_t>(1, count / (threads * kPartsPerThread)), call, body};
