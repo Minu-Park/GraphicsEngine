@@ -190,10 +190,10 @@ void View3DBackend::setSurfaceMeshPayload(
     const std::size_t pointCount = payload ? payload->pointCount : 0;
     const std::size_t triangleCount = payload ? payload->triangleCount : 0;
     const auto failure = drawFailure(payload);
-    const bool visible = installPreparedDraw(*m_widget, payload, conversionRevision);
+    const bool installed = installPreparedDraw(*m_widget, payload, conversionRevision);
     m_statusIsPointCloud = false;
     m_statusPointCount = 0;
-    m_statusSummary = visible ? tr("%1 pts / %2 tris").arg(pointCount).arg(triangleCount) : tr("No 3D frame");
+    m_statusSummary = installed ? tr("%1 pts / %2 tris").arg(pointCount).arg(triangleCount) : tr("No 3D frame");
     reportDrawFailure(failure);
 }
 

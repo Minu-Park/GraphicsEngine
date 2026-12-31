@@ -1,0 +1,1 @@
+- An accepted zero-point cloud or zero-triangle surface is shown as a successful empty 3D measurement with its actual counts. The same Live resource keeps its camera and FirstFrame ranges through the empty result, without retaining drawable geometry or a stale pick.

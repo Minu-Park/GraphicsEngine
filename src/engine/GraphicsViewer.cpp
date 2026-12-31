@@ -1602,7 +1602,9 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
     {
         const QString inspectionResource = activeRangePageId();
         const auto cameraBefore = m_view3DBackend->cameraState();
-        if (!result.direct.isEmpty() && result.drawPayload && result.drawPayload->isDrawable())
+        if (!result.direct.isEmpty() && result.drawPayload
+            && (result.drawPayload->isDrawable()
+                || (newest && !finished.cancelled && result.drawPayload->isAcceptedEmpty())))
         {
             showDirectGeometry(std::move(result));
             if (!self) return {true, true};
@@ -1610,6 +1612,7 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
         else if (result.kind == graphics::presentation::DerivedBuildKind::Surface && result.surface)
         {
             m_displayedDerivedSource = result.source;
+            m_displayedDirectGeometry.reset();
             m_view3DBackend->setInitialViewHint(m_activeView.surfaceInitialView);
             if (!self) return {true, true};
             beginView3DRenderTask(tr("Displaying surface..."));
@@ -1631,6 +1634,7 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             // through to the no-derived-geometry branch below.
             m_activeView.pointCloudPointCount = result.drawPayload->pointCount;
             m_displayedDerivedSource = result.source;
+            m_displayedDirectGeometry.reset();
             m_view3DBackend->setInitialViewHint(m_activeView.pointCloudInitialView);
             if (!self) return {true, true};
             beginView3DRenderTask(tr("Displaying point cloud..."));
@@ -1657,6 +1661,7 @@ graphics::presentation::DerivedBuildDelivery GraphicsViewer::applyDerivedBuildRe
             m_activeView.pointCloudPointCount = 0;
             m_displayedDerivedSource.reset();
             m_directGeometryDisplayed = false;
+            m_displayedDirectGeometry.reset();
             m_view3DBackend->clearData(derivedBuildFailure(result));
         }
         if (self) completeDerivedViewReset(result.generation, cameraBefore);
@@ -1671,6 +1676,18 @@ void GraphicsViewer::showDirectGeometry(graphics::presentation::DerivedBuildResu
     const QPointer<GraphicsViewer> self(this);
     m_displayedDerivedSource.reset();
     m_directGeometryDisplayed = true;
+    const auto id = std::visit([](const auto& geometry) -> std::string_view {
+        if constexpr (std::is_same_v<std::decay_t<decltype(geometry)>, std::monostate>) return {};
+        else return geometry.descriptor().id;
+    }, result.direct.value);
+    const GraphicsSourceBinding source{result.fence.sourceSlot, result.fence.sourceIncarnation};
+    const bool sameResource = source.valid() && m_displayedDirectGeometry
+        && m_displayedDirectGeometry->source == source && m_displayedDirectGeometry->kind == result.kind
+        && m_displayedDirectGeometry->resourceId == id;
+    if (sameResource && result.drawPayload->isAcceptedEmpty())
+        result.drawPayload->payload->emptyMode = ge::rhi::DrawPayload::EmptyMode::PreserveView;
+    if (!sameResource)
+        m_displayedDirectGeometry = DisplayedDirectGeometry{source, result.kind, std::string(id)};
     m_view3DBackend->setInitialViewHint(
         result.kind == Kind::DirectPointCloud ? m_activeView.pointCloudInitialView
         : result.kind == Kind::DirectSurfaceMesh ? m_activeView.surfaceInitialView
@@ -8263,6 +8280,7 @@ bool GraphicsViewer::resetScenePayload(const bool preserveDynamic)
     {
         return false;
     }
+    m_displayedDirectGeometry.reset();
     m_view3DBackend->clearData();
     if (!self)
     {
@@ -9074,6 +9092,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         }
         if (surfaceSource == SurfaceDisplaySource::None)
         {
+            m_displayedDirectGeometry.reset();
             m_view3DBackend->clearData();
         }
         else if (!render)
@@ -9097,6 +9116,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
             }
             else
             {
+                m_displayedDirectGeometry.reset();
                 m_view3DBackend->clearData();
             }
         }
@@ -9112,6 +9132,7 @@ void GraphicsViewer::applyVisibleBackendPayload()
         m_stackedLayout->setCurrentWidget(m_view3DBackend);
         if (!m_activeView.pointCloud && !currentFrameView().canDerivePointCloud())
         {
+            m_displayedDirectGeometry.reset();
             m_view3DBackend->clearData();
         }
         else if (!render)

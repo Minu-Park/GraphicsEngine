@@ -41,8 +41,9 @@ public:
     void setScalarImage(const GraphicsImageHandle&, std::uint64_t revision);
     bool setPreparedRange(OrganizedSource::SurfaceTopology, GraphicsRangeHandle,
                           std::uint64_t revision);
-    /** Installs a payload packed off the GUI thread; stamps the inspection
-     *  revision and resource here, then presents it without copying vertices. */
+    /** Installs a payload packed off the GUI thread (also an accepted blank);
+     *  stamps the inspection revision and resource here, then presents it
+     *  without copying vertices. Returns false for a failed build. */
     bool installPreparedDrawPayload(std::optional<DrawPayload> payload, std::uint64_t revision);
     void setPointCloud(const GraphicsPointCloudHandle&, std::uint64_t revision);
     void setSurfaceMesh(const GraphicsSurfaceHandle&, std::uint64_t revision);
@@ -174,6 +175,8 @@ private:
     QSize m_encodedSize;
     QSize m_submittedSize;
     bool m_hasTriangles = false;
+    bool m_acceptedEmpty = false;
+    bool m_fitAfterEmpty = false; // an explicit reset awaits actual drawable bounds
     bool m_encoded = false;
     bool m_encodedUploading = false; // The encoded frame still shows older content.
     bool m_newContent = false;

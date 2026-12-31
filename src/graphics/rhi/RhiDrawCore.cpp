@@ -849,6 +849,12 @@ ColorQuantity heightQuantity(const DrawPayload& payload, const RainbowRangeKey k
 std::optional<DrawPayload> makeDrawPayload(const GraphicsPointCloudHandle& cloud, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
+    if (cloud && cloud->pointCount == 0U) {
+        if (!cloud.isValid() || isStopped(cancelled)) return std::nullopt;
+        DrawPayload empty;
+        empty.emptyMode = DrawPayload::EmptyMode::ResetView;
+        return empty;
+    }
     const GraphicsPointReader points(cloud);
     if (!points) return std::nullopt;
     const auto origin = revision ? geometryOrigin(points) : std::array<double, 3>{};
@@ -932,6 +938,12 @@ std::optional<DrawPayload> makeDrawPayload(OrganizedSource source, const std::at
 std::optional<DrawPayload> makeDrawPayload(const GraphicsSurfaceHandle& mesh, std::uint64_t revision,
     const std::atomic<bool>* cancelled)
 {
+    if (mesh && mesh->triangleCount == 0U) {
+        if (!mesh.isValid() || isStopped(cancelled)) return std::nullopt;
+        DrawPayload empty;
+        empty.emptyMode = DrawPayload::EmptyMode::ResetView;
+        return empty;
+    }
     const GraphicsPointReader points(mesh);
     const GraphicsTriangleReader triangles(mesh);
     if (!points || !triangles || triangles.count() > kMaximumDrawIndices / 3U)
@@ -1283,8 +1295,10 @@ void DrawCore::setPayload(DrawPayload data)
         m_shown.reset();
         m_upload.reset();
         m_waiting.reset();
-        m_surfacePins.clear();
-        m_cloudPins.clear();
+        if (data.emptyMode != DrawPayload::EmptyMode::PreserveView) {
+            m_surfacePins.clear();
+            m_cloudPins.clear();
+        }
         return;
     }
     Scene scene;

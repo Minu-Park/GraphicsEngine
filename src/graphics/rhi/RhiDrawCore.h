@@ -107,6 +107,10 @@ struct ScalarChannel
 
 struct DrawPayload
 {
+    /** A direct measurement may be valid and have nothing to draw. The
+     * Viewer may retain the established view only for the same resource. */
+    enum class EmptyMode { None, ResetView, PreserveView };
+
     std::vector<Vertex> vertices;
     bool hasRgb = false;
     std::vector<std::uint32_t> indices; // Empty for points.
@@ -116,6 +120,9 @@ struct DrawPayload
     std::array<double, 3> boundsMaximum{};
     std::optional<ScalarChannel> scalars;
     std::optional<InspectionSource> source;
+    EmptyMode emptyMode = EmptyMode::None;
+
+    [[nodiscard]] bool isAcceptedEmpty() const noexcept { return emptyMode != EmptyMode::None; }
 };
 
 struct RangePickAnchor

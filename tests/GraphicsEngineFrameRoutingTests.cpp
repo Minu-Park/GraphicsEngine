@@ -3718,6 +3718,8 @@ private slots:
     void supersededDerivedBuildIsDroppedAfterInvalidation_data();
     void supersededDerivedBuildIsDroppedAfterInvalidation();
     void derivedPointCloudUsesRangeViewHint();
+    void acceptedEmptyDirectGeometryKeepsLiveView_data();
+    void acceptedEmptyDirectGeometryKeepsLiveView();
     void directGeometryIsPackedByTheWorkerForRhi_data();
     void directGeometryIsPackedByTheWorkerForRhi();
     void directBuildFollowsItsOwnContent_data();
@@ -8736,6 +8738,156 @@ void GraphicsEngineFrameRoutingTests::supersededDerivedBuildIsDroppedAfterInvali
     QCOMPARE(payloadOf(engine.m_displayedDerivedSource), newest);
 }
 
+void GraphicsEngineFrameRoutingTests::acceptedEmptyDirectGeometryKeepsLiveView_data()
+{
+    QTest::addColumn<QString>("kind");
+    QTest::addColumn<bool>("surfaceHasPoints");
+    QTest::newRow("zero-cloud") << QStringLiteral("cloud") << false;
+    QTest::newRow("zero-surface") << QStringLiteral("mesh") << false;
+    QTest::newRow("surface-without-triangles") << QStringLiteral("mesh") << true;
+}
+
+void GraphicsEngineFrameRoutingTests::acceptedEmptyDirectGeometryKeepsLiveView()
+{
+    QFETCH(QString, kind);
+    QFETCH(bool, surfaceHasPoints);
+    const bool surface = kind == QLatin1String("mesh");
+    const auto emptyFrame = [&](const std::string_view id) {
+        GraphicsFrameBuilder builder;
+        if (surface)
+        {
+            auto mesh = builder.addSurface(id, surfaceHasPoints ? 3U : 0U, 0U, "Content");
+            mesh->lengthUnit = GraphicsLengthUnit::Millimeter;
+            const std::array<float, 9> xyz{0,0,1, 1,0,2, 0,1,3};
+            mesh.addXyz(surfaceHasPoints ? xyz.data() : static_cast<const float*>(nullptr));
+            mesh.addTriangles(nullptr);
+        }
+        else
+        {
+            auto cloud = builder.addPointCloud(id, 0U, "Content");
+            cloud->lengthUnit = GraphicsLengthUnit::Millimeter;
+            cloud.addXyz(static_cast<const float*>(nullptr));
+        }
+        const auto published = builder.publish();
+        return published ? published.value() : GraphicsFrame{};
+    };
+    const QString emptySummary = surface
+        ? QStringLiteral("%1 pts / 0 tris").arg(surfaceHasPoints ? 3 : 0)
+        : QStringLiteral("0 pts");
+    GraphicsViewer engine(GraphicsFrameContext::local());
+    engine.resize(640, 480);
+    engine.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&engine, graphics_test::hangLimitMs));
+    auto* backend = engine.findChild<View3DBackend*>(); QVERIFY(backend);
+    auto* widget = rhiView(engine); QVERIFY(widget);
+    if (surface)
+    {
+        auto options = engine.surfaceRenderOptions();
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        engine.setSurfaceRenderOptions(options);
+    }
+    else
+    {
+        auto options = engine.pointCloudRenderOptions();
+        options.colorMode = ColorMode::Rainbow;
+        options.scalarSource = ScalarFieldSource::Height;
+        options.scalarRangeMode = ScalarRangeMode::FirstFrame;
+        engine.setPointCloudRenderOptions(options);
+    }
+    engine.setFrame(directFrame(kind, 8));
+    QVERIFY(engine.setDisplayModeInternal(directMode(kind), true));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(backend->statusSummary(), directSummary(kind, 8));
+    QVERIFY(backend->adjustCamera(12., 8., 1.2));
+    const auto camera = widget->cameraState();
+    QVERIFY(camera);
+    const auto hint = backend->establishedView();
+    QVERIFY(hint);
+    const auto pins = backend->pinnedScalarRanges(surface).size();
+    QVERIFY(pins > 0);
+    const auto source = engine.activeSourceSnapshot();
+    const auto key = engine.activeFrameResource();
+    QVERIFY(source && key);
+    const auto firstStaged = widget->stagedInspectionRevision();
+    QVERIFY(firstStaged > 0);
+    const auto statsBefore = engine.presentationStats();
+    const auto empty = emptyFrame("content");
+    QVERIFY(empty.isValid());
+    engine.setFrame(empty);
+    QCOMPARE(engine.displayMode(), directMode(kind));
+    QVERIFY(engine.activeSourceSnapshot() && engine.activeSourceSnapshot()->revision.source == source->revision.source);
+    QVERIFY(engine.activeFrameResource() && *engine.activeFrameResource() == *key);
+    using State = graphics::SourceContributionTracker::TargetState;
+    const auto receipts = std::make_shared<std::vector<State>>();
+    backend->observeTarget(backend->targetSerial(), [receipts](State state) { receipts->push_back(state); });
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(backend->statusSummary(), emptySummary);
+    QCOMPARE(engine.statusSummaryText(), emptySummary);
+    QVERIFY(!widget->hasTriangles());
+    QCOMPARE(widget->stagedInspectionRevision(), std::uint64_t(0));
+    QVERIFY(widget->cameraState() && widget->cameraState()->position == camera->position);
+    QVERIFY(widget->cameraState()->focalPoint == camera->focalPoint);
+    QVERIFY(widget->cameraState()->viewUp == camera->viewUp);
+    QCOMPARE(widget->cameraState()->parallelScale, camera->parallelScale);
+    QCOMPARE(backend->establishedView(), hint);
+    QCOMPARE(backend->pinnedScalarRanges(surface).size(), pins);
+    QCOMPARE(engine.presentationStats().staleDiscarded, statsBefore.staleDiscarded);
+    QTRY_COMPARE(receipts->size(), std::size_t(1));
+    QVERIFY(receipts->front() != State::StaleTarget && receipts->front() != State::Superseded);
+    engine.setFrame(directFrame(kind, 12));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(backend->statusSummary(), directSummary(kind, 12));
+    QVERIFY(widget->stagedInspectionRevision() > firstStaged);
+    QVERIFY(widget->cameraState() && widget->cameraState()->position == camera->position);
+    QVERIFY(widget->cameraState()->focalPoint == camera->focalPoint);
+    QCOMPARE(widget->cameraState()->parallelScale, camera->parallelScale);
+    QCOMPARE(backend->pinnedScalarRanges(surface).size(), pins);
+
+    // A deliberate fit while there are no drawable bounds applies to the
+    // same measurement when it has geometry again.
+    engine.setFrame(empty);
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(backend->statusSummary(), emptySummary);
+    engine.requestViewReset();
+    engine.setFrame(directFrame(kind, 12));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    const auto fitted = widget->cameraState();
+    QVERIFY(fitted);
+    engine.requestViewReset();
+    QVERIFY(widget->cameraState() && widget->cameraState()->position == fitted->position);
+    QCOMPARE(widget->cameraState()->focalPoint, fitted->focalPoint);
+
+    // A different resource is a replacement, not another empty result of the same measurement.
+    engine.setFrame(emptyFrame("replacement"));
+    QVERIFY(engine.setDisplayModeInternal(directMode(kind), true));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(backend->statusSummary(), emptySummary);
+    QVERIFY(!widget->cameraState());
+    QCOMPARE(backend->pinnedScalarRanges(surface).size(), std::size_t(0));
+    engine.setFrame(directFrame(kind, 8));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QVERIFY(widget->cameraState());
+    // Real, nonempty geometry that cannot be represented by the draw backend
+    // is still a failed draw, not an accepted empty measurement.
+    const auto refused = directFrame(kind, 8, true);
+    QVERIFY(refused.isValid());
+    engine.setFrame(refused);
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QCOMPARE(backend->statusSummary(), QStringLiteral("No 3D frame"));
+    QVERIFY(!widget->cameraState());
+    QCOMPARE(backend->pinnedScalarRanges(surface).size(), std::size_t(0));
+    engine.setFrame(directFrame(kind, 8));
+    QTRY_VERIFY(!engine.m_derivedBuildPipeline->inFlight());
+    QVERIFY(widget->cameraState());
+    // Explicit clear still removes the resource and resets view state.
+    engine.clearData();
+    QCOMPARE(backend->statusSummary(), QStringLiteral("No 3D frame"));
+    QVERIFY(!widget->cameraState());
+    QCOMPARE(backend->pinnedScalarRanges(surface).size(), std::size_t(0));
+}
+
 void GraphicsEngineFrameRoutingTests::directGeometryIsPackedByTheWorkerForRhi_data()
 {
     QTest::addColumn<QString>("kind");
@@ -8884,7 +9036,7 @@ void GraphicsEngineFrameRoutingTests::directBuildFollowsItsOwnContent()
             if (kind == QLatin1String("mesh")) builder.addSurface("content", SurfaceMeshData{}, "Content");
             else builder.addPointCloud("content", PointCloudData{}, "Content");
         }));
-        expected = QStringLiteral("No 3D frame");
+        expected = kind == QLatin1String("mesh") ? QStringLiteral("0 pts / 0 tris") : QStringLiteral("0 pts");
         cancelled = false;
     }
     else if (change == QLatin1String("hide"))
