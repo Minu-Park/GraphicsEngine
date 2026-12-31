@@ -1277,6 +1277,7 @@ private slots:
     void gfdStoresEveryFrameThatCanBePublished_data();
     void gfdStoresEveryFrameThatCanBePublished();
     void gfdGoldenSceneLoadsLiteralContent();
+    void gfdExtendedGoldenSceneLoadsLiteralContent();
     void gfdKeepsCaptureInformation();
     void gfdCanonicalSourcesAndTypedAliasesRoundTrip();
     void gfdRasterCoverageRoundTrip();
@@ -3939,6 +3940,147 @@ void GraphicsSceneFileLoaderTests::gfdGoldenSceneLoadsLiteralContent()
     QCOMPARE(loaded.frame.metadata().attributes.size(), std::size_t(1));
     QCOMPARE(loaded.frame.metadata().attributes[0].name, std::string("Station"));
     QCOMPARE(loaded.frame.metadata().attributes[0].integer, std::int64_t{7});
+}
+
+void GraphicsSceneFileLoaderTests::gfdExtendedGoldenSceneLoadsLiteralContent()
+{
+    // This committed GFR3 fixture is a 1.0 witness, not an output regenerated
+    // by the test. Keep these expectations literal across later file versions.
+    const QString path = QStringLiteral(GFD_EXTENDED_GOLDEN_PATH);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.read(5), QByteArray("GFR3\0", 5));
+    file.close();
+    const auto loaded = GraphicsSceneFileIO::loadGraphicsFrame(path, GraphicsFrameContext::local());
+    QVERIFY2(loaded.succeeded(), qPrintable(loaded.diagnostic));
+    const GraphicsFrame& frame = loaded.frame;
+    QVERIFY(frame.isValid());
+
+    QCOMPARE(frame.ranges().size(), std::size_t(1));
+    const auto& range = frame.ranges().front();
+    QCOMPARE(range.descriptor.id, std::string("affine"));
+    QCOMPARE(range.payload.width, 2);
+    QCOMPARE(range.payload.height, 2);
+    QCOMPARE(range.payload.lengthUnit, GraphicsLengthUnit::Micrometer);
+    QCOMPARE(range.payload.xyCoordinateMode, RangeFrameXYCoordinateMode::AffinePhysical);
+    QCOMPARE(range.payload.xScale, 2.0);
+    QCOMPARE(range.payload.yScale, 3.0);
+    QCOMPARE(range.payload.xOffset, 10.0);
+    QCOMPARE(range.payload.yOffset, -5.0);
+    QCOMPARE(range.payload.xRowStep, 0.5);
+    QCOMPARE(range.payload.yColumnStep, 0.25);
+    QCOMPARE(range.payload.rangeField.domain, MeasurementValueDomain::Calibrated);
+    const GraphicsRangeHandle rangeHandle(frame, range);
+    const GraphicsRangeReader geometry(rangeHandle);
+    const auto xy = geometry.physicalXY(1, 1, GraphicsLengthUnit::Micrometer);
+    QCOMPARE(xy.x, 12.5);
+    QCOMPARE(xy.y, -1.75);
+
+    const auto heights = frame.read(range.payload.z);
+    QVERIFY(heights);
+    QCOMPARE(heights.samples().channel().type, GraphicsSampleType::Float);
+    QCOMPARE(heights.samples().channel().bits, std::uint8_t(64));
+    QVERIFY(heights.samples().exactValue(0, 0) == GraphicsNumber(0.0));
+    QVERIFY(heights.samples().exactValue(1, 0) == GraphicsNumber(1.25));
+    QVERIFY(heights.samples().exactValue(0, 1) == GraphicsNumber(2.5));
+    QVERIFY(heights.samples().exactValue(1, 1) == GraphicsNumber(4.0));
+    QVERIFY(heights.physical(0, 0) == 0.0);
+    QVERIFY(!heights.physical(1, 0));
+    QVERIFY(heights.physical(0, 1) == 2.5 && heights.physical(1, 1) == 4.0);
+
+    const auto* declared = sourceComponentOf(frame, "declared-counts");
+    QVERIFY(declared);
+    QVERIFY(!declared->payload.layout.format);
+    QVERIFY(declared->payload.layout.extent);
+    QCOMPARE(declared->payload.layout.extent->width, std::uint64_t(2));
+    QVERIFY(declared->payload.layout.extent->height == 2U);
+    QCOMPARE(declared->payload.layout.channels.size(), std::size_t(1));
+    const auto& channel = declared->payload.layout.channels.front();
+    QCOMPARE(channel.role, GraphicsChannelRole::Intensity);
+    QCOMPARE(channel.type, GraphicsSampleType::Unsigned);
+    QCOMPARE(channel.bits, std::uint8_t(64));
+    QVERIFY(channel.position);
+    QCOMPARE(channel.position->part, 0U);
+    QCOMPARE(channel.position->groupStepBits, std::uint64_t(64));
+    QCOMPARE(channel.position->rowStepBits, std::int64_t(128));
+    QCOMPARE(channel.position->wordBits, std::uint8_t(64));
+    QCOMPARE(channel.position->byteOrder, GraphicsSampleByteOrder::LittleEndian);
+    QCOMPARE(range.payload.intensity.samples.componentId, std::string("declared-counts"));
+    QCOMPARE(range.payload.intensity.samples.channel, 0U);
+    constexpr auto invalid = std::numeric_limits<std::uint64_t>::max();
+    QVERIFY(range.payload.intensity.invalidValue == invalid);
+    const auto intensity = frame.read(range.payload.intensity);
+    QVERIFY(intensity);
+    QVERIFY(intensity.samples().exactValue(0, 0) == GraphicsNumber(invalid));
+    QVERIFY(intensity.samples().exactValue(1, 0) == GraphicsNumber(invalid - 1U));
+    QVERIFY(intensity.samples().exactValue(0, 1) == GraphicsNumber(std::uint64_t(9007199254740993ULL)));
+    QVERIFY(intensity.samples().exactValue(1, 1) == GraphicsNumber(std::uint64_t(0)));
+    QVERIFY(!intensity.physical(0, 0));
+    QVERIFY(intensity.physical(1, 0) && intensity.physical(0, 1));
+    QVERIFY(intensity.physical(1, 1) == 0.0);
+
+    const auto* original = sourceComponentOf(frame, "planar");
+    QVERIFY(original);
+    const auto& source = original->payload;
+    QVERIFY(source.layout.format);
+    QCOMPARE(source.layout.format->authority, std::string(GraphicsFormatAuthority::Pfnc));
+    QCOMPARE(source.layout.format->code, std::uint64_t(0x02180021U));
+    QCOMPARE(source.layout.parts.size(), std::size_t(3));
+    QCOMPARE(source.partBytes.size(), std::size_t(3));
+    const std::array<std::uint64_t, 3> partCodes{0x010800C9U, 0x010800CDU, 0x010800D1U};
+    const std::array<std::uint64_t, 3> rowStrideBits{40, 32, 48};
+    for (std::size_t i = 0; i < partCodes.size(); ++i)
+    {
+        QVERIFY(source.layout.parts[i].format && source.layout.parts[i].raster);
+        QCOMPARE(source.layout.parts[i].format->code, partCodes[i]);
+        QVERIFY(source.layout.parts[i].raster->rowStrideBits == rowStrideBits[i]);
+    }
+    const std::vector<std::uint8_t> red{19, 0, 234, 183, 184, 110, 35, 8, 189, 190};
+    const std::vector<std::uint8_t> blue{203, 17, 99, 223, 224, 225, 65, 254, 170, 229, 230, 231};
+    QCOMPARE(source.partBytes[0].size(), red.size());
+    QCOMPARE(source.partBytes[2].size(), blue.size());
+    QVERIFY(std::equal(red.begin(), red.end(), source.partBytes[0].begin()));
+    QVERIFY(source.partBytes[1].empty());
+    QVERIFY(std::equal(blue.begin(), blue.end(), source.partBytes[2].begin()));
+    QCOMPARE(frame.images().size(), std::size_t(2));
+    QCOMPARE(frame.images()[0].descriptor.id, std::string("planar-view"));
+    const GraphicsImageHandle planarHandle(frame, frame.images()[0]);
+    const GraphicsImageReader planar(planarHandle);
+    QVERIFY(planar.isValid());
+    QCOMPARE(planar.stored(0U, 0, 0), 19.0);
+    QVERIFY(std::isnan(planar.stored(1U, 0, 0)));
+    QCOMPARE(planar.stored(2U, 0, 0), 203.0);
+
+    const auto& derived = frame.images()[1];
+    QCOMPARE(derived.descriptor.id, std::string("derived"));
+    QCOMPARE(derived.descriptor.derivedFromSources.size(), std::size_t(1));
+    QCOMPARE(derived.descriptor.derivedFromSources[0].sourceComponentId, std::string("planar"));
+    QVERIFY(derived.descriptor.derivedFromSources[0].partIndex == 0U);
+    const GraphicsImageHandle displayHandle(frame, derived);
+    const GraphicsImageReader display(displayHandle);
+    QCOMPARE(display.stored(0U, 0, 0), 19.0);
+    QCOMPARE(display.stored(0U, 1, 0), 0.0);
+    QCOMPARE(display.stored(0U, 2, 1), 8.0);
+    const auto coverage = frame.imageRasterCoverage("derived");
+    QVERIFY(coverage && coverage->resourceId == "derived" && !coverage->report->sourcePartIndex);
+    using State = GraphicsRasterSampleCoverage;
+    using Regions = std::vector<GraphicsRasterCoverageRegion>;
+    const auto* regions = std::get_if<Regions>(&coverage->report->coverage);
+    QVERIFY(regions);
+    QCOMPARE(regions->size(), std::size_t(3));
+    const std::array<State, 3> states{State::Measured, State::Unavailable, State::Unknown};
+    for (std::size_t i = 0; i < states.size(); ++i)
+    {
+        const auto& region = (*regions)[i];
+        QCOMPARE(region.column, std::uint64_t(i));
+        QCOMPARE(region.row, std::uint64_t(0));
+        QCOMPARE(region.width, std::uint64_t(1));
+        QCOMPARE(region.height, std::uint64_t(2));
+        QCOMPARE(region.state, states[i]);
+    }
+    QVERIFY(graphicsRasterCoverageAt(coverage->report->coverage, 0, 0) == State::Measured);
+    QVERIFY(graphicsRasterCoverageAt(coverage->report->coverage, 1, 0) == State::Unavailable);
+    QVERIFY(graphicsRasterCoverageAt(coverage->report->coverage, 2, 1) == State::Unknown);
 }
 
 void GraphicsSceneFileLoaderTests::sharedOriginalImageBytesRoundTrip_data()
