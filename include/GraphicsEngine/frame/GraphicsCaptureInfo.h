@@ -39,7 +39,7 @@ template <typename Value>
 enum class GraphicsClock : std::uint8_t
 {
     // Frame records store these values: only append.
-    /** No capture time. */
+    /** No capture time. Then there are no ticks either. */
     NoClock,
     /**
      * Starts at an arbitrary moment chosen by the device. Compare it only with times of the same device, as long as the
@@ -67,6 +67,9 @@ struct GraphicsCaptureTime
     /** Zero when the device does not report its tick rate; the ticks then only give an order. */
     std::uint64_t ticksPerSecond = 0;
     GraphicsClock clock = GraphicsClock::NoClock;
+
+    /** Whether the ticks belong to a clock. Without one nobody can tell what they count. */
+    [[nodiscard]] bool isValid() const noexcept { return clock != GraphicsClock::NoClock || ticks == 0U; }
 
     /** @brief Returns the time since the epoch, or nothing without a time, a known rate or enough range. */
     [[nodiscard]] std::optional<std::uint64_t> nanoseconds() const noexcept
@@ -134,13 +137,16 @@ enum class GraphicsDistortionModel : std::uint8_t
     // Frame records store these values: only append.
     /** The producer did not report whether and how the lens distorts. */
     Unspecified,
-    /** The image has no distortion. */
+    /** The image has no distortion, so all coefficients are zero. */
     NoDistortion,
     /** Radial and tangential, with the coefficients k1, k2, p1, p2, k3, k4, k5, k6. */
     BrownConrady
 };
 
-/** Pinhole camera model. Pixel values count from the first pixel of this resource. */
+/**
+ * Pinhole camera model. Pixel values count from the first pixel of this resource, and 0 is the center of that pixel, not
+ * its edge. A device that counts from the edge therefore reports a principal point that is 0.5 larger.
+ */
 struct GraphicsCameraCalibration
 {
     /** Horizontal and vertical focal length in pixels. */
@@ -158,8 +164,9 @@ struct GraphicsCameraCalibration
         for (const double value : principalPoint)
             if (!std::isfinite(value)) return false;
         for (const double value : distortion)
-            if (!std::isfinite(value)) return false;
-        return !stereoBaseline || std::isfinite(*stereoBaseline);
+            if (!std::isfinite(value) || (distortionModel == GraphicsDistortionModel::NoDistortion && value != 0.0))
+                return false;
+        return !stereoBaseline || (std::isfinite(*stereoBaseline) && *stereoBaseline >= 0.0);
     }
 };
 
@@ -308,12 +315,15 @@ public:
         m_size = 0U;
     }
 
-    /** @brief Reports whether the count is within its limit and every name is set and unique. */
+    /** @brief Reports whether the count is within its limit, every name is set and unique, and a Boolean is zero or one. */
     [[nodiscard]] bool isValid() const noexcept
     {
         if (m_size > kMaximumCount) return false;
-        for (std::size_t index = 0; index < m_size; ++index)
-            if (m_storage[index].name.empty() || find(m_storage[index].name) != &m_storage[index]) return false;
+        for (const GraphicsAttribute& attribute : *this)
+        {
+            if (attribute.name.empty() || find(attribute.name) != &attribute) return false;
+            if (attribute.type == GraphicsAttributeType::Boolean && attribute.integer != 0 && attribute.integer != 1) return false;
+        }
         return true;
     }
 
@@ -388,7 +398,7 @@ struct GraphicsCaptureInfo
     /** @brief Checks the numbers and names; an enumerator from a later version is accepted. */
     [[nodiscard]] bool isValid() const noexcept
     {
-        return (!pose || pose->isValid())
+        return time.isValid() && (!pose || pose->isValid())
             && (!camera.calibration || camera.calibration->isValid())
             && attributes.isValid();
     }

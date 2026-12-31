@@ -2042,6 +2042,11 @@ void everyTextIsCheckedWhenPublishing()
     check("frame: the text of an attribute", [](Content& c) -> Text { return c.metadata.attributes[0].text; });
 
     check("image resource: the id", [](Content& c) -> Text { return c.images[0].descriptor.id; });
+    for (const std::string& id : {std::string("a\0b", 3U), std::string("a\nb"), std::string("\x7F")})
+        assert(refusal([&](Content& c) { c.images[0].descriptor.id = id; })
+               == "image resource: the id has a control character");
+    // A name for people can have more than one line.
+    assert(refusal([](Content& c) { c.images[0].descriptor.displayName = "Camera\nleft"; }).empty());
     const std::string image = "image resource=i: ";
     check(image + "the display name", [](Content& c) -> Text { return c.images[0].descriptor.displayName; });
     check(image + "the group id", [](Content& c) -> Text { return c.images[0].descriptor.groupId; });
@@ -2142,6 +2147,28 @@ void absentPartsCrossARecord()
 }
 
 /** A steady stream reuses the storage of earlier frames, and the size of the samples plays no role. */
+/** A cloud and a surface of a device that measured nothing are results like any other. */
+void emptyGeometryCrossesARecord()
+{
+    const Storage storage;
+    GraphicsFrameAssembler builder;
+    PointCloudData cloud;
+    cloud.lengthUnit = GraphicsLengthUnit::Millimeter;
+    cloud.scalarFields.push_back({"Intensity", {}, {}});
+    builder.addPointCloud("cloud", std::move(cloud));
+    builder.addSurface("surface", SurfaceMeshData{});
+    const auto published = builder.publish();
+    assert(published);
+    const Bytes bytes = write(published.value(), storage);
+    const auto restored = read(bytes, storage);
+    assert(restored && write(restored.value(), storage) == bytes);
+    assert(errorOf(bytes, storage) == GraphicsFrameError::NoError);
+    const auto& points = restored.value().pointClouds().front().payload;
+    assert(points.isValid() && points.pointCount == 0U && points.lengthUnit == GraphicsLengthUnit::Millimeter);
+    assert(points.scalarFields.size() == 1U && points.scalarFields[0].name == "Intensity" && !points.scalarFields[0].values);
+    assert(restored.value().surfaces().front().payload.isValid());
+}
+
 void steadyStreamAllocatesNothing()
 {
     const Storage storage;
@@ -2425,6 +2452,7 @@ int main(int argc, char** argv)
     everyTextIsCheckedWhenPublishing();
     laterDescriptionsCrossARecord();
     absentPartsCrossARecord();
+    emptyGeometryCrossesARecord();
     steadyStreamAllocatesNothing();
     oneBlockHoldsTheArraysOfAFrame();
     samplesMoveIntoOneBlock();

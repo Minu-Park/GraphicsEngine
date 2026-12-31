@@ -106,12 +106,16 @@ include for the frame types. The rules that a producer sees are in [the API desi
   geometry of a Range has Float64 coordinates if Float32 would round them. The corners of the
   triangles are integers of any size, three columns for each triangle, and publication checks
   that each of them is the index of a point.
+- A cloud with 0 points and a surface with 0 points or 0 triangles are results: the device looked and measured nothing.
+  Such a frame is published with everything else that belongs to it, so a producer needs no code of its own for the
+  case. The `add*()` calls add no samples then and accept a null address, the fields refer to none, and scalar fields
+  keep their names. A viewer shows an empty scene. An image and a Range always have a size; their samples can be invalid.
 
 ## Images
 
 A [`GraphicsImage`](../../include/GraphicsEngine/frame/GraphicsImage.h) has a size and names the channels that make up the
 picture: one channel, or red, green and blue with an optional alpha, or luma and both chroma channels. `publish()` refuses
-other combinations.. What the numbers are and where they lie belongs to the source component, so an image of any format and
+other combinations. What the numbers are and where they lie belongs to the source component, so an image of any format and
 an original of any format are the same thing, and nothing is stored twice.
 
 ```cpp
@@ -124,6 +128,10 @@ builder.addImage("image", original);                                            
 - `GraphicsPixelFormat` has the names and numbers of PFNC and GigE Vision. The name fixes the arrangement: `Mono12` has one
   sample in the low bits of each 16-bit word, `Mono12p` has no gaps, and `Mono12Packed` has two samples in three bytes.
   Nothing is guessed from the stride.
+- A code that this version does not know is kept with its image, because a device can report a format that is newer than
+  the producer. The reader of the image tells why it cannot read it, and a later version can. The size of a row follows
+  from the code, whose bits 16 to 23 state the bits of a pixel in both standards. Padding is not removed. Only the code 0
+  is refused, and so is a component that reports no format at all.
 - `GraphicsImageSource::byteOrder` states the order of the bytes of samples in words. Unspecified means the order of this
   computer. The frame keeps the order of the source.
 - A pixel is what GenICam counts as one: three components of RGB, two of YCbCr 4:2:2 and BiColor, one of Mono and Bayer.
@@ -132,6 +140,8 @@ builder.addImage("image", original);                                            
 - `color` describes matrix, range and position of chroma where the name of the format does not. A frame never says what a
   view assumes without either.
 - Samples behind the readable bytes are missing, not zero. A shortened transfer can end anywhere, also before the last rows.
+  `GraphicsImageSource::bytes` is the number of bytes that arrived. Left out, every row is complete. Zero means that nothing
+  arrived, as in a source component, and `publish()` refuses such an image.
 - A part of a component that was not received at all has zero bytes: `{{y, yBytes}, {}}`. It keeps its place, so the numbers
   of the other parts and of the channels do not change, and all its samples are missing. At least one part needs bytes.
 - Compressed JPEG samples are a component with an encoded part, and the image names its channel 0.
@@ -266,6 +276,16 @@ if (const auto red = layout.find(GraphicsChannelRole::Red))
   keep its meaning. A producer leaves them out for a format that GraphicsEngine knows.
 - A missing fact, such as the distance between rows or the byte order of 16-bit
   words, is a `problem` with a text. It is never guessed.
+- A default states nothing either. A declared position with words of more than 8 bits names their byte order, and
+  `publish()` refuses one without it or one that contradicts the order that its part reports. The height of a Range is
+  `Native` until its producer calls it calibrated, like every other field. A distance of 0 between the rows or the
+  samples of a declared channel is one that its producer left out, and is refused if there is more than one of them.
+- `publish()` refuses a field whose scale is 0, because every sample would then have the same value.
+- Some descriptions look odd and are accepted on purpose. `significantBits` can be 12 for `Mono32f` samples of a 12-bit
+  sensor. The matrix of an RGB image has no effect. `lengthUnit` with a `PixelGrid` is the unit of Z. A mosaic channel
+  without a pattern can be read, but its colors are unknown. Two scalar fields can have the same descriptor id, because
+  only their names tell them apart. The points of a cloud can be more or fewer than the cells of its source grid.
+  A viewer replaces a direction or a distance of an initial view that it cannot use.
 - A sample beyond the received bytes is missing: `value()` returns nothing and a
   loop gets NaN. No read leaves the readable bytes of a part. `isComplete()` is true
   exactly when every sample of the channel can be read from those bytes, also for
@@ -373,6 +393,9 @@ From 1.0.0 the following stays within a major version:
   and never only a new field. An older reader skips a field that it does not know, but it does not read samples whose
   enumerator it does not know. See [later versions](frame-record.md#later-versions).
 - Declared channels of a source component keep their meaning when the table of standard formats grows.
+- `publish()` and the readers of records and files accept everything that an earlier 1.x version accepted. A rule can
+  be dropped, but a new one would refuse the frames of a released producer and the files that it saved. A rule that is
+  dropped helps a producer only when it is built again, because the builder is compiled into it.
 
 The headers compile after system headers that define ordinary words as macros, such as `None` in X11 or `min` in
 Windows. A public name must therefore not be such a word; `GraphicsPlatformMacroCompileTests.cpp` defines the common ones.
@@ -407,6 +430,8 @@ content does not establish a source encoding or decoder.
 - `region` is the position of the first pixel on the sensor. The first pixel of the sensor is
   `(0, 0)`; without a value the position is not known. Cropping moves `region` and
   `principalPoint`; other values stay.
+- `principalPoint` counts from the center of the first pixel, so `(0, 0)` is that center. A device that counts from the
+  edge of the pixel reports values that are 0.5 larger, and its producer subtracts them.
 - `pose` maps a point of the resource into the system that `poseReferenceId` names. Its
   translation has the length unit of the resource. The pose of an image is that of the
   camera, in millimeters, with X right, Y down and Z forward. A Range on a `PixelGrid`
@@ -417,8 +442,10 @@ content does not establish a source encoding or decoder.
   values of the whole frame.
 - Publishing refuses a pose or calibration that is not finite, a rotation that is not a
   unit quaternion, a focal length that is not positive, a baseline that is not finite, and an empty or repeated
-  attribute name. An attribute may hold a non-finite number, because a device can report
-  one. An enumerator that the reader does not know is kept.
+  attribute name. It also refuses values that contradict each other: ticks with `NoClock`, coefficients with
+  `NoDistortion`, a negative baseline, which is a distance, and a Boolean attribute that is neither 0 nor 1. An
+  attribute may hold a non-finite number, because a device can report one. An enumerator that the reader does not know
+  is kept.
 - GFD files and [frame records](frame-record.md) carry every field.
 - A Range that is projected from a mesh or point cloud keeps the capture information
   without `region` and calibration, because its samples no longer lie on camera pixels.

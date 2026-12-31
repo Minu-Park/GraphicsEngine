@@ -2953,6 +2953,25 @@ private slots:
         QVERIFY(!absent.xUnit && !absent.statisticsUnit);
     }
 
+    void heightsWithoutUnitKeepTheDomainOfTheProducer()
+    {
+        RangeSamples frame = makePhysicalRangeFrame();
+        frame.lengthUnit = GraphicsLengthUnit::Unspecified;
+        AnalysisRequest request;
+        request.mode = AnalysisMode::Measure;
+        setRectangle(request.region, QRect(0, 0, 2, 2));
+        const auto domain = [&]
+        {
+            const auto depth = AnalysisCalculator::fromRangeFrame(
+                publishedRange(frame), RangeFrameChannel::Range, request, GraphicsLengthDisplayUnit::Automatic);
+            return depth.statistics.empty() ? MeasurementValueDomain::Displayed : depth.statistics.front().field.domain;
+        };
+        // Nobody described these heights, so they are not called calibrated.
+        QCOMPARE(domain(), MeasurementValueDomain::Native);
+        frame.rangeField.domain = MeasurementValueDomain::Calibrated;
+        QCOMPARE(domain(), MeasurementValueDomain::Calibrated);
+    }
+
     void physicalUnitsApplyToAllRangeProfiles()
     {
         const RangeSamples frame = makePhysicalRangeFrame();

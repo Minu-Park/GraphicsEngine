@@ -181,12 +181,34 @@ void publishRefusesInvalidCapture()
     assert(refusesImage([](GraphicsCaptureInfo& c) { c.camera.calibration->principalPoint[0] = kNan; }));
     assert(refusesImage([](GraphicsCaptureInfo& c) { c.camera.calibration->distortion[7] = kNan; }));
     assert(refusesImage([](GraphicsCaptureInfo& c) { c.camera.calibration->stereoBaseline = kInfinity; }));
+    assert(refusesImage([](GraphicsCaptureInfo& c) { c.camera.calibration->stereoBaseline = -1.0; }));
+    assert(refusesImage([](GraphicsCaptureInfo& c) {
+        c.camera.calibration->distortion = {0.1};
+        c.camera.calibration->distortionModel = GraphicsDistortionModel::NoDistortion;
+    }));
+    assert(refusesImage([](GraphicsCaptureInfo& c) { c.time = {1U, 0U, GraphicsClock::NoClock}; }));
+    assert(refusesImage([](GraphicsCaptureInfo& c) {
+        GraphicsAttribute& flag = c.attributes.appendRecycled();
+        flag.name = "flag";
+        flag.type = GraphicsAttributeType::Boolean;
+        flag.integer = 7;
+    }));
     assert(refusesImage([](GraphicsCaptureInfo& c) { c.attributes.setReal("", 1.0); }));
     assert(reason([](GraphicsFrameContent& c) { c.metadata.attributes.setReal("", 1.0); })
            == "frame has invalid attributes");
     assert(reason([](GraphicsFrameContent& c) {
                c.ranges.back().payload.xyCoordinateMode = RangeFrameXYCoordinateMode::PixelGrid;
            }) == "range resource=range has a pose but no physical X/Y coordinates");
+
+    // A tick rate without a time says nothing wrong, and coefficients without a model are kept as reported.
+    assert(reason([](GraphicsFrameContent& c) {
+        GraphicsCaptureInfo& capture = c.images.back().descriptor.capture;
+        capture.time = {0U, 1000U, GraphicsClock::NoClock};
+        capture.camera.calibration->distortion = {0.1};
+        capture.camera.calibration->distortionModel = GraphicsDistortionModel::Unspecified;
+        capture.camera.calibration->stereoBaseline = 0.0;
+        capture.attributes.setBoolean("flag", true);
+    }).empty());
 
     // A device that reports NaN for a condition does not lose its frame, nor does a newer enumerator.
     assert(reason([](GraphicsFrameContent& c) {

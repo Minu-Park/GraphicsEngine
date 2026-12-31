@@ -91,7 +91,10 @@ inline const char* referToAllChannels(const GraphicsSampleComponentResource& com
 /** Arrangement of an image in a standard format with one plane. */
 struct StandardImagePlan
 {
+    /** Null for a code that this version has no name for. */
     const GraphicsRegisteredFormat* format = nullptr;
+    /** Whether this version knows where the samples lie. Otherwise it keeps the rows as they are, with their padding. */
+    bool described = false;
     /** Bytes that the samples of a row take, without padding. */
     std::size_t rowBytes = 0U;
     std::size_t alignment = 1U;
@@ -103,36 +106,52 @@ struct StandardImagePlan
 {
     using namespace graphics_channel_table;
     if (width <= 0 || height <= 0) return "width and height must be positive";
+    if (format == GraphicsPixelFormat::Unknown) return "the pixel format is missing";
     plan.format = registeredFormat(format);
     const Format* const described = plan.format != nullptr ? find(*plan.format) : nullptr;
-    if (described == nullptr) return "the pixel format is unknown";
-    if (planeCount(*described) != 1U) return "a format with planes needs a source component";
-    if (width % described->columns != 0) return "the width does not fit the groups of the pixel format";
-    std::uint64_t groupBits = described->padding;
-    for (const char sample : described->samples)
-        groupBits += described->step != 0U ? described->step : sampleBits(*described, sample);
-    const std::uint64_t rowBytes = (static_cast<std::uint64_t>(width / described->columns) * groupBits + 7U) / 8U;
+    plan.described = described != nullptr;
+    std::uint64_t rowBits = 0U;
+    if (described != nullptr)
+    {
+        if (planeCount(*described) != 1U) return "a format with planes needs a source component";
+        if (width % described->columns != 0) return "the width does not fit the groups of the pixel format";
+        std::uint64_t groupBits = described->padding;
+        for (const char sample : described->samples)
+            groupBits += described->step != 0U ? described->step : sampleBits(*described, sample);
+        rowBits = static_cast<std::uint64_t>(width / described->columns) * groupBits;
+    }
+    else
+    {
+        // The code itself states the bits that a pixel takes in memory, in every format of PFNC and GigE Vision.
+        const std::uint64_t pixelBits = (static_cast<std::uint32_t>(format) >> 16U) & 0xFFU;
+        if (pixelBits == 0U && stride == 0) return "an unknown pixel format without a pixel size needs a stride";
+        rowBits = pixelBits != 0U ? static_cast<std::uint64_t>(width) * pixelBits : static_cast<std::uint64_t>(stride) * 8U;
+    }
+    const std::uint64_t rowBytes = (rowBits + 7U) / 8U;
     if (stride < 0 || rowBytes > static_cast<std::uint64_t>((std::numeric_limits<int>::max)())) return "the rows are too long";
     if (stride != 0 && static_cast<std::uint64_t>(stride) < rowBytes) return "the stride is smaller than one row";
     plan.rowBytes = static_cast<std::size_t>(rowBytes);
-    if (described->packing == Packing::Words) plan.alignment = described->step / 8U;
+    if (described != nullptr && described->packing == Packing::Words) plan.alignment = described->step / 8U;
     return nullptr;
 }
 
 /** Appends the only part of a component whose samples have a standard format, and lets the image name all channels. */
 inline void declareStandardImage(GraphicsSampleComponentResource& target, const StandardImagePlan& plan,
-                                 const std::size_t stride, const GraphicsSampleByteOrder byteOrder, GraphicsImage& image)
+                                 const GraphicsPixelFormat pixelFormat, const std::size_t stride,
+                                 const GraphicsSampleByteOrder byteOrder, GraphicsImage& image)
 {
     auto& layout = target.payload.layout;
     auto& format = layout.format.emplace();
-    format.authority = plan.format->authority;
-    format.code = plan.format->code;
+    // Both standards share their numbers, and new ones come from PFNC.
+    format.authority = plan.format != nullptr ? plan.format->authority : GraphicsFormatAuthority::Pfnc;
+    format.code = static_cast<std::uint32_t>(pixelFormat);
     layout.extent = GraphicsSampleExtent{static_cast<std::uint64_t>(image.width), static_cast<std::uint64_t>(image.height)};
     auto& part = layout.parts.emplace_back();
     part.kind = GraphicsSampleStorageKind::Raster;
     part.extent = layout.extent;
     part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, std::uint64_t{stride} * 8U};
-    part.byteOrder = plan.alignment == 1U ? GraphicsSampleByteOrder::NotApplicable
+    // Whether an unknown format has words is not known either, so the order is kept for a version that knows it.
+    part.byteOrder = plan.described && plan.alignment == 1U ? GraphicsSampleByteOrder::NotApplicable
         : byteOrder != GraphicsSampleByteOrder::Unspecified ? byteOrder
         : graphics_channel_detail::littleEndianHost() ? GraphicsSampleByteOrder::LittleEndian
                                                       : GraphicsSampleByteOrder::BigEndian;

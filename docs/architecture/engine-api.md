@@ -246,9 +246,10 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
   claims no physical XY. `publish()` refuses calibration or X/Y values without
   their mode, because a view would silently ignore them.
 - **An image source is read when the memory is obtained**, so it must stay valid until
-  `publish()` returns. `bytes` limits what is read; samples behind the end are missing. The source
-  also states the byte order, and nothing is converted. A null data pointer is an
-  error, so a camera that delivers no buffer cannot become an image with undefined samples.
+  `publish()` returns. `bytes` limits what is read; samples behind the end are missing, and without it
+  every row is complete. The source also states the byte order, and nothing is converted. A null data
+  pointer or zero bytes are an error, so a camera that delivers nothing cannot become an image with
+  undefined samples.
 - **Samples that nobody writes have no defined value.** The builder does not clear memory
   that the producer fills, because that would cost a write of every sample. A Range marks
   samples without a measurement with a validity channel, an invalid value or a NaN in Z.
@@ -262,7 +263,7 @@ frame-field metadata contract, and `cloud->scalarFields.back().values` takes a s
   again. A host source gives the memory of a frame once, so there it is an error.
 - **A published frame can be stored.** Publishing refuses what a file or another process could
   not take: sizes that do not match, scales, offsets and initial views that are not finite,
-  uniform X/Y scales of zero, explicit X/Y without coordinates, texts that are not UTF-8 or
+  scales of zero, ids with a control character, explicit X/Y without coordinates, texts that are not UTF-8 or
   longer than 64 KiB, and an unknown unit, coordinate mode or registration.
 - **The builder is done after `publish()`.** Its resources and metadata can still be used
   without harm, but have no effect. Keep the frame while using what it returns: `images()`,

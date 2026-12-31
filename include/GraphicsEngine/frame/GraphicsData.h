@@ -139,12 +139,12 @@ struct RangeFrame
      */
     std::vector<ScalarField> scalarFields;
 
-    /** Semantic descriptor for z/range samples. */
+    /** Semantic descriptor for z/range samples. A producer with calibrated heights says so. */
     MeasurementFieldDescriptor rangeField{
         "range",
         "Range",
         "",
-        MeasurementValueDomain::Calibrated,
+        MeasurementValueDomain::Native,
         MeasurementSampleKind::GridSample,
         0};
     /** Semantic descriptor for the optional intensity samples. */
@@ -225,6 +225,7 @@ struct RangeFrame
  */
 struct GraphicsPointSet
 {
+    /** 0 if nothing was measured. The coordinates and the other fields have no samples then. */
     std::size_t pointCount = 0U;
 
     /** Unit of the calibrated `x`, `y` and `z`. */
@@ -250,6 +251,7 @@ struct PointCloudData : GraphicsPointSet
 /** @brief A surface of triangles between points. */
 struct SurfaceMeshData : GraphicsPointSet
 {
+    /** 0 if the points have no triangles. `triangles` has no samples then. */
     std::size_t triangleCount = 0U;
     /** Integers in rows of three: the indices of the points of one triangle. */
     GraphicsChannelRef triangles;
@@ -258,6 +260,7 @@ struct SurfaceMeshData : GraphicsPointSet
     [[nodiscard]] bool isValid() const noexcept;
 };
 
+/** The first 3D view that the producer suggests. A viewer replaces a direction or a distance that it cannot use. */
 struct InitialView3D
 {
     std::array<double, 3> lookDirection{0.0, 0.0, 1.0};
@@ -294,13 +297,15 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
 {
     if (!std::isfinite(field.scale) || !std::isfinite(field.offset)) return "scales and offsets must be finite";
     if (!field && field.validity) return "a field has validity but no samples";
+    // With it every sample would have the same value, whatever was measured.
+    if (field && field.scale == 0.0) return "the scale of a field must not be zero";
     return nullptr;
 }
 
-/** Why a scalar field cannot be used, or null. */
-[[nodiscard]] inline const char* scalarFieldProblem(const ScalarField& field) noexcept
+/** Why a scalar field cannot be used, or null. It needs samples if there is something that they belong to. */
+[[nodiscard]] inline const char* scalarFieldProblem(const ScalarField& field, const bool needsSamples = true) noexcept
 {
-    if (!field.values) return "a scalar field has no samples";
+    if (!field.values && needsSamples) return "a scalar field has no samples";
     return fieldProblem(field.values);
 }
 
@@ -311,7 +316,8 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
 }
 
 /** Why a resource cannot have these scalar fields, or null. Views, analyses and files find a field by its name. */
-[[nodiscard]] inline const char* scalarFieldsProblem(const std::vector<ScalarField>& fields) noexcept
+[[nodiscard]] inline const char* scalarFieldsProblem(const std::vector<ScalarField>& fields,
+                                                     const bool needSamples = true) noexcept
 {
     if (fields.size() > kMaximumScalarFields) return "there are too many scalar fields";
     for (std::size_t index = 0U; index < fields.size(); ++index)
@@ -319,7 +325,7 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
         if (fields[index].name.empty()) return "a scalar field needs a name";
         for (std::size_t other = 0U; other < index; ++other)
             if (fields[other].name == fields[index].name) return "two scalar fields have the same name";
-        if (const char* const problem = scalarFieldProblem(fields[index])) return problem;
+        if (const char* const problem = scalarFieldProblem(fields[index], needSamples)) return problem;
     }
     return nullptr;
 }
@@ -365,15 +371,15 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
 /** Rules shared by point clouds and surfaces. */
 [[nodiscard]] inline const char* pointProblem(const GraphicsPointSet& points) noexcept
 {
-    if (points.pointCount == 0U) return "there are no points";
     if (points.pointCount > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return "there are too many points";
-    if (!points.x || !points.y || !points.z) return "X, Y and Z need samples";
+    const bool hasPoints = points.pointCount != 0U;
+    if (hasPoints && (!points.x || !points.y || !points.z)) return "X, Y and Z need samples";
     for (const GraphicsField* const field : {&points.x, &points.y, &points.z})
         if (const char* const problem = fieldProblem(*field)) return problem;
     if (points.color && !(points.color.red && points.color.green && points.color.blue))
         return "a color needs red, green and blue";
     if (!isKnown(points.lengthUnit)) return "the length unit is unknown";
-    return scalarFieldsProblem(points.scalarFields);
+    return scalarFieldsProblem(points.scalarFields, hasPoints);
 }
 
 [[nodiscard]] inline const char* payloadProblem(const PointCloudData& cloud) noexcept { return pointProblem(cloud); }
@@ -381,7 +387,7 @@ inline constexpr std::size_t kMaximumScalarFields = 65535U;
 [[nodiscard]] inline const char* payloadProblem(const SurfaceMeshData& surface) noexcept
 {
     if (const char* const problem = pointProblem(surface)) return problem;
-    if (surface.triangleCount == 0U || !surface.triangles) return "there are no triangles";
+    if (surface.triangleCount != 0U && !surface.triangles) return "the triangles have no samples";
     if (surface.triangleCount > static_cast<std::size_t>((std::numeric_limits<int>::max)())) return "there are too many triangles";
     return nullptr;
 }

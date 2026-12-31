@@ -154,7 +154,9 @@ Prepared prepare(const GraphicsDisplayMode mode,
 #if defined(GRAPHICSENGINE_HAS_VIEWER_FILE_CODECS)
     const GraphicsRangeHandle range = snapshot.selectedRange();
     const bool hasRangeExport = range && range->canDerivePointCloud();
-    prepared.offer.hasPly = snapshot.selectedSurface().isValid() || snapshot.selectedPointCloud().isValid()
+    // These formats hold points. A cloud or a surface without any is only kept by GFD.
+    const auto hasPoints = [](const auto& geometry) { return geometry && geometry->pointCount != 0U; };
+    prepared.offer.hasPly = hasPoints(snapshot.selectedSurface()) || hasPoints(snapshot.selectedPointCloud())
         || hasRangeExport;
     prepared.offer.hasVtp = prepared.offer.hasPly;
     prepared.offer.hasVts = hasRangeExport;

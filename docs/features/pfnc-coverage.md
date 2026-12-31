@@ -18,7 +18,8 @@ the data contract. This page does not say what a camera can deliver.
 ## Rules
 
 - A frame keeps the samples of every format, also of an unknown one, and never converts them. A format that the table does
-  not describe needs declared channels, or its bytes stay without a meaning.
+  not describe needs declared channels, or its bytes stay without a meaning. An image of it has one channel that cannot be
+  read.
 - GigE Vision shares many codes with PFNC. The registry has only the formats that GigE Vision defines itself. For a shared
   one, a producer that reports the GigE Vision namespace sets `standardLayoutFormat` to the PFNC format with the same code.
 - A compressed part has one channel, whatever format is reported for the decoded image.

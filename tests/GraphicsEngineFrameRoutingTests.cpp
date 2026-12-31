@@ -8815,6 +8815,8 @@ void GraphicsEngineFrameRoutingTests::directBuildFollowsItsOwnContent_data()
     for (const char* kind : {"mesh", "cloud", "image"})
         for (const char* change : {"clear", "mode", "range", "invalid", "hide", "reset"})
             QTest::addRow("%s, %s", kind, change) << QString::fromLatin1(kind) << QString::fromLatin1(change);
+    QTest::addRow("mesh, empty") << QStringLiteral("mesh") << QStringLiteral("empty");
+    QTest::addRow("cloud, empty") << QStringLiteral("cloud") << QStringLiteral("empty");
 }
 
 // A running build must never show geometry that the Viewer has left, and must not get lost.
@@ -8872,6 +8874,16 @@ void GraphicsEngineFrameRoutingTests::directBuildFollowsItsOwnContent()
     {
         // The newest frame decides: older geometry must not stay on screen as if it were current.
         engine.setFrame(directFrame(kind, 30, true));
+        expected = QStringLiteral("No 3D frame");
+        cancelled = false;
+    }
+    else if (change == QLatin1String("empty"))
+    {
+        // The device measured nothing this time, and the view says so.
+        engine.setFrame(buildFrame([&](GraphicsFrameAssembler& builder) {
+            if (kind == QLatin1String("mesh")) builder.addSurface("content", SurfaceMeshData{}, "Content");
+            else builder.addPointCloud("content", PointCloudData{}, "Content");
+        }));
         expected = QStringLiteral("No 3D frame");
         cancelled = false;
     }

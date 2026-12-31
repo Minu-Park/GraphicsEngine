@@ -107,7 +107,7 @@ depends on such a value stays as it is, and the rest can be used:
 
 | Unknown | Effect |
 | --- | --- |
-| Storage kind of a part, row boundary, sample type, byte order or bit order of a declared channel | The bytes are kept. The channels in that part, or that channel, cannot be read, and their readers tell the reason |
+| Storage kind, row boundary, byte order or bit order of a part; sample type, byte order or bit order of a declared channel | The bytes are kept. The channels in that part, or that channel, cannot be read, and their readers tell the reason |
 | Role of a channel | The channel can be read. An image with several channels of which one has such a role is not shown |
 | Matrix or range of a YCbCr image | Each channel can be read. The image is not shown, because its colors would be guessed |
 | Position of chroma, domain and sample kind of a field, clock, content, distortion model, type of an attribute | Kept, no effect |

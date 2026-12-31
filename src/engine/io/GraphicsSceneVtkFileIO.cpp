@@ -1009,6 +1009,7 @@ GraphicsFrameFileLoadResult loadStructuredRange(vtkDataSet* data,
         frame.scalarFields.push_back(std::move(field));
     }
     frame.rangeField.unitSymbol = graphicsLengthUnitSymbol(frame.lengthUnit);
+    if (frame.lengthUnit != GraphicsLengthUnit::Unspecified) frame.rangeField.domain = MeasurementValueDomain::Calibrated;
     readVtkDescriptor(data->GetFieldData(), vtkFixedDescriptorNames(kVtkRangeField), frame.rangeField);
     readVtkDescriptor(data->GetFieldData(), vtkFixedDescriptorNames(kVtkIntensityField), frame.intensityField);
     readVtkDescriptor(data->GetFieldData(), vtkFixedDescriptorNames(kVtkConfidenceField), frame.confidenceField);

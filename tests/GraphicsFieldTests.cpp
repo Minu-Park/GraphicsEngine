@@ -431,6 +431,26 @@ void refusedDeclarations()
         layout.channels[0].position->wordBits = 16U;
         layout.channels[0].position->byteOrder = GraphicsSampleByteOrder::Unspecified;
     });
+    // A forgotten order is not taken for the order of this computer.
+    refuse("the byte order is not described", [](Layout& layout) {
+        GraphicsSamplePosition position;
+        position.groupStepBits = 16U;
+        position.rowStepBits = 32;
+        position.wordBits = 16U;
+        layout.channels[0].bits = 16U;
+        layout.channels[0].position = position;
+    });
+    refuse("the byte order of a channel contradicts its part", [](Layout& layout) {
+        layout.channels[0].position->wordBits = 16U;
+        layout.channels[0].position->byteOrder = GraphicsSampleByteOrder::LittleEndian;
+        layout.parts[0].byteOrder = GraphicsSampleByteOrder::BigEndian;
+    });
+    refuse("the distance between the samples of a channel is zero",
+           [](Layout& layout) { layout.channels[0].position->groupStepBits = 0U; });
+    refuse("the distance between the rows of a channel is zero", [](Layout& layout) {
+        layout.extent = GraphicsSampleExtent{2U, 2U};
+        layout.channels[0].position->rowStepBits = 0;
+    });
     refuse("the mosaic pattern does not have columns * rows colors", [](Layout& layout) {
         layout.mosaic = GraphicsMosaicPattern{2U, 2U, {GraphicsChannelRole::Red}};
     });
@@ -500,6 +520,10 @@ void laterDescriptionsAreKept()
              [=](Layout& layout) { layout.parts[0].kind = kind; });
         keep("this version does not know how the rows of the part follow each other", standard,
              [=](Layout& layout) { layout.parts[0].raster->boundary = boundary; });
+        keep("this version does not know the byte order", standard,
+             [](Layout& layout) { layout.parts[0].byteOrder = static_cast<GraphicsSampleByteOrder>(200); });
+        keep("this version does not know the bit order", standard,
+             [](Layout& layout) { layout.parts[0].bitOrder = static_cast<GraphicsSampleBitOrder>(200); });
     }
     keep("this version does not know the type of the samples", false,
          [](Layout& layout) { layout.channels[0].type = static_cast<GraphicsSampleType>(200); });

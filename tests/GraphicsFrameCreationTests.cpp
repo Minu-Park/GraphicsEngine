@@ -55,6 +55,17 @@ using graphics_test::SharedOriginalImageFixture;
 static_assert(!std::is_copy_constructible_v<GraphicsFrameBuilder>);
 static_assert(!std::is_default_constructible_v<GraphicsFrameBuilder::Range>);
 static_assert(std::is_aggregate_v<GraphicsImageSource>);
+
+/** A default never states a fact that the producer did not report. */
+void defaultsStateNothing()
+{
+    const RangeFrame range;
+    for (const auto* const field : {&range.rangeField, &range.intensityField, &range.confidenceField})
+        assert(field->domain == MeasurementValueDomain::Native && field->unitSymbol.empty() && field->bitsPerSample == 0U);
+    assert(GraphicsSamplePosition{}.byteOrder == GraphicsSampleByteOrder::Unspecified);
+    assert(GraphicsSamplePartLayout{}.byteOrder == GraphicsSampleByteOrder::Unspecified);
+    assert(GraphicsImageSource{}.byteOrder == GraphicsSampleByteOrder::Unspecified);
+}
 static_assert(std::is_aggregate_v<RangeFrame> && std::is_aggregate_v<GraphicsField>);
 // A view comes only from a frame.
 static_assert(!std::is_constructible_v<GraphicsResourceView<GraphicsImageResource>, const GraphicsImageResource*, std::size_t>);
@@ -263,10 +274,69 @@ void oneCallCreatesAFrame()
     assert(GraphicsFrame::fromImage({nullptr, 3, 2, Format::Mono8}).error() == Error::InvalidInput);
     assert(GraphicsFrame::fromRange(nullptr, 2, 3).error() == Error::InvalidInput);
     assert(GraphicsFrame::fromRange(z.data(), 0, 3).error() == Error::InvalidInput);
-    assert(GraphicsFrame::fromPointCloud(xyz.data(), 0U).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromPointCloud(nullptr, 3U).error() == Error::InvalidInput);
     assert(GraphicsFrame::fromPointCloud(xyz.data(), (std::numeric_limits<std::size_t>::max)()).error()
            == Error::Capacity);
-    assert(GraphicsFrame::fromSurface(xyz.data(), 3U, triangle.data(), 0U).error() == Error::InvalidInput);
+    assert(GraphicsFrame::fromSurface(xyz.data(), 3U, nullptr, 1U).error() == Error::InvalidInput);
+}
+
+/** A device that saw nothing reports 0 points. The frame says so and keeps what else was measured. */
+void nothingMeasuredIsAResult()
+{
+    // An empty container can have a null address.
+    const auto noPoints = GraphicsFrame::fromPointCloud(nullptr, 0U);
+    assert(noPoints && noPoints.value().firstPointCloud()->payload.isValid());
+    assert(noPoints.value().firstPointCloud()->payload.pointCount == 0U && noPoints.value().sourceComponents().empty());
+    const auto noSurface = GraphicsFrame::fromSurface(nullptr, 0U, nullptr, 0U);
+    assert(noSurface && noSurface.value().firstSurface()->payload.isValid());
+    const std::array<float, 9> xyz{0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const auto noTriangles = GraphicsFrame::fromSurface(xyz.data(), 3U, nullptr, 0U);
+    assert(noTriangles && noTriangles.value().firstSurface()->payload.triangleCount == 0U);
+    assert(holds(noTriangles.value(), noTriangles.value().firstSurface()->payload.x.samples, xyz));
+
+    // The code of a producer is the same with and without points.
+    const std::array<std::uint8_t, 4> pixels{1, 2, 3, 4};
+    HostSource host;
+    GraphicsFrameBuilder builder(host);
+    builder.addImage("image", {pixels.data(), 2, 2, Format::Mono8});
+    const auto cloud = builder.addPointCloud("cloud", 0U);
+    cloud->lengthUnit = GraphicsLengthUnit::Millimeter;
+    const auto points = cloud.addXyz<float>();
+    const auto validity = cloud.addValidity(cloud->z);
+    const auto color = cloud.addColor<std::uint8_t>();
+    const auto intensity = cloud.addScalarField<std::uint16_t>("Intensity");
+    cloud.addScalarField("Error", std::vector<float>().data());
+    const auto mesh = builder.addSurface("mesh", 0U, 0U);
+    const auto corners = mesh.addTriangles();
+    assert(cloud && mesh);
+    assert(points.data() == nullptr && validity.data() == nullptr && color.data() == nullptr);
+    assert(intensity.data() == nullptr && corners.data() == nullptr && corners.row(0) == nullptr);
+    const GraphicsFrame frame = published(builder);
+    const auto& payload = frame.firstPointCloud()->payload;
+    assert(payload.pointCount == 0U && payload.lengthUnit == GraphicsLengthUnit::Millimeter && !payload.x && !payload.color);
+    assert(payload.scalarFields.size() == 2U && payload.scalarFields[0].name == "Intensity" && !payload.scalarFields[0].values);
+    assert(frame.firstImage() != nullptr && frame.sourceComponents().size() == 1U);
+
+    // Fields cannot refer to samples that belong to nothing, and triangles need their points.
+    const auto reason = [&](const auto& change) {
+        GraphicsFrameBuilder refused;
+        change(refused);
+        return refused.publish().reason();
+    };
+    assert(reason([&](GraphicsFrameBuilder& refused) {
+               const auto measured = refused.addPointCloud("measured", 3U);
+               measured.addXyz(xyz.data());
+               const auto empty = refused.addPointCloud("empty", 0U);
+               empty->x = measured->x;
+           }) == "point-cloud resource=empty: a field refers to a channel of another size");
+    assert(reason([&](GraphicsFrameBuilder& refused) {
+               const std::array<std::uint32_t, 3> triangle{0, 1, 2};
+               refused.addSurface("mesh", 0U, 1U).addTriangles(triangle.data());
+           }) == "surface resource=mesh: a triangle refers to a point that does not exist");
+    assert(reason([](GraphicsFrameBuilder& refused) { (void)refused.addPointCloud("cloud", 0U).addScalarField<float>(""); })
+           == "point-cloud resource=cloud: a scalar field needs a non-empty name");
+    assert(reason([](GraphicsFrameBuilder& refused) { (void)refused.addRange("range", 0, 1).addZ<float>(); })
+           == "range resource=range: width and height must be positive");
 }
 
 void everyResourceSharesOneBlock()
@@ -587,7 +657,7 @@ void sourcesAreConverted()
 {
     const std::array<std::uint16_t, 4> wide{0x0102U, 0x00FFU, 0x0100U, 0xFFF0U};
     // Bytes are kept as they are; byteOrder describes how to read them, without a conversion copy.
-    const GraphicsImageSource bigEndian{wide.data(), 2, 2, Format::Mono16, 0, 0U, 0U,
+    const GraphicsImageSource bigEndian{wide.data(), 2, 2, Format::Mono16, 0, std::nullopt, 0U,
                                         GraphicsSampleByteOrder::BigEndian};
     const GraphicsFrame ordered = copiedFrame(bigEndian);
     assert(imageBytesRef(ordered).size() == sizeof(wide)
@@ -596,7 +666,7 @@ void sourcesAreConverted()
            == (std::vector<double>{0x0201, 0xFF00, 0x0001, 0xF0FF}));
 
     // significantBits is metadata on the image; the Mono16 samples are neither shifted nor normalized.
-    const GraphicsImageSource twelveBits{wide.data(), 2, 2, Format::Mono16, 0, 0U, 12U};
+    const GraphicsImageSource twelveBits{wide.data(), 2, 2, Format::Mono16, 0, std::nullopt, 12U};
     const GraphicsFrame described = copiedFrame(twelveBits);
     assert(described.firstImage()->payload.significantBits == 12U);
     assert(imageCodes(imageHandle(described))
@@ -613,7 +683,7 @@ void sourcesAreConverted()
     std::memcpy(bigEndianBytes.data(), value.data(), 4U);
     std::swap(bigEndianBytes[0], bigEndianBytes[3]);
     std::swap(bigEndianBytes[1], bigEndianBytes[2]);
-    const GraphicsFrame words = copiedFrame({bigEndianBytes.data(), 1, 1, Format::Mono32, 0, 0U, 0U,
+    const GraphicsFrame words = copiedFrame({bigEndianBytes.data(), 1, 1, Format::Mono32, 0, std::nullopt, 0U,
                                              GraphicsSampleByteOrder::BigEndian});
     assert(std::memcmp(imageBytesRef(words).data(), bigEndianBytes.data(), 4U) == 0);
     assert(imageCodes(imageHandle(words)) == (std::vector<double>{0x01020304U}));
@@ -672,14 +742,18 @@ void badDescriptionsAreRefused()
     };
     refused({bytes.data(), 0, 2, Format::Mono8}, "width and height must be positive");
     refused({bytes.data(), 2, -1, Format::Mono8}, "width and height must be positive");
-    refused({bytes.data(), 2, 2, Format::Unknown}, "the pixel format is unknown");
+    refused({bytes.data(), 2, 2, Format::Unknown}, "the pixel format is missing");
+    refused({bytes.data(), 2, 2, static_cast<Format>(0x01000130U)}, "an unknown pixel format without a pixel size needs a stride");
+    refused({bytes.data(), 4, 2, static_cast<Format>(0x01100130U), 7}, "the stride is smaller than one row");
     refused({bytes.data(), 2, 2, Format::Mono8, -4}, "the rows are too long");
     refused({bytes.data(), 4, 2, Format::RGB8_Planar}, "a format with planes needs a source component");
     refused({bytes.data(), 4, 2, Format::Mono8, 3}, "the stride is smaller than one row");
+    // A transfer that delivered nothing is not a complete one, whatever the buffer still holds.
+    refused({bytes.data(), 2, 2, Format::Mono8, 0, 0U}, "no part of the source has readable bytes");
     refused({bytes.data(), 3, 2, Format::YCbCr422_8}, "the width does not fit the groups of the pixel format");
     {
         GraphicsFrameBuilder builder;
-        const auto image = builder.addImage("image", {bytes.data(), 4, 4, Format::Mono8, 0, 0U, 65U});
+        const auto image = builder.addImage("image", {bytes.data(), 4, 4, Format::Mono8, 0, std::nullopt, 65U});
         assert(image);
         const auto result = builder.publish();
         assert(!result && result.error() == Error::InvalidInput);
@@ -700,6 +774,110 @@ void badDescriptionsAreRefused()
         assert(!result && result.error() == Error::InvalidInput && host.requests == 0);
         assert(result.reason().find("no part of the source has readable bytes") != std::string::npos);
     }
+}
+
+/** A device can report a format that is newer than this version. Its samples and the image stay for a later one. */
+void imagesOfUnknownFormatsAreKept()
+{
+    const char* const unknown = "the format is not a known standard format";
+    const char* const notDescribed = "the arrangement of this format is not described";
+    struct Case { std::uint32_t code; std::string_view authority; std::size_t rowBytes; const char* problem; };
+    const Case cases[] = {
+        {0x01100130U, GraphicsFormatAuthority::Pfnc, 8U, unknown},
+        {0x810C0001U, GraphicsFormatAuthority::Pfnc, 6U, unknown},
+        // Registered names whose arrangement the standard does not define.
+        {0x0220001CU, GraphicsFormatAuthority::GigEVision, 16U, notDescribed},
+        {0x02240034U, GraphicsFormatAuthority::GigEVision, 18U, notDescribed},
+    };
+    std::array<std::uint8_t, 96> bytes{};
+    for (std::size_t i = 0U; i < bytes.size(); ++i) bytes[i] = static_cast<std::uint8_t>(i + 1U);
+    const auto check = [](const GraphicsFrame& frame, const Case& expected, const std::size_t stride) {
+        assert(frame.images().size() == 1U && frame.sourceComponents().size() == 1U);
+        const GraphicsImage& image = frame.images()[0].payload;
+        assert(image.width == 4 && image.height == 3 && image.channels[0] && !image.channels[1]);
+        const auto& source = frame.sourceComponents()[0].payload;
+        assert(source.layout.format->authority == expected.authority && source.layout.format->code == expected.code);
+        assert(source.layout.parts[0].raster->rowStrideBits == stride * 8U);
+        const auto reader = frame.read(image.channels[0]);
+        assert(!reader && std::string_view(reader.problem()) == expected.problem);
+        return source.partBytes[0];
+    };
+    for (const Case& expected : cases)
+    {
+        const auto format = static_cast<Format>(expected.code);
+        {
+            GraphicsFrameBuilder builder;
+            assert(builder.addImage("image", {bytes.data(), 4, 3, format}));
+            const auto frame = published(builder);
+            const auto stored = check(frame, expected, expected.rowBytes);
+            assert(stored.size() == expected.rowBytes * 3U && std::memcmp(stored.data(), bytes.data(), stored.size()) == 0);
+        }
+        {
+            // The padding stays, but nothing behind the last row is read.
+            GraphicsFrameBuilder builder;
+            assert(builder.addImage("image", {bytes.data(), 4, 3, format, 20, std::nullopt, 0U, GraphicsSampleByteOrder::BigEndian}));
+            const auto frame = published(builder);
+            const auto stored = check(frame, expected, 20U);
+            assert(stored.size() == 40U + expected.rowBytes && std::memcmp(stored.data(), bytes.data(), stored.size()) == 0);
+            assert(frame.sourceComponents()[0].payload.layout.parts[0].byteOrder == GraphicsSampleByteOrder::BigEndian);
+        }
+        {
+            GraphicsFrameBuilder builder;
+            const auto image = builder.addImage("image", 4, 3, format);
+            assert(image.stride() == static_cast<std::ptrdiff_t>(expected.rowBytes));
+            std::memcpy(image.data(), bytes.data(), expected.rowBytes * 3U);
+            const auto frame = published(builder);
+            const auto stored = check(frame, expected, expected.rowBytes);
+            assert(stored.size() == expected.rowBytes * 3U && stored[4] == 5U);
+        }
+        {
+            // The original of the device, and the image of it. Other resources of the frame stay too.
+            GraphicsFrameBuilder builder;
+            GraphicsSampleComponentLayout layout;
+            layout.format = GraphicsFormatIdentity{std::string(expected.authority), expected.code, std::nullopt, {}};
+            layout.extent = GraphicsSampleExtent{4U, 3U};
+            auto& part = layout.parts.emplace_back();
+            part.kind = GraphicsSampleStorageKind::Raster;
+            part.extent = layout.extent;
+            part.raster = GraphicsRasterLayout{GraphicsSampleRowBoundary::LinePadded, expected.rowBytes * 8U};
+            const auto original = builder.addSourceComponent("original", layout, {{bytes.data(), expected.rowBytes * 3U}});
+            const auto image = builder.addImage("image", original);
+            image->significantBits = 12U;
+            const auto frame = published(builder);
+            (void)check(frame, expected, expected.rowBytes);
+        }
+    }
+    // The code needs no pixel size if the producer states the stride.
+    {
+        GraphicsFrameBuilder builder;
+        (void)builder.addImage("image", {bytes.data(), 4, 3, static_cast<Format>(0x01000130U), 5});
+        assert(published(builder).sourceComponents()[0].payload.partBytes[0].size() == 15U);
+    }
+    // A component that reports no format at all says nothing to a later version either.
+    {
+        GraphicsFrameBuilder builder;
+        GraphicsSampleComponentLayout layout;
+        layout.extent = GraphicsSampleExtent{4U, 3U};
+        layout.parts.resize(1U);
+        const auto original = builder.addSourceComponent("original", layout, {{bytes.data(), 12U}});
+        (void)builder.addImage("image", original);
+        const auto result = builder.publish();
+        assert(!result && result.reason().find("the format of the samples is not described") != std::string::npos);
+    }
+    // In every format with a known arrangement in one plane, the code states the size of a pixel that the table gives.
+    std::size_t compared = 0U;
+    for (const auto& registered : graphics_format_detail::kStandardFormats)
+    {
+        const auto* const described = graphics_channel_table::find(registered);
+        graphics_frame_detail::StandardImagePlan plan;
+        const int width = described != nullptr ? 8 * described->columns : 0;
+        if (described == nullptr
+            || graphics_frame_detail::planStandardImage(static_cast<Format>(registered.code), width, 1, 0, plan) != nullptr)
+            continue;
+        assert(plan.rowBytes * 8U == static_cast<std::size_t>(width) * ((registered.code >> 16U) & 0xFFU));
+        ++compared;
+    }
+    assert(compared > 200U);
 }
 
 void theProducerFillsAnImage()
@@ -803,6 +981,13 @@ void errorsSayWhatIsWrong()
            }) == range("a field already has samples"));
     assert(refusedAdd([](const Range& target) { target.addZ(static_cast<const float*>(nullptr)); })
            == range("there are no samples to add"));
+    assert(rejected([](auto&, Range& range) { range->z.scale = 0.0; })
+           == "range resource=range: the scale of a field must not be zero");
+    assert(rejected([](GraphicsFrameBuilder& builder, Range&) {
+               const auto cloud = builder.addPointCloud("cloud", 1U);
+               (void)cloud.addXyz<float>();
+               cloud->x.scale = -0.0;
+           }) == "point-cloud resource=cloud: the scale of a field must not be zero");
     assert(rejected([](auto&, Range& range) { range->lengthUnit = static_cast<GraphicsLengthUnit>(9); })
            == "range resource=range: the length unit is unknown");
     assert(rejected([](auto&, Range& range) {
@@ -826,9 +1011,16 @@ void errorsSayWhatIsWrong()
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addPointCloud("cloud", 1U); })
            == "point-cloud resource=cloud: X, Y and Z need samples");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 0U); })
-           == "surface resource=mesh: there are no triangles");
+           == "surface resource=mesh: X, Y and Z need samples");
     assert(rejected([](GraphicsFrameBuilder& builder, Range&) { (void)builder.addSurface("mesh", 3U, 1U).addXyz<float>(); })
-           == "surface resource=mesh: there are no triangles");
+           == "surface resource=mesh: the triangles have no samples");
+
+    // A field that is not there has no scale that could be wrong.
+    GraphicsFrameBuilder heights;
+    const auto height = heights.addRange("range", 1, 1);
+    (void)height.addZ<float>();
+    height->confidence.scale = 0.0;
+    assert(heights.publish());
 
     // A range claims no X/Y distances by itself, and a mirrored axis is allowed.
     GraphicsFrameBuilder grid;
@@ -1324,7 +1516,7 @@ void everyPackingKeepsItsSamples()
 
     // Big-endian words are described by byteOrder and are not swapped in storage.
     const std::uint8_t bigEndianBytes[]{0x0A, 0xBC, 0x01, 0x23};
-    const GraphicsImageSource words{bigEndianBytes, 2, 1, Format::BayerRG12, 0, 0U, 0U,
+    const GraphicsImageSource words{bigEndianBytes, 2, 1, Format::BayerRG12, 0, std::nullopt, 0U,
                                     GraphicsSampleByteOrder::BigEndian};
     const GraphicsFrame ordered = copiedFrame(words);
     assert(imageBytesRef(ordered).size() == sizeof(bigEndianBytes)
@@ -1445,7 +1637,7 @@ void fixedBufferBuilderWorksWithoutReserveAndRejectsOverlap()
         arena[32U] = 0x12U; arena[33U] = 0x34U; arena[34U] = 0x56U; arena[35U] = 0x78U;
         arena[36U] = 0x9AU; arena[37U] = 0xBCU; arena[38U] = 0xDEU; arena[39U] = 0xF0U;
         GraphicsFrameBuilder converted(sub);
-        GraphicsImageSource ordered{arena.data() + 32U, 2, 2, Format::Mono16, 0, 0U, 0U,
+        GraphicsImageSource ordered{arena.data() + 32U, 2, 2, Format::Mono16, 0, std::nullopt, 0U,
                                     GraphicsSampleByteOrder::BigEndian};
         converted.addImage("ordered", ordered);
         const GraphicsFrame convOut = published(converted);
@@ -2500,7 +2692,7 @@ void significantBitsFitTheSamples()
     const std::array<std::uint8_t, 24> bytes{};
     const auto accepts = [&](const Format format, const int bits) {
         GraphicsFrameBuilder builder;
-        builder.addImage("image", {bytes.data(), 2, 2, format, 0, 0U, static_cast<std::uint8_t>(bits)});
+        builder.addImage("image", {bytes.data(), 2, 2, format, 0, std::nullopt, static_cast<std::uint8_t>(bits)});
         const auto result = builder.publish();
         assert(result || result.reason().find("the sensor cannot deliver more bits than the samples have") != std::string::npos);
         return result.hasValue();
@@ -2515,7 +2707,7 @@ void significantBitsFitTheSamples()
     assert(accepts(Format::Data32f, 32) && !accepts(Format::Data32f, 33));
 
     GraphicsFrameBuilder original;
-    original.addImage("image", {bytes.data(), 2, 2, Format::Mono16, 0, 0U, 12U});
+    original.addImage("image", {bytes.data(), 2, 2, Format::Mono16, 0, std::nullopt, 12U});
     const GraphicsFrame frame = published(original);
     const auto bitsAfter = [&](auto sample) {
         GraphicsFrameBuilder builder(frame);
@@ -2563,7 +2755,10 @@ int main(int argc, char** argv)
     fieldsReferToAnyChannelOfTheFrame();
     sourcesAreConverted();
     shortSourcesStayShort();
+    defaultsStateNothing();
+    nothingMeasuredIsAResult();
     badDescriptionsAreRefused();
+    imagesOfUnknownFormatsAreKept();
     theProducerFillsAnImage();
     errorsSayWhatIsWrong();
     resourcesAfterPublishingAreHarmless();

@@ -27,12 +27,20 @@
 #include <utility>
 #include <vector>
 
+/**
+ * Whether an image shows the same view as a Range of its frame. If it does, both cover the whole view: positions agree in
+ * proportion to the two sizes, and pixel by pixel if the sizes are equal.
+ */
 enum class GraphicsImageRegistration : std::uint8_t
 {
     // Frame records store these values: only append.
+    /** The producer did not report it. */
     Unspecified,
+    /** The image shows another view than the ranges. */
     Unregistered,
+    /** The image was taken or mapped into the view of the Range `registeredResourceId`. */
     RegisteredToRange,
+    /** The Range `registeredResourceId` was mapped into the view of the image. */
     RangeRegisteredToImage
 };
 
@@ -54,6 +62,7 @@ struct GraphicsFrameMetadata
 /** Stable, sensor-neutral identity, relationships and capture information of one frame resource. */
 struct GraphicsResourceDescriptor
 {
+    /** Not empty, without control characters, and used once in a frame. */
     std::string id;
     std::string displayName;
     std::string groupId;
@@ -848,7 +857,7 @@ private:
                 const auto& descriptor = resource.descriptor;
                 if (descriptor.id.empty()) return {ValidationError::EmptyId, &descriptor, kind};
                 TextProblem texts;
-                texts.check("the id", descriptor.id);
+                texts.checkId("the id", descriptor.id);
                 if (texts) return {ValidationError::InvalidId, &descriptor, kind, false, false, texts.problem};
                 checkText(texts, descriptor);
                 checkText(texts, resource.payload);

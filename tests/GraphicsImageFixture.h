@@ -84,7 +84,7 @@ struct ImageSamples
             auto& targetImage = builder.content().images.back().payload;
             if (arrangement) declareArrangement(component, targetImage);
             else
-                declareStandardImage(component, plan, stride != 0 ? static_cast<std::size_t>(stride) : plan.rowBytes,
+                declareStandardImage(component, plan, format, stride != 0 ? static_cast<std::size_t>(stride) : plan.rowBytes,
                                      GraphicsSampleByteOrder::Unspecified, targetImage);
             component.payload.partBytes.front() = samples;
         }
@@ -129,6 +129,7 @@ private:
             position.groupStepBits = groupBits / count;
             position.rowStepBits = static_cast<std::int64_t>(rowBits);
             position.wordBits = static_cast<std::uint8_t>(slot == 16U || slot == 32U || slot == 64U ? slot : 8U);
+            position.byteOrder = GraphicsSampleByteOrder::LittleEndian;
         }
         target.payload.partBytes.emplace_back();
         graphics_frame_detail::referToAllChannels(target, image);

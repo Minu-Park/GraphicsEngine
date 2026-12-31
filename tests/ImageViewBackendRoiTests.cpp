@@ -527,7 +527,7 @@ int rowBytesFor(const PixelLayout& layout, const int width)
     if (layout.format != GraphicsPixelFormat::Unknown)
     {
         graphics_frame_detail::StandardImagePlan plan;
-        if (graphics_frame_detail::planStandardImage(layout.format, width, 1, 0, plan) == nullptr)
+        if (graphics_frame_detail::planStandardImage(layout.format, width, 1, 0, plan) == nullptr && plan.described)
             return static_cast<int>(plan.rowBytes);
     }
     if (layout.arrangement)
